@@ -277,6 +277,11 @@ export class TerminalService {
     return this.usingDirectory(terminal => terminal.target.sessionId !== undefined && sessionIds.has(terminal.target.sessionId))
   }
 
+  /** Whether this Harness's login command is starting or running in a terminal: its account directory is in use. */
+  loginOpen(harnessId: string): boolean {
+    return this.usingDirectory(terminal => terminal.run?.login.harnessId === harnessId)
+  }
+
   private usingDirectory(matches: (terminal: Terminal) => boolean): boolean {
     for (const terminal of this.terminals.values()) if (!terminal.helperGone && matches(terminal)) return true
     for (const terminal of this.ending) if (matches(terminal)) return true

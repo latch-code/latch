@@ -95,6 +95,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { z } from 'zod'
 import {
   AGENT_PRESETS,
+  harnessAccountDirectories,
   BUILTIN_HELPER_CARD,
   type AgentPreset,
   pairRoute,
@@ -267,6 +268,14 @@ import { GitClones, parseCloneUrl } from './git-clone.ts'
 import { foldersHash, newProject, planFolders, reorderFolders, type FolderRefusal, type ProjectPrimary } from './projects.ts'
 import { PolicyStore, isLowering, policyDiff, type Policy } from './policy.ts'
 import { resolveAccountDirectory } from './harness-account.ts'
+import {
+  accountHomeIntact,
+  accountHomeName,
+  accountHomePath,
+  createAccountHome,
+  discardAccountHome,
+  removeAccountHome,
+} from './harness-account-homes.ts'
 import { PresenceService, createPresenceBackend, paramsHash, policySubject, type PresenceBackend } from './presence.ts'
 import {
   BROWSER_PLUGIN,
@@ -811,6 +820,8 @@ const agentCreateSchema = z.object({
     .refine(isAbsolute, '请填写账号配置目录的绝对路径')
     .refine(path => !/[\u0000-\u001f\u007f]/u.test(path), '目录不能包含控制字符')
     .optional(),
+  /** 「添加并登录」: the Host makes the account directory itself. The same key names the same directory on a retry. */
+  managedAccount: z.string().uuid().optional(),
   command: z.string().trim().min(1).max(1024),
   args: z.array(argText).max(64).default([]),
   env: z.record(envName, envValue).optional(),
@@ -950,6 +961,8 @@ export interface ServerOptions {
   generalHomeMigration?: boolean
   /** With an automatic data location, the CLI supplies ~/.latch even when upgrading the old in-repo data location. */
   generalHomeBase?: string
+  /** Where `harness-accounts` (account directories Latch makes itself) lives; default: beside the data directory. */
+  accountHomeBase?: string
   /** Source launches build the native helper on demand if the migration needs to rename a directory. */
   buildGeneralHomeHelper?: () => Promise<string | undefined>
   /** Dependency injection; default `createPresenceBackend(...)`. */
@@ -1472,13 +1485,14 @@ const VERSION_RECHECK_MS = 5_000
 /** How long reading the agent settings waits for the registry; a later answer reaches the next read, or a refresh. */
 const UPDATE_WAIT_MS = 2_000
 
-function agentSettings(agent: AgentRecord): AgentSettings {
+function agentSettings(agent: AgentRecord, removable = false): AgentSettings {
   const verdict = validateAgentDefinition(agent)
   return {
     id: agent.id,
     name: agent.name,
     ...(agent.presetId ? { presetId: agent.presetId } : {}),
     ...(hasSeparateAccount(agent) ? { account: true } : {}),
+    ...(agent.accountHome && removable ? { accountDirectoryRemovable: true } : {}),
     command: agent.command,
     args: [...agent.args],
     envKeys: Object.keys(agent.env).sort(),
@@ -2171,6 +2185,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ],
       cliHomes,
     }
+    let homeHelper: Promise<HomeHelper> | undefined
     const accountReservedPaths = [
       ...outsidePaths.excluded,
       ...cliHomes,
@@ -2184,6 +2199,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!outsidePaths.excluded.includes(directory)) outsidePaths.excluded.push(directory)
     }
     for (const directory of config.accountDirectories()) protectAccountDirectory(directory)
+    // Account directories Latch makes itself live beside the data directory, as Agents' homes do.
+    const accountHomeBase = options.accountHomeBase ?? options.generalHomeBase ?? dirname(realDataDir)
+    /** Whether this caller may remove a Latch-made account directory: this computer, with the removal helper built. */
+    const accountHomesRemovable = async (caller: Caller): Promise<boolean> =>
+      isLocalListener(caller.connection.listener) && (await (homeHelper ??= HomeHelper.open(options.homeHelper))).available
 
     const startupActor: AuditActor = { listener: 'host', via: 'startup' }
     // The last settings this Host knowingly started with or wrote; a write whose commit failed leaves its previous state.
@@ -3267,7 +3287,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // 设置 › 数据 and 导出全部 (docs/ARCHITECTURE.md#数据保留与导出): what Latch keeps, and the person's own data out.
     const dataInventory = new DataInventoryService({ dataDir, worktrees: worktreesDir, agents: agentsDir, now })
     // An Agent's home after the Agent is deleted: removed for good or exported first.
-    let homeHelper: Promise<HomeHelper> | undefined
     const agentFolders = new AgentFolders({
       folders: ownFolders,
       helper: () => (homeHelper ??= HomeHelper.open(options.homeHelper)),
@@ -7742,11 +7761,37 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
     }
 
-    async function deleteAgent(caller: Caller, id: string, res: ServerResponse): Promise<void> {
-      if (!config.settings().agents.some(agent => agent.id === id)) throw new AppError(404, 'agent-not-found', '找不到该 Agent')
+    /** With `removeDirectory`, also what became of the account directory Latch made: removed for good, or kept. */
+    async function deleteAgent(
+      caller: Caller,
+      id: string,
+      res: ServerResponse,
+      removeDirectory = false,
+    ): Promise<'removed' | 'kept' | undefined> {
+      const record = config.settings().agents.find(agent => agent.id === id)
+      if (!record) throw new AppError(404, 'agent-not-found', '找不到该 Agent')
+      const home = removeDirectory ? record.accountHome : undefined
+      const directory = record.accountDirectory
+      const helper = removeDirectory ? await (homeHelper ??= HomeHelper.open(options.homeHelper)) : undefined
+      if (removeDirectory) {
+        // Only a directory this Host made, still the one it recorded, under the root it makes them in.
+        if (!home || !directory || !helper?.available || !(await accountHomeIntact(accountHomeBase, directory, home)))
+          throw new AppError(409, 'agent-account-directory-kept', '这个账号的配置目录不是 Latch 创建的，或已发生变化，不能随账号删除')
+        if (terminals?.openInside(directory) || terminals?.loginOpen(id))
+          throw new AppError(409, 'agent-account-in-use', '这个账号的终端还开着，请先关闭')
+        recheck(caller, 'admin')
+      }
       const pluginId = agentPluginId(id)
       if (pluginId) await unmountPlugin(pluginId)
-      await audited({ action: 'agent.deleted', actor: actorOf(caller), target: id, detail: { agentId: id } }, res)
+      const seq = await audited(
+        {
+          action: 'agent.deleted',
+          actor: actorOf(caller),
+          target: id,
+          detail: { agentId: id, ...(home ? { directoryRemoval: true as const } : {}) },
+        },
+        res,
+      )
       try {
         await writeSettings(caller, draft => {
           const removed = draft.agents.find(agent => agent.id === id)
@@ -7765,6 +7810,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       await removeAgentPlugin(id).catch(error =>
         logNoted('plugin-cleanup-failed', { id: id, error: error }, `Agent ${id} 插件清理失败：${errorText(error)}`),
       )
+      if (!home || !directory || !helper) return undefined
+      // The account is gone either way. Its directory goes only on record: without the audit line, or when it cannot be
+      // removed, it stays, private as any retired one.
+      return seq === undefined ? 'kept' : removeAccountHome(helper, directory, home)
     }
 
     async function setPluginEnabled(caller: Caller, id: string, enabled: boolean): Promise<void> {
@@ -13066,8 +13115,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           })(),
           detected: withUpdate(presetRoute(preset.id), withVersion(preset, (options.detectPreset ?? detectPresetCommands)(preset))),
         }))
+        const removable = await accountHomesRemovable(caller)
         const agents = config.settings().agents.map(agent => {
-          const settings = agentSettings(agent)
+          const settings = agentSettings(agent, removable)
           return { ...settings, detected: withUpdate(agent, settings.detected) }
         })
         json(res, { agents, presets })
@@ -13078,6 +13128,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const input = agentCreateSchema.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
         recheck(caller, 'admin')
         requireLocal(caller)
+        const managedDirectory = async (presetId: string | undefined, requestKey: string) => {
+          const preset = AGENT_PRESETS.find(item => item.id === presetId)
+          // Only where Latch can then run the program's own login in that directory; elsewhere the person binds one they set up.
+          if (!preset?.login || preset.id === 'antigravity' || !harnessAccountDirectories(preset.id))
+            throw new AppError(400, 'agent-account-unsupported', '这个 Harness 的账号需要选择已登录的配置目录')
+          const path = await accountHomePath(accountHomeBase, accountHomeName(boundKey, preset.id, requestKey))
+          const settings = config.settings()
+          const saved = settings.agents.find(agent => agent.accountDirectory === path && agent.presetId === preset.id)
+          if (saved) throw new AppError(409, 'agent-account-bound', '这个账号配置目录已绑定', { agentId: saved.id })
+          // A removed account's path never comes back: its ID would hand the old sessions to a new login.
+          if (settings.retiredAccountDirectories?.includes(path))
+            throw new AppError(409, 'agent-account-bound', '这个账号目录已被使用，请重新添加')
+          return path
+        }
         const resolveDirectory = async (path: string) => {
           const settings = config.settings()
           const directory = await resolveAccountDirectory({
@@ -13093,7 +13157,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (input.presetId) accountEnvironment({ presetId: input.presetId, accountDirectory: directory })
           return directory
         }
-        const directory = input.accountDirectory && (await resolveDirectory(input.accountDirectory))
+        if (input.managedAccount && input.accountDirectory)
+          throw new AppError(400, 'agent-account-directory', '由 Latch 创建目录时不能再指定目录')
+        // A directory Latch makes itself: named by the request alone and shown in the confirmation, made only after it.
+        const managed = input.managedAccount ? await managedDirectory(input.presetId, input.managedAccount) : undefined
+        const directory = managed ?? (input.accountDirectory && (await resolveDirectory(input.accountDirectory)))
         const agents = config.settings().agents
         const taken = [
           STANDARD,
@@ -13110,7 +13178,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if ((accountId && input.id && input.id !== accountId) || (!accountId && /^account-[a-f0-9]{24}$/u.test(id)))
           throw new AppError(400, 'agent-account-id', '账号标识由这台电脑分配')
         if (taken.includes(id) || hub!.info(id) || pluginInfo(`agent-${id}`)) {
-          if (directory && agents.some(agent => agent.id === id)) await resolveDirectory(directory)
+          if (directory && !managed && agents.some(agent => agent.id === id)) await resolveDirectory(directory)
           throw new AppError(409, 'agent-exists', `标识 ${id} 已被占用`)
         }
         const next: AgentRecord = {
@@ -13154,16 +13222,36 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await assertCommandVersion(next)
           recheck(caller, 'admin')
         }
+        /** The directory this request made, while nothing is in it: a request that saved nothing leaves nothing behind. */
+        const discardManaged = async () => {
+          if (managed && next.accountHome) await discardAccountHome(managed)
+        }
         const record = await serial(caller, 'admin', async () => {
-          if (directory && (await resolveDirectory(directory)) !== directory)
-            throw new AppError(409, 'agent-account-directory', '账号配置目录已变更，请重新选择')
           if (config.settings().agents.some(agent => agent.id === id)) throw new AppError(409, 'agent-exists', `标识 ${id} 已被占用`)
-          const seq = await audited({
-            action: 'agent.defined',
-            actor: actorOf(caller),
-            target: id,
-            stepup,
-            detail: { agentId: id, definitionHash: hash, created: true },
+          if (managed) {
+            next.accountHome = await createAccountHome(managed)
+            recheck(caller, 'admin')
+            try {
+              accountEnvironment(next)
+            } catch (error) {
+              await discardManaged()
+              throw error
+            }
+          }
+          // A directory made a moment ago is held to every rule a chosen one is.
+          const seq = await (async () => {
+            if (directory && (await resolveDirectory(directory)) !== directory)
+              throw new AppError(409, 'agent-account-directory', '账号配置目录已变更，请重新选择')
+            return audited({
+              action: 'agent.defined',
+              actor: actorOf(caller),
+              target: id,
+              stepup,
+              detail: { agentId: id, definitionHash: hash, created: true },
+            })
+          })().catch(async error => {
+            await discardManaged()
+            throw error
           })
           try {
             if (directory) protectAccountDirectory(directory)
@@ -13175,13 +13263,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 if (index >= 0) paths.splice(index, 1)
               }
             }
+            await discardManaged()
             auditFailed(seq, caller)
             throw error
           }
           return next
         })
         refresh()
-        json(res, { agent: agentSettings(record) }, 201)
+        json(res, { agent: agentSettings(record, await accountHomesRemovable(caller)) }, 201)
         return true
       }
       const probeMatch = path.match(/^\/link\/api\/agents\/([^/]+)\/probe$/)
@@ -13663,15 +13752,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return next
         })
         refresh()
-        json(res, { agent: agentSettings(record) })
+        json(res, { agent: agentSettings(record, await accountHomesRemovable(caller)) })
         return true
       }
       if (agentMatch && method === 'DELETE') {
         requireScope(caller, 'admin')
         const id = safeDecode(agentMatch[1]!)
-        await serial(caller, 'admin', () => deleteAgent(caller, id, res))
+        // `directory=remove`: also remove the account directory Latch made, for good. From this computer only.
+        const removeDirectory = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('directory') === 'remove'
+        if (removeDirectory) requireLocal(caller)
+        const directory = await serial(caller, 'admin', () => deleteAgent(caller, id, res, removeDirectory))
         refresh()
-        json(res, { deleted: true })
+        json(res, { deleted: true, ...(directory ? { directory } : {}) })
         return true
       }
       if (path === '/link/api/host/update-window' || path === '/link/api/host/update-window/commit') {

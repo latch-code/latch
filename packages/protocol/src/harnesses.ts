@@ -345,6 +345,13 @@ export interface HarnessInfo {
 
 export type ProjectFolderAccess = 'all' | 'primary' | 'primary-asks' | 'primary-unbounded'
 
+/** `dev:ino` of a Latch-made account directory, its `helpers` parent and their root, read when it was made. */
+export interface AccountHomeIds {
+  root: string
+  helpers: string
+  home: string
+}
+
 /**
  * An ACP agent definition as the Host stores it in settings.json. Host-only: `env` holds values that never leave the
  * Host; browsers receive `AgentSettings` instead.
@@ -355,6 +362,8 @@ export interface AgentRecord {
   presetId?: string
   /** Canonical directory selected on this Host. Immutable for this definition. */
   accountDirectory?: string
+  /** Set by the Host alone, when it made `accountDirectory` itself: what the directory may later be removed by. */
+  accountHome?: AccountHomeIds
   command: string
   args: string[]
   env: Record<string, string>
@@ -409,6 +418,8 @@ export interface AgentSettings {
   name: string
   presetId?: string
   account?: true
+  /** The Host made this account's directory and can remove it with the account, from this computer only. */
+  accountDirectoryRemovable?: true
   command: string
   args: string[]
   envKeys: string[]

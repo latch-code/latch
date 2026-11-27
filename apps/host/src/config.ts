@@ -383,6 +383,9 @@ const agentSchema = z.object({
   name,
   presetId: id('预设标识').optional(),
   accountDirectory: accountDirectorySchema.optional(),
+  accountHome: z
+    .strictObject({ root: z.string().regex(/^\d+:\d+$/u), helpers: z.string().regex(/^\d+:\d+$/u), home: z.string().regex(/^\d+:\d+$/u) })
+    .optional(),
   command: z.string().trim().min(1, '命令不能为空').max(1024, '命令过长').refine(noControl, '命令不能包含控制字符'),
   args: z
     .array(
