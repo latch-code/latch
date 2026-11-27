@@ -1,6 +1,6 @@
 import { _electron, chromium, type Browser, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -188,6 +188,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       detectPreset: preset => (preset.id === 'codex' ? { found: true, path: join(bin, 'codex-acp') } : { found: false }),
       loginPrograms: name => (existsSync(join(bin, name)) ? join(bin, name) : undefined),
       commandDirectories: () => [bin],
+      accountHomeBase: root,
       // The real latch-pty, with /bin/sh in place of the person's own shell: no profile of this account is read.
       terminal: { shell: { file: '/bin/sh', argv: ['sh'] } },
       // The default terminal app must not be asked for anything here.
@@ -287,6 +288,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await add.getByLabel('账号名称', { exact: true }).fill('工作')
       expect(await add.locator('.ui-dialog-surface').evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
       await capture(page, 'add-account')
+      await add.getByRole('button', { name: '使用已有目录…', exact: true }).click()
       await add.getByLabel('已登录的配置目录', { exact: true }).fill(accountDirectory)
       await add.getByRole('button', { name: '添加账号', exact: true }).click()
       await settings.getByRole('heading', { name: 'Codex · 工作', exact: true }).waitFor()
@@ -304,6 +306,34 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         .poll(async () => (await owner.json<AppSnapshot>('snapshot')).catalog?.harnesses.some(item => item.id === added!.id))
         .toBe(false)
       expect(existsSync(accountDirectory)).toBe(true)
+
+      // 添加并登录: Latch makes the directory, the program's login opens at once in it, and the directory goes with the
+      // account only when that is asked.
+      const homes = join(root, 'harness-accounts', 'helpers')
+      expect(existsSync(homes)).toBe(false)
+      await settings.getByRole('button', { name: '编辑 Codex', exact: true }).click()
+      await settings.getByRole('heading', { name: 'Codex', exact: true }).waitFor()
+      await settings.getByRole('button', { name: '添加账号…', exact: true }).filter({ visible: true }).click()
+      const create = page.getByRole('dialog', { name: '添加 Codex 账号', exact: true })
+      await create.getByLabel('账号名称', { exact: true }).fill('个人')
+      expect(await create.getByLabel('已登录的配置目录', { exact: true }).count()).toBe(0)
+      await create.getByRole('button', { name: '添加并登录', exact: true }).click()
+      await settings.getByRole('heading', { name: 'Codex · 个人', exact: true }).waitFor()
+      const [home] = await readdir(homes)
+      expect(await readdir(join(homes, home!))).toEqual([])
+      const signIn = page.getByRole('dialog').filter({ has: page.locator('.xterm') })
+      await expect.poll(() => signIn.locator('.xterm-rows').innerText()).toContain('Press Enter to finish:')
+      await capture(page, 'created-account-login-1440')
+      await signIn.locator('.xterm').click()
+      await page.keyboard.press('Enter')
+      await signIn.waitFor({ state: 'detached' })
+      await settings.getByRole('button', { name: '移除', exact: true }).click()
+      const removal = page.getByRole('dialog', { name: '移除账号', exact: true })
+      await removal.getByRole('switch', { name: '同时删除 Latch 为它创建的目录', exact: true }).click()
+      await capture(page, 'remove-created-account-1440')
+      await removal.getByRole('button', { name: '移除', exact: true }).click()
+      await expect.poll(() => existsSync(join(homes, home!))).toBe(false)
+      expect(host.security.audit.lastOf('agent.deleted')).toMatchObject({ detail: { directoryRemoval: true } })
       await closeSettings(settings)
 
       // ---- In a session: logged out again elsewhere, the turn is refused, and the login runs in the session's 终端 tab ----
@@ -350,10 +380,13 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await end.getByRole('button', { name: '重试', exact: true }).click()
       await page.locator('.transcript').getByText('echo: echo 第一轮', { exact: true }).first().waitFor({ timeout: 20_000 })
 
-      // Three logins, each recorded before its shell, none through the default terminal app; no terminal is left.
+      // Four logins (the created account's among them), each recorded before its shell, none through the default
+      // terminal app; no terminal is left.
       expect(external).toEqual([])
-      expect((await audited('agent.login.opened')).map(entry => entry.detail)).toEqual(Array(3).fill({ agentId: 'codex' }))
-      expect(await audited('terminal.open')).toHaveLength(3)
+      const logins = (await audited('agent.login.opened')).map(entry => (entry.detail as { agentId: string }).agentId)
+      expect(logins.filter(id => id === 'codex')).toHaveLength(3)
+      expect(logins.filter(id => id.startsWith('account-'))).toHaveLength(1)
+      expect(await audited('terminal.open')).toHaveLength(4)
       const left = await owner.json<{ terminals: unknown[] }>(`tasks/${HARNESS_LOGIN_SESSION}/terminals`)
       expect(left.terminals).toEqual([])
       // What the login printed stayed on the terminal's screen: not in the audit log, the session or its messages.

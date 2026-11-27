@@ -121,5 +121,6 @@ export const AGENT_ACTIONS = {
   /** The harness is about to be asked to log out. */
   'agent.logout': z.strictObject({ agentId: opaqueId }),
   'agent.defined': z.strictObject({ agentId: opaqueId, definitionHash: hex64, created: z.boolean() }),
-  'agent.deleted': z.strictObject({ agentId: opaqueId }),
+  /** `directoryRemoval`: the account directory Latch made is about to be removed for good with it. */
+  'agent.deleted': z.strictObject({ agentId: opaqueId, directoryRemoval: z.literal(true).optional() }),
 } as const

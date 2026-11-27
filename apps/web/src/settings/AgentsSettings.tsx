@@ -50,7 +50,7 @@ import { IconTile, Loading, MiddleEllipsis, NavRow, NoteLine, ObjectRow, Section
 import { FieldDialog } from './dialogs.tsx'
 import { AgentProbe } from './AgentProbe.tsx'
 import { LoginGroup } from './LoginGroup.tsx'
-import { loginSurface, type LoginSurface } from '../panel/terminal/loginRuns.ts'
+import { loginRuns, loginSurface, type LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { ExtensionsLink } from './ExtensionsLink.tsx'
 import { SettingsPages, type SettingsLevel } from './navigation.tsx'
 import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
@@ -74,8 +74,9 @@ const COPY = defineCopy(
     enterpriseAccount: 'Gemini Enterprise 账号',
     enterpriseDirectory: 'ADC 凭据目录',
     enterpriseHint: '填写这台 Mac 上存有 Gemini Enterprise 应用默认凭据（application_default_credentials.json）的目录绝对路径。',
-    codexLogin: '先在终端用 CODEX_HOME 指定此目录，再运行 codex login。',
-    gooseLogin: '请使用 GOOSE_DISABLE_KEYRING=1 在此目录完成原生登录。',
+    createAccountButton: '添加并登录',
+    useExistingDirectory: '使用已有目录…',
+    letLatchCreate: '由 Latch 创建目录',
     directoryHint: '填写这台 Mac 上此账号专用目录的绝对路径。',
     directoryBinding: '用这个账号开始的会话会一直绑定此目录。要用其他目录，请另加账号。',
     directoryLayout: '原生 CLI 登录和运行时使用的目录',
@@ -85,7 +86,11 @@ const COPY = defineCopy(
     accountUnknown: '添加结果未知。重试会检查此账号是否已保存。',
     leaveAccount: '关闭',
     removeAccount: '移除账号',
-    removeAccountConfirm: (name: string) => `从 Latch 移除「${name}」？原生 CLI 的配置目录和登录会保留。`,
+    removeAccountConfirm: (name: string, sessions: number, removable: boolean) =>
+      `从 Latch 移除「${name}」？${sessions > 0 ? `它的 ${formatNumber(sessions)} 个会话将无法继续。` : ''}${removable ? '' : '配置目录和登录会保留。'}`,
+    removeDirectory: '同时删除 Latch 为它创建的目录',
+    removeDirectoryHint: '登录和原生会话记录一并删除，无法恢复',
+    directoryKept: '账号已移除，目录未能删除，仍保留在这台 Mac 上。',
     removeKeyAccountConfirm: (name: string) => `从 Latch 移除「${name}」？此账号在这台 Mac 上保存的 API 密钥也会删除。`,
     customStart: '自定义启动方式',
     environmentStored: '只存在这台 Mac 上，不再显示',
@@ -199,8 +204,9 @@ const COPY = defineCopy(
     enterpriseDirectory: 'ADC credentials directory',
     enterpriseHint:
       'Enter the absolute path on this Mac to the directory containing your Gemini Enterprise Application Default Credentials (application_default_credentials.json).',
-    codexLogin: 'In Terminal, set CODEX_HOME to this directory when running codex login.',
-    gooseLogin: 'Sign in with GOOSE_DISABLE_KEYRING=1 for this directory.',
+    createAccountButton: 'Add and sign in',
+    useExistingDirectory: 'Use an existing directory…',
+    letLatchCreate: 'Let Latch create the directory',
     directoryHint: 'Enter the absolute path to this account’s own directory on this Mac.',
     directoryBinding: 'Sessions started with this account stay bound to this directory. To use another directory, add another account.',
     directoryLayout: 'Directories used for native CLI sign-in and sessions',
@@ -210,7 +216,11 @@ const COPY = defineCopy(
     accountUnknown: 'Outcome unknown. Retrying checks whether this account was already saved.',
     leaveAccount: 'Close',
     removeAccount: 'Remove account',
-    removeAccountConfirm: (name: string) => `Remove “${name}” from Latch? Its native CLI configuration directory and login will be kept.`,
+    removeAccountConfirm: (name: string, sessions: number, removable: boolean) =>
+      `Remove “${name}” from Latch?${sessions > 0 ? ` Its ${formatNumber(sessions)} ${sessions === 1 ? 'session' : 'sessions'} can no longer continue.` : ''}${removable ? '' : ' Its configuration directory and login will be kept.'}`,
+    removeDirectory: 'Also delete the directory Latch created for it',
+    removeDirectoryHint: 'Its login and native session records are deleted for good',
+    directoryKept: 'The account was removed, but its directory could not be deleted and stays on this Mac.',
     removeKeyAccountConfirm: (name: string) =>
       `Remove “${name}” from Latch? This also deletes the API key saved for this account on this Mac.`,
     customStart: 'Custom launch',
@@ -761,16 +771,22 @@ function AccountDialog({
 }: {
   preset: AgentPreset
   directories: Readonly<Record<string, string>> | undefined
-  onAdded: (agent: AgentSettings) => void
+  /** `created`: Latch made the account's directory, so nothing is logged in there yet. */
+  onAdded: (agent: AgentSettings, created: boolean) => void
   onClose: (unknown: boolean) => void
 }) {
   const form = useId()
   const [cursorId] = useState(() => (directories ? undefined : `cursor-key-${crypto.randomUUID()}`))
+  // Latch makes the directory wherever it can then run the program's own login in it; one request names one directory.
+  const canCreate = directories !== undefined && preset.login !== undefined && preset.id !== 'antigravity'
+  const [managedAccount] = useState(() => crypto.randomUUID())
+  const [existing, setExisting] = useState(!canCreate)
   const [alias, setAlias] = useState('')
   const [directory, setDirectory] = useState('')
   const [apiKey, setApiKey] = useState('')
   const name = `${preset.name} · ${alias.trim()}`
-  const ready = alias.trim() && (directories ? directory.trim().startsWith('/') : apiKey.trim())
+  const create = directories !== undefined && !existing
+  const ready = alias.trim() && (create || (directories ? directory.trim().startsWith('/') : apiKey.trim()))
   const [busy, setBusy] = useState(false)
   const [unknown, setUnknown] = useState(false)
   const [error, setError] = useState('')
@@ -787,7 +803,7 @@ function AccountDialog({
       if (unknown && cursorId) {
         const saved = await readSaved(cursorId)
         if (saved) {
-          onAdded(saved)
+          onAdded(saved, false)
           return
         }
       }
@@ -797,12 +813,16 @@ function AccountDialog({
         command: preset.command,
         args: preset.args,
         enabled: true,
-        ...(directories ? { accountDirectory: directory.trim(), env: {} } : { id: cursorId, env: { CURSOR_API_KEY: apiKey.trim() } }),
+        ...(create
+          ? { managedAccount, env: {} }
+          : directories
+            ? { accountDirectory: directory.trim(), env: {} }
+            : { id: cursorId, env: { CURSOR_API_KEY: apiKey.trim() } }),
       }
       const { agent } = await withConfirmation(confirmation =>
         api<{ agent: AgentSettings }>('agents', { method: 'POST', body, ...(confirmation ? { confirmation } : {}) }),
       )
-      onAdded(agent)
+      onAdded(agent, create)
     } catch (cause) {
       if (unknown || isUncertain(cause)) {
         // On a repeated binding, the Host identifies a definition only when its canonical directory and preset match.
@@ -810,7 +830,7 @@ function AccountDialog({
         const id = cursorId ?? boundId
         const agent = typeof id === 'string' ? await readSaved(id) : undefined
         if (agent) {
-          onAdded(agent)
+          onAdded(agent, create)
           return
         }
         setUnknown(true)
@@ -835,7 +855,7 @@ function AccountDialog({
             {unknown ? COPY.leaveAccount : COPY.cancel}
           </Button>
           <Button size="md" type="submit" form={form} variant="primary" loading={busy} disabled={!ready}>
-            {unknown ? COPY.retryAccount : COPY.addAccountButton}
+            {unknown ? COPY.retryAccount : create ? COPY.createAccountButton : COPY.addAccountButton}
           </Button>
         </>
       }>
@@ -854,7 +874,20 @@ function AccountDialog({
           readOnly={busy || unknown}
           onChange={event => setAlias(event.target.value)}
         />
-        {directories ? (
+        {create ? (
+          <div>
+            <Button
+              variant="link"
+              size="xs"
+              disabled={busy || unknown}
+              onClick={() => {
+                setError('')
+                setExisting(true)
+              }}>
+              {COPY.useExistingDirectory}
+            </Button>
+          </div>
+        ) : directories ? (
           <>
             <TextField
               label={preset.id === 'antigravity' ? COPY.enterpriseDirectory : COPY.accountDirectory}
@@ -875,8 +908,20 @@ function AccountDialog({
                 />
               ))}
             </SettingsGroup>
-            {preset.id === 'codex' && <p>{COPY.codexLogin}</p>}
-            {preset.id === 'goose' && <p>{COPY.gooseLogin}</p>}
+            {canCreate && (
+              <div>
+                <Button
+                  variant="link"
+                  size="xs"
+                  disabled={busy || unknown}
+                  onClick={() => {
+                    setError('')
+                    setExisting(false)
+                  }}>
+                  {COPY.letLatchCreate}
+                </Button>
+              </div>
+            )}
           </>
         ) : (
           <TextField
@@ -917,6 +962,7 @@ function AgentPage({
   onAddAccount,
   on,
   local = false,
+  sessions = 0,
 }: {
   agent: AgentSettings
   preset?: AgentPreset
@@ -931,6 +977,8 @@ function AgentPage({
   onSaved: () => Promise<void>
   onDeleted: () => void
   onAddAccount?: ((preset: AgentPreset) => void) | undefined
+  /** How many sessions this device sees on this Harness. */
+  sessions?: number
   /** 「这台 Mac 上」 or 「 <name> 上」: where the definition starts. */
   on: string
   /** The desktop app on this Mac: the only place a command, its arguments or variables can change. */
@@ -948,6 +996,9 @@ function AgentPage({
   }, [confirmationError])
   const [dialog, setDialog] = useState<null | 'name' | 'definition' | 'env'>(null)
   const [removing, setRemoving] = useState(false)
+  const [removeDirectory, setRemoveDirectory] = useState(false)
+  const [removed, setRemoved] = useState(false)
+  const removable = local && agent.accountDirectoryRemovable === true
   const [enabled, setEnabled] = useState(agent.enabled)
   const [seen, setSeen] = useState(agent.enabled)
   if (seen !== agent.enabled) {
@@ -1250,17 +1301,37 @@ function AgentPage({
             keyAccount
               ? COPY.removeKeyAccountConfirm(agent.name)
               : agent.account
-                ? COPY.removeAccountConfirm(agent.name)
+                ? COPY.removeAccountConfirm(agent.name, sessions, removable)
                 : COPY.deleteConfirm(agent.name)
+          }
+          extra={
+            removable && !removed ? (
+              <SwitchRow
+                className="settings-row"
+                title={COPY.removeDirectory}
+                description={COPY.removeDirectoryHint}
+                checked={removeDirectory}
+                onCheckedChange={setRemoveDirectory}
+              />
+            ) : undefined
           }
           onClose={() => {
             setRemoving(false)
+            setRemoveDirectory(false)
+            if (removed) onDeleted()
           }}
           onConfirm={async () => {
+            if (removed) return
+            let result: { directory?: 'removed' | 'kept' }
             try {
-              await api(`agents/${id}`, { method: 'DELETE' })
+              result = await api(`agents/${id}${removeDirectory ? '?directory=remove' : ''}`, { method: 'DELETE' })
             } catch (cause) {
               throw new MessageError(errorMessage(cause), { cause })
+            }
+            if (result.directory === 'kept') {
+              // The account is gone; the dialog stays to say its directory is not, and closing it leaves the page.
+              setRemoved(true)
+              throw new MessageError(COPY.directoryKept)
             }
             onDeleted()
           }}
@@ -1895,6 +1966,7 @@ export function AgentsSettings({
           onAddAccount={canManageAccounts ? setAccountPreset : undefined}
           on={on}
           local={local}
+          sessions={snapshot.tasks.filter(task => task.harnessId === agent.id).length}
         />
       ),
     })
@@ -1911,11 +1983,18 @@ export function AgentsSettings({
             setAccountPreset(undefined)
             if (unknown) void refreshed()
           }}
-          onAdded={item => {
+          onAdded={(item, created) => {
             setData({ ...data, agents: [...data.agents.filter(agent => agent.id !== item.id), item] })
             setAccountPreset(undefined)
             void refreshed()
             setEditing({ kind: 'agent', id: item.id })
+            // Nothing is logged in to a directory Latch just made: the program's own login opens at once. A failure
+            // here leaves the account's page, which offers the same login.
+            if (!created) return
+            const surface = loginSurface(snapshot.catalog?.features)
+            if (surface.kind === 'latch') void loginRuns.start({ harnessId: item.id }).catch(() => undefined)
+            else if (surface.kind === 'system')
+              void api(`harnesses/${encodeURIComponent(item.id)}/login-terminal`, { method: 'POST', body: {} }).catch(() => undefined)
           }}
         />
       )}

@@ -21,7 +21,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'agent.mentioned': { sourceAgentId: 'short', targetAgentId: 'short', initiator: 'show', consultationMode: 'show', textHash: 'short' },
   'agent.chat.retired': { customAgentId: 'short', sessionId: 'short', reason: 'show' },
   'agent.defined': { agentId: 'short', definitionHash: 'short', created: 'show' },
-  'agent.deleted': { agentId: 'short' },
+  'agent.deleted': { agentId: 'short', directoryRemoval: 'show' },
   'agent.exported': { customAgentId: 'short', memories: 'show', schedules: 'show' },
   'agent.home.assigned': { homeHash: 'short', recreated: 'show' },
   'agent.folder.removing': { customAgentId: 'short', homeHash: 'short', rootHash: 'short' },
