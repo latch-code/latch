@@ -15,6 +15,22 @@ public enum PhoneTeamGraph {
         case none, waiting, flow, done, quiet, idle
     }
 
+    /** Host-computed Git diff totals for a member's worktree. */
+    public struct Diff: Equatable, Sendable {
+        public let files: Int
+        public let added: Int
+        public let removed: Int
+        public var hasChanges: Bool { files > 0 || added > 0 || removed > 0 }
+        public static func parse(_ value: NativeJSON) -> Diff? {
+            guard case .object = value,
+                  let files = value["files"].integer.map(Int.init),
+                  let added = value["added"].integer.map(Int.init),
+                  let removed = value["removed"].integer.map(Int.init),
+                  files >= 0, added >= 0, removed >= 0 else { return nil }
+            return Diff(files: files, added: added, removed: removed)
+        }
+    }
+
     public struct Member: Equatable, Sendable, Identifiable {
         public var id: String { itemId }
         public let itemId: String
@@ -24,6 +40,10 @@ public enum PhoneTeamGraph {
         public let title: String
         public let harnessId: String
         public let state: String
+        /** Held back by the person's 停下 so the round waits until continued or released. */
+        public let held: Bool
+        public let mode: String?
+        public let diff: Diff?
         /** The pill's second line: why it did not start, or the first line of its last reply. */
         public let line: String?
         /** `line` is the Host's refusal. */
@@ -31,11 +51,20 @@ public enum PhoneTeamGraph {
         /** When it started, for its clock while it runs. */
         public let startedAt: String?
         public let wire: Wire
+
+        public var atWork: Bool { PhoneTeamGraph.atWork(state) }
+        public var ended: Bool { PhoneTeamGraph.memberEnded(state) }
+        public var canStop: Bool { atWork }
+        public var canContinue: Bool { sessionId != nil && ended }
+        public var canRelease: Bool { held }
     }
 
     public struct Card: Equatable, Sendable, Identifiable {
         public let id: String
+        public let state: String
+        public let newest: Bool
         public let goal: String?
+        public let acceptance: String?
         public let members: [Member]
         /** The latest round, only once there is more than one. */
         public let round: Int?
@@ -56,8 +85,16 @@ public enum PhoneTeamGraph {
         public var roundWords: String? { round.map { "第 \($0) 轮" } }
         public var byWords: String? { round == nil ? nil : byAgent ? "Agent 派的" : "你派的" }
         public var endWords: String { PhoneTeamGraph.words(end) }
-        /** 「2/3」 beside the end while members are still at work. */
+        /** 「2/3」 beside the end while members are still at work or held. */
         public var endCount: String? { end == .members || end == .you ? "\(ended)/\(members.count)" : nil }
+
+        public var canToggleDispatch: Bool { newest && state != "kept" }
+        public var canHoldAll: Bool { state == "running" && members.contains(where: \.atWork) }
+        public var canResumeAll: Bool { state == "running" && !members.contains(where: \.atWork) && members.contains(where: \.held) }
+        public var canStopTeam: Bool { state != "kept" && state != "returned" && state != "stopping" }
+        public var canEditAcceptance: Bool { state != "kept" && state != "returned" }
+        public var canAddMember: Bool { newest && state != "kept" && members.count < 8 }
+        public var canSendRound: Bool { newest && state == "returned" }
     }
 
     /** The teams this session started, oldest first. */
@@ -102,10 +139,13 @@ public enum PhoneTeamGraph {
         let rounds = team["rounds"].array
         let latest = rounds.count > 1 ? rounds.last : nil
         let goal = team["goal"].string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        let acceptance = team["acceptance"].string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         let state = team["state"].string ?? "running"
+        let held = members.contains(where: \.held)
         return Card(
-            id: id, goal: goal, members: members, round: latest.map { $0["round"].integer.map(Int.init) ?? rounds.count },
-            byAgent: latest?["by"].string == "agent", end: end(state: state, members: members.map(\.state)),
+            id: id, state: state, newest: newest, goal: goal, acceptance: acceptance, members: members,
+            round: latest.map { $0["round"].integer.map(Int.init) ?? rounds.count },
+            byAgent: latest?["by"].string == "agent", end: end(state: state, members: members.map(\.state), held: held),
             ended: members.filter { !atWork($0.state) }.count, returnedMessageId: state == "returned" ? team["returnedMessageId"].string : nil,
             kept: state == "kept" ? keptWords(team["kept"].string) : nil, endWire: endWire(state),
             dispatch: newest && team["agentDispatch"].bool)
@@ -116,28 +156,33 @@ public enum PhoneTeamGraph {
         let title = member["title"].string ?? ""
         let name = (member["name"].string ?? "").isEmpty ? title : member["name"].string!
         let state = member["state"].string ?? "unknown"
+        let held = member["held"].bool
         let refusal = state == "unstarted" ? member["refusal"].string.flatMap { $0.isEmpty ? nil : $0 } : nil
         return Member(itemId: itemId, sessionId: member["sessionId"].string, name: name, title: title, harnessId: member["harnessId"].string ?? "",
-                      state: state, line: refusal ?? member["said"].string.flatMap { $0.isEmpty ? nil : $0 }, refused: refusal != nil,
-                      startedAt: member["startedAt"].string, wire: wire(state))
+                      state: state, held: held, mode: member["mode"].string.flatMap { $0.isEmpty ? nil : $0 },
+                      diff: Diff.parse(member["diff"]),
+                      line: refusal ?? member["said"].string.flatMap { $0.isEmpty ? nil : $0 }, refused: refusal != nil,
+                      startedAt: member["startedAt"].string, wire: wire(state, held: held))
     }
 
-    /** Where the results are: with the members (or the person, while one waits for them), on their way, or settled. */
-    public static func end(state: String, members: [String]) -> End {
+    /** Where the results are: with the members (or the person, while one waits or is held), on their way, or settled. */
+    public static func end(state: String, members: [String], held: Bool = false) -> End {
         switch state {
         case "kept": .kept
         case "returned": .returned
         case "returning": .pending
         case "stopping": .stopping
-        default: members.contains("waiting") ? .you : .members
+        default: (members.contains("waiting") || held) ? .you : .members
         }
     }
 
     public static func atWork(_ state: String) -> Bool { state == "starting" || state == "running" || state == "waiting" }
+    public static func memberEnded(_ state: String) -> Bool { state == "done" || state == "failed" || state == "cancelled" || state == "unknown" }
 
-    /** What went in to a member: nothing when it never started, its work while it is at it, or work it has ended. */
-    public static func wire(_ state: String) -> Wire {
-        switch state {
+    /** What went in to a member: nothing when it never started, amber while waiting or held, flowing at work, or done. */
+    public static func wire(_ state: String, held: Bool = false) -> Wire {
+        if held { return .waiting }
+        return switch state {
         case "unstarted": .none
         case "waiting": .waiting
         case "starting", "running": .flow

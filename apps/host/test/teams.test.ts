@@ -17,8 +17,8 @@ import {
   type WorkspaceInfo,
 } from '@latch/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
-import type { HarnessPlugin } from '@latch/sdk'
-import { TEAM_CUT_MARK, teamReturnText, type TeamRecord } from '../src/teams.ts'
+import { AppError, type HarnessPlugin } from '@latch/sdk'
+import { modePickOf, TEAM_CUT_MARK, teamReturnText, type TeamRecord } from '../src/teams.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -400,7 +400,7 @@ describe('the model a member runs on', () => {
   })
 
   it(
-    "starts a member on its Harness's own choices, refuses one it does not offer or a permission pick, and runs the rest",
+    "starts a member on its Harness's own choices (including permission mode), refuses one it does not offer, and runs the rest",
     SLOW,
     async () => {
       const { owner, root } = await fixture()
@@ -411,7 +411,12 @@ describe('the model a member runs on', () => {
           name: 'Gamma',
           command: process.execPath,
           args: [FAKE_ACP_AGENT],
-          env: { FAKE_ACP_CONFIG: 'options', FAKE_ACP_EFFORT_BY_MODEL: '1', FAKE_ACP_STATE: join(root, 'gamma.json') },
+          env: {
+            FAKE_ACP_CONFIG: 'options',
+            FAKE_ACP_MODES: 'build,plan',
+            FAKE_ACP_EFFORT_BY_MODEL: '1',
+            FAKE_ACP_STATE: join(root, 'gamma.json'),
+          },
         },
       })
       const lead = await leadSession(owner)
@@ -438,19 +443,22 @@ describe('the model a member runs on', () => {
       const lead2 = await leadSession(owner)
       const refused = await started(owner, lead2, {
         tasks: [
-          // Latch 内置 takes no Harness options: its own start refuses them.
+          // Latch 内置 takes no Harness model options: its own start refuses them.
           { ...task('内置的选项', 'echo c', 'standard'), config: [{ configId: 'model', value: 'large' }] },
-          { ...task('另选权限', 'echo d', 'gamma'), config: [{ configId: '~mode', value: 'plan' }] },
+          // A member's own permission mode pick is applied to that member's session.
+          { ...task('另选权限', 'echo d', 'gamma'), config: [{ configId: 'mode', value: 'plan' }] },
           { ...task('自己的默认', 'echo e', 'gamma'), ownModel: true },
           // A value the agent does not offer is known only once its session is up: that session fails before any turn.
           { ...task('没有的模型', 'echo f', 'gamma'), config: [{ configId: 'model', value: 'huge' }] },
         ],
       })
-      expect(refused.members.map(one => one.state === 'unstarted')).toEqual([true, true, false, false])
+      expect(refused.members.map(one => one.state === 'unstarted')).toEqual([true, false, false, false])
       expect(refused.members[0]!.refusal).toContain('不能在开始前')
-      expect(refused.members[1]!.refusal).toContain('权限')
+      expect(refused.members[1]!.mode).toBe('plan')
       const after = await teamIn(owner, refused.id, 'returned')
-      expect(after.members.map(one => one.state)).toEqual(['unstarted', 'unstarted', 'done', 'failed'])
+      expect(after.members.map(one => one.state)).toEqual(['unstarted', 'done', 'done', 'failed'])
+      const modePicked = await detailOf(owner, after.members[1]!.sessionId!)
+      expect(modePicked.config?.find(option => option.id === 'mode')?.currentValue).toBe('plan')
       const unoffered = await detailOf(owner, after.members[3]!.sessionId!)
       expect(unoffered.config?.find(option => option.id === 'model')?.currentValue).toBe('small')
       expect(unoffered.messages.some(message => message.role === 'assistant')).toBe(false)
@@ -677,6 +685,22 @@ describe('the words sent to the lead', () => {
     state: 'done' as const,
     result: reply,
     ...extra,
+  })
+
+  it("records a member's mode only from a mode option, never from a thinking value that shares a mode's name", () => {
+    const harness = {
+      capabilities: { models: { owner: 'agent' } },
+      catalogue: {
+        options: [
+          { id: 'mode', category: 'mode' },
+          { id: 'thought_level', category: 'thought_level' },
+        ],
+      },
+      permission: { modeTiers: { auto: { tier: 'model' }, default: { tier: 'ask' } } },
+    } as unknown as Parameters<typeof modePickOf>[1]
+    expect(modePickOf([{ configId: 'thought_level', value: 'auto' }], harness)).toBeUndefined()
+    expect(modePickOf([{ configId: 'mode', value: 'acceptEdits' }], harness)).toBe('acceptEdits')
+    expect(modePickOf([{ configId: '~mode', value: 'never' }], undefined)).toBe('never')
   })
 
   it('keeps the end of a long reply and says it was cut, and always fits one message', () => {
@@ -1022,4 +1046,366 @@ describe('later rounds on an existing team', () => {
     expect((await proposals()).filter(row => row.external)).toHaveLength(1)
     expect((await returnsIn(owner, lead)).at(-1)).toContain('【一】（Latch 内置）：已完成\nok')
   })
+})
+
+describe('start page POST /teams, acceptance, diff stats, permissions, and mid-flight operations', () => {
+  it(
+    'creates an idle lead with members on POST /teams (我来分), includes Host diff stats and acceptance on return, and replays idempotently',
+    SLOW,
+    async () => {
+      const seenPrompts: string[] = []
+      const plugin: HarnessPlugin = {
+        id: 'diff-provider',
+        name: 'diff-fixture',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider({
+            id: 'diff-provider',
+            name: 'diff-fixture',
+            model: 'fixture',
+            async *stream({ messages, tools }) {
+              const text = JSON.stringify(messages)
+              seenPrompts.push(text)
+              const last = messages.at(-1)
+              if (
+                last?.role === 'user'
+                && JSON.stringify(last).includes('write README')
+                && tools.some(tool => tool.name === 'write_file')
+              ) {
+                yield {
+                  type: 'tool-call',
+                  call: {
+                    id: `call-${randomUUID()}`,
+                    name: 'write_file',
+                    arguments: { path: 'README.md', content: '# studio\nline 2\nline 3\n' },
+                  },
+                }
+                yield { type: 'finish', reason: 'tool-calls' }
+                return
+              }
+              yield { type: 'text', text: 'done writing' }
+              yield { type: 'finish', reason: 'stop' }
+            },
+          })
+        },
+      }
+      const t = await startTestHost({ plugins: [plugin] })
+      cleanups.push(() => t.close())
+      const owner = await t.enroll({ listener: 'unix' })
+      const project = join(t.root, 'studio')
+      await mkdir(project)
+      await projectGit(project, 'init', '-q', '-b', 'main')
+      await writeFile(join(project, 'README.md'), '# studio\n')
+      await projectGit(project, 'add', '.')
+      await projectGit(project, 'commit', '-q', '-m', 'init')
+      expect((await owner.addFolders({ paths: [project] })).ok).toBe(true)
+      const workspaceId = (await owner.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(item =>
+        item.path.endsWith('/studio'),
+      )!.id
+      const model = { providerId: 'diff-provider', model: 'fixture' }
+      const requestId = randomUUID()
+      const body = {
+        requestId,
+        lead: {
+          prompt: '给项目补文档并核对改动行数',
+          harnessId: 'standard',
+          workspaceId,
+          model,
+        },
+        acceptance: '必须核对 README 是否实际增加了两行',
+        tasks: [
+          {
+            title: '写文档',
+            prompt: 'write README',
+            harnessId: 'standard',
+            model,
+            config: [{ configId: '~mode', value: 'rule' }],
+          },
+        ],
+      }
+      const created = await owner.request('teams', { method: 'POST', body })
+      expect(created.status).toBe(201)
+      const firstAnswer = (await created.json()) as { leadSessionId: string; team: TeamSummary }
+      expect(firstAnswer.team.acceptance).toBe('必须核对 README 是否实际增加了两行')
+      expect(firstAnswer.team.members[0]!.mode).toBe('rule')
+      expect((await audited(t, 'task.mode.widened')).length).toBeGreaterThanOrEqual(1)
+
+      // Replay of the same requestId returns the same lead and team; different body conflicts.
+      const replay = await owner.request('teams', { method: 'POST', body })
+      expect(replay.status).toBe(200)
+      expect(((await replay.json()) as { leadSessionId: string; team: TeamSummary }).leadSessionId).toBe(firstAnswer.leadSessionId)
+      expect(await errorOf(await owner.request('teams', { method: 'POST', body: { ...body, acceptance: '别的' } }))).toEqual({
+        status: 409,
+        error: 'request-conflict',
+      })
+
+      const finished = await teamIn(owner, firstAnswer.team.id, 'returned')
+      expect(finished.members[0]!.diff).toEqual({ files: 1, added: 2, removed: 0 })
+      const leadDetail = await settled(owner, firstAnswer.leadSessionId)
+      expect(leadDetail.messages[0]).toMatchObject({ role: 'user', text: '给项目补文档并核对改动行数' })
+      const [returned] = await returnsIn(owner, firstAnswer.leadSessionId)
+      expect(returned).toContain('总任务（用户的话）：\n给项目补文档并核对改动行数')
+      expect(returned).toContain('改动 1 个文件，+2 / -0 行')
+      expect(returned).toContain('验收要求（用户的话）：\n必须核对 README 是否实际增加了两行')
+      expect(seenPrompts.some(entry => entry.includes('用户开始团队时的总任务'))).toBe(true)
+    },
+  )
+
+  it('keeps user message clean on 让带队 Agent 拆 while passing execution-side split guide and acceptance to proposal', SLOW, async () => {
+    const seenSystem: string[] = []
+    const plugin: HarnessPlugin = {
+      id: 'split-provider',
+      name: 'split-fixture',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        ctx.registerProvider({
+          id: 'split-provider',
+          name: 'split-fixture',
+          model: 'fixture',
+          async *stream({ messages, tools }) {
+            const sys = messages
+              .filter(m => m.role === 'system')
+              .map(m => m.content)
+              .join('\n')
+            seenSystem.push(sys)
+            const last = messages.at(-1)
+            if (last?.role === 'user' && tools.some(tool => tool.name === 'propose_todos') && sys.includes('propose_todos')) {
+              yield {
+                type: 'tool-call',
+                call: {
+                  id: `call-${randomUUID()}`,
+                  name: 'propose_todos',
+                  arguments: {
+                    goal: '前后端联调',
+                    items: [
+                      { name: '前端', title: '改前端表单', prompt: '完成前端部分' },
+                      { name: '后端', title: '改后端路由', prompt: '完成后端部分' },
+                    ],
+                  },
+                },
+              }
+              yield { type: 'finish', reason: 'tool-calls' }
+              return
+            }
+            yield { type: 'text', text: '已给出分工方案' }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const t = await startTestHost({ plugins: [plugin] })
+    cleanups.push(() => t.close())
+    const owner = await t.enroll({ listener: 'unix' })
+    const model = { providerId: 'split-provider', model: 'fixture' }
+    const res = await owner.request('teams', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        lead: { prompt: '请重做登录模块', harnessId: 'standard', model },
+        acceptance: '关注边界用例与错误码',
+      },
+    })
+    expect(res.status).toBe(201)
+    const { leadSessionId } = (await res.json()) as { leadSessionId: string }
+    const detail = await settled(owner, leadSessionId)
+    // User message stays the user's exact words, without propose_todos stuffed into it.
+    expect(detail.messages[0]!.text).toBe('请重做登录模块')
+    expect(seenSystem.some(sys => sys.includes('关注边界用例与错误码'))).toBe(true)
+    const proposal = (await snapshotOf(owner)).workProposals?.find(row => row.from.sessionId === leadSessionId)
+    expect(proposal).toMatchObject({
+      teamSplit: true,
+      acceptance: '关注边界用例与错误码',
+      goal: '前后端联调',
+    })
+  })
+
+  it(
+    'supports member stop (held), acceptance edit, continue, hold/resume, steer/queue/interrupt, release, and adding members',
+    SLOW,
+    async () => {
+      const { t, owner } = await fixture()
+      const lead = await leadSession(owner)
+      const team = await started(owner, lead, {
+        goal: '并行排查',
+        acceptance: '初版验收要求',
+        tasks: [task('慢活', 'endturn', 'alpha'), task('快活', 'echo fast', 'beta')],
+      })
+      const [m1] = team.members.map(m => m.itemId) as [string, string]
+      await vi.waitFor(async () => {
+        const now = await teamOf(owner, team.id)
+        expect(now.members.map(m => m.state)).toEqual(['running', 'done'])
+      }, WAIT)
+
+      // Stop m1 -> cancelled + held: even though m2 is already done, the round does NOT return while m1 is held.
+      const stopRes = await owner.request(`teams/${team.id}/members/${m1}`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), op: 'stop' },
+      })
+      expect(stopRes.status).toBe(200)
+      const stoppedTeam = ((await stopRes.json()) as TeamAnswer).team
+      expect(stoppedTeam.state).toBe('running')
+      expect(stoppedTeam.members[0]).toMatchObject({ state: 'cancelled', held: true })
+      await new Promise(resolve => setTimeout(resolve, 700))
+      expect((await teamOf(owner, team.id)).state).toBe('running')
+      expect(await returnsIn(owner, lead)).toEqual([])
+
+      // Update acceptance in-place before return.
+      const patchRes = await owner.request(`teams/${team.id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), acceptance: '更新后的验收要求' },
+      })
+      expect(patchRes.status).toBe(200)
+      expect(((await patchRes.json()) as TeamAnswer).team.acceptance).toBe('更新后的验收要求')
+
+      // Continue m1 with an edited prompt -> clears held and runs in its existing session.
+      const contRes = await owner.request(`teams/${team.id}/members/${m1}`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), op: 'continue', prompt: 'endturn' },
+      })
+      expect(contRes.status).toBe(200)
+      const contBody = (await contRes.json()) as TeamAnswer
+      expect(contBody.team.members[0]).toMatchObject({ state: 'running' })
+      expect(contBody.team.members[0]?.held).toBeUndefined()
+
+      // Hold all working members, then resume with default prompt ("接着做"), then interrupt with final echo.
+      expect((await owner.request(`teams/${team.id}/hold`, { method: 'POST', body: { requestId: randomUUID() } })).status).toBe(200)
+      expect((await teamOf(owner, team.id)).members[0]).toMatchObject({ state: 'cancelled', held: true })
+      const resumeRes = await owner.request(`teams/${team.id}/resume`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), prompts: [{ itemId: m1, prompt: 'endturn' }] },
+      })
+      expect(resumeRes.status).toBe(200)
+      await vi.waitFor(async () => expect((await teamOf(owner, team.id)).members[0]!.state).toBe('running'), WAIT)
+
+      // Add a 3rd member mid-round, and interrupt m1 with a quick completion.
+      const addRes = await owner.request(`teams/${team.id}/members`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), tasks: [task('新增成员', 'echo third', 'beta')] },
+      })
+      expect(addRes.status).toBe(201)
+      expect(((await addRes.json()) as TeamAnswer).team.members).toHaveLength(3)
+
+      const interruptRes = await owner.request(`teams/${team.id}/members/${m1}`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), op: 'steer', delivery: 'interrupt', prompt: 'echo recovered' },
+      })
+      expect(interruptRes.status).toBe(200)
+
+      await teamIn(owner, team.id, 'returned')
+      const [returned] = await returnsIn(owner, lead)
+      expect(returned).toContain('echo: echo recovered')
+      expect(returned).toContain('echo: echo fast')
+      expect(returned).toContain('echo: echo third')
+      expect(returned).toContain('验收要求（用户的话）：\n更新后的验收要求')
+
+      expect((await audited(t, 'team.member.stopped')).length).toBe(2)
+      expect((await audited(t, 'team.member.continued')).length).toBe(3)
+      expect((await audited(t, 'team.member.added')).length).toBe(1)
+      expect((await audited(t, 'team.acceptance.changed')).length).toBe(1)
+    },
+  )
+
+  it('stops a member when the record of stopping cannot be written, and says the record is missing', SLOW, async () => {
+    const { t, owner } = await fixture()
+    const lead = await leadSession(owner)
+    const team = await started(owner, lead, { tasks: [task('慢活', 'endturn', 'alpha'), task('快活', 'echo fast', 'beta')] })
+    const [m1] = team.members.map(m => m.itemId) as [string, string]
+    await vi.waitFor(async () => expect((await teamOf(owner, team.id)).members.map(m => m.state)).toEqual(['running', 'done']), WAIT)
+    const append = t.host.security.audit.append.bind(t.host.security.audit)
+    const spy = vi
+      .spyOn(t.host.security.audit, 'append')
+      .mockImplementation(event =>
+        event.action === 'team.member.stopped' ? Promise.reject(new AppError(503, 'audit-unavailable', '审计不可用')) : append(event),
+      )
+    cleanups.push(async () => spy.mockRestore())
+    const stopped = await owner.request(`teams/${team.id}/members/${m1}`, { method: 'POST', body: { requestId: randomUUID(), op: 'stop' } })
+    expect(stopped.status).toBe(200)
+    expect(stopped.headers.get('x-latch-audit')).toBe('failed')
+    expect(((await stopped.json()) as TeamAnswer).team.members[0]).toMatchObject({ state: 'cancelled', held: true })
+  })
+
+  it(
+    'keeps a standard member chosen permission mode across agent-dispatched rounds without carrying session-wide allow_always',
+    SLOW,
+    async () => {
+      let dispatchResult: string | undefined
+      const dispatchCallId = `call-${randomUUID()}`
+      const plugin: HarnessPlugin = {
+        id: 'perm-provider',
+        name: 'perm-fixture',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerTool({
+            name: 'risky_op',
+            description: 'risky tool',
+            parameters: { type: 'object', properties: {} },
+            requiresApproval: true,
+            async execute() {
+              return { text: 'ran-without-prompt' }
+            },
+          })
+          ctx.registerProvider({
+            id: 'perm-provider',
+            name: 'perm-fixture',
+            model: 'fixture',
+            async *stream({ messages, tools }) {
+              const last = messages.at(-1)
+              if (last?.role === 'tool' && last.toolCallId === dispatchCallId) dispatchResult = last.content
+              if (
+                last?.role === 'user'
+                && JSON.stringify(last).includes('dispatch round 2')
+                && tools.some(tool => tool.name === 'send_to_members')
+              ) {
+                yield {
+                  type: 'tool-call',
+                  call: {
+                    id: dispatchCallId,
+                    name: 'send_to_members',
+                    arguments: { sends: [{ member: 'm1', prompt: 'run risky again' }] },
+                  },
+                }
+                yield { type: 'finish', reason: 'tool-calls' }
+                return
+              }
+              if (last?.role === 'user' && JSON.stringify(last).includes('run risky') && tools.some(tool => tool.name === 'risky_op')) {
+                yield { type: 'tool-call', call: { id: `call-${randomUUID()}`, name: 'risky_op', arguments: {} } }
+                yield { type: 'finish', reason: 'tool-calls' }
+                return
+              }
+              yield { type: 'text', text: 'member-finished' }
+              yield { type: 'finish', reason: 'stop' }
+            },
+          })
+        },
+      }
+      const t = await startTestHost({ plugins: [plugin] })
+      cleanups.push(() => t.close())
+      const owner = await t.enroll({ listener: 'unix' })
+      const model = { providerId: 'perm-provider', model: 'fixture' }
+      const lead = await leadSession(owner, 'echo lead', { harnessId: 'standard', model })
+      const team = await started(owner, lead, {
+        tasks: [
+          {
+            title: '免问成员',
+            prompt: 'run risky',
+            harnessId: 'standard',
+            model,
+            config: [{ configId: '~mode', value: 'never' }],
+          },
+        ],
+      })
+      await teamIn(owner, team.id, 'returned')
+      await returnedTo(owner, lead, 1)
+      await settled(owner, lead)
+      expect((await dispatchSwitch(owner, team.id, true)).status).toBe(200)
+      // Agent dispatches round 2: member keeps `never` and finishes without blocking on an approval prompt.
+      await say(owner, lead, 'dispatch round 2')
+      await vi.waitFor(() => expect(dispatchResult).toContain('Sent as round 2.'), WAIT)
+      const done = await teamIn(owner, team.id, 'returned')
+      expect(done.rounds?.at(-1)).toMatchObject({ round: 2, by: 'agent', members: [{ state: 'done' }] })
+    },
+  )
 })

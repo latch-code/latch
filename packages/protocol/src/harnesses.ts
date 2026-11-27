@@ -31,6 +31,15 @@ export interface HarnessLoginCheck {
   expiresAt?: string
 }
 
+/**
+ * Whether a session on this Harness can propose to-dos or memories (`propose_todos`, `propose_todo`, `propose_memory`):
+ * the built-in one through its own tools, an external one through `latch-skills`. Harnesses that take no MCP servers
+ * (such as `pi`) cannot.
+ */
+export function canPropose(harness: Pick<HarnessInfo, 'agentContext' | 'skills'>): boolean {
+  return harness.agentContext === 'private' || harness.skills === 'server'
+}
+
 const samePush = (a: HarnessLogin['reported'], b: HarnessLogin['reported']) => a?.status === b?.status && a?.label === b?.label
 
 /**

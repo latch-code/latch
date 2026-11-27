@@ -583,6 +583,7 @@ export function useSessionController({
           ? COPY.creatorFiles
           : undefined
   const creatorBlocked = !creatorAvailable || !draftHarness?.modes.includes('agent') || draftHarness.pluginCreation !== true
+  const [teamMode, setTeamMode] = useState(false)
   const chooseCreator = (next: boolean, seed?: string): boolean => {
     if (submission.sending || submission.pending || (next && (!creatorAvailable || creatorBlockedReason))) return false
     if (inputId === null && !sessionDrafts.current.save(inputKey, submission.draft, creator)) {
@@ -594,7 +595,14 @@ export function useSessionController({
       sessionDrafts.current.save(PLUGIN_CREATION_DRAFT, initial, true)
       if (creating && !submission.draft) submission.setDraft(initial)
     }
+    if (next) setTeamMode(false)
     setCreator(next)
+    return true
+  }
+  const chooseTeamMode = (next: boolean): boolean => {
+    if (submission.sending || submission.pending) return false
+    if (next && creator) setCreator(false)
+    setTeamMode(next)
     return true
   }
   released.current = attachmentDraft.markReleased
@@ -695,6 +703,26 @@ export function useSessionController({
       attachmentDraft.clear()
       setFileMentions([])
     }
+  }
+  const sendSplitDraft = async (acceptance?: string): Promise<boolean> => {
+    if (inputId === null) return false
+    if (active && ((!attachmentFollowUp && attachmentDraft.items.length > 0) || heldFileRefs)) {
+      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn)
+      return false
+    }
+    if (!(await settingsLanded(inputId))) return false
+    const ids = await attachmentDraft.wait()
+    if (!ids || !(await settingsLanded(inputId))) return false
+    clearUnverified(inputId)
+    const followUp = active ? (canQueue ? 'queue' : undefined) : undefined
+    const ok = await submission.submit(undefined, undefined, followUp, ids, mentionChoice.refs, false, {
+      ...(acceptance ? { acceptance } : {}),
+    })
+    if (ok) {
+      attachmentDraft.clear()
+      setFileMentions([])
+    }
+    return ok
   }
   const [abandoning, setAbandoning] = useState(false)
   const retryDraft = async () => {
@@ -964,7 +992,10 @@ export function useSessionController({
     } else if (intent?.appendDraft) {
       submission.setDraft(previous => joinDraft(previous, intent.appendDraft))
     }
-    if (intent && id === null) setCreator(false)
+    if (intent && id === null) {
+      setCreator(false)
+      setTeamMode(false)
+    }
     if (intent?.consumeDraft) setFileMentions([])
     setQueuedRetry(null)
     onBeforeSelect(id)
@@ -1856,6 +1887,8 @@ export function useSessionController({
     creatorBlocked,
     creatorBlockedReason,
     chooseCreator,
+    teamMode,
+    chooseTeamMode,
     sessionInput: {
       draft: inputTarget === 'new' ? sessionDrafts.current.read(selectedId ?? NEW_SESSION_DRAFT, privateVisible) : submission.draft,
       attachments: sessionAttachments,
@@ -1973,6 +2006,7 @@ export function useSessionController({
     setSubmissionDraft,
     mentionChoice,
     sendDraft,
+    sendSplitDraft,
     sendTeamPrompt,
     retryDraft,
     abandonPending,

@@ -451,6 +451,10 @@ export interface PendingSubmission {
   queue?: true
   /** This session's team panel asked the Harness to delegate this turn. */
   teamRequest?: true
+  /** This turn asks the session's agent to propose a team split (`propose_todos`) with an execution-side guide. */
+  teamSplit?: true
+  /** Optional acceptance criteria (`验收要求`) paired with `teamSplit`. */
+  acceptance?: string
   /** Into the running turn when its harness takes that, queued otherwise. */
   steer?: true
   /** This turn starts a new context in the session. */
@@ -561,6 +565,8 @@ export function readPending(key: string): PendingSubmission | null {
     if (item.model !== undefined && modelRef(item.model) === undefined) return null
     if (item.queue !== undefined && item.queue !== true) return null
     if (item.teamRequest !== undefined && (item.teamRequest !== true || typeof item.sessionId !== 'string' || item.steer)) return null
+    if (item.teamSplit !== undefined && (item.teamSplit !== true || typeof item.sessionId !== 'string' || item.steer)) return null
+    if (item.acceptance !== undefined && (typeof item.acceptance !== 'string' || item.teamSplit !== true)) return null
     if (item.stay !== undefined && (item.stay !== true || item.sessionId !== undefined)) return null
     if (item.steer !== undefined && item.steer !== true) return null
     if (item.resent !== undefined && (item.resent !== true || typeof item.sessionId !== 'string')) return null
@@ -608,6 +614,8 @@ export function readPending(key: string): PendingSubmission | null {
       ...(model ? { model } : {}),
       ...(item.queue === true ? { queue: true as const } : {}),
       ...(item.teamRequest === true ? { teamRequest: true } : {}),
+      ...(item.teamSplit === true ? { teamSplit: true as const } : {}),
+      ...(typeof item.acceptance === 'string' && item.teamSplit === true ? { acceptance: item.acceptance } : {}),
       ...(item.stay === true ? { stay: true as const } : {}),
       ...(item.steer === true ? { steer: true as const } : {}),
       ...(item.resent === true ? { resent: true as const } : {}),
@@ -657,6 +665,8 @@ export function submissionRequest(submission: PendingSubmission): { path: string
         ...(model ? { model } : {}),
         ...(submission.queue ? { queue: true } : {}),
         ...(submission.teamRequest ? { teamRequest: true } : {}),
+        ...(submission.teamSplit ? { teamSplit: true } : {}),
+        ...(submission.acceptance ? { acceptance: submission.acceptance } : {}),
         ...(submission.steer ? { steer: true } : {}),
         ...(submission.freshContext ? { freshContext: true } : {}),
         ...attachments,

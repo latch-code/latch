@@ -437,6 +437,8 @@ interface Run {
   prompt: string
   /** Host-proven current user text, before file references, seed and brief; absent after unproven SDK input. */
   userText?: string
+  /** Host execution-side guide for this turn only. */
+  turnGuide?: string
   attachments?: AttachmentRef[]
   sensitiveOutput?: boolean
   imageCount?: number
@@ -2977,6 +2979,8 @@ export class AgentRuntime implements Bridge {
       ...(Array.isArray(input.folders) && input.folders.length > 1 ? { folders: input.folders.map(({ id, path }) => ({ id, path })) } : {}),
       ...(input.fork ? { fork: forkKey(input.fork) } : {}),
       ...(input.seed ? { seed: digest(input.seed) } : {}),
+      ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
     })
@@ -3023,6 +3027,8 @@ export class AgentRuntime implements Bridge {
       ...(scope && scope.folders.length > 1 ? { folders: (input.folders ?? []).map(({ id, path }) => ({ id, path })) } : {}),
       ...(input.fork ? { fork: forkKey(input.fork) } : {}),
       ...(input.seed ? { seed: digest(input.seed) } : {}),
+      ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
     })
@@ -3091,6 +3097,8 @@ export class AgentRuntime implements Bridge {
       ...(route ? { route } : {}),
       ...(fork ? { fork } : {}),
       ...(input.seed ? { seed: input.seed } : {}),
+      ...(input.turnGuide ? { turnGuide: input.turnGuide } : {}),
+      ...(input.teamLeadWait ? { teamLeadWait: true as const } : {}),
       ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
       ...(input.workProposals && this.options.proposeWork ? { workProposals: true as const } : {}),
     }
@@ -3141,6 +3149,8 @@ export class AgentRuntime implements Bridge {
     route?: ModelRoute
     fork?: NonNullable<AcpRecord['fork']>
     seed?: string
+    turnGuide?: string
+    teamLeadWait?: true
     /** The Host lets this session's agent propose for the board (`CreateTaskInput.workProposals`). */
     workProposals?: true
     pluginCreation?: true
@@ -3156,8 +3166,79 @@ export class AgentRuntime implements Bridge {
     }
     if (agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals)
       await writeSessionSkills(skillsDirectory(this.options.dataDir, sessionId), agentContext?.skillBodies ?? [])
+    if (create.teamLeadWait) {
+      const at = this.now()
+      this.state.tasks[sessionId] = {
+        summary: {
+          id: sessionId,
+          title: create.title ?? (promptTitle(prompt) || attachments?.[0]?.name || '附件').slice(0, 80),
+          status: 'idle',
+          updatedAt: at,
+          createdAt: at,
+          cwd,
+          mode: 'agent',
+          ...(scope
+            ? { workspaceId: scope.workspaceId, folders: scope.folders.map(({ id, path }) => ({ id, path })), folderAccess: 'all' as const }
+            : {}),
+          ...(agentContext?.agent ? { agent: agentContext.agent } : {}),
+          ...(agentContext && !agentContext.agent ? { agentPrivate: true as const } : {}),
+          ...(route ? { modelRoute: routeSummary(route) } : {}),
+        },
+        messages: [
+          {
+            id: randomUUID(),
+            role: 'user',
+            text: prompt,
+            requestId: create.requestId,
+            createdAt: at,
+            ...(attachments?.length ? { attachments } : {}),
+            ...(fileRefs.length ? { fileRefs } : {}),
+          },
+        ],
+        revision: 1,
+        acp: {
+          cwd,
+          commandContext: create.commandContext,
+          turnSeq: 0,
+          launchHash: launch.hash,
+          definitionHash: launch.definitionHash,
+          ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
+          ...(this.selection.profile ? { profilePresetId: this.selection.profile.presetId } : {}),
+          ...(scope?.passed ? { folders: [...scope.passed.paths], folderVia: scope.passed.via } : {}),
+          ...(agentContext?.skillBodies?.length ? { skills: true as const } : {}),
+          ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
+          ...(create.workProposals ? { workProposals: true as const } : {}),
+          ...(agentContext?.unattended ? { unattended: true as const } : {}),
+          ...(agentContext?.brief ? { brief: agentContext.brief } : {}),
+          ...(agentContext?.note ? { note: agentContext.note } : {}),
+          ...(startConfig ? { startConfig } : {}),
+          ...(this.startLaunchThinking(startConfig, route?.model)
+            ? { launchThinking: this.startLaunchThinking(startConfig, route?.model)! }
+            : {}),
+          ...(route ? { route } : {}),
+          leadContext: context,
+          ...(attachments?.length ? { leadAttachments: attachments } : {}),
+        },
+      }
+      this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
+      this.tools.set(sessionId, { seq: 0, calls: new Map() })
+      this.mark()
+      this.notify(sessionId)
+      try {
+        await this.flush()
+      } catch (error) {
+        delete this.state.tasks[sessionId]
+        delete this.state.receipts[create.key]
+        this.tools.delete(sessionId)
+        this.mark()
+        throw error
+      }
+      this.scheduleIdle(sessionId)
+      return { sessionId }
+    }
     create.authorizeConsultation?.()
     const run = this.reserve(sessionId, 1, context, create.userText)
+    if (create.turnGuide) run.turnGuide = create.turnGuide
     if (create.authorizeConsultation) {
       run.authorizeConsultation = create.authorizeConsultation
       run.recordConsultationGuard = create.recordConsultationGuard
@@ -3311,7 +3392,7 @@ export class AgentRuntime implements Bridge {
     const fresh = options.freshContext === true
     // The new context joins the hash only when asked, so receipts written before it existed still match.
     const payloadHash = digest(
-      attachments.length || fileRefs.length || fresh || options.teamRequest || options.consultation
+      attachments.length || fileRefs.length || fresh || options.teamRequest || options.consultation || options.turnGuide
         ? {
             prompt,
             ...(options.consultation ? { consultation: true } : {}),
@@ -3320,6 +3401,7 @@ export class AgentRuntime implements Bridge {
             ...(fileRefs.length ? { fileRefs } : {}),
             ...(fresh ? { freshContext: true } : {}),
             ...(options.teamRequest ? { teamRequest: true } : {}),
+            ...(options.turnGuide ? { turnGuide: digest(options.turnGuide) } : {}),
           }
         : options.model
           ? { prompt, model: options.model }
@@ -3375,12 +3457,15 @@ export class AgentRuntime implements Bridge {
     }
     // A seeded session's first message carries its seed: sending it is what sends the seed.
     const seed = fresh ? '' : (task.acp.seed ?? '')
-    context = seed + context
+    const waitingLead = fresh ? undefined : task.acp.leadContext
+    const leadAttachments = fresh ? undefined : task.acp.leadAttachments
+    context = seed + (waitingLead ? `用户开始团队时的总任务：\n${waitingLead}\n\n` : '') + context
     options.authorizeConsultation?.()
     const run = this.reserve(sessionId, task.acp.turnSeq + 1, context, userText)
+    if (options.turnGuide) run.turnGuide = options.turnGuide
     run.authorizeConsultation = options.authorizeConsultation
     if (options.consultation) run.recordConsultationGuard = options.recordConsultationGuard
-    run.attachments = attachments
+    run.attachments = leadAttachments?.length ? [...leadAttachments, ...attachments] : attachments
     // Shown as starting from now on (`preparing`), while the process starts.
     this.notify(sessionId)
     const promise = (async () => {
@@ -3415,6 +3500,8 @@ export class AgentRuntime implements Bridge {
         const freshContext = current.acp.contextCleared === true
         delete current.acp.contextCleared
         delete current.acp.seed
+        delete current.acp.leadContext
+        delete current.acp.leadAttachments
         // With the turn's own record: nothing between can clear it, and it marks no other turn.
         if (options.outsideContent) current.acp.outsideRead = true
         current.messages.push({
@@ -6126,7 +6213,8 @@ export class AgentRuntime implements Bridge {
         block ? [{ type: 'text', text: block.segments.map(segment => segment.text).join('\n') }] : [],
       )
       if (task.acp.pluginCreation && !nativeCommand) lead.push({ type: 'text', text: PLUGIN_CREATION_GUIDE })
-      const blocks = lead.length ? [...lead, ...content] : content
+      const tail = run.turnGuide && !nativeCommand ? [{ type: 'text' as const, text: `\n\n${run.turnGuide}` }] : []
+      const blocks = lead.length || tail.length ? [...lead, ...content, ...tail] : content
       if (run.cancelRequested) {
         status = 'cancelled'
         return

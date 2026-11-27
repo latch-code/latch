@@ -129,6 +129,8 @@ export type ChangeRoutes = RouteModule & {
    * record cannot say.
    */
   changed(sessionId: string): Promise<boolean>
+  /** Host-computed file and line counts from the session's Git snapshot; undefined when unavailable. */
+  sessionTotals(sessionId: string): Promise<{ files: number; added: number; removed: number } | undefined>
 }
 
 export function createChangeRoutes(context: RouteContext): ChangeRoutes {
@@ -540,5 +542,16 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     }
   }
 
-  return { route, features: () => ({ changes: true }), edits, sessionFiles, changed }
+  async function sessionTotals(sessionId: string): Promise<{ files: number; added: number; removed: number } | undefined> {
+    try {
+      await settling.get(sessionId)
+      const { session } = await sessionOf(sessionId)
+      const { totals } = await (await engine()).list({ session, scope: 'session' })
+      return { files: totals.files, added: totals.add, removed: totals.del }
+    } catch {
+      return undefined
+    }
+  }
+
+  return { route, features: () => ({ changes: true }), edits, sessionFiles, changed, sessionTotals }
 }

@@ -5173,6 +5173,148 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
     expect(result.ends).toEqual(['members', 'you', 'pending', 'stopping', 'returned', 'kept'])
     expect(result.words).toEqual(['等成员', '等你处理', '正在停止…', '结果待发', '已交回', '留在这里'])
+
+    const heldTeam = team('h', '2026-11-01T11:00:00Z', {
+      messageId: 'm_b1',
+      acceptance: '所有单测通过',
+      members: [member('nine', '己', 'cancelled', { held: true, diff: { files: 2, added: 18, removed: 4 } }), member('ten', '庚', 'done')],
+    })
+    const controlResult = await invoke({
+      operation: 'phoneTeamGraph',
+      teams: [heldTeam],
+      session: 'ses_lead',
+      newest: heldTeam.id,
+      placements: [],
+      ends: [{ state: 'running', members: ['cancelled', 'done'], held: true }],
+      controls: true,
+    })
+    expect(controlResult.ends).toEqual(['you'])
+    expect(controlResult.cards).toEqual([
+      expect.objectContaining({
+        id: heldTeam.id,
+        end: '等你处理',
+        endCount: '2/2',
+        members: ['己 cancelled waiting said - ses_nine', '庚 done done said - ses_ten'],
+      }),
+    ])
+    const validTeam = 'tem_aaaaaaaaaaaaaaaaaaaaaa'
+    const validItem = 'itm_bbbbbbbbbbbbbbbbbbbbbb'
+    expect(controlResult.controls).toEqual([
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/stop`,
+        action: 'stopTeam',
+        words: '结束团队的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { requestId: '<id>' },
+      },
+      {
+        method: 'PATCH',
+        path: `/link/api/teams/${validTeam}`,
+        action: 'dispatch',
+        words: '派活开关的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { agentDispatch: true, requestId: '<id>' },
+      },
+      {
+        method: 'PATCH',
+        path: `/link/api/teams/${validTeam}`,
+        action: 'acceptance',
+        words: '验收要求的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { acceptance: '跑通全量测试', requestId: '<id>' },
+      },
+      {
+        method: 'PATCH',
+        path: `/link/api/teams/${validTeam}`,
+        action: 'acceptance',
+        words: '验收要求的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { acceptance: null, requestId: '<id>' },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/hold`,
+        action: 'holdAll',
+        words: '停下成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { requestId: '<id>' },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/resume`,
+        action: 'resumeAll',
+        words: '继续成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { prompts: [{ itemId: validItem, prompt: '先查日志' }], requestId: '<id>' },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/rounds`,
+        action: 'round',
+        words: '派给团队成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { requestId: '<id>', sends: [{ itemId: validItem, prompt: '再核对一遍' }] },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/members`,
+        action: 'addMember',
+        words: '加成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: {
+          requestId: '<id>',
+          tasks: [{ harnessId: 'codex', prompt: '查网关超时\n看上游连接池', title: '查网关超时' }],
+        },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/members/${validItem}`,
+        action: 'stopMember',
+        words: '停下成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { op: 'stop', requestId: '<id>' },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/members/${validItem}`,
+        action: 'continueMember',
+        words: '继续成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { op: 'continue', prompt: '改看缓存', requestId: '<id>' },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/members/${validItem}`,
+        action: 'steerMember',
+        words: '发给成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { delivery: 'steer', op: 'steer', prompt: '补查幂等', requestId: '<id>' },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/members/${validItem}`,
+        action: 'releaseMember',
+        words: '放行成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { op: 'release', requestId: '<id>' },
+      },
+      'refused',
+      'refused',
+      'refused',
+    ])
   })
   it('reads 额度与用量 as the desktop does: windows, pace, balance, failures, silent Harnesses and usage totals', async () => {
     const now = Date.parse('2026-11-19T12:00:00.000Z')

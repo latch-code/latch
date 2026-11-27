@@ -1,0 +1,510 @@
+import { useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  canPropose,
+  readsProjectFiles,
+  type HostCatalog,
+  type PromptTemplate,
+  type SessionCommand,
+  type SessionSkill,
+} from '@latch/protocol'
+import { Button, Collapse, ICON_STROKE, InlineNotice, SegmentedControl, SendGlyph, Spinner, Swap, Tooltip } from '@latch/ui'
+import { AttachmentButton, AttachmentDrafts, dropAttachments, pasteAttachments } from '../composer/AttachmentDrafts.tsx'
+import { ComposerControl } from '../composer/ComposerControl.tsx'
+import { ComposerPermission } from '../composer/ComposerPermission.tsx'
+import { readOnSelect, readsOnPermission, useReading } from '../composer/harnessCatalogue.tsx'
+import { DraftHarnessControl } from '../composer/ModelControl.tsx'
+import { DraftModelControl } from '../composer/ModelPanel.tsx'
+import { draftPermission, draftRead } from '../composer/permission.ts'
+import { PromptEditor, type PromptInput } from '../composer/PromptEditor.tsx'
+import { promptLengthError } from '../composer/promptLength.ts'
+import { SlashCommands, useSlashCommands } from '../composer/SlashCommands.tsx'
+import {
+  draftConfig,
+  draftStart,
+  findHarness,
+  harnessName,
+  readChoice,
+  resolveChoice,
+  startChoices,
+  withLadderMode,
+  type ComposerChoice,
+} from '../composerChoice.ts'
+import { CONNECTION_COPY } from '../core/hostState.ts'
+import { computerName } from '../core/securityCopy.ts'
+import { primarySendKeys } from '../workbenchShortcuts.ts'
+import { useFileMentions } from '../hooks/useFileMentions.tsx'
+import type { ShellState } from '../shell/useShellLayout.tsx'
+import { TEAM_COPY } from './copy.ts'
+import { autoPickHarnesses, memberChoice, memberStart, withPick } from './memberModel.ts'
+import { acceptanceTooLong, nextHarness, tasksOf, type TeamRow, type TeamSplitWay } from './model.ts'
+import { draftKey, useRememberedLeadHarness, useTeamAcceptanceDraft, useTeamCreate, useTeamDraft, useTeamSplitWay } from './start.ts'
+import { AcceptanceField, makeTeamRow, TeamMemberList } from './TeamMemberList.tsx'
+
+export function TeamStartComposer({
+  shell,
+  catalog,
+  below,
+  over,
+  commands,
+  skills,
+  skillsTruncated,
+  templates,
+}: {
+  shell: ShellState
+  catalog: HostCatalog
+  below?: ReactNode
+  over?: ReactNode
+  commands?: readonly SessionCommand[] | undefined
+  skills?: readonly SessionSkill[] | undefined
+  skillsTruncated?: boolean | undefined
+  templates?: readonly PromptTemplate[] | undefined
+}) {
+  const {
+    access,
+    owner,
+    choice,
+    submission,
+    setSubmissionDraft,
+    attachmentDraft,
+    mentionChoice,
+    openSettings,
+    manageProviders,
+    refresh,
+    choose,
+    preferences,
+    coarse,
+    newChoicesLocked,
+  } = shell
+  const deviceId = shell.snapshot.device.id
+  const key = draftKey(deviceId, 'home:team')
+  const [rememberedLeadId, rememberLeadId] = useRememberedLeadHarness(deviceId)
+  const [leadPatch, setLeadPatch] = useState<Partial<ComposerChoice>>({})
+
+  const ready = useMemo(() => autoPickHarnesses(catalog), [catalog])
+  const leadHarness = rememberedLeadId ? findHarness(catalog, rememberedLeadId) : undefined
+  const validLeadId = leadHarness ? leadHarness.id : undefined
+
+  const rememberedChoice = useMemo(() => readChoice(deviceId), [deviceId])
+  const resolvedLeadChoice = useMemo<ComposerChoice>(() => {
+    if (!validLeadId) {
+      return {
+        mode: 'agent',
+        ...(choice.workspaceId ? { workspaceId: choice.workspaceId } : {}),
+        ...(choice.projectSkipped ? { projectSkipped: true } : {}),
+      }
+    }
+    const base = resolveChoice(
+      catalog,
+      draftStart(
+        catalog,
+        {
+          ...rememberedChoice,
+          ...(choice.workspaceId ? { workspaceId: choice.workspaceId } : {}),
+        },
+        { harnessId: validLeadId },
+        access,
+      ),
+    )
+    return resolveChoice(catalog, {
+      ...base,
+      ...leadPatch,
+      harnessId: validLeadId,
+      mode: 'agent',
+      ...(choice.workspaceId ? { workspaceId: choice.workspaceId } : {}),
+    })
+  }, [validLeadId, catalog, rememberedChoice, choice.workspaceId, choice.projectSkipped, access, leadPatch])
+
+  const updateLeadChoice = (patch: Partial<ComposerChoice>) => {
+    if (patch.harnessId) {
+      rememberLeadId(patch.harnessId)
+      setLeadPatch({})
+      return
+    }
+    setLeadPatch(prev => ({ ...prev, ...patch }))
+  }
+
+  const [acceptance, setAcceptance] = useTeamAcceptanceDraft(key)
+  const [pickedWay, setWay] = useTeamSplitWay(key, 'agent')
+  const splitSupported = !leadHarness || canPropose(leadHarness)
+  const splitWay: TeamSplitWay = splitSupported ? pickedWay : 'manual'
+
+  const [rows, setRows] = useTeamDraft(key, () => {
+    const first = makeTeamRow(nextHarness([], ready, validLeadId))
+    return [first, makeTeamRow(nextHarness([first], ready, validLeadId))]
+  })
+  const { status, create, forget } = useTeamCreate(key, refresh)
+
+  const place = { projectId: choice.workspaceId, access }
+  const memberTasks = useMemo(
+    () =>
+      tasksOf(rows, row => {
+        const base = row.harnessId ? memberChoice(catalog, rememberedChoice, row.harnessId, place) : undefined
+        return memberStart(catalog, base && withPick(catalog, base, row.pick))
+      }),
+    [rows, catalog, rememberedChoice, choice.workspaceId, access],
+  )
+
+  const draftReading = useReading(leadHarness)
+  const leadPermission = useMemo(
+    () =>
+      leadHarness
+        ? draftPermission(
+            leadHarness,
+            'agent',
+            withLadderMode(leadHarness, draftConfig(leadHarness, resolvedLeadChoice.config)?.config, resolvedLeadChoice.config),
+            draftRead(leadHarness, access, draftReading),
+            access.scopes,
+          )
+        : undefined,
+    [leadHarness, resolvedLeadChoice.config, access, draftReading],
+  )
+
+  const offline = shell.connection === 'offline'
+  const sending = status.state === 'sending'
+  const unknown = status.state === 'unknown'
+  const locked = sending || unknown || newChoicesLocked || attachmentDraft?.preparing === true
+  const promptText = submission.draft.trim()
+  const lengthError = promptLengthError(submission.draft)
+  const acceptOver = acceptanceTooLong(acceptance)
+
+  const blockReason = offline
+    ? CONNECTION_COPY.offline
+    : !validLeadId
+      ? TEAM_COPY.pickLeadFirst
+      : acceptOver
+        ? TEAM_COPY.acceptanceTooLong
+        : lengthError
+          ? lengthError
+          : splitWay === 'agent'
+            ? !promptText && !attachmentDraft?.items.length
+              ? TEAM_COPY.writeLeadFirst
+              : undefined
+            : !memberTasks
+              ? TEAM_COPY.writeFirst
+              : undefined
+  const sendable = !locked && blockReason === undefined
+
+  const submit = async () => {
+    if (!sendable && !unknown) return
+    if (!validLeadId && !unknown) return
+    const attachmentIds = attachmentDraft?.items.length ? await attachmentDraft.wait() : []
+    if (attachmentDraft?.items.length && !attachmentIds) return
+    const leadChoices = validLeadId ? startChoices(catalog, resolvedLeadChoice) : {}
+    const leadPrompt = promptText || (splitWay === 'manual' && memberTasks ? memberTasks.map(t => t.title).join('；') : '')
+    const answer = await create({
+      lead: {
+        prompt: leadPrompt,
+        harnessId: validLeadId ?? '',
+        ...(choice.workspaceId ? { workspaceId: choice.workspaceId } : {}),
+        mode: 'agent',
+        ...leadChoices,
+        ...(submission.worktree ? { worktree: submission.worktree.from === 'head' ? true : submission.worktree } : {}),
+        ...(mentionChoice.refs.length ? { fileRefs: mentionChoice.refs } : {}),
+        ...(attachmentIds?.length ? { attachmentIds } : {}),
+      },
+      ...(acceptance.trim() ? { acceptance: acceptance.trim() } : {}),
+      ...(promptText ? { goal: promptText } : {}),
+      ...(splitWay === 'manual' && memberTasks ? { tasks: memberTasks } : {}),
+    })
+    if (!answer) return
+    attachmentDraft?.clear()
+    setAcceptance(undefined)
+    if (splitWay === 'manual') setRows(undefined)
+    shell.chooseTeamMode(false)
+    choose(answer.leadSessionId, undefined, { consumeDraft: { inputId: null, text: submission.draft } })
+  }
+
+  const formRef = useRef<HTMLFormElement>(null)
+  const mainInputRef = useRef<PromptInput>(null)
+  const [completion, setCompletion] = useState<{ draft: string; at: number | null }>()
+  const completionCaret = completion?.draft === submission.draft ? completion.at : null
+  const editMainDraft = (value: string, selection?: { start: number; end: number }) => {
+    const input = mainInputRef.current
+    if (input && !input.disabled) input.edit(value, selection)
+    else setSubmissionDraft(value)
+  }
+  const mentions = useFileMentions(submission.draft, completionCaret, editMainDraft, mainInputRef, mentionChoice, formRef)
+  const slash = useSlashCommands({
+    draft: submission.draft,
+    caret: completionCaret,
+    commands,
+    skills,
+    skillsTruncated,
+    templates,
+    enabled: !locked,
+    historyScope: { deviceId, ...(validLeadId ? { harnessId: validLeadId } : {}) },
+    onDraft: (value, selection) => {
+      editMainDraft(value, selection)
+      mainInputRef.current?.focus({ preventScroll: true })
+    },
+  })
+
+  const computer = access.local ? undefined : computerName(shell.snapshot.hostName)
+  const manageEngines = owner ? () => openSettings('engines') : undefined
+  const shortcut = primarySendKeys(preferences.sendKey, coarse)
+  const completionScope = useMemo(
+    () => ({
+      workspaceId: choice.workspaceId ?? catalog.defaults.workspaceId,
+      dataScope: shell.snapshot.device.dataScope,
+      commands,
+      skills,
+      skillsTruncated,
+      templates,
+      deviceId,
+    }),
+    [
+      choice.workspaceId,
+      catalog.defaults.workspaceId,
+      shell.snapshot.device.dataScope,
+      commands,
+      skills,
+      skillsTruncated,
+      templates,
+      deviceId,
+    ],
+  )
+
+  return (
+    <div className="composer-stack composer-new team-start-stack">
+      {over}
+      <form
+        ref={formRef}
+        className="composer team-start-box"
+        onSubmit={event => {
+          event.preventDefault()
+          void submit()
+        }}
+        onDragOver={event => {
+          if (attachmentDraft && [...(event.dataTransfer?.types ?? [])].includes('Files')) event.preventDefault()
+        }}
+        onDrop={event => {
+          if (attachmentDraft) dropAttachments(event, attachmentDraft)
+        }}>
+        <div className="team-start-head">
+          <div className="team-start-lead-row">
+            <span className="team-start-lead-label">{TEAM_COPY.lead}</span>
+            <ComposerControl name="harness">
+              <DraftHarnessControl
+                catalog={catalog}
+                choice={resolvedLeadChoice}
+                onChoice={updateLeadChoice}
+                access={access}
+                disabled={locked}
+                onManage={manageEngines}
+                onAdded={agent => {
+                  rememberLeadId(agent.id)
+                  setLeadPatch({})
+                  void refresh()
+                }}
+                onRead={refresh}
+                computer={computer}
+              />
+            </ComposerControl>
+            <ComposerControl name="model">
+              <DraftModelControl
+                chooseAccount
+                withLevel
+                catalog={catalog}
+                choice={resolvedLeadChoice}
+                onChoice={updateLeadChoice}
+                access={access}
+                disabled={locked || !validLeadId}
+                onManageModels={manageProviders}
+                onProvidersChanged={() => {
+                  void refresh()
+                }}
+                onRead={refresh}
+                computer={computer}
+              />
+            </ComposerControl>
+            <ComposerControl name="permission">
+              <ComposerPermission
+                permission={
+                  leadPermission && validLeadId
+                    ? {
+                        view: leadPermission,
+                        onChoose: value => {
+                          if (leadPermission.option)
+                            updateLeadChoice({ config: { ...resolvedLeadChoice.config, [leadPermission.option.id]: value } })
+                        },
+                        ...(!locked
+                          ? {
+                              onOpen: () => {
+                                if (readsOnPermission(leadHarness, access)) readOnSelect(leadHarness, refresh)
+                              },
+                            }
+                          : {}),
+                      }
+                    : undefined
+                }
+              />
+            </ComposerControl>
+          </div>
+          <AcceptanceField
+            value={acceptance}
+            onChange={setAcceptance}
+            disabled={locked}
+            completion={completionScope}
+            onSubmitKey={() => void submit()}
+          />
+        </div>
+
+        <div className="team-start-main">
+          {!locked && mentions.menu}
+          {!locked && <SlashCommands menu={slash} anchorRef={formRef} />}
+          {attachmentDraft && (
+            <AttachmentDrafts
+              controller={attachmentDraft}
+              locked={locked}
+              onRestore={text => mainInputRef.current?.insertText(text) ?? false}
+            />
+          )}
+          <div className="composer-input team-start-input">
+            <PromptEditor
+              inputRef={mainInputRef}
+              value={submission.draft}
+              onChange={(value, caret) => {
+                setCompletion({ draft: value, at: caret })
+                setSubmissionDraft(value)
+              }}
+              onCaret={(at, value) => setCompletion({ draft: value, at })}
+              catalogue={{ commands, skills }}
+              refs={mentionChoice.refs}
+              attributes={{
+                label: TEAM_COPY.leadTaskLabel,
+                autocomplete: slash.open || mentions.open ? 'list' : undefined,
+                controls: slash.open ? slash.id : mentions.open ? mentions.listId : undefined,
+                activeDescendant:
+                  slash.open && slash.options[slash.active] ? `${slash.id}-${slash.active}` : !slash.open ? mentions.activeId : undefined,
+              }}
+              placeholder={TEAM_COPY.leadTaskPlaceholder}
+              disabled={locked}
+              onKeyDown={event => {
+                if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false
+                if (slash.keydown(event)) return true
+                if (mentions.keydown(event)) return true
+                if (event.key !== 'Enter' || event.altKey || event.shiftKey || (event.metaKey && event.ctrlKey)) return false
+                const explicit = event.metaKey || event.ctrlKey
+                if (!explicit && (coarse || preferences.sendKey !== 'enter' || splitWay === 'manual')) return false
+                event.preventDefault()
+                if (sendable && !event.repeat) void submit()
+                return true
+              }}
+              onPaste={event => {
+                if (!attachmentDraft || !event.clipboardData) return false
+                pasteAttachments(event, attachmentDraft)
+                return event.defaultPrevented
+              }}
+            />
+          </div>
+          <div className="composer-toolbar team-start-toolbar">
+            <div className="composer-toolbar-start">
+              {attachmentDraft && <AttachmentButton controller={attachmentDraft} disabled={locked} />}
+            </div>
+            <div className="composer-toolbar-end team-start-actions">
+              <Tooltip content={!splitSupported && leadHarness ? TEAM_COPY.cannotPropose(harnessName(leadHarness)) : undefined}>
+                <span>
+                  <SegmentedControl<TeamSplitWay>
+                    size="xs"
+                    label={TEAM_COPY.splitHow}
+                    value={splitWay}
+                    disabled={locked}
+                    options={[
+                      {
+                        value: 'agent',
+                        label: TEAM_COPY.letLeadSplit,
+                        disabled: !splitSupported,
+                      },
+                      { value: 'manual', label: TEAM_COPY.manualSplit },
+                    ]}
+                    onValueChange={next => {
+                      if (next === 'agent' && !splitSupported) return
+                      setWay(next)
+                    }}
+                  />
+                </span>
+              </Tooltip>
+              {splitWay === 'manual' ? (
+                <Tooltip content={blockReason} describe={blockReason !== undefined}>
+                  <span>
+                    <Button size="sm" variant="primary" type="submit" disabled={!sendable} loading={sending}>
+                      {TEAM_COPY.start}
+                    </Button>
+                  </span>
+                </Tooltip>
+              ) : (
+                <Tooltip
+                  content={blockReason ?? TEAM_COPY.sendSplit}
+                  shortcut={blockReason === undefined ? shortcut : undefined}
+                  describe={blockReason !== undefined}>
+                  <button
+                    type="submit"
+                    className="send-button"
+                    aria-label={TEAM_COPY.sendSplit}
+                    aria-disabled={!sendable || undefined}
+                    aria-busy={sending || undefined}
+                    onClick={event => {
+                      if (!sendable) event.preventDefault()
+                    }}>
+                    <Swap value={sending ? 'sending' : 'idle'}>
+                      {sending ? (
+                        <Spinner size={14} />
+                      ) : (
+                        <SendGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+                      )}
+                    </Swap>
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <Collapse open={splitWay === 'manual'}>
+          <div className="team-start-members">
+            <TeamMemberList
+              rows={rows}
+              onRows={next => setRows(next)}
+              catalog={catalog}
+              deviceId={deviceId}
+              projectId={choice.workspaceId}
+              leadHarnessId={validLeadId}
+              access={access}
+              locked={locked}
+              refresh={refresh}
+              onManageModels={manageProviders}
+              computer={computer}
+              completion={completionScope}
+              onSubmitKey={() => void submit()}
+            />
+          </div>
+        </Collapse>
+
+        {status.state === 'refused' && (
+          <div className="team-start-notice">
+            <InlineNotice tone="error">{status.reason}</InlineNotice>
+          </div>
+        )}
+        {status.state === 'unknown' && (
+          <div className="team-start-notice">
+            <InlineNotice
+              tone="warn"
+              action={
+                <>
+                  <Button size="xs" variant="ghost" onClick={forget}>
+                    {TEAM_COPY.giveUp}
+                  </Button>
+                  <Button size="xs" variant="outline" onClick={() => void submit()}>
+                    {TEAM_COPY.retry}
+                  </Button>
+                </>
+              }>
+              {status.reason || TEAM_COPY.unanswered}
+            </InlineNotice>
+          </div>
+        )}
+      </form>
+      {below}
+    </div>
+  )
+}

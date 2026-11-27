@@ -7,6 +7,7 @@ import type { SlashAction } from '../composer/slash-options.ts'
 import type { SessionSelectionIntent } from './useSessionController.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { topicOwner } from '../agents/chat.ts'
+import { canStartTeam } from '../teams/model.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -110,6 +111,15 @@ export function composerActions(
       shell.setRoute({ entry: 'sessions' })
       shell.openChangesTab()
     },
+    team: () => {
+      if (selectedId === null) {
+        shell.chooseTeamMode(true)
+        return
+      }
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLButtonElement>('.codex-team-entry')?.click()
+      })
+    },
   }
   const reason: Partial<Record<LatchActionName, string | undefined>> = {
     clear: blocked ?? (shell.active ? COPY.afterTurn : !shell.clearable ? COPY.unsupported : undefined),
@@ -122,6 +132,13 @@ export function composerActions(
     think: locked ?? (!thinking ? COPY.noReasoning : undefined),
     permissions: locked,
     changes: !shell.canViewChanges ? COPY.changesDenied : undefined,
+    team:
+      blocked
+      ?? (!catalog?.features?.teams
+        ? COPY.unsupported
+        : selectedId !== null && (!summary || !canStartTeam(summary, shell.snapshot.teams))
+          ? COPY.locked
+          : undefined),
   }
   return LATCH_ACTIONS.flatMap(action => {
     if (action.name === 'new' && topicOwner(summary)) return []

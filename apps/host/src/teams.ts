@@ -4,11 +4,13 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch/sdk'
 import {
+  LADDER_MODE,
   LISTENER_CLASSES,
   TEAM_LIMITS,
   TEAM_RETURN_ASK,
   TEAM_RETURN_HEADING,
   WORK_ITEM_LIMITS,
+  type HarnessInfo,
   type TeamMember,
   type TeamMemberState,
   type TeamRound,
@@ -31,6 +33,12 @@ const sessionIdText = z.string().min(1).max(256)
 const hex64 = z.string().regex(/^[a-f0-9]{64}$/u)
 const memberState = z.enum(['starting', 'running', 'waiting', 'done', 'failed', 'cancelled', 'unknown', 'unstarted'])
 
+const memberDiffSchema = z.strictObject({
+  files: z.number().int().min(0),
+  added: z.number().int().min(0),
+  removed: z.number().int().min(0),
+})
+
 const memberSchema = z.strictObject({
   itemId: z.string().regex(/^itm_[A-Za-z0-9_-]{22}$/u),
   sessionId: sessionIdText.optional(),
@@ -46,6 +54,9 @@ const memberSchema = z.strictObject({
     .optional(),
   harnessId: z.string().regex(HARNESS_ID),
   state: memberState,
+  held: z.literal(true).optional(),
+  mode: z.string().min(1).max(256).optional(),
+  diff: memberDiffSchema.optional(),
   refusal: z.string().min(1).max(1000).optional(),
   said: z.string().min(1).max(TEAM_SAID_CHARS).optional(),
   /** The end of its last reply, at most `TEAM_LIMITS.resultChars`; `resultCut`: the reply was longer. Never sent to a device. */
@@ -68,6 +79,21 @@ const roundRequestSchema = z.strictObject({
   deviceId: z.string().min(1).max(64),
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
   hash: hex64,
+})
+const opReceiptSchema = z.strictObject({
+  deviceId: z.string().min(1).max(64),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
+  hash: hex64,
+  at: isoTime,
+})
+const createReceiptSchema = z.strictObject({
+  deviceId: z.string().min(1).max(64),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
+  hash: hex64,
+  leadSessionId: sessionIdText,
+  teamId: z.string().regex(TEAM_ID).optional(),
+  private: z.literal(true).optional(),
+  at: isoTime,
 })
 /** A round that has ended, as the record keeps it once a later one is made: who was in it and how each ended. */
 const pastRoundSchema = z.strictObject({
@@ -96,7 +122,12 @@ const teamSchema = z.strictObject({
   goal: z
     .string()
     .min(1)
-    .max(WORK_ITEM_LIMITS.titleChars * 4)
+    .max(TEAM_LIMITS.promptChars * 2)
+    .optional(),
+  acceptance: z
+    .string()
+    .min(1)
+    .max(TEAM_LIMITS.acceptanceChars * 2)
     .optional(),
   /**
    * The device that started it, as a queued message keeps its sender: the members were started as it, and the results go
@@ -139,9 +170,15 @@ const teamSchema = z.strictObject({
    * Cleared when that device is removed or loses `run`, and when the team is stopped.
    */
   dispatch: z.strictObject({ ...actorSchema.shape, at: isoTime }).optional(),
+  /** Person-initiated mid-flight operation receipts, bounded to the most recent ones. */
+  opReceipts: z.array(opReceiptSchema).max(64).optional(),
 })
 const fileSchema = z
-  .strictObject({ version: z.literal(1), teams: z.array(teamSchema).max(TEAM_LIMITS.stored) })
+  .strictObject({
+    version: z.literal(1),
+    teams: z.array(teamSchema).max(TEAM_LIMITS.stored),
+    creates: z.array(createReceiptSchema).max(TEAM_LIMITS.stored).optional(),
+  })
   .superRefine((file, ctx) => {
     if (new Set(file.teams.map(team => team.id)).size !== file.teams.length) ctx.addIssue({ code: 'custom', message: 'duplicate team' })
   })
@@ -149,6 +186,8 @@ const fileSchema = z
 export type TeamRecord = z.infer<typeof teamSchema>
 export type PastRound = z.infer<typeof pastRoundSchema>
 export type TeamMemberRecord = z.infer<typeof memberSchema>
+export type TeamOpReceipt = z.infer<typeof opReceiptSchema>
+export type TeamCreateReceipt = z.infer<typeof createReceiptSchema>
 
 const ENDS: ReadonlySet<TeamMemberState> = new Set(['done', 'failed', 'cancelled', 'unknown', 'unstarted'])
 /** The member is at an end: nothing more is waited for from it. */
@@ -203,7 +242,7 @@ const END_WORDS: Record<TeamMemberState, string> = {
  * would not fit, every reply is cut to the same shorter length.
  */
 export function teamReturnText(
-  team: Pick<TeamRecord, 'members'>,
+  team: Pick<TeamRecord, 'members' | 'goal' | 'acceptance'>,
   harnessName: (harnessId: string) => string,
   withheld: ReadonlySet<string> = new Set(),
 ): string {
@@ -212,14 +251,25 @@ export function teamReturnText(
       // By the name the member goes by, as the lead's agent gave it or the start of its task.
       const head = `【${member.name ?? nameOf(member.title)}】（${harnessName(member.harnessId)}）：${END_WORDS[member.state]}`
       if (member.state === 'unstarted') return `${head}\n${member.refusal ?? '会话没有开始。'}`
-      if (member.state !== 'done') return `${head}\n这个成员没有正常结束，没有可用的结果。`
       if (member.sessionId && withheld.has(member.sessionId)) return `${head}\n它的会话是私有的，结果没有带回，请到它的会话里查看。`
-      if (!member.result) return `${head}\n它没有留下回复。`
+      const diffWords = member.diff
+        ? member.diff.files > 0
+          ? `改动 ${member.diff.files} 个文件，+${member.diff.added} / -${member.diff.removed} 行`
+          : '未改动文件'
+        : undefined
+      const where = member.branch
+        ? `它的改动在分支 ${member.branch} 上，在它自己的工作树里${diffWords ? `（${diffWords}）` : ''}。\n`
+        : member.diff && member.diff.files > 0
+          ? `它${diffWords}。\n`
+          : ''
+      if (member.state !== 'done') return `${head}\n${where}这个成员没有正常结束，没有可用的结果。`
+      if (!member.result) return `${head}\n${where}它没有留下回复。`
       const { result, cut } = resultOf(member.result, limit)
-      const where = member.branch ? `它的改动在分支 ${member.branch} 上，在它自己的工作树里。\n` : ''
       return `${head}\n${where}${cut || member.resultCut ? `${TEAM_CUT_MARK}\n` : ''}${result}`
     })
-    return [TEAM_RETURN_HEADING, ...blocks, TEAM_RETURN_ASK].join('\n\n')
+    const goalBlock = team.goal ? `总任务（用户的话）：\n${team.goal}` : undefined
+    const closing = team.acceptance ? `验收要求（用户的话）：\n${team.acceptance}` : TEAM_RETURN_ASK
+    return [TEAM_RETURN_HEADING, ...(goalBlock ? [goalBlock] : []), ...blocks, closing].join('\n\n')
   }
   let limit: number = TEAM_LIMITS.resultChars
   let text = build(limit)
@@ -228,6 +278,22 @@ export function teamReturnText(
     text = build(limit)
   }
   return text
+}
+
+/** Extracts an explicit permission mode pick from a member's start config, when the person selected one. */
+export function modePickOf(
+  config: ReadonlyArray<{ configId: string; value: string }> | undefined,
+  harness: Pick<HarnessInfo, 'catalogue' | 'capabilities' | 'permission'> | undefined,
+): string | undefined {
+  if (!config?.length) return undefined
+  // By the option's id only: a thinking or model value can share a name with a mode (`auto`, `default`).
+  const found = config.find(
+    pick =>
+      pick.configId === LADDER_MODE
+      || (harness?.capabilities.models.owner === 'latch' && pick.configId === 'mode')
+      || harness?.catalogue?.options.some(option => option.id === pick.configId && option.category === 'mode'),
+  )
+  return found?.value.trim() ? found.value : undefined
 }
 
 /**
@@ -247,8 +313,8 @@ export function checkedName(value: unknown): string | undefined {
   return line ? Array.from(line).slice(0, TEAM_LIMITS.nameChars).join('').trim() : undefined
 }
 
-/** A member as a device reads it; `readable`: it may read the member's session (its ID and what it said). */
-function memberView(member: TeamMemberRecord, readable: boolean): TeamMember {
+/** A member as a device reads it; `readable`: it may read the member's session; `files`: its dataScope sees file diffs. */
+function memberView(member: TeamMemberRecord, readable: boolean, files: boolean): TeamMember {
   return {
     itemId: member.itemId,
     ...(member.sessionId && readable ? { sessionId: member.sessionId } : {}),
@@ -256,6 +322,10 @@ function memberView(member: TeamMemberRecord, readable: boolean): TeamMember {
     name: member.name ?? nameOf(member.title),
     harnessId: member.harnessId,
     state: member.state,
+    ...(member.held ? { held: true as const } : {}),
+    ...(member.mode ? { mode: member.mode } : {}),
+    ...(member.branch && readable ? { branch: member.branch } : {}),
+    ...(member.diff && readable && files ? { diff: { ...member.diff } } : {}),
     ...(member.refusal ? { refusal: member.refusal } : {}),
     ...(member.said && readable ? { said: member.said } : {}),
     ...(member.startedAt ? { startedAt: member.startedAt } : {}),
@@ -324,6 +394,7 @@ export function teamSummary(
   readable: (sessionId: string) => boolean,
   /** Why the lead's agent cannot be let send work now; undefined when it can. */
   dispatchRefusal?: string,
+  filesReadable = true,
 ): TeamSummary {
   return {
     id: team.id,
@@ -331,9 +402,10 @@ export function teamSummary(
     ...(team.messageId ? { messageId: team.messageId } : {}),
     ...(team.proposalId ? { proposalId: team.proposalId } : {}),
     ...(team.goal ? { goal: team.goal } : {}),
+    ...(team.acceptance ? { acceptance: team.acceptance } : {}),
     state: team.state,
     ...(team.kept ? { kept: team.kept } : {}),
-    members: team.members.map(member => memberView(member, member.sessionId === undefined || readable(member.sessionId))),
+    members: team.members.map(member => memberView(member, member.sessionId === undefined || readable(member.sessionId), filesReadable)),
     ...(team.returnedMessageId ? { returnedMessageId: team.returnedMessageId } : {}),
     createdAt: team.createdAt,
     updatedAt: team.updatedAt,
@@ -360,6 +432,7 @@ export class TeamStore {
     private readonly path: string,
     private readonly dir: string,
     private teams: TeamRecord[],
+    private creates: TeamCreateReceipt[],
     private readonly now: () => number,
   ) {
     this.index()
@@ -374,17 +447,52 @@ export class TeamStore {
       if (codeOf(error) !== 'ENOENT') throw error
     }
     let teams: TeamRecord[] = []
+    let creates: TeamCreateReceipt[] = []
     if (text !== undefined)
       try {
-        teams = fileSchema.parse(JSON.parse(text)).teams
+        const parsed = fileSchema.parse(JSON.parse(text))
+        teams = parsed.teams
+        creates = parsed.creates ?? []
       } catch {
         throw new AppError(500, 'config-corrupt', `团队文件 ${path} 无法读取，原文件已保留；请修复或移走后重启`)
       }
-    return new TeamStore(path, join(dataDir, 'work'), teams, options.now ?? Date.now)
+    return new TeamStore(path, join(dataDir, 'work'), teams, creates, options.now ?? Date.now)
   }
 
   list(): readonly TeamRecord[] {
     return this.teams
+  }
+
+  findCreate(deviceId: string, requestId: string): TeamCreateReceipt | undefined {
+    return this.creates.find(entry => entry.deviceId === deviceId && entry.requestId === requestId)
+  }
+
+  recordCreate(entry: Omit<TeamCreateReceipt, 'at'>): Promise<TeamCreateReceipt> {
+    const run = this.queue.then(async () => {
+      const existing = this.creates.find(one => one.deviceId === entry.deviceId && one.requestId === entry.requestId)
+      if (existing) {
+        if (existing.hash !== entry.hash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同内容。')
+        if (entry.teamId && !existing.teamId) {
+          const updated: TeamCreateReceipt = { ...existing, teamId: entry.teamId }
+          const next = this.creates.map(one => (one === existing ? updated : one))
+          await this.writeDisk(this.teams, next)
+          this.creates = next
+          return updated
+        }
+        return existing
+      }
+      const at = new Date(this.now()).toISOString()
+      const record: TeamCreateReceipt = { ...entry, at }
+      const next = [...this.creates, record].slice(-TEAM_LIMITS.stored)
+      await this.writeDisk(this.teams, next)
+      this.creates = next
+      return record
+    })
+    this.queue = run.then(
+      () => {},
+      () => {},
+    )
+    return run
   }
 
   get(id: string): TeamRecord | undefined {
@@ -417,14 +525,7 @@ export class TeamStore {
         if (index < 0) break
         draft.splice(index, 1)
       }
-      const file = { version: 1 as const, teams: draft }
-      if (!fileSchema.safeParse(file).success) throw new AppError(500, 'team-invalid', '团队无法保存：内容不符合格式，没有写入。')
-      try {
-        await mkdir(this.dir, { recursive: true, mode: 0o700 })
-        await writeFileAtomic(this.path, JSON.stringify(file) + '\n', { prefix: '.teams.json.' })
-      } catch {
-        throw new AppError(503, 'team-write-unknown', '团队没有确认保存，请重试同一次操作。')
-      }
+      await this.writeDisk(draft, this.creates)
       this.teams = draft
       this.index()
       return result
@@ -434,6 +535,21 @@ export class TeamStore {
       () => {},
     )
     return run
+  }
+
+  private async writeDisk(teams: TeamRecord[], creates: TeamCreateReceipt[]): Promise<void> {
+    const file = {
+      version: 1 as const,
+      teams,
+      ...(creates.length ? { creates } : {}),
+    }
+    if (!fileSchema.safeParse(file).success) throw new AppError(500, 'team-invalid', '团队无法保存：内容不符合格式，没有写入。')
+    try {
+      await mkdir(this.dir, { recursive: true, mode: 0o700 })
+      await writeFileAtomic(this.path, JSON.stringify(file) + '\n', { prefix: '.teams.json.' })
+    } catch {
+      throw new AppError(503, 'team-write-unknown', '团队没有确认保存，请重试同一次操作。')
+    }
   }
 
   /** One team's change; undefined when it is gone. `change` answers false when nothing changed. */

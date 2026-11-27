@@ -151,7 +151,8 @@ struct PromptComposer: View {
                     if PhonePending.retried(pending, at: draftId.map { .session($0) } ?? .list) {
                         Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending) } else { await model.submit(pending) } } }.font(PhoneTheme.caption).disabled(model.busy || !model.transportReady)
                     }
-                    if pending.teamRound != nil || PhoneQueueControl(pending) != nil, let draftId, PhonePending.kind(pending) == .session(id: draftId) {
+                    if PhoneTeamControl(pending) != nil
+                        || ((pending.teamRound != nil || PhoneQueueControl(pending) != nil) && draftId != nil && PhonePending.kind(pending) == .session(id: draftId!)) {
                         AbandonSessionWrite(pending: pending)
                     }
                     if PhonePending.prompt(pending) != nil, let draftId, PhonePending.kind(pending) == .session(id: draftId) {

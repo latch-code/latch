@@ -45,6 +45,9 @@ export interface ProposingSession {
   private: boolean
   /** The project the session runs in; a proposed 待办 that names none suggests it. */
   projectId?: string
+  /** Proposed from an explicit 「让带队 Agent 拆」 turn, with optional acceptance criteria. */
+  teamSplit?: true
+  acceptance?: string
 }
 
 export interface WorkProposalRouteDeps {
@@ -106,6 +109,7 @@ const shortText = z.string().max(4 * KIB)
 const tagInput = z.array(z.string().max(256)).max(64)
 const todoInput = z.strictObject({
   title: shortText,
+  name: shortText.optional(),
   prompt: z.string().max(WORK_PROPOSAL_LIMITS.promptChars * 2),
   project: z.string().max(256).optional(),
   harness: z.string().max(256).optional(),
@@ -156,6 +160,8 @@ function full(row: WorkProposalRecord, isPrivate: boolean): WorkProposal {
     },
     ...(row.external ? { external: true as const } : {}),
     ...(isPrivate ? { private: true as const } : {}),
+    ...(row.teamSplit ? { teamSplit: true as const } : {}),
+    ...(row.acceptance ? { acceptance: row.acceptance } : {}),
     ...(row.goal ? { goal: row.goal } : {}),
     ...(row.entries
       ? {
@@ -203,7 +209,10 @@ export function proposalSummary(row: WorkProposalRecord, isPrivate: boolean): Wo
 /** A decided entry keeps its state and the 待办 it became, never its text. */
 /** Once nothing of a group is pending, its name goes too: only states and the 待办 it became are kept. */
 function forgetText(row: WorkProposalRecord): void {
-  if (!proposalPending(row)) delete row.goal
+  if (!proposalPending(row)) {
+    delete row.goal
+    delete row.acceptance
+  }
 }
 
 function settle(entry: WorkProposalEntryRecord, state: 'accepted' | 'dismissed', itemId?: string): void {
@@ -383,6 +392,8 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
         },
         external: session.external,
         ...(session.private || (change !== undefined && targetPrivate({ change })) ? { private: true as const } : {}),
+        ...(entry && session.teamSplit ? { teamSplit: true as const } : {}),
+        ...(entry && session.acceptance ? { acceptance: session.acceptance } : {}),
         ...(goal ? { goal } : {}),
         ...(entry ? { entries: [{ key, state: 'pending' as const, ...entry }] } : {}),
         ...(change ? { change } : {}),

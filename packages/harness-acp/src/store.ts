@@ -147,6 +147,9 @@ export interface AcpRecord {
   imported?: { agentSessionId: string; cwd: string }
   /** Text that goes before the first message (`CreateTaskInput.seed`), until a turn has recorded it. */
   seed?: string
+  /** Initial user message context waiting on an idle team lead (`CreateTaskInput.teamLeadWait`), sent on its first real turn. */
+  leadContext?: string
+  leadAttachments?: AttachmentRef[]
   /** Latest session-scoped token total reported for `acpSessionId`, so later turns and native forks subtract what came before. */
   sessionUsage?: TokenUsage
   /** Tokens of `acpSessionId` from before this task (an imported session or a native fork), excluded from `summary.usage`. */
@@ -636,6 +639,8 @@ const stateSchema = z.object({
           .optional(),
         imported: z.object({ agentSessionId: z.string().min(1).max(512), cwd: z.string().min(1).max(4096) }).optional(),
         seed: z.string().max(1_000_000).optional(),
+        leadContext: z.string().max(1_000_000).optional(),
+        leadAttachments: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(8).optional(),
         sessionUsage: usage.optional(),
         sessionOriginUsage: usage.optional(),
         sessionUnmeasuredOrigin: z.literal(true).optional(),

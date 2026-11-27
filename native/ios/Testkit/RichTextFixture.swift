@@ -93,8 +93,49 @@ func phoneTeamGraphFixture(_ input: Data) throws -> [String: Any] {
         PhoneTeamGraph.card(team, newest: team["id"].string == vectors["newest"].string).map { describe($0) as Any } ?? NSNull()
     }
     let ends: [String] = vectors["ends"].array.map { item in
-        PhoneTeamGraph.end(state: item["state"].string ?? "", members: item["members"].array.compactMap(\.string)).rawValue
+        PhoneTeamGraph.end(state: item["state"].string ?? "", members: item["members"].array.compactMap(\.string), held: item["held"].bool).rawValue
     }
     let words = [PhoneTeamGraph.End.members, .you, .stopping, .pending, .returned, .kept].map(PhoneTeamGraph.words)
-    return ["placements": placements, "cards": cards, "ends": ends, "words": words]
+    var output: [String: Any] = ["placements": placements, "cards": cards, "ends": ends, "words": words]
+    if vectors["controls"].bool {
+        let validTeam = "tem_aaaaaaaaaaaaaaaaaaaaaa"
+        let validItem = "itm_bbbbbbbbbbbbbbbbbbbbbb"
+        func inspect(_ make: () throws -> NativePendingWrite) -> Any {
+            guard let write = try? make() else { return "refused" }
+            let control = PhoneTeamControl(write)
+            var body = (try? NativeJSON.decode(write.body)) ?? .null
+            if case var .object(fields) = body {
+                fields["requestId"] = fields["requestId"] == nil ? nil : .string("<id>")
+                body = .object(fields)
+            }
+            let json = (try? JSONSerialization.jsonObject(with: body.encoded(), options: .fragmentsAllowed)) ?? NSNull()
+            return [
+                "method": write.method,
+                "path": write.path,
+                "action": control?.action.rawValue ?? "none",
+                "words": PhonePending.words(write),
+                "confirmed": control?.confirmed(by: .object(["team": .object(["id": .string(validTeam)])])) ?? false,
+                "wrongTeam": control?.confirmed(by: .object(["team": .object(["id": .string("tem_cccccccccccccccccccccc")])])) ?? true,
+                "body": json,
+            ] as [String: Any]
+        }
+        output["controls"] = [
+            inspect { try PhoneTeamControl.stopTeam(validTeam) },
+            inspect { try PhoneTeamControl.setDispatch(validTeam, enabled: true) },
+            inspect { try PhoneTeamControl.setAcceptance(validTeam, acceptance: "  跑通全量测试  ") },
+            inspect { try PhoneTeamControl.setAcceptance(validTeam, acceptance: "   ") },
+            inspect { try PhoneTeamControl.holdAll(validTeam) },
+            inspect { try PhoneTeamControl.resumeAll(validTeam, prompts: [(validItem, "先查日志")]) },
+            inspect { try PhoneTeamControl.sendRound(validTeam, itemId: validItem, prompt: "再核对一遍") },
+            inspect { try PhoneTeamControl.addMember(validTeam, prompt: "查网关超时\n看上游连接池", harnessId: "codex") },
+            inspect { try PhoneTeamControl.stopMember(validTeam, itemId: validItem) },
+            inspect { try PhoneTeamControl.continueMember(validTeam, itemId: validItem, prompt: "改看缓存") },
+            inspect { try PhoneTeamControl.steerMember(validTeam, itemId: validItem, prompt: "补查幂等", delivery: .steer) },
+            inspect { try PhoneTeamControl.releaseMember(validTeam, itemId: validItem) },
+            inspect { try PhoneTeamControl.stopTeam("bad") },
+            inspect { try PhoneTeamControl.sendRound(validTeam, itemId: validItem, prompt: "   ") },
+            inspect { try PhoneTeamControl.setAcceptance(validTeam, acceptance: String(repeating: "a", count: 4001)) },
+        ]
+    }
+    return output
 }

@@ -38,6 +38,8 @@ import { executionBuildRevision } from './execution-build.ts'
 import {
   BUILTIN_DEFAULT_MODE,
   LADDER_MODE,
+  TEAM_LIMITS,
+  teamSplitGuide,
   builtinMode,
   modeScopes,
   type BuiltinMode,
@@ -376,7 +378,15 @@ import {
 import type { HarnessKind } from './harness-trust.ts'
 import { HarnessHub, listSignature, runEndOutline, type HubCreateInput } from './hub.ts'
 import { BoardDelivery, boardPlace, type DeliveryTarget } from './board.ts'
-import { checkedNote, itemIsPrivate, itemSummary, WorkItemStore, type WorkItemRecord, type WorkProposalRecord } from './work-items.ts'
+import {
+  checkedAcceptance,
+  checkedNote,
+  itemIsPrivate,
+  itemSummary,
+  WorkItemStore,
+  type WorkItemRecord,
+  type WorkProposalRecord,
+} from './work-items.ts'
 import { WorkThreadStore } from './work-threads.ts'
 import { TeamStore, type TeamRecord } from './teams.ts'
 import { SessionLifecycle, projectIdOf, type LifecycleBounds, type LifecycleListeners } from './session-lifecycle.ts'
@@ -510,6 +520,11 @@ const promptSchema = z.object({
 /** `steer`: add it to the running turn when the harness takes that, and queue it otherwise. */
 const queuedPromptSchema = promptSchema.extend({
   teamRequest: z.literal(true).optional(),
+  teamSplit: z.literal(true).optional(),
+  acceptance: z
+    .string()
+    .max(TEAM_LIMITS.acceptanceChars * 2)
+    .optional(),
   queue: z.boolean().optional(),
   steer: z.boolean().optional(),
   /** This turn starts a new context: the agent sees none of the earlier messages, which stay in the history. */
@@ -597,6 +612,8 @@ type SessionStart = z.infer<typeof createTaskSchema> & {
   title?: string
   withoutPrivateContext?: true
   seed?: string
+  turnGuide?: string
+  teamLeadWait?: true
   pageStart?: true
   outsideStart?: true
   /** Its first message holds words of a device the Host cannot name (a handoff's user message): no simulator grant. */
@@ -610,6 +627,7 @@ type SessionStart = z.infer<typeof createTaskSchema> & {
 type TurnWriters = {
   coauthors?: readonly string[]
   narrower?: boolean
+  keepMode?: boolean
   agentConsultation?: AgentConsultationMode
   authorizeMention?: () => void
   recordConsultationGuard?: PromptOptions['recordConsultationGuard']
@@ -3632,6 +3650,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** Turns accepted, by session, device and request, with what was sent: see `sendPromptChecked`. */
     const turnReceipts = new TurnReceipts()
     const pendingTurns = new Map<string, { steer: boolean; hash: string; result: Promise<PromptOutcome> }>()
+    /** Explicit 「让带队 Agent 拆」 turns by `requestId`, so `propose_todos` made in that turn carries `teamSplit` and `acceptance`. */
+    const splitTurns = new Map<string, { acceptance?: string }>()
+    function noteSplitTurn(requestId: string, acceptance?: string): void {
+      splitTurns.delete(requestId)
+      splitTurns.set(requestId, { ...(acceptance ? { acceptance } : {}) })
+      while (splitTurns.size > 256) splitTurns.delete(splitTurns.keys().next().value!)
+    }
     /** What a turn's retry must repeat to be the same request. */
     const turnBodyHash = (input: z.infer<typeof queuedPromptSchema>) =>
       sha256Hex(
@@ -3642,6 +3667,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.fileRefs?.length ? { fileRefs: input.fileRefs } : {}),
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.teamRequest ? { teamRequest: true } : {}),
+          ...(input.teamSplit ? { teamSplit: true } : {}),
+          ...(input.acceptance ? { acceptance: input.acceptance } : {}),
           ...(input.queue ? { queue: true } : {}),
           ...(input.steer ? { steer: true } : {}),
         }),
@@ -3977,7 +4004,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         async send(caller, sessionId, input) {
           await sendPrompt(caller, sessionId, queuedPromptSchema.parse(input), false, true)
         },
-        queued: id => promptQueues.view(id).length,
+        queued: id => promptQueues.view(id).length + (promptQueues.pendingIn(id) ? 1 : 0),
         questions: id => questions.view(id).length,
         async cancel(caller, sessionId, runId, res) {
           await cancelTask(caller, sessionId, runId ? { runId } : {}, res)
@@ -3985,15 +4012,35 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         changed: teamChanged,
         // A person's own words go as theirs; the lead's agent's carry no device's grant and are outside content.
         async sendToMember(caller, sessionId, input, how) {
+          let keepMode = false
+          if (how.agent) {
+            const detail = await hub!.detail(sessionId).catch(() => undefined)
+            const expected = detail?.permission?.level === 'L1' ? builtinMode(detail.permission.expectedMode) : undefined
+            keepMode = !expected || modeScopes(expected).every(scope => caller.device.scopes.includes(scope))
+          }
           await sendPrompt(
             caller,
             sessionId,
             queuedPromptSchema.parse(input),
             how.withoutPrivateContext,
             how.outside,
-            how.agent ? { narrower: true } : {},
+            how.agent ? { narrower: true, ...(keepMode ? { keepMode: true } : {}) } : {},
             how.agent,
           )
+        },
+        startLead(req, res, caller, input) {
+          const { turnGuide, teamLeadWait, ...rest } = input
+          return startPersonSession(req, caller, createTaskSchema.parse(rest), res, false, {
+            ...(turnGuide ? { turnGuide } : {}),
+            ...(teamLeadWait ? { teamLeadWait } : {}),
+          })
+        },
+        noteSplitTurn,
+        async deliverToMember(caller, sessionId, input, withoutPrivateContext) {
+          const sent = await sendPrompt(caller, sessionId, queuedPromptSchema.parse(input), withoutPrivateContext)
+          if (sent === 'steered' || sent === 'replayed-steered') return 'steered'
+          if (sent === 'accepted' || sent === 'replayed') return 'accepted'
+          return 'queued'
         },
         dispatchRefusal: teamDispatchRefusal,
         channelRefusal(leadSessionId) {
@@ -4464,6 +4511,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || hub!.unattended(input.sessionId)
         || hub!.outsideStartOf(input.sessionId)
         || (owner !== undefined && customAgents.hasOutsideMemories(owner))
+      const detail = input.todo ? await hub!.detail(input.sessionId).catch(() => undefined) : undefined
+      const turnMessage =
+        detail
+        && (input.messageId
+          ? detail.messages.find(one => one.id === input.messageId)
+          : detail.messages.findLast(one => one.role === 'user' && !one.steered))
+      const split = turnMessage?.requestId ? splitTurns.get(turnMessage.requestId) : undefined
       await workProposalRoutes.intake(
         {
           sessionId: input.sessionId,
@@ -4472,6 +4526,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           external,
           private: hub!.agentPrivate(input.sessionId),
           ...(hub!.projectOf(input.sessionId) ? { projectId: hub!.projectOf(input.sessionId)! } : {}),
+          ...(split ? { teamSplit: true as const, ...(split.acceptance ? { acceptance: split.acceptance } : {}) } : {}),
         },
         { key: input.key, ...(input.todo ? { todo: input.todo } : {}), ...(input.card ? { card: input.card } : {}) },
       )
@@ -10466,7 +10521,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
        * A 待办's start: `privateFrom` makes the session as private as the 待办 it starts from (its 要求 may hold what a
        * private session wrote); `outsideStart` marks its context as holding outside content from its first turn.
        */
-      from: { privateFrom?: string; outsideStart?: boolean } = {},
+      from: { privateFrom?: string; outsideStart?: boolean; turnGuide?: string; teamLeadWait?: true } = {},
     ): Promise<{ sessionId: string }> {
       if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始 Code 会话。')
       if (!input.prompt && !input.forkOf && !input.attachmentIds?.length)
@@ -10479,6 +10534,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(withoutPrivateContext ? { withoutPrivateContext: true as const } : {}),
           ...(from.privateFrom ? { privateFrom: from.privateFrom } : {}),
           ...(from.outsideStart ? { outsideStart: true as const } : {}),
+          ...(from.turnGuide ? { turnGuide: from.turnGuide } : {}),
+          ...(from.teamLeadWait ? { teamLeadWait: true as const } : {}),
         },
         res,
       )
@@ -10812,6 +10869,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         title,
         withoutPrivateContext,
         seed,
+        turnGuide,
+        teamLeadWait,
         pageStart,
         outsideStart,
         withoutDeviceGrant: _grant,
@@ -11141,6 +11200,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(agentConsultation === 'text-only' ? { consultation: true, recordConsultationGuard } : {}),
           // A text rebuild waits for the person's first message, which carries it.
           ...(seed ? { seed } : {}),
+          ...(turnGuide ? { turnGuide } : {}),
+          ...(teamLeadWait ? { teamLeadWait: true as const } : {}),
           ...(fork
             ? input.forkOf?.moved
               ? // The same conversation on another Harness: it keeps its name, and says which Harness it left.
@@ -11305,10 +11366,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ? chosen.folders.map(({ id, path }) => ({ id, path }))
               : [{ id: 'default', path: workspaceRoot }]
         const promptHash = sha256Hex(
-          attachments.length || fileRefs.length || agentContext?.brief || agentContext?.skillBodies || seed || input.pluginCreation
+          attachments.length
+            || fileRefs.length
+            || agentContext?.brief
+            || agentContext?.skillBodies
+            || seed
+            || turnGuide
+            || teamLeadWait
+            || input.pluginCreation
             ? canonicalJson({
                 prompt,
                 ...(seed ? { seed } : {}),
+                ...(turnGuide ? { turnGuide } : {}),
+                ...(teamLeadWait ? { teamLeadWait: true } : {}),
                 ...(input.pluginCreation ? { pluginCreation: true } : {}),
                 // The block goes out with the prompt, so what the record names includes it.
                 ...(agentContext?.brief ? { brief: agentContext.brief } : {}),
@@ -11577,6 +11647,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!agent || selectProfile(agent).profile?.wire !== 'codex')
           throw new AppError(409, 'team-request-unsupported', '这个会话不支持 Codex 原生团队分工。')
       }
+      let splitGuide: string | undefined
+      if (input.teamSplit) {
+        if (input.queue || input.steer || input.teamRequest)
+          throw new AppError(400, 'invalid-input', '团队拆分需要在当前轮结束后单独发送。')
+        if (!input.prompt.trim()) throw new AppError(400, 'invalid-prompt', '请先写下要拆分的任务内容。')
+        const summary = await hub!.summary(id)
+        if (summary.agent || summary.generalChat || summary.personal || summary.automationId)
+          throw new AppError(409, 'team-lead', '只有 Code 会话可以带团队。')
+        if (hub!.pageOriginOf(id)) throw new AppError(409, 'team-lead', '插件页面开始的会话不能带团队。')
+        if (summary.archived) throw new AppError(409, 'team-lead', '会话已归档，先取消归档再组队。')
+        if (teams.memberOf(id)) throw new AppError(409, 'team-lead', '团队的成员不能再带团队。')
+        const harness = hub!.info(summary.harnessId)
+        if (!harness || !canPropose(harness))
+          throw new AppError(
+            409,
+            'team-split-unsupported',
+            `${harness?.capabilities.display.label ?? '这个 Harness'} 不支持提出分工方案，请改用「我来分」。`,
+          )
+        const acceptance = checkedAcceptance(input.acceptance)
+        noteSplitTurn(input.requestId, acceptance)
+        splitGuide = teamSplitGuide(acceptance)
+      }
       if (!input.queue && !input.steer) await healAgentHome(caller, id, input)
       await assertSessionWorkspace(id)
       if (input.model) {
@@ -11713,8 +11805,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...(attachments.length ? { attachments } : {}),
                 ...(input.freshContext ? { freshContext: true as const } : {}),
                 ...(input.teamRequest ? { teamRequest: true } : {}),
+                ...(splitGuide ? { turnGuide: splitGuide } : {}),
                 ...(outsideContent || mentionsConversationReference(input.prompt) ? { outsideContent: true as const } : {}),
                 ...(unattended ? { unattended: true as const } : {}),
+                ...(writers.keepMode ? { keepMode: true as const } : {}),
               },
               authorizeDispatch,
             ),

@@ -5,7 +5,7 @@
  * line over a member's conversation.
  */
 
-/* ---- The panel ---------------------------------------------------------------------------------------------------- */
+/* ---- The panel, start composer & split card ----------------------------------------------------------------------- */
 .team-panel {
   display: grid;
   gap: var(--sp-10);
@@ -15,6 +15,11 @@
 .ui-sheet .team-panel {
   padding: 0;
 }
+.team-member-list-wrap {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
 .team-tasks {
   display: grid;
   gap: var(--sp-8);
@@ -23,6 +28,7 @@
   list-style: none;
 }
 .team-task {
+  position: relative;
   display: grid;
   gap: var(--sp-2);
   min-width: 0;
@@ -30,25 +36,34 @@
   border: 1px solid var(--line);
   border-radius: var(--r-8);
   background: var(--raised);
+  transition: border-color var(--m-micro) var(--e-micro);
 }
 .team-task:focus-within {
   border-color: var(--line-strong);
 }
-.team-task-input.ui-input {
-  display: block;
-  width: 100%;
-  min-height: calc(2 * var(--lh-ui-para) + var(--sp-12));
-  max-height: 160px;
-  padding: var(--sp-6) var(--sp-8);
-  border: 0;
-  border-radius: var(--r-6);
-  background: transparent;
-  box-shadow: none;
-  outline: 0;
-  resize: none;
-  field-sizing: content;
+.team-task[data-invalid] {
+  border-color: color-mix(in srgb, var(--red) 60%, var(--line));
+}
+.team-prompt-box {
+  --prompt-padding: var(--sp-6) var(--sp-8);
+  --prompt-min-height: calc(2 * var(--lh-ui-para) + var(--sp-12));
+  --prompt-max-height: 152px;
+  min-width: 0;
   font-size: var(--fs-ui);
   line-height: var(--lh-ui-para);
+}
+.team-acceptance-editor.team-prompt-box,
+.team-inline-editor.team-prompt-box {
+  --prompt-min-height: calc(var(--lh-ui-para) + var(--sp-12));
+  --prompt-max-height: 120px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface);
+  transition: border-color var(--m-micro) var(--e-micro);
+}
+.team-acceptance-editor.team-prompt-box:focus-within,
+.team-inline-editor.team-prompt-box:focus-within {
+  border-color: var(--line-strong);
 }
 .team-task-foot {
   display: flex;
@@ -56,7 +71,8 @@
   align-items: center;
   gap: var(--sp-2) var(--sp-4);
   min-width: 0;
-  padding-inline: var(--sp-2);
+  padding-inline: var(--sp-4) var(--sp-2);
+  padding-block-end: var(--sp-2);
 }
 .team-harness {
   display: inline-flex;
@@ -65,7 +81,6 @@
   gap: var(--sp-6);
   min-width: 0;
 }
-/* Where a proposal is reviewed: the model of a service the member will use, muted beside its Harness. */
 .team-model {
   min-width: 0;
   overflow: hidden;
@@ -75,10 +90,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A row's model, thinking and speed: the input box's entry, its name giving way first. */
-.team-agent-model {
-  display: flex;
+.team-agent-model,
+.team-member-permission {
+  display: inline-flex;
   flex: 0 1 auto;
+  align-items: center;
   min-width: 0;
   max-width: 100%;
 }
@@ -115,17 +131,13 @@
   line-height: var(--lh-caption);
   font-variant-numeric: tabular-nums;
 }
-/* Codex's own subagents: a row is its words alone, its 移除 in the corner. */
-.team-task {
-  position: relative;
-}
 .team-task-corner {
   position: absolute;
   inset-block-start: var(--sp-4);
   inset-inline-end: var(--sp-4);
 }
-.team-panel[data-mode='codex'] .team-task:has(.team-task-corner) .team-task-input {
-  padding-inline-end: calc(var(--sp-8) + 24px);
+.team-panel[data-mode='codex'] .team-task:has(.team-task-corner) .team-prompt-box {
+  padding-inline-end: var(--sp-24);
 }
 .team-panel-head {
   display: flex;
@@ -137,9 +149,17 @@
 .team-panel-add,
 .team-panel-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-8);
+  min-width: 0;
+}
+.team-panel-add-end {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  margin-inline-start: auto;
   min-width: 0;
 }
 .team-panel-count {
@@ -157,6 +177,222 @@
 }
 .team-panel-ask.ui-button {
   color: var(--muted);
+}
+.team-panel-split-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Start page Team composer & Lead row ---- */
+/* The start page's team panel grows with its members: its scroll area takes the page's height, not the input's 60dvh. */
+.code-home-input:has(.team-start-stack) {
+  max-height: 100%;
+}
+.team-start-box {
+  display: grid;
+  gap: 0;
+  padding: 0;
+}
+.team-start-head {
+  display: grid;
+  gap: var(--sp-4);
+  padding: var(--sp-8) var(--sp-10) var(--sp-6);
+  border-block-end: 1px solid var(--line);
+  background: color-mix(in srgb, var(--band) 55%, transparent);
+  border-start-start-radius: calc(var(--r-16) - 1px);
+  border-start-end-radius: calc(var(--r-16) - 1px);
+}
+.team-start-lead-row,
+.team-panel-lead-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.team-panel-lead-bar {
+  justify-content: space-between;
+  padding-block-end: var(--sp-8);
+  border-block-end: 1px solid var(--line);
+}
+.team-panel-lead-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.team-start-lead-label {
+  flex: none;
+  padding-inline: var(--sp-4) var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: var(--lh-caption);
+}
+.team-panel-readonly-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+  max-width: 200px;
+  padding: var(--sp-2) var(--sp-8);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-panel-readonly-chip.is-muted {
+  color: var(--ink-2);
+  background: transparent;
+}
+.team-panel-readonly-chip[data-amber] {
+  border-color: color-mix(in srgb, var(--amber-icon) 45%, var(--line));
+  color: var(--amber);
+}
+.team-start-main {
+  display: grid;
+  min-width: 0;
+}
+.team-start-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: var(--sp-4) var(--sp-10) var(--sp-10);
+}
+.team-start-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  margin-inline-start: auto;
+}
+.team-start-actions .ui-segmented,
+.team-panel-lead-bar .ui-segmented {
+  grid-auto-columns: auto;
+}
+.team-start-members {
+  padding: var(--sp-10) var(--sp-12) var(--sp-12);
+  border-block-start: 1px solid var(--line);
+}
+.team-start-notice {
+  padding: 0 var(--sp-12) var(--sp-10);
+}
+
+/* ---- Collapsible 验收要求 ---- */
+.team-acceptance {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+.team-acceptance-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  justify-self: start;
+  min-height: 24px;
+  padding: var(--sp-2) var(--sp-6);
+  border: 0;
+  border-radius: var(--r-6);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  cursor: pointer;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro);
+}
+.team-acceptance-toggle:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+.team-acceptance-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.team-acceptance-chevron {
+  width: 12px;
+  transition: transform var(--m-micro) var(--e-micro);
+}
+.team-acceptance[data-open] .team-acceptance-chevron {
+  transform: rotate(90deg);
+}
+.team-acceptance-filled {
+  padding: 0 var(--sp-6);
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.team-acceptance-body {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  padding-block-end: var(--sp-2);
+}
+.team-acceptance-error {
+  margin: 0;
+  color: var(--red);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+/* ---- Inline Split Card (分工卡) ---- */
+.team-split-card {
+  display: grid;
+  gap: var(--sp-10);
+  min-width: 0;
+  margin-block: var(--sp-12);
+  padding: var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--band);
+}
+.team-split-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.team-split-card-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  line-height: var(--lh-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-split-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding-block-start: var(--sp-8);
+  border-block-start: 1px solid var(--line);
+}
+.team-split-card-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
 }
 
 /* ---- The team in its conversation --------------------------------------------------------------------------------- */
@@ -216,6 +452,39 @@
     'lead out members in end' auto
     / max-content 56px minmax(0, 1fr) 56px max-content;
   align-items: center;
+  min-width: 0;
+}
+.team-graph:has(.team-add-member-slot) {
+  grid-template:
+    'lead out members in end' auto
+    '. . add . .' auto
+    / max-content 56px minmax(0, 1fr) 56px max-content;
+  row-gap: var(--sp-6);
+}
+.team-add-member-slot {
+  grid-area: add;
+  display: flex;
+  justify-content: flex-start;
+  min-width: 0;
+}
+.team-add-member-row.ui-button {
+  color: var(--muted);
+}
+.team-diff-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-inline-start: var(--sp-6);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+}
+.team-member[data-state='held'] .team-member-main {
+  border-color: color-mix(in srgb, var(--amber-icon) 45%, var(--line));
+}
+.team-member-approvals {
+  display: grid;
+  gap: var(--sp-8);
   min-width: 0;
 }
 .team-lead {
@@ -442,6 +711,13 @@ button.team-member-main:hover {
   .team-card {
     --row: 52px;
   }
+  .team-head {
+    flex-wrap: wrap;
+    row-gap: var(--sp-6);
+  }
+  .team-goal {
+    flex: 1 1 120px;
+  }
   .team-graph {
     grid-template:
       'lead lead' auto
@@ -449,6 +725,15 @@ button.team-member-main:hover {
       'rail end' auto
       / 32px minmax(0, 1fr);
     align-items: start;
+    row-gap: 8px;
+  }
+  .team-graph:has(.team-add-member-slot) {
+    grid-template:
+      'lead lead' auto
+      'rail members' auto
+      'rail end' auto
+      '. add' auto
+      / 32px minmax(0, 1fr);
     row-gap: 8px;
   }
   .team-fan {

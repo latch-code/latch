@@ -81,7 +81,7 @@ export function createRoutes(
   const workProposals = createWorkProposalRoutes(context, deps.workProposals)
   const workThreads = createWorkThreadRoutes(context, deps.workThreads)
   const workItems = createWorkItemRoutes(context, { ...deps.workItems, postAttention: workThreads.attention })
-  const teams = createTeamRoutes(context, deps.teams, { itemRoutes: workItems, proposals: workProposals })
+  const teams = createTeamRoutes(context, deps.teams, { itemRoutes: workItems, proposals: workProposals, changes })
   const simulators = createSimulatorRoutes(context, deps.simulators.simulators, deps.simulators.live, deps.simulators.control)
   return {
     native,

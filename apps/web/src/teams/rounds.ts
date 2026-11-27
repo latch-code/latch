@@ -4,8 +4,11 @@ import {
   type FileMention,
   type Message,
   type TaskSummary,
+  type TeamAddMembersInput,
   type TeamAnswer,
   type TeamMember,
+  type TeamMemberActionInput,
+  type TeamResumeInput,
   type TeamRound,
   type TeamRoundInput,
   type TeamSummary,
@@ -230,4 +233,169 @@ export function useDispatchSwitch(teamId: string, refresh: () => Promise<void>) 
   )
   /** `sending`: the value it is being turned to, while that is on its way. */
   return { sending, change }
+}
+
+/** Updates a team's `acceptance` before results return, reusing `requestId` on uncertain outcomes. */
+export function useTeamAcceptance(teamId: string, refresh: () => Promise<void>) {
+  const [sending, setSending] = useState(false)
+  const held = useRef<{ requestId: string; acceptance: string | null } | undefined>(undefined)
+  const flying = useRef(false)
+  const save = useCallback(
+    async (value: string): Promise<string | undefined> => {
+      if (flying.current) return undefined
+      const acceptance = value.trim() ? value.trim() : null
+      const body = held.current?.acceptance === acceptance ? held.current : { requestId: newRequestId(), acceptance }
+      held.current = body
+      flying.current = true
+      setSending(true)
+      try {
+        await api<TeamAnswer>(`teams/${encodeURIComponent(teamId)}`, { method: 'PATCH', body })
+        held.current = undefined
+        await refresh().catch(() => {})
+        return undefined
+      } catch (cause) {
+        if (unconfirmedReason(cause) === null) held.current = undefined
+        await refresh().catch(() => {})
+        return errorMessage(cause)
+      } finally {
+        flying.current = false
+        setSending(false)
+      }
+    },
+    [teamId, refresh],
+  )
+  return { sending, save }
+}
+
+/** Stops and holds all currently working members (`POST /teams/:id/hold`), reusing `requestId` when unconfirmed. */
+export function useTeamHold(teamId: string, refresh: () => Promise<void>) {
+  const [sending, setSending] = useState(false)
+  const request = useRef<string | undefined>(undefined)
+  const flying = useRef(false)
+  const hold = useCallback(async (): Promise<string | undefined> => {
+    if (flying.current) return undefined
+    flying.current = true
+    setSending(true)
+    request.current ??= newRequestId()
+    try {
+      await api<TeamAnswer>(`teams/${encodeURIComponent(teamId)}/hold`, { method: 'POST', body: { requestId: request.current } })
+      request.current = undefined
+      await refresh().catch(() => {})
+      return undefined
+    } catch (cause) {
+      if (unconfirmedReason(cause) === null) request.current = undefined
+      await refresh().catch(() => {})
+      return errorMessage(cause)
+    } finally {
+      flying.current = false
+      setSending(false)
+    }
+  }, [teamId, refresh])
+  return { sending, hold }
+}
+
+/** Continues all held members (`POST /teams/:id/resume`), reusing `requestId` for identical prompts when unconfirmed. */
+export function useTeamResume(teamId: string, refresh: () => Promise<void>) {
+  const [sending, setSending] = useState(false)
+  const held = useRef<TeamResumeInput | undefined>(undefined)
+  const flying = useRef(false)
+  const resume = useCallback(
+    async (prompts?: TeamResumeInput['prompts']): Promise<string | undefined> => {
+      if (flying.current) return undefined
+      const same = held.current && JSON.stringify(held.current.prompts ?? []) === JSON.stringify(prompts ?? [])
+      const body: TeamResumeInput = same ? held.current! : { requestId: newRequestId(), ...(prompts?.length ? { prompts } : {}) }
+      held.current = body
+      flying.current = true
+      setSending(true)
+      try {
+        await api<TeamAnswer>(`teams/${encodeURIComponent(teamId)}/resume`, { method: 'POST', body })
+        held.current = undefined
+        await refresh().catch(() => {})
+        return undefined
+      } catch (cause) {
+        if (unconfirmedReason(cause) === null) held.current = undefined
+        await refresh().catch(() => {})
+        return errorMessage(cause)
+      } finally {
+        flying.current = false
+        setSending(false)
+      }
+    },
+    [teamId, refresh],
+  )
+  return { sending, resume }
+}
+
+/** Adds members to a non-kept team (`POST /teams/:id/members`), reusing `requestId` when unconfirmed. */
+export function useTeamAddMembers(teamId: string, refresh: () => Promise<void>) {
+  const [sending, setSending] = useState(false)
+  const held = useRef<TeamAddMembersInput | undefined>(undefined)
+  const flying = useRef(false)
+  const add = useCallback(
+    async (tasks: TeamAddMembersInput['tasks']): Promise<string | undefined> => {
+      if (flying.current) return undefined
+      const same = held.current && JSON.stringify(held.current.tasks) === JSON.stringify(tasks)
+      const body: TeamAddMembersInput = same ? held.current! : { requestId: newRequestId(), tasks }
+      held.current = body
+      flying.current = true
+      setSending(true)
+      try {
+        await api<TeamAnswer>(`teams/${encodeURIComponent(teamId)}/members`, { method: 'POST', body })
+        held.current = undefined
+        await refresh().catch(() => {})
+        return undefined
+      } catch (cause) {
+        if (unconfirmedReason(cause) === null) held.current = undefined
+        await refresh().catch(() => {})
+        return errorMessage(cause)
+      } finally {
+        flying.current = false
+        setSending(false)
+      }
+    },
+    [teamId, refresh],
+  )
+  return { sending, add }
+}
+
+export type MemberOpBody =
+  | { op: 'stop' }
+  | { op: 'continue'; prompt?: string }
+  | { op: 'steer'; prompt: string; delivery?: 'queue' | 'steer' | 'interrupt' }
+  | { op: 'release' }
+
+/** Runs a mid-flight member operation (`POST /teams/:id/members/:itemId`), reusing `requestId` per `(itemId, body)` when unconfirmed. */
+export function useTeamMemberOp(teamId: string, refresh: () => Promise<void>) {
+  const [busyKey, setBusyKey] = useState<string>()
+  const held = useRef<Map<string, TeamMemberActionInput>>(new Map())
+  const flying = useRef(new Set<string>())
+  const act = useCallback(
+    async (itemId: string, action: MemberOpBody): Promise<string | undefined> => {
+      if (flying.current.has(itemId)) return undefined
+      const signature = JSON.stringify(action)
+      const previous = held.current.get(`${itemId}:${signature}`)
+      const body: TeamMemberActionInput = previous ?? ({ requestId: newRequestId(), ...action } as TeamMemberActionInput)
+      held.current.set(`${itemId}:${signature}`, body)
+      flying.current.add(itemId)
+      setBusyKey(`${itemId}:${action.op}`)
+      try {
+        await api<TeamAnswer>(`teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(itemId)}`, {
+          method: 'POST',
+          body,
+        })
+        held.current.delete(`${itemId}:${signature}`)
+        await refresh().catch(() => {})
+        return undefined
+      } catch (cause) {
+        if (unconfirmedReason(cause) === null) held.current.delete(`${itemId}:${signature}`)
+        await refresh().catch(() => {})
+        return errorMessage(cause)
+      } finally {
+        flying.current.delete(itemId)
+        setBusyKey(undefined)
+      }
+    },
+    [teamId, refresh],
+  )
+  return { busyKey, act }
 }

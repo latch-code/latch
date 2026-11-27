@@ -520,6 +520,8 @@ export interface HarnessDriver {
   historyDelete?: true
   /** `CreateTaskInput.seed` is honoured: a session can be recorded with no turn, waiting for its first message. */
   seededStart?: true
+  /** `CreateTaskInput.teamLeadWait` is honoured: a team's lead session can be recorded idle with its first user message, waiting for results. */
+  teamLeadWait?: true
   /** Creates an unstarted instance; asynchronous initialization belongs to Bridge.start(). */
   create(options: HarnessHostOptions): Bridge
 }

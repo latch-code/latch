@@ -398,6 +398,7 @@ export function useSubmission({
     attachmentIds?: string[],
     fileRefs?: FileMention[],
     pluginCreation = false,
+    teamSplit?: { acceptance?: string },
   ): Promise<boolean> => {
     if (sendingRef.current || (!retry && resend === undefined && !draft.trim() && !attachmentIds?.length)) return false
     if (resend !== undefined && (selectedId === null || !resend.prompt.trim())) return false
@@ -452,6 +453,7 @@ export function useSubmission({
             prompt: draft.trim(),
             sessionId: selectedId,
             ...(override ? { model: override } : {}),
+            ...(teamSplit ? { teamSplit: true as const, ...(teamSplit.acceptance ? { acceptance: teamSplit.acceptance } : {}) } : {}),
             ...(followUp === 'queue'
               ? { queue: true }
               : followUp === 'steer'

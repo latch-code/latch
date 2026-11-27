@@ -4,8 +4,9 @@ import SwiftUI
 /**
  * A team in its lead's conversation, the web's `TeamGraph` as it draws where the card is narrow: this session as a node,
  * a rail down from it that bends into a two-line pill per member, and last into the node where the results are. A pill
- * opens its member's session; 已交回 goes to the message that brought the results back. The lead composer sends later rounds with @. The graph shows the dispatch switch
- * setting and links to member sessions.
+ * opens its member's session; 已交回 goes to the message that brought the results back. Controls let the person hold or
+ * resume the round, toggle agent dispatch, edit acceptance criteria, stop/continue/steer/release a member, add a member,
+ * send another round, or end the team.
  */
 struct TeamGraphView: View {
     @EnvironmentObject private var model: PhoneModel
@@ -13,6 +14,21 @@ struct TeamGraphView: View {
     let card: PhoneTeamGraph.Card
     let leadName: String
     let leadMark: String?
+
+    @State private var confirmStopTeam = false
+    @State private var editingAcceptance = false
+    @State private var addingMember = false
+    @State private var continuingMember: PhoneTeamGraph.Member?
+    @State private var speakingMember: PhoneTeamGraph.Member?
+    @State private var roundMember: PhoneTeamGraph.Member?
+
+    private var canAct: Bool {
+        model.canRun && model.hasContentWindow && model.privateSnapshot.confirmed && !model.busy && model.pending.isEmpty
+    }
+
+    private var hasHeadMenu: Bool {
+        model.canRun && (card.canToggleDispatch || card.canEditAcceptance || card.canStopTeam)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -24,6 +40,10 @@ struct TeamGraphView: View {
                     row(member).padding(.leading, TeamRail.width).padding(.bottom, TeamRail.gap)
                         .background { TeamRail.Branch(wire: member.wire, gap: TeamRail.gap, last: false) }
                 }
+                if card.canAddMember && model.canRun {
+                    addRow.padding(.leading, TeamRail.width).padding(.bottom, TeamRail.gap)
+                        .background { TeamRail.Branch(wire: .idle, gap: TeamRail.gap, last: false) }
+                }
                 end.padding(.leading, TeamRail.width)
                     .background { TeamRail.Branch(wire: card.endWire, gap: 0, last: true) }
             }
@@ -34,10 +54,52 @@ struct TeamGraphView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(PhoneTheme.line))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("团队分工，\(card.members.count) 个成员")
+        .confirmationDialog("结束这个团队？", isPresented: $confirmStopTeam) {
+            Button("结束团队", role: .destructive) {
+                let id = card.id
+                Task { await model.performTeamControl { try PhoneTeamControl.stopTeam(id) } }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("还在运行的成员都会停下，结果留在这里不再交回。")
+        }
+        .sheet(isPresented: $editingAcceptance) {
+            TeamAcceptanceSheet(teamId: card.id, initial: card.acceptance ?? "")
+        }
+        .sheet(isPresented: $addingMember) {
+            TeamAddMemberSheet(teamId: card.id, defaultHarness: card.members.first?.harnessId)
+        }
+        .sheet(item: $continuingMember) { member in
+            TeamMemberPromptSheet(
+                title: "改了再继续",
+                subtitle: member.name,
+                placeholder: "写新提示词，留空按「接着做」继续",
+                allowEmpty: true,
+                submitTitle: "继续"
+            ) { prompt in
+                let teamId = card.id, itemId = member.itemId
+                return await model.performTeamControl { try PhoneTeamControl.continueMember(teamId, itemId: itemId, prompt: prompt) }
+            }
+        }
+        .sheet(item: $speakingMember) { member in
+            TeamMemberSpeakSheet(teamId: card.id, member: member)
+        }
+        .sheet(item: $roundMember) { member in
+            TeamMemberPromptSheet(
+                title: "再派一轮",
+                subtitle: member.name,
+                placeholder: "写下这一轮要它做的事",
+                allowEmpty: false,
+                submitTitle: "发送"
+            ) { prompt in
+                let teamId = card.id, itemId = member.itemId
+                return await model.performTeamControl { try PhoneTeamControl.sendRound(teamId, itemId: itemId, prompt: prompt) }
+            }
+        }
     }
 
     private var head: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(PhoneConversation.visible(card.title)).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
                 Text(card.count).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).monospacedDigit().fixedSize()
@@ -49,9 +111,72 @@ struct TeamGraphView: View {
                         .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 4))
                 }
                 Spacer(minLength: 0)
+                if model.canRun && card.canHoldAll {
+                    Button("全部停下") {
+                        let id = card.id
+                        Task { await model.performTeamControl { try PhoneTeamControl.holdAll(id) } }
+                    }
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.ink2)
+                    .padding(.horizontal, 8).frame(height: 26)
+                    .background(PhoneTheme.raised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))
+                    .buttonStyle(.plain)
+                    .disabled(!canAct)
+                } else if model.canRun && card.canResumeAll {
+                    Button("继续") {
+                        let id = card.id
+                        Task { await model.performTeamControl { try PhoneTeamControl.resumeAll(id) } }
+                    }
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.white)
+                    .padding(.horizontal, 10).frame(height: 26)
+                    .background(PhoneTheme.accent, in: Capsule())
+                    .buttonStyle(.plain)
+                    .disabled(!canAct)
+                }
+                if hasHeadMenu {
+                    Menu {
+                        if card.canToggleDispatch {
+                            Button {
+                                let id = card.id, next = !card.dispatch
+                                Task { await model.performTeamControl { try PhoneTeamControl.setDispatch(id, enabled: next) } }
+                            } label: {
+                                Label("让它自己派活", systemImage: card.dispatch ? "checkmark" : "arrow.triangle.branch")
+                            }
+                        }
+                        if card.canEditAcceptance {
+                            Button { editingAcceptance = true } label: {
+                                Label("验收要求", systemImage: "checklist")
+                            }
+                        }
+                        if card.canStopTeam {
+                            Divider()
+                            Button(role: .destructive) { confirmStopTeam = true } label: {
+                                Label("结束团队", systemImage: "xmark.circle")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(PhoneTheme.muted)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!canAct)
+                    .accessibilityLabel("更多操作")
+                }
             }
-            if card.dispatch {
-                Text("已让它自己派活").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+            if card.dispatch || card.acceptance != nil {
+                HStack(spacing: 6) {
+                    if card.dispatch {
+                        Text("已让它自己派活").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                    }
+                    if card.dispatch && card.acceptance != nil {
+                        Text("·").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.faint)
+                    }
+                    if card.acceptance != nil {
+                        Text("已设验收要求").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                    }
+                }
             }
         }
     }
@@ -66,14 +191,83 @@ struct TeamGraphView: View {
         .overlay(Capsule().strokeBorder(PhoneTheme.line))
     }
 
+    private func memberHasActions(_ member: PhoneTeamGraph.Member) -> Bool {
+        guard model.canRun && card.state != "kept" && card.state != "stopping" else { return false }
+        return member.canStop || member.canContinue || member.canRelease || (card.canSendRound && member.sessionId != nil)
+    }
+
     @ViewBuilder private func row(_ member: PhoneTeamGraph.Member) -> some View {
-        let pill = MemberPill(member: member)
+        let hasMenu = memberHasActions(member)
+        let pill = MemberPill(member: member, trailingMenu: hasMenu ? AnyView(memberMenu(member)) : nil)
         if let session = member.sessionId {
             Button { Task { await model.openSession(session) } } label: { pill }
                 .buttonStyle(.plain).accessibilityHint("打开会话")
         } else {
             pill
         }
+    }
+
+    @ViewBuilder private func memberMenu(_ member: PhoneTeamGraph.Member) -> some View {
+        Menu {
+            if member.canStop {
+                Button {
+                    let teamId = card.id, itemId = member.itemId
+                    Task { await model.performTeamControl { try PhoneTeamControl.stopMember(teamId, itemId: itemId) } }
+                } label: {
+                    Label("停下", systemImage: "stop.circle")
+                }
+                Button { speakingMember = member } label: {
+                    Label("发话…", systemImage: "text.bubble")
+                }
+            }
+            if member.canContinue {
+                Button { continuingMember = member } label: {
+                    Label("改了再继续…", systemImage: "play.circle")
+                }
+            }
+            if member.canRelease {
+                Button {
+                    let teamId = card.id, itemId = member.itemId
+                    Task { await model.performTeamControl { try PhoneTeamControl.releaseMember(teamId, itemId: itemId) } }
+                } label: {
+                    Label("不等它", systemImage: "arrow.right.circle")
+                }
+            }
+            if card.canSendRound, member.sessionId != nil {
+                Button { roundMember = member } label: {
+                    Label("再派一轮…", systemImage: "arrow.clockwise")
+                }
+            }
+            if let session = member.sessionId {
+                Divider()
+                Button { Task { await model.openSession(session) } } label: {
+                    Label("打开会话", systemImage: "arrow.up.right")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PhoneTheme.muted)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .disabled(!canAct)
+        .accessibilityLabel("成员操作")
+    }
+
+    private var addRow: some View {
+        Button { addingMember = true } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
+                Text("加成员").font(.system(size: 13, weight: .medium))
+            }
+            .foregroundStyle(PhoneTheme.ink2)
+            .padding(.horizontal, 12).frame(minHeight: TeamRail.node)
+            .background(PhoneTheme.raised, in: Capsule())
+            .overlay(Capsule().strokeBorder(PhoneTheme.line))
+        }
+        .buttonStyle(.plain)
+        .disabled(!canAct)
     }
 
     @ViewBuilder private var end: some View {
@@ -119,20 +313,32 @@ struct TeamGraphView: View {
     }
 }
 
-/** A member's two-line pill: its Harness, name and state, then why it did not start or the first line it said. */
+/** A member's two-line pill: its Harness, name, diff/held state and optional action menu, then why it did not start or the first line it said. */
 private struct MemberPill: View {
     @EnvironmentObject private var model: PhoneModel
     let member: PhoneTeamGraph.Member
+    var trailingMenu: AnyView? = nil
     private var unstarted: Bool { member.state == "unstarted" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 EngineTile(mark: model.engineMark(member.harnessId), size: 16)
                 Text(PhoneConversation.visible(member.name)).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                 Spacer(minLength: 6)
+                if let diff = member.diff, diff.hasChanges {
+                    TeamDiffView(diff: diff)
+                }
                 HStack(spacing: 4) {
-                    MemberStateWord(state: member.state)
+                    if member.held {
+                        Text("已停下")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(PhoneTheme.amber)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(PhoneTheme.amberIcon.opacity(0.12), in: Capsule())
+                    } else {
+                        MemberStateWord(state: member.state)
+                    }
                     if member.state == "running", let started = PhoneTime.parse(member.startedAt.map(NativeJSON.string) ?? .null) {
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
                             Text(PhoneTime.runClock(seconds: model.hostNow().timeIntervalSince(started)))
@@ -140,6 +346,7 @@ private struct MemberPill: View {
                         }
                     }
                 }
+                if let trailingMenu { trailingMenu }
             }
             if let line = member.line {
                 Text(PhoneConversation.visible(line)).font(.system(size: 13))
@@ -152,17 +359,269 @@ private struct MemberPill: View {
         .background(unstarted ? Color.clear : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(border, style: StrokeStyle(lineWidth: 1, dash: unstarted ? [4, 3] : [])))
         .contentShape(RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel([member.name, member.title, model.engineName(member.harnessId), PhoneTeamReturn.words(member.state), member.line]
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel([member.name, member.title, model.engineName(member.harnessId), member.held ? "已停下" : PhoneTeamReturn.words(member.state), member.line]
             .compactMap { $0.map(PhoneConversation.visible) }.filter { !$0.isEmpty }.joined(separator: "，"))
     }
     private var border: Color {
-        switch member.state {
+        if member.held { return PhoneTheme.amberIcon.opacity(0.5) }
+        return switch member.state {
         case "waiting": PhoneTheme.amberIcon.opacity(0.5)
         case "failed": PhoneTheme.red.opacity(0.4)
         case "unstarted": PhoneTheme.lineStrong
         default: PhoneTheme.line
         }
+    }
+}
+
+private struct TeamAcceptanceSheet: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+    let teamId: String
+    let initial: String
+    @State private var text = ""
+    @State private var saving = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("结果交回带队会话时附上这段要求；留空则恢复默认提示。")
+                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                TextEditor(text: $text)
+                    .font(.system(size: 15))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .frame(minHeight: 120, maxHeight: 220)
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong))
+                if text.utf16.count > 4_000 {
+                    Text("最多 4,000 个字符").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .navigationTitle("验收要求")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        saving = true
+                        Task {
+                            let ok = await model.performTeamControl { try PhoneTeamControl.setAcceptance(teamId, acceptance: text) }
+                            saving = false
+                            if ok { dismiss() }
+                        }
+                    }
+                    .disabled(saving || text.utf16.count > 4_000)
+                }
+            }
+            .onAppear { text = initial }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+private struct TeamMemberPromptSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let subtitle: String
+    let placeholder: String
+    let allowEmpty: Bool
+    let submitTitle: String
+    let submit: (String) async -> Bool
+
+    @State private var text = ""
+    @State private var sending = false
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSend: Bool {
+        !sending && trimmed.utf16.count <= 4_000 && (allowEmpty || !trimmed.isEmpty)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(PhoneConversation.visible(subtitle))
+                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                ZStack(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(placeholder).font(.system(size: 15)).foregroundStyle(PhoneTheme.faint)
+                            .padding(.horizontal, 13).padding(.vertical, 16)
+                    }
+                    TextEditor(text: $text)
+                        .font(.system(size: 15))
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                }
+                .frame(minHeight: 110, maxHeight: 200)
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong))
+                if trimmed.utf16.count > 4_000 {
+                    Text("最多 4,000 个字符").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(submitTitle) {
+                        sending = true
+                        Task {
+                            let ok = await submit(trimmed)
+                            sending = false
+                            if ok { dismiss() }
+                        }
+                    }
+                    .disabled(!canSend)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+private struct TeamMemberSpeakSheet: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+    let teamId: String
+    let member: PhoneTeamGraph.Member
+
+    @State private var delivery: PhoneTeamControl.Delivery = .queue
+    @State private var text = ""
+    @State private var sending = false
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("送法", selection: $delivery) {
+                    Text("排队").tag(PhoneTeamControl.Delivery.queue)
+                    Text("并入这一轮").tag(PhoneTeamControl.Delivery.steer)
+                    Text("打断").tag(PhoneTeamControl.Delivery.interrupt)
+                }
+                .pickerStyle(.segmented)
+                ZStack(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text("写给「\(PhoneConversation.visible(member.name))」的话").font(.system(size: 15)).foregroundStyle(PhoneTheme.faint)
+                            .padding(.horizontal, 13).padding(.vertical, 16)
+                    }
+                    TextEditor(text: $text)
+                        .font(.system(size: 15))
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                }
+                .frame(minHeight: 110, maxHeight: 200)
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong))
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .navigationTitle("发话")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("发送") {
+                        sending = true
+                        let itemId = member.itemId, how = delivery, prompt = trimmed
+                        Task {
+                            let ok = await model.performTeamControl {
+                                try PhoneTeamControl.steerMember(teamId, itemId: itemId, prompt: prompt, delivery: how)
+                            }
+                            sending = false
+                            if ok { dismiss() }
+                        }
+                    }
+                    .disabled(sending || trimmed.isEmpty || trimmed.utf16.count > 4_000)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+private struct TeamAddMemberSheet: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+    let teamId: String
+    let defaultHarness: String?
+
+    @State private var harnessId = ""
+    @State private var prompt = ""
+    @State private var adding = false
+
+    private var readyHarnesses: [(id: String, name: String)] {
+        model.snapshot["catalog"]["harnesses"].array.compactMap { item in
+            guard item["status"].string == "ready", let id = item["id"].string else { return nil }
+            return (id, model.engineName(id))
+        }
+    }
+
+    private var trimmed: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Harness").font(.system(size: 14)).foregroundStyle(PhoneTheme.muted)
+                    Spacer()
+                    Picker("Harness", selection: $harnessId) {
+                        ForEach(readyHarnesses, id: \.id) { item in
+                            Text(item.name).tag(item.id)
+                        }
+                    }
+                    .tint(PhoneTheme.ink)
+                }
+                ZStack(alignment: .topLeading) {
+                    if prompt.isEmpty {
+                        Text("这个成员要做的事").font(.system(size: 15)).foregroundStyle(PhoneTheme.faint)
+                            .padding(.horizontal, 13).padding(.vertical, 16)
+                    }
+                    TextEditor(text: $prompt)
+                        .font(.system(size: 15))
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                }
+                .frame(minHeight: 110, maxHeight: 200)
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong))
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .navigationTitle("加成员")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("开始") {
+                        adding = true
+                        let picked = harnessId, text = trimmed
+                        Task {
+                            let ok = await model.performTeamControl {
+                                try PhoneTeamControl.addMember(teamId, prompt: text, harnessId: picked)
+                            }
+                            adding = false
+                            if ok { dismiss() }
+                        }
+                    }
+                    .disabled(adding || harnessId.isEmpty || trimmed.isEmpty || trimmed.utf16.count > 4_000)
+                }
+            }
+            .onAppear {
+                let list = readyHarnesses
+                if let defaultHarness, list.contains(where: { $0.id == defaultHarness }) {
+                    harnessId = defaultHarness
+                } else {
+                    harnessId = list.first?.id ?? ""
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 

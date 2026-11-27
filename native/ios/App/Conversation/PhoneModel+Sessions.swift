@@ -205,6 +205,24 @@ extension PhoneModel {
             return false
         } catch { report(error); return false }
     }
+    @discardableResult func performTeamControl(_ make: () throws -> NativePendingWrite) async -> Bool {
+        guard let session = sessionId, detail["summary"]["id"].string == session, pending.isEmpty,
+              canRun, hasContentWindow, privateSnapshot.confirmed, let transport = installedTransport else { return false }
+        let reading = contentGeneration
+        do {
+            let request = try make()
+            let outcome = await write(request, on: transport) {
+                self.sessionId == session && self.contentGeneration == reading
+            }
+            switch outcome {
+            case .done: return true
+            case let .refused(refusal): error = refusal.message.isEmpty ? "暂时无法完成操作" : refusal.message
+            case let .unknown(refusal): if let refusal, !refusal.message.isEmpty { error = "结果未确认 · " + refusal.message }
+            case let .failed(problem): if !(problem is CancellationError) { report(problem) }
+            }
+            return false
+        } catch { report(error); return false }
+    }
     @discardableResult func submit(_ request: NativePendingWrite, takingDraft: Bool = false, whileCurrent: () -> Bool = { true }) async -> Bool {
         if request.teamRound != nil { return false }
         guard let workspace, transportReady, !busy else { return false }
@@ -306,9 +324,10 @@ extension PhoneModel {
         }
         error = refusal.message.isEmpty ? "暂时无法完成，请稍后重试。" : refusal.message
     }
-    /** A person releases this phone's pending queue change or team round. The Host keeps its delivery record. */
+    /** A person releases this phone's pending queue change, team round or team control write. The Host keeps its delivery record. */
     func abandonSessionWrite(_ request: NativePendingWrite) async {
-        guard let workspace, !busy, hasContentWindow, request.teamRound != nil || PhoneQueueControl(request) != nil,
+        guard let workspace, !busy, hasContentWindow,
+              request.teamRound != nil || PhoneQueueControl(request) != nil || PhoneTeamControl(request) != nil,
               pending.contains(where: { $0.requestId == request.requestId }) else { return }
         let current = generation
         busy = true; defer { if generation == current { busy = false } }

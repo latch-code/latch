@@ -169,17 +169,14 @@ describe('a team of sessions, in the page', () => {
     await pickers.nth(1).getByRole('button').first().click()
     await page.getByRole('menuitemradio', { name: 'Beta', exact: true }).click()
     expect(await pickers.nth(1).innerText()).toContain('Beta')
-    // Nothing written: nothing to start.
+    // Nothing written: nothing to start, and 让带队 Agent 拆 is disabled when the session input is empty (never stuffing text).
     expect(await panel.getByRole('button', { name: '开始', exact: true }).isDisabled()).toBe(true)
-    // 让 Agent 来分: the request goes into the input and is not sent; the panel closes.
-    await panel.getByRole('button', { name: '让 Agent 来分', exact: true }).click()
-    await panel.waitFor({ state: 'hidden' })
     const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-    expect(await promptValue(input)).toContain('propose_todos')
+    await panel.getByRole('radio', { name: '让带队 Agent 拆', exact: true }).click()
+    expect(await panel.getByRole('button', { name: '发送并让带队拆分', exact: true }).isDisabled()).toBe(true)
+    await panel.getByRole('radio', { name: '我来分', exact: true }).click()
+    expect(await promptValue(input)).toBe('')
     expect((await detail(id)).messages.filter(message => message.role === 'user')).toHaveLength(1)
-    await input.fill('')
-    await entry.click()
-    await first.waitFor()
     await first.fill('endturn 查前端：登录表单在超时后做了什么')
     await second.fill('endturn 查后端：会话续期的接口\n看 token 的有效期和续期的条件。')
     // A third row, then removed again; the list is kept while the panel is closed.
@@ -189,8 +186,8 @@ describe('a team of sessions, in the page', () => {
     await page.keyboard.press('Escape')
     await panel.waitFor({ state: 'hidden' })
     await entry.click()
-    expect(await first.inputValue()).toBe('endturn 查前端：登录表单在超时后做了什么')
-    expect(await panel.getByRole('textbox').count()).toBe(2)
+    expect(await promptValue(first)).toBe('endturn 查前端：登录表单在超时后做了什么')
+    expect(await panel.locator('.team-tasks').getByRole('textbox').count()).toBe(2)
     // The second row can be moved to the other Harness and back.
     await pickers.nth(1).getByRole('button').first().click()
     await page.getByRole('menuitemradio', { name: 'Alpha', exact: true }).click()
@@ -215,7 +212,7 @@ describe('a team of sessions, in the page', () => {
       await entry.click()
       await page.waitForTimeout(400)
     }
-    expect(await second.inputValue()).toContain('会话续期的接口')
+    expect(await promptValue(second)).toContain('会话续期的接口')
     // ⌘Enter starts.
     await first.focus()
     await page.keyboard.press('Meta+Enter')
@@ -231,16 +228,17 @@ describe('a team of sessions, in the page', () => {
     await membersIn(team.id, ['running', 'running'])
     const rows = card(team.id).locator('.team-member')
     await poll(() => rows.nth(0).innerText()).toMatch(/查前端[\s\S]*运行中/u)
-    // Stop: the members are cancelled, the results stay here and are not sent.
-    await card(team.id).getByRole('button', { name: '停止', exact: true }).click()
+    // End team via the head `⋯` menu: the members are cancelled, the results stay here and are not sent.
+    await card(team.id).getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: '结束团队', exact: true }).click()
     await teamIn(team.id, 'kept')
     await poll(() => card(team.id).locator('.team-end').innerText()).toContain('留在这里')
-    expect(await card(team.id).getByRole('button', { name: '停止', exact: true }).count()).toBe(0)
-    await poll(() => rows.nth(0).innerText()).toContain('已停止')
-    // The pointer was on 停止, which is gone: it comes back to the end from elsewhere.
+    expect(await card(team.id).getByRole('button', { name: '更多操作', exact: true }).count()).toBe(0)
+    await poll(() => rows.nth(0).innerText()).toContain('已停下')
+    // The pointer was on the menu, which is gone: it comes back to the end from elsewhere.
     await page.mouse.move(4, 4)
     await card(team.id).locator('.team-end-kept').hover()
-    await page.getByRole('tooltip').filter({ hasText: '已停止' }).waitFor()
+    await page.getByRole('tooltip').filter({ hasText: '已结束' }).waitFor()
     await shots('kept', '排查登录超时', async view => {
       await view.locator(`.team-card[data-team="${team.id}"] .team-end[data-end="kept"]`).waitFor()
     })
@@ -291,6 +289,8 @@ describe('a team of sessions, in the page', () => {
     expect(await rows.nth(0).innerText()).toMatch(/查回调的签名校验[\s\S]*等你处理/u)
     expect(await rows.nth(1).innerText()).toMatch(/查重复通知的幂等[\s\S]*运行中/u)
     expect(await rows.nth(2).innerText()).toMatch(/读对账脚本[\s\S]*对账脚本每天[\s\S]*已完成/u)
+    // Waiting member's approval expands directly inside the lead conversation's team card.
+    await card(team.id).getByLabel('待批准操作').waitFor()
     await shots('waiting', '核对支付回调', async view => {
       await view.locator(`.team-card[data-team="${team.id}"] .team-end[data-end="you"]`).waitFor()
     })
@@ -326,7 +326,7 @@ describe('a team of sessions, in the page', () => {
     })
 
     // A member row opens that member's session, which says whose team it is in and leads back.
-    await rows.nth(1).getByRole('button').click()
+    await rows.nth(1).locator('button.team-member-main').click()
     const line = page.locator('.team-member-line')
     await line.waitFor()
     expect(await line.innerText()).toMatch(/核对支付回调[\s\S]*团队分工 · 2\/3/u)
@@ -960,6 +960,160 @@ describe('a team of sessions, in the page', () => {
     const third = await teamIn(team.id, 'returned')
     expect(third.rounds?.at(-1)).toMatchObject({ round: 3, by: 'person', members: [{ itemId: team.members[0]!.itemId }] })
     await poll(() => card(team.id).locator('.team-round').innerText()).toBe('第 3 轮')
+    await noHorizontalOverflow(page)
+  }, 240_000)
+
+  it('starts from the home 团队 panel with mandatory lead selection, acceptance criteria, and inline split card', async () => {
+    await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).first().click()
+    const modeBtn = page.getByRole('button', { name: /^模式：/u }).filter({ visible: true })
+    await modeBtn.click()
+    await page.getByRole('menuitemradio', { name: /^团队/u }).click()
+    const startForm = page.locator('form.team-start-box')
+    await startForm.waitFor()
+    // Lead Harness is NOT pre-selected on a device that has never chosen one in Team mode; send is disabled with reason.
+    expect(await startForm.locator('.team-start-lead-row').innerText()).toContain('选择 Harness')
+    const sendBtn = startForm.locator('button.send-button')
+    expect(await sendBtn.getAttribute('aria-disabled')).toBe('true')
+    await sendBtn.hover({ force: true })
+    await page.getByRole('tooltip').filter({ hasText: '先选带队的 Agent' }).waitFor()
+
+    // Select Alpha as Lead Harness.
+    await startForm
+      .locator('.team-start-lead-row')
+      .getByRole('button', { name: /选择 Harness/u })
+      .click()
+    await page.getByRole('menuitemradio', { name: 'Alpha', exact: true }).click()
+    await poll(() => startForm.locator('.team-start-lead-row').innerText()).toContain('Alpha')
+
+    // Write acceptance criteria, collapse, and verify the 已写 badge.
+    const acceptToggle = startForm.getByRole('button', { name: /^验收要求/u })
+    await acceptToggle.click()
+    const acceptBox = startForm.getByRole('textbox', { name: '验收要求', exact: true })
+    await acceptBox.fill('核对网关与上游超时一致，不能遗漏重试幂等。')
+    await acceptToggle.click()
+    expect(await acceptToggle.innerText()).toContain('已写')
+
+    // Check manual split mode + batch permissions across Harnesses, and capture start-page screenshots.
+    await startForm.getByRole('radio', { name: '我来分', exact: true }).click()
+    await startForm.locator('.team-tasks').waitFor()
+    for (const [width, height, theme] of VIEWS) {
+      await page.setViewportSize({ width, height })
+      await page.emulateMedia({ colorScheme: theme })
+      await settleShell(page)
+      if (!(await startForm.isVisible())) {
+        await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).first().click()
+        await startForm.waitFor()
+      }
+      await page.mouse.move(width - 2, 2)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${OUTPUT}/start-panel--${width}--${theme}.png`, animations: 'disabled', caret: 'hide' })
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await settleShell(page)
+    if (!(await startForm.isVisible())) {
+      await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).first().click()
+      await startForm.waitFor()
+    }
+
+    // Switch to 让带队 Agent 拆: user message stays clean, and lead's propose_todos renders inline as TeamSplitCard.
+    await startForm.getByRole('radio', { name: '让带队 Agent 拆', exact: true }).click()
+    const splitPrompt = `board ${JSON.stringify({
+      tool: 'propose_todos',
+      args: {
+        goal: '拆分超时核对',
+        items: [
+          { title: '查网关超时配置', prompt: 'echo 网关配的是 5s。', harness: 'alpha' },
+          { title: '查重试幂等键', prompt: 'echo 幂等键按请求 ID 去重。', harness: 'beta' },
+        ],
+      },
+    })}`
+    await startForm.getByRole('textbox', { name: '要做的事', exact: true }).fill(splitPrompt)
+    await startForm.locator('button.send-button').click()
+    const splitCard = page.locator('.team-split-card')
+    await splitCard.waitFor()
+    expect(await splitCard.getByRole('button', { name: /^验收要求/u }).innerText()).toContain('已写')
+    for (const [width, height, theme] of VIEWS) {
+      await page.setViewportSize({ width, height })
+      await page.emulateMedia({ colorScheme: theme })
+      await settleShell(page)
+      if (!(await splitCard.isVisible())) {
+        await page.locator('.phone-entry button').first().click()
+        await splitCard.waitFor()
+      }
+      await splitCard.evaluate(node => node.scrollIntoView({ block: 'center' }))
+      await page.mouse.move(width - 2, 2)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${OUTPUT}/split-card--${width}--${theme}.png`, animations: 'disabled', caret: 'hide' })
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await settleShell(page)
+    if (!(await splitCard.isVisible())) {
+      await page.locator('.sidebar [data-task-id]').first().click()
+      await splitCard.waitFor()
+    }
+
+    await splitCard.getByRole('button', { name: '开始', exact: true }).click()
+    const startedCard = page.locator('.team-card').first()
+    await startedCard.waitFor()
+    const teamId = (await startedCard.getAttribute('data-team'))!
+    const done = await teamIn(teamId, 'returned')
+    await settled(done.leadSessionId)
+    const leadMessages = (await detail(done.leadSessionId)).messages
+    // User's first turn text was NOT polluted with execution-side split instructions.
+    expect(leadMessages[0]?.text).toBe(splitPrompt)
+    const returnMsg = leadMessages.find(m => m.id === done.returnedMessageId)!
+    expect(returnMsg.text).toContain('验收要求（用户的话）')
+    expect(returnMsg.text).toContain('核对网关与上游超时一致')
+  }, 240_000)
+
+  it('stops a member mid-flight (held), adds a member, and edits the prompt to continue into the same round', async () => {
+    const id = await lead('中途调整团队')
+    const team = await startTeam(id, {
+      goal: '中途调整团队',
+      acceptance: '三个成员都给出明确结论',
+      tasks: [
+        { title: '慢查日志', prompt: 'endturn', harnessId: 'alpha' },
+        { title: '快查配置', prompt: 'echo 配置已核对无误。', harnessId: 'beta' },
+      ],
+    })
+    await membersIn(team.id, ['running', 'done'])
+    await open('中途调整团队')
+    const graphCard = card(team.id)
+    await graphCard.waitFor()
+
+    // Stop member 0 mid-flight -> held: true; round stays open (`等继续`) even though member 1 is already done.
+    const row0 = graphCard.locator('.team-member').nth(0)
+    await row0.hover()
+    await row0.getByRole('button', { name: '停下', exact: true }).click()
+    await expect.poll(async () => (await teamOf(team.id)).members[0]?.held).toBe(true)
+    expect((await teamOf(team.id)).state).toBe('running')
+    await poll(() => graphCard.locator('.team-end').innerText()).toContain('等继续')
+    await shots('held', '中途调整团队', async view => {
+      await view.locator(`.team-card[data-team="${team.id}"] .team-end[data-end="held"]`).waitFor()
+    })
+
+    // Add a 3rd member mid-flight into the active round.
+    await graphCard.getByRole('button', { name: '加成员', exact: true }).click()
+    const addBox = graphCard.getByRole('region', { name: '加成员', exact: true })
+    await addBox.locator('.team-harness').getByRole('button').first().click()
+    await page.getByRole('menuitemradio', { name: 'Beta', exact: true }).click()
+    await addBox.getByRole('textbox', { name: '第 1 项', exact: true }).fill('echo 新增的链路检查通过。')
+    await addBox.getByRole('button', { name: '开始', exact: true }).click()
+    await addBox.waitFor({ state: 'hidden' })
+    await expect.poll(async () => (await teamOf(team.id)).members.length).toBe(3)
+
+    // Edit and continue the held member 0 -> clears held, finishes, and hands all 3 results back!
+    await row0.hover()
+    await row0.getByRole('button', { name: '改了再继续', exact: true }).click()
+    const contBox = graphCard.getByRole('region', { name: /改了再继续/u })
+    await contBox.getByRole('textbox').fill('echo 改写提示词后查完日志。')
+    await contBox.getByRole('button', { name: '继续', exact: true }).click()
+    const done = await teamIn(team.id, 'returned')
+    expect(done.members.map(m => m.state)).toEqual(['done', 'done', 'done'])
+    await settled(id)
+    await page.locator(`.team-results[data-team-return="${team.id}"]`).waitFor()
     await noHorizontalOverflow(page)
   }, 240_000)
 })

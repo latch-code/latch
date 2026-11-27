@@ -77,6 +77,10 @@ export interface WorkProposalSummary {
   from: WorkProposalSource
   external?: true
   private?: true
+  /** Proposed in response to an explicit 「让带队 Agent 拆」 turn: drawn inline as an editable team split card. */
+  teamSplit?: true
+  /** Acceptance criteria the person wrote alongside 「让带队 Agent 拆」, carried onto the team when started. */
+  acceptance?: string
   /** A group's name, when the agent split one piece of work into several 待办. */
   goal?: string
   entries?: WorkProposalEntrySummary[]

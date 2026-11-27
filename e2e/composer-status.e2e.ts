@@ -282,7 +282,8 @@ describe('the composer without a status line', () => {
         expect(await headline.innerText()).toContain('想做什么？')
         expect(await headline.innerText()).toContain('选一个项目')
         expect(await page.getByText('选择项目', { exact: true }).count()).toBe(0)
-        expect(await page.locator('.home-place').innerText()).toBe('')
+        // Without a project the line holds only the purpose (常规 / 团队 / 创造模式): no folder, no branch.
+        expect((await page.locator('.home-place').innerText()).trim()).toBe('常规')
         expect(await status(page).locator('visible=true').count()).toBe(0)
         expect(
           await page

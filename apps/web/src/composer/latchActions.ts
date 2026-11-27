@@ -13,6 +13,7 @@ const COPY = defineCopy(
     thinking: '选择思考深度',
     permissions: '选择权限',
     changes: '打开改动',
+    team: '团队分工',
   },
   {
     clear: 'Clear context',
@@ -26,6 +27,7 @@ const COPY = defineCopy(
     thinking: 'Choose thinking level',
     permissions: 'Choose permissions',
     changes: 'Open changes',
+    team: 'Split work with a team',
   },
 )
 
@@ -89,6 +91,12 @@ export const LATCH_ACTIONS = [
     name: 'changes',
     get label() {
       return COPY.changes
+    },
+  },
+  {
+    name: 'team',
+    get label() {
+      return COPY.team
     },
   },
 ] as const
