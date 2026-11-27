@@ -56,6 +56,8 @@ export interface StoredTask {
   /** Created with `workProposals`: its runs offer the board's proposal tools. */
   workProposals?: true
   pluginCreation?: true
+  /** Created with `teamLeadWait`: first user message's context waits here until the first real model turn runs. */
+  leadContext?: { content: string; attachmentRefs?: AttachmentRef[] }
 }
 
 export interface RequestReceipt {
@@ -312,6 +314,12 @@ const stateSchema = z.object({
       proposals: z.number().int().min(0).max(1000).optional(),
       workProposals: z.literal(true).optional(),
       pluginCreation: z.literal(true).optional(),
+      leadContext: z
+        .object({
+          content: z.string(),
+          attachmentRefs: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(8).optional(),
+        })
+        .optional(),
     }),
   ),
   receipts: z.record(

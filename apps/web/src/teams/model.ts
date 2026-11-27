@@ -2,6 +2,7 @@ import {
   TEAM_LIMITS,
   TEAM_RETURN_HEADING,
   WORK_ITEM_LIMITS,
+  type FileMention,
   type HarnessInfo,
   type Message,
   type ModelRef,
@@ -37,17 +38,24 @@ export function canStartTeam(
 }
 
 /**
- * One row of the list a person writes: the whole text is what the member is asked, its first line the title. `pick`:
- * what the person changed of what a new session of that Harness starts on; none is that start as it is.
+ * One row of the list a person writes or edits from a split proposal: the whole text is what the member is asked, its
+ * first line the title. `pick`: what the person changed of what a new session of that Harness starts on (including permission).
  */
 export interface TeamRow {
   id: string
   text: string
   harnessId: string
+  name?: string | undefined
   pick?: MemberPick | undefined
+  refs?: FileMention[] | undefined
+  /** Proposal entry metadata when this row originated from an agent's `propose_todos`. */
+  proposalEntry?: { index: number; read: { title: string; prompt: string } } | undefined
 }
 
-/** How the list is worked: a session per row, each on its own Harness; or Codex's own subagents, in this session. */
+/** How the person splits work: asking the lead agent to propose a split, or writing/editing the member list directly. */
+export type TeamSplitWay = 'agent' | 'manual'
+
+/** How a manual list is worked: a session per row, each on its own Harness; or Codex's own subagents, in this session. */
 export type TeamMode = 'sessions' | 'codex'
 
 /**
@@ -82,14 +90,21 @@ export function nextHarness(
 const chars = (text: string) => Array.from(text)
 
 /** A row as the Host takes it; a row with no words is not a task. */
-export function taskOf(row: Pick<TeamRow, 'text' | 'harnessId'>): TeamTaskInput | undefined {
+export function taskOf(row: Pick<TeamRow, 'text' | 'harnessId' | 'name'>): TeamTaskInput | undefined {
   const prompt = row.text.trim()
   const first = prompt.split('\n', 1)[0]?.trim()
   if (!prompt || !first) return undefined
-  return { title: chars(first).slice(0, TEAM_LIMITS.titleChars).join(''), prompt, harnessId: row.harnessId }
+  const name = row.name?.trim()
+  return {
+    title: chars(first).slice(0, TEAM_LIMITS.titleChars).join(''),
+    prompt,
+    harnessId: row.harnessId,
+    ...(name ? { name: chars(name).slice(0, TEAM_LIMITS.nameChars).join('') } : {}),
+  }
 }
 
 export const rowTooLong = (row: Pick<TeamRow, 'text'>): boolean => row.text.trim().length > TEAM_LIMITS.promptChars
+export const acceptanceTooLong = (text: string): boolean => chars(text.trim()).length > TEAM_LIMITS.acceptanceChars
 
 /**
  * What 开始 would send, or nothing while the list cannot start: no task written, one too long, or one without a Harness.
@@ -109,14 +124,17 @@ export function tasksOf(
 }
 
 /** Where the results are, as the card's end says it. */
-export type EndMark = 'members' | 'you' | 'stopping' | 'pending' | 'returned' | 'kept'
+export type EndMark = 'members' | 'you' | 'held' | 'stopping' | 'pending' | 'returned' | 'kept'
 
 export function endMark(team: Pick<TeamSummary, 'state' | 'members'>): { mark: EndMark; tone: StatusTone } {
   if (team.state === 'kept') return { mark: 'kept', tone: 'neutral' }
   if (team.state === 'returned') return { mark: 'returned', tone: 'done' }
   if (team.state === 'returning') return { mark: 'pending', tone: 'neutral' }
   if (team.state === 'stopping') return { mark: 'stopping', tone: 'neutral' }
-  return team.members.some(member => member.state === 'waiting') ? { mark: 'you', tone: 'waiting' } : { mark: 'members', tone: 'running' }
+  if (team.members.some(member => member.state === 'waiting')) return { mark: 'you', tone: 'waiting' }
+  if (team.members.some(member => member.held) && !team.members.some(member => memberAtWork(member.state)))
+    return { mark: 'held', tone: 'waiting' }
+  return { mark: 'members', tone: 'running' }
 }
 
 /** A member's state in the tones every status on the page uses. */
@@ -135,7 +153,6 @@ export const memberAtWork = (state: TeamMemberState): boolean => state === 'star
 
 /** The turn a team's card follows: the one that holds `messageId`; none when that message is not in the record. */
 export function teamTurnKey(team: Pick<TeamSummary, 'messageId' | 'rounds'>, messages: readonly Message[]): string | undefined {
-  // A later round moves the card to where it was made: the card shows the latest round.
   const messageId = team.rounds?.at(-1)?.messageId ?? team.messageId
   const at = messageId === undefined ? -1 : messages.findIndex(message => message.id === messageId)
   if (at < 0) return undefined
@@ -143,7 +160,6 @@ export function teamTurnKey(team: Pick<TeamSummary, 'messageId' | 'rounds'>, mes
     const message = messages[index]!
     if (message.role === 'user' && !message.steered) return message.id
   }
-  // Before any prompt: the lead content's own turn.
   return messages[0] ? `lead:${messages[0].id}` : undefined
 }
 
@@ -165,7 +181,7 @@ export function memberPlace(team: Pick<TeamSummary, 'members'>, sessionId: strin
   return index < 0 ? undefined : { place: index + 1, of: team.members.length }
 }
 
-/** The entries of a proposal as 一起开始 sends them: only what the person changed, and the Harness (and model) chosen for each. */
+/** The entries of a proposal as 开始 sends them: only what the person changed, and the Harness, model and permission chosen for each. */
 export function proposalStart(
   proposal: { id: string; revision: number },
   entries: ReadonlyArray<{
@@ -173,6 +189,7 @@ export function proposalStart(
     title: string
     prompt: string
     harnessId: string
+    name?: string | undefined
     model?: ModelRef | undefined
     config?: TeamStartConfig | undefined
     ownModel?: true | undefined
@@ -187,6 +204,7 @@ export function proposalStart(
       ...(entry.title.trim() !== entry.read.title ? { title: entry.title.trim() } : {}),
       ...(entry.prompt.trim() !== entry.read.prompt ? { prompt: entry.prompt.trim() } : {}),
       harnessId: entry.harnessId,
+      ...(entry.name ? { name: entry.name } : {}),
       ...(entry.model ? { model: entry.model } : {}),
       ...(entry.config?.length ? { config: entry.config } : {}),
       ...(entry.ownModel ? { ownModel: true as const } : {}),

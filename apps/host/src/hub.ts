@@ -791,7 +791,14 @@ export class HarnessHub implements Bridge {
     const entry = this.entries.get(id)
     if (!entry?.bridge) throw new AppError(409, 'harness-unavailable', `Harness ${id} 当前不可用`)
     const allFolders = entry.driver.projectFolders === 'all'
-    const ordinary = entry.bridge.latestCommandReport && workspaceId && !input.agentContext && !automationId && !generalChat && !input.seed
+    const ordinary =
+      entry.bridge.latestCommandReport
+      && workspaceId
+      && !input.agentContext
+      && !automationId
+      && !generalChat
+      && !input.seed
+      && !input.teamLeadWait
     let settleReportSource: (() => void) | undefined
     const extensionReportReady = ordinary
       ? new Promise<void>(resolve => {
@@ -1023,6 +1030,11 @@ export class HarnessHub implements Bridge {
   /** Whether a session of this harness can wait for its first message with a seed (`CreateTaskInput.seed`). */
   acceptsSeed(harnessId: string): boolean {
     return this.entries.get(harnessId)?.driver.seededStart === true
+  }
+
+  /** Whether a team's lead session on this harness can be recorded idle with its first message (`CreateTaskInput.teamLeadWait`). */
+  acceptsTeamLeadWait(harnessId: string): boolean {
+    return this.entries.get(harnessId)?.driver.teamLeadWait === true
   }
 
   /** Sessions brought in from a harness's own record, from the session metadata. */

@@ -3,10 +3,11 @@ import { z } from 'zod'
 import { AppError } from '@latch/sdk'
 import { TEAM_LIMITS, type TeamRoster } from '@latch/protocol'
 import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
-import { errorText, jsonBody } from '../http-util.ts'
+import { errorText, jsonBody, KIB } from '../http-util.ts'
 import { derivedUuid, memberEnded, nameOf, pastRound, roundOf, teamOpen, type TeamMemberRecord, type TeamRecord } from '../teams.ts'
-import { checkedPrompt } from '../work-items.ts'
+import { checkedAcceptance, checkedPrompt } from '../work-items.ts'
 import type { DeviceCaller, RouteContext } from './registry.ts'
+import { appendOpReceipt } from './team-ops.ts'
 import type { TeamRouteDeps } from './teams.ts'
 
 /** What the rounds need of the team routes they belong to. */
@@ -37,7 +38,17 @@ const roundSchema = z.strictObject({
     .min(1)
     .max(TEAM_LIMITS.members),
 })
-const changeSchema = z.strictObject({ agentDispatch: z.boolean() })
+const changeSchema = z
+  .strictObject({
+    requestId: requestId.optional(),
+    agentDispatch: z.boolean().optional(),
+    acceptance: z
+      .string()
+      .max(TEAM_LIMITS.acceptanceChars * 2)
+      .nullable()
+      .optional(),
+  })
+  .refine(body => body.agentDispatch !== undefined || body.acceptance !== undefined, '没有要修改的内容。')
 const agentSends = z
   .array(
     z.strictObject({
@@ -365,13 +376,57 @@ export function createTeamRounds(env: RoundEnv) {
     else await context.audit.append(entry).catch(error => context.log(`审计记录写入失败（team.dispatch.ended）：${errorText(error)}`))
   }
 
-  /** `PATCH /teams/:id`: the switch. On is a widening, written to the audit first; off is never held up by it. */
+  /** `PATCH /teams/:id`: `agentDispatch` switch and/or `acceptance` update while results have not returned yet. */
   async function change(req: IncomingMessage, res: ServerResponse, caller: DeviceCaller, id: string): Promise<void> {
     context.requireScope(caller, 'run')
     context.limits.classC.take(caller.device.id)
-    const { agentDispatch } = changeSchema.parse(await jsonBody(req))
-    const team = env.visible(caller, id)
+    const body = changeSchema.parse(await jsonBody(req, 64 * KIB))
+    const { agentDispatch, acceptance: rawAcceptance, requestId: reqId } = body
+    let team = env.visible(caller, id)
     context.recheck(caller, 'run')
+    if (rawAcceptance !== undefined) {
+      const nextAcceptance = checkedAcceptance(rawAcceptance)
+      const hash = sha256Hex(canonicalJson({ op: 'acceptance', teamId: id, acceptance: nextAcceptance ?? null }))
+      const replayed = reqId && team.opReceipts?.find(entry => entry.deviceId === caller.device.id && entry.requestId === reqId)
+      if (replayed) {
+        if (replayed.hash !== hash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同内容。')
+      } else {
+        if (!teamOpen(team) || team.state === 'stopping')
+          throw new AppError(409, 'team-ended', '这一轮结果已经交回或团队已结束，不能再修改验收要求。')
+        if (team.acceptance !== nextAcceptance) {
+          try {
+            await context.audited({
+              action: 'team.acceptance.changed',
+              actor: context.actorOf(caller),
+              target: id,
+              detail: { teamId: id, cleared: nextAcceptance === undefined },
+            })
+          } catch {
+            throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，验收要求没有更新，请重试。')
+          }
+          context.recheck(caller, 'run')
+          const updated = await env.exclusive(() =>
+            store.update(id, (row, at) => {
+              if (!teamOpen(row) || row.state === 'stopping')
+                throw new AppError(409, 'team-ended', '这一轮结果已经交回或团队已结束，不能再修改验收要求。')
+              if (nextAcceptance === undefined) delete row.acceptance
+              else row.acceptance = nextAcceptance
+              if (reqId) appendOpReceipt(row, caller.device.id, reqId, hash, at)
+            }),
+          )
+          published(updated)
+          if (updated) team = updated
+        } else if (reqId) {
+          const recorded = await env.exclusive(() =>
+            store.update(id, (row, at) => {
+              appendOpReceipt(row, caller.device.id, reqId, hash, at)
+            }),
+          )
+          if (recorded) team = recorded
+        }
+      }
+      if (agentDispatch === undefined) return env.answer(res, caller, id)
+    }
     if (!agentDispatch) {
       if (team.dispatch) {
         const off = await store.update(id, row => {

@@ -12,7 +12,7 @@ import type {
   SkillInfo,
   TaskSummary,
 } from '@latch/protocol'
-import { GENERAL_AGENT_ID } from '@latch/protocol'
+import { canPropose, GENERAL_AGENT_ID } from '@latch/protocol'
 import { AppError } from '@latch/sdk'
 import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
 import { agentContext, assertAgentWorksHere, generalFacts, type AgentSessionSelection, type CustomAgents } from './custom-agents.ts'
@@ -290,10 +290,4 @@ export class AgentPlans {
   }
 }
 
-/**
- * Whether an Agent's session on this Harness can propose memories: the built-in one through its own tool, an external
- * one through the skills server. A Harness that takes no MCP servers (pi) cannot; only 「记住…」 works there.
- */
-export function canPropose(harness: Pick<HarnessInfo, 'agentContext' | 'skills'>): boolean {
-  return harness.agentContext === 'private' || harness.skills === 'server'
-}
+export { canPropose } from '@latch/protocol'

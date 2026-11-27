@@ -2,14 +2,20 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { AppError } from '@latch/sdk'
 import {
-  LADDER_MODE,
+  canPropose,
+  isFileMention,
+  readsProjectFiles,
   TEAM_LIMITS,
+  teamSplitGuide,
   WORK_ITEM_LIMITS,
   WORK_PROPOSAL_LIMITS,
   type DataScope,
+  type FileMention,
   type HostFeatures,
   type TaskSummary,
   type TeamAnswer,
+  type TeamCreateAnswer,
+  type TeamLeadStartInput,
   type TeamMemberState,
   type TeamSummary,
 } from '@latch/protocol'
@@ -18,6 +24,7 @@ import { errorText, json, jsonBody, KIB, safeDecode } from '../http-util.ts'
 import {
   derivedUuid,
   memberEnded,
+  modePickOf,
   newTeamId,
   resultOf,
   roundMembers,
@@ -32,8 +39,10 @@ import {
   type TeamRecord,
   type TeamStore,
 } from '../teams.ts'
-import { checkedPrompt, checkedTitle, HARNESS_ID, type WorkItemStore } from '../work-items.ts'
+import { checkedAcceptance, checkedGoal, checkedPrompt, checkedTitle, HARNESS_ID, type WorkItemStore } from '../work-items.ts'
+import type { ChangeRoutes } from './changes.ts'
 import type { DeviceCaller, RouteContext, RouteModule } from './registry.ts'
+import { createTeamOps } from './team-ops.ts'
 import type { WorkItemRoutes } from './work-items.ts'
 import type { WorkProposalRoutes } from './work-proposals.ts'
 import { createTeamRounds } from './team-rounds.ts'
@@ -82,6 +91,22 @@ export interface TeamRouteDeps {
   channelRefusal: (leadSessionId: string) => string | undefined
   /** What the lead's agent may read of its team changed: its driver reads it again. */
   rosterChanged: (leadSessionId: string) => void
+  /** Starts the lead session for `POST /teams` through `startPersonSession`, optionally waiting idle or carrying a split guide. */
+  startLead: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    caller: DeviceCaller,
+    input: TeamLeadStartInput & { requestId: string; turnGuide?: string; teamLeadWait?: true },
+  ) => Promise<{ sessionId: string }>
+  /** Records that the turn with `requestId` asked the lead to split work, so its `propose_todos` carries `teamSplit` and `acceptance`. */
+  noteSplitTurn: (requestId: string, acceptance?: string) => void
+  /** Delivers a queued or steered message to a running member session through the checked prompt path. */
+  deliverToMember: (
+    caller: DeviceCaller,
+    sessionId: string,
+    input: { requestId: string; prompt: string; queue?: boolean; steer?: boolean },
+    withoutPrivateContext: boolean,
+  ) => Promise<'steered' | 'queued' | 'accepted'>
   /** How often open teams are looked at, in milliseconds. */
   pollMs?: number
 }
@@ -89,10 +114,11 @@ export interface TeamRouteDeps {
 interface Parts {
   itemRoutes: Pick<WorkItemRoutes, 'createItem' | 'startItem'>
   proposals: Pick<WorkProposalRoutes, 'acceptTodos' | 'isPrivate'>
+  changes?: Pick<ChangeRoutes, 'sessionTotals'>
 }
 
 const START = /^\/link\/api\/tasks\/([^/]+)\/team$/u
-const ONE = /^\/link\/api\/teams\/(tem_[A-Za-z0-9_-]{22})(?:\/(stop|rounds))?$/u
+const ONE = /^\/link\/api\/teams\/(tem_[A-Za-z0-9_-]{22})(?:\/(stop|rounds|hold|resume|members)(?:\/([^/]+))?)?$/u
 const BODY_LIMIT = 256 * KIB
 /** In the snapshot: every open team, and the most recent ended ones up to this many in all. */
 const SNAPSHOT_TEAMS = 32
@@ -168,11 +194,52 @@ const startSchema = z
       .optional(),
     goal: z
       .string()
-      .max(4 * KIB)
+      .max(TEAM_LIMITS.promptChars * 2)
+      .optional(),
+    acceptance: z
+      .string()
+      .max(TEAM_LIMITS.acceptanceChars * 2)
       .optional(),
   })
   .refine(body => (body.proposal === undefined) !== (body.tasks === undefined), '要么从一条提议开始，要么写一个任务列表')
 const stopSchema = z.strictObject({ requestId })
+const taskInputSchema = z.strictObject({
+  title: z.string().max(4 * KIB),
+  prompt: z.string().max(TEAM_LIMITS.promptChars * 2),
+  harnessId: z.string().regex(HARNESS_ID),
+  name: z
+    .string()
+    .max(4 * KIB)
+    .optional(),
+  ...startChoices,
+})
+const createSchema = z.strictObject({
+  requestId,
+  lead: z.strictObject({
+    prompt: z.string().max(16_000),
+    harnessId: z.string().regex(HARNESS_ID),
+    workspaceId: z.string().min(1).max(64).optional(),
+    mode: z.enum(['chat', 'agent']).optional(),
+    model: z.unknown().optional(),
+    config: startConfig,
+    ownModel: z.literal(true).optional(),
+    worktree: z.unknown().optional(),
+    fileRefs: z.array(z.custom<FileMention>(isFileMention)).max(32).optional(),
+    attachmentIds: z
+      .array(z.string().regex(/^[A-Za-z0-9_-]{22}$/u))
+      .max(8)
+      .optional(),
+  }),
+  acceptance: z
+    .string()
+    .max(TEAM_LIMITS.acceptanceChars * 2)
+    .optional(),
+  goal: z
+    .string()
+    .max(TEAM_LIMITS.promptChars * 2)
+    .optional(),
+  tasks: z.array(taskInputSchema).min(1).max(TEAM_LIMITS.members).optional(),
+})
 
 /** Only the start choices that were given. */
 const choicesOf = (from: StartChoices | undefined): StartChoices => ({
@@ -211,6 +278,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   const hub = context.hub
   const scopeOf = (caller: DeviceCaller): DataScope => context.devices.get(caller.device.id)?.dataScope ?? 'work'
   const fullData = (caller: DeviceCaller) => scopeOf(caller) === 'all'
+  const filesData = (caller: DeviceCaller) => readsProjectFiles(scopeOf(caller))
   /** Leads with a start under way in this process: its members are being started, so nothing else touches the team. */
   const starting = new Set<string>()
   /** Teams whose return is on record in this process; a later try writes no second line. */
@@ -243,7 +311,11 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   function answer(res: ServerResponse, caller: DeviceCaller, id: string, status = 200): void {
     context.recheck(caller, 'view')
     const team = visible(caller, id)
-    json(res, { team: teamSummary(team, memberReadable(fullData(caller)), rounds.refusalOf(team)) } satisfies TeamAnswer, status)
+    json(
+      res,
+      { team: teamSummary(team, memberReadable(fullData(caller)), rounds.refusalOf(team), filesData(caller)) } satisfies TeamAnswer,
+      status,
+    )
   }
 
   function published(team: TeamRecord | undefined, sessionIds: readonly string[] = []): void {
@@ -307,6 +379,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     if (!summary) return (await gone(sessionId)) ? { state: 'unknown', endedAt: at } : undefined
     let state = observed(summary, deps.questions(sessionId))
     if (state === 'running' || state === 'waiting') return state === member.state ? undefined : { state }
+    if (deps.queued(sessionId) > 0) return member.state === 'running' ? undefined : { state: 'running' }
     const detail = await hub.detail(sessionId).catch(() => undefined)
     if (!detail) return undefined
     // A later round: only what follows its own message counts; before that message is on record, the earlier round's
@@ -329,6 +402,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const reply = since.findLast(message => message.role === 'assistant' && message.text.trim())?.text ?? ''
     const said = saidOf(reply)
     const { result, cut } = resultOf(reply)
+    const diff = await parts.changes?.sessionTotals(sessionId)
     return {
       state,
       endedAt: at,
@@ -336,6 +410,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       ...(result ? { result } : {}),
       ...(cut ? { resultCut: true as const } : {}),
       ...(summary.worktree && !summary.worktree.removed ? { branch: summary.worktree.branch.slice(0, 256) } : {}),
+      ...(diff ? { diff } : {}),
     }
   }
 
@@ -366,8 +441,9 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       }
       if (!team || !team.members.every(memberEnded)) return
       if (team.state === 'stopping') return keep(id, 'stopped')
+      if (team.members.some(member => member.held)) return
       team = await store.update(id, row => {
-        if (row.state !== 'running') return false
+        if (row.state !== 'running' || row.members.some(member => member.held)) return false
         row.state = 'returning'
       })
       published(team)
@@ -436,7 +512,15 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         ? []
         : team.members.flatMap(member => (member.sessionId && hub.agentPrivate(member.sessionId) ? [member.sessionId] : [])),
     )
-    const prompt = teamReturnText({ members: roundMembers(team) }, deps.harnessName, withheld)
+    const prompt = teamReturnText(
+      {
+        members: roundMembers(team),
+        ...(team.goal ? { goal: team.goal } : {}),
+        ...(team.acceptance ? { acceptance: team.acceptance } : {}),
+      },
+      deps.harnessName,
+      withheld,
+    )
     const once = `${team.id}:${roundOf(team)}`
     if (!returnAudited.has(once)) {
       try {
@@ -481,6 +565,146 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     return summary
   }
 
+  /**
+   * `POST /link/api/teams`: start page team creation. Creates the lead session, and either starts `tasks` at once
+   * (`我来分`, lead waits idle for member results) or asks the lead's agent to propose a split (`让带队 Agent 拆`).
+   * Idempotent by `(deviceId, requestId)` across retries and restarts.
+   */
+  async function create(req: IncomingMessage, res: ServerResponse, caller: DeviceCaller): Promise<void> {
+    context.requireScope(caller, 'run')
+    context.limits.classC.take(caller.device.id)
+    const body = createSchema.parse(await jsonBody(req, BODY_LIMIT))
+    const deviceId = caller.device.id
+    const { requestId: request, ...fields } = body
+    const hash = sha256Hex(canonicalJson(fields))
+    const existing = store.findCreate(deviceId, request)
+    if (existing) {
+      if (existing.hash !== hash) throw conflict()
+      if ((existing.private || hub.agentPrivate(existing.leadSessionId)) && !fullData(caller)) throw scopeRequired()
+      if (existing.teamId) {
+        const team = visible(caller, existing.teamId)
+        json(res, {
+          leadSessionId: existing.leadSessionId,
+          team: teamSummary(team, memberReadable(fullData(caller)), rounds.refusalOf(team), filesData(caller)),
+        } satisfies TeamCreateAnswer)
+        return
+      }
+      if (!body.tasks) {
+        json(res, { leadSessionId: existing.leadSessionId } satisfies TeamCreateAnswer)
+        return
+      }
+    }
+    const acceptance = checkedAcceptance(body.acceptance)
+    const goal = body.goal !== undefined ? checkedGoal(body.goal) : body.tasks ? checkedGoal(body.lead.prompt) : undefined
+    if (body.lead.mode === 'chat') throw new AppError(400, 'invalid-mode', '团队的带队会话必须使用 Agent 模式。')
+    const leadHarness = hub.info(body.lead.harnessId)
+    if (!leadHarness || !hub.has(body.lead.harnessId))
+      throw new AppError(409, 'harness-unavailable', `Harness ${body.lead.harnessId} 当前不可用`)
+    if (!body.tasks && !canPropose(leadHarness))
+      throw new AppError(
+        409,
+        'team-split-unsupported',
+        `${leadHarness.capabilities.display.label} 不支持提出分工方案，请改用「我来分」或换一个带队 Agent。`,
+      )
+    if (body.tasks) {
+      for (const task of body.tasks) {
+        const prompt = checkedPrompt(task.prompt)
+        if (!prompt || prompt.length > TEAM_LIMITS.promptChars)
+          throw new AppError(400, 'invalid-input', `每个成员的要求要 1–${TEAM_LIMITS.promptChars} 个字符。`)
+        checkedTitle(task.title)
+      }
+    }
+    const leadRequestId = derivedUuid(['team-lead', deviceId, request])
+    if (!body.tasks) deps.noteSplitTurn(leadRequestId, acceptance)
+    const leadCanWait = Boolean(body.tasks && hub.acceptsTeamLeadWait(body.lead.harnessId))
+    const createdLead = existing
+      ? { sessionId: existing.leadSessionId }
+      : await deps.startLead(req, res, caller, {
+          ...(body.lead as TeamLeadStartInput),
+          mode: 'agent',
+          requestId: leadRequestId,
+          ...(!body.tasks
+            ? { turnGuide: teamSplitGuide(acceptance) }
+            : leadCanWait
+              ? { teamLeadWait: true as const }
+              : { turnGuide: '成员已开始，结果会交回。请简短确认已知晓总任务，不要自己修改文件，等成员结果交回后再核对。' }),
+        })
+    const leadId = createdLead.sessionId
+    const leadPrivate = hub.agentPrivate(leadId)
+    await store.recordCreate({
+      deviceId,
+      requestId: request,
+      hash,
+      leadSessionId: leadId,
+      ...(leadPrivate ? { private: true as const } : {}),
+    })
+    if (!body.tasks) {
+      context.recheck(caller, 'view')
+      json(res, { leadSessionId: leadId } satisfies TeamCreateAnswer, existing ? 200 : 201)
+      return
+    }
+    const startHash = sha256Hex(
+      canonicalJson({ leadId, tasks: body.tasks, ...(goal ? { goal } : {}), ...(acceptance ? { acceptance } : {}) }),
+    )
+    const priorTeam = store.list().find(team => team.actor.deviceId === deviceId && team.request.requestId === request)
+    if (priorTeam) {
+      await store.recordCreate({
+        deviceId,
+        requestId: request,
+        hash,
+        leadSessionId: leadId,
+        teamId: priorTeam.id,
+        ...(leadPrivate ? { private: true as const } : {}),
+      })
+      const team = visible(caller, priorTeam.id)
+      json(res, {
+        leadSessionId: leadId,
+        team: teamSummary(team, memberReadable(fullData(caller)), rounds.refusalOf(team), filesData(caller)),
+      } satisfies TeamCreateAnswer)
+      return
+    }
+    const lead = await leadOf(caller, leadId)
+    if (starting.has(leadId) || store.openOf(leadId).length >= TEAM_LIMITS.openPerLead) throw teamOpenError()
+    starting.add(leadId)
+    let teamId: string
+    try {
+      teamId = await startMembers(
+        req,
+        res,
+        caller,
+        lead,
+        {
+          requestId: request,
+          tasks: body.tasks,
+          ...(goal ? { goal } : {}),
+          ...(acceptance ? { acceptance } : {}),
+        },
+        startHash,
+      )
+    } finally {
+      starting.delete(leadId)
+    }
+    await store.recordCreate({
+      deviceId,
+      requestId: request,
+      hash,
+      leadSessionId: leadId,
+      teamId,
+      ...(leadPrivate ? { private: true as const } : {}),
+    })
+    sweep()
+    context.recheck(caller, 'view')
+    const team = visible(caller, teamId)
+    json(
+      res,
+      {
+        leadSessionId: leadId,
+        team: teamSummary(team, memberReadable(fullData(caller)), rounds.refusalOf(team), filesData(caller)),
+      } satisfies TeamCreateAnswer,
+      201,
+    )
+  }
+
   async function start(req: IncomingMessage, res: ServerResponse, caller: DeviceCaller, leadId: string): Promise<void> {
     context.requireScope(caller, 'run')
     context.limits.classC.take(caller.device.id)
@@ -520,8 +744,9 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       deviceId = caller.device.id,
       projectId = lead.workspaceId ?? 'default'
     const derived = (kind: string, index?: number) => sha256Hex(canonicalJson([kind, deviceId, leadId, body.requestId, index ?? 0]))
-    const goalText = body.goal?.trim() ? checkedTitle(body.goal) : undefined
+    const goalText = body.goal?.trim() ? checkedGoal(body.goal) : undefined
     const row = body.proposal ? items.proposal(body.proposal.id) : undefined
+    const acceptance = body.acceptance !== undefined ? checkedAcceptance(body.acceptance) : row?.acceptance
     let plan: Array<{ index?: number; title?: string; prompt?: string; harnessId: string; name?: string } & StartChoices>
     // A retry of a start whose members were all refused: its entries were accepted then, and are those 待办 now.
     const acceptedBefore = body.proposal ? items.receipt('accept', deviceId, derived('team-accept'))?.itemIds : undefined
@@ -644,6 +869,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         ...(messageId ? { messageId } : {}),
         ...(row ? { proposalId: row.id } : {}),
         ...(goal ? { goal } : {}),
+        ...(acceptance ? { acceptance } : {}),
         actor: {
           deviceId,
           listener: caller.connection.listener,
@@ -651,13 +877,17 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         },
         request: { requestId: body.requestId, hash },
         ...(leadPrivate() ? { private: true as const } : {}),
-        members: itemIds.map((itemId, index) => ({
-          itemId,
-          title: items.get(itemId)?.title ?? plan[index]!.title ?? '成员',
-          name: plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title ?? '成员'),
-          harnessId: plan[index]!.harnessId,
-          state: 'starting' as const,
-        })),
+        members: itemIds.map((itemId, index) => {
+          const chosenMode = modePickOf(plan[index]!.config, hub.info(plan[index]!.harnessId))
+          return {
+            itemId,
+            title: items.get(itemId)?.title ?? plan[index]!.title ?? '成员',
+            name: plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title ?? '成员'),
+            harnessId: plan[index]!.harnessId,
+            ...(chosenMode ? { mode: chosenMode } : {}),
+            state: 'starting' as const,
+          }
+        }),
         state: 'running',
         returnRequestId: derivedUuid(['team-return', id]),
         createdAt: at,
@@ -681,15 +911,6 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           const harness = hub.info(member.harnessId)
           const ownTree = worktree && harness?.modes.includes('agent') === true
           const choices = plan[index]!
-          // A member's permission is its Harness's and project's default: no pick of a mode comes with it.
-          if (
-            choices.config?.some(
-              pick =>
-                pick.configId === LADDER_MODE
-                || harness?.catalogue?.options.some(option => option.id === pick.configId && option.category === 'mode'),
-            )
-          )
-            throw new AppError(400, 'config-unsupported', '成员的权限用项目的默认档位，不能在开始前另选。')
           const started = await parts.itemRoutes.startItem(
             req,
             res,
@@ -760,6 +981,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       const marked = await store.update(id, row => {
         if (!teamOpen(row) || row.state === 'stopping') return false
         row.state = 'stopping'
+        for (const member of row.members) delete member.held
         // Stopping a team also takes back what its lead's agent was let do.
         delete row.dispatch
       })
@@ -791,7 +1013,9 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       .filter(team => !teamOpen(team))
       .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, Math.max(0, SNAPSHOT_TEAMS - open.length))
-    return [...open, ...ended].map(team => teamSummary(team, memberReadable(scope === 'all'), rounds.refusalOf(team)))
+    return [...open, ...ended].map(team =>
+      teamSummary(team, memberReadable(scope === 'all'), rounds.refusalOf(team), readsProjectFiles(scope ?? 'work')),
+    )
   }
 
   context.lifecycle.on('runSettled', ({ sessionId }) => {
@@ -812,6 +1036,20 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     sweep,
     fullData,
   })
+  const ops = createTeamOps({
+    context,
+    deps,
+    itemRoutes: parts.itemRoutes,
+    exclusive,
+    starting,
+    published,
+    visible,
+    answer,
+    advance,
+    sweep,
+    leadOf,
+    fullData,
+  })
   // Teams left open by the last run of the Host are taken up again: their members' states, then the return.
   watch()
 
@@ -829,13 +1067,23 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       }
       if (!path.startsWith('/link/api/teams')) return false
       context.requireScope(caller, 'view')
+      if (path === '/link/api/teams' && method === 'POST') {
+        await create(req, res, caller)
+        return true
+      }
       const match = ONE.exec(path)
       if (!match) throw notFound()
       const id = match[1]!
-      if (!match[2] && method === 'GET') answer(res, caller, id)
-      else if (!match[2] && method === 'PATCH') await rounds.change(req, res, caller, id)
-      else if (match[2] === 'stop' && method === 'POST') await stop(req, res, caller, id)
-      else if (match[2] === 'rounds' && method === 'POST') await rounds.start(req, res, caller, id)
+      const sub = match[2]
+      const extra = match[3] ? safeDecode(match[3]) : undefined
+      if (!sub && method === 'GET') answer(res, caller, id)
+      else if (!sub && method === 'PATCH') await rounds.change(req, res, caller, id)
+      else if (sub === 'stop' && !extra && method === 'POST') await stop(req, res, caller, id)
+      else if (sub === 'rounds' && !extra && method === 'POST') await rounds.start(req, res, caller, id)
+      else if (sub === 'hold' && !extra && method === 'POST') await ops.hold(req, res, caller, id)
+      else if (sub === 'resume' && !extra && method === 'POST') await ops.resume(req, res, caller, id)
+      else if (sub === 'members' && !extra && method === 'POST') await ops.addMembers(req, res, caller, id)
+      else if (sub === 'members' && extra && method === 'POST') await ops.memberAction(req, res, caller, id, extra)
       else throw new AppError(404, 'not-found', '接口不存在。')
       return true
     },

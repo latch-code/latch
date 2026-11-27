@@ -1,8 +1,8 @@
 /*
- * Later rounds of a team, drawn by `RoundControls.tsx` wherever the team card places them: 「第 N 轮」 and
- * the switch for the lead's agent in the card's head, 「再派一轮」 on a member's row and its input under that row.
+ * Later rounds and mid-flight controls of a team, drawn by `RoundControls.tsx` wherever the team card places them:
+ * 「第 N 轮」, 「让它自己派活」, 「全部停下 / 继续」 and the `⋯` menu in the card's head; per-member actions on each pill;
+ * and the inline boxes for `验收要求`, `加成员`, `改了再继续`, `发话` and `再派一轮` under the graph.
  */
-/* After the count: the round once there is more than one, then the switch for the lead's agent. */
 .team-round {
   flex: none;
   padding: 0 var(--sp-6);
@@ -18,12 +18,21 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.team-dispatch {
+.team-head-controls {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: var(--sp-8);
   margin-inline-start: auto;
+}
+.team-head-controls:empty {
+  display: none;
+}
+.team-dispatch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-8);
   color: var(--ink-2);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
@@ -39,50 +48,67 @@
 .team-dispatch[data-busy] {
   cursor: progress;
 }
-/* 停止 follows the switch at the head's end, a divider between them. */
-.team-dispatch + .team-stop.ui-button {
-  margin-inline-start: 0;
-}
-.team-dispatch:has(+ .team-stop) {
+.team-dispatch:has(+ .team-hold-all),
+.team-dispatch:has(+ .team-resume-all),
+.team-dispatch:has(+ .team-head-more) {
   padding-inline-end: var(--sp-8);
   border-inline-end: 1px solid var(--line);
 }
-/* The action sits on the pill's end; the pill keeps its height, which the wires are drawn from. */
-.team-member:has(.team-again-button) {
+.team-hold-all.ui-button,
+.team-resume-all.ui-button,
+.team-head-more.ui-icon-button {
+  flex: none;
+}
+
+/* Row actions sit on the pill's end so the pill keeps its fixed height for SVG wire geometry. */
+.team-member:has(.team-again-button),
+.team-member:has(.team-row-actions) {
   position: relative;
 }
-.team-again-button {
+.team-again-button,
+.team-row-actions {
   position: absolute;
   inset-block-start: 50%;
   inset-inline-end: var(--sp-6);
-  gap: var(--sp-4);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-inline-start: var(--sp-4);
+  border-radius: var(--r-6);
   background: var(--raised);
   color: var(--muted);
   translate: 0 -50%;
 }
-/* With a pointer that hovers it stands over the state word while the row is hovered or focused. */
 @media (hover: hover) and (pointer: fine) {
-  .team-again-button {
+  .team-again-button,
+  .team-row-actions {
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--m-micro) var(--e-micro);
   }
-  .team-member:is(:hover, :focus-within) .team-again-button {
+  .team-member:is(:hover, :focus-within) .team-again-button,
+  .team-member:is(:hover, :focus-within) .team-row-actions {
     opacity: 1;
     pointer-events: auto;
   }
-  .team-member:has(.team-again-button):is(:hover, :focus-within) .team-member-state {
+  .team-member:has(.team-again-button):is(:hover, :focus-within) .team-member-state,
+  .team-member:has(.team-row-actions):is(:hover, :focus-within) .team-member-state {
     visibility: hidden;
   }
 }
-/* On touch it stays, an arrow beside the pill. */
 @media (hover: none), (pointer: coarse) {
-  .team-member:has(.team-again-button) {
+  .team-member:has(.team-again-button),
+  .team-member:has(.team-row-actions) {
     display: flex;
     align-items: center;
     gap: var(--sp-4);
   }
-  .team-again-button {
+  .team-member:has(.team-again-button) > .team-member-main,
+  .team-member:has(.team-row-actions) > .team-member-main {
+    flex: 1 1 0;
+  }
+  .team-again-button,
+  .team-row-actions {
     position: static;
     flex: none;
     background: transparent;
@@ -97,7 +123,99 @@
     white-space: nowrap;
   }
 }
-/* The line under the graph that sends one member another round. */
+
+/* Inline boxes under `.team-graph` (`验收要求`, `改了再继续`, `发话`, `加成员`, `再派一轮`). */
+.team-inline-box {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+  padding: var(--sp-10) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--raised);
+}
+.team-inline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.team-inline-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-inline-head .ui-segmented {
+  margin-inline-start: auto;
+}
+.team-inline-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.team-inline-foot-start {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.team-member-queue {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  padding: var(--sp-6) var(--sp-8);
+  border-radius: var(--r-6);
+  background: var(--sunken);
+}
+.team-member-queue-label {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.team-member-queue-list {
+  display: grid;
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.team-member-queue-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-6);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.team-member-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-member-queue-actions,
+.team-member-queue-edit {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
 .team-again {
   display: grid;
   gap: var(--sp-4);

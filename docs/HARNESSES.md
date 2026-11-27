@@ -997,6 +997,13 @@ Web 和桌面在「用团队分工」里提供「各开会话」。直连 Codex 
 - **未知。** 进程退出后没有结算证据的记为「未回报结果」。Host 重启后先显示已保存的事实；下次恢复同一会话时核对直接父关系与 Host 观察到过的子轮，只有匹配该子轮的结果才补入。读回的 `interrupted` 不作为停止回执。
 - **模型服务。** 主会话用 Latch 的模型服务时，成员继承同一 provider 与进程内的网关凭据，请求计入主会话与同一用量预算；角色或工具选了服务名单外的模型时网关拒绝，成员显示失败。
 
+## 团队的带队会话
+
+团队规则见 [ARCHITECTURE](ARCHITECTURE.md#团队与交接)。ACP Harness 与内置 Harness 都声明 `teamLeadWait`。
+
+- **我来分。** 带队会话只记下第一条用户消息，空闲等待，不起进程、不发一轮。第一轮真正发出时（通常是成员结果交回），那段总任务和它的附件作为「用户开始团队时的总任务」放在这一轮的开头。清空上下文的一轮不带它。
+- **让带队 Agent 拆。** 拆分的引导（`turnGuide`）只在执行侧给这一轮：内置 Harness 作为系统消息，ACP Harness 附在提示末尾；不写进用户消息，原生斜杠命令的一轮不附。
+
 ## 子 Agent
 
 Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent 草案）。Agent 用 `subagent_update` 宣告它启动的子 Agent 后，Latch 在宣告到达的位置放一行 `Message.subagent`：名字、说明、它自己最后报告的状态，以及它的回复与工具调用（不含思考）。子 Agent 不是 Latch 会话，不能发消息、不进侧栏。

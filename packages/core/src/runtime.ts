@@ -346,6 +346,10 @@ interface Run {
   proposals?: ToolDefinition[]
   /** A scheduled run: nobody watched what it read, so all it proposes is external. */
   unattended?: boolean
+  /** With `unattended`: keep the member's configured permission mode instead of capping to `ask`. */
+  keepMode?: boolean
+  /** Execution-side guide for this run only. */
+  turnGuide?: string
   authorizeConsultation?: () => void
   approvalDeadline?: number
   /** Tokens the model spent judging this run's calls (由模型判断), for the turn's record beside its steps'. */
@@ -1065,6 +1069,8 @@ class HarnessRuntime implements Bridge {
     const payloadHash = digest({
       prompt: input.prompt,
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
+      ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
       ...(agentContext?.agent ? { agent: agentContext.agent } : {}),
       ...(attachments.length ? { attachments } : {}),
@@ -1119,6 +1125,80 @@ class HarnessRuntime implements Bridge {
           throw new AppError(400, 'file-reference-invalid', '文件引用无效。')
         }
         if (fileRefs.length && mode === 'chat') throw new AppError(415, 'file-references-unavailable', '只对话模式不能引用项目文件。')
+        if (input.teamLeadWait) {
+          if (mode !== 'agent') throw new AppError(400, 'invalid-mode', '带队会话必须使用 Agent 模式')
+          const lease = this.options.registry.acquire(selection.providerId, {
+            tools: true,
+            ...(agentContext?.pluginIds ? { pluginIds: agentContext.pluginIds } : {}),
+            ...(agentContext?.skillIds ? { skillIds: agentContext.skillIds } : {}),
+            ...(agentContext?.expectedRevisions ? { expectedRevisions: agentContext.expectedRevisions } : {}),
+          })
+          let chosenModel: string
+          let chosenEffort: string | undefined
+          try {
+            chosenModel = selection.model ?? lease.provider.model
+            const available = lease.provider.models?.length ? lease.provider.models : [lease.provider.model]
+            if (!available.includes(chosenModel))
+              throw selection.source === 'request'
+                ? new AppError(400, 'model-unavailable', `模型服务 ${lease.provider.name} 未启用模型 ${chosenModel}`)
+                : new AppError(409, 'model-unavailable', `模型 ${chosenModel} 已不可用，请切换模型后继续`)
+            chosenEffort = selection.effort
+            if (chosenEffort !== undefined && !lease.provider.modelCapabilities?.[chosenModel]?.thinking?.includes(chosenEffort))
+              throw selection.source === 'request'
+                ? new AppError(400, 'effort-unavailable', `模型 ${chosenModel} 没有声明思考深度 ${chosenEffort}`)
+                : new AppError(
+                    409,
+                    'effort-unavailable',
+                    `模型 ${chosenModel} 已不再设置思考深度 ${chosenEffort}，请在模型菜单里重新选择后继续`,
+                  )
+            const sees = lease.provider.modelCapabilities?.[chosenModel]?.vision === true
+            for (const ref of attachments) {
+              const how = attachmentDelivery(ref, { images: sees, text: true, textBytes: 256 * 1024 })
+              if (how === 'path' ? !this.options.attachmentPath : !this.options.readAttachment)
+                throw new AppError(415, 'attachments-unsupported', '当前 Harness 尚未接入附件读取。')
+            }
+          } finally {
+            lease.release()
+          }
+          const at = this.now()
+          draft.tasks[sessionId] = {
+            summary: {
+              id: sessionId,
+              ...(agentContext?.agent ? { agent: structuredClone(agentContext.agent) } : {}),
+              ...(agentContext?.generalChat ? { generalChat: true as const } : {}),
+              ...(agentContext && !agentContext.agent ? { agentPrivate: true as const } : {}),
+              ...(agentContext?.pluginIds ? { pluginIds: [...agentContext.pluginIds] } : {}),
+              title: hostTitle(input) ?? (promptTitle(input.prompt) || attachments[0]?.name || '附件').slice(0, 80),
+              status: 'idle',
+              updatedAt: at,
+              createdAt: at,
+              cwd,
+              ...(scope ? { workspaceId: scope.workspaceId, folders: scope.folders } : {}),
+              model: chosenModel,
+              ...(chosenEffort ? { effort: chosenEffort } : {}),
+              mode,
+              ...(selection.persist || agentContext?.agent ? { providerId: selection.providerId } : {}),
+            },
+            messages: [
+              {
+                id: randomUUID(),
+                role: 'user',
+                text: input.prompt,
+                requestId: input.requestId,
+                createdAt: at,
+                ...(attachments.length ? { attachments } : {}),
+                ...(fileRefs.length ? { fileRefs } : {}),
+              },
+            ],
+            history: [],
+            leadContext: { content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) },
+            ...(input.workProposals ? { workProposals: true as const } : {}),
+            ...(startMode !== undefined && startMode !== BUILTIN_DEFAULT_MODE ? { permissionMode: startMode } : {}),
+            revision: 1,
+          }
+          draft.receipts[key] = { taskId: sessionId, payloadHash }
+          return { sessionId }
+        }
         run = this.allocateRun(sessionId, mode, selection, cwd, folders, agentContext, input.workProposals === true, input)
         this.assertAttachments(run, attachments)
         const at = isoTime(run.clock.startedAt)
@@ -1183,7 +1263,7 @@ class HarnessRuntime implements Bridge {
     const fresh = options.freshContext === true
     // The new context joins the hash only when asked, so receipts written before it existed still match.
     const payloadHash = digest(
-      attachments.length || fileRefs.length || fresh || options.consultation
+      attachments.length || fileRefs.length || fresh || options.consultation || options.turnGuide
         ? {
             prompt,
             ...(model ? { model } : {}),
@@ -1191,6 +1271,7 @@ class HarnessRuntime implements Bridge {
             ...(fileRefs.length ? { fileRefs } : {}),
             ...(fresh ? { freshContext: true } : {}),
             ...(options.consultation ? { consultation: true } : {}),
+            ...(options.turnGuide ? { turnGuide: digest(options.turnGuide) } : {}),
           }
         : model
           ? { prompt, model }
@@ -1251,6 +1332,7 @@ class HarnessRuntime implements Bridge {
         // The messages stay; only what the model is sent starts over.
         if (fresh) {
           delete task.requestContext
+          delete task.leadContext
           task.contextResetPending = true
           task.history = []
           // What the model read before is gone from its context, so its later proposals are not marked for it.
@@ -1260,10 +1342,15 @@ class HarnessRuntime implements Bridge {
         if (options.outsideContent) task.outsideRead = true
         // A turn nobody pressed asks for every call that asks, as a scheduled run does.
         if (options.unattended) run.unattended = true
-        this.assertAttachments(run, [...attachments, ...task.history.flatMap(message => message.attachmentRefs ?? [])])
+        if (options.keepMode) run.keepMode = true
+        const waitingLead = fresh ? undefined : task.leadContext
+        delete task.leadContext
+        const turnAttachments = waitingLead?.attachmentRefs?.length ? [...waitingLead.attachmentRefs, ...attachments] : attachments
+        this.assertAttachments(run, [...turnAttachments, ...task.history.flatMap(message => message.attachmentRefs ?? [])])
         dropTurnSignatures(task.history)
         const at = isoTime(run.clock.startedAt)
-        task.history.push({ role: 'user', content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) })
+        const historyContent = waitingLead ? `用户开始团队时的总任务：\n${waitingLead.content}\n\n${context}` : context
+        task.history.push({ role: 'user', content: historyContent, ...(turnAttachments.length ? { attachmentRefs: turnAttachments } : {}) })
         task.messages.push({
           id: run.userMessageId,
           role: 'user',
@@ -1407,7 +1494,10 @@ class HarnessRuntime implements Bridge {
     agentContext?: AgentExecutionContext,
     /** The session was created with `workProposals`: its runs offer the board's proposal tools. */
     workProposals = false,
-    options: Pick<PromptOptions, 'consultation' | 'authorizeConsultation' | 'unattended' | 'authorizeUnattended'> = {},
+    options: Pick<
+      PromptOptions,
+      'consultation' | 'authorizeConsultation' | 'unattended' | 'authorizeUnattended' | 'keepMode' | 'turnGuide'
+    > = {},
   ): Run {
     options.authorizeConsultation?.()
     const followGrant = options.unattended ? options.authorizeUnattended?.() : undefined
@@ -1459,6 +1549,7 @@ class HarnessRuntime implements Bridge {
       ...(effort ? { effort } : {}),
       userMessageId: randomUUID(),
       ...(agentContext?.instructions ? { instructions: agentContext.instructions } : {}),
+      ...(options.turnGuide ? { turnGuide: options.turnGuide } : {}),
       authorizeConsultation: options.authorizeConsultation,
       clock,
       cwd,
@@ -1877,7 +1968,7 @@ class HarnessRuntime implements Bridge {
     if (risk !== 'R0') {
       // The session's level decides who answers; the class stays what the Host said.
       const mode = this.modeOf(run.sessionId)
-      const answer = modeAnswer({ mode, risk, reason: classified.reason, unattended: run.unattended === true })
+      const answer = modeAnswer({ mode, risk, reason: classified.reason, unattended: run.unattended === true && !run.keepMode })
       if (answer === 'refuse') {
         this.output(run)
         await this.change(run.sessionId, task => {
@@ -2171,6 +2262,7 @@ class HarnessRuntime implements Bridge {
           }),
         )
         messages.push(...steers.map(steerHistory))
+        if (run.turnGuide) messages.unshift({ role: 'system', content: run.turnGuide })
         if (task.pluginCreation) messages.unshift({ role: 'system', content: PLUGIN_CREATION_GUIDE })
         const skillMessage = task.skillContext ? { role: 'system' as const, content: task.skillContext } : undefined
         if (skillMessage) messages.unshift(skillMessage)

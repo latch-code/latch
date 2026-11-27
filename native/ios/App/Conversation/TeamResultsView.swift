@@ -59,8 +59,26 @@ struct TeamResultsView: View {
                 Text(PhoneConversation.visible(said)).font(.system(size: 14)).foregroundStyle(row.state == "unstarted" ? PhoneTheme.red.opacity(0.85) : PhoneTheme.muted).lineLimit(1)
             }
             Spacer(minLength: 6)
+            if let diff = row.diff, diff.hasChanges { TeamDiffView(diff: diff) }
             MemberStateWord(state: row.state)
         }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
+    }
+}
+
+/** Host-computed Git diff totals (+A −R) for a member's worktree. */
+struct TeamDiffView: View {
+    let diff: PhoneTeamGraph.Diff
+    var body: some View {
+        HStack(spacing: 3) {
+            if diff.files > 0 {
+                Text("\(diff.files) 文件").foregroundStyle(PhoneTheme.muted)
+            }
+            if diff.added > 0 || diff.removed > 0 {
+                Text("+\(diff.added)").foregroundStyle(PhoneTheme.green)
+                Text("−\(diff.removed)").foregroundStyle(PhoneTheme.red)
+            }
+        }
+        .font(.system(size: 12)).monospacedDigit().lineLimit(1).fixedSize()
     }
 }
 

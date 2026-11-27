@@ -107,7 +107,7 @@ export function forkSource(detail: TaskDetail, harness: Pick<HarnessInfo, 'permi
 }
 
 /** The row for a tier: the same tier, else the widest stricter one, else the strictest there is. */
-function tierRow(
+export function tierRow(
   option: SessionConfigOption,
   tiers: Readonly<Record<string, ModeTier>>,
   tier: PermissionTier,

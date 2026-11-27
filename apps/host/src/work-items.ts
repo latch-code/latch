@@ -180,6 +180,8 @@ const proposalSchema = z
     external: z.boolean(),
     /** The proposing session was private: only the full data scope reads it, and what it becomes is private. Never cleared. */
     private: z.literal(true).optional(),
+    teamSplit: z.literal(true).optional(),
+    acceptance: promptText.max(TEAM_LIMITS.acceptanceChars).optional(),
     goal: titleText.optional(),
     entries: z.array(proposalEntrySchema).min(1).max(WORK_PROPOSAL_LIMITS.entries).optional(),
     change: changeSchema.optional(),
@@ -246,6 +248,28 @@ export function checkedPrompt(raw: string): string {
     throw new AppError(400, 'item-prompt-invalid', `要求最多 ${WORK_ITEM_LIMITS.promptChars} 个字符，不能有控制字符。`)
   if (containsSecret(prompt)) throw new AppError(400, 'item-secret', '要求看起来含有密钥，没有保存。')
   return prompt
+}
+
+/** Acceptance criteria for a team's lead: trimmed, at most `TEAM_LIMITS.acceptanceChars` characters, no credential; undefined when empty. */
+export function checkedAcceptance(raw: string | null | undefined): string | undefined {
+  if (raw === null || raw === undefined) return undefined
+  const text = raw.trim()
+  if (!text) return undefined
+  if (text.length > TEAM_LIMITS.acceptanceChars || PROMPT_REFUSED.test(text) || /[\p{Cf}]/u.test(text))
+    throw new AppError(400, 'invalid-input', `验收要求最多 ${TEAM_LIMITS.acceptanceChars} 个字符，不能有控制字符。`)
+  if (containsSecret(text)) throw new AppError(400, 'item-secret', '验收要求看起来含有密钥，没有保存。')
+  return text
+}
+
+/** A team's total task (`goal`): trimmed, up to `TEAM_LIMITS.promptChars` characters, no credential; undefined when empty. */
+export function checkedGoal(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const text = raw.trim()
+  if (!text) return undefined
+  if (text.length > TEAM_LIMITS.promptChars || PROMPT_REFUSED.test(text) || /[\p{Cf}]/u.test(text))
+    throw new AppError(400, 'invalid-input', `总任务最多 ${TEAM_LIMITS.promptChars} 个字符，不能有控制字符。`)
+  if (containsSecret(text)) throw new AppError(400, 'item-secret', '任务内容看起来含有密钥，没有保存。')
+  return text
 }
 
 /** Private for good once marked, and while any of its sessions is private now (a later turn can make one so). */

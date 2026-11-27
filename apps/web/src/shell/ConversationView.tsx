@@ -7,7 +7,7 @@ import { api, errorMessage } from '../core/api.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { projectFor } from '../composerChoice.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
-import { APPROVAL_COPY, RECOVERY_COPY } from '../core/securityCopy.ts'
+import { APPROVAL_COPY, computerName, RECOVERY_COPY } from '../core/securityCopy.ts'
 import { FindBar } from '../components/FindBar.tsx'
 import { RebuildLostDialog } from '../history/RebuildLost.tsx'
 import { harnessName as harnessLabel } from '../composerChoice.ts'
@@ -215,6 +215,7 @@ export function ConversationView({
   const ownTeams = useMemo(() => (current ? teamsOf(snapshot.teams, current.summary.id) : []), [snapshot.teams, current?.summary.id])
   const revealMessage = reading.reveal
   const canStopTeam = access.scopes.has('run')
+  const computer = access.local ? undefined : computerName(snapshot.hostName)
   const teamPage = useMemo<TeamPage>(
     () => ({
       harnesses: catalog?.harnesses ?? [],
@@ -223,8 +224,44 @@ export function ConversationView({
       refresh,
       canStop: canStopTeam,
       onError: text => setToast({ text, tone: 'error' }),
+      catalog,
+      deviceId: snapshot.device.id,
+      access,
+      dataScope: snapshot.device.dataScope,
+      manageProviders: shell.manageProviders,
+      computer,
+      leadWorkspaceId: current?.summary.workspaceId,
+      leadHarnessId: current?.summary.harnessId,
+      approvals: snapshot.approvals,
+      gateFor: shell.gateFor,
+      approvalBusy: shell.approvalBusy,
+      statuses: shell.statuses,
+      onDecide: shell.onDecide,
+      canRetryApproval: shell.canRetryApproval,
+      checkApproval: shell.checkApproval,
     }),
-    [catalog?.harnesses, choose, revealMessage, refresh, canStopTeam, setToast],
+    [
+      catalog,
+      choose,
+      revealMessage,
+      refresh,
+      canStopTeam,
+      setToast,
+      snapshot.device.id,
+      snapshot.device.dataScope,
+      snapshot.approvals,
+      access,
+      shell.manageProviders,
+      computer,
+      current?.summary.workspaceId,
+      current?.summary.harnessId,
+      shell.gateFor,
+      shell.approvalBusy,
+      shell.statuses,
+      shell.onDecide,
+      shell.canRetryApproval,
+      shell.checkApproval,
+    ],
   )
   const roundPage = useMemo<RoundPage>(() => ({ tasks: snapshot.tasks, teams: snapshot.teams }), [snapshot.tasks, snapshot.teams])
   const placeOwnTeams = current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined

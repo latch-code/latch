@@ -100,6 +100,11 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'team.round.started': ['sessions', '团队再派一轮'],
   'team.dispatch.allowed': ['sessions', '允许 Agent 给团队派活'],
   'team.dispatch.ended': ['sessions', '停止 Agent 给团队派活'],
+  'team.member.added': ['sessions', '团队添加成员'],
+  'team.member.stopped': ['sessions', '停下团队成员'],
+  'team.member.continued': ['sessions', '继续团队成员'],
+  'team.member.released': ['sessions', '不再等待团队成员'],
+  'team.acceptance.changed': ['sessions', '修改团队验收要求'],
   'app.task.start': ['sessions', '确认：插件页面开始会话'],
   // Agent
   'agent.home.assigned': ['agents', '分配 Agent 的家'],

@@ -1,18 +1,38 @@
-import { createContext, useContext, useId, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { TEAM_LIMITS, type TaskSummary, type TeamMember, type TeamSummary } from '@latch/protocol'
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  TEAM_LIMITS,
+  type HostCatalog,
+  type PromptQueueItem,
+  type TaskDetail,
+  type TaskSummary,
+  type TeamMember,
+  type TeamMemberDelivery,
+  type TeamSummary,
+} from '@latch/protocol'
 import { CornerDownRight } from 'lucide-react'
-import { Button, Icon, IconButton, SendGlyph, Switch, Tooltip } from '@latch/ui'
+import { Button, Icon, IconButton, InlineNotice, Menu, MoreGlyph, SegmentedControl, SendGlyph, Switch, Tooltip } from '@latch/ui'
+import { PromptEditor, type PromptInput } from '../composer/PromptEditor.tsx'
+import { readChoice } from '../composerChoice.ts'
+import { api, errorMessage } from '../core/api.ts'
 import { TEAM_COPY } from './copy.ts'
-import { leadTeamOf, memberChoices, useDispatchSwitch, useTeamRound } from './rounds.ts'
+import { autoPickHarnesses, memberChoice, memberStart, withPick } from './memberModel.ts'
+import { acceptanceTooLong, memberAtWork, nextHarness, tasksOf, teamOpen } from './model.ts'
+import {
+  leadTeamOf,
+  memberChoices,
+  useDispatchSwitch,
+  useTeamAcceptance,
+  useTeamAddMembers,
+  useTeamHold,
+  useTeamMemberOp,
+  useTeamResume,
+  useTeamRound,
+} from './rounds.ts'
+import { useTeamStop } from './start.ts'
 import type { TeamPage } from './TeamGraph.tsx'
+import { makeTeamRow, TeamMemberList } from './TeamMemberList.tsx'
 
-/**
- * A team card's parts for later rounds, each self-contained so the card places them where it draws its
- * head and its member rows: 「第 N 轮」, the switch that lets the lead's agent send work, and 「再派一轮」 on a member's
- * row with its input under that row.
- */
-
-/** What the round parts read of the page beyond `TeamPage`: the sessions (can a member take work now) and the teams. */
+/** What the round and mid-flight parts read of the page beyond `TeamPage`: the sessions and the teams. */
 export interface RoundPage {
   tasks: readonly Pick<TaskSummary, 'id' | 'status' | 'archived'>[]
   teams: readonly TeamSummary[] | undefined
@@ -21,7 +41,7 @@ export interface RoundPage {
 export const RoundPageContext = createContext<RoundPage | undefined>(undefined)
 
 /** The newest team of its session, on a device that may run: the one more work goes to. Older cards offer none. */
-function takesWork(team: TeamSummary, page: TeamPage, rounds: RoundPage | undefined): rounds is RoundPage {
+export function takesWork(team: TeamSummary, page: TeamPage, rounds: RoundPage | undefined): rounds is RoundPage {
   return page.canStop && rounds !== undefined && leadTeamOf(rounds.teams, team.leadSessionId)?.id === team.id
 }
 
@@ -74,9 +94,551 @@ function DispatchControl({ team, page }: { team: TeamSummary; page: TeamPage }) 
 }
 
 /**
- * Which member has its 「再派一轮」 input open, for one card. `offers(member)`: its row shows the action (it can take
- * work now, and its input is not the one open).
+ * Second constant control in the card's head (`十一.3`): `全部停下` while any member works, `继续` while members are held.
  */
+export function HoldResumeButton({
+  team,
+  page,
+  editedPrompt,
+  onResumed,
+}: {
+  team: TeamSummary
+  page: TeamPage
+  editedPrompt?: { itemId: string; prompt: string } | undefined
+  onResumed?: () => void
+}): ReactNode {
+  const { sending: holding, hold } = useTeamHold(team.id, page.refresh)
+  const { sending: resuming, resume } = useTeamResume(team.id, page.refresh)
+  if (!page.canStop || team.state !== 'running') return null
+  const anyWorking = team.members.some(member => memberAtWork(member.state))
+  const anyHeld = team.members.some(member => member.held)
+  if (anyWorking) {
+    return (
+      <Button
+        size="xs"
+        variant="ghost"
+        className="team-hold-all"
+        disabled={holding}
+        onClick={() => {
+          void hold().then(reason => {
+            if (reason) page.onError(reason)
+          })
+        }}>
+        {holding ? TEAM_COPY.holdingAll : TEAM_COPY.holdAll}
+      </Button>
+    )
+  }
+  if (anyHeld) {
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        className="team-resume-all"
+        disabled={resuming}
+        onClick={() => {
+          const prompts =
+            editedPrompt?.prompt.trim() && team.members.some(m => m.itemId === editedPrompt.itemId && m.held)
+              ? [{ itemId: editedPrompt.itemId, prompt: editedPrompt.prompt.trim() }]
+              : undefined
+          void resume(prompts).then(reason => {
+            if (reason) page.onError(reason)
+            else onResumed?.()
+          })
+        }}>
+        {resuming ? TEAM_COPY.resumingAll : TEAM_COPY.resumeAll}
+      </Button>
+    )
+  }
+  return null
+}
+
+/** Card head `⋯` menu (`十一.3`): `验收要求` and `结束团队` while the team is open. */
+export function TeamHeadMenu({
+  team,
+  page,
+  onEditAcceptance,
+}: {
+  team: TeamSummary
+  page: TeamPage
+  onEditAcceptance: () => void
+}): ReactNode {
+  const { status, stop } = useTeamStop(team.id, page.refresh)
+  if (!page.canStop || !teamOpen(team) || team.state === 'stopping') return null
+  return (
+    <Menu
+      label={TEAM_COPY.moreActions}
+      align="end"
+      sections={[
+        {
+          id: 'team',
+          items: [
+            {
+              id: 'acceptance',
+              label: TEAM_COPY.acceptance,
+              onSelect: onEditAcceptance,
+            },
+            {
+              id: 'stop',
+              label: status.state === 'sending' ? TEAM_COPY.endStopping : TEAM_COPY.stop,
+              danger: true,
+              ...(status.state === 'sending' ? { disabledReason: TEAM_COPY.endStopping } : {}),
+              onSelect: () => {
+                void stop().then(reason => {
+                  if (reason) page.onError(reason)
+                })
+              },
+            },
+          ],
+        },
+      ]}
+      trigger={props => <IconButton {...props} size="xs" icon={MoreGlyph} label={TEAM_COPY.moreActions} className="team-head-more" />}
+    />
+  )
+}
+
+/** Inline editor for updating `acceptance` on an open team (`PATCH /teams/:id`). */
+export function TeamAcceptanceEditor({ team, page, onClose }: { team: TeamSummary; page: TeamPage; onClose: () => void }) {
+  const [text, setText] = useState(team.acceptance ?? '')
+  const [error, setError] = useState('')
+  const { sending, save } = useTeamAcceptance(team.id, page.refresh)
+  const inputRef = useRef<PromptInput>(null)
+  useEffect(() => {
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }))
+  }, [])
+  const over = acceptanceTooLong(text)
+  const submit = async () => {
+    if (sending || over) return
+    setError('')
+    const reason = await save(text)
+    if (reason) setError(reason)
+    else onClose()
+  }
+  return (
+    <div className="team-inline-box" role="region" aria-label={TEAM_COPY.acceptance}>
+      <div className="team-inline-head">
+        <span className="team-inline-title">{TEAM_COPY.acceptance}</span>
+      </div>
+      <div className="team-prompt-box team-acceptance-editor">
+        <PromptEditor
+          inputRef={inputRef}
+          value={text}
+          onChange={value => setText(value)}
+          catalogue={{}}
+          attributes={{ label: TEAM_COPY.acceptance }}
+          placeholder={TEAM_COPY.acceptancePlaceholder}
+          disabled={sending}
+          onKeyDown={event => {
+            if (event.isComposing || event.keyCode === 229) return false
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              onClose()
+              return true
+            }
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault()
+              void submit()
+              return true
+            }
+            return false
+          }}
+        />
+      </div>
+      {(over || error) && (
+        <p className="team-again-error" role="alert">
+          {over ? TEAM_COPY.acceptanceTooLong : error}
+        </p>
+      )}
+      <div className="team-inline-foot">
+        <Button size="xs" variant="ghost" disabled={sending} onClick={onClose}>
+          {TEAM_COPY.cancelEdit}
+        </Button>
+        <Button size="xs" variant="primary" disabled={over} loading={sending} onClick={() => void submit()}>
+          {TEAM_COPY.saveAcceptance}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/** Inline `改了再继续` editor for an ended or `held` member (`op: 'continue'` & optional `op: 'release'`). */
+export function MemberContinueLine({
+  member,
+  busyKey,
+  onAct,
+  onDraftChange,
+  onClose,
+}: {
+  member: TeamMember
+  busyKey?: string | undefined
+  onAct: (action: { op: 'continue'; prompt?: string } | { op: 'release' }) => Promise<string | undefined>
+  onDraftChange?: ((text: string) => void) | undefined
+  onClose: () => void
+}) {
+  const [text, setText] = useState('')
+  const [error, setError] = useState('')
+  const inputRef = useRef<PromptInput>(null)
+  useEffect(() => {
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }))
+  }, [])
+  const continuing = busyKey === `${member.itemId}:continue`
+  const releasing = busyKey === `${member.itemId}:release`
+  const over = text.trim().length > TEAM_LIMITS.promptChars
+  const go = async () => {
+    if (continuing || releasing || over) return
+    setError('')
+    const trimmed = text.trim()
+    const reason = await onAct({ op: 'continue', ...(trimmed ? { prompt: trimmed } : {}) })
+    if (reason) setError(reason)
+    else onClose()
+  }
+  return (
+    <div className="team-inline-box" role="region" aria-label={`${TEAM_COPY.editAndContinue} · ${member.name || member.title}`}>
+      <div className="team-inline-head">
+        <Icon icon={CornerDownRight} size={12} />
+        <span className="team-inline-title">{member.name || member.title}</span>
+      </div>
+      <div className="team-prompt-box team-inline-editor">
+        <PromptEditor
+          inputRef={inputRef}
+          value={text}
+          onChange={value => {
+            setText(value)
+            onDraftChange?.(value)
+          }}
+          catalogue={{}}
+          attributes={{ label: `${TEAM_COPY.editAndContinue} · ${member.name || member.title}` }}
+          placeholder={TEAM_COPY.continuePlaceholder}
+          disabled={continuing || releasing}
+          onKeyDown={event => {
+            if (event.isComposing || event.keyCode === 229) return false
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              onClose()
+              return true
+            }
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault()
+              void go()
+              return true
+            }
+            return false
+          }}
+        />
+      </div>
+      {(over || error) && (
+        <p className="team-again-error" role="alert">
+          {over ? TEAM_COPY.tooLong : error}
+        </p>
+      )}
+      <div className="team-inline-foot">
+        <div className="team-inline-foot-start">
+          <Button size="xs" variant="ghost" disabled={continuing || releasing} onClick={onClose}>
+            {TEAM_COPY.cancelEdit}
+          </Button>
+          {member.held && (
+            <Button
+              size="xs"
+              variant="ghost"
+              loading={releasing}
+              disabled={continuing}
+              onClick={() => {
+                void onAct({ op: 'release' }).then(reason => {
+                  if (reason) setError(reason)
+                  else onClose()
+                })
+              }}>
+              {TEAM_COPY.skipHeld}
+            </Button>
+          )}
+        </div>
+        <Button size="xs" variant="primary" disabled={over || releasing} loading={continuing} onClick={() => void go()}>
+          {TEAM_COPY.continueWork}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Inline `发话` drawer for a running member (`排队` | `并入这一轮` | `打断`), plus live queued prompt edit/withdraw.
+ */
+export function MemberSpeakLine({
+  member,
+  busyKey,
+  onAct,
+  onClose,
+}: {
+  member: TeamMember
+  busyKey?: string | undefined
+  onAct: (action: { op: 'steer'; prompt: string; delivery: TeamMemberDelivery }) => Promise<string | undefined>
+  onClose: () => void
+}) {
+  const [text, setText] = useState('')
+  const [delivery, setDelivery] = useState<TeamMemberDelivery>('queue')
+  const [canSteer, setCanSteer] = useState(false)
+  const [queue, setQueue] = useState<PromptQueueItem[]>([])
+  const [editingQueue, setEditingQueue] = useState<{ id: string; text: string }>()
+  const [queueBusy, setQueueBusy] = useState(false)
+  const [error, setError] = useState('')
+  const inputRef = useRef<PromptInput>(null)
+
+  const readMemberDetail = async (signal?: AbortSignal) => {
+    if (!member.sessionId) return
+    try {
+      const detail = await api<TaskDetail>(`tasks/${encodeURIComponent(member.sessionId)}`, signal ? { signal } : {})
+      setCanSteer(detail.steer === true)
+      setQueue(detail.queue ?? [])
+    } catch {
+      /* Queue and steer capabilities stay conservative if detail cannot be read. */
+    }
+  }
+
+  useEffect(() => {
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }))
+    const controller = new AbortController()
+    void readMemberDetail(controller.signal)
+    return () => controller.abort()
+  }, [member.sessionId])
+
+  const effectiveDelivery: TeamMemberDelivery = delivery === 'steer' && !canSteer ? 'queue' : delivery
+  const sending = busyKey === `${member.itemId}:steer`
+  const prompt = text.trim()
+  const over = prompt.length > TEAM_LIMITS.promptChars
+  const ready = prompt.length > 0 && !over && !sending
+
+  const send = async () => {
+    if (!ready) return
+    setError('')
+    const reason = await onAct({ op: 'steer', prompt, delivery: effectiveDelivery })
+    if (reason) setError(reason)
+    else {
+      setText('')
+      if (effectiveDelivery === 'queue') await readMemberDetail()
+      else onClose()
+    }
+  }
+
+  const withdrawQueued = async (queueId: string) => {
+    if (!member.sessionId || queueBusy) return
+    setQueueBusy(true)
+    setError('')
+    try {
+      await api(`tasks/${encodeURIComponent(member.sessionId)}/queue/${encodeURIComponent(queueId)}`, { method: 'DELETE' })
+      await readMemberDetail()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setQueueBusy(false)
+    }
+  }
+
+  const saveQueuedEdit = async () => {
+    if (!member.sessionId || !editingQueue || !editingQueue.text.trim() || queueBusy) return
+    setQueueBusy(true)
+    setError('')
+    try {
+      await api(`tasks/${encodeURIComponent(member.sessionId)}/queue/${encodeURIComponent(editingQueue.id)}`, {
+        method: 'PATCH',
+        body: { prompt: editingQueue.text.trim() },
+      })
+      setEditingQueue(undefined)
+      await readMemberDetail()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setQueueBusy(false)
+    }
+  }
+
+  return (
+    <div className="team-inline-box" role="region" aria-label={`${TEAM_COPY.speakToMember} · ${member.name || member.title}`}>
+      <div className="team-inline-head">
+        <Icon icon={CornerDownRight} size={12} />
+        <span className="team-inline-title">{member.name || member.title}</span>
+        <SegmentedControl<TeamMemberDelivery>
+          size="xs"
+          label={TEAM_COPY.deliveryHow}
+          value={effectiveDelivery}
+          disabled={sending}
+          options={[
+            { value: 'queue', label: TEAM_COPY.deliveryQueue },
+            ...(canSteer ? [{ value: 'steer' as const, label: TEAM_COPY.deliverySteer }] : []),
+            { value: 'interrupt', label: TEAM_COPY.deliveryInterrupt },
+          ]}
+          onValueChange={setDelivery}
+        />
+      </div>
+      {queue.length > 0 && (
+        <div className="team-member-queue">
+          <span className="team-member-queue-label">{TEAM_COPY.queuedHeading}</span>
+          <ul className="team-member-queue-list">
+            {queue.map(item => (
+              <li key={item.id} className="team-member-queue-item">
+                {editingQueue?.id === item.id ? (
+                  <div className="team-member-queue-edit">
+                    <input
+                      className="team-again-input"
+                      value={editingQueue.text}
+                      aria-label={TEAM_COPY.editQueued}
+                      onChange={event => setEditingQueue({ id: item.id, text: event.target.value })}
+                    />
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={queueBusy || !editingQueue.text.trim()}
+                      onClick={() => void saveQueuedEdit()}>
+                      {TEAM_COPY.saveQueued}
+                    </Button>
+                    <Button size="xs" variant="ghost" disabled={queueBusy} onClick={() => setEditingQueue(undefined)}>
+                      {TEAM_COPY.cancelEdit}
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    <span className="team-member-queue-text">{item.text}</span>
+                    <span className="team-member-queue-actions">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={queueBusy}
+                        onClick={() => setEditingQueue({ id: item.id, text: item.text })}>
+                        {TEAM_COPY.editQueued}
+                      </Button>
+                      <Button size="xs" variant="ghost" disabled={queueBusy} onClick={() => void withdrawQueued(item.id)}>
+                        {TEAM_COPY.withdrawQueued}
+                      </Button>
+                    </span>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="team-prompt-box team-inline-editor">
+        <PromptEditor
+          inputRef={inputRef}
+          value={text}
+          onChange={value => setText(value)}
+          catalogue={{}}
+          attributes={{ label: `${TEAM_COPY.speakToMember} · ${member.name || member.title}` }}
+          placeholder={TEAM_COPY.speakPlaceholder}
+          disabled={sending}
+          onKeyDown={event => {
+            if (event.isComposing || event.keyCode === 229) return false
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              onClose()
+              return true
+            }
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault()
+              void send()
+              return true
+            }
+            return false
+          }}
+        />
+      </div>
+      {(over || error) && (
+        <p className="team-again-error" role="alert">
+          {over ? TEAM_COPY.tooLong : error}
+        </p>
+      )}
+      <div className="team-inline-foot">
+        <Button size="xs" variant="ghost" disabled={sending} onClick={onClose}>
+          {TEAM_COPY.cancelEdit}
+        </Button>
+        <Button size="xs" variant="primary" disabled={!ready} loading={sending} onClick={() => void send()}>
+          {TEAM_COPY.sendAgain}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/** Inline `加成员` composer box (`POST /teams/:id/members`), sharing `TeamMemberList`. */
+export function AddMembersBox({
+  team,
+  catalog,
+  page,
+  onClose,
+}: {
+  team: TeamSummary
+  catalog: HostCatalog
+  page: TeamPage
+  onClose: () => void
+}) {
+  const ready = useMemo(() => autoPickHarnesses(catalog), [catalog])
+  const deviceId = page.deviceId ?? ''
+  const remembered = useMemo(() => (deviceId ? readChoice(deviceId) : null), [deviceId])
+  const maxRows = Math.max(1, TEAM_LIMITS.members - team.members.length)
+  const [rows, setRows] = useState(() => [makeTeamRow(nextHarness(team.members, ready, page.leadHarnessId))])
+  const [error, setError] = useState('')
+  const { sending, add } = useTeamAddMembers(team.id, page.refresh)
+
+  const place = { projectId: page.leadWorkspaceId, access: page.access }
+  const tasks =
+    page.access
+    && tasksOf(rows, row => {
+      const base = row.harnessId ? memberChoice(catalog, remembered, row.harnessId, place) : undefined
+      return memberStart(catalog, base && withPick(catalog, base, row.pick))
+    })
+
+  const submit = async () => {
+    if (!tasks || sending) return
+    setError('')
+    const reason = await add(tasks)
+    if (reason) setError(reason)
+    else onClose()
+  }
+
+  if (!page.access) return null
+  return (
+    <div className="team-inline-box" role="region" aria-label={TEAM_COPY.addMember}>
+      <div className="team-inline-head">
+        <span className="team-inline-title">{TEAM_COPY.addMember}</span>
+      </div>
+      <TeamMemberList
+        rows={rows}
+        onRows={setRows}
+        catalog={catalog}
+        deviceId={deviceId}
+        projectId={page.leadWorkspaceId}
+        leadHarnessId={page.leadHarnessId}
+        access={page.access}
+        maxRows={maxRows}
+        locked={sending}
+        refresh={page.refresh}
+        onManageModels={page.manageProviders}
+        computer={page.computer}
+        completion={
+          deviceId
+            ? {
+                sessionId: team.leadSessionId,
+                workspaceId: page.leadWorkspaceId,
+                dataScope: page.dataScope,
+                deviceId,
+              }
+            : undefined
+        }
+        onSubmitKey={() => void submit()}
+      />
+      {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      <div className="team-inline-foot">
+        <Button size="xs" variant="ghost" disabled={sending} onClick={onClose}>
+          {TEAM_COPY.cancelEdit}
+        </Button>
+        <Button size="xs" variant="primary" disabled={!tasks} loading={sending} onClick={() => void submit()}>
+          {TEAM_COPY.start}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export { useTeamMemberOp }
+
 export function useAgain(team: TeamSummary, page: TeamPage | undefined) {
   const rounds = useContext(RoundPageContext)
   const [open, setOpen] = useState<string>()
@@ -88,7 +650,6 @@ export function useAgain(team: TeamSummary, page: TeamPage | undefined) {
   }
 }
 
-/** 「再派一轮」 at the end of a member's pill, shown on the row's hover or focus (always on touch). */
 export function AgainButton({ member, onOpen }: { member: TeamMember; onOpen: () => void }): ReactNode {
   return (
     <Button
@@ -103,10 +664,6 @@ export function AgainButton({ member, onOpen }: { member: TeamMember; onOpen: ()
   )
 }
 
-/**
- * The input 「再派一轮」 opens, as a line under the whole graph (the rows keep their height), named for its member.
- * Enter sends a round to this member alone, Esc closes; a refusal is said under it.
- */
 export function AgainLine({
   team,
   member,
@@ -151,7 +708,6 @@ function AgainInput({ team, member, page, onClose }: { team: TeamSummary; member
           <span className="team-again-title">{member.name || member.title}</span>
         </span>
         <input
-          // A new input the person just asked for: where typing goes next.
           autoFocus
           className="team-again-input"
           aria-label={TEAM_COPY.againTo(member.name || member.title)}

@@ -425,6 +425,7 @@ export function createAcpAgentPlugin(agent: AgentRecord, options: AcpAgentOption
           ? { historyDelete: true as const }
           : {}),
         seededStart: true,
+        teamLeadWait: true,
         login: () => (retired ? undefined : harnessLogin(record)),
         status() {
           if (retired) return { status: 'unavailable', statusMessage: `${record.name} ${RETIRED_HARNESS_NOTE}` }

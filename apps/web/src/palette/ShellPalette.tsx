@@ -372,6 +372,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
             btw: MessageCircle,
             fork: GitFork,
             new: NewSessionGlyph,
+            team: AgentsGlyph,
             model: ModelGlyph,
             think: ReasonGlyph,
             permissions: Shield,

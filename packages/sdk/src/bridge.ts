@@ -84,6 +84,13 @@ export interface CreateTaskInput {
   recordConsultationGuard?: (evidence: ConsultationGuardEvidence) => Promise<void>
   /** The Host made an authoring workspace. Give its guide to the engine while keeping the person's prompt as written. */
   pluginCreation?: true
+  /** Host-only execution-side guide for this first turn (e.g. team split instructions), never written into user message text. */
+  turnGuide?: string
+  /**
+   * Host-only, for drivers declaring `teamLeadWait`: record the session idle with the first user message in `messages`,
+   * running no turn until member results (or the person's next message) arrive.
+   */
+  teamLeadWait?: true
   /** Authoritative Host-only agent context, transient for this run. */
   agentContext?: AgentExecutionContext
   /** Host-only: the ordinary report source may be checked once this session's Host metadata has settled. */
@@ -151,6 +158,13 @@ export interface CreateTaskInput {
 export interface PromptOptions {
   /** This turn was explicitly submitted from the team panel to the Harness's own subagents. */
   teamRequest?: true
+  /** Host-only execution-side guide for this turn only, never written into user message text. */
+  turnGuide?: string
+  /**
+   * With `unattended`: a team round sent by the lead's agent keeps the member's chosen permission mode (owner's decision),
+   * while still not carrying session-wide `allowedTools` ("本会话始终允许").
+   */
+  keepMode?: true
   /** Host-only. Enforce a text-only reply for this turn, including when resuming a human chat. */
   consultation?: true
   /** Recheck the active foreground grant immediately before sending the delegated prompt. Never persisted. */

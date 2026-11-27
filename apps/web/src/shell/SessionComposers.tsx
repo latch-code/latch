@@ -30,6 +30,7 @@ import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { ConversationReferencePicker, REFERENCE_COPY } from '../conversation/ConversationReferencePicker.tsx'
 import { Composer } from '../composer/Composer.tsx'
 import { TeamEntry } from '../teams/TeamEntry.tsx'
+import { TeamStartComposer } from '../teams/TeamStartComposer.tsx'
 import { canStartTeam } from '../teams/model.ts'
 import { draftRound, leadTeamOf, memberChoices, useTeamRound } from '../teams/rounds.ts'
 import { MemberTile } from '../teams/TeamGraph.tsx'
@@ -351,6 +352,7 @@ export function SessionComposer({
     setSubmissionDraft,
     mentionChoice,
     sendDraft,
+    sendSplitDraft,
     sendTeamPrompt,
     retryDraft,
     abandonPending,
@@ -811,33 +813,44 @@ export function SessionComposer({
   ) : undefined
   // Where in the project the new session starts, one quiet line under the input: the computer, then the project folder
   // or a new worktree, then the branch. The project itself is the headline's.
+  const teamAvailable = Boolean(catalog?.features?.teams && access.scopes.has('run'))
   const homePlace = home ? (
     <div className="home-place" role="group" aria-label={COMPOSER_COPY.place}>
       <StartComputer hostId={hostView(base.snapshot)?.hostId} disabled={newChoicesLocked} />
-      {(base.creatorAvailable || base.creator) && !submission.fork && !base.board && (
+      {(teamAvailable || base.creatorAvailable || base.creator || base.teamMode) && !submission.fork && !base.board && (
         <span>
           <ValuePicker
             label={COMPOSER_COPY.purpose}
-            value={base.creator ? 'creator' : 'regular'}
+            value={base.creator ? 'creator' : base.teamMode ? 'team' : 'regular'}
             size="xs"
             width="lg"
             align="start"
             disabled={newChoicesLocked}
             onValueChange={next => {
-              base.chooseCreator(next === 'creator')
+              if (next === 'team') {
+                base.chooseTeamMode(true)
+              } else {
+                base.chooseTeamMode(false)
+                base.chooseCreator(next === 'creator')
+              }
             }}
             options={[
               { value: 'regular', label: COMPOSER_COPY.regular },
-              {
-                value: 'creator',
-                label: COMPOSER_COPY.creation,
-                description: COMPOSER_COPY.creatorHelp,
-                ...(!base.creatorAvailable || !chosenHarness?.pluginCreation || !chosenHarness.modes.includes('agent')
-                  ? { disabledReason: COMPOSER_COPY.creatorUnsupported }
-                  : base.creatorBlockedReason
-                    ? { disabledReason: base.creatorBlockedReason }
-                    : {}),
-              },
+              ...(teamAvailable || base.teamMode ? [{ value: 'team', label: TEAM_COPY.modeLabel, description: TEAM_COPY.modeHelp }] : []),
+              ...(base.creatorAvailable || base.creator
+                ? [
+                    {
+                      value: 'creator',
+                      label: COMPOSER_COPY.creation,
+                      description: COMPOSER_COPY.creatorHelp,
+                      ...(!base.creatorAvailable || !chosenHarness?.pluginCreation || !chosenHarness.modes.includes('agent')
+                        ? { disabledReason: COMPOSER_COPY.creatorUnsupported }
+                        : base.creatorBlockedReason
+                          ? { disabledReason: base.creatorBlockedReason }
+                          : {}),
+                    },
+                  ]
+                : []),
             ]}
           />
         </span>
@@ -853,7 +866,7 @@ export function SessionComposer({
           switchBranch={branchSwitchable}
         />
       )}
-      {!phone && showControls && <span className="home-place-end">{usageChip}</span>}
+      {!phone && showControls && !base.teamMode && <span className="home-place-end">{usageChip}</span>}
     </div>
   ) : undefined
   // The input can take a request for the agent: nothing runs, waits or is being sent.
@@ -1150,16 +1163,21 @@ export function SessionComposer({
               codexAvailable={current.codexTeam === 'available'}
               deviceId={shell.snapshot.device.id}
               access={access}
+              leadModelLabel={effectiveModel?.model ?? ownModelName(current.config) ?? current.summary.model}
+              leadPermission={permission}
+              dataScope={shell.snapshot.device.dataScope}
+              commands={commands}
+              skills={skills}
+              skillsTruncated={current.skillsTruncated}
+              templates={templates}
               refresh={shell.refresh}
               onManageModels={manageProviders}
               computer={computer}
               prepare={{
                 draft: submission.draft,
-                open: teamPrepare,
-                put: value => {
-                  setSubmissionDraft(value)
-                  requestAnimationFrame(() => composerRef.current?.focus())
-                },
+                hasAttachments: (attachmentDraft?.items.length ?? 0) > 0,
+                open: teamSend && teamPrepare,
+                sendSplit: sendSplitDraft,
               }}
               send={{ open: teamSend, go: sendTeamPrompt }}
             />
@@ -1319,6 +1337,23 @@ export function SessionComposer({
         )}
       </>
     )
+  if (home && selectedId === null && base.teamMode && catalog && !pendingInTranscript && !submission.fork) {
+    return (
+      <>
+        <HomeHeadline shell={base} />
+        <TeamStartComposer
+          shell={shell}
+          catalog={catalog}
+          commands={commands}
+          skills={skills}
+          skillsTruncated={cachedCommands?.skillsTruncated}
+          templates={templates}
+          below={!phone ? homePlace : undefined}
+          over={phone ? homePlace : undefined}
+        />
+      </>
+    )
+  }
   return (
     <>
       <HomeHeadline shell={base} />

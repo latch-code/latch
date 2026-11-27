@@ -10,6 +10,7 @@ import { pendingEntries, todoProposals, type ChangeProposal, type TodoProposal }
 import { ExternalMark } from './WorkBoardProposalCard.tsx'
 import { ProposalRecovery } from './ProposalRecovery.tsx'
 import { canStartTeam } from '../teams/model.ts'
+import { TeamSplitCard } from '../teams/TeamSplitCard.tsx'
 
 const COPY = defineCopy(
   { single: '提议待办', many: (count: number) => `提议 ${formatNumber(count)} 条待办`, review: '审阅' },
@@ -72,6 +73,8 @@ export function useSessionBoardProposals(
         onForget={writes.forget}
       />
     ) : null
+  const canTeamSplit =
+    !shell.board && shell.catalog?.features?.teams === true && canDecide && canStartTeam(detail.summary, shell.snapshot.teams)
   const todos = todoProposals(own)
   return turns => {
     const keys = new Set(turns.map(turn => turn.key))
@@ -88,7 +91,11 @@ export function useSessionBoardProposals(
         <div key={`board-proposals:${key}`} className="work-board-session-proposals">
           {rows.map(proposal => {
             const todo = todos.find(item => item.id === proposal.id)
-            return todo ? <TodoRow key={todo.id} proposal={todo} canDecide={canDecide} onReview={setReviewing} /> : row(proposal)
+            if (!todo) return row(proposal)
+            if (canTeamSplit && todo.teamSplit === true) {
+              return <TeamSplitCard key={todo.id} proposal={todo} detail={detail} writes={writes} shell={shell} />
+            }
+            return <TodoRow key={todo.id} proposal={todo} canDecide={canDecide} onReview={setReviewing} />
           })}
         </div>,
       )

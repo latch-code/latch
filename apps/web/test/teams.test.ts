@@ -18,8 +18,9 @@ import { withServicePick } from '../src/composerChoice.ts'
 import { groupSessions, listedSessions, nestMembers } from '../src/sessions.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
 import { CODEX_TEAM_REQUEST } from '../src/teams/copy.ts'
-import { memberChoice, memberModel, memberStart, withPick } from '../src/teams/memberModel.ts'
+import { applyMemberTier, memberChoice, memberModel, memberStart, withPick } from '../src/teams/memberModel.ts'
 import {
+  acceptanceTooLong,
   canStartTeam,
   codexTeamMessage,
   endMark,
@@ -151,6 +152,12 @@ describe('where a team stands', () => {
     expect(endMark(team({ state: 'returning' }))).toEqual({ mark: 'pending', tone: 'neutral' })
     expect(endMark(team({ state: 'returned' }))).toEqual({ mark: 'returned', tone: 'done' })
     expect(endMark(team({ state: 'kept', kept: 'stopped' }))).toEqual({ mark: 'kept', tone: 'neutral' })
+    expect(endMark(team({ members: [{ ...member('a', 'cancelled'), held: true }, member('b', 'done')] }))).toEqual({
+      mark: 'held',
+      tone: 'waiting',
+    })
+    expect(acceptanceTooLong('ok')).toBe(false)
+    expect(acceptanceTooLong('验'.repeat(TEAM_LIMITS.acceptanceChars + 1))).toBe(true)
   })
 
   it('stands after the turn its split came from, whichever message of that turn it names', () => {
@@ -326,7 +333,7 @@ describe('what each row of the list starts on', () => {
     expect(withPick(catalog, base, undefined)).toBe(base)
   })
 
-  it("sends a service's model as model, the Harness's own choices as config, and never a permission pick", () => {
+  it("sends a service's model as model, the Harness's own choices (including chosen permission mode) as config, and applies batch tiers", () => {
     const standard = memberChoice(catalog, null, 'standard')!
     expect(memberStart(catalog, standard)).toEqual({ model: { providerId: 'deepseek', model: 'deepseek-chat' } })
     const pi = withPick(catalog, memberChoice(catalog, null, 'pi')!, {
@@ -337,8 +344,20 @@ describe('what each row of the list starts on', () => {
       config: [
         { configId: 'model', value: 'large' },
         { configId: 'effort', value: 'max' },
+        { configId: 'mode', value: 'plan' },
       ],
     })
+    // Batch tier matching (`全部成员的权限`): exact tier or widest stricter tier permitted by device scopes.
+    const rulePick = applyMemberTier(catalog, standard, undefined, 'never', new Set(['view', 'run', 'approve:standard']))
+    expect(rulePick).toEqual({ config: { [LADDER_MODE]: 'rule' } })
+    const fullPick = applyMemberTier(
+      catalog,
+      standard,
+      undefined,
+      'never',
+      new Set(['view', 'run', 'approve:standard', 'approve:elevated']),
+    )
+    expect(fullPick).toEqual({ config: { [LADDER_MODE]: 'never' } })
     // A service's model for a Harness with its own: the model goes as model, never as the Harness's own pick.
     const speaking: HarnessInfo = {
       ...own,

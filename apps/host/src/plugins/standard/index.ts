@@ -29,6 +29,7 @@ export const standardHarnessDriver: HarnessDriver = {
   },
   // Sessions get every folder of their project; the Host classifies each tool call against the folder it targets.
   projectFolders: 'all',
+  teamLeadWait: true,
   // The Host options pass through whole, so `classifyToolCall`, `projects` and `tmpRoot` reach the runtime unchanged.
   create: options => createRuntime(options),
 }

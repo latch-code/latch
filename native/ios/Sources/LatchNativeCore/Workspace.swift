@@ -1209,6 +1209,7 @@ public actor NativeWorkspace {
                 throw NativeFailure.resultUnknown
             }
             if let queueControl, !queueControl.confirmed(by: value) { throw NativeFailure.resultUnknown }
+            if let teamControl = PhoneTeamControl(pending), !teamControl.confirmed(by: value) { throw NativeFailure.resultUnknown }
             if let round = pending.teamRound {
                 guard round.confirmed(by: value), lease.valid, accessEpoch == access else { throw NativeFailure.resultUnknown }
                 do { try await removePending(pending.requestId) } catch { throw NativeFailure.resultUnknown }
@@ -1231,7 +1232,7 @@ public actor NativeWorkspace {
         if NativeHostRefusal.leavesUnknown(status: response.status, body: response.body) { throw NativeFailure.resultUnknown }
         let refusal = NativeHostRefusal.parse(status: response.status, body: response.body)
         if refusal?.code == "steer-unknown" { throw NativeFailure.resultUnknown }
-        if work != nil || pending.teamRound != nil, [401, 403, 404].contains(response.status) {
+        if work != nil || pending.teamRound != nil || PhoneTeamControl(pending) != nil, [401, 403, 404].contains(response.status) {
             // Work routes recheck access when presenting the result, after the change or delivery may have happened.
             _ = await responseFailure(response, lease: lease)
             if explain, mayReadWorkAnswer(), let refusal { throw NativeUnsettledRefusal(refusal: refusal) }

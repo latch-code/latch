@@ -644,7 +644,7 @@ struct PendingWritesBar: View {
                         }
                     }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
                 }
-                if pending.teamRound != nil || PhoneQueueControl(pending) != nil { AbandonSessionWrite(pending: pending) }
+                if pending.teamRound != nil || PhoneQueueControl(pending) != nil || PhoneTeamControl(pending) != nil { AbandonSessionWrite(pending: pending) }
                 if PhonePending.prompt(pending) != nil, case let .session(id) = PhonePending.kind(pending) {
                     Button("放弃这次提交") {
                         Task {

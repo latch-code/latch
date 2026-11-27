@@ -21,6 +21,8 @@ public enum PhoneTeamReturn {
         public let refusal: String?
         /** That round's message in the member's own session; nil for the start, whose message is the session's first. */
         public let requestId: String?
+        /** Host-computed Git diff totals for this member's worktree. */
+        public let diff: PhoneTeamGraph.Diff?
     }
     public struct Card: Equatable, Sendable {
         /** Set only when the team has had more than one round. */
@@ -37,22 +39,24 @@ public enum PhoneTeamReturn {
         }
         guard let team else { return (message["text"].string ?? "").hasPrefix(heading) ? Card(round: nil, rows: []) : nil }
         let members = team["members"].array
-        func row(_ member: NativeJSON, state: String?, requestId: String?, latest: Bool) -> Row? {
+        func row(_ member: NativeJSON, state: String?, requestId: String?, diff: PhoneTeamGraph.Diff?, latest: Bool) -> Row? {
             guard let itemId = member["itemId"].string else { return nil }
             let name = (member["name"].string ?? "").isEmpty ? (member["title"].string ?? "") : member["name"].string!
             return Row(itemId: itemId, sessionId: member["sessionId"].string, name: name, harnessId: member["harnessId"].string ?? "",
                        state: state ?? member["state"].string ?? "unknown", said: latest ? member["said"].string : nil,
-                       refusal: member["refusal"].string, requestId: requestId)
+                       refusal: member["refusal"].string, requestId: requestId,
+                       diff: diff ?? (latest ? PhoneTeamGraph.Diff.parse(member["diff"]) : nil))
         }
         let rounds = team["rounds"].array
         guard let round = rounds.first(where: { $0["returnedMessageId"].string == id }) else {
-            return Card(round: nil, rows: members.compactMap { row($0, state: nil, requestId: nil, latest: true) })
+            return Card(round: nil, rows: members.compactMap { row($0, state: nil, requestId: nil, diff: nil, latest: true) })
         }
         let number = round["round"].integer.map(Int.init) ?? 1
         let latest = number == (team["round"].integer.map(Int.init) ?? 1)
         let rows = round["members"].array.compactMap { entry -> Row? in
             guard let member = members.first(where: { $0["itemId"].string == entry["itemId"].string }) else { return nil }
-            return row(member, state: entry["state"].string, requestId: entry["requestId"].string, latest: latest)
+            return row(member, state: entry["state"].string, requestId: entry["requestId"].string,
+                       diff: PhoneTeamGraph.Diff.parse(entry["diff"]), latest: latest)
         }
         return Card(round: rounds.count > 1 ? number : nil, rows: rows)
     }

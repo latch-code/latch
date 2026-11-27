@@ -1,28 +1,66 @@
-import { createContext, useContext, type CSSProperties, type ReactNode } from 'react'
-import type { HarnessInfo, TeamMember, TeamState, TeamSummary } from '@latch/protocol'
-import { Button, StatusWord, Tooltip } from '@latch/ui'
+import { createContext, useContext, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  TEAM_LIMITS,
+  type Approval,
+  type HarnessInfo,
+  type HostCatalog,
+  type TeamMember,
+  type TeamMemberDiff,
+  type TeamState,
+  type TeamSummary,
+} from '@latch/protocol'
+import { Button, PlusGlyph, StatusWord, Tooltip } from '@latch/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
+import { ApprovalDrawer, type ApprovalDrawerProps, type ApprovalStatus } from '../composer/ApprovalDrawer.tsx'
 import { runClock } from '../conversation.ts'
+import type { UncertainChoice } from '../core/approvalDecision.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { hostNow, parseTime, useTicker } from '../core/hostClock.ts'
-import { useLocale } from '../core/i18n.ts'
+import { formatNumber, useLocale } from '../core/i18n.ts'
+import type { ApprovalGate, DeviceAccess } from '../core/permissions.ts'
 import { TEAM_COPY, endWords, keptWords, memberWords } from './copy.ts'
 import { MEMBER_TONE, endMark, memberAtWork } from './model.ts'
-import { useTeamStop } from './start.ts'
-import { AgainButton, AgainLine, DispatchSwitch, RoundMark, useAgain } from './RoundControls.tsx'
+import {
+  AddMembersBox,
+  AgainButton,
+  AgainLine,
+  DispatchSwitch,
+  HoldResumeButton,
+  MemberContinueLine,
+  MemberSpeakLine,
+  RoundMark,
+  RoundPageContext,
+  takesWork,
+  TeamAcceptanceEditor,
+  TeamHeadMenu,
+  useAgain,
+  useTeamMemberOp,
+} from './RoundControls.tsx'
 
 /** What the team's parts in a conversation need from the page around them. */
 export interface TeamPage {
   harnesses: readonly HarnessInfo[]
-  /** Opens a member's or the lead's session. */
   openSession: (sessionId: string) => void
-  /** Brings a message of this conversation into view. */
   reveal: (messageId: string) => void
   refresh: () => Promise<void>
-  /** This device may stop a team. */
   canStop: boolean
   onError: (error: string) => void
+  catalog?: HostCatalog | undefined
+  deviceId?: string | undefined
+  access?: Pick<DeviceAccess, 'legacy' | 'local' | 'admin' | 'scopes'> | undefined
+  dataScope?: 'work' | 'files' | 'all' | undefined
+  manageProviders?: (() => void) | undefined
+  computer?: string | undefined
+  leadWorkspaceId?: string | undefined
+  leadHarnessId?: string | undefined
+  approvals?: readonly Approval[] | undefined
+  gateFor?: ((approval: Approval) => ApprovalGate) | undefined
+  approvalBusy?: ReadonlyMap<string, string> | undefined
+  statuses?: ReadonlyMap<string, ApprovalStatus> | undefined
+  onDecide?: ApprovalDrawerProps['onDecide'] | undefined
+  canRetryApproval?: ((choice: UncertainChoice) => boolean) | undefined
+  checkApproval?: (() => Promise<unknown>) | undefined
 }
 
 export const TeamPageContext = createContext<TeamPage | undefined>(undefined)
@@ -45,7 +83,17 @@ const memberHarnessName = (harnessId: string, harnesses: readonly HarnessInfo[])
   return harness ? harnessName(harness) : harnessId
 }
 
-/** How long a member has been at work, counted on the Host's clock. */
+/** Host-verified Git diff summary badge (`+added −removed`). */
+export function MemberDiffBadge({ diff }: { diff: TeamMemberDiff | undefined }): ReactNode {
+  if (!diff || diff.files === 0) return null
+  return (
+    <span className="team-diff-stat" title={TEAM_COPY.diffFiles(diff.files)}>
+      <span className="stat-add">+{formatNumber(diff.added)}</span>
+      {diff.removed > 0 && <span className="stat-del"> −{formatNumber(diff.removed)}</span>}
+    </span>
+  )
+}
+
 function Elapsed({ since }: { since: string }) {
   useTicker('second')
   const started = parseTime(since)
@@ -54,26 +102,28 @@ function Elapsed({ since }: { since: string }) {
 
 export function MemberState({ member }: { member: TeamMember }) {
   return (
-    <StatusWord tone={MEMBER_TONE[member.state]} className="team-member-state">
-      {memberWords(member.state)}
-      {member.state === 'running' && member.startedAt && <Elapsed since={member.startedAt} />}
+    <StatusWord tone={member.held ? 'waiting' : MEMBER_TONE[member.state]} className="team-member-state">
+      {memberWords(member.state, member.held)}
+      {member.state === 'running' && !member.held && member.startedAt && <Elapsed since={member.startedAt} />}
     </StatusWord>
   )
 }
 
-/*
- * The drawing's geometry, in px: every row is the same height, so each connector is computed from its row's place and
- * nothing on the page is measured. Wide: one pill per row across the middle; narrow: two-line pills down a rail.
- */
 const WIDE = { row: 36, gap: 8, fan: 56 } as const
-// The spine runs under the middle of this session's mark: the node's inset (10) and half its 16px mark.
 const NARROW = { row: 52, gap: 8, rail: 32, spine: 18, end: 32 } as const
 
-/** How a member's wire is drawn: what went in to it, and what came back from it. */
 function wireStates(member: TeamMember): { into: string; out: string | undefined } {
-  const into = member.state === 'unstarted' ? 'none' : member.state === 'waiting' ? 'waiting' : memberAtWork(member.state) ? 'flow' : 'done'
-  const out =
-    member.state === 'done'
+  const into =
+    member.state === 'unstarted'
+      ? 'none'
+      : member.state === 'waiting' || member.held
+        ? 'waiting'
+        : memberAtWork(member.state)
+          ? 'flow'
+          : 'done'
+  const out = member.held
+    ? 'waiting'
+    : member.state === 'done'
       ? 'done'
       : member.state === 'failed'
         ? 'failed'
@@ -83,11 +133,6 @@ function wireStates(member: TeamMember): { into: string; out: string | undefined
   return { into, out }
 }
 
-/**
- * What runs along a wire, as light: `flow` carries work to a member at work, two beads apart, for as long as it works;
- * `sent` is the work handed out, once, as the drawing appears; `back` is a member's result reaching the results once, as
- * it ends; `stream` carries every result in while they wait to go back.
- */
 type Run = 'flow' | 'sent' | 'back' | 'stream'
 
 function Wire({ d, wire, run, row }: { d: string; wire: string; run: Run | undefined; row: number }) {
@@ -101,19 +146,17 @@ function Wire({ d, wire, run, row }: { d: string; wire: string; run: Run | undef
   )
 }
 
-/** The light on a member's wire out, and on its wire back in while the team is where `state` says. */
 function runs(member: TeamMember, team: TeamState): { out: Run | undefined; back: Run | undefined } {
   const out =
     member.state === 'running' || member.state === 'starting'
       ? 'flow'
-      : member.state === 'unstarted' || member.state === 'waiting'
+      : member.state === 'unstarted' || member.state === 'waiting' || member.held
         ? undefined
         : 'sent'
-  const back = member.state !== 'done' ? undefined : team === 'returning' ? 'stream' : 'back'
+  const back = member.state !== 'done' || member.held ? undefined : team === 'returning' ? 'stream' : 'back'
   return { out, back }
 }
 
-/** The wide drawing's connectors: from this session out to every member, or from every member in to the results. */
 function Fan({ members, side, team }: { members: readonly TeamMember[]; side: 'out' | 'in'; team: TeamState }) {
   const height = members.length * (WIDE.row + WIDE.gap) - WIDE.gap
   const middle = height / 2
@@ -139,7 +182,6 @@ function Fan({ members, side, team }: { members: readonly TeamMember[]; side: 'o
   )
 }
 
-/** The narrow drawing's rail: down from this session, round into each member's pill, and last into the results. */
 function Rail({ members, end, team }: { members: readonly TeamMember[]; end: string; team: TeamState }) {
   const pitch = NARROW.row + NARROW.gap
   const listed = members.length * pitch - NARROW.gap
@@ -179,13 +221,16 @@ function MemberRow({ member, page, index, action }: { member: TeamMember; page: 
         {member.state === 'unstarted' && member.refusal ? (
           <VisibleText text={member.refusal} />
         ) : (
-          member.said && <VisibleText text={member.said} />
+          <>
+            {member.said && <VisibleText text={member.said} />}
+            {!memberAtWork(member.state) && <MemberDiffBadge diff={member.diff} />}
+          </>
         )}
       </span>
       <MemberState member={member} />
     </>
   )
-  const name = `${member.name || member.title} · ${member.title} · ${memberHarnessName(member.harnessId, page.harnesses)} · ${memberWords(member.state)}`
+  const name = `${member.name || member.title} · ${member.title} · ${memberHarnessName(member.harnessId, page.harnesses)} · ${memberWords(member.state, member.held)}`
   const main = member.sessionId ? (
     <button type="button" className="team-member-main" aria-label={name} onClick={() => page.openSession(member.sessionId!)}>
       {body}
@@ -198,10 +243,9 @@ function MemberRow({ member, page, index, action }: { member: TeamMember; page: 
   return (
     <li
       className="team-member"
-      data-state={member.state}
+      data-state={member.held ? 'held' : member.state}
       data-work={member.state === 'running' || member.state === 'starting' ? '' : undefined}
       data-ended={memberAtWork(member.state) ? undefined : ''}
-      // Each pill's light starts at its own point, so the rows never pulse in step.
       style={{ '--team-row': index } as CSSProperties}>
       <Tooltip content={member.state === 'unstarted' ? member.refusal : undefined}>{main}</Tooltip>
       {action}
@@ -209,7 +253,6 @@ function MemberRow({ member, page, index, action }: { member: TeamMember; page: 
   )
 }
 
-/** Where the results are: a node the wires come together into. Once they are back it leads to them. */
 function End({ team, page }: { team: TeamSummary; page: TeamPage }) {
   const { mark, tone } = endMark(team)
   const ended = team.members.filter(member => !memberAtWork(member.state)).length
@@ -218,7 +261,7 @@ function End({ team, page }: { team: TeamSummary; page: TeamPage }) {
       {endWords(mark)}
     </StatusWord>
   )
-  const count = (mark === 'members' || mark === 'you') && (
+  const count = (mark === 'members' || mark === 'you' || mark === 'held') && (
     <span className="team-end-count">{TEAM_COPY.ended(ended, team.members.length)}</span>
   )
   return (
@@ -243,41 +286,147 @@ function End({ team, page }: { team: TeamSummary; page: TeamPage }) {
   )
 }
 
-function Stop({ team, page }: { team: TeamSummary; page: TeamPage }) {
-  const { status, stop } = useTeamStop(team.id, page.refresh)
-  if (!page.canStop || (team.state !== 'running' && team.state !== 'returning')) return null
+/** Inline approval card for a waiting member (`§六`), reading `snapshot.approvals` directly without subscribing to streams. */
+function InlineMemberApprovals({ team, page }: { team: TeamSummary; page: TeamPage }): ReactNode {
+  const [indexes, setIndexes] = useState<Record<string, number>>({})
+  if (!page.approvals?.length || !page.gateFor || !page.onDecide) return null
+  const waiting = team.members.flatMap(member => {
+    if (!member.sessionId) return []
+    const items = page.approvals!.filter(approval => approval.sessionId === member.sessionId)
+    return items.length ? [{ member, items }] : []
+  })
+  if (!waiting.length) return null
   return (
-    <Button
-      size="xs"
-      variant="ghost"
-      className="team-stop"
-      disabled={status.state === 'sending'}
-      onClick={() => {
-        void stop().then(reason => {
-          if (reason) page.onError(reason)
-        })
-      }}>
-      {status.state === 'sending' ? TEAM_COPY.endStopping : TEAM_COPY.stop}
-    </Button>
+    <div className="team-member-approvals">
+      {waiting.map(({ member, items }) => (
+        <ApprovalDrawer
+          key={member.itemId}
+          presentation="workbench"
+          emphasis={false}
+          requester={member.name || member.title}
+          builtin={member.harnessId === 'standard'}
+          approvals={items}
+          messages={[]}
+          index={indexes[member.itemId] ?? 0}
+          onIndex={next => setIndexes(prev => ({ ...prev, [member.itemId]: next }))}
+          gateFor={page.gateFor!}
+          busy={page.approvalBusy ?? new Map()}
+          statuses={page.statuses ?? new Map()}
+          onDecide={page.onDecide!}
+          canRetry={page.canRetryApproval}
+          onCheck={page.checkApproval}
+          context={
+            <Button size="xs" variant="ghost" onClick={() => page.openSession(member.sessionId!)}>
+              {TEAM_COPY.openSession}
+            </Button>
+          }
+        />
+      ))}
+    </div>
   )
 }
 
-/** The wire into the results: flowing while they wait to go back, full once they are back, quiet when kept. */
 const endWire = (team: TeamSummary): string =>
   team.state === 'returned' ? 'done' : team.state === 'returning' ? 'flow' : team.state === 'kept' ? 'quiet' : 'idle'
 
-/**
- * A team in its session's conversation, drawn as work passing through: this session as a node, curved wires out to one
- * pill per member, and the wires coming together into the node where the results are. Left to right where the card is
- * wide; down a rail where it is narrow. Light runs along a member's wire and across its pill while it works; once it
- * has ended, its wire into the results takes its colour.
- */
+type DrawerState =
+  | { kind: 'acceptance' }
+  | { kind: 'add-member' }
+  | { kind: 'continue'; itemId: string }
+  | { kind: 'speak'; itemId: string }
+  | { kind: 'again'; itemId: string }
+
 export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: string; harness?: HarnessInfo | undefined } }): ReactNode {
   useLocale()
   const page = useContext(TeamPageContext)
+  const rounds = useContext(RoundPageContext)
   const again = useAgain(team, page)
+  const { busyKey, act } = useTeamMemberOp(team.id, page?.refresh ?? (() => Promise.resolve()))
+  const [drawer, setDrawer] = useState<DrawerState>()
+  const [continueDraft, setContinueDraft] = useState<{ itemId: string; prompt: string }>()
   if (!page) return null
-  const againMember = team.members.find(member => member.itemId === again.open)
+
+  const activeTeam = takesWork(team, page, rounds)
+  const canAddMember = activeTeam && Boolean(page.catalog) && team.state !== 'kept' && team.members.length < TEAM_LIMITS.members
+  const drawerMember = drawer && 'itemId' in drawer ? team.members.find(member => member.itemId === drawer.itemId) : undefined
+
+  const renderMemberAction = (member: TeamMember): ReactNode => {
+    if (!activeTeam) return null
+    if (member.state === 'running') {
+      const stopping = busyKey === `${member.itemId}:stop`
+      return (
+        <span className="team-row-actions">
+          <Button size="xs" variant="ghost" onClick={() => setDrawer({ kind: 'speak', itemId: member.itemId })}>
+            {TEAM_COPY.speakToMember}
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={stopping}
+            onClick={() => {
+              void act(member.itemId, { op: 'stop' }).then(reason => {
+                if (reason) page.onError(reason)
+              })
+            }}>
+            {stopping ? TEAM_COPY.stoppingMember : TEAM_COPY.stopMember}
+          </Button>
+        </span>
+      )
+    }
+    if (member.state === 'starting' || member.state === 'waiting') {
+      const stopping = busyKey === `${member.itemId}:stop`
+      return (
+        <span className="team-row-actions">
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={stopping}
+            onClick={() => {
+              void act(member.itemId, { op: 'stop' }).then(reason => {
+                if (reason) page.onError(reason)
+              })
+            }}>
+            {stopping ? TEAM_COPY.stoppingMember : TEAM_COPY.stopMember}
+          </Button>
+        </span>
+      )
+    }
+    if (member.held) {
+      const releasing = busyKey === `${member.itemId}:release`
+      return (
+        <span className="team-row-actions">
+          <Button size="xs" variant="ghost" onClick={() => setDrawer({ kind: 'continue', itemId: member.itemId })}>
+            {TEAM_COPY.editAndContinue}
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={releasing}
+            onClick={() => {
+              void act(member.itemId, { op: 'release' }).then(reason => {
+                if (reason) page.onError(reason)
+              })
+            }}>
+            {TEAM_COPY.skipHeld}
+          </Button>
+        </span>
+      )
+    }
+    if (team.state === 'running' && member.sessionId) {
+      return (
+        <span className="team-row-actions">
+          <Button size="xs" variant="ghost" onClick={() => setDrawer({ kind: 'continue', itemId: member.itemId })}>
+            {TEAM_COPY.editAndContinue}
+          </Button>
+        </span>
+      )
+    }
+    if (again.offers(member) && drawer?.kind !== 'again') {
+      return <AgainButton member={member} onOpen={() => setDrawer({ kind: 'again', itemId: member.itemId })} />
+    }
+    return null
+  }
+
   return (
     <section
       className="team-card"
@@ -289,8 +438,23 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
         <span className="team-goal">{team.goal ? <VisibleText text={team.goal} /> : TEAM_COPY.team}</span>
         <span className="team-count">{TEAM_COPY.memberCount(team.members.length)}</span>
         <RoundMark team={team} />
-        <DispatchSwitch team={team} page={page} />
-        <Stop team={team} page={page} />
+        <div className="team-head-controls">
+          <DispatchSwitch team={team} page={page} />
+          {activeTeam && (
+            <>
+              <HoldResumeButton
+                team={team}
+                page={page}
+                editedPrompt={continueDraft}
+                onResumed={() => {
+                  setContinueDraft(undefined)
+                  if (drawer?.kind === 'continue') setDrawer(undefined)
+                }}
+              />
+              <TeamHeadMenu team={team} page={page} onEditAcceptance={() => setDrawer({ kind: 'acceptance' })} />
+            </>
+          )}
+        </div>
       </header>
       <div className="team-graph">
         <span className="team-node team-lead">
@@ -303,19 +467,54 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
         <Rail members={team.members} end={endWire(team)} team={team.state} />
         <ul className="team-members">
           {team.members.map((member, index) => (
-            <MemberRow
-              key={member.itemId}
-              member={member}
-              page={page}
-              index={index}
-              action={again.offers(member) && <AgainButton member={member} onOpen={() => again.setOpen(member.itemId)} />}
-            />
+            <MemberRow key={member.itemId} member={member} page={page} index={index} action={renderMemberAction(member)} />
           ))}
         </ul>
         <Fan members={team.members} side="in" team={team.state} />
         <End team={team} page={page} />
+        {canAddMember && drawer?.kind !== 'add-member' && (
+          <div className="team-add-member-slot">
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={PlusGlyph}
+              className="team-add-member-row"
+              onClick={() => setDrawer({ kind: 'add-member' })}>
+              {TEAM_COPY.addMember}
+            </Button>
+          </div>
+        )}
       </div>
-      {againMember && <AgainLine team={team} member={againMember} page={page} onClose={() => again.setOpen(undefined)} />}
+      <InlineMemberApprovals team={team} page={page} />
+      {drawer?.kind === 'acceptance' && <TeamAcceptanceEditor team={team} page={page} onClose={() => setDrawer(undefined)} />}
+      {drawer?.kind === 'add-member' && page.catalog && (
+        <AddMembersBox team={team} catalog={page.catalog} page={page} onClose={() => setDrawer(undefined)} />
+      )}
+      {drawer?.kind === 'continue' && drawerMember && (
+        <MemberContinueLine
+          key={drawerMember.itemId}
+          member={drawerMember}
+          busyKey={busyKey}
+          onAct={action => act(drawerMember.itemId, action)}
+          onDraftChange={prompt => setContinueDraft({ itemId: drawerMember.itemId, prompt })}
+          onClose={() => {
+            setContinueDraft(undefined)
+            setDrawer(undefined)
+          }}
+        />
+      )}
+      {drawer?.kind === 'speak' && drawerMember && drawerMember.state === 'running' && (
+        <MemberSpeakLine
+          key={drawerMember.itemId}
+          member={drawerMember}
+          busyKey={busyKey}
+          onAct={action => act(drawerMember.itemId, action)}
+          onClose={() => setDrawer(undefined)}
+        />
+      )}
+      {drawer?.kind === 'again' && drawerMember && (
+        <AgainLine team={team} member={drawerMember} page={page} onClose={() => setDrawer(undefined)} />
+      )}
     </section>
   )
 }

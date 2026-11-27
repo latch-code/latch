@@ -114,6 +114,20 @@ export const SESSION_ACTIONS = {
   }),
   'team.dispatch.allowed': z.strictObject({ teamId: prefixed('tem'), leadSessionId: opaqueId }),
   'team.dispatch.ended': z.strictObject({ teamId: prefixed('tem'), reason: z.enum(['person', 'device-removed', 'stopped']) }),
+  'team.member.added': z.strictObject({
+    teamId: prefixed('tem'),
+    count,
+    harnessIds: z.array(opaqueId).max(8),
+  }),
+  'team.member.stopped': z.strictObject({ teamId: prefixed('tem'), itemId: prefixed('itm') }),
+  'team.member.continued': z.strictObject({
+    teamId: prefixed('tem'),
+    itemId: prefixed('itm'),
+    edited: z.boolean(),
+    interrupted: z.boolean(),
+  }),
+  'team.member.released': z.strictObject({ teamId: prefixed('tem'), itemId: prefixed('itm') }),
+  'team.acceptance.changed': z.strictObject({ teamId: prefixed('tem'), cleared: z.boolean() }),
   /** A person marked the 待办 done (`closed`) or reopened it. */
   'work.item.closed': z.strictObject({ itemId: prefixed('itm'), closed: z.boolean() }),
   'task.question.answered': z.strictObject({ sessionId: opaqueId, questionId: opaqueId }),
