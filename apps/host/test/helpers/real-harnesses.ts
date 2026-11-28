@@ -4,7 +4,7 @@
  * under temporary HOME and config directories. Real: each Harness runs as the person has it, signed in, on its own model.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, vi } from 'vitest'
@@ -23,6 +23,8 @@ interface Setup {
   homes: string[]
   /** The service protocol it is given in a recorded run, so the Harnesses cross protocols too. */
   kind: ProviderKind
+  /** It cannot be pointed at a recorded service: it runs only signed in, on its own model. */
+  realOnly?: true
 }
 
 const claude = process.env.LATCH_CLAUDE_GATEWAY_BINARY ?? process.env.LATCH_CLAUDE_DIRECT_BINARY
@@ -63,6 +65,16 @@ const HARNESSES: Record<string, Setup> = {
     homes: ['PI_CODING_AGENT_DIR'],
     kind: 'anthropic',
   },
+  agy: {
+    binary: process.env.LATCH_AGY_BINARY,
+    preset: 'antigravity',
+    program: 'agy',
+    command: () => 'agy',
+    args: ['acp', '--disable-telemetry', '--process-per-session'],
+    homes: [],
+    kind: 'openai-compatible',
+    realOnly: true,
+  },
   dsh: {
     binary: process.env.LATCH_DSH_GATEWAY_BINARY,
     preset: 'dsh',
@@ -76,13 +88,15 @@ const HARNESSES: Record<string, Setup> = {
 
 const MODEL = 'live-check-model'
 
-/** The Harnesses whose path is set, by the id each is defined under. */
+/** The Harnesses whose path is set, by the id each is defined under; one that runs only signed in, only in a real run. */
 export const liveHarnesses: string[] = Object.entries(HARNESSES)
-  .filter(([, setup]) => setup.binary)
+  .filter(([, setup]) => setup.binary && (!setup.realOnly || process.env.LATCH_TEAM_REAL === '1'))
   .map(([id]) => id)
 
 export interface RealHarnessHost {
   host: TestHost
+  /** The temporary folder everything of this Host is under: its data, workspace and worktrees. */
+  root: string
   owner: Awaited<ReturnType<TestHost['enroll']>>
   /** The recording service, in a recorded run. */
   upstream?: RecordingUpstream
@@ -98,8 +112,9 @@ export async function startRealHarnessHost(options: {
   real: boolean
   plan?: (request: UpstreamRequest) => UpstreamReply
 }): Promise<RealHarnessHost> {
-  const set = Object.entries(HARNESSES).filter(([, setup]) => setup.binary)
-  const root = await mkdtemp(join(tmpdir(), 'latch-live-harnesses-'))
+  const set = Object.entries(HARNESSES).filter(([, setup]) => setup.binary && (!setup.realOnly || options.real))
+  // Its real path: a worktree is never made under a link (macOS has /tmp as one).
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-live-harnesses-')))
   let upstream: RecordingUpstream | undefined
   if (!options.real) {
     vi.stubEnv('NO_PROXY', '127.0.0.1,localhost,::1')
@@ -119,6 +134,8 @@ export async function startRealHarnessHost(options: {
     demo: false,
     dataDir: join(root, 'host'),
     workspaceRoot: join(root, 'project'),
+    // Never the person's worktrees, whatever the environment says.
+    worktreesDir: join(root, 'worktrees'),
     commandDirectories: () => [...new Set(set.map(([, setup]) => dirname(setup.binary!)))],
     loginPrograms: (name: string) => programs.get(name),
     detectPreset: (preset: AgentPreset) => (presets.has(preset.id) ? { found: true, path: presets.get(preset.id)! } : { found: false }),
@@ -153,6 +170,7 @@ export async function startRealHarnessHost(options: {
   const detail = (sessionId: string) => owner.json<TaskDetail>(`tasks/${sessionId}`)
   return {
     host,
+    root,
     owner,
     ...(upstream ? { upstream } : {}),
     detail,
