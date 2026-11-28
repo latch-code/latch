@@ -5926,13 +5926,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
+    /** The last health answer of each owned service the person runs, by provider ID, as 设置 › 模型 last read it. */
+    const ownedHealth = new Map<string, boolean>()
+    /** Asks, at once, the health path of every owned service the person runs that declares one; no key goes along. */
+    async function readOwnedHealth(): Promise<void> {
+      await Promise.all(
+        config.providers().map(async record => {
+          const item = record.offer?.owned ? wiredModel(record) : undefined
+          const path = item?.address
+            ? appliedManifest(record.offer!.pluginId)?.modelServices?.find(entry => entry.id === item.id)?.health?.path
+            : undefined
+          if (!item?.address || !path || item.address !== record.baseURL) {
+            ownedHealth.delete(record.id)
+            return
+          }
+          ownedHealth.set(record.id, await healthy(item.address, path))
+        }),
+      )
+    }
+
     /**
-     * Why an owned service lists nothing now, as its row says it: 需要 Key, 未运行, or 地址变了 with where its port
-     * setting points (the one address 「更新地址」 may take). A service without models yet is not held: listing gets them.
+     * Why an owned service lists nothing now, as its row says it: 需要 Key, 未运行 (also when a service the person runs
+     * did not answer its health path), or 地址变了 with where its port setting points (the one address 「更新地址」 may
+     * take). A service without models yet is not held: listing gets them.
      */
     function ownedUnusable(record: ProviderRecord): ProviderSettings['unusable'] {
       if (!record.offer?.owned) return undefined
-      const reason = ownedReason(record, true)
+      const reason = ownedReason(record, true) ?? (ownedHealth.get(record.id) === false ? 'offer-stopped' : undefined)
       if (reason !== 'key-missing' && reason !== 'offer-stopped' && reason !== 'offer-moved') return undefined
       if (reason !== 'offer-moved') return { reason }
       const item = wiredModel(record)
@@ -13640,6 +13660,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (path === '/link/api/providers' && method === 'GET') {
         requireScope(caller, 'admin')
+        // Services the person runs say 未运行 when they do not answer, rather than failing a model list.
+        await readOwnedHealth()
+        recheck(caller, 'admin')
         json(res, {
           providers: effectiveProviders().map(providerView),
           presets: PROVIDER_PRESETS,

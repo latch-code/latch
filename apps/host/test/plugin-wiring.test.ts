@@ -53,7 +53,16 @@ async function modelService(): Promise<{ port: number; keys: Array<string | unde
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as { port: number }).port
-  return { port, keys, close: () => new Promise(resolve => server.close(() => resolve())) }
+  return {
+    port,
+    keys,
+    // The Host keeps its health and model-list connections open: drop them, so stopping is immediate.
+    close: () =>
+      new Promise(resolve => {
+        server.close(() => resolve())
+        server.closeAllConnections()
+      }),
+  }
 }
 
 function manifest(port: number, extra: Record<string, unknown> = {}) {
@@ -303,6 +312,9 @@ describe('installing a plugin that offers model services and Harnesses', () => {
     // Never on disk with the record, never in what the Host answers.
     expect(await readFile(join(host.dataDir, 'providers.json'), 'utf8')).not.toContain(SECRET)
     expect(JSON.stringify(await providers(owner))).not.toContain(SECRET)
+    // Once it stops answering its health path, the list says 未运行 instead of leaving a model list to fail.
+    await service.close()
+    expect((await owned(owner))[0]?.unusable).toEqual({ reason: 'offer-stopped' })
   })
 
   it('keeps address, protocol, key and deletion with the plugin; name, switch and models stay the person’s', async () => {
