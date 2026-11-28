@@ -1,0 +1,197 @@
+// Slower than most (npm pack and install, a test Host): stages the publishable SDK and CLI, packs them with npm and
+// installs the SDK outside the workspace. Offline throughout: npm runs with --offline, an empty config and a fresh cache.
+import { execFile } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { stagePluginCli } from '../scripts/build-plugin-cli.ts'
+import { stagePluginSdk, WORKSPACE_IMPORT } from '../scripts/build-plugin-sdk.ts'
+import { npm } from '../scripts/npm-stage.ts'
+import { PLUGIN_NPM_VERSION, PLUGIN_SDK_PACKAGE } from '../src/plugin-cli/npm-packages.ts'
+import { checkedBundleBytes } from '../src/plugin-external-reader.ts'
+import { loadPluginPackage } from '../src/plugin-packages.ts'
+import { startTestHost } from './helpers/host.ts'
+
+const run = promisify(execFile)
+const TSC = resolve('node_modules/typescript/bin/tsc')
+const ESBUILD = resolve('node_modules/.bin/esbuild')
+let out: string, sdk: { directory: string; tarball: string }, cli: { directory: string; tarball: string }
+const temporary: string[] = []
+
+async function scratch(): Promise<string> {
+  const path = await realpath(await mkdtemp(join(tmpdir(), 'latch-plugin-npm-')))
+  temporary.push(path)
+  return path
+}
+
+beforeAll(async () => {
+  out = await scratch()
+  sdk = await stagePluginSdk(out)
+  cli = await stagePluginCli(out)
+}, 120_000)
+afterAll(async () => {
+  for (const path of temporary.splice(0)) await rm(path, { recursive: true, force: true })
+})
+
+async function codeFiles(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true, recursive: true })
+  return entries.filter(entry => entry.isFile() && /\.(?:js|mjs|d\.ts)$/u.test(entry.name)).map(entry => join(entry.parentPath, entry.name))
+}
+
+describe('the staged plugin packages', { timeout: 120_000 }, () => {
+  it('are self-contained: no workspace imports and no dependencies', async () => {
+    for (const file of await codeFiles(sdk.directory)) expect(WORKSPACE_IMPORT.test(await readFile(file, 'utf8')), file).toBe(false)
+    for (const directory of [sdk.directory, cli.directory]) {
+      const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+      expect(manifest.version).toBe(PLUGIN_NPM_VERSION)
+      expect(manifest.private).toBeUndefined()
+      for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) expect(manifest[field]).toBeUndefined()
+    }
+    expect(await readdir(cli.directory)).toEqual(['LICENSE', 'README.md', 'latch-plugin.mjs', 'package.json'])
+  })
+
+  it('type-checks a plugin written against the SDK installed from its tarball outside the workspace', async () => {
+    const consumer = await scratch()
+    await writeFile(join(consumer, 'package.json'), JSON.stringify({ name: 'sample', private: true, type: 'module' }))
+    await npm(['install', sdk.tarball], consumer)
+    await mkdir(join(consumer, 'src'))
+    await writeFile(
+      join(consumer, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2023',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          lib: ['ES2023', 'DOM'],
+          types: [],
+          strict: true,
+          noEmit: true,
+          // The SDK's own declarations are checked too, so an unresolved import cannot turn into `any`.
+          skipLibCheck: false,
+        },
+        include: ['src'],
+      }),
+    )
+    await writeFile(
+      join(consumer, 'src/host.ts'),
+      `import { defineHostModule, definePlugin, type ModelServiceOffer } from '${PLUGIN_SDK_PACKAGE}'
+import type * as sdk from '${PLUGIN_SDK_PACKAGE}'
+
+const offer: ModelServiceOffer = {
+  id: 'local-llm',
+  name: 'Local model',
+  kind: 'openai-compatible',
+  requiresKey: false,
+  endpoint: () => 'http://127.0.0.1:8080/v1',
+}
+
+export default defineHostModule({
+  activate(context, config) {
+    const greeting = typeof config.greeting === 'string' ? config.greeting : 'hello'
+    context.registerTool({
+      name: 'sample_echo',
+      description: 'Echo the input.',
+      parameters: { type: 'object', properties: { text: { type: 'string' } } },
+      requiresApproval: false,
+      async execute(args, { signal }) {
+        signal.throwIfAborted()
+        return { text: greeting + ' ' + String(args.text) }
+      },
+    })
+    context.registerModelService(offer)
+    context.registerSkill({ id: 'guide', name: 'Guide', description: 'When to echo.', content: 'Echo when asked.' })
+    // @ts-expect-error requiresApproval is required
+    context.registerTool({ name: 'x', description: '', parameters: {}, async execute() { return { text: '' } } })
+    // @ts-expect-error a service speaks one of the known protocols
+    context.registerModelService({ ...offer, kind: 'smoke-signals' })
+  },
+})
+
+export const single = definePlugin({
+  id: 'single',
+  name: 'Single',
+  version: '1.0.0',
+  description: '',
+  activate(context) {
+    context.onDispose(() => {})
+  },
+})
+
+// @ts-expect-error the published SDK leaves AppError out
+export type Missing = sdk.AppError
+`,
+    )
+    const checked = await run(process.execPath, [TSC, '-p', consumer]).then(
+      () => '',
+      (error: { stdout?: string }) => error.stdout ?? String(error),
+    )
+    expect(checked).toBe('')
+    const { stdout } = await run(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { defineHostModule } from '${PLUGIN_SDK_PACKAGE}'; const m = { activate() {} }; console.log(defineHostModule(m) === m)`,
+      ],
+      { cwd: consumer },
+    )
+    expect(stdout.trim()).toBe('true')
+  })
+
+  it('scaffolds, builds, tests, checks and packs a plugin that a test Host then registers', async () => {
+    const root = await scratch()
+    const latchPlugin = (cwd: string, ...args: string[]) =>
+      run(process.execPath, [join(cli.directory, 'latch-plugin.mjs'), ...args], { cwd })
+    await latchPlugin(root, 'init', 'word-tools')
+    const project = join(root, 'word-tools')
+    // What `npm install` would put there, without the registry: the staged SDK from its tarball.
+    const installed = join(project, 'node_modules', ...PLUGIN_SDK_PACKAGE.split('/'))
+    await mkdir(installed, { recursive: true })
+    await run('tar', ['-xzf', sdk.tarball, '--strip-components=1', '-C', installed])
+
+    const scripts = JSON.parse(await readFile(join(project, 'package.json'), 'utf8')).scripts as Record<string, string>
+    const [command, ...args] = scripts.build!.split(' ')
+    expect(command).toBe('esbuild')
+    await run(ESBUILD, args, { cwd: project })
+    const [node, ...testArgs] = scripts.test!.split(' ').map(arg => arg.replace(/^"|"$/gu, ''))
+    expect(node).toBe('node')
+    const tests = await run(process.execPath, testArgs, { cwd: project })
+    expect(tests.stdout).toMatch(/pass 2\b/u)
+    await run(process.execPath, [TSC, '-p', project])
+
+    const check = await latchPlugin(project, 'check')
+    expect(check.stdout).toContain('检查通过：word-tools 0.1.0')
+    const pack = await latchPlugin(project, 'pack')
+    expect(pack.stdout).toMatch(/sha256 [a-f0-9]{64}/u)
+
+    const { bundle } = checkedBundleBytes(await readFile(join(project, 'releases/word-tools-0.1.0.latch-plugin.json')))
+    const unpacked = await scratch()
+    for (const file of [{ path: 'latch-plugin.json', content: JSON.stringify(bundle.manifest) }, ...bundle.files]) {
+      await mkdir(dirname(join(unpacked, file.path)), { recursive: true })
+      await writeFile(join(unpacked, file.path), file.content)
+    }
+    const host = await startTestHost({ plugins: [await loadPluginPackage(unpacked)] })
+    try {
+      const registry = host.host.registry
+      expect(registry.list().find(plugin => plugin.id === 'word-tools')?.capabilities).toEqual(
+        expect.arrayContaining(['tool:word-tools_count_words', 'skill:guide']),
+      )
+      expect(registry.skills().map(skill => skill.id)).toContain('word-tools:guide')
+      const lease = registry.acquire('demo')
+      try {
+        const tool = lease.tools.find(item => item.name === 'word-tools_count_words')!
+        const result = await tool.execute(
+          { text: 'one two three' },
+          { sessionId: 's', callId: 'c', workspaceRoot: host.workspaceRoot, signal: AbortSignal.timeout(5000) },
+        )
+        expect(result.text).toBe('3')
+      } finally {
+        lease.release()
+      }
+    } finally {
+      await host.close()
+    }
+  })
+})

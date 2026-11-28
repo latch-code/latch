@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -27,6 +28,7 @@ import { presenceHelperPath } from '../src/presence.ts'
 import { buildHomeHelper } from './build-home.ts'
 import { buildPresenceHelper } from './presence-helper.ts'
 import { loadPluginPackage } from '../src/plugin-packages.ts'
+import { devPlugin, watchPluginPackage, type DevPlugin } from '../src/plugin-dev-reload.ts'
 import { createShutdown } from './shutdown.ts'
 import { cleanupPluginGenerations } from './cleanup-plugin-generations.ts'
 import { readCodeBuild } from '../src/ui-build.ts'
@@ -219,12 +221,25 @@ async function main(): Promise<void> {
   await refuseHostWithoutLock(paths.dataDir)
   await cleanupPluginGenerations(paths.dataDir)
   const plugins: HarnessPlugin[] = []
+  // `--plugin-watch`: each --plugin package directory is read as `latch-plugin check` reads it and reloaded on change.
+  const pluginWatch = argv.includes('--plugin-watch')
+  if (pluginWatch && PACKAGED) throw new StartupError('--plugin-watch 只用于从源码运行的开发 Host')
+  const watched: Array<{ directory: string; plugin: DevPlugin }> = []
   for (let index = 0; index < argv.length; index++) {
     if (argv[index] !== '--plugin') continue
     const path = argv[++index]
     if (!path || path.startsWith('--')) throw new StartupError('--plugin 需要本地插件包目录或模块路径')
-    plugins.push(await loadPluginPackage(path))
+    if (!pluginWatch) {
+      plugins.push(await loadPluginPackage(path))
+      continue
+    }
+    const directory = resolve(path)
+    if (!(await stat(directory).catch(() => undefined))?.isDirectory()) throw new StartupError(`--plugin-watch 只监视插件包目录：${path}`)
+    const plugin = await devPlugin(directory)
+    watched.push({ directory, plugin })
+    plugins.push(plugin)
   }
+  if (pluginWatch && !watched.length) throw new StartupError('--plugin-watch 需要至少一个 --plugin 插件包目录')
   const codeRoot = latchCodeRoot()
   const legacy = await legacyDefaultPaths(paths, homedir(), codeRoot, Boolean(latchEnv(env, 'WORKTREES_DIR')))
   if (!PACKAGED && process.platform === 'darwin' && !existsSync(presenceHelperPath(codeRoot)) && !presenceDisabled(paths.dataDir)) {
@@ -309,8 +324,17 @@ async function main(): Promise<void> {
         }
       : {}),
   })
+  const watchers = watched.map(({ directory, plugin }) =>
+    watchPluginPackage({
+      directory,
+      current: plugin,
+      replace: next => server.reloadPlugin(next),
+      log: text => console.error(redactKnownSecrets(`[Latch] ${text}`)),
+    }),
+  )
   const stop = createShutdown(async () => {
     try {
+      await Promise.all(watchers.map(watcher => watcher.close()))
       await server.close()
     } finally {
       await removeHostState(paths.dataDir, server.instanceId)

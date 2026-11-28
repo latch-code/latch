@@ -837,7 +837,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `host.json`、`host.lock`、`desktop-launch.json` | 见「Host 进程与数据目录」（都是 0600）；临时条目以 `.host-lock-`、`.desktop-launch-` 开头 |
 | `host.log` | 桌面启动器或桌面端主进程在后台启动的 Host 的输出（0600，追加写入，不跟随符号链接） |
 
-**启动顺序。** `pnpm start`：取得 `host.lock` → 检查没有不取锁的 Host 在运行 → 清理插件的旧代 → 加载 `--plugin` → （macOS）按需构建确认组件 → `startServer` → 写入 `host.json`。
+**启动顺序。** `pnpm start`：取得 `host.lock` → 检查没有不取锁的 Host 在运行 → 清理插件的旧代 → 加载 `--plugin`（带 `--plugin-watch` 时按 `latch-plugin check` 的方式读取，启动后监视）→ （macOS）按需构建确认组件 → `startServer` → 写入 `host.json`。
 
 `startServer`：数据目录（0700，属于当前用户）→ 打开并校验审计 → Host 身份 → 安全策略（含带外修改检测）→ 设备登记（含撤销日志重放）→ 运行目录 → 配置文件与 MCP 定义 → 时间机器排除 → TLS 材料检查 → 启动目录检查 → 设置的带外修改检测与已保存项目的重新检查 → 插件、模型服务与 Agent → Harness 挂载 → 监听入口 → 审计 `host.started` → 写入 `project-context.json`。
 

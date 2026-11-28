@@ -2,32 +2,9 @@ import { lookup as dnsLookup, type LookupAddress } from 'node:dns'
 import { isIP, isIPv4, isIPv6, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { Agent, buildConnector, fetch as undiciFetch } from 'undici'
+import { EgressDenied, type EgressReason, type FetchLike } from './egress-denied.ts'
 
-/** Plugins declare a structurally identical type of their own (plugins/providers/http.ts); they never import the Host. */
-export type FetchLike = (input: string, init: RequestInit) => Promise<Response>
-
-export type EgressReason =
-  | 'loopback'
-  | 'private'
-  | 'link-local'
-  | 'metadata'
-  | 'multicast'
-  | 'reserved'
-  | 'local-interface'
-  | 'redirect'
-  | 'protocol'
-
-export class EgressDenied extends Error {
-  readonly code = 'egress-denied'
-  constructor(
-    readonly target: string,
-    readonly reason: EgressReason,
-    message: string,
-  ) {
-    super(message)
-    this.name = 'EgressDenied'
-  }
-}
+export { EgressDenied, type EgressReason, type FetchLike } from './egress-denied.ts'
 
 export type LookupFunction = (
   hostname: string,

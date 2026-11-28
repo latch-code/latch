@@ -13,6 +13,11 @@ sources:
   - apps/host/src/plugin-npm.ts
   - apps/host/src/npm-source.ts
   - apps/host/src/plugin-packages.ts
+  - apps/host/src/plugin-project.ts
+  - apps/host/src/plugin-dev-reload.ts
+  - apps/host/src/plugin-cli
+  - apps/host/scripts/build-plugin-sdk.ts
+  - apps/host/scripts/build-plugin-cli.ts
   - apps/host/scripts/cleanup-plugin-generations.ts
   - apps/host/src/plugins
   - apps/host/src/risk.ts
@@ -37,10 +42,37 @@ sources:
 | `latch/plugin-sdk`、`latch/harness-sdk`（[src/](../src/)） | 根包的兼容入口，再导出上面两个子路径；以旧包名安装的插件写 `harness-link/plugin-sdk` 同样可以编译 |
 | `@latch/protocol/types` | 它们引用的浏览器 DTO |
 | `@latch/ui` | 客户端面板的 props 类型 `PluginPanelProps` |
+| `@latch/plugin-sdk`（`pnpm build:plugin-sdk` 生成） | 给仓库外的插件工程：plugins.ts、harness.ts、bridge.ts 的类型与 `definePlugin`、`defineHostModule`（[define.ts](../packages/sdk/src/define.ts)），入口 [author.ts](../packages/sdk/src/author.ts)，不含 `AppError` |
 
-签名以这些文件为准，本文只写签名说不出的规则。两个包只在本仓库的 workspace 中使用，带版本承诺的独立 SDK 包尚未发布；本地插件编译为 ESM `.mjs`。内置模型协议的 HTTP 辅助（[providers/http.ts](../apps/host/src/plugins/providers/http.ts)）不属于 SDK。
+签名以这些文件为准，本文只写签名说不出的规则。`@latch/sdk` 与 `@latch/protocol` 只在本仓库的 workspace 中使用；仓库外的工程用下文「插件工程」里的 `@latch/plugin-sdk`，它尚未发布到 npm。本地插件编译为 ESM `.mjs`。内置模型协议的 HTTP 辅助（[providers/http.ts](../apps/host/src/plugins/providers/http.ts)）不属于 SDK。
 
 「设置 › 扩展」把只有技能与数据面板的插件列为「Latch 提供」的数据；含 Host 模块、工具、面板模块、Provider、Harness 或连接载体的插件只列在折叠的「这台 Mac 上的开发者」里，标「可信的本地代码」，不隔离（[HARNESSES.md](HARNESSES.md#扩展)）。
+
+## 插件工程
+
+仓库外的插件可以像普通 TypeScript 库一样开发：类型来自 `@latch/plugin-sdk`，命令行 `latch-plugin`（`@latch/plugin-cli`）负责脚手架、检查、打包与目录清单。两个包都**尚未发布**到 npm；发布前在本仓库运行 `pnpm build:plugin-sdk` 与 `pnpm build:plugin-cli`，用 `dist/npm/` 下的 `.tgz` 安装（`npm install <路径>.tgz`）。包名与版本只写在 [npm-packages.ts](../apps/host/src/plugin-cli/npm-packages.ts)，暂存脚本与脚手架都从这里读取。
+
+| 命令 | 做什么 |
+| --- | --- |
+| `latch-plugin init <目录> [--id <id>] [--name <名称>]` | 单插件工程：`package.json`（脚本 `build`、`test`、`typecheck`、`check`、`pack`）、`tsconfig.json`、格式 1 的 `latch-plugin.json`、`src/host.ts`、`SKILL.md`、`test/`、README 与 `.gitignore`。ID 默认取目录名，经 Host 的清单 schema 校验 |
+| `latch-plugin init <目录> --workspace` | 多插件仓库：`plugins/<id>/` 是上面的工程，根 `package.json` 用 npm workspaces，`npm run release` 依次构建、检查、打包并写 `latch.catalog.json` |
+| `latch-plugin check [目录]` | 按 Host 的规则检查：清单 schema 与 SemVer、包内路径、文本与图片、单个文件与总大小、文件数、疑似密钥，再生成导出包并用 Host 的包校验器核对；逐条列出问题。0 通过，1 有问题，2 用法错误 |
+| `latch-plugin pack [目录] [--out <目录>]` | 默认写到 `releases/`：`<id>-<版本>.latch-plugin.json`（与导出的文件相同，「导入文件…」可直接读）和 `npm/`（`package.json` 的 `name` 取工程的包名、`version` 等于清单版本、`files: ["latch-plugin.json"]`，见「从 npm 仓库下载」）；打印文件的 SHA-256 |
+| `latch-plugin catalog [根目录] [--check]` | 把 `releases/` 与 `plugins/*/releases/` 里每个插件最高版本的包写成 `latch.catalog.json` 的 `bundle` 条目（`id`、`bundle`、`sha256`、`version`、`name`、`description`），保留其他条目；`--check` 在文件过期时失败 |
+
+- **构建。** 模板用 esbuild 把 `src/host.ts` 连同 SDK 打成一个自包含的 `lib/host.mjs`，清单的 `host` 指向它。不放在 `dist/`、`build/` 或 `node_modules/`：Host 从 GitHub、本机目录或导出文件读取来源时跳过这些目录。
+- **测试与类型。** `npm test` 用 Node 24 的类型剥离直接运行 `test/*.test.ts`；`tsconfig.json` 用 `lib: ["ES2023", "DOM"]` 取得 SDK 用到的 `AbortSignal`、`URL`，模块用到 `node:` 时再加 `@types/node`。
+- **错误。** SDK 不含 `AppError`：打进插件的副本与 Host 的不是同一个类，`instanceof` 认不出。抛普通的 `Error`。
+- **一份规则。** `check`、`pack` 与 `catalog` 的源码在 `apps/host/src/plugin-cli/`，直接调用 Host 读取来源的模块（`plugin-external-reader.ts`、`plugin-package-bundle.ts`、`plugin-packages.ts`），暂存时连同依赖打成一个文件。只有依赖运行中 Host 的检查不在其中，例如 Host 已登记的秘密值。命令行不检查工程在磁盘上的位置，也还不支持页面工程（`latch-app.json`）。
+- **开发时重新加载。** `pnpm start -- --data-dir <临时目录> --workspace <项目目录> --port 0 --plugin <工程目录> --plugin-watch` 按 `check` 的方式读取每个 `--plugin` 目录，并监视它们。改动停止 300 毫秒后再读一次；修订变了就把包复制到新的私有临时目录并从那里导入，以避开 Node 的 ESM 缓存，再经注册表的替换事务发布新一代，Harness 卸下后重新挂载。读不出、激活失败或插件 ID 变了时只记日志，原来的一代继续运行。旧一代的副本在租约释放后删除。`--plugin-watch` 只用于从源码运行的 Host，打包的应用拒绝它；它也要求至少一个插件包目录。
+
+### 发布 SDK 与 CLI
+
+1. 确认 npm 上 `@latch` scope 归本项目所有，再发布任何包。
+2. 在 [npm-packages.ts](../apps/host/src/plugin-cli/npm-packages.ts) 改版本。脚手架写入的 devDependencies 读同一个常量，esbuild 与 TypeScript 版本必须等于 `pnpm-workspace.yaml` 的 catalog（`build:plugin-cli` 核对）。
+3. 运行 `pnpm build:plugin-sdk` 与 `pnpm build:plugin-cli`，生成 `dist/npm/plugin-sdk/`、`dist/npm/plugin-cli/` 与它们旁边的 `.tgz`；运行 `pnpm exec vitest run --config vitest.config.ts apps/host/test/plugin-npm-staging.test.ts`。
+4. 在每个目录运行 `npm pack --dry-run`，核对只有 `package.json`、`README.md`、`LICENSE` 与 SDK 的 `index.js`、`types/`，或 CLI 的 `latch-plugin.mjs`。
+5. 在每个目录运行 `npm publish --ignore-scripts --access public`。
 
 ## 创造模式与插件市场
 
@@ -128,7 +160,7 @@ pnpm start -- --data-dir <数据目录> --workspace <项目目录> --port 0 --pl
 - `--plugin` 可重复，路径相对启动目录，指向插件包目录或默认导出插件对象的 `.mjs`。嵌入时用 `loadPluginPackage(path)`（`@latch/host`）再传给 `startServer({ plugins })`。
 - 只读取显式给出的本地路径，不安装依赖、不下载代码。
 - `--harness <driver-id>` 让该 Harness 成为新会话的默认值并要求它启动成功；`--provider <provider-id>` 选择内置 Harness 的默认模型服务。两者是能力 ID，不是插件 ID。演示模型必须显式用 `--demo`。
-- 经 `--plugin` 加载的插件，启停保存在 `settings.json` 的 `plugins.disabled`；改源码要重启 Host。
+- 经 `--plugin` 加载的插件，启停保存在 `settings.json` 的 `plugins.disabled`；改源码要重启 Host，或加 `--plugin-watch`（见「插件工程」）。
 - 设置页管理的模型服务与 ACP Agent 也是插件（`managed` 为 `provider` / `agent`），在各自的设置页修改；内置插件（`managed: 'core'`）不能停用。
 
 内置插件用同一组接口，在 `apps/host/src/plugins/<种类>/<id>/`；ACP Driver 是单独的包 `@latch/harness-acp`。插件目录只导入 `@latch/sdk`、`@latch/protocol`、已安装的包、本目录与同一种类共用的文件，不导入 Host 或其他插件目录；Host 的能力（出站 `fetch`、受保护路径）经插件参数传入，`pnpm lint` 检查（[ARCHITECTURE.md](./ARCHITECTURE.md#workspace-项目)）。

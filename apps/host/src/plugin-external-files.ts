@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { redactKnownSecrets } from '@latch/core/node-kit'
 import { isSecretPathName } from '@latch/protocol'
 import { AppError } from '@latch/sdk'
-import { EgressDenied, type FetchLike } from './egress.ts'
+import { EgressDenied, type FetchLike } from './egress-denied.ts'
 import { ProtectedPaths } from './files/resolve.ts'
 import { isInsidePath } from './paths.ts'
 
