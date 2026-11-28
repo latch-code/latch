@@ -184,9 +184,9 @@ describe('a conversation that moved to another Harness', () => {
     await page.getByRole('button', { name: '换到 Second Agent 继续', exact: true }).click()
     const home = page.locator('.workbench-home')
     const carry = home.locator('.move-carry')
-    // The whole record by default, with how much that is; files never go across, and it says so.
+    // The whole record by default, with how much that is; files never go across, said only where there are some.
     await carry.getByText(/^\d+ 轮 · 约 /u).waitFor()
-    await carry.getByText('附件与图片不会跟过去', { exact: true }).waitFor()
+    expect(await carry.getByText('附件与图片不会跟过去', { exact: true }).count()).toBe(0)
     await carry.getByRole('radio', { name: '交接说明', exact: true }).click()
     await carry.getByText('会在原会话里多跑一轮', { exact: false }).first().waitFor()
     await page.screenshot({ path: `${OUTPUT}/carry-brief--1440--light.png`, animations: 'disabled' })

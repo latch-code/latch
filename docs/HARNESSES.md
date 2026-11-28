@@ -1195,7 +1195,7 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 
 **按文字重建。** 选了另一个 Harness，或原样接入的会话之后得到 `harness-session-lost` 时（`{ requestId, fromTaskId, harnessId? }`）。
 
-- 用分叉的种子：只取用户与 Agent 的文字，不含工具输出、思考与压缩，经 `redactSecrets`，保留最后 20 万字符。
+- 用分叉的种子：只取用户与 Agent 的文字，不含工具输出、思考与压缩，经 `redactSecrets`，不超过 20 万字符（截断时保留最初的请求与最后的部分，见 [ARCHITECTURE](ARCHITECTURE.md#会话分叉)）。
 - 新会话照常走启动与审计，但不开始一轮：它等用户的第一条消息（`CreateTaskInput.seed`，Driver 声明 `seededStart`），发出时才把这段文字作为消息的开头一起发给模型服务（`TaskSummary.imported.mode` 为 `text`，`prefixLength` 是它的长度）。第一条消息清空上下文时不带这段文字。
 - 只能重建到 ACP Harness；内置 Harness 返回 409 `history-not-supported`。同一来源仍只能接入一次。
 - 原来的会话之后只能查看（`TaskSummary.imported.fromTaskId` 指回它的会话存在时）。

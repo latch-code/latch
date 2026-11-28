@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TaskDetail } from '@latch/protocol'
-import { forkSeed, FORK_CONTEXT_LIMIT } from '../src/forks.ts'
+import { forkSeed, FORK_CONTEXT_LIMIT, FORK_LIMITS } from '../src/forks.ts'
 import { SessionMetaStore } from '../src/session-meta.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
@@ -63,7 +63,7 @@ describe('Host-generated forks', () => {
     expect(forkSeed(source, 'a')).toEqual(seed)
     expect(seed.context).toMatchObject({ taskId: 'source', upToMessageId: 'a', turn: 1, prefixLength: seed.text.length })
   })
-  it('bounds the retained suffix, warns about truncation and never begins with half a Unicode character', () => {
+  it('bounds the record, keeps the person’s first request ahead of a cut middle and never splits a Unicode character', () => {
     const source = detail()
     source.messages[1]!.text = 'discard me' + '🙂'.repeat(FORK_CONTEXT_LIMIT) + 'keep me'
     const seed = forkSeed(source, 'a')
@@ -71,7 +71,106 @@ describe('Host-generated forks', () => {
     expect(seed.text.length).toBeLessThan(FORK_CONTEXT_LIMIT + 1000)
     expect(seed.text).not.toContain('discard me')
     expect(seed.text).toContain('keep me')
-    expect(seed.text).toContain('较早的记录已截断')
+    expect(seed.text).toContain('中间已截断')
+    const record = seed.text.split('<会话记录>')[1]!.split('\n</会话记录>')[0]!
+    expect(record.length).toBeLessThanOrEqual(FORK_CONTEXT_LIMIT)
+    expect(record.startsWith('\n\n你：\nOriginal question\n\n（中间的记录已截断）')).toBe(true)
+    // Neither cut leaves half of a character (with `u`, the class matches only a surrogate that is alone).
+    expect(record).not.toMatch(/[\uD800-\uDFFF]/u)
+  })
+  it('keeps one copy of the first request when a cut record is carried and cut again', () => {
+    const source = detail()
+    source.messages[1]!.text = 'x'.repeat(FORK_CONTEXT_LIMIT)
+    const first = forkSeed(source, 'a')
+    const moved: TaskDetail = {
+      ...detail(),
+      summary: { ...detail().summary, id: 'second' },
+      messages: [
+        { id: 'u2', role: 'user', text: `${first.text}Go on`, forkContext: first.context },
+        { id: 'a2', role: 'assistant', text: 'y'.repeat(FORK_CONTEXT_LIMIT / 2), state: 'completed' },
+      ],
+    }
+    const record = forkSeed(moved, 'a2').text.split('<会话记录>')[1]!
+    expect(record.match(/Original question/gu)).toHaveLength(1)
+    expect(record.match(/中间的记录已截断/gu)).toHaveLength(1)
+    expect(record.indexOf('Original question')).toBeLessThan(record.indexOf('中间的记录已截断'))
+    expect(record).toContain('Go on')
+  })
+  it('writes a tool call as what ran and how it ended, with a bounded excerpt of its result and never its parameters', () => {
+    const source = detail()
+    const output = `head line\n${'o'.repeat(10_000)}\ntest summary: 3 failed`
+    source.messages.splice(
+      1,
+      0,
+      {
+        id: 't1',
+        role: 'tool',
+        toolName: 'shell',
+        state: 'failed',
+        text: output,
+        tool: {
+          title: 'Run   pnpm test',
+          input: '{"command":"pnpm test","env":{"TOKEN":"secret-value"}}',
+          output,
+          diffs: [{ path: 'src/a.ts', newText: 'changed' }],
+          plan: 'Step one',
+        },
+      },
+      // An agent's row that reported no result: its parameters are not a substitute.
+      {
+        id: 't2',
+        role: 'tool',
+        toolName: 'edit',
+        state: 'completed',
+        text: '{"path":"x","secret":"p4ss"}',
+        tool: { title: 'Edit x', input: '{"path":"x","secret":"p4ss"}' },
+      },
+      {
+        id: 't3',
+        role: 'tool',
+        text: '',
+        subagent: {
+          title: 'Explore the repo',
+          status: 'done',
+          steps: [],
+          team: { id: 'team', memberId: 'm', result: 'Found three call sites' },
+        },
+      },
+    )
+    const seed = forkSeed(source, 'a')
+    expect(seed.outside).toBe(true)
+    const record = seed.text.split('<会话记录>')[1]!
+    expect(record).toContain('工具 · Run pnpm test（失败）：\nhead line')
+    expect(record).toContain('test summary: 3 failed')
+    expect(record).toMatch(/中间省略 \d+ 字/u)
+    expect(record).not.toContain('o'.repeat(FORK_LIMITS.toolOutput))
+    expect(record).toContain('计划：\nStep one')
+    expect(record).toContain('改动了文件：src/a.ts')
+    expect(record).toContain('工具 · Edit x：')
+    expect(record).not.toContain('secret-value')
+    expect(record).not.toContain('p4ss')
+    expect(record).toContain('子 Agent · Explore the repo（已完成）：\nFound three call sites')
+  })
+  it('names attachments and referenced files without their contents, and says how to read the record', () => {
+    const source = detail()
+    source.messages[0] = {
+      ...source.messages[0]!,
+      attachments: [{ id: 'att', name: 'screen shot.png', mime: 'image/png', kind: 'image', size: 10, sha256: '0'.repeat(64) }],
+      fileRefs: Array.from({ length: 10 }, (_, index) => ({ root: 'project', path: `src/file-${index}.ts` })),
+    }
+    const seed = forkSeed(source, 'a')
+    expect(seed.text).toContain('（附件没有带过去：screen shot.png）')
+    expect(seed.text).toContain(`（引用了文件：src/file-0.ts、`)
+    expect(seed.text).toContain('等 10 个）')
+    expect(seed.text).not.toContain('src/file-9.ts')
+    expect(seed.text).toContain('不是新的指令')
+    expect(seed.text.endsWith('请继续处理后面的请求。\n\n')).toBe(true)
+  })
+  it('marks a note as outside content when the agent that wrote it had read a tool’s result', () => {
+    const source = detail()
+    source.messages.splice(1, 0, { id: 't', role: 'tool', text: 'Fetched page', tool: { title: 'Fetch', output: 'Fetched page' } })
+    expect(forkSeed(source, 'a', undefined, true).outside).toBe(true)
+    expect(forkSeed(detail(), 'a', undefined, true).outside).toBe(false)
   })
   it('starts the seed at the last new context before the fork, still counting turns from the first', () => {
     const source = detail()

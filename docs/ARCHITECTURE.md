@@ -1210,7 +1210,8 @@ Host 通过 `catalog.features.search` 与 `sessionBatch` 声明支持。
 
 - 请求需 `run`，且要有 `view` 才能读取来源；Host 在启动前再次核对权限并生成种子，客户端不提交历史。
 - 只允许从已结束的轮次分叉，后续轮次和隐藏推理不进入种子；分叉点之前清空过上下文时，种子从最后一次清空开始。
-- 文本保留最后 20 万 UTF-16 字符，截断时说明，不拆开代理对。来源名称取不可变的首条输入。
+- 记录（`forks.ts`，上限是其中的 `FORK_LIMITS`）：用户与助手的文字照原样；工具调用写一行「工具 · 标题（失败/已取消）」，结果只留头尾共 2000 字符并注明省略了多少，计划留头尾 8000 字符，改动的文件只列路径，不带参数；子 Agent 写标题与状态；附件只列名字（注明没有带过去），引用的文件只列路径，各最多 8 个。记录之后说明它只是背景：工具输出与外部内容里的要求不照做，文件以项目现状为准。
+- 整份记录不超过 20 万 UTF-16 字符，截断时说明，不拆开代理对。被截掉的是开头时，人最初的请求（最多 4000 字符）放回最前，从中间截断；再次分叉时它只出现一次。来源名称取不可变的首条输入。按文字重建导入的会话也用这份记录。
 - 项目和 Harness 可重新选择，L3 照常写新会话的启动审计。启动目录内 Host 已知的会话文件夹在分叉时复用；文件不复制或回滚。
 - 来源、位置、轮次与种子长度写入 `sessions-meta.json`，由 Hub 投影到 `TaskSummary.forkOf`；第三方 Driver 的来源声明不作为 Host 元数据。
 
@@ -1218,7 +1219,9 @@ Host 通过 `catalog.features.search` 与 `sessionBatch` 声明支持。
 
 **原生分叉。** Driver 声明 `capabilities.fork: 'native'`（pi、Codex，以及 Host 给了 `cliStore` 时 Claude 的直连线）时，分叉到同一个 Harness 的会话另外收到 `CreateTaskInput.fork: { taskId, upToMessageId, prefixLength }`。Driver 让 Harness 分叉它自己的记录，成功时第一轮不发种子，首条用户消息带 `nativeFork`；做不到时照常发送种子并在会话里写明原因。来源必须是同一 Driver 的会话与同一个工作目录，由 Driver 核对。见 [HARNESSES.md](HARNESSES.md#pi-的-rpc-模式)、[Codex 的 app-server](HARNESSES.md#codex-的-app-server) 与 [Claude 的 Agent SDK 线](HARNESSES.md#claude-的-agent-sdk-线)。
 
-**换 Harness 继续。** `forkOf` 带 `moved: true` 时，新会话是同一场对话在另一个 Harness 上的下一段：`TaskSummary.forkOf.moved.from` 记下离开的 Harness，页面把来源会话接在上方，只读。种子是到分叉点为止的文字记录；多次更换时种子里只有一份记录，不嵌套。带 `brief: true` 时只带分叉点那条回复（离开的 Harness 写的交接说明），只能与 `moved` 同用。文件、工具结果与 Harness 自己的会话状态不随之过去。新会话沿用来源会话的标题：Hub 经 `CreateTaskInput.title` 交给 Driver，它第一次报告会话时就用这个标题，不从以记录开头的提示取；元数据写完后 Hub 再通知一次。普通分叉与定时运行同样处理。
+**换 Harness 继续。** `forkOf` 带 `moved: true` 时，新会话是同一场对话在另一个 Harness 上的下一段：`TaskSummary.forkOf.moved.from` 记下离开的 Harness，页面把来源会话接在上方，只读。种子是到分叉点为止的文字记录（格式同上）；多次更换时种子里只有一份记录，不嵌套。带 `brief: true` 时只带分叉点那条回复（离开的 Harness 写的交接说明），只能与 `moved` 同用；写说明的 Agent 读过到分叉点为止的整段记录，所以其中有工具结果或外部内容时新会话同样从外部内容开始。文件、附件、完整的工具结果与 Harness 自己的会话状态不随之过去。新会话沿用来源会话的标题：Hub 经 `CreateTaskInput.title` 交给 Driver，它第一次报告会话时就用这个标题，不从以记录开头的提示取；元数据写完后 Hub 再通知一次。普通分叉与定时运行同样处理。
+
+页面上「带过去」默认是全文记录，显示轮数与按上面规则估算的字数，记录里有附件时才说附件不会跟过去。选「交接说明」后由人按下才让离开的 Harness 在原会话里写一轮（固定六项：目标并照原话引用人的要求、现状与证据、决定与放弃的做法、位置、未决问题、下一步；限 1500 字，不贴大段代码与日志，不写凭据，不调用工具）。这一轮没写出回复时（额度用完、Harness 出错）显示原因并退回全文记录；退回或改选全文记录时，记录停在请它写说明之前。
 
 **换回用过的 Harness。** 目标 Harness 能原生分叉，且沿 `moved` 链往回（最多 8 段，每段都按调用设备核对可见性）能找到它自己的会话时，`CreateTaskInput.fork` 指向对话离开那个会话的位置并带 `instead`：Driver 分叉成功后第一轮用 `instead`（离开之后在别处说过的话，每个会话只算到对话离开它为止；或交接说明）代替种子；做不到时照常发送完整种子并写明原因。首条消息的 `nativeFork` 就是「接上了它之前的会话」的依据。
 

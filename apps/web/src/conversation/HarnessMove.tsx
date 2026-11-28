@@ -25,6 +25,19 @@ const COPY = defineCopy(
     written: '已写好，就是上面最后一条回复',
     rewrite: '重写',
     briefCost: '会在原会话里多跑一轮',
+    notWritten: '没写成',
+    briefFailed: (reason: string) => `没写成：${reason}`,
+    /** What the Harness being left is asked for when the person wants a note instead of the record. */
+    briefPrompt: [
+      '请为接手这件事的另一个 Agent 写一份交接说明。对方看不到这场对话，只能读到这份说明和项目里的文件。按下面的顺序写，没有内容的项省略：',
+      '1. 目标：人要做成什么；人的要求和限制照原话引用。',
+      '2. 现状：已经做完的，各附证据（文件、命令和结果）；分清已验证的和推测的。',
+      '3. 决定：关键决定和原因；试过又放弃的做法和原因。',
+      '4. 位置：相关的文件、函数和命令，写成能直接打开或运行的路径。',
+      '5. 未决：还没解决的问题，需要人回答的问题。',
+      '6. 下一步：接手后先做的一件具体的事。',
+      '不超过 1500 字。不贴大段代码、日志或差异，写路径和命令；不写密钥、令牌、密码等凭据。用这场对话的语言写。只写说明本身，不要调用工具，不要改动任何文件。',
+    ].join('\n'),
     noFiles: '附件与图片不会跟过去',
     thousand: (value: string) => `${value} 千字`,
     chars: (value: number) => `${value} 字`,
@@ -47,6 +60,18 @@ const COPY = defineCopy(
     written: 'Written: it is the last reply above',
     rewrite: 'Rewrite',
     briefCost: 'Runs one more turn in the session being left',
+    notWritten: 'Not written',
+    briefFailed: (reason: string) => `Not written: ${reason}`,
+    briefPrompt: [
+      'Write a handoff note for another agent taking over this work. It cannot see this conversation: it reads only this note and the project’s files. Use this order and leave out empty items:',
+      '1. Goal: what the person wants done; quote their requirements and constraints word for word.',
+      '2. State: what is done, each with its evidence (files, commands and their results); keep what is verified apart from what is assumed.',
+      '3. Decisions: the key decisions and why; approaches tried and dropped, and why.',
+      '4. Where: the relevant files, functions and commands, as paths that can be opened or run.',
+      '5. Open: unresolved problems, and questions only the person can answer.',
+      '6. Next: the one concrete thing to do first.',
+      'At most 800 words. No long code, logs or diffs: give the path or the command. No keys, tokens, passwords or other credentials. Write in the language of this conversation. Write only the note: call no tools and change no files.',
+    ].join('\n'),
     noFiles: 'Attachments and pictures do not go across',
     thousand: (value: string) => `${value}k characters`,
     chars: (value: number) => `${value} characters`,
@@ -238,11 +263,36 @@ export function MovingThread({ children }: { children: ReactNode }) {
   )
 }
 
-/** What the Harness being left is asked for when the person wants a note instead of the record. */
-const BRIEF_PROMPT =
-  '请为接手这件事的另一个 Agent 写一份交接说明。写清：目标；已经完成的；关键决定和原因；相关的文件与位置；还没解决的问题；建议的下一步。只写说明本身，不要调用工具，不要改动任何文件。'
-
 const sizeText = (chars: number) => (chars < 1000 ? COPY.chars(chars) : COPY.thousand((chars / 1000).toFixed(chars < 10_000 ? 1 : 0)))
+
+/** The Host's limits for the record (`FORK_LIMITS` in its `forks.ts`), for the size shown here, which is an estimate. */
+const RECORD_LIMITS = { record: 200_000, toolOutput: 2_000, plan: 8_000 } as const
+
+/**
+ * What the record up to `upTo` holds, as the Host writes it: from the last new context, each tool's result and plan cut
+ * to their limits, the whole to its own; the line labels it adds are not counted.
+ */
+function recordOf(detail: TaskDetail, upTo: string | undefined) {
+  const last = upTo === undefined ? -1 : detail.messages.findIndex(message => message.id === upTo)
+  const end = last < 0 ? detail.messages.length - 1 : last
+  const kept = detail.messages.slice(0, end + 1)
+  const start = Math.max(
+    0,
+    kept.findLastIndex(message => message.role === 'user' && message.freshContext),
+  )
+  let chars = 0
+  for (const message of kept.slice(start))
+    chars +=
+      message.role !== 'tool'
+        ? message.text.length
+        : Math.min((message.tool ? (message.tool.output ?? '') : message.text).length, RECORD_LIMITS.toolOutput)
+          + Math.min(message.tool?.plan?.length ?? 0, RECORD_LIMITS.plan)
+  return {
+    turns: kept.filter(message => message.role === 'user' && !message.steered).length,
+    chars: Math.min(chars, RECORD_LIMITS.record),
+    files: kept.slice(start).some(message => message.attachments?.length),
+  }
+}
 
 /**
  * Under the waiting line: what goes across with the next message. The whole record (how many turns, about how long), or
@@ -272,6 +322,8 @@ export function MoveCarry({
   const [writing, setWriting] = useState(false)
   const [failed, setFailed] = useState<string>()
   const alive = useRef(true)
+  /** Where the record ends: the last message before a note was first asked for, so the asking is not part of it. */
+  const recordAt = useRef<string>(undefined)
   useEffect(() => {
     alive.current = true
     api<TaskDetail>(`tasks/${encodeURIComponent(sourceId)}`)
@@ -283,34 +335,62 @@ export function MoveCarry({
       alive.current = false
     }
   }, [sourceId])
-  const turns = detail?.messages.filter(message => message.role === 'user' && !message.steered).length ?? 0
-  const chars = detail?.messages.reduce((sum, message) => sum + message.text.length, 0) ?? 0
-  const lastId = detail?.messages.at(-1)?.id
+  const record = detail ? recordOf(detail, recordAt.current) : undefined
+  const toRecord = () => {
+    const at = recordAt.current ?? detail?.messages.at(-1)?.id
+    setMode('record')
+    if (at) onRecord(at)
+  }
   async function write() {
     setWriting(true)
     setFailed(undefined)
+    recordAt.current ??= detail?.messages.at(-1)?.id
+    /** Why no note came: the Host's own words, or none. Set only when the attempt is over without one. */
+    let failure: string | undefined
     try {
       const before = detail?.messages.length ?? 0
       await api(`tasks/${encodeURIComponent(sourceId)}/prompt`, {
         method: 'POST',
-        body: { prompt: BRIEF_PROMPT, requestId: newRequestId() },
+        body: { prompt: COPY.briefPrompt, requestId: newRequestId() },
       })
       // The Host is the authority on when the turn ended: its record is read until it rests with a new reply.
-      for (let tries = 0; tries < 600 && alive.current; tries++) {
+      for (let tries = 0; ; tries++) {
+        if (!alive.current) return
+        if (tries >= 600) {
+          failure = ''
+          break
+        }
         await new Promise(done => setTimeout(done, 1000))
         const next = await api<TaskDetail>(`tasks/${encodeURIComponent(sourceId)}`)
         if (next.summary.status === 'running' || next.summary.status === 'waiting-approval') continue
-        const reply = next.messages.at(-1)
         if (!alive.current) return
         setDetail(next)
-        if (next.messages.length > before && reply?.role === 'assistant' && reply.text.trim()) onBrief(reply.id)
-        else setFailed(COPY.gone)
-        return
+        const said = next.messages.slice(before)
+        const reply = next.messages.at(-1)
+        // Only a turn that finished: half a note, from a turn that failed or was stopped, is not one.
+        const finished =
+          (next.summary.runOutcome === undefined || next.summary.runOutcome === 'completed')
+          && reply?.state !== 'failed'
+          && reply?.state !== 'cancelled'
+          && !reply?.interrupted
+        if (said.length && reply?.role === 'assistant' && reply.text.trim() && finished) {
+          onBrief(reply.id)
+          return
+        }
+        // The turn ended without a note (out of quota, the Harness failed…): the note that says why, when there is one.
+        failure = said.findLast(message => message.role === 'system')?.text.trim() ?? ''
+        break
       }
     } catch (error) {
-      if (alive.current) setFailed(errorMessage(error))
+      failure = errorMessage(error)
     } finally {
       if (alive.current) setWriting(false)
+    }
+    // Without a note the record goes across, and the control says so.
+    if (failure !== undefined && alive.current) {
+      const reason = failure.replace(/\s+/gu, ' ').slice(0, 160)
+      setFailed(reason ? COPY.briefFailed(reason) : COPY.notWritten)
+      toRecord()
     }
   }
   return (
@@ -326,12 +406,12 @@ export function MoveCarry({
           { value: 'brief', label: COPY.brief },
         ]}
         onValueChange={next => {
-          setMode(next)
-          if (next === 'record' && lastId) onRecord(lastId)
+          if (next === 'record') toRecord()
+          else setMode(next)
         }}
       />
       {mode === 'record' ? (
-        <span className="move-carry-note">{detail ? COPY.recordSize(turns, sizeText(chars)) : null}</span>
+        <span className="move-carry-note">{record ? COPY.recordSize(record.turns, sizeText(record.chars)) : null}</span>
       ) : writing ? (
         <span className="move-carry-note">
           <Spinner size={12} />
@@ -355,7 +435,7 @@ export function MoveCarry({
         </span>
       )}
       {failed && <span className="move-carry-note is-failed">{failed}</span>}
-      <span className="move-carry-note is-aside">{COPY.noFiles}</span>
+      {record?.files && <span className="move-carry-note is-aside">{COPY.noFiles}</span>}
     </div>
   )
 }
