@@ -287,12 +287,43 @@ export interface SessionDefaults {
 /**
  * An enabled model service the Host does not offer, and why: its address is not confirmed on the Host computer yet, it
  * is at a preset provider's address, which always needs a key, and has none, or it speaks a protocol Latch no longer
- * does (`unsupported`: it can only be removed).
+ * does (`unsupported`: it can only be removed). A service added from a plugin's offer is also held back while the
+ * offer is not running (`offer-stopped`) or reports another address than the saved one (`offer-moved`).
  */
 export interface UnusableProvider {
   id: string
   name: string
-  reason: 'origin-unconfirmed' | 'key-missing' | 'unsupported'
+  reason: 'origin-unconfirmed' | 'key-missing' | 'unsupported' | 'offer-stopped' | 'offer-moved'
+}
+
+/** Which plugin's model service offer a saved service was added from. Set only by the Host. */
+export interface ModelServiceOfferRef {
+  pluginId: string
+  id: string
+}
+
+export type ModelServiceOfferState = 'running' | 'stopped' | 'invalid'
+
+/** A model service a plugin offers on this computer, as 设置 › 模型 lists it (`GET /link/api/model-service-offers`). */
+export interface ModelServiceOfferInfo {
+  pluginId: string
+  pluginName: string
+  id: string
+  name: string
+  kind: ProviderKind
+  requiresKey: boolean
+  help?: string
+  state: ModelServiceOfferState
+  /** Where it listens now; only while `running`. */
+  baseURL?: string
+  /** The saved service added from it, if any. */
+  providerId?: string
+  /** The saved service's address differs from where the offer listens now. */
+  moved?: true
+}
+
+export interface ModelServiceOffersResponse {
+  offers: ModelServiceOfferInfo[]
 }
 
 export type ProviderDestination = 'preset' | 'confirmed' | 'unconfirmed'
@@ -324,6 +355,8 @@ export interface ProviderSettings {
   /** The most requests this service is given at a time; absent, only the Host's own limit applies. */
   maxConcurrent?: number
   health?: ServiceHealth
+  /** The plugin offer it was added from. */
+  offer?: ModelServiceOfferRef
 }
 
 export interface PluginInfo {

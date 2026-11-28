@@ -23,6 +23,7 @@ async function mount(plugin: HarnessPlugin): Promise<ModelProvider> {
     registerClientPanel: () => {},
     registerSkill: () => {},
     registerTransport: () => {},
+    registerModelService: () => {},
     registerUiPanel() {},
     onDispose() {},
   })

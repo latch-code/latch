@@ -48,6 +48,7 @@ async function mount(...plugins: HarnessPlugin[]) {
       registerClientPanel: () => {},
       registerSkill: () => {},
       registerTransport: () => {},
+      registerModelService: () => {},
       registerUiPanel() {},
       onDispose(dispose) {
         cleanups.push(async () => {

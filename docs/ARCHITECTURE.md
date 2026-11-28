@@ -207,6 +207,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **放宽与收紧。** 新增或调整备选顺序、取消预算、调高上限、换单位或币种与任何单价改动是放宽：审计写不进就不执行（503 `model-spend-audit-unavailable`）；只会花得更少的改动照常执行，带 `x-latch-audit: failed`。
 - **汇总的可见性。** 只给这台设备此刻能读的会话 ID，其余合成一行；数据范围不是 `all` 的设备拿不到 Agent ID 与 Agent 预算；答复前复核设备权限、会话归属与私有状态。页面在权限变化时撤下旧汇总与预算。
 - **模型服务的修改。** `PUT /providers/:id` 改变目标时必须带 `expectedTarget`，缺少或目标已变就拒绝；只收紧的修改不需要它。Responses 请求用 `store: false`。
+- **插件提供的服务。** 从插件的模型服务（`registerModelService`）添加的服务是普通的已保存服务，另带 Host 写的 `offer`（客户端不能设或改）；添加只在这台电脑、按插件此刻报告的地址与协议，确认照旧。插件停用、服务消失或没在运行时它是 `offer-stopped`，插件报告的地址与保存的不同时是 `offer-moved`：都不提供给会话，网关、模型列表与连接检查都不发请求，密钥不发往插件不再报告的端口。更新地址只能改到插件此刻的地址，照旧经 `expectedTarget` 与确认；端口属于源，密钥随之重新填写。
 
 ### 我的 Agent 与定时
 
@@ -1097,6 +1098,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | --- | --- | --- |
 | `GET`/`POST /providers`、`PUT`/`DELETE /providers/:id`、`GET`/`PUT /provider` | `admin`；填写密钥另需 `secrets` 且只在本机；确认地址只在本机，经本机确认 | 模型服务，不返回密钥 |
 | `POST /provider-origins` | 本机 `admin` | 保存服务之前确认一个地址 |
+| `GET /model-service-offers` | `admin` | 插件提供的本机模型服务、此刻的状态与地址、已添加的服务；从提供添加（`POST /providers` 的 `offer`）只在本机 |
 | `GET`/`POST /providers/additions/:requestId` | 本机 `admin` | 新增服务的回执与核对（见「Host 的生命周期」） |
 | `POST /providers/:id/models`、`POST /provider-checks` | `admin` | 经出站策略获取模型列表、检测连接；用已保存的密钥时只发往已确认的地址 |
 | `GET`/`POST /agents`、`PUT`/`DELETE /agents/:id` | `admin`；新增与改命令、参数、变量要本机与本机确认 | ACP Agent 定义；额外账号仅在创建时绑定配置目录并确认，设备只收到账号标记；环境变量只返回名称。同一配置目录与预设已绑定时，本机创建请求的 409 带 `agentId`，供核对读取不到的保存结果 |

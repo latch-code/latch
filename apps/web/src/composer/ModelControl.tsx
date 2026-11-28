@@ -73,6 +73,11 @@ const COPY = defineCopy(
     fork: '分叉',
     moveTo: (name: string) => `换到 ${name} 继续`,
     unsupported: '不再支持',
+    offerStopped: '提供它的插件没有在运行',
+    offerMoved: '它的地址变了，在设置里更新',
+    offerStoppedWords: '的插件没有在运行',
+    offerMovedWords: '的地址变了',
+    updateAddress: '在设置 › 模型里更新它的地址',
     confirmLocal: (value1: string) => `地址还没确认 · 在${value1} 上确认`,
     unusableServices: '这个 Harness 用不了的模型服务',
     forwarded: (value1: string) => `经 ${value1}转发`,
@@ -120,6 +125,11 @@ const COPY = defineCopy(
     fork: 'Fork',
     moveTo: (name: string) => `Continue with ${name}`,
     unsupported: 'No longer supported',
+    offerStopped: 'The plugin that provides it is not running',
+    offerMoved: 'Its address changed. Update it in Settings',
+    offerStoppedWords: 'is from a plugin that is not running',
+    offerMovedWords: 'changed its address',
+    updateAddress: 'Update its address in Settings › Models',
     confirmLocal: (value1: string) => `Address unconfirmed · Confirm on ${value1}`,
     unusableServices: 'Model services this Harness cannot use',
     forwarded: (value1: string) => `Forwarded via ${value1}`,
@@ -535,6 +545,8 @@ export interface UnusableService {
 function heldReason(reason: UnusableProvider['reason'], computer: string | undefined): string {
   if (reason === 'unsupported') return COPY.unsupported
   if (reason === 'key-missing') return MODEL_MENU_COPY.missingKey
+  if (reason === 'offer-stopped') return COPY.offerStopped
+  if (reason === 'offer-moved') return COPY.offerMoved
   return computer === undefined ? COPY.confirmLocal(computerLabel(true)) : MODEL_MENU_COPY.unconfirmed(computer)
 }
 
@@ -670,9 +682,13 @@ export function routeService(
         ? [COPY.unconfirmed, onComputer(COPY.confirmAddress, computer)]
         : held?.reason === 'unsupported'
           ? [COPY.unsupportedRoute, COPY.anotherService]
-          : route.off
-            ? [COPY.off, COPY.turnOn]
-            : [COPY.unavailable, COPY.checkSettings]
+          : held?.reason === 'offer-stopped'
+            ? [COPY.offerStoppedWords, COPY.checkSettings]
+            : held?.reason === 'offer-moved'
+              ? [COPY.offerMovedWords, COPY.updateAddress]
+              : route.off
+                ? [COPY.off, COPY.turnOn]
+                : [COPY.unavailable, COPY.checkSettings]
   return { name, unusable: { words, note: COPY.unusableDetail(name, words, fix) } }
 }
 

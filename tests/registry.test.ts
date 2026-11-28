@@ -400,3 +400,43 @@ describe('plugin lifecycle', () => {
     expect(context.registry.size).toBe(0)
   })
 })
+
+describe('model service offers', () => {
+  const offerPlugin = (id: string, offers: Array<Record<string, unknown>>, fail = false): HarnessPlugin => ({
+    id,
+    name: `Plugin ${id}`,
+    version: '1',
+    description: 'fixture',
+    activate(ctx) {
+      for (const offer of offers)
+        ctx.registerModelService({ name: 'Runner', kind: 'openai-compatible', endpoint: () => undefined, ...offer } as never)
+      if (fail) throw new Error('bad start')
+    },
+  })
+
+  it('lists each offer with its plugin, unique within a plugin, and forgets them when the plugin stops or fails', async () => {
+    const registry = new PluginRegistry()
+    registry.register(offerPlugin('one', [{ id: 'runner', endpoint: () => 'http://127.0.0.1:9000/v1' }]))
+    registry.register(offerPlugin('two', [{ id: 'runner' }]))
+    registry.register(offerPlugin('twice', [{ id: 'runner' }, { id: 'runner' }]))
+    registry.register(offerPlugin('broken', [{ id: 'runner' }], true))
+    registry.register(offerPlugin('invalid', [{ id: 'Bad ID' }]))
+    await registry.enable('one')
+    await registry.enable('two')
+    await expect(registry.enable('twice')).rejects.toMatchObject({ code: 'model-service-exists' })
+    await expect(registry.enable('broken')).rejects.toThrow('bad start')
+    await expect(registry.enable('invalid')).rejects.toThrow()
+    const listed = registry.modelServices()
+    expect(listed.map(item => [item.pluginId, item.pluginName, item.offer.id, item.enabled])).toEqual([
+      ['one', 'Plugin one', 'runner', true],
+      ['two', 'Plugin two', 'runner', true],
+    ])
+    expect(await listed[0]!.offer.endpoint({ signal: new AbortController().signal })).toBe('http://127.0.0.1:9000/v1')
+    expect(Object.isFrozen(listed[0]!.offer)).toBe(true)
+    expect(registry.list().find(item => item.id === 'one')?.capabilities).toEqual(['model-service:runner'])
+    expect(registry.list().find(item => item.id === 'broken')?.capabilities).toEqual([])
+    await registry.disable('one')
+    expect(registry.modelServices().map(item => item.pluginId)).toEqual(['two'])
+    await registry.close()
+  })
+})

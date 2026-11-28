@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PROVIDER_PRESETS } from '@latch/protocol'
 import { confirmationStore } from '../src/core/confirmations.ts'
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import {
   checkAction,
+  createProvider,
   describeProbeFailure,
   destinationOf,
   heldBackService,
@@ -19,6 +20,10 @@ import {
   trackedPresenter,
 } from '../src/core/providerSetup.ts'
 import { describeFailure, isCatalogCode, PROVIDER_COPY } from '../src/core/securityCopy.ts'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 const failure = (code: string, details: Record<string, unknown> = {}, message = '主机原文') =>
   describeProbeFailure(new ApiError(code === 'http-error' ? 502 : 403, code, message, details))
@@ -157,6 +162,33 @@ describe('model-service addresses', () => {
     expect(missingKey({ hasKey: false, presetId: 'deepseek' }, PROVIDER_PRESETS)).toBe(true)
     expect(missingKey({ hasKey: false, presetId: 'ollama' }, PROVIDER_PRESETS)).toBe(false)
     expect(heldBackService({})).toBeUndefined()
+  })
+
+  it('names a service held back because its plugin offer stopped or moved', () => {
+    expect(heldBackService({ unusableProviders: [{ id: 'runner', name: 'Runner', reason: 'offer-stopped' }] })?.message).toBe(
+      '「Runner」：提供它的插件没有在运行。',
+    )
+    expect(heldBackService({ unusableProviders: [{ id: 'runner', name: 'Runner', reason: 'offer-moved' }] })?.message).toBe(
+      '「Runner」：它的地址变了，在设置里更新。',
+    )
+  })
+
+  it('sends the offer a service is added from, and nothing of it otherwise', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ provider: { id: 'runner' } }, { status: 201 }))
+    vi.stubGlobal('fetch', fetcher)
+    const input = {
+      name: 'Runner',
+      kind: 'openai-responses' as const,
+      baseURL: 'http://127.0.0.1:8080/v1',
+      models: ['m'],
+      defaultModel: 'm',
+    }
+    await createProvider({ ...input, offer: { pluginId: 'local-models', id: 'runner' } })
+    await createProvider(input)
+    const bodies = fetcher.mock.calls.map(call => JSON.parse(call[1]!.body as string) as Record<string, unknown>)
+    expect(bodies[0]).toMatchObject({ offer: { pluginId: 'local-models', id: 'runner' }, baseURL: input.baseURL })
+    expect(bodies[0]).not.toHaveProperty('presetId')
+    expect(bodies[1]).not.toHaveProperty('offer')
   })
 
   it('accepts a typed model ID within the Host limits only', () => {

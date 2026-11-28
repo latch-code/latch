@@ -27,6 +27,9 @@ const COPY = defineCopy(
     unsupported: (name: string) => `${name}用的协议不再支持。`,
     missingKey: (name: string) => `${name}还没有填写密钥。`,
     unconfirmed: (name: string) => `${name}的地址还没有确认。`,
+    offerStopped: (name: string) => `${name}：提供它的插件没有在运行。`,
+    offerMoved: (name: string) => `${name}：它的地址变了，在设置里更新。`,
+    openModels: (name: string) => `在 ${name} 的 设置 › 模型 里看看它`,
     refused: 'Latch 连不上这个地址：那里没有服务在监听。确认服务已经启动、端口正确。',
     reset: 'Latch 连上了这个地址，但连接被对方断开。检查地址和协议（http 或 https）是否正确。',
     notFound: 'Latch 找不到这个地址。检查地址的拼写和网络。',
@@ -68,6 +71,9 @@ const COPY = defineCopy(
     unsupported: (name: string) => `${name} uses a protocol that is no longer supported.`,
     missingKey: (name: string) => `${name} has no API key yet.`,
     unconfirmed: (name: string) => `The address for ${name} is unconfirmed.`,
+    offerStopped: (name: string) => `${name}: the plugin that provides it is not running.`,
+    offerMoved: (name: string) => `${name}: its address changed. Update it in Settings.`,
+    openModels: (name: string) => `Check it on ${name} in Settings › Models`,
     refused:
       'Latch can’t connect to this address. No service is listening there. Check that the service is running and the port is correct.',
     reset: 'The service closed the connection. Check the address and protocol (http or https).',
@@ -232,6 +238,8 @@ export function heldBackService(
   const name = currentLocale() === 'en' ? `“${escaped}”` : `「${escaped}」`
   const computer = computerName(hostName)
   if (first.reason === 'unsupported') return { message: COPY.unsupported(name), hint: COPY.replaceService(computer) }
+  if (first.reason === 'offer-stopped') return { message: COPY.offerStopped(name), hint: COPY.openModels(computer) }
+  if (first.reason === 'offer-moved') return { message: COPY.offerMoved(name), hint: COPY.openModels(computer) }
   return first.reason === 'key-missing'
     ? { message: COPY.missingKey(name), hint: COPY.addKey(computer) }
     : { message: COPY.unconfirmed(name), hint: COPY.confirmAddress(computer) }
@@ -479,6 +487,8 @@ export interface NewProvider {
   /** Desktop with local confirmation: confirm the address in the same request when it needs it. */
   confirmOrigin?: boolean
   addition?: { id: string; requestId: string }
+  /** Adds a plugin's offer; the Host checks it still listens at `baseURL`. */
+  offer?: { pluginId: string; id: string }
 }
 
 /** Saves a new service; a confirmation, when the Host asks for one, resends the identical body. */
@@ -495,6 +505,7 @@ export async function createProvider(input: NewProvider, options: ConfirmOptions
     ...(input.modelCapabilities && Object.keys(input.modelCapabilities).length ? { modelCapabilities: input.modelCapabilities } : {}),
     ...(input.apiKey ? { apiKey: input.apiKey } : {}),
     ...(input.confirmOrigin ? { confirmOrigin: true } : {}),
+    ...(input.offer ? { offer: { pluginId: input.offer.pluginId, id: input.offer.id } } : {}),
   }
   const result = await withConfirmation(
     confirmation => api<{ provider: ProviderSettings }>('providers', { method: 'POST', body, ...(confirmation ? { confirmation } : {}) }),
