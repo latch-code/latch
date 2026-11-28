@@ -18,7 +18,16 @@ import {
 } from '@latch/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
 import { AppError, type HarnessPlugin } from '@latch/sdk'
-import { modePickOf, outOfBoundsPaths, TEAM_CUT_MARK, teamMemberBrief, teamReturnText, type TeamRecord } from '../src/teams.ts'
+import {
+  distinctNames,
+  modePickOf,
+  nameOf,
+  outOfBoundsPaths,
+  TEAM_CUT_MARK,
+  teamMemberBrief,
+  teamReturnText,
+  type TeamRecord,
+} from '../src/teams.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -1424,6 +1433,20 @@ describe('what each member is told it owns, and what it touched outside that', (
     harnessId: 'alpha',
     state: 'done' as const,
     ...extra,
+  })
+
+  it('names members apart when two tasks begin alike, keeping each name within its limit', () => {
+    const alike = 'Set the only line of VERSION to exactly 1.1.0'
+    expect(nameOf(alike)).toBe('Set the only lin')
+    expect(distinctNames([nameOf(alike), nameOf('Set the only line of VERSION to 2.0.0'), '记录', nameOf(alike)])).toEqual([
+      'Set the only lin',
+      'Set the only l 2',
+      '记录',
+      'Set the only l 3',
+    ])
+    // Against the team's members: a member added later is numbered past them.
+    expect(distinctNames(['接口', '调用'], ['接口', '接口 2'])).toEqual(['接口 3', '调用'])
+    expect(distinctNames(['x'.repeat(TEAM_LIMITS.nameChars)], ['x'.repeat(TEAM_LIMITS.nameChars)])[0]).toHaveLength(TEAM_LIMITS.nameChars)
   })
 
   it('flags only files inside another member’s scope and not its own', () => {
