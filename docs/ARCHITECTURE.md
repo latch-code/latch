@@ -243,6 +243,8 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 
 会话的基线选择、从指定 PR 的已核对提交新建独立工作树，以及已绑定 PR 的后台检查和自动续办，见 [Git 审阅](GIT-REVIEW.md)。
 
+「Host 不运行仓库里的程序」说的是项目仓库与 Git 带来的程序（钩子、filter、构建脚本）。插件的[托管服务](PLUGIN-DEVELOPMENT.md#托管服务)不在此列：它运行的是插件包里、应用时随执行摘要经本机确认的 `.mjs`，和 Host 模块一样是可信本机代码（见「插件托管服务」）。
+
 - **受限的 Git**只在通过 `readGitLayout` 检查的布局上运行，`GIT_DIR` 与 `GIT_WORK_TREE` 来自这次检查，不传 Host 的环境；`hook.` 下形状不认识、或名字含 `=` 与换行的键无法关掉：409 `unsafe-config`，什么也不运行。读分支只读元数据文件，不运行 Git；Git 从不比较工作区（会运行仓库的 clean filter），工作区由 Host 自己哈希。客户端的补丁文字从不接受，不运行 `git apply`。
 - **以你的账户运行的 Git。** 标准输入为空，不经 Agent 进程，没有任何提示能等待回答；模型密钥、设备凭据、`lmg1.` 与 `LATCH_*` 不在它的环境里，Latch 不读取、不保存、不审计任何 Git 凭据。提交信息、路径与 PR 正文只写进 0700 临时目录里的 0600 文件，不进参数。失败只给固定的原因，原始输出不给客户端。
 - **获取与克隆。** 钩子、filter 与子模块都不运行，传输只开一种（`GIT_ALLOW_PROTOCOL`）；仓库作用域设了程序、凭据、代理、TLS、请求头或改写地址时 409 `git-repo-config`，只带种类、从不带值。远端地址只收 https、ssh、file 与回环 http；获取只写 `refs/remotes/` 与 `refs/tags/`；读状态从不获取，只有人按下才获取；没有上游、但远端引用里已有推送目标的同名分支（推送时没带 `-u`）时，状态带 `remoteBranch` 与领先数，页面不说新分支，推送仍去那里并设上游。拉取只快进，有 filter 或合并驱动时 409 `git-drivers`，分叉了不合并也不变基。克隆的地址带凭据时 400 `clone-url-credentials`，错误不复述地址；先审计 `git.clone` 再非递归地建目录，失败只删设备号与 inode 相同的那个目录。
@@ -328,6 +330,14 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - 写入或清除 `secret`、`path` 字段只经 `host.sock`（`requireLocal`）；其他字段有 `admin` 的设备都能改。先审计 `plugin.settings.changed`（设置与清除的个数、是否涉及秘密或路径，不含键与值），只清除的修改在审计失败时照常并带 `x-latch-audit: failed`，有设置值的则拒绝。
 - 值按插件 ID 与安装身份保存，`--plugin` 的插件按 ID（`startup`）；删除插件资产时一并删除，之后以同一 ID 安装的插件从空开始。
 
+### 插件托管服务
+
+- 插件包的 `services` 只能运行包里的 `.mjs`，用 Host 自己的 Node（`process.execPath`），`shell: false`、标准输入关闭、自己的进程组（[PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md#托管服务)）。脚本与 `services` 声明进入执行摘要，应用时经 `plugin.package.apply` 确认；只有服务的包也有执行摘要。不运行 PATH 上的命令、任意可执行文件或人指向的程序。它有 Host 用户的权限，不是沙箱。
+- 环境只有 `serverEnvironment`（MCP 本机命令同用）的几个基础与代理变量、`HOME` 与声明的 `env`；没有 `LATCH_*`、`NODE_OPTIONS`、网关令牌或 Host 的秘密。声明的变量名不能是保留名（`isReservedAgentEnvName`，另加 `NODE_PATH`）。秘密只以 `{secretFile:…}` 的文件路径给出：文件 0600，在运行时目录下每次运行自己的 0700 目录里，进程结束即删；`{setting:…}` 引用秘密字段的声明被拒绝。
+- 每个（安装身份、服务）一个回环端口，首次启动时选定并写入 `plugin-services/ports.json`（0600，strict），之后一直复用；被占用时状态是 `port-in-use`，不自动换，人在这台电脑上按「换端口」（审计 `plugin.service.port-changed`）。家目录 `plugin-services/homes/<哈希>`（0700），是进程的工作目录与 `HOME`；随插件资产删除，`--plugin` 的插件按 `startup` 保留。
+- 启动前审计 `plugin.service.started`（插件、服务、端口、自动重启次数），写不进就不启动（`failed`，原因 `audit`）；`plugin.service.stopped`、`plugin.service.failed` 是收紧，审计失败照常。停止先向进程组发 SIGTERM，10 秒后 SIGKILL，只结束这个进程组；Host 关闭时在注册表之前停止所有服务。
+- 输出最后 200 行只在内存，逐行经 `redactKnownSecrets`，不进 `host.log`、SSE、快照或审计；只有 `admin` 且数据范围 `all` 的设备能读。端口只告诉本机；重启与换端口只经 `host.sock`。
+
 ### 客户端
 
 - 设置的分类失去权限时正文立即卸载；晚到的模块不挂载旧分类、不发起它的读取；读取收到 401 或 403 时立即卸载受保护的内容。读回的数据只在当前设置实例的内存里，Host、设备、权限或数据范围变了就丢弃；用旧的服务列表画出时，等新的读回之后才允许改地址、协议或密钥。
@@ -370,7 +380,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **没有窗口时。** 在 macOS 上关闭最后一个窗口不退出桌面端，重启与保持唤醒照常；退出桌面端后这两项停止，Host 继续运行。
 - **登录项。** 只有打包后的 Latch.app 提供「登录时打开 Latch」：开发运行时登记的会是 Electron 自己的 app 包。构建与限制见「应用包与命令行」。
 
-**时间机器。** Host 每次启动时把含秘密的条目排除在时间机器备份之外：`auth/`、`identity/`、`mcp/`、`native/`、`providers.json`、`settings.json` 与 `provider.json`；改动快照的目录在打开时排除。
+**时间机器。** Host 每次启动时把含秘密的条目排除在时间机器备份之外：`auth/`、`identity/`、`mcp/`、`native/`、`plugin-settings/`、`plugin-services/`、`providers.json`、`settings.json` 与 `provider.json`；改动快照的目录在打开时排除。
 
 - `providers.json` 与 `settings.json` 每次写入的新文件在替换旧文件之前就已排除。
 - `settings.json` 整个不备份，因为 Agent 定义的环境变量值常是 API Key，而启动指纹覆盖这些值，拆到另一个文件会让一次保存有两个提交点。代价是默认值、项目列表与 Agent 定义不随备份恢复。
@@ -805,6 +815,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `gateway/` | 用量账本、汇总与预算（见「模型网关」） |
 | `usage/` | 网关以外的轮次：自己登录与插件服务 |
 | `plugin-settings/values.json`、`plugin-settings/secrets.json` | 插件设置的普通值、修订与请求回执，以及秘密值（目录 0700、文件 0600，strict，见「插件设置」） |
+| `plugin-services/ports.json`、`plugin-services/homes/` | 插件托管服务的固定端口（0600，strict）与各服务的家目录（0700，见「插件托管服务」） |
 | `mcp/servers.json`、`mcp/secrets.json`、`mcp-ended.json` | MCP 服务器定义与秘密值（目录 0700、文件 0600）、登录已结束但令牌未删净的服务器 ID（[MCP.md](./MCP.md)） |
 | `customization.json` | 外观的修订与写入回执（[CUSTOMIZATION.md](CUSTOMIZATION.md)） |
 | `sessions-meta.json` | Host 为每个会话保存的元数据：标题覆盖、置顶、归档、标签、优先级、看板记号、所属项目、会话文件夹或工作树、分叉来源、接入来源、Agent 归属、绑定的 PR，以及审批、取消、交付与配置修改的回执 |
@@ -865,7 +876,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | 用量记录 | `gateway/`、`usage/` | 明细 90 天，按月删去更早的；单价与预算一直保留 |
 | 审计记录 | `audit/` | 一直保留 |
 | 设备登记 | `auth/` | 撤销或凭据过期 90 天后删去登记；撤销记录一直保留 |
-| 插件与应用数据 | `plugin-packages/`、`plugin-data/` | 每个插件 5 个可回退版本、3 代应用数据 |
+| 插件与应用数据 | `plugin-packages/`、`plugin-data/`、`plugin-services/` | 每个插件 5 个可回退版本、3 代应用数据；服务的端口与家随插件删除 |
 | 设置 | `settings.json`、`policy.json`、`customization.json`、`shortcuts.json`、`prompt-templates.json`、`project-context.json`、`mcp-ended.json` | 一直保留；外观 20 个修订 |
 | 密钥与连接凭据 | `providers.json`、`mcp/`、`plugin-settings/`、`identity/`、`native/` | 直到你删除；从不导出 |
 | 运行日志 | `host.log` | 一直保留，不轮转 |
@@ -1120,6 +1131,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `PATCH /workspaces/:id`、`DELETE /workspaces/:id`、`DELETE /workspaces/:id/folders/:folderId` | `admin` | 重命名、图标、文件夹顺序；移除项目或文件夹（文件不删除） |
 | `GET /plugins`、`POST /plugins/:id`、`PUT /preferences` | `admin` | 插件列表与启停、新会话默认值；`pinned` 及其之后的 Harness 与模型只能经 `host.sock` 修改 |
 | `GET`/`PUT /plugins/:id/settings` | `admin`；`secret` 与 `path` 字段只经 `host.sock` | 插件声明的设置（见「插件设置」） |
+| `GET /plugins/:id/services`、`GET …/services/:sid/logs`、`POST …/services/:sid/restart`、`POST …/services/:sid/port` | `admin`；日志另需数据范围 `all`；重启与换端口只经 `host.sock` | 插件托管服务（见「插件托管服务」） |
 | `GET`/`PATCH /policy` | 设备；修改 `admin`，加入出站地址需本机与本机确认 | 安全策略及其哈希；放宽只有 `hostEgressAllow` 一项 |
 | `GET /traffic` | `admin` 或匿名 | 流量计数 |
 | `POST /diagnostics` | 本机 `admin` 或匿名 | 见「会话文件」的诊断导出 |

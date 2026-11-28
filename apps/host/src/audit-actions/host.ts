@@ -76,6 +76,27 @@ export const HOST_ACTIONS = {
    * among them. Never a key, a value or a hash of one. Written before the new values take effect.
    */
   'plugin.settings.changed': z.strictObject({ pluginId: pageId, set: count, cleared: count, secret: z.boolean(), path: z.boolean() }),
+  /**
+   * A plugin's declared service about to run, written before its process is spawned: its port and how many automatic
+   * restarts preceded it. Never an argument, a variable or a setting.
+   */
+  'plugin.service.started': z.strictObject({
+    pluginId: pageId,
+    serviceId: pageId,
+    port: z.number().int().min(1).max(65_535),
+    restarts: count,
+  }),
+  /** The Host stopped a service it ran (disabled, replaced, deleted, restarted or the Host closing). */
+  'plugin.service.stopped': z.strictObject({ pluginId: pageId, serviceId: pageId }),
+  /** A service the Host gave up restarting, with why as a code; never its output. */
+  'plugin.service.failed': z.strictObject({
+    pluginId: pageId,
+    serviceId: pageId,
+    reason: z.enum(['exited', 'health-timeout', 'health-failed', 'spawn-failed', 'setting-missing', 'audit']),
+    restarts: count,
+  }),
+  /** A person chose another loopback port for a service (换端口), before it is used. */
+  'plugin.service.port-changed': z.strictObject({ pluginId: pageId, serviceId: pageId, port: z.number().int().min(1).max(65_535) }),
   /** A page draft built with the Host's fixed tools: the result and the bundles' hashes, never the source. */
   'plugin.package.build': z.strictObject({
     revision: hex64,

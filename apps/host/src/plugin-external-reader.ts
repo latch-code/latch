@@ -236,6 +236,7 @@ function declaredFiles(manifest: Manifest): string[] {
     ...(manifest.skills ?? []).map(skill => skill.file),
     ...(manifest.panels ?? []).map(panel => panel.entry),
     ...(manifest.apps ?? []).map(app => app.entry),
+    ...(manifest.services ?? []).map(service => service.script),
   ].map(path => path.replace(/^\.\//u, ''))
 }
 

@@ -50,7 +50,7 @@ sources:
 
 签名以这些文件为准，本文只写签名说不出的规则。`@latch/sdk` 与 `@latch/protocol` 只在本仓库的 workspace 中使用；仓库外的工程用下文「插件工程」里的 `@latch/plugin-sdk`，它尚未发布到 npm。本地插件编译为 ESM `.mjs`。内置模型协议的 HTTP 辅助（[providers/http.ts](../apps/host/src/plugins/providers/http.ts)）不属于 SDK。
 
-「设置 › 扩展」把只有技能与数据面板的插件列为「Latch 提供」的数据；含 Host 模块、工具、面板模块、Provider、Harness 或连接载体的插件只列在折叠的「这台 Mac 上的开发者」里，标「可信的本地代码」，不隔离（[HARNESSES.md](HARNESSES.md#扩展)）。
+「设置 › 扩展」把只有技能与数据面板的插件列为「Latch 提供」的数据；含 Host 模块、托管服务、工具、面板模块、Provider、Harness 或连接载体的插件只列在折叠的「这台 Mac 上的开发者」里，标「可信的本地代码」，不隔离（[HARNESSES.md](HARNESSES.md#扩展)）。
 
 ## 插件工程
 
@@ -173,7 +173,7 @@ pnpm start -- --data-dir <数据目录> --workspace <项目目录> --port 0 --pl
 
 ## 插件包
 
-目录里的 `latch-plugin.json` 声明各入口（`formatVersion`、`id`、`name`、`version`、`description`、`host`、`config`、`skills`、`panels`、`dataPanels`、`settings`），样子见 [release-review/latch-plugin.json](../examples/release-review/latch-plugin.json)。
+目录里的 `latch-plugin.json` 声明各入口（`formatVersion`、`id`、`name`、`version`、`description`、`host`、`config`、`skills`、`panels`、`dataPanels`、`settings`、`services`），样子见 [release-review/latch-plugin.json](../examples/release-review/latch-plugin.json)。
 
 - 清单是 strict 的（`pluginManifestSchema`）。`host`、`skills`、`panels`、`dataPanels` 各最多 32 项。
 - 所有入口必须在包目录内；绝对路径、逃逸路径与指向目录外的符号链接被拒绝（400 `plugin-package-invalid`）。
@@ -520,6 +520,46 @@ interface ModelServiceOffer {
 - **密钥。** 人在 Latch 里填写，插件拿不到；Host 只把它发往保存时的地址。
 - **停止与换地址。** 插件停用或移除、服务没在运行时，保存的服务留着但不用；插件报告另一个地址时也不用，人在设置里按「更新地址」改到新地址、再确认一次，端口变了要重新填写密钥。Host 不自动跟随地址。
 - **一种协议。** 一个提供只说一种协议；同一个服务说几种时，分别注册。
+
+## 托管服务
+
+插件包可以声明 Host 替它启动、看守与停止的长期服务，例如用 JavaScript 写的本机模型网关；声明 `offers` 就不必自己写 `registerModelService`。
+
+```json
+"services": [
+  {
+    "id": "gateway",
+    "title": "本机网关",
+    "script": "./lib/server.mjs",
+    "args": ["--port", "{port}", "--token-file", "{secretFile:token}", "--mode", "{setting:mode}"],
+    "env": { "GATEWAY_DATA": "{home}/data" },
+    "health": { "path": "/healthz" },
+    "startupTimeoutMs": 30000,
+    "offers": [{ "id": "chat", "name": "本机网关", "kind": "openai-compatible", "path": "/v1" }]
+  }
+]
+```
+
+- **声明。** 至多 8 个，strict。`id` 同其他标识且不重复，`title` 1–48 字；`script` 是包里的 `.mjs` 文件；`args` 至多 32 个、`env` 至多 32 个，每个值至多 1024 字节，变量名不能是保留名（`PATH`、`HOME`、`NODE_OPTIONS`、`NODE_PATH`、代理、`LATCH_*` 等，同 Agent 定义的规则）；`health.path` 以 `/` 开头；`startupTimeoutMs` 1000–120000，默认 30000；`offers` 的 `id` 同模型服务提供的格式、在包内唯一，`path` 为空或以 `/` 开头。没有 `services` 的包修订与执行摘要不变。
+- **占位符。** 只在 `args` 与 `env` 的值里：`{port}`、`{home}`、`{setting:<key>}`（一个非秘密设置的当前值或默认值）、`{secretFile:<key>}`（存着那个秘密设置的值的文件路径，从不是值本身）。其他 `{…}` 都无效；引用的设置必须已声明且种类相符，秘密只能用 `{secretFile:…}`。引用的设置没有值时服务不启动，状态 `failed`、原因 `setting-missing`，人填写后随再激活启动。
+- **信任。** 只运行包里的代码：脚本与 `services` 声明进入执行摘要，应用时随 Host 模块一同经本机确认，只有服务的包也一样。Host 用自己的 Node（`process.execPath --disable-sigusr1 <脚本> …args`）运行，`shell: false`，标准输入关闭，独立进程组。它有 Host 用户的全部权限，不是沙箱；运行任意程序、PATH 命令或下载的二进制尚未实现，需要另一种本机确认。
+- **环境。** 只有几个基础变量（`USER`、`LANG`、`TMPDIR` 等）、代理设置、指向 Host 的 Node 所在目录的 `PATH`、`HOME`（服务的家）与声明的 `env`；没有 `LATCH_*`、`NODE_OPTIONS`、网关令牌、模型密钥或 Host 的其他秘密。
+- **端口。** 每个安装的每个服务一个回环端口，首次启动时选定并保存，之后每次启动都用它，保存的模型服务地址不会变。启动时端口被占用就停在 `port-in-use`，不重试；人在这台 Mac 上按「换端口」选一个新端口并保存（审计）。换了端口，提供的地址也变了：已保存的模型服务要在 设置 › 模型 里「更新地址」并重新填写密钥。Host 被强行结束（不是正常关闭）时服务进程可能留着，下次启动就是 `port-in-use`。
+- **家。** `<数据目录>/plugin-services/homes/` 下每个安装的每个服务一个 0700 目录，首次启动时创建，是工作目录与 `HOME`；更新、回退、再激活后不变，随插件资产删除。`--plugin` 的插件按 ID 保存，不传这个 `--plugin` 时保留。
+- **秘密。** `{secretFile:…}` 的文件 0600，在运行时目录下这次运行自己的 0700 目录里，进程结束即删除；服务自己读文件。
+- **就绪与崩溃。** Host 轮询 `GET http://127.0.0.1:<端口><health.path>` 直到 2xx 才算 `running`，超过 `startupTimeoutMs` 算失败；运行中连续 3 次健康检查失败算崩溃。意外退出或崩溃后间隔 2、4、8 秒重启，10 分钟内至多 3 次，之后 `failed` 并带最后的原因（`exited`、`health-timeout`、`health-failed`、`spawn-failed`）；人按「重启」重新计数。
+- **生命周期。** 注册表发布插件的哪一代，哪一代的服务就运行：激活成功并发布之后才启动，旧一代的服务在新一代启动前停止，所以保存设置、更新与开发时重新加载都不会和自己抢端口；激活失败时原来的服务照常。停用、删除、再激活与 Host 关闭都先向进程组发 SIGTERM，10 秒后 SIGKILL，只结束这个进程组。
+- **提供。** `offers` 的每一项按「提供本机模型服务」登记为这个插件的提供，地址是运行时的 `http://127.0.0.1:<端口><path>`，没在运行时算停止；添加、确认、密钥与网关照常。
+- **审计。** 启动前写 `plugin.service.started`（插件、服务、端口、自动重启次数），写不进就不启动（`failed`，原因 `audit`）；另有 `plugin.service.stopped`、`plugin.service.failed`（收紧，审计失败照常）与 `plugin.service.port-changed`。detail 不含参数、变量或设置。
+- **输出。** 标准输出与标准错误的最后约 200 行只在内存，逐行经 `redactKnownSecrets`；不进 `host.log`、SSE、快照或审计。
+
+| 请求（`/link/api` 下） | 行为 |
+| --- | --- |
+| `GET /plugins/:id/services` | `admin`：`{ services: [{ id, title, state, port?, startedAt?, restarts, error? }] }`，`state` 是 `starting`、`running`、`stopped`、`port-in-use` 或 `failed`；`port` 只给这台电脑；没有服务时 404 `plugin-services-not-found` |
+| `GET /plugins/:id/services/:sid/logs` | `admin` 且数据范围 `all`（否则 403 `plugin-service-scope`）：`{ lines: [{ at, stream, text }] }` |
+| `POST /plugins/:id/services/:sid/restart`、`POST …/port` | 只经 `host.sock`、`admin`：`{ requestId }`，重启或换端口后返回同上的列表；同一设备重试同一 `requestId` 不再执行，换了操作 409 `request-conflict`；插件未启用 409 `plugin-service-stopped` |
+
+「设置 › 插件」的插件页有「服务」一组：状态（失败与端口被占用标琥珀，原因在悬停里）、本机才显示的端口、重启与换端口，以及给能看全部数据的设备折叠的日志。状态变化像插件变化一样通知客户端。
 
 ## 注册完整 Harness Driver
 

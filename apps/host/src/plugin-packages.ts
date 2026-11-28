@@ -6,6 +6,8 @@ import { AppError, type HarnessPlugin, type HostModule } from '@latch/sdk'
 import { isUiPanelDocument, type UiPanelDocument } from '@latch/protocol'
 import { appPluginNameSchema, appRequiresSchema, appsSchema } from './app-capabilities.ts'
 import { pluginSettingsSchema } from './plugin-settings-schema.ts'
+import { PLUGIN_SERVICE_HOST, pluginServicesSchema, serviceDeclarationProblem, serviceScript } from './plugin-services-schema.ts'
+import type { PluginServiceHost } from './plugin-services.ts'
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u)
 const manifestFields = {
@@ -57,18 +59,25 @@ const manifestFields = {
     .default([]),
   // No default: a package without settings keeps its revision and execution hash.
   settings: pluginSettingsSchema.optional(),
+  // Likewise: programs of the package the Host runs (plugin-services.ts).
+  services: pluginServicesSchema.optional(),
 }
 /** Format 1 loads unchanged; format 2 adds pages (`apps`) and the SDK range they need. Both are strict. */
-export const pluginManifestSchema = z.discriminatedUnion('formatVersion', [
-  z.strictObject({ formatVersion: z.literal(1), ...manifestFields }),
-  z.strictObject({
-    formatVersion: z.literal(2),
-    ...manifestFields,
-    name: appPluginNameSchema,
-    requires: appRequiresSchema.optional(),
-    apps: appsSchema.optional(),
-  }),
-])
+export const pluginManifestSchema = z
+  .discriminatedUnion('formatVersion', [
+    z.strictObject({ formatVersion: z.literal(1), ...manifestFields }),
+    z.strictObject({
+      formatVersion: z.literal(2),
+      ...manifestFields,
+      name: appPluginNameSchema,
+      requires: appRequiresSchema.optional(),
+      apps: appsSchema.optional(),
+    }),
+  ])
+  .superRefine((manifest, context) => {
+    const problem = serviceDeclarationProblem(manifest.services, manifest.settings)
+    if (problem) context.addIssue({ code: 'custom', message: problem, path: ['services'] })
+  })
 
 function hostModule(value: unknown): value is HostModule {
   return typeof value === 'object' && value !== null && 'activate' in value && typeof value.activate === 'function'
@@ -125,6 +134,11 @@ export async function loadPluginPackage(path: string): Promise<HarnessPlugin> {
       return { ...panel, source: await contents(entry, 1_000_000) }
     }),
   )
+  // Each script is a file of the package, checked now; it runs only once the Host starts the service.
+  for (const service of manifest.services ?? []) {
+    const script = await local(serviceScript(service.script))
+    if (!(await stat(script)).isFile()) throw invalid('服务脚本必须是包内的文件。')
+  }
   const modules: HostModule[] = []
   for (const file of manifest.host) {
     const entry = await local(file)
@@ -145,6 +159,11 @@ export async function loadPluginPackage(path: string): Promise<HarnessPlugin> {
       for (const { document, ...panel } of manifest.dataPanels)
         context.registerUiPanel({ ...panel, render: () => structuredClone(document) })
       for (const module of modules) await module.activate(context, structuredClone(manifest.config))
+      if (manifest.services) {
+        const host = (context as unknown as Record<symbol, PluginServiceHost | undefined>)[PLUGIN_SERVICE_HOST]
+        if (!host) throw new AppError(409, 'plugin-services-unavailable', '这里不能运行插件声明的服务。')
+        host.claim({ pluginId: manifest.id, root, services: manifest.services, context })
+      }
     },
   }
 }

@@ -80,7 +80,7 @@ export function dataKinds(): Array<Omit<DataKind, 'bytes' | 'files' | 'truncated
     },
     plugins: {
       label: '插件与应用数据',
-      entries: ['plugin-packages', 'plugin-data'],
+      entries: ['plugin-packages', 'plugin-data', 'plugin-services'],
       retention: `每个插件保留 ${ROLLBACK_REVISIONS} 个可回退版本、${GENERATIONS_KEPT} 代应用数据；删除插件时可一并删除数据`,
     },
     settings: {

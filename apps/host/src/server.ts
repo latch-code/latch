@@ -437,6 +437,8 @@ import { FileReferenceStore } from './files/reference-store.ts'
 import { installIdOf, PluginAssets } from './plugin-assets.ts'
 import { PLUGIN_SETTINGS_DIRECTORY, PluginSettingsStore, STARTUP_OWNER } from './plugin-settings.ts'
 import { pluginSettingsSchema } from './plugin-settings-schema.ts'
+import { PLUGIN_SERVICES_DIRECTORY, PluginServices, type PluginServiceTimings } from './plugin-services.ts'
+import { PLUGIN_SERVICE_HOST } from './plugin-services-schema.ts'
 import { AppDataStore } from './app-data.ts'
 import { AppDiagnostics } from './app-diagnostics.ts'
 import { AppBuilds } from './app-builds.ts'
@@ -1038,6 +1040,8 @@ export interface ServerOptions {
   mcpLoginTtlMs?: number
   /** Tests: how long a run's first prompt and a stop wait for lifecycle listeners. Production never sets it. */
   lifecycleBounds?: Partial<LifecycleBounds>
+  /** Tests: shorter waits for plugin services (restart backoff, health checks, kill grace). Production never sets it. */
+  pluginServiceTimings?: Partial<PluginServiceTimings>
   /** Default `console.error('[Latch] ' + text)`; every line is redacted first. */
   log?: (text: string) => void
   /**
@@ -1643,6 +1647,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         join(dataDir, 'identity'),
         join(dataDir, MCP_DIRECTORY),
         join(dataDir, PLUGIN_SETTINGS_DIRECTORY),
+        join(dataDir, PLUGIN_SERVICES_DIRECTORY),
         ...BACKUP_EXCLUDED_CONFIG_FILES.map(file => join(dataDir, file)),
       ],
       { log },
@@ -1729,6 +1734,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     registry.useSettings(plugin =>
       pluginSettings.settingsFor(plugin.id, pluginSettingsOwner(plugin.id) ?? 'none', declaredSettings(plugin.settings)),
     )
+    // Services a package declares: its published generation runs them (plugin-services.ts). Starting is on record first.
+    let servicesPublished = false
+    const pluginServices = await PluginServices.open({
+      dataDir,
+      tmpRoot: runtime.tmpRoot,
+      owner: pluginSettingsOwner,
+      enabled: id => registry.list().some(plugin => plugin.id === id && plugin.enabled),
+      audit: event => audit.append(event),
+      log,
+      changed: () => {
+        void offerStates.refresh()
+        if (servicesPublished) refresh()
+      },
+      ...(options.pluginServiceTimings ? { timings: options.pluginServiceTimings } : {}),
+    })
+    startupCleanup.push(() => pluginServices.close())
+    registry.extendContext(() => ({ [PLUGIN_SERVICE_HOST]: pluginServices }))
+    registry.watch(id => void pluginServices.reconcile(id).catch(error => log(`插件 ${id} 的服务未能更新：${errorText(error)}`)))
     /** After a plugin's declarations may have changed: values no longer declared as they were are dropped. */
     const reconcileSettings = async (id: string) => {
       const owner = pluginSettingsOwner(id)
@@ -2830,6 +2853,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       .remove((id, owner) => owner !== STARTUP_OWNER && !(pluginAssets.has(id) && installIdOf(pluginAssets.get(id)) === owner))
       .catch(error => logNoted('plugin-settings-failed', { error }, `插件设置未能清理：${errorText(error)}`))
     for (const id of new Set(pluginSettings.owners().map(entry => entry.pluginId))) await reconcileSettings(id)
+    await pluginServices
+      .removeData((id, owner) => owner !== STARTUP_OWNER && !(pluginAssets.has(id) && installIdOf(pluginAssets.get(id)) === owner))
+      .catch(error => logNoted('plugin-services-failed', { error }, `插件服务的数据未能清理：${errorText(error)}`))
 
     const sessionLifecycle = new SessionLifecycle({ log, ...(options.lifecycleBounds ? { bounds: options.lifecycleBounds } : {}) })
     const lifecycleListeners = sessionLifecycle.listenOnly()
@@ -4216,6 +4242,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }
           : {}),
       },
+      pluginServices: { services: pluginServices },
       pluginSettings: {
         store: pluginSettings,
         owner: pluginSettingsOwner,
@@ -5628,10 +5655,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const pages = plugin.enabled ? [...workspacePages].filter(page => page.pluginId === plugin.id) : []
         return {
           ...plugin,
-          capabilities: [...plugin.capabilities, ...pages.map(page => `workspace:${page.pageId}`)],
+          capabilities: [
+            ...plugin.capabilities,
+            ...pages.map(page => `workspace:${page.pageId}`),
+            ...pluginServices.declared(plugin.id).map(id => `service:${id}`),
+          ],
           activeRuns: plugin.activeRuns + sessions,
           ...(pluginAssets.has(plugin.id) ? { editable: true as const } : {}),
           ...(builtInPlugins.has(plugin.id) ? { builtIn: true as const } : {}),
+          ...(pluginServices.views(plugin.id, false) ? { services: true as const } : {}),
         }
       })
     }
@@ -7950,10 +7982,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       installedIds: assetPluginIds,
       held: heldPlugins,
       settingsDeclared: id => void reconcileSettings(id),
-      removeSettings: (id, installId) =>
-        pluginSettings
+      removeSettings: async (id, installId) => {
+        await pluginSettings
           .remove((pluginId, owner) => pluginId === id && owner === installId)
-          .catch(error => logNoted('plugin-settings-failed', { id, error }, `插件 ${id} 的设置未能删除：${errorText(error)}`)),
+          .catch(error => logNoted('plugin-settings-failed', { id, error }, `插件 ${id} 的设置未能删除：${errorText(error)}`))
+        // Its services' homes and ports go with the installation, as its settings do.
+        await pluginServices
+          .removeData((pluginId, owner) => pluginId === id && owner === installId)
+          .catch(error => logNoted('plugin-services-failed', { id, error }, `插件 ${id} 的服务数据未能删除：${errorText(error)}`))
+      },
       builds: appBuilds,
       // The tools never read the Host's own data, wherever it lives.
       build: bundle => buildPages(bundle, hostBuildTools(), { hidden: [dataDir] }),
@@ -14759,6 +14796,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // Once every plugin is mounted: a saved service of an offer is usable from the start rather than after the first tick.
     await offerStates.refresh()
     offersPublished = true
+    servicesPublished = true
     offerStates.start()
     await nativeRoutes.start({ handle, fail, cleanup: dispose => startupCleanup.push(dispose) })
     const started = listeners
@@ -14878,6 +14916,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             () => harnessHub.close(),
             () => modelGateway.close(),
             () => offerStates.close(),
+            // Before the registry: no service process outlives the Host, even when a plugin is still leased.
+            () => pluginServices.close(),
             // Lines of requests that ended as the Host stops are written before it is gone.
             () => usageLedger.flushed(),
             () => turnLog.flushed(),
