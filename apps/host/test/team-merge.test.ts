@@ -163,6 +163,7 @@ describe('the check of the members’ work', () => {
     const full = Array.from({ length: TEAM_LIMITS.members }, (_, index) =>
       member(String.fromCharCode(65 + index), `成员${index}`.padEnd(TEAM_LIMITS.nameChars, '名'), {
         title: 't'.repeat(TEAM_LIMITS.titleChars),
+        prompt: 'q'.repeat(TEAM_LIMITS.promptChars),
         result: 'y'.repeat(TEAM_LIMITS.resultChars),
         branch: `latch/${'b'.repeat(200)}${index}`,
         owns: Array.from({ length: TEAM_LIMITS.ownsPaths }, (_, path) => `${'p'.repeat(TEAM_LIMITS.ownsChars - 4)}/${path}`),
@@ -203,6 +204,8 @@ describe('the check of the members’ work', () => {
     )
     expect(text.length).toBeLessThan(16_000)
     for (const part of ['合并检查', '成员写下的说明', '验收要求（用户的话）', TEAM_RETURN_CHECK]) expect(text).toContain(part)
+    // Each member's instruction, cut to one short line.
+    expect(text).toMatch(/交给它的要求：q+…/u)
     // What does not fit is counted, not dropped silently.
     expect(text).toMatch(/- (?:另有|共) \d+ 条放不下，没有列出。/u)
   })

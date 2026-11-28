@@ -385,6 +385,8 @@ function clipped(text: string, limit: number): string {
 
 const NOTE_WORDS: Record<TeamNoteRecord['kind'], string> = { interface: '接口', decision: '决定', blocker: '卡住' }
 
+/** Of the instruction a member was sent, what the return quotes on one line. */
+const TASK_CHARS = 400
 /** Pairs of members the return names; the rest are counted. */
 const MERGE_PAIR_LINES = 12
 const UNCHECKED_WORDS: Record<NonNullable<TeamMergeCheck['unchecked']>[number]['reason'], string> = {
@@ -481,8 +483,8 @@ const END_WORDS: Record<TeamMemberState, string> = {
 }
 
 /**
- * The one message that carries a team's results to its lead: the heading, a block per member (its title, its Harness
- * and how it ended, then the end of its last reply or why there is none), and the ask. `withheld`: members whose reply
+ * The one message that carries a team's results to its lead: the heading, a block per member (its name, its Harness
+ * and how it ended, its scope and what it was asked, then the end of its last reply or why there is none), and the ask. `withheld`: members whose reply
  * stays in their own session (private now, while the lead is not). Always under what one prompt takes: when the blocks
  * would not fit, every reply is cut to the same shorter length.
  */
@@ -506,9 +508,13 @@ export function teamReturnText(
     const blocks = team.members.map(member => {
       // By the name the member goes by, as the lead's agent gave it or the start of its task.
       const named = `【${member.name ?? nameOf(member.title)}】（${harnessName(member.harnessId)}）：${END_WORDS[member.state]}`
-      const head = member.owns ? `${named}\n${clipped(`负责：${member.owns.join('、')}`, LINE_CHARS)}` : named
+      const hidden = member.sessionId !== undefined && withheld.has(member.sessionId)
+      // What it was asked, so its result can be held against it: the latest instruction, or only its title while its
+      // session is private and the lead's is not.
+      const asked = `交给它的要求：${clipped(oneLine(hidden || !member.prompt ? member.title : member.prompt), Math.min(TASK_CHARS, limit))}`
+      const head = [named, ...(member.owns ? [clipped(`负责：${member.owns.join('、')}`, LINE_CHARS)] : []), asked].join('\n')
       if (member.state === 'unstarted') return `${head}\n${member.refusal ?? '会话没有开始。'}`
-      if (member.sessionId && withheld.has(member.sessionId)) return `${head}\n它的会话是私有的，结果没有带回，请到它的会话里查看。`
+      if (hidden) return `${head}\n它的会话是私有的，结果没有带回，请到它的会话里查看。`
       const outside = member.outOfBounds
         ? `${clipped(`越界改动：${member.outOfBounds.map(entry => `${entry.path}（属于「${called(entry.owner)}」）`).join('、')}`, LINE_CHARS)}\n`
         : ''
