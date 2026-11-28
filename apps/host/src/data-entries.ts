@@ -5,6 +5,7 @@
 export const PRIVATE_ENTRIES = [
   'plugin-packages',
   'plugin-data',
+  'plugin-services',
   'auth',
   'identity',
   'native',

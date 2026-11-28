@@ -2062,6 +2062,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'plugin-package-scope': '这台设备已不能编辑插件。',
     'simulator-scope': '这台设备不能使用模拟器。',
     'terminal-scope': '这台设备不能打开终端。',
+    'plugin-service-scope': '这台设备不能查看服务输出。',
     // Confirmation on the Mac, approvals and plugin pages.
     'harness-unconfirmed': '这个 Harness 还没在 Mac 上确认。先在 Mac 上用它开始一个会话。',
     'mcp-unconfirmed': '这个 MCP 服务器还没在 Mac 上确认。',
@@ -2159,6 +2160,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'plugin-package-scope': 'This device can no longer edit plugins.',
     'simulator-scope': 'This device cannot use simulators.',
     'terminal-scope': 'This device cannot open the terminal.',
+    'plugin-service-scope': 'This device cannot view service output.',
     'harness-unconfirmed': 'This Harness is not confirmed on the Mac yet. Start a session with it on the Mac first.',
     'mcp-unconfirmed': 'This MCP server is not confirmed on the Mac yet.',
     'plugin-package-untrusted': 'Approve the plugin’s code on the Mac first.',

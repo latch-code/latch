@@ -495,4 +495,43 @@ describe('plugin settings', () => {
     expect(registry.list().find(item => item.id === 'configured')?.enabled).toBe(false)
     await registry.close()
   })
+
+  it('tells watchers what it published only once a generation is current, and hands activations the Host extension', async () => {
+    const hook = Symbol('host')
+    const events: Array<[string, boolean, unknown]> = []
+    const watched: HarnessPlugin = {
+      id: 'watched',
+      name: 'Watched',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        events.push([
+          'activate',
+          registry.list().find(item => item.id === 'watched')!.enabled,
+          (ctx as unknown as Record<symbol, unknown>)[hook],
+        ])
+      },
+    }
+    const registry = new PluginRegistry()
+    registry.extendContext(plugin => ({ [hook]: `for ${plugin.id}` }))
+    const stop = registry.watch(id => events.push(['changed', registry.list().find(item => item.id === id)?.enabled ?? false, id]))
+    registry.register(watched)
+    await registry.enable('watched')
+    await registry.replace(watched)
+    // A replacement that fails is never announced: the running generation stays what is published.
+    await expect(registry.replace(watched, async () => Promise.reject(new Error('refused')))).rejects.toThrow('refused')
+    await registry.disable('watched')
+    stop()
+    await registry.enable('watched')
+    expect(events).toEqual([
+      ['activate', false, 'for watched'],
+      ['changed', true, 'watched'],
+      ['activate', true, 'for watched'],
+      ['changed', true, 'watched'],
+      ['activate', true, 'for watched'],
+      ['changed', false, 'watched'],
+      ['activate', false, 'for watched'],
+    ])
+    await registry.close()
+  })
 })

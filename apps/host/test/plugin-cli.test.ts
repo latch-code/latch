@@ -222,6 +222,39 @@ describe('latch-plugin', () => {
     expect(packed.bundle.manifest).toMatchObject({ formatVersion: 2, id: 'release-check', apps: [{ entry: 'src/index.tsx' }] })
   })
 
+  it('checks a package whose only code is a managed service script, as adding the folder in Latch reads it', async () => {
+    const project = join(await scratch(), 'local-gateway')
+    await mkdir(join(project, 'lib'), { recursive: true })
+    await writeFile(join(project, 'lib/gateway.mjs'), 'process.exit(0)\n')
+    await writeFile(join(project, 'package.json'), JSON.stringify({ name: 'latch-plugin-local-gateway', version: '0.1.0' }))
+    const manifest = {
+      formatVersion: 1,
+      id: 'local-gateway',
+      name: 'Local gateway',
+      version: '0.1.0',
+      description: 'Runs a gateway',
+      services: [
+        {
+          id: 'gateway',
+          title: 'Gateway',
+          script: './lib/gateway.mjs',
+          args: ['--port', '{port}'],
+          health: { path: '/healthz' },
+          offers: [{ id: 'chat', name: 'Chat', kind: 'openai-compatible', path: '/v1', requiresKey: false }],
+        },
+      ],
+    }
+    await writeFile(join(project, 'latch-plugin.json'), JSON.stringify(manifest))
+
+    const checked = await cli(project, 'check')
+    expect(checked.code, checked.err).toBe(0)
+    expect(checked.out).toContain('执行摘要')
+    const revision = /修订 ([a-f0-9]{64})/u.exec(checked.out)![1]
+    const read = await readExternalPlugin({ kind: 'local-folder', directory: project }, '', reader(await scratch()))
+    expect(read.revision).toBe(revision)
+    expect(read.bundle.files.map(file => file.path)).toEqual(['lib/gateway.mjs'])
+  })
+
   it('reports what a page project lacks: a second manifest, its entry, a link under src/, a format 1 declaration', async () => {
     const root = await scratch()
     const project = join(root, 'page')

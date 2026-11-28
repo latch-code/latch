@@ -1,4 +1,5 @@
 import type { AppCapabilities, AppManifestEntry } from './apps.ts'
+import type { ProviderKind } from './settings.ts'
 import type { UiPanelDocument } from './ui.ts'
 
 /** A Host-owned reminder delivered only in a session explicitly started for plugin creation. */
@@ -31,6 +32,44 @@ export interface PluginPackageManifest {
   apps?: AppManifestEntry[]
   /** Fields a person fills in under 设置 › 插件; the Host keeps the values and gives them to its modules. */
   settings?: PluginSettingField[]
+  /** Long-running programs of this package that the Host starts, watches and stops (format 1 and 2). */
+  services?: PluginServiceDeclaration[]
+}
+
+/**
+ * A JavaScript file of the package the Host runs with its own Node, on a loopback port it picks and keeps. `args` and
+ * `env` values may use `{port}`, `{home}`, `{setting:<key>}` (a non-secret setting) and `{secretFile:<key>}` (the path
+ * of a private file holding a secret setting).
+ */
+export interface PluginServiceDeclaration {
+  id: string
+  title: string
+  /** `./lib/server.mjs`: a `.mjs` file the package ships. */
+  script: string
+  args?: string[]
+  env?: Record<string, string>
+  /** Polled on `http://127.0.0.1:<port><path>` until it answers 2xx. */
+  health: { path: string }
+  startupTimeoutMs?: number
+  /** Model services it offers under 设置 › 模型 while it runs, at `http://127.0.0.1:<port><path>`. */
+  offers?: Array<{ id: string; name: string; kind: ProviderKind; path: string; requiresKey?: boolean }>
+}
+export type PluginServiceState = 'starting' | 'running' | 'stopped' | 'port-in-use' | 'failed'
+/** Why a service is not running, as a code: never its output. */
+export type PluginServiceError = 'exited' | 'health-timeout' | 'health-failed' | 'spawn-failed' | 'setting-missing' | 'audit'
+/** `GET /plugins/:id/services`: `port` only for this computer. */
+export interface PluginServiceView {
+  id: string
+  title: string
+  state: PluginServiceState
+  port?: number
+  startedAt?: string
+  restarts: number
+  error?: PluginServiceError
+}
+/** `GET /plugins/:id/services/:sid/logs`: the last lines of its output, masked. */
+export interface PluginServiceLogs {
+  lines: Array<{ at: string; stream: 'stdout' | 'stderr'; text: string }>
 }
 
 /** `path`: an absolute path on the Host computer. `secret`: a value that never leaves the Host. */

@@ -376,4 +376,6 @@ export interface PluginInfo {
   builtIn?: true
   /** It declares settings a person fills in (`GET /plugins/:id/settings`). */
   settings?: true
+  /** It declares services the Host runs (`GET /plugins/:id/services`). */
+  services?: true
 }

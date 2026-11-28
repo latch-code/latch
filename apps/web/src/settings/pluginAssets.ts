@@ -169,7 +169,7 @@ function reach(parts: ReachParts): PluginReach[] {
 const manifestParts = (manifest: PluginPackageManifest): ReachParts => ({
   page: (manifest.panels?.length ?? 0) > 0,
   context: Array.isArray(manifest.panels) && manifest.panels.some(panel => panel?.context === true),
-  host: (manifest.host?.length ?? 0) > 0,
+  host: (manifest.host?.length ?? 0) > 0 || (Array.isArray(manifest.services) && manifest.services.length > 0),
   text: (manifest.skills?.length ?? 0) > 0 || (manifest.dataPanels?.length ?? 0) > 0,
 })
 
@@ -178,7 +178,7 @@ function capabilityParts(capabilities: readonly string[]): ReachParts {
   return {
     page: kinds.has('ui'),
     context: kinds.has('ui-context'),
-    host: ['tool', 'harness', 'provider', 'transport'].some(kind => kinds.has(kind)),
+    host: ['tool', 'harness', 'provider', 'transport', 'service'].some(kind => kinds.has(kind)),
     text: kinds.has('skill') || kinds.has('data'),
   }
 }

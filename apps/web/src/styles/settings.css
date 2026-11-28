@@ -1296,6 +1296,16 @@
   gap: var(--sp-8);
   flex-wrap: wrap;
 }
+.plugin-service-logs {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+  line-height: var(--lh-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .plugin-asset-spacer {
   flex: 1;
 }

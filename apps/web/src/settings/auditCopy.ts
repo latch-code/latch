@@ -210,6 +210,10 @@ const actionLabels: Readonly<Record<string, string>> = {
   'plugin.package.build': 'Built plugin',
   'plugin.package.app-trust': 'Trusted plugin page',
   'plugin.settings.changed': 'Changed plugin settings',
+  'plugin.service.started': 'Started plugin service',
+  'plugin.service.stopped': 'Stopped plugin service',
+  'plugin.service.failed': 'Plugin service failed',
+  'plugin.service.port-changed': 'Changed plugin service port',
   'app.data.migrate': 'Migrated app data',
   'app.data.removed': 'Deleted app data',
 }

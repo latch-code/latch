@@ -92,7 +92,8 @@ export function reviewPluginPackage(
   const add = (kind: PluginPackageFindingKind, paths: string[]) => {
     if (paths.length) findings.push({ kind, files: [...new Set(paths.map(path => redactKnownSecrets(path)))].slice(0, 32) })
   }
-  add('host-access', hostModules)
+  // A service's script runs with the Host user's permissions, as a Host module does.
+  add('host-access', [...hostModules, ...(manifest.services ?? []).map(service => service.script)])
   add(
     'workbench-access',
     panels.map(panel => panel.entry),

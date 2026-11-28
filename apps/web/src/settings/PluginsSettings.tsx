@@ -20,6 +20,7 @@ import { canEditPluginPackages, needsPageBuild, packageReach, pluginInUseReason,
 import { AppDraftCard } from './NewAppCard.tsx'
 import { CreatorPluginReview } from './CreatorPluginReview.tsx'
 import { PluginSettingsGroup } from './PluginSettingsGroup.tsx'
+import { PluginServicesGroup } from './PluginServicesGroup.tsx'
 import { isPluginPackageReview, PluginSourceText } from './PluginMutationReview.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { isAppleMobile } from '../plugin-marketplace/route.ts'
@@ -624,14 +625,27 @@ export function PluginsSettings({
       {...(draftSource ? { source: draftSource } : {})}
       {...(onMarketplace ? { onMarketplace } : {})}
       options={
-        access.admin
-        && selected.plugin?.settings && (
-          <PluginSettingsGroup
-            key={selected.plugin.id}
-            pluginId={selected.plugin.id}
-            local={access.local}
-            disabled={busy !== null || assets.locked}
-          />
+        access.admin && (
+          <>
+            {selected.plugin?.settings && (
+              <PluginSettingsGroup
+                key={selected.plugin.id}
+                pluginId={selected.plugin.id}
+                local={access.local}
+                disabled={busy !== null || assets.locked}
+              />
+            )}
+            {selected.plugin?.services && (
+              <PluginServicesGroup
+                key={`services:${selected.plugin.id}`}
+                pluginId={selected.plugin.id}
+                local={access.local}
+                logs={access.device?.dataScope === 'all'}
+                revision={snapshot.revision}
+                disabled={busy !== null || assets.locked}
+              />
+            )}
+          </>
         )
       }
       creatorDraft={

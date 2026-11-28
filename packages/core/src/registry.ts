@@ -127,6 +127,8 @@ export class PluginRegistry implements RuntimeRegistry {
   private readonly retired = new Set<Entry>()
   private readonly disposals = new Set<Promise<void>>()
   private settingsSource: PluginSettingsSource = defaultPluginSettings
+  private contextExtension: (plugin: HarnessPlugin) => Readonly<Record<symbol, unknown>> = () => ({})
+  private readonly watchers = new Set<(id: string) => void>()
 
   constructor(
     root: Context = new Context(),
@@ -139,6 +141,33 @@ export class PluginRegistry implements RuntimeRegistry {
   /** Where activations read their settings from; set before the first plugin is enabled. */
   useSettings(source: PluginSettingsSource): void {
     this.settingsSource = source
+  }
+
+  /**
+   * Host-only members of every activation context, under symbols: what the SDK does not offer plugin authors but a
+   * Host-side loader (a package's declared services) reads. Set before the first plugin is enabled.
+   */
+  extendContext(extension: (plugin: HarnessPlugin) => Readonly<Record<symbol, unknown>>): void {
+    this.contextExtension = extension
+  }
+
+  /**
+   * Told after a plugin's published state changed: a generation was enabled, replaced, disabled, retired or removed.
+   * The listener reads the registry for what is current now; it runs synchronously and its errors are logged.
+   */
+  watch(listener: (id: string) => void): () => void {
+    this.watchers.add(listener)
+    return () => this.watchers.delete(listener)
+  }
+
+  private changed(id: string): void {
+    for (const listener of this.watchers) {
+      try {
+        listener(id)
+      } catch (error) {
+        this.log(`Plugin ${id} change listener failed`, error)
+      }
+    }
   }
 
   /** The settings the current generation of a plugin declares, if any. */
@@ -199,6 +228,7 @@ export class PluginRegistry implements RuntimeRegistry {
     try {
       await this.activate(entry)
       entry.enabled = true
+      this.changed(id)
     } catch (error) {
       try {
         await this.dispose(entry)
@@ -322,6 +352,7 @@ export class PluginRegistry implements RuntimeRegistry {
             entry.disposers.push(disposer)
           },
           settings,
+          ...this.contextExtension(entry.plugin),
         }
         await entry.plugin.activate(context)
       },
@@ -339,6 +370,7 @@ export class PluginRegistry implements RuntimeRegistry {
     this.mutating.add(id)
     try {
       entry.enabled = false
+      this.changed(id)
       for (const lease of transports) lease.invalidate()
       await Promise.all(transports.map(lease => lease.done))
       await this.dispose(entry)
@@ -357,6 +389,7 @@ export class PluginRegistry implements RuntimeRegistry {
     else this.entries.set(id, this.newEntry(entry.plugin, entry.managed, entry.revision))
     if (entry.leases) this.retired.add(entry)
     else this.collect(entry)
+    this.changed(id)
   }
 
   /** Disables and forgets a plugin. The entry is forgotten even when its cleanup reports failures. */
@@ -374,6 +407,7 @@ export class PluginRegistry implements RuntimeRegistry {
     } finally {
       if (this.entries.get(id) === entry) this.entries.delete(id)
       this.mutating.delete(id)
+      this.changed(id)
     }
   }
 
@@ -690,6 +724,7 @@ export class PluginRegistry implements RuntimeRegistry {
       this.entries.set(plugin.id, staged)
       if (previous) for (const lease of previous.transportLeases) lease.invalidate()
       committed = true
+      this.changed(plugin.id)
       if (previous?.leases) this.retired.add(previous)
       else if (previous)
         await this.dispose(previous).catch(error => {

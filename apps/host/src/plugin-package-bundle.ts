@@ -69,6 +69,9 @@ export function checkedPluginBundle(input: unknown): { bundle: PluginPackageBund
       host: data.manifest.host.map(path => required(path, 1000000)),
       skills: data.manifest.skills.map(skill => ({ ...skill, file: required(skill.file, 32000) })),
       panels: data.manifest.panels.map(panel => ({ ...panel, entry: required(panel.entry, 1000000) })),
+      ...(data.manifest.services
+        ? { services: data.manifest.services.map(service => ({ ...service, script: required(service.script, 1000000) })) }
+        : {}),
       ...(data.manifest.formatVersion === 2 && data.manifest.apps
         ? { apps: data.manifest.apps.map(app => ({ ...app, entry: required(app.entry, 1000000) })) }
         : {}),
@@ -86,7 +89,11 @@ export function checkedPluginBundle(input: unknown): { bundle: PluginPackageBund
       || !unique([...manifest.panels, ...manifest.dataPanels].map(panel => panel.id))
     )
       throw new AppError(400, 'plugin-package-duplicate', '插件贡献或入口标识不能重复。')
-    if (manifest.host.some(path => !path.endsWith('.mjs')) || manifest.panels.some(panel => !panel.entry.endsWith('.mjs')))
+    if (
+      manifest.host.some(path => !path.endsWith('.mjs'))
+      || manifest.panels.some(panel => !panel.entry.endsWith('.mjs'))
+      || manifest.services?.some(service => !service.script.endsWith('.mjs'))
+    )
       throw new AppError(400, 'plugin-package-module', '可执行入口必须是预先构建的 .mjs 模块。')
     const bundle = {
       manifest,
@@ -95,8 +102,13 @@ export function checkedPluginBundle(input: unknown): { bundle: PluginPackageBund
     if (Buffer.byteLength(JSON.stringify(bundle)) > PLUGIN_PACKAGE_BYTES)
       throw new AppError(413, 'plugin-package-large', '插件资产超过 8 MiB。')
     const revision = sha256Hex(canonicalJson(bundle))
-    if (!manifest.host.length && !manifest.panels.length) return { bundle, revision }
-    const code = new Set([...manifest.host, ...manifest.panels.map(panel => panel.entry)]),
+    // A service runs code as a Host module does: it is executable content, confirmed like one.
+    if (!manifest.host.length && !manifest.panels.length && !manifest.services) return { bundle, revision }
+    const code = new Set([
+        ...manifest.host,
+        ...manifest.panels.map(panel => panel.entry),
+        ...(manifest.services ?? []).map(service => service.script),
+      ]),
       skills = new Set(manifest.skills.map(skill => skill.file))
     const executionHash = sha256Hex(
       canonicalJson({
@@ -109,6 +121,8 @@ export function checkedPluginBundle(input: unknown): { bundle: PluginPackageBund
           ...(panel.context ? { context: true } : {}),
         })),
         config: manifest.host.length ? manifest.config : {},
+        // Only when declared, so the hash of a package without services stays what it was.
+        ...(manifest.services ? { services: manifest.services } : {}),
         files: bundle.files.filter(file => code.has(file.path) || /\.mjs$/iu.test(file.path) || !skills.has(file.path)),
       }),
     )
