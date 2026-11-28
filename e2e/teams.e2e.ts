@@ -1,8 +1,10 @@
 import { chromium, type Browser, type Page, type Request } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskDetail, TeamAnswer, TeamSummary, WorkProposalSummary } from '@latch/protocol'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch/testkit'
@@ -965,6 +967,69 @@ describe('a team of sessions, in the page', () => {
     await poll(() => card(team.id).locator('.team-round').innerText()).toBe('第 3 轮')
     await noHorizontalOverflow(page)
   }, 240_000)
+
+  it('marks members whose committed work conflicts, and tells the lead before the results', async () => {
+    const project = join(await realpath(host.root), 'merge-project')
+    await mkdir(project)
+    const git = (...args: string[]) =>
+      promisify(execFile)('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args], {
+        cwd: project,
+        env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+      })
+    await writeFile(join(project, 'README.md'), '# demo\n')
+    await git('init', '-q', '-b', 'main')
+    await git('add', '.')
+    await git('commit', '-q', '-m', 'first')
+    const added = await owner.addFolders({ name: '合并检查', paths: [project] })
+    expect(added.status).toBe(201)
+    const { workspace } = (await added.json()) as { workspace: { id: string } }
+    const { sessionId: id } = await owner.confirmedJson<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), prompt: 'echo 先看标题', harnessId: 'alpha', mode: 'agent', workspaceId: workspace.id },
+    })
+    await settled(id)
+    await owner.json(`tasks/${id}`, { method: 'PATCH', body: { title: '合并检查' } })
+    // Each commits its own first line in its worktree, and the same notes file; 文档 also writes outside its scope.
+    const commit = (title: string) =>
+      `sh printf '# ${title}\\n' > README.md && printf 'n\\n' > NOTES.md && git -c user.name=t -c user.email=t@example.invalid -c core.hooksPath=/dev/null add -A && git -c user.name=t -c user.email=t@example.invalid -c core.hooksPath=/dev/null commit -qm ${title}`
+    const team = await startTeam(id, {
+      tasks: [
+        { title: '改标题', name: '标题', owns: ['README.md'], prompt: commit('Alpha'), harnessId: 'alpha' },
+        { title: '写文档', name: '文档', owns: ['docs'], prompt: commit('Beta'), harnessId: 'beta' },
+      ],
+    })
+    const done = await teamIn(team.id, 'returned')
+    expect(done.members.map(member => member.conflicts)).toEqual([
+      [
+        { with: done.members[1]!.itemId, files: ['NOTES.md'], source: 'record' },
+        { with: done.members[1]!.itemId, files: ['README.md'], source: 'git' },
+      ],
+      [
+        { with: done.members[0]!.itemId, files: ['NOTES.md'], source: 'record' },
+        { with: done.members[0]!.itemId, files: ['README.md'], source: 'git' },
+      ],
+    ])
+    // 文档 changed README.md, which 标题 owns: recorded once its run's changes were.
+    expect(done.members.map(member => member.outOfBounds ?? null)).toEqual([null, [{ path: 'README.md', owner: done.members[0]!.itemId }]])
+    const returned = (await detail(id)).messages.find(message => message.id === done.returnedMessageId)!
+    expect(returned.text).toContain('- 「标题」与「文档」的分支用 Git 试合并会冲突：README.md；建议由后结束的')
+    expect(returned.text).toContain('- 「标题」与「文档」都改了：NOTES.md')
+    // Nothing of it reached the project folder.
+    expect((await git('status', '--porcelain')).stdout).toBe('')
+    expect((await git('branch', '--show-current')).stdout.trim()).toBe('main')
+    await settled(id)
+    await open('合并检查')
+    await card(team.id).waitFor()
+    const row = card(team.id).locator('.team-member').nth(0)
+    await poll(() => row.locator('.team-conflict').innerText()).toBe('冲突 1')
+    expect(await row.locator('.team-conflict').getAttribute('title')).toBe('与「文档」：README.md')
+    expect(await row.locator('.team-overlap').innerText()).toBe('同改 1')
+    expect(await card(team.id).locator('.team-member').nth(1).locator('.team-out-of-bounds').innerText()).toBe('越界 1')
+    await shots('merge', '合并检查', async view => {
+      const graph = view.locator(`.team-card[data-team="${team.id}"]`)
+      await graph.locator('.team-conflict').first().waitFor()
+      await graph.evaluate(node => node.scrollIntoView({ block: 'center' }))
+    })
+  }, 120_000)
 
   it('marks a member whose agent wrote a blocker, and turns notes between members on from the card’s menu', async () => {
     const id = await lead('成员说明')
