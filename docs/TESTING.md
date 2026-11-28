@@ -178,6 +178,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | 插件资产与生命周期 | `plugin-assets.test.ts`、`plugin-packages.test.ts`、`tests/registry.test.ts` |
 | 插件设置与秘密 | `plugin-settings.test.ts`（声明校验、本机才能写的字段、秘密不出 Host、审计、再激活、更新与删除）、`tests/registry.test.ts`、`apps/web/test/plugin-settings-group.test.ts` |
 | 插件托管服务 | `plugin-services.test.ts`（声明校验、执行摘要、固定端口与家、端口被占用与换端口、崩溃退避、停用与 Host 关闭后无残留进程、秘密文件、审计先行、日志遮蔽与权限、经网关的提供）、`tests/registry.test.ts`、`apps/web/test/plugin-services-group.test.ts` |
+| 插件提供的 Harness | `harness-offers.test.ts`（声明校验、找到命令、只在本机添加、确认单的命令与登录行、一致性与每个提供一个、客户端不能设关联、改命令解除关联、用假 ACP 开会话、登录终端）、`tests/registry.test.ts`、`apps/web/test/components-settings.test.ts` |
 | 插件包的规范化与哈希、插件工程（`latch-plugin`、`--plugin-watch`、暂存的 SDK 与 CLI） | `plugin-bundle-hashes.test.ts`（随附示例的 `revision` 与 `executionHash` 固定，改了即作废已有批准）、`plugin-cli.test.ts`、`plugin-dev-reload.test.ts`、`plugin-npm-staging.test.ts`（较慢：离线 `npm pack` 与安装、仓库外类型检查、从脚手架到测试 Host 注册） |
 | Harness 扩展报告 | `extensions.test.ts`、`packages/harness-acp/test/pi-plugins.test.ts`、`command-cache.test.ts`（ACP）和 `e2e/harness-extensions.e2e.ts` |
 | MCP 与工具网关 | `mcp-remote.test.ts`、`mcp-oauth.test.ts`、`tool-gateway.test.ts`、`browser-broker.test.ts` |

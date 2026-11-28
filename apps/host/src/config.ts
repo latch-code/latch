@@ -417,6 +417,21 @@ const agentSchema = z.object({
     })
     .optional(),
   routeKept: z.literal(true).optional(),
+  offer: z
+    .strictObject({ pluginId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u), id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u) })
+    .optional(),
+  login: z
+    .strictObject({
+      args: z
+        .array(
+          z
+            .string()
+            .max(4096)
+            .refine(value => !value.includes('\u0000')),
+        )
+        .max(64),
+    })
+    .optional(),
   startedHash: z
     .string()
     .regex(/^[0-9a-f]{64}$/u)

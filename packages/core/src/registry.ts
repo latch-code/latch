@@ -4,6 +4,7 @@ import { PROVIDER_KINDS, type PluginInfo, type SkillInfo, type UiPanelInfo } fro
 import {
   AppError,
   type HarnessDriver,
+  type HarnessOffer,
   type CapabilityLease,
   type HarnessLease,
   type HarnessPlugin,
@@ -43,6 +44,37 @@ const modelServiceSchema = z.strictObject({
   endpoint: z.custom<ModelServiceOffer['endpoint']>(value => typeof value === 'function'),
 })
 
+/** At most this many Harness offers per plugin, as `harnesses` in latch-plugin.json allows. */
+export const MAX_HARNESS_OFFERS = 8
+const HARNESS_OFFER_VALUE_BYTES = 1024
+/** A plain argument: no NUL and no `{…}` placeholder, since nothing fills one in. */
+const harnessOfferArg = z
+  .string()
+  .max(HARNESS_OFFER_VALUE_BYTES)
+  .refine(text => Buffer.byteLength(text) <= HARNESS_OFFER_VALUE_BYTES && !text.includes('\0') && !/\{[^{}]*\}/u.test(text))
+/**
+ * A Harness offer (`HarnessOffer`). The command is a program name only, found on PATH at add time: a path would name a
+ * file of the plugin's choosing rather than a program the person installed. Mirrored for the manifest in the Host's
+ * `plugin-harness-offers-schema.ts`, which `latch-plugin check` bundles without this registry.
+ */
+export const harnessOfferSchema = z.strictObject({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u),
+  name: z.string().trim().min(1).max(80),
+  description: z.string().max(240).optional(),
+  command: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$/u),
+  args: z.array(harnessOfferArg).max(32),
+  login: z.strictObject({ args: z.array(harnessOfferArg).max(32) }).optional(),
+  install: z.string().max(240).optional(),
+})
+
+/** A Harness offer with the plugin that registered it. */
+export interface RegisteredHarnessOffer {
+  pluginId: string
+  pluginName: string
+  enabled: boolean
+  offer: Readonly<HarnessOffer>
+}
+
 /** A model service offer with the plugin that registered it, as the Host reads it. */
 export interface RegisteredModelService {
   pluginId: string
@@ -70,6 +102,7 @@ interface Entry {
   clientPanels: Array<ClientPanelDefinition & { hash: string }>
   skills: SkillDefinition[]
   modelServices: Array<Readonly<ModelServiceOffer>>
+  harnessOffers: Array<Readonly<HarnessOffer>>
   disposers: Array<() => void | Promise<void>>
   cleanupFailures: unknown[]
   fiber?: Fiber
@@ -209,6 +242,7 @@ export class PluginRegistry implements RuntimeRegistry {
       clientPanels: [],
       skills: [],
       modelServices: [],
+      harnessOffers: [],
       disposers: [],
       cleanupFailures: [],
     }
@@ -347,6 +381,15 @@ export class PluginRegistry implements RuntimeRegistry {
               Object.freeze({ ...checked, endpoint: (context: { signal: AbortSignal }) => endpoint.call(offer, context) }),
             )
           },
+          registerHarnessOffer: offer => {
+            ctx.fiber.assertActive()
+            const checked = harnessOfferSchema.parse(offer)
+            if (entry.harnessOffers.some(item => item.id === checked.id))
+              throw new AppError(409, 'harness-offer-exists', 'Harness 提供的标识重复。')
+            if (entry.harnessOffers.length >= MAX_HARNESS_OFFERS)
+              throw new AppError(400, 'harness-offer-limit', `一个插件至多提供 ${MAX_HARNESS_OFFERS} 个 Harness。`)
+            entry.harnessOffers.push(Object.freeze(structuredClone(checked)))
+          },
           onDispose: disposer => {
             ctx.fiber.assertActive()
             entry.disposers.push(disposer)
@@ -430,6 +473,7 @@ export class PluginRegistry implements RuntimeRegistry {
     entry.clientPanels = []
     entry.skills = []
     entry.modelServices = []
+    entry.harnessOffers = []
     const disposers = entry.disposers.splice(0).reverse()
     for (const dispose of disposers) {
       try {
@@ -583,6 +627,13 @@ export class PluginRegistry implements RuntimeRegistry {
     )
   }
 
+  /** Harness offers with their owner; the Host lists those of enabled plugins and checks them again when one is added. */
+  harnessOffers(): RegisteredHarnessOffer[] {
+    return [...this.entries.values()].flatMap(entry =>
+      entry.harnessOffers.map(offer => ({ pluginId: entry.plugin.id, pluginName: entry.plugin.name, enabled: entry.enabled, offer })),
+    )
+  }
+
   private panelInfo(entry: Entry, panel: UiPanelDefinition | (ClientPanelDefinition & { hash: string })): UiPanelInfo {
     return {
       id: `${entry.plugin.id}:${panel.id}`,
@@ -643,6 +694,7 @@ export class PluginRegistry implements RuntimeRegistry {
         ...e.clientPanels.flatMap(panel => [`ui:${panel.id}`, ...(panel.context ? [`ui-context:${panel.id}`] : [])]),
         ...e.skills.map(skill => `skill:${skill.id}`),
         ...e.modelServices.map(offer => `model-service:${offer.id}`),
+        ...e.harnessOffers.map(offer => `harness-offer:${offer.id}`),
       ],
       ...(e.managed ? { managed: e.managed } : {}),
       ...(e.plugin.settings?.length ? { settings: true as const } : {}),

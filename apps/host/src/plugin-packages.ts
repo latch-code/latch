@@ -8,6 +8,7 @@ import { appPluginNameSchema, appRequiresSchema, appsSchema } from './app-capabi
 import { pluginSettingsSchema } from './plugin-settings-schema.ts'
 import { PLUGIN_SERVICE_HOST, pluginServicesSchema, serviceDeclarationProblem, serviceScript } from './plugin-services-schema.ts'
 import type { PluginServiceHost } from './plugin-services.ts'
+import { pluginHarnessOffersSchema } from './plugin-harness-offers-schema.ts'
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u)
 const manifestFields = {
@@ -61,6 +62,8 @@ const manifestFields = {
   settings: pluginSettingsSchema.optional(),
   // Likewise: programs of the package the Host runs (plugin-services.ts).
   services: pluginServicesSchema.optional(),
+  // Likewise: programs on this computer offered as Harnesses; data only, confirmed when the person adds one.
+  harnesses: pluginHarnessOffersSchema.optional(),
 }
 /** Format 1 loads unchanged; format 2 adds pages (`apps`) and the SDK range they need. Both are strict. */
 export const pluginManifestSchema = z
@@ -158,6 +161,7 @@ export async function loadPluginPackage(path: string): Promise<HarnessPlugin> {
       for (const panel of panels) context.registerClientPanel(panel)
       for (const { document, ...panel } of manifest.dataPanels)
         context.registerUiPanel({ ...panel, render: () => structuredClone(document) })
+      for (const offer of manifest.harnesses ?? []) context.registerHarnessOffer(structuredClone(offer))
       for (const module of modules) await module.activate(context, structuredClone(manifest.config))
       if (manifest.services) {
         const host = (context as unknown as Record<symbol, PluginServiceHost | undefined>)[PLUGIN_SERVICE_HOST]

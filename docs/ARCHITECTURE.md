@@ -1132,6 +1132,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | --- | --- | --- |
 | `GET`/`POST /providers`、`PUT`/`DELETE /providers/:id`、`GET`/`PUT /provider` | `admin`；填写密钥另需 `secrets` 且只在本机；确认地址只在本机，经本机确认 | 模型服务，不返回密钥 |
 | `POST /provider-origins` | 本机 `admin` | 保存服务之前确认一个地址 |
+| `GET /harness-offers` | `admin` | 插件提供的 Harness、命令在这台 Host 的 PATH 上是否找到、已添加的定义；从提供添加（`POST /agents` 的 `offer`）只在本机（[PLUGIN-DEVELOPMENT](./PLUGIN-DEVELOPMENT.md#提供-harness)） |
 | `GET /model-service-offers` | `admin` | 插件提供的本机模型服务、此刻的状态与地址、已添加的服务；从提供添加（`POST /providers` 的 `offer`）只在本机 |
 | `GET`/`POST /providers/additions/:requestId` | 本机 `admin` | 新增服务的回执与核对（见「Host 的生命周期」） |
 | `POST /providers/:id/models`、`POST /provider-checks` | `admin` | 经出站策略获取模型列表、检测连接；用已保存的密钥时只发往已确认的地址 |

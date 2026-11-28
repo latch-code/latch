@@ -15,6 +15,7 @@ const mount = async (plugin: HarnessPlugin) => {
     registerSkill: () => {},
     registerTransport: () => {},
     registerModelService: () => {},
+    registerHarnessOffer: () => {},
     settings: { get: () => undefined, secret: () => undefined },
     onDispose: () => {},
   })

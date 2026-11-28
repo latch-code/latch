@@ -34,6 +34,23 @@ export interface PluginPackageManifest {
   settings?: PluginSettingField[]
   /** Long-running programs of this package that the Host starts, watches and stops (format 1 and 2). */
   services?: PluginServiceDeclaration[]
+  /** ACP programs on this computer offered under 设置 › Harness; the person adds each with one confirmation. */
+  harnesses?: PluginHarnessOffer[]
+}
+
+/**
+ * A program on this computer that speaks ACP, offered as a Harness. `command` is a program name the Host finds on PATH
+ * the way a custom Harness command is found; `login.args` run as `<command> <login.args>` in Latch's login terminal.
+ */
+export interface PluginHarnessOffer {
+  id: string
+  name: string
+  description?: string
+  command: string
+  args: string[]
+  login?: { args: string[] }
+  /** Plain text shown while the program is not found, e.g. how to install it. */
+  install?: string
 }
 
 /**
