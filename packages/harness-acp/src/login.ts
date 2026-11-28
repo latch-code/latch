@@ -9,9 +9,8 @@ import { redactor, resolveCommand } from './command.ts'
 import { accountEnvironment, agentEnvironment } from './environment.ts'
 import { ALWAYS_INHERITED } from './login-shell.ts'
 import { routeCommand, selectProfile } from './permission.ts'
-import type { LoginCheck, QuotaCommand } from './profiles/index.ts'
+import type { LoginCheck } from './profiles/index.ts'
 import { QWEN_ACCOUNT_MINIMUM } from './profiles/qwen.ts'
-import type { QuotaReport } from './quota.ts'
 
 const STATUS_TIMEOUT_MS = 10_000
 const MAX_OUTPUT = 16 * 1024
@@ -121,8 +120,8 @@ export function harnessLogin(record: AgentRecord): HarnessLogin | undefined {
 interface RunOptions {
   signal?: AbortSignal
   timeoutMs?: number
-  /** A read that is not a status check: its own ceiling for the wait and the output, and variables for this run only. */
-  quota?: { timeoutMs: number; maxOutput: number; env: Readonly<Record<string, string>> }
+  /** A read that is not a status check: its own ceiling for the wait and the output. */
+  limits?: { timeoutMs: number; maxOutput: number }
 }
 
 /**
@@ -137,18 +136,15 @@ function runProgram(
   options: RunOptions,
 ): Promise<{ code: number | null; output: string; stdout: string } | undefined> {
   if (options.signal?.aborted) return Promise.resolve(undefined)
-  const env = {
-    ...agentEnvironment({
-      resolvedCommand: path,
-      profile: selectProfile(record).profile?.permission,
-      definitionEnv: record.env,
-      account: record,
-      sessionTmpDir: tmpdir(),
-    }),
-    ...options.quota?.env,
-  }
-  const ceiling = options.quota?.timeoutMs ?? STATUS_TIMEOUT_MS
-  const maxOutput = options.quota?.maxOutput ?? MAX_OUTPUT
+  const env = agentEnvironment({
+    resolvedCommand: path,
+    profile: selectProfile(record).profile?.permission,
+    definitionEnv: record.env,
+    account: record,
+    sessionTmpDir: tmpdir(),
+  })
+  const ceiling = options.limits?.timeoutMs ?? STATUS_TIMEOUT_MS
+  const maxOutput = options.limits?.maxOutput ?? MAX_OUTPUT
   return new Promise(resolve => {
     const cwd = record.presetId === 'qwen' && record.accountDirectory !== undefined ? record.accountDirectory : tmpdir()
     const child = spawn(path, [...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
@@ -263,30 +259,6 @@ export async function readOwnVersion(
   return result?.code === 0 ? gate.read(result.stdout) : undefined
 }
 
-const QUOTA_MAX_OUTPUT = 256 * 1024
-
-/**
- * Runs a profile's limits command, the preset's own program with `command.args`, by the rules a login check follows:
- * only once the start script has let the Host run the person's programs, in the harness's environment, without a shell,
- * a prompt or a secret in the arguments, and killed with its group at `command.timeoutMs`. Standard output of a run that
- * exited 0 goes to `command.read` and nowhere else. Undefined: not allowed, failed, timed out, or a shape it does not know.
- */
-export async function readQuotaCommand(
-  record: AgentRecord,
-  command: QuotaCommand,
-  now: number,
-  options: { signal?: AbortSignal } = {},
-): Promise<QuotaReport | undefined> {
-  const preset = selectProfile(record).preset
-  const path = preset && locate?.(preset.command)
-  if (!path) return undefined
-  const result = await runProgram(record, path, command.args, {
-    ...(options.signal ? { signal: options.signal } : {}),
-    quota: { timeoutMs: command.timeoutMs, maxOutput: QUOTA_MAX_OUTPUT, env: command.env ?? {} },
-  })
-  return result?.code === 0 ? command.read(result.stdout, now) : undefined
-}
-
 /**
  * Runs the preset's own program with a profile's fixed arguments, by the rules a login check follows, and gives back its
  * exit code and standard output. Undefined: not allowed, could not start, timed out or killed.
@@ -299,7 +271,7 @@ export async function runPresetProgram(
   const preset = selectProfile(record).preset
   const path = preset && locate?.(preset.command)
   if (!path) return undefined
-  const result = await runProgram(record, path, args, { quota: { ...limits, env: {} } })
+  const result = await runProgram(record, path, args, { limits })
   return result ? { code: result.code, stdout: result.stdout } : undefined
 }
 

@@ -327,7 +327,12 @@ it(
             windows: current?.quota?.windows.map(window => ({ kind: window.kind, percent: window.usedPercent, state: window.state })) ?? [],
             failure: current?.quotaRead?.failed?.reason,
           }
-          if (!current?.capabilities.models.quota)
+          if (current?.capabilities.models.quotaUnsupported === 'automation-limit')
+            await usage
+              .getByRole('region', { name: preset.name, exact: true })
+              .getByText('由于 agy 自动化限制，暂时不支持', { exact: true })
+              .waitFor()
+          else if (!current?.capabilities.models.quota)
             expect((await usage.locator('.usage-silent').innerText()).includes(preset.name)).toBe(true)
           await page.keyboard.press('Escape')
           stage = 'read the extensions panel'

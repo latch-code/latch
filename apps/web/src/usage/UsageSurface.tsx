@@ -30,6 +30,7 @@ const COPY = defineCopy(
     readFailed: '读取失败',
     retry: '重试',
     afterTurn: '只在对话中报告',
+    automationLimit: '由于 agy 自动化限制，暂时不支持',
     notAdded: '未添加',
     noReport: '尚未报告额度',
     offline: '连接中断，显示上次收到的额度',
@@ -55,6 +56,7 @@ const COPY = defineCopy(
     readFailed: "Couldn't read limits",
     retry: 'Retry',
     afterTurn: 'Reported during conversations',
+    automationLimit: 'Temporarily unsupported due to agy automation restrictions',
     notAdded: 'Not added',
     noReport: 'No limits reported yet',
     offline: 'Disconnected. Showing the last reported limits',
@@ -96,19 +98,23 @@ function audienceOf(snapshot: AppSnapshot, access: DeviceAccess): string {
 
 /**
  * The Harnesses the 额度 view lists: those that run on their own login (a subscription can have limits), and any that
- * reported limits; the ones with limits first, then those that can report them but have not yet. Those whose program
- * never reports limits are named together in one line at the end.
+ * reported limits; the ones with limits first, then those that can report them but have not yet, then those with an
+ * explicit unsupported reason. Those whose program never reports limits are named together in one line at the end.
  */
-function limitHarnesses(harnesses: readonly HarnessInfo[], now: number) {
+export function limitHarnesses(harnesses: readonly HarnessInfo[], now: number) {
   const own = harnesses.filter(harness => harness.quota || (harness.capabilities.models.owner === 'harness' && harness.status === 'ready'))
+  const rank = (item: { harness: HarnessInfo; limits?: ReturnType<typeof harnessLimits> }) =>
+    item.limits ? 0 : item.harness.capabilities.models.quotaUnsupported ? 2 : 1
   const listed = own
-    .filter(harness => harness.quota || harness.capabilities.models.quota)
+    .filter(harness => harness.quota || harness.capabilities.models.quota || harness.capabilities.models.quotaUnsupported)
     .map(harness => {
-      const limits = harnessLimits(harness.quota, now)
+      const limits = harness.capabilities.models.quotaUnsupported ? undefined : harnessLimits(harness.quota, now)
       return limits ? { harness, limits } : { harness }
     })
-    .toSorted((a, b) => Number(!a.limits) - Number(!b.limits))
-  const silent = own.filter(harness => !harness.quota && !harness.capabilities.models.quota)
+    .toSorted((a, b) => rank(a) - rank(b))
+  const silent = own.filter(
+    harness => !harness.quota && !harness.capabilities.models.quota && !harness.capabilities.models.quotaUnsupported,
+  )
   return { listed, silent }
 }
 
@@ -226,6 +232,7 @@ const READ_WAIT_MS = 35_000
  * `reading`: this view asked the Host to read it and has not heard the end of that yet.
  */
 export function NoLimits({ harness, asks, reading }: { harness: HarnessInfo; asks: boolean; reading: boolean }) {
+  if (harness.capabilities.models.quotaUnsupported === 'automation-limit') return <p className="usage-muted">{COPY.automationLimit}</p>
   const read = harness.quotaRead
   if (read?.running)
     return (
@@ -404,7 +411,11 @@ function LimitsView({
               <NoLimits
                 harness={harness}
                 asks={asks && !offline}
-                reading={!offline && (pending === 'all' ? harness.offer === undefined : pending.has(harness.id))}
+                reading={
+                  !offline
+                  && harness.capabilities.models.quota === true
+                  && (pending === 'all' ? harness.offer === undefined : pending.has(harness.id))
+                }
               />
               {recent.get(harness.id) && <RecentUse harness={harness} totals={recent.get(harness.id)!} />}
             </>

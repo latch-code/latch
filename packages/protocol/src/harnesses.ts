@@ -2,7 +2,7 @@ import type { AgentPreset, HelperCard } from './agent-presets.ts'
 import type { HarnessExtensionSupport } from './extensions.ts'
 import type { AgentProbeResult } from './features.ts'
 import type { HarnessOwnMcp } from './mcp.ts'
-import type { HarnessQuota, HarnessQuotaRead } from './quota.ts'
+import type { HarnessQuota, HarnessQuotaRead, QuotaUnsupportedReason } from './quota.ts'
 import type { ModeGlyph, ModeTier, SessionCommand, SessionConfigOption, SessionSkill, TaskMode } from './sessions.ts'
 
 /** How a person logs in to a harness: its own program, in a terminal on the computer that runs it. */
@@ -121,6 +121,11 @@ export interface HarnessCapabilities {
      * run (`HarnessInfo.quotaRead`). Absent: it never does, and a client says so rather than waiting for them.
      */
     quota?: true
+    /**
+     * Why this harness does not report its subscription's limits, when clients show it with that reason instead of
+     * grouping it under 不报告额度. Absent when `quota` is true.
+     */
+    quotaUnsupported?: QuotaUnsupportedReason
   }
   permission: {
     /** Who decides whether a tool call runs. Only the built-in harness can be `latch`. */

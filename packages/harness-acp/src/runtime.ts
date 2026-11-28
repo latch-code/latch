@@ -160,7 +160,6 @@ import {
 import { hooksReport } from './wires/codex-hooks.ts'
 import { COMPACT as CODEX_COMPACT } from './wires/codex.ts'
 import { buildGatewayCatalog } from './gateway-catalog.ts'
-import { readQuotaCommand } from './login.ts'
 import { commandMoved, commandUnconfirmed, harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
 import { ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo } from './wires/process.ts'
@@ -1226,13 +1225,20 @@ export class AgentRuntime implements Bridge {
     if (this.closed) return Promise.reject(new AppError(503, 'runtime-closed', '运行节点已关闭'))
     return (this.started ??= (async () => {
       this.state = await this.store.load()
+      let changed = false
       if (this.state.quota) {
-        this.quotaDefinition = this.state.quota.definitionHash
-        this.quotaFacts.restore(this.state.quota.value)
+        const profile = this.selection.profile
+        // Discard the retired agy /usage result. Other accounts keep their last report across restarts.
+        if (profile?.presetId === 'antigravity' && profile.quotaUnsupported && !this.limits.readQuota) {
+          delete this.state.quota
+          changed = true
+        } else {
+          this.quotaDefinition = this.state.quota.definitionHash
+          this.quotaFacts.restore(this.state.quota.value)
+        }
       }
       await Promise.all([this.commandCache.load(), this.extensionReports.load()])
       this.loaded = true
-      let changed = false
       for (const task of Object.values(this.state.tasks)) {
         // A restart can interrupt a flag change after ACP reported but before the chosen launch was committed.
         if (this.restoreLaunchFlag(task)) {
@@ -1913,14 +1919,14 @@ export class AgentRuntime implements Bridge {
 
   /**
    * Asks the harness for its limits where its profile names a way that runs no turn: a request on `live`, a process that
-   * already runs a session, or the program's own command. At most once in `QUOTA_ASK_FLOOR_MS`, and never on a timer:
+   * already runs a session, or the Host's own read. At most once in `QUOTA_ASK_FLOOR_MS`, and never on a timer:
    * only as a session opens and as a turn ends. A failure says nothing and is not reported.
    */
   private askQuota(live: Live | undefined, turnEnded = false): void {
-    const quota = this.selection.profile?.quota
+    const request = this.selection.profile?.quota?.request
     // The Host's own read (`readQuota`) is asked only as a turn ends, never as a session opens.
-    const hostRead = !quota?.request && !quota?.command && turnEnded ? this.limits.readQuota : undefined
-    if (!quota?.request && !quota?.command && !hostRead) return
+    const hostRead = !request && turnEnded ? this.limits.readQuota : undefined
+    if (!request && !hostRead) return
     if (!live?.initialized || live.wire.stopping || this.lives.get(live.key) !== live || this.closed) return
     // A session on a model service runs without the harness's own login: there is no subscription to ask about.
     const task = this.state.tasks[live.key]
@@ -1941,10 +1947,9 @@ export class AgentRuntime implements Bridge {
       )
       return
     }
-    const { request, command } = quota!
-    const asked = request
-      ? live.wire.request(request.method, {}, QUOTA_ASK_TIMEOUT_MS, this.lifetime.signal).then(result => request.read(result, this.clock()))
-      : readQuotaCommand(this.agent, command!, this.clock(), { signal: this.lifetime.signal })
+    const asked = live.wire
+      .request(request!.method, {}, QUOTA_ASK_TIMEOUT_MS, this.lifetime.signal)
+      .then(result => request!.read(result, this.clock()))
     void asked.then(
       report => {
         if (!this.closed) this.noteQuota(live, report)
@@ -1955,13 +1960,12 @@ export class AgentRuntime implements Bridge {
 
   /**
    * How someone looking can have the limits asked for without a model turn: `request` on a process of the harness (a
-   * session's, or one started for it), `command` its own program's command, `host` the Host's own read. Undefined: none,
-   * so they arrive only as its turns run, or never.
+   * session's, or one started for it), or `host` the Host's own read. Undefined: none, so they arrive only as its turns
+   * run, or never.
    */
-  private quotaLookRoute(): 'request' | 'command' | 'host' | undefined {
+  private quotaLookRoute(): 'request' | 'host' | undefined {
     const profile = this.selection.profile
     if (profile?.wire === 'codex' || (profile?.quota?.request && !profile.quota.request.openOnly)) return 'request'
-    if (profile?.quota?.command) return 'command'
     return this.limits.readQuota ? 'host' : undefined
   }
 
@@ -2049,14 +2053,13 @@ export class AgentRuntime implements Bridge {
    * may use; a request: no plan limits apply to this login).
    */
   private async lookForQuota(
-    route: 'request' | 'command' | 'host',
+    route: 'request' | 'host',
     definitionHash: string,
     signal: AbortSignal,
   ): Promise<QuotaReport | null | undefined> {
     if (this.agent.accountDirectory !== undefined) accountEnvironment(this.agent)
     const quota = this.selection.profile?.quota
     if (route === 'host') return this.limits.readQuota!({ signal })
-    if (route === 'command') return readQuotaCommand(this.agent, quota!.command!, this.clock(), { signal })
     const codex = this.selection.profile?.wire === 'codex'
     const method = codex ? QUOTA_READ_METHOD : quota!.request!.method
     const read = (answer: unknown): QuotaReport | null | undefined => {

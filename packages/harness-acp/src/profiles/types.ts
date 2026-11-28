@@ -1,4 +1,4 @@
-import type { ModeGlyph, ModeTier, ModelCapabilities, ModelWire, SessionConfigOption } from '@latch/protocol'
+import type { ModeGlyph, ModeTier, ModelCapabilities, ModelWire, QuotaUnsupportedReason, SessionConfigOption } from '@latch/protocol'
 import type { ModelRoute } from '@latch/sdk'
 import type { QuotaReport } from '../quota.ts'
 import type { TurnTokens } from '../protocol.ts'
@@ -296,17 +296,6 @@ export interface HistoryImportRule {
   readonly deletes?: true
 }
 
-/** A command of the harness's own program that prints its limits and exits: no prompt, no model turn, no session. */
-export interface QuotaCommand {
-  /** After the preset's command. Never a secret: arguments are visible to every process of this person. */
-  readonly args: readonly string[]
-  /** Set for this run only, over the harness's environment. */
-  readonly env?: Readonly<Record<string, string>>
-  readonly timeoutMs: number
-  /** Standard output of a run that exited 0. Anything but the exact shape it knows is undefined. */
-  read(stdout: string, now: number): QuotaReport | undefined
-}
-
 interface ProfileQuota {
   /** Reads a `usage_update` as the agent sent it. */
   update?(update: SessionUpdate, now: number): QuotaReport | undefined
@@ -323,7 +312,6 @@ interface ProfileQuota {
      */
     readonly openOnly?: true
   }
-  readonly command?: QuotaCommand
 }
 
 /**
@@ -570,6 +558,11 @@ export interface HarnessProfile {
    * to a process it already runs for a session; it changes nothing that runs, so the version stays.
    */
   readonly quota?: ProfileQuota
+  /**
+   * Why Latch does not read this harness's subscription limits (`HarnessCapabilities.models.quotaUnsupported`). Display
+   * only: it changes nothing that runs, so the version stays.
+   */
+  readonly quotaUnsupported?: QuotaUnsupportedReason
   /**
    * What the token counts the harness reports cover: the whole session (the default) or the turn they end. Checked
    * against the real program; it changes nothing that runs, so the version stays. `none`: what it reports is neither

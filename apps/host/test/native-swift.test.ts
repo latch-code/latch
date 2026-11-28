@@ -5232,6 +5232,15 @@ S4 -->|是\n继续| End["保留\\n"]`
         own('cursor', 'Cursor', {
           quota: { state: 'ok', observedAt: at(-86400), windows: [{ kind: 'weekly', usedPercent: 20, resetsAt: at(-60) }] },
         }),
+        {
+          id: 'agy-limited',
+          status: 'ready',
+          capabilities: {
+            display: { label: 'Antigravity', mark: 'antigravity' },
+            models: { owner: 'harness', quotaUnsupported: 'automation-limit' },
+          },
+          quotaRead: { running: true },
+        },
         own('opencode', 'OpenCode', {}, false),
         { ...own('qwen', 'Qwen Code', {}, false), status: 'unavailable' },
       ],
@@ -5344,6 +5353,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       'pi',
       'goose',
       'cursor',
+      'agy-limited',
     ])
     expect(result.silent).toEqual(['OpenCode'])
     expect(result.worst).toBe('limited')
@@ -5378,12 +5388,15 @@ S4 -->|是\n继续| End["保留\\n"]`
         { group: 'Claude 与 GPT 模型', name: '每 7 天', state: 'near', used: '将用尽', reset: '1 天后重置', pace: null },
       ],
     })
-    expect(['claude-agent', 'dsh', 'pi', 'goose', 'cursor'].map(id => [block(id)?.note, block(id)?.retry, block(id)?.reading])).toEqual([
+    expect(
+      ['claude-agent', 'dsh', 'pi', 'goose', 'cursor', 'agy-limited'].map(id => [block(id)?.note, block(id)?.retry, block(id)?.reading]),
+    ).toEqual([
       ['只在对话中报告', false, false],
       ['无 API 密钥', false, false],
       ['读取失败', true, false],
       [null, false, true],
       ['尚未报告额度', false, false],
+      ['由于 agy 自动化限制，暂时不支持', false, false],
     ])
     expect(result.summaries).toEqual([
       {
@@ -5426,6 +5439,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       '',
       'Grok Build 每 5 小时的额度已用完 · 即将重置',
       'Antigravity 的额度已用完',
+      '',
       '',
       '',
       '',

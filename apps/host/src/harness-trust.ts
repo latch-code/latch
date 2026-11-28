@@ -1,4 +1,11 @@
-import { BUILTIN_HARNESS_LABEL, MODEL_WIRES, escapeSecurityText, isHarnessMark, type HarnessCapabilities } from '@latch/protocol'
+import {
+  BUILTIN_HARNESS_LABEL,
+  MODEL_WIRES,
+  QUOTA_UNSUPPORTED_REASONS,
+  escapeSecurityText,
+  isHarnessMark,
+  type HarnessCapabilities,
+} from '@latch/protocol'
 import type { HarnessDeclaration } from '@latch/sdk'
 
 /** Who a driver is, from which plugin registered it; a driver cannot say this about itself. */
@@ -13,6 +20,7 @@ export interface HarnessTrust {
 
 const WIRES = new Set<unknown>(MODEL_WIRES)
 const CATALOGUES = new Set<unknown>(['live', 'session-check', 'none'])
+const QUOTA_UNSUPPORTED = new Set<unknown>(QUOTA_UNSUPPORTED_REASONS)
 const LABEL_MAX = 80
 /** Width, case, spacing and invisible characters are what a look-alike name would differ by. */
 const lookalike = (label: string) =>
@@ -66,7 +74,11 @@ export function harnessFacts(declared: HarnessDeclaration | undefined, name: str
       ...((models?.routeSwitch === 'any' || models?.routeSwitch === 'services') && Array.isArray(models.wires) && models.wires.length > 0
         ? { routeSwitch: models.routeSwitch }
         : {}),
-      ...(models?.quota === true ? { quota: true as const } : {}),
+      ...(models?.quota === true
+        ? { quota: true as const }
+        : QUOTA_UNSUPPORTED.has(models?.quotaUnsupported)
+          ? { quotaUnsupported: models!.quotaUnsupported! }
+          : {}),
     },
     permission: {
       enforcement: enforcement === 'latch' ? (kind === 'builtin' ? 'latch' : 'harness') : enforcement === 'harness' ? 'harness' : 'none',

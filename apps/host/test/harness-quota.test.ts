@@ -186,6 +186,22 @@ it('reads the limits when someone with the right to start a session looks, befor
   cleanups.push(() => t.close())
   const owner = await t.enroll({ listener: 'unix' })
   await owner.confirmedJson('agents', { body: { id: 'codex', name: 'Codex', presetId: 'codex', command, args: [], env: {} } })
+  const agySeen = join(root, 'agy-seen')
+  const agyCommand = join(root, 'bin', 'agy')
+  await writeFile(
+    agyCommand,
+    [
+      '#!/bin/sh',
+      'if [ "$1" = --version ]; then echo 1.5.17; exit 0; fi',
+      `if [ "$1" = -p ]; then printf '%s\\n' "$*" >> '${agySeen}'; exit 1; fi`,
+      `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+      '',
+    ].join('\n'),
+  )
+  await chmod(agyCommand, 0o755)
+  await owner.confirmedJson('agents', {
+    body: { id: 'antigravity', name: 'Antigravity', presetId: 'antigravity', command: agyCommand, args: ['acp'], env: {} },
+  })
   await owner.confirmedJson('agents', { body: { id: 'other', name: 'Other', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} } })
   const events = async (event: string) =>
     (await readFile(log, 'utf8').catch(() => ''))
@@ -212,6 +228,11 @@ it('reads the limits when someone with the right to start a session looks, befor
     expect.objectContaining({ target: 'codex', detail: { agentId: 'codex' } }),
   ])
   expect((await harness('other'))?.quotaRead).toBeUndefined()
+  expect((await harness('antigravity'))?.capabilities.models.quota).toBeUndefined()
+  expect((await harness('antigravity'))?.capabilities.models.quotaUnsupported).toBe('automation-limit')
+  expect((await harness('antigravity'))?.quota).toBeUndefined()
+  expect((await harness('antigravity'))?.quotaRead).toBeUndefined()
+  await expect(readFile(agySeen, 'utf8')).rejects.toThrow()
 
   // Opening the view again at once asks nothing more.
   await owner.json('quota/refresh', { method: 'POST', body: { ids: ['codex'] } })

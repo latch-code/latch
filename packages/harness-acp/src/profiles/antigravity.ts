@@ -1,4 +1,3 @@
-import { antigravityQuotaCommand } from './antigravity-quota.ts'
 import type { HarnessProfile } from './types.ts'
 
 const CUSTOMIZATIONS = ['.agents', '.agent', '_agents', '_agent', '.gemini/config.json'] as const
@@ -21,8 +20,8 @@ export const antigravityProfile: HarnessProfile = {
       }
     },
   },
-  // Its own `/usage`, run beside a session: it starts no turn (checked on 1.5.8) and nothing waits for it.
-  quota: { command: antigravityQuotaCommand },
+  // Latch does not invoke `agy -p /usage` because of agy automation restrictions.
+  quotaUnsupported: 'automation-limit',
   // Opening a session can load the person's hooks and plugins, even in the read's empty folder; a draft still
   // prefetches once per definition, with no prompt and no MCP servers of Latch's.
   catalogueRead: { when: 'select' },
@@ -70,8 +69,8 @@ export const antigravityProfile: HarnessProfile = {
   },
 }
 
-/** Enterprise ADC has no personal plan /usage or keyring login/logout. Its minimum version predates our ACP minimum (1.5.8). */
-export const antigravityAdcProfile: HarnessProfile = { ...antigravityProfile, version: 6, quota: undefined }
+/** Enterprise ADC has no personal plan limits or keyring login/logout. Its minimum version predates our ACP minimum (1.5.8). */
+export const antigravityAdcProfile: HarnessProfile = { ...antigravityProfile, version: 6, quotaUnsupported: undefined }
 
 /** agy's Go boolean flag: the last occurrence before the end of options wins. An invalid value is refused by agy. */
 export function antigravitySkipsPermissions(args: readonly string[]): boolean {

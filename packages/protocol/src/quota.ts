@@ -77,6 +77,13 @@ export interface HarnessQuota {
  */
 export type QuotaReadFailure = 'login' | 'no-key' | 'failed'
 
+/**
+ * Why a harness does not report limits, when clients explain it specifically instead of listing it only as 不报告额度:
+ * `automation-limit`, the program's automation restrictions keep Latch from reading its limits (Antigravity).
+ */
+export const QUOTA_UNSUPPORTED_REASONS = ['automation-limit'] as const
+export type QuotaUnsupportedReason = (typeof QUOTA_UNSUPPORTED_REASONS)[number]
+
 /** The reads of a harness's limits Latch makes when someone looks at them (docs/HARNESSES.md#额度). */
 export interface HarnessQuotaRead {
   /** A read is on its way. */

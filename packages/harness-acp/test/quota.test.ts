@@ -5,19 +5,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch/sdk'
-import { currentQuota, type DriverTaskDetail } from '@latch/protocol'
+import { AGENT_PRESETS, currentQuota, type DriverTaskDetail } from '@latch/protocol'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER } from '@latch/testkit'
 import {
   createAcpAgentPlugin,
   forgetCommandLookups,
+  presetOffer,
   resolveCommand,
   setCommandSearch,
   setLoginPrograms,
+  type AcpAgentOptions,
   type AgentRecord,
 } from '../src/index.ts'
 import { setProcessLister } from '../src/wires/process.ts'
-import { readQuotaCommand } from '../src/login.ts'
-import { antigravityQuotaCommand, readAntigravityUsage } from '../src/profiles/antigravity-quota.ts'
+import type { AcpState } from '../src/store.ts'
 import {
   QuotaFacts,
   claudeErrorQuota,
@@ -274,54 +275,8 @@ describe('Grok Build', () => {
   })
 })
 
-/**
- * The output of `agy -p /usage --output-format json`, recorded from agy 1.5.8 on 2026-11-15: its structure and field
- * names as printed; the texts, fractions and times are placeholders.
- */
-const agyUsage = (now: number, change: (groups: Array<Record<string, unknown>>) => unknown = groups => groups) => {
-  const bucket = (id: string, window: string, left: number, ahead: number, extra: Record<string, unknown> = {}) => ({
-    id,
-    name: 'Limit Remaining',
-    ...extra,
-    window,
-    remaining_fraction: left,
-    reset_time: iso(now + ahead),
-  })
-  return JSON.stringify({
-    conversation_id: '',
-    status: 'SUCCESS',
-    response: 'The same report as text',
-    duration_seconds: 0,
-    num_turns: 0,
-    usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
-    command: {
-      name: 'usage',
-      data: {
-        description: 'A description',
-        groups: change([
-          {
-            name: 'Gemini Models',
-            description: 'A description',
-            buckets: [bucket('gemini-weekly', 'weekly', 1, 100 * HOUR), bucket('gemini-5h', '5h', 0.75, 2 * HOUR)],
-          },
-          {
-            name: 'Claude and GPT models',
-            description: 'A description',
-            buckets: [bucket('3p-weekly', 'weekly', 0.4, 100 * HOUR), bucket('3p-5h', '5h', 0.1, 3 * HOUR)],
-          },
-          {
-            name: 'Gemini 4 Argon',
-            description: 'A description',
-            buckets: [bucket('gemini-argon-wtu-weekly', 'weekly', 0.02, 100 * HOUR, { description: 'A description' })],
-          },
-        ]),
-      },
-    },
-  })
-}
-
-/** `agy` in `bin`: the fake ACP agent, except that `-p /usage` prints `output` and `--version` a version. */
-async function agy(root: string, output: string, env: Record<string, string> = {}): Promise<{ bin: string; seen: string }> {
+/** `agy` in `bin`: the fake ACP agent, recording any `-p` invocation so tests can assert none happen. */
+async function agy(root: string, env: Record<string, string> = {}): Promise<{ bin: string; seen: string }> {
   const bin = join(root, 'bin')
   await mkdir(bin, { recursive: true })
   const seen = join(root, 'seen')
@@ -333,7 +288,7 @@ async function agy(root: string, output: string, env: Record<string, string> = {
     [
       '#!/bin/sh',
       `if [ "$1" = --version ]; then printf '1.5.8\\n'; exit 0; fi`,
-      `if [ "$1" = -p ]; then printf '%s|%s\\n' "$*" "$AGY_CLI_DISABLE_AUTO_UPDATE" >> '${seen}'; printf 'a notice on stderr\\n' >&2; printf '%s' '${output}'; exit 0; fi`,
+      `if [ "$1" = -p ]; then printf '%s\\n' "$*" >> '${seen}'; exit 1; fi`,
       exports,
       `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
       '',
@@ -344,100 +299,52 @@ async function agy(root: string, output: string, env: Record<string, string> = {
 }
 
 describe('Antigravity', () => {
-  it('reads what is used of each window of the two general groups, and leaves out a group it has no name for', () => {
-    expect(readAntigravityUsage(agyUsage(NOW), NOW)).toEqual({
-      windows: [
-        { kind: 'weekly', group: 'gemini', usedPercent: 0, resetsAt: iso(NOW + 100 * HOUR) },
-        { kind: 'five-hour', group: 'gemini', usedPercent: 25, resetsAt: iso(NOW + 2 * HOUR) },
-        { kind: 'weekly', group: 'claude-gpt', usedPercent: 60, resetsAt: iso(NOW + 100 * HOUR) },
-        { kind: 'five-hour', group: 'claude-gpt', usedPercent: 90, resetsAt: iso(NOW + 3 * HOUR) },
-      ],
-      whole: true,
-    })
-    // One model's own group is 98% used; its name is the vendor's, so neither it nor its figure is shown.
-    expect(JSON.stringify(readAntigravityUsage(agyUsage(NOW), NOW))).not.toContain('98')
-  })
+  it('declares quotaUnsupported without quota and never runs `agy -p /usage`', async () => {
+    const preset = AGENT_PRESETS.find(item => item.id === 'antigravity')!
+    expect(presetOffer(preset).capabilities.models.quota).toBeUndefined()
+    expect(presetOffer(preset).capabilities.models.quotaUnsupported).toBe('automation-limit')
 
-  it('leaves out a window it does not know, and is nothing when no known group is left', () => {
-    const odd = agyUsage(NOW, groups => [{ ...groups[0], buckets: [{ window: 'monthly', remaining_fraction: 0.5 }] }])
-    expect(readAntigravityUsage(odd, NOW)).toBeUndefined()
-    expect(
-      readAntigravityUsage(
-        agyUsage(NOW, groups => [groups[2]]),
-        NOW,
-      ),
-    ).toBeUndefined()
-  })
-
-  it('refuses any other shape whole, and a run that started a turn', () => {
-    const recorded = JSON.parse(agyUsage(NOW)) as Record<string, unknown> & {
-      command: { data: { groups: Array<Record<string, unknown>> } }
-    }
-    expect(readAntigravityUsage('Usage: 25% of your 5-hour limit', NOW)).toBeUndefined()
-    expect(readAntigravityUsage(JSON.stringify({ ...recorded, num_turns: 1 }), NOW)).toBeUndefined()
-    expect(readAntigravityUsage(JSON.stringify({ ...recorded, command: { ...recorded.command, name: 'model' } }), NOW)).toBeUndefined()
-    expect(readAntigravityUsage(JSON.stringify({ groups: recorded.command.data.groups }), NOW)).toBeUndefined()
-    const percent = agyUsage(NOW, groups => [{ ...groups[0], buckets: [{ window: 'weekly', remaining_fraction: 75 }] }])
-    expect(readAntigravityUsage(percent, NOW)).toBeUndefined()
-  })
-
-  it('runs as a status command does: only once the Host may run programs, without a secret in the arguments, and reads standard output alone', async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-quota-cmd-')))
-    cleanups.push(() => rm(root, { recursive: true, force: true }))
-    const now = Date.now()
-    const { bin, seen } = await agy(root, agyUsage(now))
-    setCommandSearch(() => [bin])
-    forgetCommandLookups()
-    const record: AgentRecord = {
-      id: 'agy',
-      name: 'Antigravity',
-      presetId: 'antigravity',
-      command: 'agy',
-      args: [],
-      env: {},
-      enabled: true,
-    }
-    // A test Host may not run the person's programs.
-    expect(await readQuotaCommand(record, antigravityQuotaCommand, now)).toBeUndefined()
-    await expect(readFile(seen, 'utf8')).rejects.toThrow()
-    setLoginPrograms(resolveCommand)
-    expect((await readQuotaCommand(record, antigravityQuotaCommand, now))?.windows).toHaveLength(4)
-    expect(await readFile(seen, 'utf8')).toBe('-p /usage --output-format json|true\n')
-    expect(antigravityQuotaCommand.timeoutMs).toBe(20_000)
-  })
-
-  it('is run beside a session when it opens and no more than once in five minutes, without holding the turn', async () => {
-    const now = Date.now()
     const t = await computer('agy', 'antigravity', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto' }, root =>
-      agy(root, agyUsage(now)),
+      agy(root),
     )
+    expect(t.driver.capabilities?.models?.quota).toBeUndefined()
+    expect(t.driver.capabilities?.models?.quotaUnsupported).toBe('automation-limit')
     expect(t.bridge.quota?.()).toBeUndefined()
+    expect(t.bridge.quotaRead?.()).toBeUndefined()
+
     const first = await t.start('echo hi')
     expect(first.summary.status).toBe('idle')
-    await vi.waitFor(() => expect(t.bridge.quota?.()).toBeDefined())
-    expect(t.bridge.quota!()).toMatchObject({
-      windows: [
-        { kind: 'five-hour', group: 'gemini', usedPercent: 25 },
-        { kind: 'weekly', group: 'gemini', usedPercent: 0 },
-        { kind: 'five-hour', group: 'claude-gpt', usedPercent: 90 },
-        { kind: 'weekly', group: 'claude-gpt', usedPercent: 60 },
-      ],
-      state: 'near',
-    })
     await t.send(first.summary.id, 'echo again')
-    await t.send(first.summary.id, 'echo once more')
-    expect((await readFile(join(t.root, 'seen'), 'utf8')).trim().split('\n')).toHaveLength(1)
+    await t.bridge.refreshQuota?.()
+    expect(t.bridge.quota?.()).toBeUndefined()
+    expect(t.bridge.quotaRead?.()).toBeUndefined()
+    await expect(readFile(join(t.root, 'seen'), 'utf8')).rejects.toThrow()
   })
 
-  it('says nothing, and fails nothing, when the command fails', async () => {
+  it('discards stale persisted Antigravity quota from acp.json on startup', async () => {
     const t = await computer('agy', 'antigravity', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto' }, root =>
-      agy(root, 'authentication required'),
+      agy(root),
     )
     const first = await t.start('echo hi')
     expect(first.summary.status).toBe('idle')
-    await vi.waitFor(async () => expect(await readFile(join(t.root, 'seen'), 'utf8')).toContain('/usage'))
-    expect(t.bridge.quota?.()).toBeUndefined()
-    expect(JSON.stringify(first.messages)).not.toContain('authentication')
+    await t.bridge.close()
+    const storePath = join(t.dataDir, 'acp.json')
+    const saved = JSON.parse(await readFile(storePath, 'utf8')) as AcpState
+    const definitionHash = saved.tasks[first.summary.id]!.acp.definitionHash!
+    expect(definitionHash).toMatch(/^[0-9a-f]{64}$/u)
+    const future = new Date(Date.now() + 2 * HOUR).toISOString()
+    saved.quota = {
+      definitionHash,
+      value: {
+        windows: [{ kind: 'five-hour', group: 'gemini', usedPercent: 25, resetsAt: future }],
+        state: 'ok',
+        observedAt: new Date().toISOString(),
+      },
+    }
+    await writeFile(storePath, JSON.stringify(saved))
+    const reopened = await t.open()
+    expect(reopened.quota?.()).toBeUndefined()
+    expect(JSON.parse(await readFile(storePath, 'utf8'))).not.toHaveProperty('quota')
   })
 })
 
@@ -628,6 +535,7 @@ async function computer(
     return bridge.detail(id)
   }
   return {
+    driver,
     bridge,
     root,
     dataDir,
@@ -655,6 +563,51 @@ async function computer(
 
 const received = (log: LogEntry[], method: string) => log.filter(entry => entry.event === 'recv' && entry.method === method)
 
+async function dshComputer(clock = Date.now) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-quota-host-')))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const dataDir = join(root, 'data')
+  const tmpRoot = join(root, 'tmp')
+  const bin = join(root, 'bin')
+  await mkdir(tmpRoot, { mode: 0o700 })
+  await mkdir(bin)
+  const confirmedCommand = join(bin, 'dsh')
+  await writeFile(confirmedCommand, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  setCommandSearch(() => [bin])
+  forgetCommandLookups()
+  const record: AgentRecord = {
+    id: rid(),
+    name: 'DSH',
+    presetId: 'dsh',
+    command: 'dsh',
+    args: ['--profile', 'acp'],
+    confirmedCommand,
+    env: {},
+    enabled: true,
+  }
+  const open = async (readQuota?: AcpAgentOptions['readQuota']) => {
+    const driver = await activate(createAcpAgentPlugin(record, { log: () => {}, ...(readQuota ? { readQuota } : {}) }))
+    const bridge = driver.create({
+      dataDir,
+      workspaceRoot: root,
+      tmpRoot,
+      workspaces: () => [root],
+      providerId: 'unused',
+      registry: {
+        acquire() {
+          throw new Error('unused')
+        },
+      },
+      securityEvent: () => {},
+      clock,
+    })
+    cleanups.push(() => bridge.close())
+    await bridge.start()
+    return bridge
+  }
+  return { dataDir, open }
+}
+
 /** Every file below `directory`, read whole. */
 async function everything(directory: string): Promise<string> {
   let text = ''
@@ -664,6 +617,26 @@ async function everything(directory: string): Promise<string> {
 }
 
 describe('what a restart restores', () => {
+  it('keeps the last DeepSeek balance across a restart without the Host quota reader', async () => {
+    const t = await dshComputer()
+    const first = await t.open(async () => ({ windows: [], whole: true, balanceCents: 1234, currency: 'CNY', limited: false }))
+    await first.refreshQuota!()
+    const last = first.quota!()
+    expect(last).toMatchObject({ balanceCents: 1234, currency: 'CNY', observedAt: expect.any(String) })
+    await first.close()
+
+    const withoutReader = await t.open()
+    expect(withoutReader.quota!()).toEqual(last)
+    await withoutReader.close()
+    const saved = JSON.parse(await readFile(join(t.dataDir, 'acp.json'), 'utf8'))
+    expect(saved.quota?.value).toEqual(last)
+
+    const restored = await t.open(async () => undefined)
+    await restored.refreshQuota!({ retry: true })
+    expect(restored.quotaRead?.()?.failed?.reason).toBe('failed')
+    expect(restored.quota!()).toEqual(last)
+  })
+
   it('keeps a window at its limit only until it resets, and the account’s own limit as it was said', () => {
     const at = '2026-11-16T10:00:00.000Z'
     const now = Date.parse(at)
@@ -974,14 +947,14 @@ describe('when someone looks', () => {
     await vi.waitFor(async () => expect(events(await t.log(), 'exit')).toHaveLength(1))
   }, 20_000)
 
-  it('runs Antigravity’s own command with no process of the harness', async () => {
-    const now = Date.now()
+  it('asks Antigravity nothing because agy automation restrictions disable quota reads', async () => {
     const t = await computer('agy', 'antigravity', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto' }, root =>
-      agy(root, agyUsage(now)),
+      agy(root),
     )
     await t.bridge.refreshQuota!()
-    expect(t.bridge.quota?.()?.windows).toHaveLength(4)
-    expect((await readFile(join(t.root, 'seen'), 'utf8')).trim().split('\n')).toEqual(['-p /usage --output-format json|true'])
+    expect(t.bridge.quota?.()).toBeUndefined()
+    expect(t.bridge.quotaRead?.()).toBeUndefined()
+    await expect(readFile(join(t.root, 'seen'), 'utf8')).rejects.toThrow()
     expect(events(await t.log(), 'start')).toHaveLength(0)
   })
 
@@ -996,48 +969,12 @@ describe('when someone looks', () => {
   it('asks the Host’s own read with no folder, at most once in five minutes, and says when it has no key', async () => {
     const asked: Array<{ cwd?: string }> = []
     let answer: QuotaReport | null = { windows: [], whole: true, balanceCents: 1234, currency: 'CNY', limited: false }
-    const record: AgentRecord = {
-      id: `quota-${++requests}`,
-      name: 'DSH',
-      presetId: 'dsh',
-      command: 'dsh',
-      args: [],
-      env: {},
-      enabled: true,
-    }
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-quota-host-')))
-    cleanups.push(() => rm(root, { recursive: true, force: true }))
-    await mkdir(join(root, 'tmp'), { mode: 0o700 })
-    await mkdir(join(root, 'bin'))
-    await writeFile(join(root, 'bin', 'dsh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
-    setCommandSearch(() => [join(root, 'bin')])
-    forgetCommandLookups()
     let ahead = 0
-    const driver = await activate(
-      createAcpAgentPlugin(record, {
-        log: () => {},
-        readQuota: async input => {
-          asked.push(input.cwd === undefined ? {} : { cwd: input.cwd })
-          return answer
-        },
-      }),
-    )
-    const bridge = driver.create({
-      dataDir: join(root, 'data'),
-      workspaceRoot: root,
-      tmpRoot: join(root, 'tmp'),
-      workspaces: () => [root],
-      providerId: 'unused',
-      registry: {
-        acquire() {
-          throw new Error('unused')
-        },
-      },
-      securityEvent: () => {},
-      clock: () => Date.now() + ahead,
+    const t = await dshComputer(() => Date.now() + ahead)
+    const bridge = await t.open(async input => {
+      asked.push(input.cwd === undefined ? {} : { cwd: input.cwd })
+      return answer
     })
-    cleanups.push(() => bridge.close())
-    await bridge.start()
     await bridge.refreshQuota!()
     expect(asked).toEqual([{}])
     expect(bridge.quota?.()).toMatchObject({ balanceCents: 1234, currency: 'CNY' })

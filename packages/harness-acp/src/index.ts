@@ -283,6 +283,7 @@ function agentFacts(
   claudeStore = false,
 ): HarnessCapabilities {
   const gateway = profile?.gateway
+  const reportsQuota = Boolean(profile?.quota || profile?.wire === 'codex' || hostQuota)
   return {
     models: {
       owner: 'harness',
@@ -300,7 +301,7 @@ function agentFacts(
       ...(gateway ? { routeSwitch: gateway.sessionBoundToRoute ? ('services' as const) : ('any' as const) } : {}),
       // Codex's app-server reports its limits on its own wire; another profile through its own quota source, or the Host
       // reads them for it (`readQuota`).
-      ...(profile?.quota || profile?.wire === 'codex' || hostQuota ? { quota: true as const } : {}),
+      ...(reportsQuota ? { quota: true as const } : profile?.quotaUnsupported ? { quotaUnsupported: profile.quotaUnsupported } : {}),
     },
     permission: { enforcement: profile?.permission.approvals === 'prompts' ? 'harness' : 'none', rejectionNote: false },
     tools: { shell: true, fileMentions: true },

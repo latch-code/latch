@@ -7,7 +7,7 @@ import { leadingQuotaWindow, type BudgetProgress, type HarnessInfo, type Harness
 import { LimitWindow } from '../src/usage/LimitWindow.tsx'
 import { setLocale } from '../src/core/i18n.ts'
 import { HarnessLimitChip } from '../src/usage/UsageChip.tsx'
-import { NoLimits, RecentUse } from '../src/usage/UsageSurface.tsx'
+import { NoLimits, RecentUse, limitHarnesses } from '../src/usage/UsageSurface.tsx'
 import { budgetLimit, chipWords, harnessLimits, markParts, resetWords, usedWords, type LimitView } from '../src/usage/limits.ts'
 import { unpricedShare } from '../src/usage/usage.ts'
 
@@ -303,10 +303,52 @@ describe('a Harness with no figure in 额度', () => {
     expect(recent({ turns: 3, requests: 0, inputTokens: 0, outputTokens: 0, cost: [] })).toBe('近 7 天 · 3 轮')
   })
 
-  it('never spins on a row nothing reads: a preset not added, or a read nobody asked for', () => {
+  it('never spins on a row nothing reads: a preset not added, an unsupported harness, or a read nobody asked for', () => {
     expect(text(row(undefined, { offer: true }))).toBe('未添加')
     expect(text(row(undefined))).toBe('尚未报告额度')
     expect(text(row(undefined, { asks: false }))).toBe('尚未报告额度')
+    const agy = {
+      id: 'antigravity',
+      status: 'ready',
+      capabilities: { display: { label: 'Antigravity' }, models: { owner: 'harness', quotaUnsupported: 'automation-limit' } },
+      offer: { presetId: 'antigravity' },
+    } as HarnessInfo
+    expect(text(renderToStaticMarkup(createElement(NoLimits, { harness: agy, asks: true, reading: true })))).toBe(
+      '由于 agy 自动化限制，暂时不支持',
+    )
+    setLocale('en')
+    try {
+      expect(text(renderToStaticMarkup(createElement(NoLimits, { harness: agy, asks: true, reading: true })))).toBe(
+        'Temporarily unsupported due to agy automation restrictions',
+      )
+    } finally {
+      setLocale('zh-CN')
+    }
+    const ordered = limitHarnesses(
+      [
+        agy,
+        {
+          id: 'other',
+          status: 'ready',
+          capabilities: { display: { label: 'Other' }, models: { owner: 'harness' } },
+        } as HarnessInfo,
+        {
+          id: 'claude',
+          status: 'ready',
+          capabilities: { display: { label: 'Claude Agent' }, models: { owner: 'harness', quota: true } },
+          quotaRead: { afterTurn: true },
+        } as HarnessInfo,
+        {
+          id: 'codex',
+          status: 'ready',
+          capabilities: { display: { label: 'Codex' }, models: { owner: 'harness', quota: true } },
+          quota: ok,
+        } as HarnessInfo,
+      ],
+      NOW,
+    )
+    expect(ordered.listed.map(item => item.harness.id)).toEqual(['codex', 'claude', 'antigravity'])
+    expect(ordered.silent.map(item => item.id)).toEqual(['other'])
   })
 })
 

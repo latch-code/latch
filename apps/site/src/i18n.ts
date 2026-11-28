@@ -572,7 +572,7 @@ const zh: Copy = {
     alts: [
       'iPhone App 的会话列表：等你处理的会话排在最前，下面按项目分组。',
       'iPhone App 里，Codex 请求修改一个文件，下面是更多、拒绝与允许。',
-      'iPhone App 的额度与用量：Claude Agent、Codex 与 Antigravity 各自用了多少、何时重置。',
+      'iPhone 的额度与用量页显示 Claude Agent 和 Codex 已用的额度与重置时间。Antigravity 提示由于 agy 自动化限制，暂时不支持查询额度。',
     ],
   },
   trust: {
