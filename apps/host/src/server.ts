@@ -435,6 +435,7 @@ import {
   type ModelListInput,
 } from './providers.ts'
 import { OfferStates, type OfferReading } from './model-service-offers.ts'
+import { tokenFor, withServiceToken } from './plugin-service-tokens.ts'
 import { createDemoPlugin } from './plugins/providers/demo/index.ts'
 import { createToolsPlugin } from './plugins/tools/safe-tools/index.ts'
 import { standardHarnessDriver } from './plugins/standard/index.ts'
@@ -1755,7 +1756,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     const instanceId = randomUUID()
     const lifecycle = new HostLifecycle(instanceId, now)
-    const registry = new PluginRegistry()
+    const registry = new PluginRegistry(undefined, (message, error) => log(`${message}: ${errorText(error)}`))
     startupCleanup.push(() => registry.close())
     // Whose settings a plugin reads: a `--plugin` package's are its ID's (`startup`), an asset's its installation's.
     const startupPluginIds = new Set((options.plugins ?? []).map(plugin => plugin.id))
@@ -5788,7 +5789,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return scheduled(
           providerPlugin(record, {
             fetch: async (input, init) => {
-              const response = await providerFetchFor(record.baseURL)(input, init)
+              const response = await providerFetchFor(record.baseURL)(input, withServiceToken(pluginServices, record, init))
               // The service answered: its first-byte time is met, however long the model thinks before its first event.
               if (response.ok) scheduledRequest.getStore()?.timer.began()
               return response
@@ -6138,12 +6139,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
     }
 
+    /** The key a call to the service sends now: its managed service's own token, else the saved key. */
+    function keyFor(record: ProviderRecord): string {
+      return tokenFor(pluginServices, record) ?? usableKey(record)
+    }
+
     function gatewayService(id: string): GatewayService | undefined {
       const record = effectiveProvider(id)
       const plugin = pluginInfo(id)
       if (!record?.enabled || plugin?.managed !== 'provider' || !plugin.enabled || unusableReason(record) !== undefined) return undefined
       if (!isProviderKind(record.kind)) return undefined
-      const apiKey = usableKey(record)
+      const apiKey = keyFor(record)
       const models = record.models.length ? [...record.models] : [record.defaultModel]
       return {
         kind: record.kind,
@@ -13207,7 +13213,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // A saved provider's own key goes along, so only to a confirmed or preset address.
           json(
             res,
-            await remoteModels(res, { kind, baseURL: record.baseURL, apiKey: usableKey(record) }, false, providerFetchFor(record.baseURL)),
+            await remoteModels(res, { kind, baseURL: record.baseURL, apiKey: keyFor(record) }, false, providerFetchFor(record.baseURL)),
           )
           return true
         }
@@ -13388,7 +13394,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (apiKey === undefined && input.providerId) {
           const record = effectiveProvider(input.providerId)
           if (!record) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
-          if (record.apiKey) {
+          const token = input.baseURL === record.baseURL ? tokenFor(pluginServices, record) : undefined
+          if (token) {
+            assertOfferUsable(record)
+            apiKey = token
+            fetch = providerFetchFor(input.baseURL)
+          } else if (record.apiKey) {
             assertOfferUsable(record)
             if (!keyBoundTo(record, input.baseURL))
               throw new AppError(409, 'key-origin-mismatch', '已保存的密钥只能发往保存时的地址，请重新输入密钥')

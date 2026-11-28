@@ -21,6 +21,7 @@ describe('redactSecrets', () => {
     ['offline lpo1-ABCDEFGHIJKLMNOPQRSTUVWX23', 'offline [redacted]'],
     [`LMG_TOKEN=lmg1.${'g-'.repeat(21)}x end`, 'LMG_TOKEN=[redacted] end'],
     [`LATCH_TOOL_TOKEN=lbt1.${'b_'.repeat(21)}x end`, 'LATCH_TOOL_TOKEN=[redacted] end'],
+    [`token lst1.${'s-'.repeat(21)}x end`, 'token [redacted] end'],
     ['cookie: harness_link=abc-DEF_123; Path=/link', 'cookie: [redacted]; Path=/link'],
     [`set-cookie: latch_abcdefgh=${credential}; HttpOnly`, 'set-cookie: [redacted]; HttpOnly'],
     ['__Host-latch_abcd2345=xyz other', '[redacted] other'],
@@ -97,6 +98,7 @@ describe('redactSecrets', () => {
     expect(containsSecret(`lnp1.${'P'.repeat(43)}`)).toBe(true)
     expect(containsSecret(`lmg1.${'T'.repeat(43)}`)).toBe(true)
     expect(containsSecret(`lbt1.${'T'.repeat(43)}`)).toBe(true)
+    expect(containsSecret(`lst1.${'T'.repeat(43)}`)).toBe(true)
     expect(containsSecret(`LATCHBOOK1.${'B'.repeat(128)}`)).toBe(true)
   })
 

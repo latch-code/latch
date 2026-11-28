@@ -44,10 +44,16 @@ const serviceSchema = z.strictObject({
         name: z.string().trim().min(1).max(80),
         kind: z.enum(PROVIDER_KINDS),
         path: offerPath,
+        /** Ignored when the service uses `{tokenFile}`: its own token is the key. */
         requiresKey: z.boolean().optional(),
       }),
     )
     .max(8)
+    .optional(),
+  /** Exit codes (1–255) that mean the service waits for the person: no restart, no backoff, until restarted or set again. */
+  waits: z
+    .record(z.string().regex(/^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])$/u), z.enum(['login', 'setting']))
+    .refine(waits => Object.keys(waits).length <= 8, 'too many')
     .optional(),
   /**
    * A program the person installed (a name found on PATH, never a path of the package's choosing) and its arguments,
@@ -78,9 +84,13 @@ export type Placeholder =
   | { kind: 'home' }
   | { kind: 'setting'; key: string }
   | { kind: 'secretFile'; key: string }
+  | { kind: 'tokenFile' }
   | { kind: 'text'; text: string }
 
-/** `{port}`, `{home}`, `{setting:<key>}` and `{secretFile:<key>}` between plain text; undefined for any other `{…}`. */
+/**
+ * `{port}`, `{home}`, `{tokenFile}`, `{setting:<key>}` and `{secretFile:<key>}` between plain text; undefined for any
+ * other `{…}`.
+ */
 export function placeholders(text: string): Placeholder[] | undefined {
   const parts: Placeholder[] = []
   let rest = text
@@ -98,7 +108,7 @@ export function placeholders(text: string): Placeholder[] | undefined {
     if (end < 0) return undefined
     const name = rest.slice(open + 1, end)
     const keyed = /^(setting|secretFile):([a-z][a-zA-Z0-9_]{0,63})$/u.exec(name)
-    if (name === 'port' || name === 'home') parts.push({ kind: name })
+    if (name === 'port' || name === 'home' || name === 'tokenFile') parts.push({ kind: name })
     else if (keyed) parts.push({ kind: keyed[1] as 'setting' | 'secretFile', key: keyed[2]! })
     else return undefined
     rest = rest.slice(end + 1)
@@ -129,6 +139,10 @@ export function serviceDeclarationProblem(
   }
   return undefined
 }
+
+/** Whether the service reads its own token (`{tokenFile}`) in an argument or a variable. */
+export const usesTokenFile = (service: Pick<PluginServiceDeclaration, 'args' | 'env'>): boolean =>
+  [...(service.args ?? []), ...Object.values(service.env ?? {})].some(text => placeholders(text)?.some(part => part.kind === 'tokenFile'))
 
 /** The package path of a service's script, without a leading `./`. */
 export const serviceScript = (script: string): string => (script.startsWith('./') ? script.slice(2) : script)

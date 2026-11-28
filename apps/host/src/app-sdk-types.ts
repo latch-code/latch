@@ -44,7 +44,7 @@ declare module '@latch/app-sdk' {
     secrets: Record<string, { set: boolean }>
   }
   export interface AppPluginStatus {
-    services: Array<{ id: string; title: string; state: 'starting' | 'running' | 'stopped' | 'port-in-use' | 'failed'; restarts: number; error?: string }>
+    services: Array<{ id: string; title: string; state: 'starting' | 'running' | 'stopped' | 'port-in-use' | 'failed' | 'waiting-login' | 'waiting-setting'; restarts: number; error?: string }>
     modelOffers: Array<{ id: string; name: string; kind: string; state: 'running' | 'stopped' | 'invalid'; added: boolean }>
     harnessOffers: Array<{ id: string; name: string; found: boolean; added: boolean }>
   }

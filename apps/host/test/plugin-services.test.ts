@@ -20,6 +20,7 @@ import {
 import { FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch/testkit'
 import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
 import { loadPluginPackage, pluginManifestSchema } from '../src/plugin-packages.ts'
+import { tokenFor, withServiceToken } from '../src/plugin-service-tokens.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -482,5 +483,211 @@ describe('a service of an installed plugin', () => {
     const ports = JSON.parse(await readFile(join(dirs.dataDir, 'plugin-services', 'ports.json'), 'utf8')) as { services: unknown[] }
     expect(ports.services).toEqual([])
     expect((await owner.request(`plugins/${PLUGIN}/services`)).status).toBe(404)
+  })
+})
+
+/** The fixture service reading its own token through `{tokenFile}`. */
+const tokenService = (patch: Record<string, unknown> = {}) => ({
+  ...manifest().services[0],
+  args: ['--port', '{port}', '--token-file', '{tokenFile}', '--greeting', '{setting:greeting}'],
+  offers: [{ id: 'chat', name: 'Local chat', kind: 'openai-compatible', path: '/v1', requiresKey: true }],
+  ...patch,
+})
+const TOKEN = /^lst1\.[A-Za-z0-9_-]{43}$/u
+
+/** Every file under a directory, as text. */
+async function filesUnder(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true, recursive: true })
+  return Promise.all(entries.filter(entry => entry.isFile()).map(entry => readFile(join(entry.parentPath, entry.name), 'utf8')))
+}
+
+describe('a service with its own token', () => {
+  it('takes {tokenFile} and waits only as declared', () => {
+    const service = (patch: Record<string, unknown>) => manifest({ services: [tokenService(patch)] })
+    expect(pluginManifestSchema.safeParse(service({})).success).toBe(true)
+    expect(pluginManifestSchema.safeParse(service({ waits: { '3': 'setting', '255': 'login' } })).success).toBe(true)
+    for (const waits of [
+      { '0': 'login' },
+      { '256': 'login' },
+      { '03': 'login' },
+      { x: 'login' },
+      { '3': 'other' },
+      Object.fromEntries(Array.from({ length: 9 }, (_, index) => [String(index + 1), 'login'])),
+    ])
+      expect(pluginManifestSchema.safeParse(service({ waits })).success).toBe(false)
+    expect(pluginManifestSchema.safeParse(service({ args: ['{tokenFile:x}'] })).success).toBe(false)
+    // Declared waits are part of what is confirmed.
+    const files = [{ path: 'lib/server.mjs', content: SOURCE }]
+    const plain = checkedPluginBundle({ manifest: service({}), files }).executionHash
+    expect(checkedPluginBundle({ manifest: service({ waits: { '3': 'setting' } }), files }).executionHash).not.toBe(plain)
+  })
+
+  it('gets a new 0600 token at each start, sent for its offer in place of any key, only to its current port', async () => {
+    const root = await temp('latch-plugin-service-token-')
+    const bin = join(root, 'bin')
+    await mkdir(bin)
+    const command = join(bin, 'codex')
+    await writeFile(
+      command,
+      `#!/bin/sh\nexport FAKE_ACP_LOG='${join(root, 'agent.jsonl')}' FAKE_CODEX_STATE='${join(root, 'threads.json')}'\nexec '${process.execPath}' '${FAKE_CODEX_APP_SERVER}' "$@"\n`,
+    )
+    await chmod(command, 0o755)
+    const dirs = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'project') }
+    await mkdir(dirs.workspaceRoot, { recursive: true })
+    const pkg = await writePackage(join(root, 'pkg'), { services: [tokenService()] })
+    const lines: string[] = []
+    const host = await hostWith(dirs, {
+      plugins: [await loadPluginPackage(pkg)],
+      log: line => lines.push(line),
+      commandDirectories: () => [bin],
+      loginPrograms: (name: string) => (name === 'codex' ? command : undefined),
+      detectPreset: (preset: { id: string }) => (preset.id === 'codex' ? { found: true, path: command } : { found: false }),
+    })
+    const owner = await host.enroll({ listener: 'unix' })
+    // No secret to fill in: it starts at once.
+    await settle(owner, { state: 'running' })
+    const port = (await gateway(owner)).port!
+    const first = await info(port)
+    expect(first.tokenFileMode).toBe(0o600)
+    expect(first.tokenFile.startsWith(dirs.dataDir)).toBe(false)
+    const token = await readFile(first.tokenFile, 'utf8')
+    expect(token).toMatch(TOKEN)
+    const baseURL = `http://127.0.0.1:${port}/v1`
+    // Its offer never asks for a key, whatever the declaration says.
+    await expect
+      .poll(async () => (await owner.json<ModelServiceOffersResponse>('model-service-offers')).offers[0])
+      .toMatchObject({ state: 'running', baseURL, requiresKey: false })
+
+    // Saved with a key of its own: the token goes instead, to listing, checks and both Harness paths alike.
+    const created = await owner.confirmed('providers', {
+      method: 'POST',
+      body: {
+        name: 'Local chat',
+        kind: 'openai-compatible',
+        baseURL,
+        apiKey: SECRET,
+        models: ['fixture-model'],
+        defaultModel: 'fixture-model',
+        offer: { pluginId: PLUGIN, id: 'chat' },
+      },
+    })
+    expect(created.status).toBe(201)
+    const provider = ((await created.json()) as { provider: ProviderSettings }).provider
+    const listed = () => owner.request(`providers/${provider.id}/models`, { body: {} })
+    expect(await (await listed()).json()).toMatchObject({ models: ['fixture-model'] })
+    const checked = await owner.request('provider-checks', { body: { kind: 'openai-compatible', baseURL, providerId: provider.id } })
+    expect(checked.status).toBe(200)
+
+    const reply = async (harnessId: string) => {
+      const session = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { harnessId, prompt: 'hello', requestId: randomUUID(), model: { providerId: provider.id, model: 'fixture-model' } },
+      })
+      const detail = () => owner.json<TaskDetail>(`tasks/${session.sessionId}`)
+      await vi.waitFor(async () => expect((await detail()).summary.status).toBe('idle'), { timeout: 15_000 })
+      return (await detail()).messages.filter(message => message.role === 'assistant').map(message => message.text)
+    }
+    expect(
+      (
+        await owner.confirmed('agents', {
+          method: 'POST',
+          body: { id: 'codex', name: 'Codex', presetId: 'codex', command: 'codex', args: [], env: {} },
+        })
+      ).status,
+    ).toBe(201)
+    expect(await reply('codex')).toEqual(['hello from the plugin service'])
+    expect(await reply('standard')).toEqual(['hello from the plugin service'])
+
+    // Started again: a new token, the old file gone, and every path sends the new one, the built-in Harness's connector too.
+    expect((await owner.request(...action(PLUGIN, 'gateway', 'restart'))).status).toBe(200)
+    await settle(owner, { state: 'running' })
+    const second = await info(port)
+    expect(second.pid).not.toBe(first.pid)
+    const next = await readFile(second.tokenFile, 'utf8')
+    expect(next).toMatch(TOKEN)
+    expect(next).not.toBe(token)
+    await expect.poll(() => readFile(first.tokenFile).catch(() => 'gone')).toBe('gone')
+    expect(await (await listed()).json()).toMatchObject({ models: ['fixture-model'] })
+    expect(await reply('standard')).toEqual(['hello from the plugin service'])
+    expect(await reply('codex')).toEqual(['hello from the plugin service'])
+
+    // Masked in its output, never in the Host's log, the audit or any file of the data directory (providers.json included).
+    const logs = await owner.json<PluginServiceLogs>(`plugins/${PLUGIN}/services/gateway/logs`)
+    expect(logs.lines.some(line => line.text === 'starting with token [redacted]')).toBe(true)
+    for (const text of [JSON.stringify(logs), lines.join('\n'), ...(await filesUnder(dirs.dataDir))]) {
+      expect(text.includes(token)).toBe(false)
+      expect(text.includes(next)).toBe(false)
+    }
+
+    // Moved to another port: the saved address is not its address any more, so nothing goes to either port.
+    expect((await owner.request(...action(PLUGIN, 'gateway', 'port'))).status).toBe(200)
+    await settle(owner, { state: 'running' })
+    expect((await gateway(owner)).port).not.toBe(port)
+    expect((await listed()).status).toBe(409)
+
+    // Stopped: its file goes with it.
+    const last = await info((await gateway(owner)).port!)
+    expect((await owner.request(`plugins/${PLUGIN}`, { method: 'POST', body: { enabled: false } })).status).toBe(200)
+    await settle(owner, { state: 'stopped' })
+    await expect.poll(() => readFile(last.tokenFile).catch(() => 'gone')).toBe('gone')
+  })
+
+  it('sends the token only for a record of that offer at its address', () => {
+    const source = {
+      offerToken: (pluginId: string, id: string) =>
+        pluginId === 'p' && id === 'chat' ? { token: 'lst1.t', baseURL: 'http://127.0.0.1:4000/v1' } : undefined,
+    }
+    const record = { kind: 'anthropic', baseURL: 'http://127.0.0.1:4000/v1', offer: { pluginId: 'p', id: 'chat' } }
+    expect(tokenFor(source, record)).toBe('lst1.t')
+    expect(tokenFor(source, { ...record, baseURL: 'http://127.0.0.1:4001/v1' })).toBeUndefined()
+    expect(tokenFor(source, { ...record, offer: { pluginId: 'p', id: 'other' } })).toBeUndefined()
+    expect(tokenFor(source, { kind: 'anthropic', baseURL: record.baseURL })).toBeUndefined()
+    const sent = new Headers(withServiceToken(source, record, { headers: { 'x-api-key': 'saved', authorization: 'Bearer saved' } }).headers)
+    expect([sent.get('x-api-key'), sent.get('authorization'), sent.get('anthropic-version')]).toEqual(['lst1.t', null, expect.any(String)])
+    const chat = new Headers(
+      withServiceToken(source, { ...record, kind: 'openai-compatible' }, { headers: { authorization: 'Bearer saved' } }).headers,
+    )
+    expect(chat.get('authorization')).toBe('Bearer lst1.t')
+    const untouched = { headers: { authorization: 'Bearer saved' } }
+    expect(withServiceToken(source, { ...record, baseURL: 'http://127.0.0.1:4001/v1' }, untouched)).toBe(untouched)
+  })
+})
+
+describe('a service that waits for the person', () => {
+  it('waits on a declared exit code without restarts or backoff, and starts again when restarted or set again', async () => {
+    const root = await temp('latch-plugin-service-waits-')
+    const dirs = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+    await mkdir(dirs.workspaceRoot, { recursive: true })
+    const pkg = await writePackage(join(root, 'pkg'), { services: [tokenService({ waits: { '3': 'setting', '4': 'login' } })] })
+    const host = await hostWith(dirs, { plugins: [await loadPluginPackage(pkg)] })
+    const owner = await host.enroll({ listener: 'unix' })
+    await settle(owner, { state: 'running' })
+    const home = await homeOf(dirs.dataDir)
+    const count = async () => (await readFile(join(home, 'starts.log'), 'utf8')).trim().split('\n').length
+
+    await save(owner, { greeting: 'signin' })
+    await settle(owner, { state: 'waiting-login', restarts: 0 })
+    expect(await gateway(owner)).not.toHaveProperty('error')
+    // Longer than every backoff wait: nothing tried again.
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(await count()).toBe(2)
+    expect(await gateway(owner)).toMatchObject({ state: 'waiting-login', restarts: 0 })
+
+    // 重启 starts it again, and it waits again.
+    expect((await owner.request(...action(PLUGIN, 'gateway', 'restart'))).status).toBe(200)
+    await expect.poll(count).toBe(3)
+    await settle(owner, { state: 'waiting-login', restarts: 0 })
+
+    // Saving settings starts a service that waits for one.
+    await save(owner, { greeting: 'crash' })
+    await settle(owner, { state: 'waiting-setting', restarts: 0 })
+    expect(await count()).toBe(4)
+    await save(owner, { greeting: 'hello' })
+    await settle(owner, { state: 'running', restarts: 0 })
+    expect(await count()).toBe(5)
+
+    const audit = await auditOf(host)
+    expect(audit.some(entry => entry.action === 'plugin.service.failed')).toBe(false)
+    expect(audit.filter(entry => entry.action === 'plugin.service.stopped').length).toBeGreaterThanOrEqual(3)
   })
 })

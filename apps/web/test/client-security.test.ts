@@ -556,6 +556,7 @@ describe('error copy', () => {
     const samples = [
       `lmg1.${'g-'.repeat(21)}x`,
       `lbt1.${'b_'.repeat(21)}x`,
+      `lst1.${'s-'.repeat(21)}x`,
       credential,
       'lpi1-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
       'lpo1-ABCDEFGHIJKLMNOPQRSTUVWX23',
