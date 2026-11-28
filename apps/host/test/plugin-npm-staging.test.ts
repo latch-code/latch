@@ -105,6 +105,9 @@ export default defineHostModule({
       },
     })
     context.registerModelService(offer)
+    context.registerHarnessOffer({ id: 'vendor', name: 'Vendor', command: 'vendor-cli', args: ['acp'], login: { args: ['login'] } })
+    // @ts-expect-error an offer names its arguments, none when it takes none
+    context.registerHarnessOffer({ id: 'bare', name: 'Bare', command: 'vendor-cli' })
     context.registerSkill({ id: 'guide', name: 'Guide', description: 'When to echo.', content: 'Echo when asked.' })
     // @ts-expect-error requiresApproval is required
     context.registerTool({ name: 'x', description: '', parameters: {}, async execute() { return { text: '' } } })

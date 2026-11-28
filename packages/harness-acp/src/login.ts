@@ -40,6 +40,16 @@ function loginProgram(record: AgentRecord): { command: string; args: readonly st
   return adapter ? { command: login.bundled!.command, args: login.bundled!.args, path: adapter, bundled: true } : undefined
 }
 
+/**
+ * A definition's own login, from the plugin offer it was added from: the program its command was confirmed as, with the
+ * login arguments that confirmation showed. Only once the start script lets the Host's logins reach the person's
+ * programs, and only while the command still resolves to that program.
+ */
+function ownLogin(record: AgentRecord): { path: string; args: readonly string[] } | undefined {
+  if (!record.login || !locate || record.accountDirectory !== undefined || record.confirmedCommand === undefined) return undefined
+  return resolveCommand(record.command) === record.confirmedCommand ? { path: record.confirmedCommand, args: record.login.args } : undefined
+}
+
 /** The program and arguments a profile's status command runs, when the Host may run it. */
 function statusProgram(record: AgentRecord): { path: string; args: readonly string[] } | undefined {
   const { preset, profile } = selectProfile(record)
@@ -89,6 +99,7 @@ export function harnessLogin(record: AgentRecord): HarnessLogin | undefined {
   const known = advertised(record)
   const methods = known?.logins ?? []
   const program = methods.length ? undefined : loginProgram(record)
+  const own = methods.length || program ? undefined : ownLogin(record)
   const note =
     program && record.accountDirectory !== undefined
       ? [preset?.login?.note, '请在 Host 电脑上使用这个账号的配置目录登录。'].filter(Boolean).join(' ')
@@ -99,6 +110,7 @@ export function harnessLogin(record: AgentRecord): HarnessLogin | undefined {
   const reported = authFacts(record)?.reported()
   const login: HarnessLogin = {
     ...(program ? { command: [program.command, ...program.args].join(' ') } : {}),
+    ...(own ? { command: [record.command, ...own.args].map(typed).join(' ') } : {}),
     ...(note ? { note } : {}),
     ...(checkable ? { checkable: true as const } : {}),
     ...(methods.length
@@ -318,7 +330,14 @@ export function loginTerminalScript(record: AgentRecord, method?: string, option
     return [...head, `if ${run}; then printf '\\n%s\\n' ${done}; else printf '\\n%s\\n' ${failed}; fi`, ''].join('\n')
   }
   const program = loginProgram(record)
-  if (!program) return undefined
+  if (!program) {
+    // No preset login: the definition's own, from its plugin offer, as the confirmed program with those arguments.
+    const own = ownLogin(record)
+    if (!own) return undefined
+    const lines = ['#!/bin/sh', 'rm -f -- "$0"', [own.path, ...own.args].map(shellQuote).join(' ')]
+    if (!options.inLatch) lines.push(`printf '\\n%s\\n' ${shellQuote('完成后回到 Latch。这个窗口可以关闭。')}`)
+    return `${lines.join('\n')}\n`
+  }
   const login = selectProfile(record).preset?.login
   const lines = ['#!/bin/sh', 'rm -f -- "$0"']
   if (login?.note) lines.push(`printf '%s\\n\\n' ${shellQuote(login.note)}`)

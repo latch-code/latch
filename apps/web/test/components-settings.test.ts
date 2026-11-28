@@ -66,6 +66,14 @@ describe('engine rows', () => {
     expect(altered).not.toContain('预设的说明')
   })
 
+  it('names the plugin a definition was added from, by its ID once the plugin is gone', () => {
+    const offered = { verified: false, presetId: undefined, command: 'vendor-acp' }
+    const linked = row(agent({ ...offered, offer: { pluginId: 'vendor-tools', id: 'vendor', pluginName: 'Vendor tools' } }))
+    expect(linked).toContain('Vendor tools')
+    expect(linked).not.toContain('未验证的定义')
+    expect(row(agent({ ...offered, offer: { pluginId: 'vendor-tools', id: 'vendor' } }))).toContain('vendor-tools')
+  })
+
   it('shows the program a moved command now finds, with the confirmation on this Mac and a word elsewhere', () => {
     const moved = agent({ detected: { found: true, path: '/Users/me/.local/bin/pi' } })
     const harness = {

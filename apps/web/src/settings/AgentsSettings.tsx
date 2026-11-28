@@ -8,6 +8,8 @@ import {
   type AppSnapshot,
   type AgentPreset,
   type HarnessInfo,
+  type HarnessOfferInfo,
+  type HarnessOffersResponse,
 } from '@latch/protocol'
 import { api, ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
 import { deviceAccess, type DeviceAccess } from '../core/permissions.ts'
@@ -187,6 +189,8 @@ const COPY = defineCopy(
     needAdapter: (program: string) => `找到了 ${program}，还差让 Latch 连接它的适配器`,
     installHelp: (name: string) => `怎么装 ${name}`,
     copyInstallFor: (name: string) => `复制 ${name} 的安装命令`,
+    pluginOffers: '插件提供',
+    addPluginOffer: (name: string) => `添加 ${name}`,
   },
   {
     accounts: 'Accounts',
@@ -319,6 +323,8 @@ const COPY = defineCopy(
     needAdapter: (program: string) => `Found ${program}. Set up its adapter to connect it to Latch.`,
     installHelp: (name: string) => `How to install ${name}`,
     copyInstallFor: (name: string) => `Copy the ${name} install command`,
+    pluginOffers: 'From plugins',
+    addPluginOffer: (name: string) => `Add ${name}`,
   },
 )
 
@@ -326,7 +332,7 @@ interface AgentsResponse {
   agents: AgentSettings[]
   presets: AgentPresetSettings[]
 }
-type Editing = { kind: 'agent'; id: string } | { kind: 'new'; preset?: AgentPreset } | null
+type Editing = { kind: 'agent'; id: string } | { kind: 'new'; preset?: AgentPreset; offer?: HarnessOfferInfo } | null
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 /** Where the Harnesses run, as a person on this device names that computer: 「这台 Mac」 in its own app, else its name. */
@@ -475,10 +481,21 @@ const invalidEnv = (entries: Array<{ key: string }>) => entries.find(item => ite
 /**
  * A new agent from a preset or a custom command: the definition and environment as fields in cards, then 添加 Agent.
  */
-function AgentAdd({ preset, onSaved, onCancel }: { preset?: AgentPreset; onSaved: () => void; onCancel: () => void }) {
-  const [name, setName] = useState(preset?.name ?? '')
-  const [command, setCommand] = useState(preset?.command ?? '')
-  const [args, setArgs] = useState((preset?.args ?? []).join('\n'))
+function AgentAdd({
+  preset,
+  offer,
+  onSaved,
+  onCancel,
+}: {
+  preset?: AgentPreset
+  /** A plugin's offer: its name, command and arguments as declared, which the Host checks again. */
+  offer?: HarnessOfferInfo
+  onSaved: () => void
+  onCancel: () => void
+}) {
+  const [name, setName] = useState(offer?.name ?? preset?.name ?? '')
+  const [command, setCommand] = useState(offer?.command ?? preset?.command ?? '')
+  const [args, setArgs] = useState((offer?.args ?? preset?.args ?? []).join('\n'))
   const [env, setEnv] = useState<Array<{ key: string; value: string }>>([])
   const [enabled, setEnabled] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -503,6 +520,7 @@ function AgentAdd({ preset, onSaved, onCancel }: { preset?: AgentPreset; onSaved
         args: lines(args),
         enabled,
         ...(preset ? { presetId: preset.id } : {}),
+        ...(offer ? { offer: { pluginId: offer.pluginId, id: offer.id } } : {}),
         env: Object.fromEntries(env.filter(item => item.key.trim()).map(item => [item.key.trim(), item.value])),
       }
       // A new Harness is a new program: the Host asks for Touch ID on this Mac first.
@@ -520,8 +538,14 @@ function AgentAdd({ preset, onSaved, onCancel }: { preset?: AgentPreset; onSaved
         void save(event)
       }}>
       <SectionHeading
-        title={preset ? COPY.customStart : COPY.customHarness}
-        description={preset ? COPY.presetDescription(preset.name, harnessPresetCopy(preset).description) : COPY.programHere}
+        title={offer ? offer.name : preset ? COPY.customStart : COPY.customHarness}
+        description={
+          offer
+            ? (offer.description ?? offer.pluginName)
+            : preset
+              ? COPY.presetDescription(preset.name, harnessPresetCopy(preset).description)
+              : COPY.programHere
+        }
       />
       {preset && (
         <SettingsGroup title={COPY.install}>
@@ -535,6 +559,7 @@ function AgentAdd({ preset, onSaved, onCancel }: { preset?: AgentPreset; onSaved
             value={name}
             maxLength={80}
             autoComplete="off"
+            readOnly={offer !== undefined}
             onChange={event => {
               setName(event.target.value)
             }}
@@ -545,16 +570,18 @@ function AgentAdd({ preset, onSaved, onCancel }: { preset?: AgentPreset; onSaved
             spellCheck={false}
             autoComplete="off"
             placeholder={COPY.example}
+            readOnly={offer !== undefined}
             onChange={event => {
               setCommand(event.target.value)
             }}
           />
           <TextAreaField
             label={COPY.arguments}
-            hint={COPY.perLine}
+            hint={offer ? undefined : COPY.perLine}
             rows={3}
             value={args}
             spellCheck={false}
+            readOnly={offer !== undefined}
             onChange={event => {
               setArgs(event.target.value)
             }}
@@ -1490,7 +1517,11 @@ export function AgentRow({
       title={
         <span className="settings-row-name">
           {title}
-          {!agent.verified && <span className="settings-row-note">{COPY.unverified}</span>}
+          {agent.offer ? (
+            <span className="settings-row-note">{agent.offer.pluginName ?? agent.offer.pluginId}</span>
+          ) : (
+            !agent.verified && <span className="settings-row-note">{COPY.unverified}</span>
+          )}
         </span>
       }
       description={description}
@@ -1703,14 +1734,23 @@ export function AgentsSettings({
   // Keep a failed confirmation beside its Harness when the request settles and the button becomes available again.
   const [confirmationTarget, setConfirmationTarget] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
+  const [offers, setOffers] = useState<HarnessOfferInfo[]>([])
+  // 「插件提供」 is for this Mac's desktop app with 管理, the only device that may add one.
+  const { local: offersLocal, admin: offersAdmin } = deviceAccess(snapshot, currentShell())
+  const offersHere = offersLocal && offersAdmin
   const load = useCallback(async () => {
     try {
-      setData(await api<AgentsResponse>('agents'))
+      const [next, offered] = await Promise.all([
+        api<AgentsResponse>('agents'),
+        offersHere ? api<HarnessOffersResponse>('harness-offers').catch(() => undefined) : undefined,
+      ])
+      setData(next)
+      setOffers(offered?.offers ?? [])
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
     }
-  }, [])
+  }, [offersHere])
   useEffect(() => {
     void load()
     // An agent installed in a terminal shows up when the person comes back to this window.
@@ -1786,6 +1826,7 @@ export function AgentsSettings({
   const custom = (preset: AgentPreset) => {
     setEditing({ kind: 'new', preset })
   }
+  const newOffers = offers.filter(offer => !offer.agentId)
   const canManageAccounts = local && admin && snapshot.catalog?.features?.harnessAccounts === true
   const accountPresets = canManageAccounts
     ? data.presets.filter(
@@ -1895,6 +1936,43 @@ export function AgentsSettings({
           <FoundRow key={preset.id} preset={preset} onOpen={() => custom(preset)} />
         ))}
       </SettingsGroup>
+      {offersHere && newOffers.length > 0 && (
+        <SettingsGroup title={COPY.pluginOffers}>
+          {newOffers.map(offer => (
+            <SettingsRow
+              key={`${offer.pluginId}:${offer.id}`}
+              className="agent-row is-static"
+              leading={<MarkTile mark={undefined} size={24} />}
+              title={
+                <span className="settings-row-name">
+                  {offer.name}
+                  <span className="settings-row-note">{offer.pluginName}</span>
+                </span>
+              }
+              description={<code className="agent-command">{[offer.command, ...offer.args].join(' ')}</code>}
+              trailing={
+                <>
+                  <span
+                    className="service-status"
+                    data-tone={offer.found ? undefined : 'warn'}
+                    title={offer.found ? undefined : offer.install}>
+                    {offer.found ? COPY.installed : COPY.notInstalled}
+                  </span>
+                  <Button
+                    variant="outline"
+                    aria-label={COPY.addPluginOffer(offer.name)}
+                    disabled={!offer.found}
+                    onClick={() => {
+                      setEditing({ kind: 'new', offer })
+                    }}>
+                    {COPY.add}
+                  </Button>
+                </>
+              }
+            />
+          ))}
+        </SettingsGroup>
+      )}
       {(missing.length > 0 || installable.length > 0) && (
         <SettingsGroup title={COPY.offers}>
           {missing.map(renderEngine)}
@@ -1915,15 +1993,16 @@ export function AgentsSettings({
   const levels: SettingsLevel[] = []
   if (editing?.kind === 'new')
     levels.push({
-      key: `new:${editing.preset?.id ?? 'custom'}`,
-      title: editing.preset ? COPY.customStart : COPY.customHarness,
+      key: `new:${editing.offer ? `offer:${editing.offer.pluginId}:${editing.offer.id}` : (editing.preset?.id ?? 'custom')}`,
+      title: editing.offer ? editing.offer.name : editing.preset ? COPY.customStart : COPY.customHarness,
       onBack: () => {
         setEditing(null)
       },
       content: (
         <AgentAdd
-          key={editing.preset?.id ?? 'custom'}
+          key={editing.offer ? `offer:${editing.offer.pluginId}:${editing.offer.id}` : (editing.preset?.id ?? 'custom')}
           preset={editing.preset}
+          offer={editing.offer}
           onSaved={done}
           onCancel={() => {
             setEditing(null)

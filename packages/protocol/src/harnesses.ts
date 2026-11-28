@@ -379,6 +379,35 @@ export interface AgentRecord {
   migratedFrom?: { command: string; args: string[]; confirmedCommand?: string }
   /** The person saved or changed what runs after the presets had their own programs: the Host never moves it. */
   routeKept?: true
+  /** Set by the Host alone: the plugin offer this definition was added from. Dropped once its command or arguments change. */
+  offer?: HarnessOfferRef
+  /** Set by the Host alone, from the offer: the program's own login, run as `<confirmed command> <args>`. */
+  login?: { args: string[] }
+}
+
+export interface HarnessOfferRef {
+  pluginId: string
+  id: string
+}
+
+/** A Harness a plugin offers, as 设置 › Harness lists it (`GET /link/api/harness-offers`, this Mac with 管理 only). */
+export interface HarnessOfferInfo {
+  pluginId: string
+  pluginName: string
+  id: string
+  name: string
+  description?: string
+  command: string
+  args: string[]
+  /** The command resolves on this Host's PATH, as a custom command would. */
+  found: boolean
+  install?: string
+  /** The saved definition added from it, if any. */
+  agentId?: string
+}
+
+export interface HarnessOffersResponse {
+  offers: HarnessOfferInfo[]
 }
 
 /** Result of resolving a command on the Host's PATH and install directories. */
@@ -427,4 +456,6 @@ export interface AgentSettings {
   started?: boolean
   /** Last handshake of this definition; not a promise about its current login state. */
   lastProbe?: AgentProbeResult
+  /** The plugin offer it was added from; `pluginName` while that plugin is installed. */
+  offer?: HarnessOfferRef & { pluginName?: string }
 }

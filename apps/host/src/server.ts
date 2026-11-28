@@ -117,6 +117,9 @@ import {
   RISK_REASON_TEXT,
   type AgentPresetSettings,
   type AgentRecord,
+  type HarnessOfferInfo,
+  type HarnessOfferRef,
+  type HarnessOffersResponse,
   type AgentSettings,
   type AppDataEvent,
   type AppUpdatedEvent,
@@ -183,7 +186,7 @@ import {
   type HarnessPlugin,
   type SessionFolder,
 } from '@latch/sdk'
-import { MODE_CONFIG_ID, PluginRegistry, modeChange } from '@latch/core'
+import { MODE_CONFIG_ID, PluginRegistry, modeChange, type RegisteredHarnessOffer } from '@latch/core'
 import { canonicalJson, sha256Hex, redactKnownSecrets, syncDirectory } from '@latch/core/node-kit'
 import {
   assertCommandVersion,
@@ -814,9 +817,16 @@ const agentCreateSchema = z.object({
   args: z.array(argText).max(64).default([]),
   env: z.record(envName, envValue).optional(),
   enabled: z.boolean().optional(),
+  /** Added from a plugin's Harness offer: its command and arguments exactly; the Host links the definition to it. */
+  offer: z
+    .strictObject({ pluginId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u), id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u) })
+    .optional(),
 })
 const agentUpdateSchema = z.object({
   accountDirectory: z.never().optional(),
+  // Set by the Host alone, when a definition is added from a plugin's offer.
+  offer: z.never().optional(),
+  login: z.never().optional(),
   presetId: z.unknown().optional(),
   name: z.string().trim().min(1).max(80).optional(),
   command: z.string().trim().min(1).max(1024).optional(),
@@ -1380,6 +1390,7 @@ function guardDataDir(plugin: HarnessPlugin, dataDir: string, workspace: string)
         registerHarness: driver => ctx.registerHarness(driver),
         registerTransport: driver => ctx.registerTransport(driver),
         registerModelService: offer => ctx.registerModelService(offer),
+        registerHarnessOffer: offer => ctx.registerHarnessOffer(offer),
         registerUiPanel: panel => ctx.registerUiPanel(panel),
         registerClientPanel: panel => ctx.registerClientPanel(panel),
         registerSkill: skill => ctx.registerSkill(skill),
@@ -1499,6 +1510,7 @@ function agentSettings(agent: AgentRecord, removable = false): AgentSettings {
     ...(verdict.ok ? {} : { problem: verdict.error.message }),
     ...(agent.startedHash === undefined ? {} : { started: agent.startedHash === definitionHash(agent) }),
     ...(agent.probedDefinitionHash === definitionHash(agent) && agent.lastProbe ? { lastProbe: structuredClone(agent.lastProbe) } : {}),
+    ...(agent.offer ? { offer: { ...agent.offer } } : {}),
   }
 }
 
@@ -5384,6 +5396,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /**
+     * The enabled plugin offer a new definition names, when the body runs exactly what it declares and no definition was
+     * added from it yet. Whatever the client sends, the login comes from the offer.
+     */
+    function harnessOfferFor(ref: HarnessOfferRef, body: { command: string; args: readonly string[] }): RegisteredHarnessOffer {
+      const item = registry.harnessOffers().find(entry => entry.enabled && entry.pluginId === ref.pluginId && entry.offer.id === ref.id)
+      if (!item || item.offer.command !== body.command || canonicalJson(item.offer.args) !== canonicalJson(body.args))
+        throw new AppError(409, 'agent-offer-changed', '插件提供的 Harness 已改变，请重新打开 设置 › Harness 再试。')
+      if (config.settings().agents.some(agent => agent.offer?.pluginId === ref.pluginId && agent.offer.id === ref.id))
+        throw new AppError(409, 'agent-offer-added', '这个插件提供的 Harness 已经添加过了。')
+      return item
+    }
+
+    /**
      * The local confirmation for a Harness definition's program (`harness.command.apply`): only from this Mac's desktop
      * app, and held back while a full-access session runs or waits, as every other one is. The sheet names the command
      * as the Host finds it; the variables' values are bound to the confirmation without being shown.
@@ -5431,6 +5456,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           envNames: names,
           envHash: sha256Hex(canonicalJson(next.env)),
           ...(next.accountDirectory ? { directoryHash: sha256Hex(next.accountDirectory) } : {}),
+          // Only a definition from a plugin's offer has its own login: everything else confirms exactly what it did.
+          ...(next.login ? { loginArgs: next.login.args } : {}),
         },
         { form: 'harness.command.apply', slots: { command: found, harness: next.name } },
         [
@@ -5439,6 +5466,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           { label: '环境变量', value: names.length ? names.join('、') : '无' },
           { label: 'Harness', value: `${next.name}（${next.id}）` },
           ...(next.accountDirectory ? [{ label: '账号配置目录', value: next.accountDirectory }] : []),
+          ...(next.login ? [{ label: '登录命令', value: [found, ...next.login.args].join(' ') }] : []),
         ],
       )
       // Exactly the path the sheet showed is what the definition is bound to; nothing is looked up again.
@@ -12756,6 +12784,31 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { configured: true })
         return true
       }
+      if (path === '/link/api/harness-offers' && method === 'GET') {
+        requireScope(caller, 'admin')
+        const agents = config.settings().agents
+        const offers: HarnessOfferInfo[] = registry
+          .harnessOffers()
+          .filter(item => item.enabled)
+          .map(({ pluginId, pluginName, offer }) => {
+            const linked = agents.find(agent => agent.offer?.pluginId === pluginId && agent.offer.id === offer.id)
+            return {
+              pluginId,
+              pluginName,
+              id: offer.id,
+              name: offer.name,
+              ...(offer.description ? { description: offer.description } : {}),
+              command: offer.command,
+              args: [...offer.args],
+              found: resolveCommand(offer.command) !== undefined,
+              ...(offer.install ? { install: offer.install } : {}),
+              ...(linked ? { agentId: linked.id } : {}),
+            }
+          })
+          .slice(0, 64)
+        json(res, { offers } satisfies HarnessOffersResponse)
+        return true
+      }
       if (path === '/link/api/model-service-offers' && method === 'GET') {
         requireScope(caller, 'admin')
         await offerStates.refresh()
@@ -13169,9 +13222,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           detected: withUpdate(presetRoute(preset.id), withVersion(preset, (options.detectPreset ?? detectPresetCommands)(preset))),
         }))
         const removable = await accountHomesRemovable(caller)
+        const plugins = registry.list()
         const agents = config.settings().agents.map(agent => {
           const settings = agentSettings(agent, removable)
-          return { ...settings, detected: withUpdate(agent, settings.detected) }
+          const pluginName = settings.offer && plugins.find(plugin => plugin.id === settings.offer!.pluginId)?.name
+          return {
+            ...settings,
+            ...(settings.offer && pluginName ? { offer: { ...settings.offer, pluginName } } : {}),
+            detected: withUpdate(agent, settings.detected),
+          }
         })
         json(res, { agents, presets })
         return true
@@ -13212,6 +13271,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         if (input.managedAccount && input.accountDirectory)
           throw new AppError(400, 'agent-account-directory', '由 Latch 创建目录时不能再指定目录')
+        // From a plugin's offer: exactly the command and arguments it declares, as a plain custom definition (no preset,
+        // which a preset's own command would let through without a confirmation, and no account).
+        const offered = input.offer && harnessOfferFor(input.offer, input)
+        if (input.offer && (input.presetId !== undefined || input.accountDirectory !== undefined || input.managedAccount !== undefined))
+          throw new AppError(400, 'agent-offer-fields', '插件提供的 Harness 不能选择预设或账号目录')
         // A directory Latch makes itself: named by the request alone and shown in the confirmation, made only after it.
         const managed = input.managedAccount ? await managedDirectory(input.presetId, input.managedAccount) : undefined
         const directory = managed ?? (input.accountDirectory && (await resolveDirectory(input.accountDirectory)))
@@ -13244,6 +13308,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           env: { ...input.env },
           enabled: input.enabled ?? true,
           startedHash: null,
+          ...(offered ? { offer: { pluginId: offered.pluginId, id: offered.offer.id } } : {}),
+          ...(offered?.offer.login ? { login: { args: [...offered.offer.login.args] } } : {}),
         }
         let hash = checkAgent(next)
         // Choosing a Harness is the moment its version is read, once: one too old for its preset is refused before
@@ -13281,6 +13347,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const record = await serial(caller, 'admin', async () => {
           if (config.settings().agents.some(agent => agent.id === id)) throw new AppError(409, 'agent-exists', `标识 ${id} 已被占用`)
+          // Still offered as confirmed, and still not added, after the confirmation round trip.
+          if (input.offer) {
+            const latest = harnessOfferFor(input.offer, input)
+            if (canonicalJson(latest.offer.login ?? null) !== canonicalJson(next.login ?? null))
+              throw new AppError(409, 'agent-offer-changed', '插件提供的 Harness 已改变，请重新打开 设置 › Harness 再试。')
+          }
           if (managed) {
             next.accountHome = await createAccountHome(managed)
             recheck(caller, 'admin')
@@ -13761,6 +13833,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.args ? { args: input.args } : {}),
           env,
           enabled: input.enabled ?? current.enabled,
+        }
+        // Another command or other arguments are no longer what the plugin offered: the definition stays, unlinked, and
+        // the offer's login goes with the link, since it was confirmed for the program the offer named.
+        if (next.command !== current.command || canonicalJson(next.args) !== canonicalJson(current.args)) {
+          delete next.offer
+          delete next.login
         }
         requireDedicatedCursorRoute(next)
         const changed = definitionHash(next) !== definitionHash(current)

@@ -441,6 +441,44 @@ describe('model service offers', () => {
   })
 })
 
+describe('Harness offers', () => {
+  const offerPlugin = (id: string, offers: Array<Record<string, unknown>>): HarnessPlugin => ({
+    id,
+    name: `Plugin ${id}`,
+    version: '1',
+    description: 'fixture',
+    activate(ctx) {
+      for (const offer of offers) ctx.registerHarnessOffer({ name: 'Vendor', command: 'vendor-acp', args: [], ...offer } as never)
+    },
+  })
+
+  it('lists each valid offer with its plugin, unique and at most eight per plugin, and forgets them when it stops', async () => {
+    const registry = new PluginRegistry()
+    registry.register(offerPlugin('one', [{ id: 'vendor', login: { args: ['login'] } }]))
+    registry.register(offerPlugin('twice', [{ id: 'vendor' }, { id: 'vendor' }]))
+    registry.register(
+      offerPlugin(
+        'many',
+        Array.from({ length: 9 }, (_, index) => ({ id: `v${index}` })),
+      ),
+    )
+    registry.register(offerPlugin('path', [{ id: 'vendor', command: '/bin/sh' }]))
+    await registry.enable('one')
+    await expect(registry.enable('twice')).rejects.toMatchObject({ code: 'harness-offer-exists' })
+    await expect(registry.enable('many')).rejects.toMatchObject({ code: 'harness-offer-limit' })
+    await expect(registry.enable('path')).rejects.toThrow()
+    const listed = registry.harnessOffers()
+    expect(listed.map(item => [item.pluginId, item.offer.id, item.offer.login, item.enabled])).toEqual([
+      ['one', 'vendor', { args: ['login'] }, true],
+    ])
+    expect(Object.isFrozen(listed[0]!.offer)).toBe(true)
+    expect(registry.list().find(item => item.id === 'one')?.capabilities).toEqual(['harness-offer:vendor'])
+    await registry.disable('one')
+    expect(registry.harnessOffers().filter(item => item.enabled)).toEqual([])
+    await registry.close()
+  })
+})
+
 describe('plugin settings', () => {
   const declared: HarnessPlugin['settings'] = [
     { key: 'mode', title: 'Mode', type: 'text', default: 'fast' },

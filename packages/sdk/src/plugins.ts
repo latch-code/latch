@@ -4,6 +4,7 @@ import type { TransportDriver } from './transports.ts'
 export type * from './transports.ts'
 import type {
   ModelCapabilities,
+  PluginHarnessOffer,
   PluginSettingField,
   PluginSettingValue,
   ProviderKind,
@@ -186,9 +187,17 @@ export interface ModelServiceOffer {
   /** Where it listens now, e.g. `http://127.0.0.1:8080/v1`. Undefined: not running. Called with a 2 s deadline. */
   endpoint(context: { signal: AbortSignal }): Promise<string | undefined> | string | undefined
 }
+/**
+ * A program on this computer that speaks ACP, offered to the person as a Harness under 设置 › Harness. `command` is a
+ * program name (no path) found on PATH as a custom Harness command is; the person adds it with one confirmation on this
+ * Mac, which shows the command, its arguments and the login line. It then runs as an ordinary custom Harness, with the
+ * person's permissions: not a sandbox. Also declared as `harnesses` in latch-plugin.json.
+ */
+export type HarnessOffer = PluginHarnessOffer
 export interface PluginContext {
   registerProvider(provider: ModelProvider): void
   registerModelService(offer: ModelServiceOffer): void
+  registerHarnessOffer(offer: HarnessOffer): void
   registerTool(tool: ToolDefinition): void
   registerHarness(driver: HarnessDriver): void
   registerTransport(driver: TransportDriver): void
