@@ -40,6 +40,7 @@ async function activate(plugin: HarnessPlugin): Promise<HarnessDriver> {
     registerModelService: () => {},
     registerHarnessOffer: () => {},
     registerMethod: () => {},
+    findCommand: () => undefined,
     settings: { get: () => undefined, secret: () => undefined },
     registerUiPanel: () => {},
     onDispose: dispose => {

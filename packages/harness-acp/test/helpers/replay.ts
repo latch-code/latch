@@ -25,6 +25,7 @@ export async function activate(plugin: HarnessPlugin, cleanups: Cleanups): Promi
     registerModelService: () => {},
     registerHarnessOffer: () => {},
     registerMethod: () => {},
+    findCommand: () => undefined,
     settings: { get: () => undefined, secret: () => undefined },
     registerUiPanel: refuse,
     onDispose: dispose => void disposers.push(dispose),

@@ -234,6 +234,11 @@ export interface PluginContext {
   onDispose(dispose: () => void | Promise<void>): void
   /** What a person saved for this plugin's declared settings, as of this activation; a saved change activates it again. */
   readonly settings: PluginSettings
+  /**
+   * The absolute path of a program on this computer, found the way the Host finds the commands it runs (its own PATH
+   * and the person's login shell), or undefined. A name with a path separator is never looked up.
+   */
+  findCommand(name: string): string | undefined
 }
 /**
  * The plugin's declared settings by key, for a typed `context.settings`: `latch-plugin types` writes

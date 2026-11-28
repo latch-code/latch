@@ -23,6 +23,8 @@ export interface TestContextOptions {
   secrets?: Readonly<Record<string, string>>
   /** The host module's `config`, as `activate(context, context.config)` receives it. */
   config?: Readonly<Record<string, unknown>>
+  /** What `context.findCommand` finds, by program name: its absolute path. Anything else is not found. */
+  commands?: Readonly<Record<string, string>>
 }
 
 export interface TestCallOptions {
@@ -82,7 +84,8 @@ const bytes = (text: string) => new TextEncoder().encode(text).length
 /** A fresh recording context; see `TestContext`. */
 export function createTestContext(options: TestContextOptions = {}): TestContext {
   const settings = { ...options.settings },
-    secrets = { ...options.secrets }
+    secrets = { ...options.secrets },
+    commands = { ...options.commands }
   const view: PluginSettings = Object.freeze({
     get: (key: string) => (Object.hasOwn(settings, key) ? settings[key] : undefined),
     secret: (key: string) => (Object.hasOwn(secrets, key) ? secrets[key] : undefined),
@@ -101,6 +104,7 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
     clientPanels: [],
     disposers: [],
     settings: view,
+    findCommand: name => (Object.hasOwn(commands, name) ? commands[name] : undefined),
     registerProvider: provider => void context.providers.push(provider),
     registerModelService: offer => void context.modelServices.push(offer),
     registerHarnessOffer: offer => void context.harnessOffers.push(offer),

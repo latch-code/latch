@@ -630,6 +630,35 @@ describe('plugin settings', () => {
     ])
     await registry.close()
   })
+
+  it('finds programs for a plugin through the Host’s own lookup, and nothing without one', async () => {
+    const found: Array<string | undefined> = []
+    const finder: HarnessPlugin = {
+      id: 'finder',
+      name: 'Finder',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        found.push(ctx.findCommand('tool'), ctx.findCommand('other'), ctx.findCommand(''))
+      },
+    }
+    const plain = new PluginRegistry()
+    plain.register(finder)
+    await plain.enable('finder')
+    await plain.close()
+    const registry = new PluginRegistry()
+    const asked: string[] = []
+    registry.useCommands(name => {
+      asked.push(name)
+      return name === 'tool' ? '/opt/tools/bin/tool' : undefined
+    })
+    registry.register(finder)
+    await registry.enable('finder')
+    expect(found).toEqual([undefined, undefined, undefined, '/opt/tools/bin/tool', undefined, undefined])
+    // An empty name never reaches the lookup.
+    expect(asked).toEqual(['tool', 'other'])
+    await registry.close()
+  })
 })
 
 describe('Cordis errors', () => {

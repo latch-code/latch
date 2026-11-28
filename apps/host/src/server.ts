@@ -1398,6 +1398,7 @@ function guardDataDir(plugin: HarnessPlugin, dataDir: string, workspace: string)
         registerSkill: skill => ctx.registerSkill(skill),
         onDispose: dispose => ctx.onDispose(dispose),
         settings: ctx.settings,
+        findCommand: name => ctx.findCommand(name),
         registerTool: tool =>
           ctx.registerTool({
             ...tool,
@@ -1748,6 +1749,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     registry.useSettings(plugin =>
       pluginSettings.settingsFor(plugin.id, pluginSettingsOwner(plugin.id) ?? 'none', declaredSettings(plugin.settings)),
     )
+    // The same lookup as for Harness and service login commands, so a plugin sees a program where the Host does.
+    registry.useCommands(name => resolveCommand(name))
     // Services a package declares: its published generation runs them (plugin-services.ts). Starting is on record first.
     let servicesPublished = false
     const pluginServices = await PluginServices.open({
