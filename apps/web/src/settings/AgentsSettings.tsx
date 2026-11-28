@@ -154,6 +154,7 @@ const COPY = defineCopy(
     differentCommand: '命令或参数与 Latch 收录的不同',
     extensions: '技能、命令、MCP 与插件',
     deleteHarness: '删除 Harness',
+    ownedBy: (plugin: string) => `由 ${plugin} 提供`,
     delete: '删除',
     renameHarness: '重命名 Harness',
     notInstalled: '未安装',
@@ -287,6 +288,7 @@ const COPY = defineCopy(
     differentCommand: 'Command or arguments differ from Latch’s listing',
     extensions: 'Skills, commands, MCP, and plugins',
     deleteHarness: 'Delete Harness',
+    ownedBy: (plugin: string) => `From ${plugin}`,
     delete: 'Delete',
     renameHarness: 'Rename Harness',
     notInstalled: 'Not installed',
@@ -1034,7 +1036,9 @@ function AgentPage({
   }
   const directories = preset && harnessAccountDirectories(preset.id)
   const canAddAccount = local && onAddAccount && preset && (directories || preset.id === 'cursor')
-  const canEditLaunch = local && !(directories && agent.account)
+  // A plugin's own Harness runs what installing the plugin confirmed: it changes and goes with the plugin.
+  const owned = agent.offer?.owned === true
+  const canEditLaunch = local && !(directories && agent.account) && !owned
   const keyAccount = agent.account && agent.presetId === 'cursor'
   const id = encodeURIComponent(agent.id)
 
@@ -1276,21 +1280,23 @@ function AgentPage({
           }}
         />
       )}
-      <SettingsGroup>
-        <SettingsRow
-          title={agent.account ? COPY.removeAccount : COPY.deleteHarness}
-          trailing={
-            <Button
-              variant="danger"
-              disabled={busy}
-              onClick={() => {
-                setRemoving(true)
-              }}>
-              {agent.account ? COPY.remove : COPY.delete}
-            </Button>
-          }
-        />
-      </SettingsGroup>
+      {!owned && (
+        <SettingsGroup>
+          <SettingsRow
+            title={agent.account ? COPY.removeAccount : COPY.deleteHarness}
+            trailing={
+              <Button
+                variant="danger"
+                disabled={busy}
+                onClick={() => {
+                  setRemoving(true)
+                }}>
+                {agent.account ? COPY.remove : COPY.delete}
+              </Button>
+            }
+          />
+        </SettingsGroup>
+      )}
       <FieldDialog
         open={dialog === 'name'}
         title={COPY.renameHarness}
@@ -1518,7 +1524,11 @@ export function AgentRow({
         <span className="settings-row-name">
           {title}
           {agent.offer ? (
-            <span className="settings-row-note">{agent.offer.pluginName ?? agent.offer.pluginId}</span>
+            <span className="settings-row-note">
+              {agent.offer.owned
+                ? COPY.ownedBy(agent.offer.pluginName ?? agent.offer.pluginId)
+                : (agent.offer.pluginName ?? agent.offer.pluginId)}
+            </span>
           ) : (
             !agent.verified && <span className="settings-row-note">{COPY.unverified}</span>
           )}

@@ -430,7 +430,13 @@ import { createToolsPlugin } from './plugins/tools/safe-tools/index.ts'
 import { standardHarnessDriver } from './plugins/standard/index.ts'
 import { createWorkspacePlugin } from './plugins/tools/workspace-files/index.ts'
 import { createMarketplacePlugin } from './plugins/workspace/marketplace/index.ts'
-import type { BundledWorkspacePage } from '@latch/protocol'
+import type {
+  BundledWorkspacePage,
+  PluginPackageManifest,
+  PluginProvidedHarness,
+  PluginProvidedModel,
+  PluginProvidesView,
+} from '@latch/protocol'
 import { PromptTemplateStore } from './prompt-templates.ts'
 import { CustomizationStore } from './customization.ts'
 import { ShortcutsStore } from './shortcuts.ts'
@@ -443,6 +449,17 @@ import { PLUGIN_SETTINGS_DIRECTORY, PluginSettingsStore, STARTUP_OWNER } from '.
 import { pluginSettingsSchema } from './plugin-settings-schema.ts'
 import { PLUGIN_SERVICES_DIRECTORY, PluginServices, type PluginServiceTimings } from './plugin-services.ts'
 import { PLUGIN_SERVICE_HOST } from './plugin-services-schema.ts'
+import { validPort } from './plugin-model-services-schema.ts'
+import {
+  ownedServiceKey,
+  planWiring,
+  sameWiredItem,
+  wiringLines,
+  type AppliedWiring,
+  type PluginWiringHooks,
+  type WiredHarness,
+  type WiredModel,
+} from './plugin-wiring.ts'
 import { AppDataStore } from './app-data.ts'
 import { AppDiagnostics } from './app-diagnostics.ts'
 import { AppBuilds } from './app-builds.ts'
@@ -1183,6 +1200,8 @@ function cancelReceipt(sessionId: string, record: Omit<CancelReceipt, 'sessionId
 }
 
 function withModel(models: string[], model: string): string[] {
+  // A plugin's own service whose models are not listed yet has neither a list nor a default.
+  if (model === '') return [...models]
   return models.includes(model) ? [...models] : [model, ...models]
 }
 
@@ -1783,10 +1802,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // What each plugin's model service offer says now; a change reaches clients like any other catalog change.
     // Clients are told only once the Host serves them: a reading during startup lands before the snapshot exists.
     let offersPublished = false
+    /** Set once startup wired what installed plugins offer: from then on a Host service moving is followed. */
+    let wiringReady = false
     const offerStates = new OfferStates(
       () => registry.modelServices(),
       () => {
         if (offersPublished) refresh()
+        if (wiringReady) followOwnedServices()
       },
     )
     startupCleanup.push(() => offerStates.close())
@@ -1946,7 +1968,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }))
     const egressExtra = [...(options.egressAllow ?? [])]
     const egressFetch = createEgressFetch({
-      allow: () => [...policy.get().hostEgressAllow, ...egressExtra],
+      // An installed plugin's confirmed wiring allows its own services' loopback ports, only while it holds (plugin-wiring.ts).
+      allow: () => [...policy.get().hostEgressAllow, ...egressExtra, ...ownedAddresses().values()],
       ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
     })
     const harnessUpdates = options.harnessUpdates
@@ -2281,6 +2304,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       isLocalListener(caller.connection.listener) && (await (homeHelper ??= HomeHelper.open(options.homeHelper))).available
 
     const startupActor: AuditActor = { listener: 'host', via: 'startup' }
+    /** The Host wiring what an installed plugin's confirmed apply covered (plugin-wiring.ts). */
+    const WIRING_ACTOR: AuditActor = { listener: 'host' }
     // The last settings this Host knowingly started with or wrote; a write whose commit failed leaves its previous state.
     const settingsHash = sha256Hex(canonicalJson(config.settings()))
     const lastSettings = audit.latest(['host.started', 'settings.changed'])
@@ -5673,6 +5698,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       try {
         return scheduled(
           providerPlugin(record, {
+            // The key is picked at each request: an owned service's comes from its plugin's setting as it is then.
+            apiKey: () => recordKey(record),
             fetch: async (input, init) => {
               const response = await providerFetchFor(record.baseURL)(input, withServiceToken(pluginServices, record, init))
               // The service answered: its first-byte time is met, however long the model thinks before its first event.
@@ -5755,6 +5782,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const origin = originOf(baseURL)
       if (isPresetKeyOrigin(origin)) return 'preset'
       if (processOrigins.has(origin)) return 'confirmed'
+      if (ownedAddresses().has(addressOf(baseURL))) return 'confirmed'
       return (policy.get().confirmedAddresses ?? []).includes(addressOf(baseURL)) ? 'confirmed' : 'unconfirmed'
     }
 
@@ -5768,7 +5796,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     function providerView(record: ProviderRecord): ProviderSettings {
       const health = modelScheduler.health(record.id)
-      return { ...providerSettings(record), destination: recordDestination(record), ...(health ? { health } : {}) }
+      const settings = providerSettings(record)
+      const pluginName = settings.offer && registry.list().find(plugin => plugin.id === settings.offer!.pluginId)?.name
+      return {
+        ...settings,
+        ...(settings.offer && pluginName ? { offer: { ...settings.offer, pluginName } } : {}),
+        destination: recordDestination(record),
+        ...(health ? { health } : {}),
+      }
     }
 
     function addedProvider(caller: DeviceCaller, requestId: string, inputHash?: string): ProviderRecord | undefined {
@@ -5941,6 +5976,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      */
     function unusableReason(record: ProviderRecord): UnusableProvider['reason'] | undefined {
       if (!isProviderKind(record.kind)) return 'unsupported'
+      if (record.offer?.owned) return ownedReason(record)
       const offer = offerReason(record)
       if (offer) return offer
       const destination = recordDestination(record)
@@ -5983,8 +6019,494 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return effectiveProviders().some(record => record.offer?.pluginId === ref.pluginId && record.offer.id === ref.id)
     }
 
+    // ---- What installed plugins wire (plugin-wiring.ts) --------------------------------------------------------------
+
+    /** An installed plugin that is enabled and runs: only then do the records it owns count. */
+    function wiringActive(pluginId: string): boolean {
+      const assets = settingsAssets
+      return (
+        !!assets?.has(pluginId) && assets.get(pluginId).enabled && registry.list().some(plugin => plugin.id === pluginId && plugin.enabled)
+      )
+    }
+    function appliedWiring(pluginId: string): AppliedWiring | undefined {
+      const assets = settingsAssets
+      return assets?.has(pluginId) ? assets.get(pluginId).wiring : undefined
+    }
+    function appliedManifest(pluginId: string): PluginPackageManifest | undefined {
+      const assets = settingsAssets
+      return assets?.has(pluginId) ? assets.get(pluginId).appliedBundle?.manifest : undefined
+    }
+    /** The wired item an owned service stands for, while its plugin is enabled and its applied wiring lists it. */
+    function wiredModel(record: Pick<ProviderRecord, 'offer'>): WiredModel | undefined {
+      const offer = record.offer
+      if (!offer?.owned || !wiringActive(offer.pluginId)) return undefined
+      return appliedWiring(offer.pluginId)?.models.find(item => item.id === offer.id)
+    }
+    /** Where a wired service is now: its confirmed address, or the Host's own service of that ID at its current port. */
+    function wiredAddress(pluginId: string, item: WiredModel): string | undefined {
+      if (item.address) return item.address
+      if (!item.service) return undefined
+      const reading = offerStates.cached(pluginId, item.id)
+      if (!reading) void offerStates.refresh()
+      if (reading?.state !== 'running' || !reading.baseURL) return undefined
+      try {
+        const url = new URL(reading.baseURL)
+        const expected = `http://127.0.0.1:${url.port}${item.service.path}`
+        return url.hostname === '127.0.0.1' && reading.baseURL === expected ? expected : undefined
+      } catch {
+        return undefined
+      }
+    }
+    function ownedAddress(record: ProviderRecord): string | undefined {
+      const item = wiredModel(record)
+      return item && wiredAddress(record.offer!.pluginId, item)
+    }
+    /**
+     * The addresses (origin and path) of owned services that count as confirmed now, each with the `host:port` egress
+     * allows: derived from the plugins' confirmed wiring, never written to the policy, gone with it.
+     */
+    function ownedAddresses(): Map<string, string> {
+      const found = new Map<string, string>()
+      for (const record of config.providers()) {
+        if (!record.offer?.owned) continue
+        const address = ownedAddress(record)
+        if (address === undefined || address !== record.baseURL) continue
+        try {
+          found.set(addressOf(address), new URL(address).host)
+        } catch {
+          // Not an address the wiring allows: nothing is derived from it.
+        }
+      }
+      return found
+    }
+    /** An installed plugin's settings as they are now, for the snapshot it applied. */
+    function appliedSettings(pluginId: string) {
+      return pluginSettings.settingsFor(
+        pluginId,
+        pluginSettingsOwner(pluginId) ?? 'none',
+        declaredSettings(appliedManifest(pluginId)?.settings),
+      )
+    }
+    /** Where an external model service's port setting points now. */
+    function settingAddress(pluginId: string, id: string): string | undefined {
+      const service = appliedManifest(pluginId)?.modelServices?.find(item => item.id === id)
+      if (!service) return undefined
+      const port = appliedSettings(pluginId).get(service.port.setting)
+      return validPort(port) ? `http://127.0.0.1:${port}${service.path}` : undefined
+    }
+    function ownedKey(record: ProviderRecord): string {
+      return ownedServiceKey(record, wiredModel(record), ownedAddress(record), key => appliedSettings(record.offer!.pluginId).secret(key))
+    }
+    /** The one place a saved service's key is picked: an owned service's from its plugin's setting, at each call. */
+    function recordKey(record: ProviderRecord): string {
+      return record.offer?.owned ? ownedKey(record) : usableKey(record)
+    }
+    /**
+     * Why an owned service is not offered: its plugin is off or no longer wires it, its port setting moved since it was
+     * confirmed (`offer-moved`, 「地址变了」), the Host's service is not running there, its key setting is empty, or it has
+     * no models yet. `listing` leaves out the last: listing them is how it gets some.
+     */
+    function ownedReason(record: ProviderRecord, listing = false): UnusableProvider['reason'] | undefined {
+      const item = wiredModel(record)
+      if (!item) return 'offer-stopped'
+      if (item.address && settingAddress(record.offer!.pluginId, item.id) !== item.address) return 'offer-moved'
+      const address = wiredAddress(record.offer!.pluginId, item)
+      if (address === undefined) return 'offer-stopped'
+      if (address !== record.baseURL) return 'offer-moved'
+      if (item.key && !ownedKey(record)) return 'key-missing'
+      if (!listing && !record.models.length) return 'offer-stopped'
+      return undefined
+    }
+    const agentOwned = () => new AppError(409, 'agent-offer-owned', '这个 Harness 由插件提供：命令与参数随插件更新，移除插件时一起移除。')
+    const ownedKeyMissing = () => new AppError(409, 'provider-key-missing', '这个模型服务需要 Key，请在插件的设置里填写。')
+    const ownedLocked = () =>
+      new AppError(409, 'provider-offer-owned', '这个模型服务由插件提供：地址、协议与 Key 在插件里设置，移除插件时一起移除。')
+    /**
+     * 「更新地址」 for an owned service the person runs: its port setting points elsewhere now. One confirmation of that
+     * address (`provider.confirm-origin`), then the applied wiring holds it and the record follows; the policy is not
+     * written, and the key, being the plugin's setting, needs nothing.
+     */
+    async function readdressOwned(
+      req: IncomingMessage,
+      caller: DeviceCaller,
+      current: ProviderRecord,
+      baseURL: string,
+    ): Promise<ProviderRecord> {
+      requireLocal(caller)
+      const pluginId = current.offer!.pluginId
+      const item = wiredModel(current)
+      if (!item?.address) throw ownedLocked()
+      if (settingAddress(pluginId, item.id) !== baseURL)
+        throw new AppError(409, 'provider-offer-owned', '插件提供的模型服务只能改到插件设置里的端口。')
+      const plan = await planDestination(baseURL, { key: false, confirm: true })
+      await confirmDestination(req, caller, plan, { baseURL, provider: current })
+      return serial(caller, 'admin', async () => {
+        const latest = effectiveProvider(current.id)
+        if (
+          !latest
+          || latest.baseURL !== current.baseURL
+          || wiredModel(latest)?.address !== item.address
+          || settingAddress(pluginId, item.id) !== baseURL
+        )
+          throw new AppError(409, 'provider-target-changed', '模型服务的地址或协议已更改。请核对当前设置后重试。')
+        await pluginAssets.rewire(
+          pluginId,
+          { actor: { ...actorOf(caller), deviceId: caller.device.id }, authorize: () => recheck(caller, 'admin') },
+          wiring => ({ ...wiring, models: wiring.models.map(model => (model.id === item.id ? { ...model, address: baseURL } : model)) }),
+        )
+        await settleWiringNow(pluginId)
+        return effectiveProvider(current.id) ?? latest
+      })
+    }
+    /** An owned Harness runs only while its plugin does; any other definition as it is saved. */
+    function ownedAgentActive(agent: AgentRecord): boolean {
+      return !agent.offer?.owned || wiringActive(agent.offer.pluginId)
+    }
+
+    /** What applying `manifest` to plugin `id` wires, read now; undefined when it neither wires nor withdraws anything. */
+    function planPluginWiring(id: string, manifest: PluginPackageManifest) {
+      const previous = appliedWiring(id)
+      const offers =
+        manifest.modelServices?.length || manifest.harnesses?.length || manifest.services?.some(service => service.offers?.length)
+      if (!offers && !previous) return undefined
+      const settings = pluginSettings.settingsFor(id, pluginSettingsOwner(id) ?? 'none', declaredSettings(manifest.settings))
+      return planWiring(manifest, previous, {
+        setting: key => settings.get(key),
+        resolve: command => resolveCommand(command),
+        // Added the old way (「插件提供 → 添加」): left as it is, never wired a second time.
+        added: (type, offerId) =>
+          type === 'model'
+            ? effectiveProviders().some(record => record.offer?.pluginId === id && record.offer.id === offerId && !record.offer.owned)
+            : config.settings().agents.some(agent => agent.offer?.pluginId === id && agent.offer.id === offerId && !agent.offer.owned),
+      })
+    }
+
+    /** Refuses while a session uses an owned record of `pluginId` that the change takes away or wires again. */
+    async function assertWiringIdle(pluginId: string, keep?: AppliedWiring): Promise<void> {
+      const previous = appliedWiring(pluginId)
+      const kept = (list: readonly (WiredModel | WiredHarness)[] | undefined, id: string) => {
+        const before = [...(previous?.models ?? []), ...(previous?.harnesses ?? [])].filter(item => item.id === id)
+        return before.length > 0 && before.every(item => list?.some(other => other.id === item.id && sameWiredItem(item, other)))
+      }
+      const inUse = () =>
+        new AppError(409, 'plugin-in-use', '有会话正在使用此插件提供的模型服务或 Harness，请先停止这些会话，再应用、停用或删除。')
+      for (const record of config.providers())
+        if (record.offer?.owned && record.offer.pluginId === pluginId && !kept(keep?.models, record.offer.id))
+          if (pluginInfo(record.id)?.activeRuns) throw inUse()
+      const agents = config
+        .settings()
+        .agents.filter(agent => agent.offer?.owned && agent.offer.pluginId === pluginId && !kept(keep?.harnesses, agent.offer.id))
+      if (!agents.length) return
+      const busy = new Set(
+        (await hub!.listTasks())
+          .filter(task => task.status === 'running' || task.status === 'waiting-approval')
+          .map(task => task.harnessId),
+      )
+      if (agents.some(agent => busy.has(agent.id))) throw inUse()
+    }
+
+    /**
+     * The owned records of `pluginId` follow its applied wiring and state: new items are wired, withdrawn ones removed
+     * (on record first, without holding the removal up), moved ones follow, and owned Harnesses run only while it does.
+     * `inside`: already in the Host's serial section.
+     */
+    function settleWiring(pluginId: string, inside = false): Promise<{ audited: boolean }> {
+      if (inside) return settleWiringNow(pluginId)
+      const run = changes.then(() => settleWiringNow(pluginId))
+      changes = run.then(
+        () => {},
+        () => {},
+      )
+      return run
+    }
+    async function settleWiringNow(pluginId: string): Promise<{ audited: boolean }> {
+      const wiring = appliedWiring(pluginId)
+      const active = wiringActive(pluginId)
+      const ownedBy = (item: { offer?: { pluginId: string; owned?: true } }) =>
+        item.offer?.owned === true && item.offer.pluginId === pluginId
+      const providers = config.providers().filter(ownedBy)
+      const agents = config.settings().agents.filter(ownedBy)
+      // Another protocol is another service: wired again.
+      const goneProviders = providers.filter(
+        record => !wiring?.models.some(item => item.id === record.offer!.id && item.kind === record.kind),
+      )
+      const goneAgents = agents.filter(agent => !wiring?.harnesses.some(item => item.id === agent.offer!.id))
+      let audited = true
+      if (goneProviders.length || goneAgents.length) {
+        try {
+          await audit.append({
+            action: 'plugin.wiring.withdrawn',
+            actor: { listener: 'host' },
+            target: pluginId,
+            detail: { pluginId, models: goneProviders.length, harnesses: goneAgents.length },
+          })
+        } catch (error) {
+          audited = false
+          logNoted('audit-write-failed', { error }, `审计记录写入失败（plugin.wiring.withdrawn）：${errorText(error)}`)
+        }
+      }
+      const failed = (what: string) => (error: unknown) =>
+        logNoted('plugin-settings-failed', { id: pluginId, error }, `插件 ${pluginId} 的${what}没有接好：${errorText(error)}`)
+      for (const record of goneProviders) await removeOwnedProvider(record.id).catch(failed('模型服务'))
+      for (const agent of goneAgents) await removeOwnedAgent(agent.id).catch(failed('Harness'))
+      for (const item of wiring?.models ?? []) await wireModel(pluginId, item).catch(failed('模型服务'))
+      for (const item of wiring?.harnesses ?? []) await wireHarness(pluginId, item, active).catch(failed('Harness'))
+      if (goneProviders.length || goneAgents.length || wiring) refresh()
+      return { audited }
+    }
+
+    async function wireModel(pluginId: string, item: WiredModel): Promise<void> {
+      const address = wiredAddress(pluginId, item)
+      const existing = config
+        .providers()
+        .find(record => record.offer?.owned && record.offer.pluginId === pluginId && record.offer.id === item.id)
+      if (!existing) {
+        // The Host's own service gets its record once it first runs and its port is known.
+        if (!address) return
+        const next: ProviderRecord = {
+          id: newProviderId(`${pluginId}-${item.id}`),
+          name: item.name,
+          kind: item.kind,
+          baseURL: address,
+          apiKey: '',
+          enabled: true,
+          models: [],
+          defaultModel: '',
+          offer: { pluginId, id: item.id, owned: true },
+        }
+        await saveProviderAs(() => {}, next)
+        void discoverOwnedModels(next.id)
+        return
+      }
+      // Its confirmed address changed (「更新地址」) or the Host's service moved to another port: the record follows.
+      if (address && existing.baseURL !== address) {
+        await saveProviderAs(() => {}, { ...existing, baseURL: address })
+        void discoverOwnedModels(existing.id)
+      } else if (!existing.models.length) void discoverOwnedModels(existing.id)
+    }
+
+    const discovering = new Set<string>()
+    /** Lists an owned service's models once it is reachable, so it has some to choose; a failure waits for the next try. */
+    async function discoverOwnedModels(id: string): Promise<void> {
+      const record = effectiveProvider(id)
+      if (!record?.offer?.owned || record.models.length || !isProviderKind(record.kind) || discovering.has(id)) return
+      if (ownedReason(record, true)) return
+      discovering.add(id)
+      try {
+        const models = await listProviderModels(
+          // A Host-run service's own token, when it reads one, else the key its plugin's setting holds.
+          { kind: record.kind, baseURL: record.baseURL, apiKey: keyFor(record) },
+          AbortSignal.timeout(10_000),
+          { fetch: providerFetchFor(record.baseURL) },
+        )
+        if (!models.length) return
+        const run = changes.then(async () => {
+          const latest = effectiveProvider(id)
+          if (!latest?.offer?.owned || latest.baseURL !== record.baseURL || latest.kind !== record.kind || latest.models.length) return
+          const listed = models.slice(0, 1000)
+          await saveProviderAs(() => {}, { ...latest, models: listed, defaultModel: listed[0]! })
+          refresh()
+        })
+        changes = run.then(
+          () => {},
+          () => {},
+        )
+        await run
+      } catch (error) {
+        log(`插件提供的模型服务 ${id} 没有列出模型：${errorText(error)}`)
+      } finally {
+        discovering.delete(id)
+      }
+    }
+
+    async function removeOwnedProvider(id: string): Promise<void> {
+      await deleteProviderAs(() => {}, id)
+      await pruneFallbacks(item => item.providerId === id)
+      await modelSpend.forget('service', id).catch(error => log(`清除单价与预算失败：${errorText(error)}`))
+    }
+
+    /** Harness IDs in use: a new one may be none of them. */
+    function takenHarnessIds(): string[] {
+      return [
+        STANDARD,
+        ...config.settings().agents.map(agent => agent.id),
+        ...registry
+          .list()
+          .flatMap(plugin => plugin.capabilities.filter(item => item.startsWith('harness:')).map(item => item.slice('harness:'.length))),
+      ]
+    }
+
+    async function wireHarness(pluginId: string, item: WiredHarness, active: boolean): Promise<void> {
+      const existing = config
+        .settings()
+        .agents.find(agent => agent.offer?.owned && agent.offer.pluginId === pluginId && agent.offer.id === item.id)
+      const login = item.login ? { login: { args: [...item.login.args] } } : {}
+      if (!existing) {
+        const taken = takenHarnessIds()
+        let id = availableId(item.id, taken)
+        while (hub!.info(id) || pluginInfo(`agent-${id}`)) id = availableId(`${id}-x`, taken)
+        // Exactly what the confirmation named: this program, these arguments, bound to the path it showed.
+        const next: AgentRecord = {
+          id,
+          name: item.name,
+          command: item.command,
+          args: [...item.args],
+          env: {},
+          enabled: true,
+          startedHash: null,
+          offer: { pluginId, id: item.id, owned: true },
+          ...login,
+          confirmedCommand: item.path,
+          routeKept: true,
+        }
+        checkAgent(next)
+        await saveAgentAs(WIRING_ACTOR, () => {}, next, true)
+        return
+      }
+      if (
+        existing.command !== item.command
+        || canonicalJson(existing.args) !== canonicalJson(item.args)
+        || existing.confirmedCommand !== item.path
+        || canonicalJson(existing.login ?? null) !== canonicalJson(item.login ?? null)
+      ) {
+        const { login: _login, lastProbe: _probe, probedDefinitionHash: _hash, ...rest } = existing
+        const next: AgentRecord = {
+          ...rest,
+          command: item.command,
+          args: [...item.args],
+          ...login,
+          confirmedCommand: item.path,
+          startedHash: null,
+        }
+        checkAgent(next)
+        await saveAgentAs(WIRING_ACTOR, () => {}, next, false)
+        return
+      }
+      // Kept: on and off with its plugin, otherwise as the person left it.
+      const agentPlugin = agentPluginId(existing.id)
+      const info = agentPlugin ? pluginInfo(agentPlugin) : undefined
+      if (!agentPlugin || !info) return
+      const wanted = existing.enabled && active
+      if (info.enabled && !wanted) {
+        await unmountPlugin(agentPlugin)
+        await registry.disable(agentPlugin)
+      } else if (!info.enabled && wanted) {
+        await registry.enable(agentPlugin)
+        await mountPlugin(agentPlugin)
+      }
+    }
+
+    async function removeOwnedAgent(id: string): Promise<void> {
+      const agentPlugin = agentPluginId(id)
+      if (agentPlugin) await unmountPlugin(agentPlugin)
+      await writeSettingsAs(
+        WIRING_ACTOR,
+        () => {},
+        draft => {
+          draft.agents = draft.agents.filter(agent => agent.id !== id)
+        },
+      )
+      await removeAgentPlugin(id)
+    }
+
+    /** Whether a service the person runs answers its health path now: no key goes along. */
+    async function healthy(address: string, path: string): Promise<boolean> {
+      try {
+        const response = await egressFetch(new URL(path, address).href, { redirect: 'error', signal: AbortSignal.timeout(2000) })
+        await response.body?.cancel().catch(() => {})
+        return response.ok
+      } catch {
+        return false
+      }
+    }
+
+    /** The model services and Harnesses a plugin offers, as its detail lists them; no addresses, paths or commands. */
+    async function pluginProvides(pluginId: string): Promise<PluginProvidesView> {
+      if (!registry.list().some(plugin => plugin.id === pluginId) && !settingsAssets?.has(pluginId))
+        throw new AppError(404, 'plugin-not-found', '找不到该插件')
+      const manifest = appliedManifest(pluginId)
+      const wiring = appliedWiring(pluginId)
+      const declared = manifest
+        ? [
+            ...(manifest.modelServices ?? []).map(item => ({ id: item.id, name: item.name, kind: item.kind, health: item.health?.path })),
+            ...(manifest.services ?? []).flatMap(service =>
+              (service.offers ?? []).map(item => ({ id: item.id, name: item.name, kind: item.kind, health: undefined })),
+            ),
+          ]
+        : registry
+            .modelServices()
+            .filter(item => item.pluginId === pluginId)
+            .map(item => ({ id: item.offer.id, name: item.offer.name, kind: item.offer.kind, health: undefined }))
+      const models: PluginProvidedModel[] = await Promise.all(
+        declared.map(async item => {
+          const record = effectiveProviders().find(entry => entry.offer?.pluginId === pluginId && entry.offer.id === item.id)
+          const base = { id: item.id, name: item.name, kind: item.kind, models: record?.models.length ?? 0 }
+          if (!record) return { ...base, state: wiring?.models.some(entry => entry.id === item.id) ? 'stopped' : 'unwired' } as const
+          let reason = unusableReason(record)
+          if (record.offer?.owned && item.health && (reason === undefined || !record.models.length)) {
+            const address = ownedAddress(record)
+            if (!address || !(await healthy(address, item.health))) reason = 'offer-stopped'
+            else if (!record.models.length) void discoverOwnedModels(record.id)
+          }
+          const state =
+            reason === undefined ? 'running' : reason === 'key-missing' ? 'key-missing' : reason === 'offer-moved' ? 'moved' : 'stopped'
+          return { ...base, providerId: record.id, state } as const
+        }),
+      )
+      const offers = manifest
+        ? (manifest.harnesses ?? [])
+        : registry
+            .harnessOffers()
+            .filter(item => item.pluginId === pluginId)
+            .map(item => item.offer)
+      const harnesses: PluginProvidedHarness[] = offers.map(offer => {
+        const agent = config.settings().agents.find(entry => entry.offer?.pluginId === pluginId && entry.offer.id === offer.id)
+        return {
+          id: offer.id,
+          name: offer.name,
+          found: resolveCommand(offer.command) !== undefined,
+          ...(agent ? { agentId: agent.id } : {}),
+        }
+      })
+      return { models: models.slice(0, 64), harnesses: harnesses.slice(0, 64) }
+    }
+
+    /** A Host service whose reading changed: the records of the plugins that wire one follow it. */
+    function followOwnedServices(): void {
+      for (const record of settingsAssets?.list() ?? [])
+        if (record.wiring?.models.some(item => item.service)) void settleWiring(record.id).catch(() => {})
+    }
+
+    /** What the package routes ask about wiring. */
+    const wiringHooks: PluginWiringHooks<Caller> = {
+      plan: planPluginWiring,
+      assertIdle: assertWiringIdle,
+      async audit(caller, id, plan) {
+        await audit.append({
+          action: 'plugin.wiring.applied',
+          actor: actorOf(caller),
+          target: id,
+          detail: {
+            pluginId: id,
+            wiringHash: plan.hash,
+            models: plan.wiring?.models.length ?? 0,
+            harnesses: plan.wiring?.harnesses.length ?? 0,
+          },
+        })
+      },
+      settle: id => settleWiring(id, true),
+    }
+
     /** A saved key goes to a linked service only while its offer runs at the saved address. */
     function assertOfferUsable(record: ProviderRecord): void {
+      if (record.offer?.owned) {
+        // Listing its models is how an owned service gets them: everything else must hold.
+        const reason = ownedReason(record, true)
+        if (reason === 'key-missing') throw ownedKeyMissing()
+        if (reason)
+          throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务没有在运行，或它的地址变了，请在 设置 › 模型 里更新。')
+        return
+      }
       if (offerReason(record))
         throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务没有在运行，或它的地址变了，请在 设置 › 模型 里更新。')
     }
@@ -6016,7 +6538,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         canonicalJson({
           kind: record.kind,
           baseURL: record.baseURL,
-          key: sha256Hex(usableKey(record)),
+          key: sha256Hex(recordKey(record)),
           destination: recordDestination(record),
           models: record.models.length ? record.models : [record.defaultModel],
           modelCapabilities: record.modelCapabilities ?? {},
@@ -6024,9 +6546,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
     }
 
-    /** The key a call to the service sends now: its managed service's own token, else the saved key. */
+    /**
+     * The key a call to the service sends now: its managed service's own token, else an owned service's key from its
+     * plugin's setting, else the saved key.
+     */
     function keyFor(record: ProviderRecord): string {
-      return tokenFor(pluginServices, record) ?? usableKey(record)
+      return tokenFor(pluginServices, record) ?? recordKey(record)
     }
 
     function gatewayService(id: string): GatewayService | undefined {
@@ -6168,7 +6693,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /** Persists `saved` and swaps the live plugin to `live` in one step; a failed write keeps the previous generation. */
-    async function saveProvider(caller: Caller, live: ProviderRecord, saved = live, addition?: ProviderAddition): Promise<void> {
+    function saveProvider(caller: Caller, live: ProviderRecord, saved = live, addition?: ProviderAddition): Promise<void> {
+      return saveProviderAs(() => recheck(caller, 'admin'), live, saved, addition)
+    }
+    /** `check`: the caller's own re-check, or none when the Host itself saves (a plugin's owned service). */
+    async function saveProviderAs(check: () => void, live: ProviderRecord, saved = live, addition?: ProviderAddition): Promise<void> {
       const plugin = buildProviderPlugin(live)
       if (saved !== live) buildProviderPlugin(saved)
       const before = pluginInfo(live.id)
@@ -6182,7 +6711,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             else draft[index] = structuredClone(saved)
           },
           async (_providers, commit) => {
-            recheck(caller, 'admin')
+            check()
             if (before)
               await registry.replace(plugin, commit, {
                 managed: 'provider',
@@ -6209,7 +6738,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (live.enabled && !pluginInfo(live.id)?.enabled) await registry.enable(live.id)
     }
 
-    async function deleteProvider(caller: Caller, id: string): Promise<void> {
+    function deleteProvider(caller: Caller, id: string): Promise<void> {
+      return deleteProviderAs(() => recheck(caller, 'admin'), id)
+    }
+    async function deleteProviderAs(check: () => void, id: string): Promise<void> {
       const current = effectiveProvider(id)
       if (!current || (pluginInfo(id) && pluginInfo(id)?.managed !== 'provider'))
         throw new AppError(404, 'provider-not-found', '找不到该模型服务')
@@ -6222,7 +6754,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (index >= 0) draft.splice(index, 1)
           },
           async () => {
-            recheck(caller, 'admin')
+            check()
             if (pluginInfo(id)) {
               await registry.unregister(id)
               unregistered = true
@@ -7811,7 +8343,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const plugin = buildAgent(agent)
       registry.register(plugin, { managed: 'agent' })
       agentPlugins.set(plugin.id, agent.id)
-      if (agent.enabled) await registry.enable(plugin.id)
+      if (agent.enabled && ownedAgentActive(agent)) await registry.enable(plugin.id)
     }
 
     function agentPluginId(agentId: string): string | undefined {
@@ -7835,13 +8367,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /** Replaces a definition: the old driver detaches first (409 while it runs), then the new one mounts. */
-    async function saveAgent(caller: Caller, next: AgentRecord, created: boolean): Promise<void> {
+    function saveAgent(caller: Caller, next: AgentRecord, created: boolean): Promise<void> {
+      return saveAgentAs(actorOf(caller), () => recheck(caller, 'admin'), next, created)
+    }
+    async function saveAgentAs(actor: AuditActor, check: () => void, next: AgentRecord, created: boolean): Promise<void> {
       const plugin = buildAgent(next)
       const previous = agentPluginId(next.id)
       if (plugin.id !== previous && pluginInfo(plugin.id)) throw new AppError(409, 'agent-exists', `插件标识 ${plugin.id} 已被占用`)
       if (previous) await unmountPlugin(previous)
       try {
-        await writeSettings(caller, draft => {
+        await writeSettingsAs(actor, check, draft => {
           const index = draft.agents.findIndex(agent => agent.id === next.id)
           if (index < 0) draft.agents.push(structuredClone(next))
           else draft.agents[index] = structuredClone(next)
@@ -7856,7 +8391,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
       registry.register(plugin, { managed: 'agent' })
       agentPlugins.set(plugin.id, next.id)
-      if (!next.enabled) return
+      if (!next.enabled || !ownedAgentActive(next)) return
       await registry.enable(plugin.id)
       await mountPlugin(plugin.id)
     }
@@ -7990,14 +8525,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       scope: DeviceScope = 'admin',
       authorize?: () => void,
     ): Promise<void> {
+      return writeSettingsAs(actorOf(caller), () => recheck(caller, scope), mutate, authorize)
+    }
+    function writeSettingsAs(
+      actor: AuditActor,
+      check: () => void,
+      mutate: (draft: HostSettings) => void,
+      authorize?: () => void,
+    ): Promise<void> {
       return config.updateSettings(mutate, async (next, commit) => {
-        recheck(caller, scope)
+        check()
         const before = sha256Hex(canonicalJson(config.settings()))
         const after = sha256Hex(canonicalJson(next))
         if (before === after) return
         let seq: number | undefined
         try {
-          seq = (await audit.append({ action: 'settings.changed', actor: actorOf(caller), detail: { before, after } })).seq
+          seq = (await audit.append({ action: 'settings.changed', actor, detail: { before, after } })).seq
         } catch (error) {
           logNoted('audit-write-failed', { error: error }, `审计记录写入失败（settings.changed）：${errorText(error)}`)
         }
@@ -8005,7 +8548,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           authorize?.()
           await commit()
         } catch (error) {
-          auditFailed(seq, caller)
+          noteFailedAction(seq, actor)
           throw error
         }
       })
@@ -8162,6 +8705,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...(input.executionHash ? { executionHash: input.executionHash } : {}),
             ...(input.capabilitiesHash ? { capabilitiesHash: input.capabilitiesHash } : {}),
             ...(input.adoptsData ? { adoptsData: true } : {}),
+            // Exactly the rows below: what is wired is what was confirmed.
+            ...(input.wiring ? { wiringHash: input.wiring.hash } : {}),
           },
           input.apps
             ? {
@@ -8186,12 +8731,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ]
               : []),
             ...(input.apps ? capabilityLines(input.apps, id => savedProject(id)?.name ?? id) : []),
+            ...(input.wiring ? wiringLines(input.wiring.items, redactKnownSecrets) : []),
             ...(input.adoptsData ? [{ label: '保存的数据', value: '接上之前删除的同 ID 插件留下的数据' }] : []),
           ],
           [
             ...(input.hostModules ? ['Host 模块可访问本机文件和 Host 进程的数据、启动程序或联网。'] : []),
             ...(input.clientPanels ? ['React 面板与当前工作台同权，可读取界面数据或以当前设备身份调用工作台。'] : []),
             ...(input.apps ? ['隔离页面经 Host 使用上面列出的能力。页面开始的会话用项目的默认权限。'] : []),
+            ...(input.wiring?.items.some(item => item.type === 'harness' && !('skipped' in item))
+              ? ['接好的 Harness 以你的账户权限运行，不是沙箱。']
+              : []),
           ],
         )
       },
@@ -8243,6 +8792,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       mount: mountPlugin,
       changed: () => refresh(),
+      wiring: wiringHooks,
       unavailableReason: id =>
         pluginHarnesses(id).some(harnessId => hub!.info(harnessId)?.status !== 'ready')
           ? '此插件有 Harness 未能启动，请检查模块声明与本地依赖。'
@@ -12759,6 +13309,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { plugins: await pluginList() })
         return true
       }
+      const providesMatch = /^\/link\/api\/plugins\/([^/]+)\/provides$/u.exec(path)
+      if (providesMatch && method === 'GET') {
+        requireScope(caller, 'admin')
+        const view = await pluginProvides(safeDecode(providesMatch[1]!))
+        recheck(caller, 'admin')
+        json(res, view satisfies PluginProvidesView)
+        return true
+      }
       const pluginMatch = path.match(/^\/link\/api\/plugins\/([^/]+)$/)
       if (pluginMatch && method === 'POST') {
         requireScope(caller, 'admin')
@@ -13065,9 +13623,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!current || (pluginInfo(id) && pluginInfo(id)?.managed !== 'provider'))
             throw new AppError(404, 'provider-not-found', '找不到该模型服务')
           if (!isProviderKind(current.kind)) throw providerUnsupported(current)
+          if (current.offer?.owned) {
+            // Its address, protocol and key are its plugin's; 「更新地址」 confirms where its port setting points now.
+            if ((input.kind !== undefined && input.kind !== current.kind) || input.apiKey !== undefined) throw ownedLocked()
+            if (input.baseURL !== undefined && input.baseURL !== current.baseURL) {
+              const record = await readdressOwned(req, caller, current, input.baseURL)
+              refresh()
+              json(res, { provider: providerView(record) })
+              return true
+            }
+            if (input.confirmOrigin) throw ownedLocked()
+          }
           // A service added from an offer keeps the offer's protocol, and moves only to where the offer listens now.
           const checkOffer = async (record: ProviderRecord) => {
-            if (!record.offer) return
+            if (!record.offer || record.offer.owned) return
             if (input.kind !== undefined && input.kind !== record.kind)
               throw new AppError(409, 'provider-offer-owned', '插件提供的模型服务不能改协议。')
             if (input.baseURL !== undefined && input.baseURL !== record.baseURL)
@@ -13204,8 +13773,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         if (method === 'DELETE' && !providerMatch[2]) {
           requireScope(caller, 'admin')
+          if (effectiveProvider(id)?.offer?.owned) throw ownedLocked()
           await serial(caller, 'admin', async () => {
             const current = effectiveProvider(id)
+            if (current?.offer?.owned) throw ownedLocked()
             if (current?.apiKey)
               await audited(
                 { action: 'provider.secret.cleared', actor: actorOf(caller), target: id, detail: { providerId: id, reason: 'deleted' } },
@@ -13233,9 +13804,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const record = effectiveProvider(input.providerId)
           if (!record) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
           const token = input.baseURL === record.baseURL ? tokenFor(pluginServices, record) : undefined
-          if (token) {
+          if (token !== undefined || record.offer?.owned) {
             assertOfferUsable(record)
-            apiKey = token
+            if (input.baseURL !== record.baseURL)
+              throw new AppError(409, 'key-origin-mismatch', '插件提供的模型服务只在它确认过的地址上检查。')
+            apiKey = token ?? recordKey(record)
             fetch = providerFetchFor(input.baseURL)
           } else if (record.apiKey) {
             assertOfferUsable(record)
@@ -13883,6 +14456,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'admin')
         const current = config.settings().agents.find(agent => agent.id === id)
         if (!current) throw new AppError(404, 'agent-not-found', '找不到该 Agent')
+        // A plugin's own Harness runs what its apply confirmed: only its name and switch are the person's here.
+        if (
+          current.offer?.owned
+          && ((input.command !== undefined && input.command !== current.command)
+            || (input.args !== undefined && canonicalJson(input.args) !== canonicalJson(current.args))
+            || (input.env !== undefined && Object.keys(input.env).length > 0)
+            || (input.presetId !== undefined && input.presetId !== current.presetId))
+        )
+          throw agentOwned()
         if (CURSOR_ACCOUNT_ID.test(id) && input.presetId !== undefined && input.presetId !== current.presetId)
           throw new AppError(400, 'agent-account-command', '这个账号必须沿用 Cursor 预设')
         const env = { ...current.env }
@@ -13956,6 +14538,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // `directory=remove`: also remove the account directory Latch made, for good. From this computer only.
         const removeDirectory = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('directory') === 'remove'
         if (removeDirectory) requireLocal(caller)
+        if (config.settings().agents.find(agent => agent.id === id)?.offer?.owned) throw agentOwned()
         const directory = await serial(caller, 'admin', () => deleteAgent(caller, id, res, removeDirectory))
         refresh()
         json(res, { deleted: true, ...(directory ? { directory } : {}) })
@@ -14925,6 +15508,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       json(res, { error: 'internal-error', message: '操作未完成，请刷新确认状态后重试' }, 500)
     }
 
+    // Once the harness hub and every plugin are up, before anyone is served: what installed plugins wired follows their
+    // applied snapshots, also what changed while the Host was stopped.
+    for (const id of new Set([
+      ...pluginAssets.list().map(record => record.id),
+      ...config.providers().flatMap(record => (record.offer?.owned ? [record.offer.pluginId] : [])),
+      ...config.settings().agents.flatMap(agent => (agent.offer?.owned ? [agent.offer.pluginId] : [])),
+    ]))
+      await settleWiring(id, true).catch(error => log(`插件 ${id} 提供的服务没有接好：${errorText(error)}`))
+    wiringReady = true
+    // A plugin published again (its settings saved: a key filled in, a port changed): its records are looked at again.
+    registry.watch(id => {
+      if (settingsAssets?.has(id) && settingsAssets.get(id).wiring) void settleWiring(id).catch(() => {})
+    })
     listeners = await startListeners({
       hostId,
       socketPath: runtime.socketPath,

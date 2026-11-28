@@ -86,6 +86,7 @@ const COPY = defineCopy(
     running: '运行中',
     notRunning: '未运行',
     moved: '地址变了',
+    ownedBy: (plugin: string) => `由 ${plugin} 提供`,
     add: '添加',
     updateAddress: '更新地址',
     addOffer: (name: string) => `添加 ${name}`,
@@ -134,6 +135,7 @@ const COPY = defineCopy(
     running: 'Running',
     notRunning: 'Not running',
     moved: 'Address changed',
+    ownedBy: (plugin: string) => `From ${plugin}`,
     add: 'Add',
     updateAddress: 'Update address',
     addOffer: (name: string) => `Add ${name}`,
@@ -462,7 +464,8 @@ export function ProvidersSection({
   const followOffer = (provider: SupportedProvider, offer: ModelServiceOfferInfo) => {
     if (!offer.baseURL) return
     setMoveError('')
-    if (provider.hasKey || offer.requiresKey) setMoving({ provider, baseURL: offer.baseURL })
+    // A plugin's own service takes its key from the plugin's settings: nothing to type again.
+    if (!provider.offer?.owned && (provider.hasKey || offer.requiresKey)) setMoving({ provider, baseURL: offer.baseURL })
     else void moveTo(provider, offer.baseURL).then(setMoveError)
   }
   const pluginName = (provider: ProviderSettings) =>
@@ -545,7 +548,11 @@ export function ProvidersSection({
                       <span className="settings-row-note">{COPY.local}</span>
                     )}
                     {defaultProvider === provider.id && <span className="settings-row-note">{COPY.default}</span>}
-                    {pluginName(provider) && <span className="settings-row-note">{pluginName(provider)}</span>}
+                    {pluginName(provider) && (
+                      <span className="settings-row-note">
+                        {provider.offer?.owned ? COPY.ownedBy(pluginName(provider)!) : pluginName(provider)}
+                      </span>
+                    )}
                   </span>
                 }
                 description={COPY.models(providerKindLabels[provider.kind], provider.models.length)}
@@ -588,15 +595,19 @@ export function ProvidersSection({
                                 setSelection({ kind: 'provider', id: provider.id })
                               },
                             },
-                            {
-                              id: 'key',
-                              label: COPY.updateKeyEllipsis,
-                              icon: KeyRound,
-                              ...(keyBlocked === undefined ? {} : { disabledReason: keyBlocked }),
-                              onSelect: () => {
-                                setKeyFor(provider)
-                              },
-                            },
+                            ...(provider.offer?.owned
+                              ? []
+                              : [
+                                  {
+                                    id: 'key',
+                                    label: COPY.updateKeyEllipsis,
+                                    icon: KeyRound,
+                                    ...(keyBlocked === undefined ? {} : { disabledReason: keyBlocked }),
+                                    onSelect: () => {
+                                      setKeyFor(provider)
+                                    },
+                                  },
+                                ]),
                             {
                               id: 'models',
                               label: COPY.refreshModels,
@@ -607,20 +618,24 @@ export function ProvidersSection({
                             },
                           ],
                         },
-                        {
-                          id: 'danger',
-                          items: [
-                            {
-                              id: 'remove',
-                              label: COPY.removeEllipsis,
-                              icon: TrashGlyph,
-                              danger: true,
-                              onSelect: () => {
-                                setRemoving(provider)
+                        ...(provider.offer?.owned
+                          ? []
+                          : [
+                              {
+                                id: 'danger',
+                                items: [
+                                  {
+                                    id: 'remove',
+                                    label: COPY.removeEllipsis,
+                                    icon: TrashGlyph,
+                                    danger: true,
+                                    onSelect: () => {
+                                      setRemoving(provider)
+                                    },
+                                  },
+                                ],
                               },
-                            },
-                          ],
-                        },
+                            ]),
                       ]}
                       trigger={moreButton(COPY.actions(provider.name))}
                     />

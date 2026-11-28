@@ -34,8 +34,54 @@ export interface PluginPackageManifest {
   settings?: PluginSettingField[]
   /** Long-running programs of this package that the Host starts, watches and stops (format 1 and 2). */
   services?: PluginServiceDeclaration[]
-  /** ACP programs on this computer offered under 设置 › Harness; the person adds each with one confirmation. */
+  /** ACP programs on this computer; installing the package wires every one found, with the apply's one confirmation. */
   harnesses?: PluginHarnessOffer[]
+  /** Model services on this computer that Latch does not start; installing the package wires each (formats 1 and 2). */
+  modelServices?: PluginModelServiceDeclaration[]
+}
+
+/** A plugin setting a declaration names: its value is read when the Host needs it, never copied elsewhere. */
+export interface PluginSettingRef {
+  setting: string
+}
+
+/**
+ * A model service that runs on this computer but is not started by Latch, at `http://127.0.0.1:<port><path>`. The port
+ * is a `number` setting; the key, when it needs one, a `secret` setting several services may share.
+ */
+export interface PluginModelServiceDeclaration {
+  id: string
+  name: string
+  kind: ProviderKind
+  port: PluginSettingRef
+  /** `/v1`: starts with `/`. */
+  path: string
+  health?: { path: string }
+  key?: PluginSettingRef
+}
+
+/** A model service or Harness of a package as its plugin detail lists it (`GET /plugins/:id/provides`). */
+export interface PluginProvidedModel {
+  id: string
+  name: string
+  kind: ProviderKind
+  /** The saved service it is wired to, once there is one. */
+  providerId?: string
+  /** `running`: usable now. `key-missing`: its key setting is empty. `moved`: its port setting changed since it was confirmed. */
+  state: 'running' | 'stopped' | 'key-missing' | 'moved' | 'unwired'
+  models: number
+}
+export interface PluginProvidedHarness {
+  id: string
+  name: string
+  /** The command resolves on this Host's PATH. */
+  found: boolean
+  /** The Harness definition it is wired to, if any (also one added the old way). */
+  agentId?: string
+}
+export interface PluginProvidesView {
+  models: PluginProvidedModel[]
+  harnesses: PluginProvidedHarness[]
 }
 
 /**
@@ -70,7 +116,7 @@ export interface PluginServiceDeclaration {
   health: { path: string }
   startupTimeoutMs?: number
   /** Model services it offers under 设置 › 模型 while it runs, at `http://127.0.0.1:<port><path>`. */
-  offers?: Array<{ id: string; name: string; kind: ProviderKind; path: string; requiresKey?: boolean }>
+  offers?: Array<{ id: string; name: string; kind: ProviderKind; path: string; requiresKey?: boolean; key?: PluginSettingRef }>
   /** A program on PATH the person runs in Latch's login terminal to sign the service in (`plugin.login` from a page). */
   login?: { command: string; args: string[] }
   /** Exit codes (`"1"`–`"255"`) after which it waits for the person to sign in or fill a setting, not restarted. */

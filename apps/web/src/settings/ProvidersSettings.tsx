@@ -147,6 +147,7 @@ const COPY = defineCopy(
     keyBeforeFetch: '填写密钥后才能获取模型',
     removeKey: '移除密钥',
     deleteService: '删除服务',
+    ownedBy: (plugin: string) => `由 ${plugin} 提供`,
     delete: '删除',
     renameService: '重命名服务',
     changeAddress: '修改地址',
@@ -251,6 +252,7 @@ const COPY = defineCopy(
     keyBeforeFetch: 'Add a key to fetch models',
     removeKey: 'Remove key',
     deleteService: 'Delete service',
+    ownedBy: (plugin: string) => `From ${plugin}`,
     delete: 'Delete',
     renameService: 'Rename service',
     changeAddress: 'Change address',
@@ -1509,6 +1511,8 @@ export function ProviderPage({
   const preset = data.presets.find(item => item.id === provider.presetId)
   const requiresKey = preset?.requiresKey ?? false
   const protocols = protocolChoices(preset, provider.kind)
+  // Wired when its plugin was installed: its address, protocol and key are the plugin's, and it goes with the plugin.
+  const owned = provider.offer?.owned === true
   const declaresThinking = Object.values(provider.modelCapabilities ?? {}).some(capabilities => capabilities.thinking?.length)
   const presenter = trackedPresenter(setWaiting)
   const probe = useProbe(async () => {
@@ -1673,22 +1677,25 @@ export function ProviderPage({
             })
           }}
         />
+        {owned && <SettingsRow title={COPY.ownedBy(provider.offer!.pluginName ?? provider.offer!.pluginId)} />}
         <SettingsRow
           title={SERVICE_FORM.address}
           description={<MiddleEllipsis text={provider.baseURL} className="settings-mono" />}
           trailing={
-            <Button
-              variant="ghost"
-              disabled={busy || targetBlocked !== undefined}
-              tooltip={targetBlocked}
-              onClick={() => {
-                setDialog('address')
-              }}>
-              {COPY.change}
-            </Button>
+            !owned && (
+              <Button
+                variant="ghost"
+                disabled={busy || targetBlocked !== undefined}
+                tooltip={targetBlocked}
+                onClick={() => {
+                  setDialog('address')
+                }}>
+                {COPY.change}
+              </Button>
+            )
           }
         />
-        {protocols.length > 1 && (
+        {protocols.length > 1 && !owned && (
           <SettingsRow
             title={COPY.protocol}
             description={declaresThinking ? COPY.clearsThinking : undefined}
@@ -1785,28 +1792,30 @@ export function ProviderPage({
           {checkFailure.text}
         </InlineNotice>
       )}
-      <SettingsGroup
-        title={COPY.key}
-        caption={keyCaption}
-        captionIcon="lock"
-        note={keyEditable ? <NoteLine icon={LockGlyph} brief={PROVIDER_COPY.keyHeld} /> : undefined}>
-        <SettingsRow
-          leading={<IconTile icon={provider.hasKey ? KeyRound : LockGlyph} />}
-          title={provider.hasKey ? COPY.savedKey : COPY.notSet}
-          description={provider.hasKey && scope ? COPY.sentTo(scope) : requiresKey ? COPY.keyRequired : COPY.localKey}
-          trailing={
-            keyEditable ? (
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  setDialog('key')
-                }}>
-                {provider.hasKey ? COPY.replace : COPY.setKeyEllipsis}
-              </Button>
-            ) : undefined
-          }
-        />
-      </SettingsGroup>
+      {!owned && (
+        <SettingsGroup
+          title={COPY.key}
+          caption={keyCaption}
+          captionIcon="lock"
+          note={keyEditable ? <NoteLine icon={LockGlyph} brief={PROVIDER_COPY.keyHeld} /> : undefined}>
+          <SettingsRow
+            leading={<IconTile icon={provider.hasKey ? KeyRound : LockGlyph} />}
+            title={provider.hasKey ? COPY.savedKey : COPY.notSet}
+            description={provider.hasKey && scope ? COPY.sentTo(scope) : requiresKey ? COPY.keyRequired : COPY.localKey}
+            trailing={
+              keyEditable ? (
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    setDialog('key')
+                  }}>
+                  {provider.hasKey ? COPY.replace : COPY.setKeyEllipsis}
+                </Button>
+              ) : undefined
+            }
+          />
+        </SettingsGroup>
+      )}
       <ModelsGroups
         modelCapabilities={provider.modelCapabilities}
         onVision={
@@ -1893,19 +1902,21 @@ export function ProviderPage({
             }
           />
         )}
-        <SettingsRow
-          title={COPY.deleteService}
-          trailing={
-            <Button
-              variant="danger"
-              disabled={busy}
-              onClick={() => {
-                setConfirm('delete')
-              }}>
-              {COPY.delete}
-            </Button>
-          }
-        />
+        {!owned && (
+          <SettingsRow
+            title={COPY.deleteService}
+            trailing={
+              <Button
+                variant="danger"
+                disabled={busy}
+                onClick={() => {
+                  setConfirm('delete')
+                }}>
+                {COPY.delete}
+              </Button>
+            }
+          />
+        )}
       </SettingsGroup>
       <FieldDialog
         open={dialog === 'name'}

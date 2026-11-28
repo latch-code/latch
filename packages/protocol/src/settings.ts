@@ -300,6 +300,8 @@ export interface UnusableProvider {
 export interface ModelServiceOfferRef {
   pluginId: string
   id: string
+  /** Wired when its plugin was installed: the plugin owns it, and it goes with the plugin. */
+  owned?: true
 }
 
 export type ModelServiceOfferState = 'running' | 'stopped' | 'invalid'
@@ -355,8 +357,8 @@ export interface ProviderSettings {
   /** The most requests this service is given at a time; absent, only the Host's own limit applies. */
   maxConcurrent?: number
   health?: ServiceHealth
-  /** The plugin offer it was added from. */
-  offer?: ModelServiceOfferRef
+  /** The plugin offer it was added from; `pluginName` while that plugin is installed. */
+  offer?: ModelServiceOfferRef & { pluginName?: string }
 }
 
 export interface PluginInfo {

@@ -22,6 +22,7 @@ import { CreatorPluginReview } from './CreatorPluginReview.tsx'
 import { PluginSettingsGroup } from './PluginSettingsGroup.tsx'
 import { PluginSettingsPage } from '../plugin-pages/PluginSettingsPage.tsx'
 import { appRef, settingsPage } from '../plugin-pages/model.ts'
+import { PluginProvidesGroup } from './PluginProvidesGroup.tsx'
 import { PluginServicesGroup } from './PluginServicesGroup.tsx'
 import { isPluginPackageReview, PluginSourceText } from './PluginMutationReview.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -640,6 +641,9 @@ export function PluginsSettings({
       options={
         access.admin && (
           <>
+            {selected.plugin && (
+              <PluginProvidesGroup key={`provides:${selected.plugin.id}`} pluginId={selected.plugin.id} revision={snapshot.revision} />
+            )}
             {selected.plugin?.settings && (
               <PluginSettingsGroup
                 key={selected.plugin.id}

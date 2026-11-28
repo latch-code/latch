@@ -49,8 +49,11 @@ export interface ProviderRecord {
   fallbacks?: Record<string, ModelFallback[]>
   /** The most requests the Host gives this service at a time; absent, only the Host's own limit applies. */
   maxConcurrent?: number
-  /** The plugin offer it was added from; set only by the Host. It is used only while the offer runs at `baseURL`. */
-  offer?: { pluginId: string; id: string }
+  /**
+   * The plugin offer it was added from; set only by the Host. It is used only while the offer runs at `baseURL`. `owned`:
+   * wired when the plugin was installed (plugin-wiring.ts); it never holds a key and goes with the plugin.
+   */
+  offer?: { pluginId: string; id: string; owned?: true }
 }
 
 export interface ProviderAddition {
@@ -264,19 +267,27 @@ const providerSchema = z
     keyPath: keyPath.optional(),
     enabled: z.boolean(),
     modelCapabilities: z.record(modelId, modelCapabilitiesSchema).optional(),
-    models: z.array(modelId).min(1, '至少需要一个模型').max(1000, '模型数量过多'),
-    defaultModel: modelId,
+    // Empty only for a plugin-owned service whose models are not listed yet (then without a default model).
+    models: z.array(modelId).max(1000, '模型数量过多'),
+    defaultModel: modelId.or(z.literal('')),
     fallbacks: z
       .record(modelId, z.array(z.object({ providerId: id('服务标识'), model: modelId })).max(MAX_MODEL_FALLBACKS, '备选过多'))
       .optional(),
     maxConcurrent: z.number().int().min(1).max(MAX_SERVICE_CONCURRENCY).optional(),
-    offer: z.strictObject({ pluginId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u), id: id('服务标识') }).optional(),
+    offer: z
+      .strictObject({ pluginId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u), id: id('服务标识'), owned: z.literal(true).optional() })
+      .optional(),
   })
   .superRefine((value, context) => {
     if (new Set(value.models).size !== value.models.length)
       context.addIssue({ code: 'custom', path: ['models'], message: '模型 ID 不能重复' })
-    if (!value.models.includes(value.defaultModel))
+    if (!value.models.length && !(value.offer?.owned && value.defaultModel === ''))
+      context.addIssue({ code: 'custom', path: ['models'], message: '至少需要一个模型' })
+    else if (value.models.length && !value.models.includes(value.defaultModel))
       context.addIssue({ code: 'custom', path: ['defaultModel'], message: '默认模型必须在模型列表中' })
+    // Its key is the plugin's secret setting, read when it is called: never one in this file.
+    if (value.offer?.owned && (value.apiKey || value.keyOrigin || value.keyPath !== undefined))
+      context.addIssue({ code: 'custom', path: ['apiKey'], message: '插件提供的模型服务不保存密钥' })
   })
 /** As stored before key origins and paths existed; `open` back-fills them. */
 const storedProvidersSchema = z
@@ -418,7 +429,11 @@ const agentSchema = z.object({
     .optional(),
   routeKept: z.literal(true).optional(),
   offer: z
-    .strictObject({ pluginId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u), id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u) })
+    .strictObject({
+      pluginId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u),
+      id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u),
+      owned: z.literal(true).optional(),
+    })
     .optional(),
   login: z
     .strictObject({
