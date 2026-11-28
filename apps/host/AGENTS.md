@@ -15,7 +15,7 @@
 - 请求来源只信 `ListenerContext`。
 - 授权与执行先审计，失败即拒绝；撤销、拒绝、取消、删除与收紧照常（永久删 Agent 家除外），响应带 `x-latch-audit: failed`。审计 detail 只含 ID、哈希、枚举、布尔、计数。
 - 审计前后复核附言的 `run` 与私有权限。
-- 出站经注入的 `fetch` 和策略，限预置、已确认或固定的地址；密钥限绑定的源和路径，更新前与锁内复核所见目标（`test/providers.test.ts`）。
+- 出站经注入的 `fetch` 和策略，限预置、已确认（含插件接线）或固定的地址；密钥限绑定的源和路径，更新前与锁内复核所见目标（`test/providers.test.ts`）。
 - Standard 由 `classifyStandardCall` 分级；`requiresApproval` 不能降级，未列工具（含插件工具）、异常或未知值均按 R2（`test/risk.test.ts`）。
 - 插件目录只用 `@latch/sdk`、`@latch/protocol`、本目录与种类目录下的共用文件，不导入 Host 或其他插件目录；只有 `standard` 用 `@latch/core`（`.oxlintrc.json`）。
 - 数据面板调用与返回前核对会话当前读取权限（`test/ui-panels.test.ts`）。
