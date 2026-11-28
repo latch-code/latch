@@ -966,6 +966,47 @@ describe('a team of sessions, in the page', () => {
     await noHorizontalOverflow(page)
   }, 240_000)
 
+  it('marks a member whose agent wrote a blocker, and turns notes between members on from the card’s menu', async () => {
+    const id = await lead('成员说明')
+    const team = await startTeam(id, {
+      tasks: [
+        { title: '定接口', prompt: 'echo 先看接口。', harnessId: 'alpha' },
+        { title: '接调用', prompt: 'echo 再看调用。', harnessId: 'beta' },
+      ],
+    })
+    await teamIn(team.id, 'returned')
+    await settled(id)
+    // A member's agent writes a blocker through its skills server in a later round.
+    const blocker = JSON.stringify({ kind: 'blocker', text: '等带队定下接口的返回类型' })
+    await owner.json(`teams/${team.id}/rounds`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), sends: [{ itemId: team.members[0]!.itemId, prompt: `mcp latch-skills team_note ${blocker}` }] },
+    })
+    const done = await teamIn(team.id, 'returned')
+    expect(done.notes).toEqual([expect.objectContaining({ kind: 'blocker', text: '等带队定下接口的返回类型' })])
+    await settled(id)
+    await open('成员说明')
+    await card(team.id).waitFor()
+    const mark = card(team.id).locator('.team-member').nth(0).locator('.team-blocker')
+    await poll(() => mark.innerText()).toBe('需要决定')
+    expect(await mark.getAttribute('title')).toBe('等带队定下接口的返回类型')
+    expect(await card(team.id).locator('.team-member').nth(1).locator('.team-blocker').count()).toBe(0)
+    // The switch is in the card's menu, off until the person turns it on.
+    await card(team.id).getByRole('button', { name: '更多操作', exact: true }).click()
+    const item = page.getByRole('menuitem', { name: /成员之间互通说明/u })
+    await poll(() => item.innerText()).toContain('关')
+    await item.click()
+    await poll(async () => (await teamOf(team.id)).notesShared).toBe(true)
+    await shots('notes', '成员说明', async view => {
+      const graph = view.locator(`.team-card[data-team="${team.id}"]`)
+      await graph.locator('.team-blocker').waitFor()
+      await graph.evaluate(node => node.scrollIntoView({ block: 'center' }))
+    })
+    await card(team.id).getByRole('button', { name: '更多操作', exact: true }).click()
+    await poll(() => page.getByRole('menuitem', { name: /成员之间互通说明/u }).innerText()).toContain('开')
+    await page.keyboard.press('Escape')
+  }, 120_000)
+
   it('starts from the home 团队 panel with mandatory lead selection, acceptance criteria, and inline split card', async () => {
     await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).first().click()
     const modeBtn = page.getByRole('button', { name: /^模式：/u }).filter({ visible: true })

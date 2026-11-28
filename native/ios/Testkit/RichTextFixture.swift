@@ -78,6 +78,13 @@ func phoneTeamGraphFixture(_ input: Data) throws -> [String: Any] {
     let teams = vectors["teams"].array
     func value(_ text: String?) -> Any { text.map { $0 as Any } ?? NSNull() }
     func describe(_ card: PhoneTeamGraph.Card) -> [String: Any] {
+        var described = describeCard(card)
+        if card.notesShared { described["notesShared"] = true }
+        let blockers = card.members.compactMap(\.blocker)
+        if !blockers.isEmpty { described["blockers"] = blockers }
+        return described
+    }
+    func describeCard(_ card: PhoneTeamGraph.Card) -> [String: Any] {
         ["id": card.id, "title": card.title, "count": card.count, "round": value(card.roundWords), "by": value(card.byWords),
          "end": card.endWords, "endCount": value(card.endCount), "endWire": card.endWire.rawValue, "kept": value(card.kept),
          "returned": value(card.returnedMessageId), "dispatch": card.dispatch,
@@ -124,6 +131,7 @@ func phoneTeamGraphFixture(_ input: Data) throws -> [String: Any] {
             inspect { try PhoneTeamControl.setDispatch(validTeam, enabled: true) },
             inspect { try PhoneTeamControl.setAcceptance(validTeam, acceptance: "  跑通全量测试  ") },
             inspect { try PhoneTeamControl.setAcceptance(validTeam, acceptance: "   ") },
+            inspect { try PhoneTeamControl.setNotesShared(validTeam, enabled: true) },
             inspect { try PhoneTeamControl.holdAll(validTeam) },
             inspect { try PhoneTeamControl.resumeAll(validTeam, prompts: [(validItem, "先查日志")]) },
             inspect { try PhoneTeamControl.sendRound(validTeam, itemId: validItem, prompt: "再核对一遍") },

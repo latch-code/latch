@@ -21,6 +21,7 @@ import {
   leadTeamOf,
   memberChoices,
   useDispatchSwitch,
+  useNotesSwitch,
   useTeamAcceptance,
   useTeamAddMembers,
   useTeamHold,
@@ -164,7 +165,11 @@ export function TeamHeadMenu({
   onEditAcceptance: () => void
 }): ReactNode {
   const { status, stop } = useTeamStop(team.id, page.refresh)
-  if (!page.canStop || !teamOpen(team) || team.state === 'stopping') return null
+  const notes = useNotesSwitch(team.id, page.refresh)
+  // A team whose results went back may have another round: its notes switch stays; acceptance and ending need it open.
+  if (!page.canStop || team.state === 'kept' || team.state === 'stopping') return null
+  const open = teamOpen(team)
+  const shared = notes.sending ?? team.notesShared === true
   return (
     <Menu
       label={TEAM_COPY.moreActions}
@@ -173,22 +178,42 @@ export function TeamHeadMenu({
         {
           id: 'team',
           items: [
+            ...(open
+              ? [
+                  {
+                    id: 'acceptance',
+                    label: TEAM_COPY.acceptance,
+                    onSelect: onEditAcceptance,
+                  },
+                ]
+              : []),
             {
-              id: 'acceptance',
-              label: TEAM_COPY.acceptance,
-              onSelect: onEditAcceptance,
-            },
-            {
-              id: 'stop',
-              label: status.state === 'sending' ? TEAM_COPY.endStopping : TEAM_COPY.stop,
-              danger: true,
-              ...(status.state === 'sending' ? { disabledReason: TEAM_COPY.endStopping } : {}),
+              id: 'notes',
+              label: TEAM_COPY.notesShared,
+              // An action menu draws no check: the state is the row's meta, read out with it.
+              meta: <span className="team-menu-state">{shared ? TEAM_COPY.switchOn : TEAM_COPY.switchOff}</span>,
+              ...(notes.sending !== undefined ? { disabledReason: TEAM_COPY.notesShared } : {}),
               onSelect: () => {
-                void stop().then(reason => {
+                void notes.change(!shared).then(reason => {
                   if (reason) page.onError(reason)
                 })
               },
             },
+            ...(open
+              ? [
+                  {
+                    id: 'stop',
+                    label: status.state === 'sending' ? TEAM_COPY.endStopping : TEAM_COPY.stop,
+                    danger: true,
+                    ...(status.state === 'sending' ? { disabledReason: TEAM_COPY.endStopping } : {}),
+                    onSelect: () => {
+                      void stop().then(reason => {
+                        if (reason) page.onError(reason)
+                      })
+                    },
+                  },
+                ]
+              : []),
           ],
         },
       ]}

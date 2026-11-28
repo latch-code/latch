@@ -37,7 +37,7 @@ public struct PhoneTeamRoundReceipt: Codable, Equatable, Sendable {
  */
 public struct PhoneTeamControl: Equatable, Sendable {
     public enum Action: String, Equatable, Sendable {
-        case stopTeam, dispatch, acceptance, holdAll, resumeAll, round
+        case stopTeam, dispatch, acceptance, notesShared, holdAll, resumeAll, round
         case addMember, stopMember, continueMember, steerMember, releaseMember, startMember
     }
     public enum Delivery: String, Equatable, Sendable {
@@ -66,6 +66,7 @@ public struct PhoneTeamControl: Equatable, Sendable {
         if parts.count == 4, write.method == "PATCH" {
             if body.object["agentDispatch"] != nil { action = .dispatch }
             else if body.object["acceptance"] != nil { action = .acceptance }
+            else if body.object["notesShared"] != nil { action = .notesShared }
             else { return nil }
             return
         }
@@ -104,6 +105,7 @@ public struct PhoneTeamControl: Equatable, Sendable {
         case .stopTeam: "结束团队的结果待确认"
         case .dispatch: "派活开关的结果待确认"
         case .acceptance: "验收要求的结果待确认"
+        case .notesShared: "互通说明开关的结果待确认"
         case .holdAll, .stopMember: "停下成员的结果待确认"
         case .resumeAll, .continueMember: "继续成员的结果待确认"
         case .round: "派给团队成员的结果待确认"
@@ -122,6 +124,12 @@ public struct PhoneTeamControl: Equatable, Sendable {
     public static func setDispatch(_ team: String, enabled: Bool) throws -> NativePendingWrite {
         guard validTeam(team) else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .patch, path: "/link/api/teams/\(team)", fields: ["agentDispatch": .bool(enabled)])
+    }
+
+    /** 「成员之间互通说明」: members' notes reach the members they concern, or only go back to the lead. */
+    public static func setNotesShared(_ team: String, enabled: Bool) throws -> NativePendingWrite {
+        guard validTeam(team) else { throw NativeFailure.invalidRecord }
+        return try NativePendingWrite(method: .patch, path: "/link/api/teams/\(team)", fields: ["notesShared": .bool(enabled)])
     }
 
     public static func setAcceptance(_ team: String, acceptance: String?) throws -> NativePendingWrite {

@@ -59,6 +59,8 @@ public enum PhoneTeamGraph {
         public let holding: Bool
         /** The members (`itemId`) it waits for. */
         public let after: [String]
+        /** What its agent wrote it is stuck on in its current turn (`team_note`, kind `blocker`): for the person. */
+        public var blocker: String? = nil
         /** When it started, for its clock while it runs. */
         public let startedAt: String?
         public let wire: Wire
@@ -75,9 +77,11 @@ public enum PhoneTeamGraph {
         public var canRelease: Bool { held }
 
         func with(line: String, holding: Bool) -> Member {
-            Member(itemId: itemId, sessionId: sessionId, name: name, title: title, harnessId: harnessId, state: state, held: held,
-                   stopAfterTurn: stopAfterTurn, prompt: prompt, mode: mode, diff: diff, line: line, refused: refused, holding: holding,
-                   after: after, startedAt: startedAt, wire: wire)
+            var copy = Member(itemId: itemId, sessionId: sessionId, name: name, title: title, harnessId: harnessId, state: state, held: held,
+                              stopAfterTurn: stopAfterTurn, prompt: prompt, mode: mode, diff: diff, line: line, refused: refused, holding: holding,
+                              after: after, startedAt: startedAt, wire: wire)
+            copy.blocker = blocker
+            return copy
         }
     }
 
@@ -101,6 +105,8 @@ public enum PhoneTeamGraph {
         public let endWire: Wire
         /** The person lets the lead's agent send work to the members; said only on the session's newest team. */
         public let dispatch: Bool
+        /** The person lets members' notes reach the members they concern (`notesShared`). */
+        public var notesShared: Bool = false
 
         public var title: String { goal ?? "团队分工" }
         public var count: String { "\(members.count) 个成员" }
@@ -159,20 +165,33 @@ public enum PhoneTeamGraph {
 
     public static func card(_ team: NativeJSON, newest: Bool) -> Card? {
         guard let id = team["id"].string else { return nil }
-        let members = waits(team["members"].array.compactMap(member))
+        let round = team["rounds"].array.last?["round"].integer.map(Int.init) ?? 1
+        let notes = team["notes"].array
+        let members = waits(team["members"].array.compactMap(member)).map { one -> Member in
+            // A blocker its agent wrote in its current turn, shown until its next turn starts.
+            var copy = one
+            copy.blocker = notes.last(where: { note in
+                note["itemId"].string == one.itemId && note["kind"].string == "blocker"
+                    && (note["round"].integer.map(Int.init) ?? 1) == round
+                    && (one.startedAt == nil || (note["at"].string ?? "") >= one.startedAt!)
+            })?["text"].string
+            return copy
+        }
         let rounds = team["rounds"].array
         let latest = rounds.count > 1 ? rounds.last : nil
         let goal = team["goal"].string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         let acceptance = team["acceptance"].string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         let state = team["state"].string ?? "running"
         let held = members.contains(where: \.held)
-        return Card(
+        var card = Card(
             id: id, state: state, newest: newest, goal: goal, acceptance: acceptance, members: members,
             round: latest.map { $0["round"].integer.map(Int.init) ?? rounds.count },
             byAgent: latest?["by"].string == "agent", end: end(state: state, members: members.map(\.state), held: held),
             ended: members.filter { !atWork($0.state) && !$0.queued }.count, returnedMessageId: state == "returned" ? team["returnedMessageId"].string : nil,
             kept: state == "kept" ? keptWords(team["kept"].string) : nil, endWire: endWire(state),
             dispatch: newest && team["agentDispatch"].bool)
+        card.notesShared = team["notesShared"].bool
+        return card
     }
 
     private static func member(_ member: NativeJSON) -> Member? {

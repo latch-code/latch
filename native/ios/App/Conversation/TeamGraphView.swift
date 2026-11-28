@@ -149,6 +149,12 @@ struct TeamGraphView: View {
                             Button { editingAcceptance = true } label: {
                                 Label("验收要求", systemImage: "checklist")
                             }
+                            Button {
+                                let id = card.id, next = !card.notesShared
+                                Task { await model.performTeamControl { try PhoneTeamControl.setNotesShared(id, enabled: next) } }
+                            } label: {
+                                Label("成员之间互通说明", systemImage: card.notesShared ? "checkmark" : "arrow.left.arrow.right")
+                            }
                         }
                         if card.canStopTeam {
                             Divider()
@@ -376,7 +382,11 @@ private struct MemberPill: View {
                 }
                 if let trailingMenu { trailingMenu }
             }
-            if let line = member.line {
+            if let blocker = member.blocker {
+                Text("需要决定：" + PhoneConversation.visible(blocker)).font(.system(size: 13))
+                    .foregroundStyle(PhoneTheme.amber).lineLimit(1)
+                    .padding(.leading, 24)
+            } else if let line = member.line {
                 Text(PhoneConversation.visible(line)).font(.system(size: 13))
                     .foregroundStyle(member.refused ? PhoneTheme.red.opacity(0.85) : member.holding ? PhoneTheme.amber : PhoneTheme.muted).lineLimit(1)
                     .padding(.leading, 24)

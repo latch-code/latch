@@ -16,6 +16,7 @@ import {
 } from '../teams.ts'
 import type { ChangeRoutes } from './changes.ts'
 import type { DeviceCaller, RouteContext } from './registry.ts'
+import type { TeamNotes } from './team-notes.ts'
 import type { TeamRouteDeps } from './teams.ts'
 import type { WorkItemRoutes } from './work-items.ts'
 
@@ -26,6 +27,8 @@ export interface TeamQueueEnv {
   changes?: Pick<ChangeRoutes, 'sessionFiles'>
   published: (team: TeamRecord | undefined, sessionIds?: readonly string[]) => void
   sweep: () => void
+  /** Members' notes written before it started that concern it: its first turn carries them. */
+  notes: Pick<TeamNotes, 'pending'>
 }
 
 /** How a queued member is started: by the Host once those it waits for are done, or by a person's 「现在开始」. */
@@ -271,6 +274,7 @@ export function createTeamQueue(env: TeamQueueEnv) {
       const index = team.members.findIndex(one => one.itemId === itemId)
       const brief = teamMemberBrief(team, index, deps.harnessName, { ownTree })
       const handoff = handed.length ? predecessorHandoff(handed, branch ? { branch } : {}) : ''
+      const notes = env.notes.pending(store.get(teamId) ?? team, itemId)
       const prompt = (how.by === 'person' ? how.prompt : undefined) ?? member.prompt
       const started = await itemRoutes.startItem(
         how.by === 'person' ? how.req : undefined,
@@ -291,12 +295,14 @@ export function createTeamQueue(env: TeamQueueEnv) {
         {
           withoutPrivateContext: !leadPrivate,
           ...(leadPrivate ? { privateFrom: `team:${lead}` } : {}),
-          // The conclusions are other agents' words: its context holds outside content from its first turn.
-          outsideStart: hub.outsideStartOf(lead) || handed.some(source => source.result !== undefined),
-          turnGuide: handoff ? `${brief}\n\n${handoff}` : brief,
+          // The conclusions and notes are other agents' words: its context holds outside content from its first turn.
+          outsideStart: hub.outsideStartOf(lead) || handed.some(source => source.result !== undefined) || notes !== undefined,
+          turnGuide: [brief, handoff, notes?.guide].filter(Boolean).join('\n\n'),
+          teamMember: true,
         },
       )
       await running(teamId, itemId, started.sessionId)
+      await notes?.done()
     } catch (error) {
       const made = items.get(itemId)?.sessionIds.at(-1)
       if (made) return running(teamId, itemId, made)

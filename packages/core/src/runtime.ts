@@ -27,7 +27,11 @@ import {
   LIST_MEMBERS_TOOL,
   SEND_TO_MEMBERS_GUIDE,
   SEND_TO_MEMBERS_TOOL,
+  TEAM_CONTRACT_GUIDE,
+  TEAM_CONTRACT_TOOL,
   TEAM_LIMITS,
+  TEAM_NOTE_GUIDE,
+  TEAM_NOTE_TOOL,
   WORK_PROPOSAL_LIMITS,
 } from '@latch/protocol'
 import type {
@@ -222,6 +226,12 @@ export interface RuntimeOptions {
    */
   teamRoster?: HarnessHostOptions['teamRoster']
   dispatchTeam?: HarnessHostOptions['dispatchTeam']
+  /**
+   * The same sessions: the team this session is a member of, while it is open; with `noteTeam`, a run that starts while
+   * it is there offers `team_contract` and `team_note`.
+   */
+  teamMember?: HarnessHostOptions['teamMember']
+  noteTeam?: HarnessHostOptions['noteTeam']
   /**
    * Where `recall_memory` asks, for the same runs. Without it no run offers that tool. Read-only: the Host answers the
    * session owner's confirmed memories, bounded, and counts the query.
@@ -1193,13 +1203,23 @@ class HarnessRuntime implements Bridge {
             history: [],
             leadContext: { content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) },
             ...(input.workProposals ? { workProposals: true as const } : {}),
+            ...(input.workProposals && input.teamMember ? { teamMember: true as const } : {}),
             ...(startMode !== undefined && startMode !== BUILTIN_DEFAULT_MODE ? { permissionMode: startMode } : {}),
             revision: 1,
           }
           draft.receipts[key] = { taskId: sessionId, payloadHash }
           return { sessionId }
         }
-        run = this.allocateRun(sessionId, mode, selection, cwd, folders, agentContext, input.workProposals === true, input)
+        run = this.allocateRun(
+          sessionId,
+          mode,
+          selection,
+          cwd,
+          folders,
+          agentContext,
+          { workProposals: input.workProposals === true, teamMember: input.workProposals === true && input.teamMember === true },
+          input,
+        )
         this.assertAttachments(run, attachments)
         const at = isoTime(run.clock.startedAt)
         draft.tasks[sessionId] = {
@@ -1237,6 +1257,7 @@ class HarnessRuntime implements Bridge {
           history: [{ role: 'user', content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) }],
           ...(skillContext(run.lease) ? { skillContext: skillContext(run.lease) } : {}),
           ...(input.workProposals ? { workProposals: true as const } : {}),
+          ...(input.workProposals && input.teamMember ? { teamMember: true as const } : {}),
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
           ...(startMode !== undefined && startMode !== BUILTIN_DEFAULT_MODE ? { permissionMode: startMode } : {}),
           revision: 1,
@@ -1318,7 +1339,7 @@ class HarnessRuntime implements Bridge {
           recorded,
           foldersOf(task.summary, recorded),
           agentContext,
-          task.workProposals === true,
+          { workProposals: task.workProposals === true, teamMember: task.teamMember === true },
           options,
         )
         let context: string
@@ -1492,8 +1513,11 @@ class HarnessRuntime implements Bridge {
     cwd: string,
     folders: ProjectFolder[],
     agentContext?: AgentExecutionContext,
-    /** The session was created with `workProposals`: its runs offer the board's proposal tools. */
-    workProposals = false,
+    /**
+     * The session was created with `workProposals`: its runs offer the board's proposal tools; with `teamMember` too, a
+     * member's team tools from its first run on.
+     */
+    channel: { workProposals: boolean; teamMember: boolean } = { workProposals: false, teamMember: false },
     options: Pick<
       PromptOptions,
       'consultation' | 'authorizeConsultation' | 'unattended' | 'authorizeUnattended' | 'keepMode' | 'turnGuide'
@@ -1564,7 +1588,7 @@ class HarnessRuntime implements Bridge {
     }
     if (agentContext?.unattended || followGrant) run.unattended = true
     if (followGrant) run.approvalDeadline = run.clock.startedAt + followGrant.approvalTtlMs
-    const board = workProposals && this.options.proposeWork !== undefined
+    const board = channel.workProposals && this.options.proposeWork !== undefined
     if (!options.consultation && (agentContext?.proposals || board)) {
       // Memories, schedules and board proposals share the session's count, as they share the skills server's file.
       const session = {
@@ -1592,6 +1616,11 @@ class HarnessRuntime implements Bridge {
         // Only while the person lets this session's agent send its team work; each call is checked again by the Host.
         ...(board && !run.unattended && this.options.teamRoster?.(sessionId) && this.options.dispatchTeam
           ? teamTools(this.options.teamRoster, this.options.dispatchTeam, run)
+          : []),
+        // A member of a team at work, a round the lead's agent sent included, from its first run on: the Host checks each
+        // call again, once it has the session on record.
+        ...(board && (channel.teamMember || this.options.teamMember?.(sessionId)) && this.options.teamMember && this.options.noteTeam
+          ? memberTools(this.options.teamMember, this.options.noteTeam, run, session)
           : []),
       ]
       if (own.length) run.proposals = own
@@ -2757,6 +2786,80 @@ function teamTools(
         return {
           text: `Sent as round ${round}. Each member works on it in its own session; the results come back here as one message once every one has ended, so do not wait or poll.`,
         }
+      },
+    },
+  ]
+}
+
+/**
+ * The team tools for one run of a session that is a member of a team at work: the team as the Host has it now, with the
+ * notes members wrote (other agents' words, so reading it marks the context), and a note of its own for the team.
+ */
+function memberTools(
+  member: NonNullable<RuntimeOptions['teamMember']>,
+  note: NonNullable<RuntimeOptions['noteTeam']>,
+  run: Run,
+  session: ProposalSession,
+): ToolDefinition[] {
+  const gone = 'This conversation is not a member of a team at work now.'
+  // A first run starts before the Host has the session on record as the member: it is read again for a few seconds.
+  const read = async (sessionId: string) => {
+    for (let tries = 0; tries < 50; tries++) {
+      const view = member(sessionId)
+      if (view) return view
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    return undefined
+  }
+  return [
+    {
+      name: TEAM_CONTRACT_TOOL,
+      title: '查看团队约定',
+      kind: 'other',
+      description: TEAM_CONTRACT_GUIDE,
+      requiresApproval: false,
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      async execute(_args, context) {
+        const view = await read(context.sessionId)
+        if (!view) throw new Error(gone)
+        await session.markOutside()
+        return { text: view.contract }
+      },
+    },
+    {
+      name: TEAM_NOTE_TOOL,
+      title: '写下说明',
+      kind: 'other',
+      description: TEAM_NOTE_GUIDE,
+      requiresApproval: false,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['kind', 'text'],
+        properties: {
+          kind: { type: 'string', enum: ['interface', 'decision', 'blocker'] },
+          text: { type: 'string', maxLength: TEAM_LIMITS.noteChars, description: 'What changed or what you are stuck on, in a few lines.' },
+          files: {
+            type: 'array',
+            maxItems: TEAM_LIMITS.noteFiles,
+            items: { type: 'string', maxLength: TEAM_LIMITS.ownsChars },
+            description: 'Files it concerns, relative to the project.',
+          },
+        },
+      },
+      async execute(args, context) {
+        if (!(await read(context.sessionId))) throw new Error(gone)
+        const value = (args ?? {}) as { kind?: unknown; text?: unknown; files?: unknown }
+        const files = Array.isArray(value.files) ? value.files.filter((path): path is string => typeof path === 'string') : undefined
+        const { text } = await note({
+          sessionId: context.sessionId,
+          messageId: run.userMessageId,
+          kind: (typeof value.kind === 'string' ? value.kind : '') as 'interface',
+          text: typeof value.text === 'string' ? value.text : '',
+          ...(files?.length ? { files } : {}),
+          key: `call:${run.id}:${context.callId}`,
+        })
+        return { text }
       },
     },
   ]

@@ -11,6 +11,8 @@ import type {
   ModelCapabilities,
   RiskLevel,
   RoutedTurn,
+  TeamMemberView,
+  TeamNoteKind,
   TeamRoster,
   TokenUsage,
   ToolKind,
@@ -318,6 +320,17 @@ export interface HarnessHostOptions {
    */
   dispatchTeam?(input: TeamDispatchInput): Promise<{ round: number }>
   /**
+   * The same sessions: the team this session is a member of, as its agent may read it (`team_contract`), while that
+   * team is open; undefined otherwise. Read again whenever the Host says it changed (`Bridge.teamChanged`).
+   */
+  teamMember?(sessionId: string): TeamMemberView | undefined
+  /**
+   * The same sessions: its agent wrote a note for its team (`team_note`). The Host finds the team and the member from its
+   * own records, never from the agent. Resolves with what became of it; rejects, in English for the agent, with why it
+   * was refused. Never quotes the note.
+   */
+  noteTeam?(input: TeamNoteInput): Promise<{ text: string }>
+  /**
    * The built-in harness, the same sessions: its agent searched its own saved memories (`recall_memory`). Read-only. The Host finds the owner
    * from its own records of `sessionId`, answers only that owner's confirmed memories, bounded in count and size, and
    * counts the query in the owner's activity. Rejects when the session may not recall.
@@ -412,6 +425,18 @@ export interface TeamDispatchInput {
   messageId?: string
   sends: Array<{ member: string; prompt: string }>
   /** Unique within the session's own channel, so a call read twice makes one round. */
+  key: string
+}
+
+/** A note an agent wrote through `team_note`. Only `kind`, `text` and `files` come from the agent. */
+export interface TeamNoteInput {
+  sessionId: string
+  /** The user message of the turn it came from. */
+  messageId?: string
+  kind: TeamNoteKind
+  text: string
+  files?: string[]
+  /** Unique within the session's own channel, so a note read twice is kept once. */
   key: string
 }
 

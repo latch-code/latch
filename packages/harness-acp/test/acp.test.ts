@@ -55,6 +55,7 @@ import type {
 import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
 import { FAKE_ACP_AGENT, FAKE_PI_AGENT, startFakeModels, type FakeModels } from '@latch/testkit'
 import { AcpWire } from '../src/wires/acp.ts'
+import { CODEX_MCP_ARG_CHARS } from '../src/wires/codex.ts'
 import {
   PROPOSAL_LIMITS,
   readProposals,
@@ -5990,6 +5991,66 @@ describe('agent context', () => {
 
     await writeTeamRoster(directory, undefined)
     await vi.waitFor(async () => expect(await names()).not.toContain('list_members'), { timeout: 5_000 })
+    child.stdin.end()
+    await once(child, 'exit')
+  })
+
+  it('the skills server with every mode passes its source as one argument Codex takes', () => {
+    const server = skillsServer('/tmp/latch-skills', true, 0, true, 15_000, { roundsTaken: 0 })
+    expect(Math.max(...server.args.map(arg => arg.length))).toBeLessThanOrEqual(CODEX_MCP_ARG_CHARS)
+  })
+
+  it('the skills server for a member lists its own team tools, reads its view, and writes a note as a line of its own', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'latch-member-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    await writeFile(join(directory, 'skills.json'), '[]')
+    const server = skillsServer(directory, false, 0, true, 2_000, { roundsTaken: 0 })
+    const child = spawn(server.command, server.args, { stdio: ['pipe', 'pipe', 'inherit'] })
+    const lines: Array<Record<string, unknown>> = []
+    let buffer = ''
+    child.stdout.on('data', chunk => {
+      buffer += String(chunk)
+      for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
+        lines.push(JSON.parse(buffer.slice(0, end)) as Record<string, unknown>)
+        buffer = buffer.slice(end + 1)
+      }
+    })
+    let next = 1
+    const ask = async (method: string, params?: unknown) => {
+      const id = next++
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      await vi.waitFor(() => expect(lines.some(line => line.id === id)).toBe(true), { timeout: 5_000 })
+      return lines.find(line => line.id === id)!
+    }
+    await ask('initialize', { protocolVersion: '2025-06-18' })
+    const names = async () => ((await ask('tools/list')).result as { tools: Array<{ name: string }> }).tools.map(tool => tool.name)
+    const call = (name: string, args: unknown) => ask('tools/call', { name, arguments: args })
+    expect(await names()).not.toContain('team_note')
+    expect((await call('team_note', { kind: 'decision', text: 'x' })).result).toMatchObject({ isError: true })
+
+    await writeTeamRoster(directory, undefined, { contract: '团队现在的样子：…' })
+    await vi.waitFor(() => expect(lines.some(line => line.method === 'notifications/tools/list_changed')).toBe(true), { timeout: 5_000 })
+    const listed = await names()
+    expect(listed).toEqual(expect.arrayContaining(['team_contract', 'team_note']))
+    expect(listed).not.toContain('list_members')
+    expect((await call('team_contract', {})).result).toEqual({ content: [{ type: 'text', text: '团队现在的样子：…' }] })
+    expect((await call('team_note', { kind: 'chat', text: 'x' })).result).toMatchObject({ isError: true })
+    expect((await call('team_note', { kind: 'decision', text: '' })).result).toMatchObject({ isError: true })
+    expect((await call('team_note', { kind: 'decision', text: 'x', files: ['a\nb'] })).result).toMatchObject({ isError: true })
+
+    const asked = call('team_note', { kind: 'interface', text: '签名改了', files: ['api/x.ts'] })
+    let read: Awaited<ReturnType<typeof readRounds>> | undefined
+    await vi.waitFor(async () => {
+      read = await readRounds(directory, { line: 0, offset: 0 })
+      expect(read.notes).toHaveLength(1)
+    })
+    expect(read!.notes[0]).toEqual({ first: 0, note: { kind: 'interface', text: '签名改了', files: ['api/x.ts'] } })
+    expect(read!.calls).toEqual([])
+    await writeRoundAnswer(directory, 0, true, 'Noted for the team.')
+    expect((await asked).result).toEqual({ content: [{ type: 'text', text: 'Noted for the team.' }] })
+
+    await writeTeamRoster(directory, undefined, undefined)
+    await vi.waitFor(async () => expect(await names()).not.toContain('team_note'), { timeout: 5_000 })
     child.stdin.end()
     await once(child, 'exit')
   })

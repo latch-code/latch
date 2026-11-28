@@ -17,6 +17,7 @@ import { withServicePick } from '../src/composerChoice.ts'
 import { groupSessions, listedSessions, nestMembers } from '../src/sessions.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
 import { CODEX_TEAM_REQUEST } from '../src/teams/copy.ts'
+import { blockerOf } from '../src/teams/TeamGraph.tsx'
 import { applyMemberTier, memberChoice, memberModel, memberStart, withPick } from '../src/teams/memberModel.ts'
 import {
   acceptanceTooLong,
@@ -180,6 +181,23 @@ it('lists only Latch sessions as team members; a delegation the Harness made, ma
   expect(members.map(row => row.id)).toEqual(['a', 'b'])
   expect(children.map(row => row.id)).toEqual(['autonomous', 'direct', 'nested', 'unlinked'])
   expect(children.find(row => row.id === 'nested')).toMatchObject({ parent: 'Scout' })
+})
+
+it('marks a blocker a member wrote in its current turn, and none from before it started again', () => {
+  const at = (minute: number) => `2026-11-28T10:${String(minute).padStart(2, '0')}:00.000Z`
+  const note = (minute: number, kind: 'blocker' | 'decision', round = 1) => ({
+    seq: minute,
+    itemId: 'm1',
+    kind,
+    text: `t${minute}`,
+    round,
+    at: at(minute),
+  })
+  const one = { ...member('m1', 'running'), startedAt: at(10) }
+  expect(blockerOf({ notes: [note(11, 'blocker'), note(12, 'decision')] }, one)?.text).toBe('t11')
+  expect(blockerOf({ notes: [note(9, 'blocker')] }, one)).toBeUndefined()
+  expect(blockerOf({ notes: [note(11, 'blocker', 1)], round: 2 }, one)).toBeUndefined()
+  expect(blockerOf({}, one)).toBeUndefined()
 })
 
 describe('where a team stands', () => {

@@ -172,6 +172,7 @@ import {
   type ScheduleProposalInput,
   type WorkProposalInput,
   type TeamDispatchInput,
+  type TeamNoteInput,
   type HostProject,
   type ModelProvider,
   type ModelRoute,
@@ -614,6 +615,8 @@ type SessionStart = z.infer<typeof createTaskSchema> & {
   seed?: string
   turnGuide?: string
   teamLeadWait?: true
+  /** A team's member: its first turn already offers the member's team tools (`CreateTaskInput.teamMember`). */
+  teamMember?: true
   pageStart?: true
   outsideStart?: true
   /** Its first message holds words of a device the Host cannot name (a handoff's user message): no simulator grant. */
@@ -632,6 +635,8 @@ type TurnWriters = {
   authorizeMention?: () => void
   recordConsultationGuard?: PromptOptions['recordConsultationGuard']
   followGuard?: () => Promise<NonNullable<PromptOptions['authorizeUnattended']>>
+  /** Execution-side text for this turn only, never in the message (a team member's notes that had not reached it). */
+  guide?: string
 }
 const taskPatchSchema = z
   .object({
@@ -3929,11 +3934,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       handoffs: { handoffs: () => handoffs },
       workItems: {
         store: workItems,
-        start: (req, caller, body, res, { withoutPrivateContext, privateFrom, outsideStart, turnGuide }) =>
+        start: (req, caller, body, res, { withoutPrivateContext, privateFrom, outsideStart, turnGuide, teamMember }) =>
           startPersonSession(req, caller, createTaskSchema.parse(body), res, withoutPrivateContext, {
             privateFrom,
             outsideStart,
             ...(turnGuide ? { turnGuide } : {}),
+            ...(teamMember ? { teamMember } : {}),
           }),
         projectExists: id => id === 'default' || savedProject(id) !== undefined,
         changed: itemChanged,
@@ -4028,9 +4034,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             queuedPromptSchema.parse(input),
             how.withoutPrivateContext,
             how.outside,
-            how.agent ? { narrower: true, ...(keepMode ? { keepMode: true } : {}) } : {},
+            {
+              ...(how.agent ? { narrower: true, ...(keepMode ? { keepMode: true } : {}) } : {}),
+              ...(how.guide ? { guide: how.guide } : {}),
+            },
             how.agent,
           )
+        },
+        membersChanged(sessionIds) {
+          for (const sessionId of sessionIds) void hub?.teamChanged(sessionId)
         },
         startLead(req, res, caller, input) {
           const { turnGuide, teamLeadWait, ...rest } = input
@@ -4562,6 +4574,36 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         sessionId,
         ...(typeof raw.messageId === 'string' && raw.messageId.length <= 256 ? { messageId: raw.messageId } : {}),
         sends: raw.sends,
+        key: String(raw.key).slice(0, 256),
+      })
+    }
+    /**
+     * A driver's `team_note`: only for a session the driver owns and the Host gave the board's channel, never a page's,
+     * an Agent's or a scheduled one. The team and the member are the Host's own records (`TeamRoutes.note`); nothing the
+     * agent names but the note itself.
+     */
+    async function noteFromAgent(driver: HarnessDriver, raw: TeamNoteInput): Promise<{ text: string }> {
+      const sessionId = typeof raw?.sessionId === 'string' ? raw.sessionId : ''
+      // A member's first turn can write before the Host has the session on record as the member: it is waited for, briefly.
+      const member = () =>
+        hub?.ownerOf(sessionId) === driver.id && hub.teamChannel(sessionId) && teamRoutes.memberView(sessionId) !== undefined
+      for (let attempt = 0; sessionId && !member() && attempt < 50; attempt++) await new Promise(resolve => setTimeout(resolve, 100))
+      if (
+        hub?.ownerOf(sessionId) !== driver.id
+        || !hub.teamChannel(sessionId)
+        || hub.pageOriginOf(sessionId)
+        || hub.personalOf(sessionId)
+        || hub.automationOf(sessionId) !== undefined
+        || hub.unattended(sessionId)
+      )
+        throw new Error('Not noted: this conversation cannot write to a team.')
+      const files = Array.isArray(raw.files) ? raw.files.filter((path): path is string => typeof path === 'string').slice(0, 64) : undefined
+      return teamRoutes.note({
+        sessionId,
+        ...(typeof raw.messageId === 'string' && raw.messageId.length <= 256 ? { messageId: raw.messageId } : {}),
+        kind: raw.kind,
+        text: typeof raw.text === 'string' ? raw.text.slice(0, 8 * 1024) : '',
+        ...(files ? { files } : {}),
         key: String(raw.key).slice(0, 256),
       })
     }
@@ -7536,6 +7578,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             teamRoster: sessionId =>
               hub?.ownerOf(sessionId) === driver.id && hub.teamChannel(sessionId) ? teamRoutes.roster(sessionId) : undefined,
             dispatchTeam: input => dispatchFromAgent(driver, input),
+            teamMember: sessionId =>
+              hub?.ownerOf(sessionId) === driver.id && hub.teamChannel(sessionId) ? teamRoutes.memberView(sessionId) : undefined,
+            noteTeam: input => noteFromAgent(driver, input),
             // Only Latch 内置 searches memories: other Harnesses get them in their first-turn block, as before.
             ...(driver.id === STANDARD ? { recallMemory: (input: MemoryRecallInput) => recallFromAgent(driver, input) } : {}),
             // Only a driver that says it can be pointed at a service gets tokens for one.
@@ -10536,7 +10581,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
        * A 待办's start: `privateFrom` makes the session as private as the 待办 it starts from (its 要求 may hold what a
        * private session wrote); `outsideStart` marks its context as holding outside content from its first turn.
        */
-      from: { privateFrom?: string; outsideStart?: boolean; turnGuide?: string; teamLeadWait?: true } = {},
+      from: { privateFrom?: string; outsideStart?: boolean; turnGuide?: string; teamLeadWait?: true; teamMember?: true } = {},
     ): Promise<{ sessionId: string }> {
       if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始 Code 会话。')
       if (!input.prompt && !input.forkOf && !input.attachmentIds?.length)
@@ -10551,6 +10596,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(from.outsideStart ? { outsideStart: true as const } : {}),
           ...(from.turnGuide ? { turnGuide: from.turnGuide } : {}),
           ...(from.teamLeadWait ? { teamLeadWait: true as const } : {}),
+          ...(from.teamMember ? { teamMember: true as const } : {}),
         },
         res,
       )
@@ -10886,6 +10932,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         seed,
         turnGuide,
         teamLeadWait,
+        teamMember,
         pageStart,
         outsideStart,
         withoutDeviceGrant: _grant,
@@ -11248,7 +11295,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(agentContext ? { agentContext } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
           // Its agent may propose for the board, where the Harness takes the tools; never a plugin page's session.
-          ...(!pageStart && canPropose(harness) ? { workProposals: true as const } : {}),
+          ...(!pageStart && canPropose(harness)
+            ? { workProposals: true as const, ...(teamMember ? { teamMember: true as const } : {}) }
+            : {}),
           // A fork's first message holds the source's record: outside content when that record carries any tool output,
           // or when the source itself ran unwatched or started from outside content.
           ...(outsideStart
@@ -11821,7 +11870,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...(attachments.length ? { attachments } : {}),
                 ...(input.freshContext ? { freshContext: true as const } : {}),
                 ...(input.teamRequest ? { teamRequest: true } : {}),
-                ...(splitGuide ? { turnGuide: splitGuide } : {}),
+                ...(splitGuide || writers.guide ? { turnGuide: [splitGuide, writers.guide].filter(Boolean).join('\n\n') } : {}),
                 ...(outsideContent || mentionsConversationReference(input.prompt) ? { outsideContent: true as const } : {}),
                 ...(unattended ? { unattended: true as const } : {}),
                 ...(writers.keepMode ? { keepMode: true as const } : {}),

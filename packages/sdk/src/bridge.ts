@@ -151,6 +151,12 @@ export interface CreateTaskInput {
    * it for the session's life and offers only those tools for it; it gives no other permission.
    */
   workProposals?: true
+  /**
+   * Set by the Host only, with `workProposals`: the session is started as a member of a team, so its first turn already
+   * offers the member's team tools (`HarnessHostOptions.teamMember`), before the Host has it on record; the Host answers
+   * them once it has. The driver keeps it for the session's life; it gives no other permission.
+   */
+  teamMember?: true
   /** L3 drivers: the launch fingerprint this start recorded. ACP refuses when absent (409 l3-confirmation-missing) or different (409 agent-definition-changed). */
   expectedLaunchHash?: string
 }

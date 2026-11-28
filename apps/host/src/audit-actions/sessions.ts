@@ -114,6 +114,16 @@ export const SESSION_ACTIONS = {
   }),
   'team.dispatch.allowed': z.strictObject({ teamId: prefixed('tem'), leadSessionId: opaqueId }),
   'team.dispatch.ended': z.strictObject({ teamId: prefixed('tem'), reason: z.enum(['person', 'device-removed', 'stopped']) }),
+  /** The switch that lets members' notes reach the members they concern: on before it is, ended as the dispatch one is. */
+  'team.notes.allowed': z.strictObject({ teamId: prefixed('tem'), leadSessionId: opaqueId }),
+  'team.notes.ended': z.strictObject({ teamId: prefixed('tem'), reason: z.enum(['person', 'device-removed', 'stopped', 'ended']) }),
+  /** A member's agent wrote a note (`team_note`): its kind and how many files it names, never its words. */
+  'team.member.noted': z.strictObject({
+    teamId: prefixed('tem'),
+    itemId: prefixed('itm'),
+    kind: z.enum(['interface', 'decision', 'blocker']),
+    files: z.number().int().min(0).max(64),
+  }),
   'team.member.added': z.strictObject({
     teamId: prefixed('tem'),
     count,

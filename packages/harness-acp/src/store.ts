@@ -97,6 +97,8 @@ export interface AcpRecord {
   proposals?: true
   /** Its agent may propose for the board through the same server and file (`CreateTaskInput.workProposals`). */
   workProposals?: true
+  /** Started as a member of a team (`CreateTaskInput.teamMember`): its server lists the member's tools from the start. */
+  teamMember?: true
   pluginCreation?: true
   /** How many lines of that file the Host has been handed. */
   proposalsRead?: number
@@ -604,6 +606,7 @@ const stateSchema = z.object({
         /** Its agent may propose memories through the skills server; the Host has read this many of its lines. */
         proposals: z.literal(true).optional(),
         workProposals: z.literal(true).optional(),
+        teamMember: z.literal(true).optional(),
         pluginCreation: z.literal(true).optional(),
         proposalsRead: z.number().int().min(0).max(1000).optional(),
         proposalsOffset: z.number().int().min(0).max(1_048_576).optional(),
