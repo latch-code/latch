@@ -461,6 +461,17 @@ export function TeamMemberList({
                     />
                   </span>
                 )}
+                <input
+                  type="text"
+                  className="team-task-owns"
+                  value={row.owns ?? ''}
+                  placeholder={TEAM_COPY.ownsPlaceholder}
+                  aria-label={TEAM_COPY.ownsLabel(index + 1)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={locked}
+                  onChange={event => editRow(row.id, { owns: event.target.value })}
+                />
                 <span className="team-task-end">
                   {over && <span className="team-task-count">{TEAM_COPY.count(row.text.trim().length, TEAM_LIMITS.promptChars)}</span>}
                   {rows.length > minRows && removeButton(row, index)}

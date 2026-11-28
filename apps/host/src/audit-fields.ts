@@ -379,7 +379,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'team.dispatch.allowed': { teamId: 'short', leadSessionId: 'short' },
   'team.dispatch.ended': { teamId: 'short', reason: 'show' },
   'team.member.added': { teamId: 'short', count: 'show', harnessIds: 'show' },
-  'team.member.stopped': { teamId: 'short', itemId: 'short' },
+  'team.member.stopped': { teamId: 'short', itemId: 'short', afterTurn: 'show' },
   'team.member.continued': { teamId: 'short', itemId: 'short', edited: 'show', interrupted: 'show' },
   'team.member.released': { teamId: 'short', itemId: 'short' },
   'team.acceptance.changed': { teamId: 'short', cleared: 'show' },

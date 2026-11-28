@@ -6032,9 +6032,14 @@ describe('agent context', () => {
       isError: true,
     })
     const items = [
-      { title: '甲', prompt: '做甲' },
+      { title: '甲', prompt: '做甲', owns: [' web ', 'shared'] },
       { title: '乙', prompt: '做乙' },
     ]
+    // A scope is part of a group's item only, never of a single to-do.
+    expect((await call('propose_todo', { title: 'x', prompt: 'y', owns: ['web'] })).result).toMatchObject({ isError: true })
+    expect((await call('propose_todos', { goal: '两步', items: [{ ...items[0], owns: ['a\u200bb'] }, items[1]] })).result).toMatchObject({
+      isError: true,
+    })
     expect((await call('propose_todos', { goal: '两步', items })).result).not.toMatchObject({ isError: true })
     expect((await call('propose_card', { target: 'todo', note: '还差文档' })).result).not.toMatchObject({ isError: true })
     // Tabs and CRLF stay in a 要求, as the Host keeps them; a format character is refused at once.
@@ -6063,6 +6068,7 @@ describe('agent context', () => {
     const [single, first, second] = read.lines as Array<Extract<(typeof read.lines)[number], { kind: 'todo' }>>
     expect(single!.todo).toEqual({ title: '加一节', prompt: '一'.repeat(4000), tags: ['文档'] })
     expect(first!.todo.group).toEqual({ label: second!.todo.group!.label, goal: '两步' })
+    expect([first!.todo.owns, second!.todo.owns]).toEqual([['web', 'shared'], undefined])
     // A line naming priority is refused whole when the Host reads it, whoever wrote it.
     await writeFile(
       join(directory, 'proposals.jsonl'),

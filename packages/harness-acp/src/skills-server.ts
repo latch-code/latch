@@ -62,7 +62,7 @@ const team = modes.includes('team')
 // Round lines the Host already took from earlier copies of the rounds file: the next line's index goes on from them.
 const roundsEarlier = Math.max(0, Math.min(Number(process.argv[5]) || 0, 1000))
 const ROUNDS = ${JSON.stringify(ROUND_LIMITS)}
-const TEAM = ${JSON.stringify({ members: TEAM_LIMITS.members, promptChars: TEAM_LIMITS.promptChars, nameChars: TEAM_LIMITS.nameChars })}
+const TEAM = ${JSON.stringify({ members: TEAM_LIMITS.members, promptChars: TEAM_LIMITS.promptChars, nameChars: TEAM_LIMITS.nameChars, ownsPaths: TEAM_LIMITS.ownsPaths, ownsChars: TEAM_LIMITS.ownsChars })}
 // Lines the Host already took from earlier copies of the file count toward the session's limit.
 const earlier = Math.max(0, Math.min(Number(process.argv[3]) || 0, 1000))
 // How long a board proposal waits for the Host's answer (the driver writes it to answers.jsonl), in milliseconds.
@@ -76,6 +76,16 @@ const todoProperties = {
   project: { type: 'string', maxLength: 64, description: "A registered project's id; leave it out for this session's project." },
   harness: { type: 'string', maxLength: 64, description: 'A Harness id to suggest; leave it out unless you know it fits.' },
   tags: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 24 }, description: 'Short labels.' },
+}
+// propose_todos only: a member's scope when the group is started as a team.
+const groupItemProperties = {
+  ...todoProperties,
+  owns: {
+    type: 'array',
+    maxItems: TEAM.ownsPaths,
+    items: { type: 'string', maxLength: TEAM.ownsChars },
+    description: 'The files or folders (relative paths) this item is responsible for, disjoint from the other items.',
+  },
 }
 const MAX_LINE = 1024 * 1024
 const tools = [
@@ -146,7 +156,7 @@ const tools = [
                 type: 'array',
                 minItems: 2,
                 maxItems: WORK.entries,
-                items: { type: 'object', properties: todoProperties, required: ['title', 'prompt'], additionalProperties: false },
+                items: { type: 'object', properties: groupItemProperties, required: ['title', 'prompt'], additionalProperties: false },
               },
             },
             required: ['goal', 'items'],
@@ -256,10 +266,11 @@ function propose(args) {
 const ONE_LINE = /[\u0000-\u001f\u007f\u2028\u2029\p{Cf}]/u
 const PROMPT_REFUSED = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cf}]/u
 // Only these fields are written; priority or anything else the agent sends is refused, never carried.
-function todo(args) {
+function todo(args, grouped = false) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Each to-do must be an object.'
-  const extra = Object.keys(args).filter(key => !['title', 'name', 'prompt', 'project', 'harness', 'tags'].includes(key))
-  if (extra.length) return 'Only title, name, prompt, project, harness and tags can be proposed; priority is the user\'s alone.'
+  const fields = ['title', 'name', 'prompt', 'project', 'harness', 'tags', ...(grouped ? ['owns'] : [])]
+  const extra = Object.keys(args).filter(key => !fields.includes(key))
+  if (extra.length) return 'Only ' + fields.join(', ') + ' can be proposed; priority is the user\'s alone.'
   const title = typeof args.title === 'string' ? args.title.trim() : ''
   const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
   if (!title || [...title].length > WORK.titleChars || ONE_LINE.test(title)) return 'title must be one line of 1 to ' + WORK.titleChars + ' characters.'
@@ -280,6 +291,11 @@ function todo(args) {
       return 'tags must be at most 8 labels of 1 to 24 characters.'
     if (args.tags.length) value.tags = args.tags
   }
+  if (grouped && args.owns !== undefined) {
+    if (!Array.isArray(args.owns) || args.owns.length > TEAM.ownsPaths || args.owns.some(path => typeof path !== 'string' || !path.trim() || [...path].length > TEAM.ownsChars || ONE_LINE.test(path)))
+      return 'owns must be at most ' + TEAM.ownsPaths + ' relative paths of 1 to ' + TEAM.ownsChars + ' characters.'
+    if (args.owns.length) value.owns = args.owns.map(path => path.trim())
+  }
   return value
 }
 function proposeTodo(args) {
@@ -292,7 +308,7 @@ function proposeTodos(args) {
   if (!goal || [...goal].length > WORK.goalChars || ONE_LINE.test(goal)) return refused('goal must be one line of 1 to ' + WORK.goalChars + ' characters.')
   const items = Array.isArray(args?.items) ? args.items : []
   if (items.length < 2 || items.length > WORK.entries) return refused('items must hold 2 to ' + WORK.entries + ' to-dos.')
-  const values = items.map(todo)
+  const values = items.map(item => todo(item, true))
   const wrong = values.find(value => typeof value === 'string')
   if (wrong) return refused(wrong)
   // A label of this call only: the Host gathers the lines into one proposal by it, within this session.
@@ -702,6 +718,17 @@ const todoLine = z.strictObject({
   project: idText.optional(),
   harness: idText.optional(),
   tags: tagList.optional(),
+  owns: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(TEAM_LIMITS.ownsChars * 2)
+        .refine(printable),
+    )
+    .max(TEAM_LIMITS.ownsPaths)
+    .optional(),
   group: z
     .strictObject({
       label: z.string().regex(/^[A-Za-z0-9_-]{8,32}$/u),

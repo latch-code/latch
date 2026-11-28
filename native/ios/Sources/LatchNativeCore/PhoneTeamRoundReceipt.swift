@@ -171,9 +171,12 @@ public struct PhoneTeamControl: Equatable, Sendable {
         return try NativePendingWrite(method: .post, path: "/link/api/teams/\(team)/members", fields: ["tasks": .array([.object(task)])])
     }
 
-    public static func stopMember(_ team: String, itemId: String) throws -> NativePendingWrite {
+    /** `afterTurn`: 「这一轮做完再停」, the member ends its turn and is then held; otherwise it is stopped now. */
+    public static func stopMember(_ team: String, itemId: String, afterTurn: Bool = false) throws -> NativePendingWrite {
         guard validTeam(team), PhoneWorkItems.validItem(itemId) else { throw NativeFailure.invalidRecord }
-        return try NativePendingWrite(method: .post, path: "/link/api/teams/\(team)/members/\(itemId)", fields: ["op": .string("stop")])
+        var fields: [String: NativeJSON] = ["op": .string("stop")]
+        if afterTurn { fields["when"] = .string("after-turn") }
+        return try NativePendingWrite(method: .post, path: "/link/api/teams/\(team)/members/\(itemId)", fields: fields)
     }
 
     public static func continueMember(_ team: String, itemId: String, prompt: String? = nil) throws -> NativePendingWrite {

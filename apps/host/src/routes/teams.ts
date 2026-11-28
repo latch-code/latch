@@ -31,6 +31,8 @@ import {
   roundOf,
   saidOf,
   teamOpen,
+  outOfBoundsPaths,
+  teamMemberBrief,
   teamReturnText,
   teamSummary,
   checkedName,
@@ -39,7 +41,16 @@ import {
   type TeamRecord,
   type TeamStore,
 } from '../teams.ts'
-import { checkedAcceptance, checkedGoal, checkedPrompt, checkedTitle, HARNESS_ID, type WorkItemStore } from '../work-items.ts'
+import {
+  checkedAcceptance,
+  checkedGoal,
+  checkedOwns,
+  checkedPrompt,
+  checkedTitle,
+  HARNESS_ID,
+  ownsInput,
+  type WorkItemStore,
+} from '../work-items.ts'
 import type { ChangeRoutes } from './changes.ts'
 import type { DeviceCaller, RouteContext, RouteModule } from './registry.ts'
 import { createTeamOps } from './team-ops.ts'
@@ -114,7 +125,7 @@ export interface TeamRouteDeps {
 interface Parts {
   itemRoutes: Pick<WorkItemRoutes, 'createItem' | 'startItem'>
   proposals: Pick<WorkProposalRoutes, 'acceptTodos' | 'isPrivate'>
-  changes?: Pick<ChangeRoutes, 'sessionTotals'>
+  changes?: Pick<ChangeRoutes, 'sessionTotals' | 'sessionFiles'>
 }
 
 const START = /^\/link\/api\/tasks\/([^/]+)\/team$/u
@@ -168,6 +179,7 @@ const startSchema = z
                 .string()
                 .max(4 * KIB)
                 .optional(),
+              owns: ownsInput,
               ...startChoices,
             }),
           )
@@ -186,6 +198,7 @@ const startSchema = z
             .string()
             .max(4 * KIB)
             .optional(),
+          owns: ownsInput,
           ...startChoices,
         }),
       )
@@ -211,6 +224,7 @@ const taskInputSchema = z.strictObject({
     .string()
     .max(4 * KIB)
     .optional(),
+  owns: ownsInput,
   ...startChoices,
 })
 const createSchema = z.strictObject({
@@ -240,6 +254,12 @@ const createSchema = z.strictObject({
     .optional(),
   tasks: z.array(taskInputSchema).min(1).max(TEAM_LIMITS.members).optional(),
 })
+
+/** A member's scope: the person's edit when they sent one (`[]` clears it), else what the agent proposed. */
+function ownsOf(edit: string[] | undefined, proposed: string[] | undefined): { owns?: string[] } {
+  const owns = edit !== undefined ? checkedOwns(edit) : proposed
+  return owns ? { owns } : {}
+}
 
 /** Only the start choices that were given. */
 const choicesOf = (from: StartChoices | undefined): StartChoices => ({
@@ -368,7 +388,11 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   }
 
   /** What a member's session says of it now; undefined when nothing changed or it cannot be read yet. */
-  async function look(member: TeamMemberRecord, at: string): Promise<Partial<TeamMemberRecord> | undefined> {
+  async function look(
+    member: TeamMemberRecord,
+    at: string,
+    members: readonly TeamMemberRecord[],
+  ): Promise<Partial<TeamMemberRecord> | undefined> {
     if (!member.sessionId) {
       // The Host stopped between the team's record and this member's start: its 待办 may hold the session that did start.
       const sessionId = items.get(member.itemId)?.sessionIds.at(-1)
@@ -403,6 +427,14 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const said = saidOf(reply)
     const { result, cut } = resultOf(reply)
     const diff = await parts.changes?.sessionTotals(sessionId)
+    // After the totals, which wait for the run's changes to settle: the same record names the files.
+    const outside = members.some(other => other.itemId !== member.itemId && other.owns)
+      ? outOfBoundsPaths(
+          member,
+          members,
+          ((await parts.changes?.sessionFiles(sessionId)) ?? []).map(file => file.path),
+        )
+      : []
     return {
       state,
       endedAt: at,
@@ -411,6 +443,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       ...(cut ? { resultCut: true as const } : {}),
       ...(summary.worktree && !summary.worktree.removed ? { branch: summary.worktree.branch.slice(0, 256) } : {}),
       ...(diff ? { diff } : {}),
+      ...(outside.length ? { outOfBounds: outside } : {}),
     }
   }
 
@@ -424,14 +457,22 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       const changes = new Map<string, Partial<TeamMemberRecord>>()
       for (const member of team.members) {
         if (memberEnded(member)) continue
-        const change = await look(member, at)
+        const change = await look(member, at, team.members)
         if (change) changes.set(member.itemId, change)
       }
       if (changes.size) {
         team = await store.update(id, row => {
           for (const member of row.members) {
             const change = changes.get(member.itemId)
-            if (change && !memberEnded(member)) Object.assign(member, change)
+            if (!change || memberEnded(member)) continue
+            Object.assign(member, change)
+            if (!memberEnded(member)) continue
+            if (!change.outOfBounds) delete member.outOfBounds
+            // 「这一轮做完再停」: it ended its turn, so it is held and the round waits for the person.
+            if (member.stopAfterTurn) {
+              delete member.stopAfterTurn
+              member.held = true
+            }
           }
         })
         published(
@@ -520,6 +561,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       },
       deps.harnessName,
       withheld,
+      team.members,
     )
     const once = `${team.id}:${roundOf(team)}`
     if (!returnAudited.has(once)) {
@@ -612,6 +654,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         if (!prompt || prompt.length > TEAM_LIMITS.promptChars)
           throw new AppError(400, 'invalid-input', `每个成员的要求要 1–${TEAM_LIMITS.promptChars} 个字符。`)
         checkedTitle(task.title)
+        checkedOwns(task.owns)
       }
     }
     const leadRequestId = derivedUuid(['team-lead', deviceId, request])
@@ -747,7 +790,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const goalText = body.goal?.trim() ? checkedGoal(body.goal) : undefined
     const row = body.proposal ? items.proposal(body.proposal.id) : undefined
     const acceptance = body.acceptance !== undefined ? checkedAcceptance(body.acceptance) : row?.acceptance
-    let plan: Array<{ index?: number; title?: string; prompt?: string; harnessId: string; name?: string } & StartChoices>
+    let plan: Array<{ index?: number; title?: string; prompt?: string; harnessId: string; name?: string; owns?: string[] } & StartChoices>
     // A retry of a start whose members were all refused: its entries were accepted then, and are those 待办 now.
     const acceptedBefore = body.proposal ? items.receipt('accept', deviceId, derived('team-accept'))?.itemIds : undefined
     if (body.proposal) {
@@ -764,22 +807,26 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           index,
           title: item!.title,
           ...(row.entries?.[index]?.name ? { name: row.entries[index].name } : {}),
+          ...ownsOf(body.proposal!.entries?.[index]?.owns, row.entries?.[index]?.owns),
           harnessId: item!.harnessId ?? lead.harnessId,
         }))
       } else {
         if (row.revision !== body.proposal.baseRevision) throw new AppError(409, 'proposal-changed', '提议已有变化，请刷新后再试。')
         const pending = row.entries.flatMap((entry, index) => (entry.state === 'pending' ? [index] : []))
-        const chosen: Array<{ index: number; title?: string; prompt?: string; harnessId?: string; name?: string } & StartChoices> =
-          body.proposal.entries ?? pending.map(index => ({ index }))
+        const chosen: Array<
+          { index: number; title?: string; prompt?: string; harnessId?: string; name?: string; owns?: string[] } & StartChoices
+        > = body.proposal.entries ?? pending.map(index => ({ index }))
         if (new Set(chosen.map(edit => edit.index)).size !== chosen.length) throw new AppError(400, 'invalid-input', '同一项只能开始一次。')
         if (!chosen.length || chosen.some(edit => !pending.includes(edit.index)))
           throw new AppError(409, 'proposal-decided', '这条提议已经处理过了。')
         // A member runs on the Harness its entry names; one that names none runs on the lead's.
         // The name the agent gave each piece of work, unless the person renamed it here.
-        plan = chosen.map(edit => ({
+        // The scope too, unless the person changed it here (`[]` clears it).
+        plan = chosen.map(({ owns: _owns, ...edit }) => ({
           ...edit,
           harnessId: edit.harnessId ?? row.entries![edit.index]!.harnessId ?? lead.harnessId,
           name: checkedName(edit.name) ?? row.entries![edit.index]!.name,
+          ...ownsOf(_owns, row.entries![edit.index]!.owns),
         }))
       }
     } else {
@@ -788,11 +835,13 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         if (!prompt || prompt.length > TEAM_LIMITS.promptChars)
           throw new AppError(400, 'invalid-input', `每个成员的要求要 1–${TEAM_LIMITS.promptChars} 个字符。`)
         const name = checkedName(task.name)
+        const owns = checkedOwns(task.owns)
         return {
           title: checkedTitle(task.title),
           prompt,
           harnessId: task.harnessId,
           ...(name ? { name } : {}),
+          ...(owns ? { owns } : {}),
           ...choicesOf(task),
         }
       })
@@ -879,12 +928,15 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         ...(leadPrivate() ? { private: true as const } : {}),
         members: itemIds.map((itemId, index) => {
           const chosenMode = modePickOf(plan[index]!.config, hub.info(plan[index]!.harnessId))
+          const prompt = items.get(itemId)?.prompt ?? plan[index]!.prompt
           return {
             itemId,
             title: items.get(itemId)?.title ?? plan[index]!.title ?? '成员',
             name: plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title ?? '成员'),
             harnessId: plan[index]!.harnessId,
             ...(chosenMode ? { mode: chosenMode } : {}),
+            ...(plan[index]!.owns ? { owns: plan[index]!.owns } : {}),
+            ...(prompt ? { prompt } : {}),
             state: 'starting' as const,
           }
         }),
@@ -930,6 +982,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
               withoutPrivateContext: !leadPrivate(),
               ...(leadPrivate() ? { privateFrom: `team:${leadId}` } : {}),
               outsideStart,
+              // Its first turn only, beside its own prompt: the team it is part of and what each member owns.
+              turnGuide: teamMemberBrief(team, index, deps.harnessName),
             },
           )
           sessionId = started.sessionId
@@ -981,7 +1035,10 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       const marked = await store.update(id, row => {
         if (!teamOpen(row) || row.state === 'stopping') return false
         row.state = 'stopping'
-        for (const member of row.members) delete member.held
+        for (const member of row.members) {
+          delete member.held
+          delete member.stopAfterTurn
+        }
         // Stopping a team also takes back what its lead's agent was let do.
         delete row.dispatch
       })

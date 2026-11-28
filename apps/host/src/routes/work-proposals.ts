@@ -6,6 +6,7 @@ import type { WorkCardProposal, WorkTodoProposal } from '@latch/sdk'
 import {
   containsSecret,
   normalizeBoardTags,
+  TEAM_LIMITS,
   WORK_ITEM_LIMITS,
   WORK_PROPOSAL_LIMITS,
   type DataScope,
@@ -18,6 +19,7 @@ import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
 import { json, jsonBody, KIB } from '../http-util.ts'
 import {
   checkedNote,
+  checkedOwns,
   checkedPrompt,
   checkedTitle,
   HARNESS_ID,
@@ -110,6 +112,7 @@ const tagInput = z.array(z.string().max(256)).max(64)
 const todoInput = z.strictObject({
   title: shortText,
   name: shortText.optional(),
+  owns: z.array(shortText).max(64).optional(),
   prompt: z.string().max(WORK_PROPOSAL_LIMITS.promptChars * 2),
   project: z.string().max(256).optional(),
   harness: z.string().max(256).optional(),
@@ -170,6 +173,7 @@ function full(row: WorkProposalRecord, isPrivate: boolean): WorkProposal {
             state: entry.state,
             title: entry.title ?? '',
             ...(entry.name ? { name: entry.name } : {}),
+            ...(entry.owns ? { owns: [...entry.owns] } : {}),
             prompt: entry.prompt ?? '',
             ...(entry.prompt ? { hasPrompt: true as const } : {}),
             ...(entry.projectId ? { projectId: entry.projectId } : {}),
@@ -290,9 +294,22 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
     const projectId = todo.project ?? (session.projectId && deps.projectExists(session.projectId) ? session.projectId : undefined)
     const tags = tagsFor(todo.tags, true)
     const name = checkedName(todo.name)
+    let owns: string[] | undefined
+    try {
+      owns = checkedOwns(todo.owns)
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'item-secret')
+        throw refuse(422, 'proposal-secret', 'It looks like a secret or credential, so it was not proposed.')
+      throw refuse(
+        400,
+        'proposal-invalid',
+        `owns must hold at most ${TEAM_LIMITS.ownsPaths} relative paths of at most ${TEAM_LIMITS.ownsChars} characters each, with no leading /, no .. and no backslash.`,
+      )
+    }
     return {
       title,
       ...(name ? { name } : {}),
+      ...(owns ? { owns } : {}),
       prompt,
       ...(projectId ? { projectId } : {}),
       ...(todo.harness ? { harnessId: todo.harness } : {}),

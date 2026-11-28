@@ -29,6 +29,9 @@ export const TEAM_LIMITS = {
   nameChars: 16,
   /** Ended rounds the record keeps, newest last: a team may have any number, and the oldest leave the record. */
   history: 32,
+  /** A member's scope (`owns`): relative paths in the project, each at most `ownsChars`. */
+  ownsPaths: 20,
+  ownsChars: 200,
 } as const
 
 /**
@@ -61,6 +64,17 @@ export interface TeamMember {
   held?: true
   /** The permission mode the person chose for this member, when explicitly selected. */
   mode?: string
+  /** What it is responsible for: paths relative to the project, a file or a folder; absent when nobody said. */
+  owns?: string[]
+  /** The person asked it to stop once its current turn ends; held then, and the round waits. */
+  stopAfterTurn?: true
+  /**
+   * Files it changed inside another member's `owns` and not its own, from the Host's record of its changes: a fact for
+   * the person and the lead, never a block. Only to a device that reads its session and project files, as `diff`.
+   */
+  outOfBounds?: Array<{ path: string; owner: string }>
+  /** The latest instruction it was sent (its start prompt, or a later continue or round), when its session is readable. */
+  prompt?: string
   /** The branch of its own worktree, when started in one and readable by this device. */
   branch?: string
   /** Host-computed file and line change counts from its Git snapshot, when readable by this device. */
@@ -163,6 +177,8 @@ export interface TeamTaskInput {
   config?: TeamStartConfig
   /** The Harness's own default model, chosen as such: the project's 默认模型 does not replace it. */
   ownModel?: true
+  /** What this member is responsible for: relative paths, at most `TEAM_LIMITS.ownsPaths`. */
+  owns?: string[]
 }
 
 /** A member's start choices from its Harness's options (model, thinking, permission mode); absent mode uses project default. */
@@ -187,6 +203,8 @@ export interface TeamStartInput {
       model?: ModelRef
       config?: TeamStartConfig
       ownModel?: true
+      /** Replaces the entry's proposed scope; `[]` clears it. */
+      owns?: string[]
     }>
   }
   tasks?: TeamTaskInput[]
@@ -241,7 +259,8 @@ export type TeamMemberDelivery = 'queue' | 'steer' | 'interrupt'
 
 /** `POST /link/api/teams/:id/members/:itemId`: mid-flight member operations initiated by a person. */
 export type TeamMemberActionInput =
-  | { requestId: string; op: 'stop' }
+  /** `after-turn`: let the current turn end, then hold the member (`stopAfterTurn`); `now` (default) cancels it. */
+  | { requestId: string; op: 'stop'; when?: 'now' | 'after-turn' }
   | { requestId: string; op: 'continue'; prompt?: string }
   | { requestId: string; op: 'steer'; prompt: string; delivery?: TeamMemberDelivery }
   | { requestId: string; op: 'release' }
@@ -296,7 +315,7 @@ export const CODEX_TEAM_REQUEST = '请启动 Codex 的子 Agent 并行处理下�
 /** Execution-side instruction given to the lead's turn on 「让带队 Agent 拆」; never written into the user's message. */
 export function teamSplitGuide(acceptance?: string): string {
   const parts = [
-    '用户要你带队完成本轮消息里的任务。先不要直接修改项目文件：请把这件事拆成 2–8 项互不依赖、可以由独立会话在各自工作树里同时进行的任务，用 `propose_todos` 一次提出来（每项写明简短角色名 `name`、一行标题 `title` 和能独立执行的完整 `prompt`；只在确知某个已安装的 Harness 更合适时填 `harness`）。你提出分工后等用户确认并点击「开始」，成员的结果会在全部结束后统一交回给你核对。',
+    '用户要你带队完成本轮消息里的任务。先不要直接修改项目文件：请把这件事拆成可以由独立会话在各自工作树里同时进行的任务，用 `propose_todos` 一次提出来。一般拆成 2–4 项；只有工作明显互不相干时才更多，最多 8 项。每项写明简短角色名 `name`、一行标题 `title`、它负责的文件或目录 `owns`（各项互不重叠），以及能独立执行的完整 `prompt`：写清它提供或依赖的确切接口（函数签名、导出），以及做完的标准。只在确知某个已安装的 Harness 更合适时填 `harness`。你提出分工后等用户确认并点击「开始」，成员的结果会在全部结束后统一交回给你核对。',
   ]
   const trimmed = acceptance?.trim()
   if (trimmed) parts.push(`用户的验收要求（拆分时请一并考虑，结果交回时也会按此核对）：\n${trimmed}`)

@@ -129,6 +129,7 @@ func phoneTeamGraphFixture(_ input: Data) throws -> [String: Any] {
             inspect { try PhoneTeamControl.sendRound(validTeam, itemId: validItem, prompt: "再核对一遍") },
             inspect { try PhoneTeamControl.addMember(validTeam, prompt: "查网关超时\n看上游连接池", harnessId: "codex") },
             inspect { try PhoneTeamControl.stopMember(validTeam, itemId: validItem) },
+            inspect { try PhoneTeamControl.stopMember(validTeam, itemId: validItem, afterTurn: true) },
             inspect { try PhoneTeamControl.continueMember(validTeam, itemId: validItem, prompt: "改看缓存") },
             inspect { try PhoneTeamControl.steerMember(validTeam, itemId: validItem, prompt: "补查幂等", delivery: .steer) },
             inspect { try PhoneTeamControl.releaseMember(validTeam, itemId: validItem) },

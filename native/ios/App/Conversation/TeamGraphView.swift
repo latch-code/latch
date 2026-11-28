@@ -73,6 +73,7 @@ struct TeamGraphView: View {
             TeamMemberPromptSheet(
                 title: "改了再继续",
                 subtitle: member.name,
+                initial: member.prompt ?? "",
                 placeholder: "写新提示词，留空按「接着做」继续",
                 allowEmpty: true,
                 submitTitle: "继续"
@@ -214,7 +215,15 @@ struct TeamGraphView: View {
                     let teamId = card.id, itemId = member.itemId
                     Task { await model.performTeamControl { try PhoneTeamControl.stopMember(teamId, itemId: itemId) } }
                 } label: {
-                    Label("停下", systemImage: "stop.circle")
+                    Label("现在停下", systemImage: "stop.circle")
+                }
+                if !member.stopAfterTurn {
+                    Button {
+                        let teamId = card.id, itemId = member.itemId
+                        Task { await model.performTeamControl { try PhoneTeamControl.stopMember(teamId, itemId: itemId, afterTurn: true) } }
+                    } label: {
+                        Label("这一轮做完再停", systemImage: "stop.circle.fill")
+                    }
                 }
                 Button { speakingMember = member } label: {
                     Label("发话…", systemImage: "text.bubble")
@@ -426,6 +435,7 @@ private struct TeamMemberPromptSheet: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
     let subtitle: String
+    var initial: String = ""
     let placeholder: String
     let allowEmpty: Bool
     let submitTitle: String
@@ -433,6 +443,7 @@ private struct TeamMemberPromptSheet: View {
 
     @State private var text = ""
     @State private var sending = false
+    @State private var filled = false
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSend: Bool {
@@ -481,6 +492,12 @@ private struct TeamMemberPromptSheet: View {
             }
         }
         .presentationDetents([.medium])
+        .onAppear {
+            // Once: the member's current instruction, to edit rather than retype.
+            guard !filled else { return }
+            filled = true
+            text = initial
+        }
     }
 }
 

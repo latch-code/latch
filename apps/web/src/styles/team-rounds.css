@@ -87,7 +87,8 @@
     transition: opacity var(--m-micro) var(--e-micro);
   }
   .team-member:is(:hover, :focus-within) .team-again-button,
-  .team-member:is(:hover, :focus-within) .team-row-actions {
+  .team-member:is(:hover, :focus-within) .team-row-actions,
+  .team-row-actions:has([aria-expanded='true']) {
     opacity: 1;
     pointer-events: auto;
   }

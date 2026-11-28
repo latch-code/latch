@@ -3929,8 +3929,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       handoffs: { handoffs: () => handoffs },
       workItems: {
         store: workItems,
-        start: (req, caller, body, res, { withoutPrivateContext, privateFrom, outsideStart }) =>
-          startPersonSession(req, caller, createTaskSchema.parse(body), res, withoutPrivateContext, { privateFrom, outsideStart }),
+        start: (req, caller, body, res, { withoutPrivateContext, privateFrom, outsideStart, turnGuide }) =>
+          startPersonSession(req, caller, createTaskSchema.parse(body), res, withoutPrivateContext, {
+            privateFrom,
+            outsideStart,
+            ...(turnGuide ? { turnGuide } : {}),
+          }),
         projectExists: id => id === 'default' || savedProject(id) !== undefined,
         changed: itemChanged,
         threadRevision: id => workThreads.revisionOf(id),

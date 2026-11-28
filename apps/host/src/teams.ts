@@ -17,7 +17,7 @@ import {
   type TeamSummary,
 } from '@latch/protocol'
 import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
-import { HARNESS_ID } from './work-items.ts'
+import { HARNESS_ID, ownsSchema } from './work-items.ts'
 
 const TEAMS_FILE = join('work', 'teams.json')
 /** A member's `said`: the first line of its last reply, at most this long. */
@@ -32,6 +32,11 @@ const isoTime = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const sessionIdText = z.string().min(1).max(256)
 const hex64 = z.string().regex(/^[a-f0-9]{64}$/u)
 const memberState = z.enum(['starting', 'running', 'waiting', 'done', 'failed', 'cancelled', 'unknown', 'unstarted'])
+
+/** A changed file's path the out-of-scope fact keeps; a longer one is left out, never cut. */
+const OUT_PATH_CHARS = 1024
+/** What a member's first-turn brief takes at most (`teamMemberBrief`). */
+const BRIEF_CHARS = 6000
 
 const memberDiffSchema = z.strictObject({
   files: z.number().int().min(0),
@@ -56,6 +61,18 @@ const memberSchema = z.strictObject({
   state: memberState,
   held: z.literal(true).optional(),
   mode: z.string().min(1).max(256).optional(),
+  /** What it is responsible for (`TeamMember.owns`), as `checkedOwns` answers it. */
+  owns: ownsSchema.optional(),
+  /** The person's 「这一轮做完再停」: once it ends it is held, and this goes. */
+  stopAfterTurn: z.literal(true).optional(),
+  /** Its changed files inside another member's `owns` and not its own, found when it ended (`outOfBoundsPaths`). */
+  outOfBounds: z
+    .array(z.strictObject({ path: z.string().min(1).max(OUT_PATH_CHARS), owner: z.string().regex(/^itm_[A-Za-z0-9_-]{22}$/u) }))
+    .min(1)
+    .max(TEAM_LIMITS.ownsPaths)
+    .optional(),
+  /** The latest instruction it was sent: its start prompt, or a later continue, resume or round. */
+  prompt: z.string().min(1).max(WORK_ITEM_LIMITS.promptChars).optional(),
   diff: memberDiffSchema.optional(),
   refusal: z.string().min(1).max(1000).optional(),
   said: z.string().min(1).max(TEAM_SAID_CHARS).optional(),
@@ -224,6 +241,15 @@ export function resultOf(reply: string, limit: number = TEAM_LIMITS.resultChars)
   return { result: end, cut: true }
 }
 
+/** A scope or out-of-scope line in the lead's return: bounded, so eight members always fit one prompt. */
+const LINE_CHARS = 240
+
+/** `text`, at most `limit` characters, the cut said with an ellipsis. */
+function clipped(text: string, limit: number): string {
+  const points = Array.from(text)
+  return points.length > limit ? `${points.slice(0, limit - 1).join('')}…` : text
+}
+
 const END_WORDS: Record<TeamMemberState, string> = {
   starting: '没有开始',
   running: '没有结束',
@@ -245,13 +271,23 @@ export function teamReturnText(
   team: Pick<TeamRecord, 'members' | 'goal' | 'acceptance'>,
   harnessName: (harnessId: string) => string,
   withheld: ReadonlySet<string> = new Set(),
+  /** Every member of the team, by whom an out-of-scope file's owner is named; the round's members when absent. */
+  roster: readonly Pick<TeamMemberRecord, 'itemId' | 'name' | 'title'>[] = team.members,
 ): string {
+  const called = (itemId: string) => {
+    const owner = roster.find(one => one.itemId === itemId)
+    return owner ? (owner.name ?? nameOf(owner.title)) : '另一个成员'
+  }
   const build = (limit: number) => {
     const blocks = team.members.map(member => {
       // By the name the member goes by, as the lead's agent gave it or the start of its task.
-      const head = `【${member.name ?? nameOf(member.title)}】（${harnessName(member.harnessId)}）：${END_WORDS[member.state]}`
+      const named = `【${member.name ?? nameOf(member.title)}】（${harnessName(member.harnessId)}）：${END_WORDS[member.state]}`
+      const head = member.owns ? `${named}\n${clipped(`负责：${member.owns.join('、')}`, LINE_CHARS)}` : named
       if (member.state === 'unstarted') return `${head}\n${member.refusal ?? '会话没有开始。'}`
       if (member.sessionId && withheld.has(member.sessionId)) return `${head}\n它的会话是私有的，结果没有带回，请到它的会话里查看。`
+      const outside = member.outOfBounds
+        ? `${clipped(`越界改动：${member.outOfBounds.map(entry => `${entry.path}（属于「${called(entry.owner)}」）`).join('、')}`, LINE_CHARS)}\n`
+        : ''
       const diffWords = member.diff
         ? member.diff.files > 0
           ? `改动 ${member.diff.files} 个文件，+${member.diff.added} / -${member.diff.removed} 行`
@@ -262,10 +298,10 @@ export function teamReturnText(
         : member.diff && member.diff.files > 0
           ? `它${diffWords}。\n`
           : ''
-      if (member.state !== 'done') return `${head}\n${where}这个成员没有正常结束，没有可用的结果。`
-      if (!member.result) return `${head}\n${where}它没有留下回复。`
+      if (member.state !== 'done') return `${head}\n${where}${outside}这个成员没有正常结束，没有可用的结果。`
+      if (!member.result) return `${head}\n${where}${outside}它没有留下回复。`
       const { result, cut } = resultOf(member.result, limit)
-      return `${head}\n${where}${cut || member.resultCut ? `${TEAM_CUT_MARK}\n` : ''}${result}`
+      return `${head}\n${where}${outside}${cut || member.resultCut ? `${TEAM_CUT_MARK}\n` : ''}${result}`
     })
     const goalBlock = team.goal ? `总任务（用户的话）：\n${team.goal}` : undefined
     const closing = team.acceptance ? `验收要求（用户的话）：\n${team.acceptance}` : TEAM_RETURN_ASK
@@ -278,6 +314,78 @@ export function teamReturnText(
     text = build(limit)
   }
   return text
+}
+
+/** `path` is `scope` or inside it. */
+const inScope = (path: string, scope: string): boolean => path === scope || path.startsWith(`${scope}/`)
+
+/**
+ * A member's changed files that fall inside another member's `owns` and not inside its own: each with the first such
+ * member (its `itemId`), at most `TEAM_LIMITS.ownsPaths`. A fact for the person and the lead; nothing is refused by it.
+ */
+export function outOfBoundsPaths(
+  member: Pick<TeamMemberRecord, 'itemId' | 'owns'>,
+  members: readonly Pick<TeamMemberRecord, 'itemId' | 'owns'>[],
+  paths: readonly string[],
+): Array<{ path: string; owner: string }> {
+  const own = member.owns ?? []
+  const found: Array<{ path: string; owner: string }> = []
+  for (const path of paths) {
+    if (found.length >= TEAM_LIMITS.ownsPaths) break
+    if (!path || path.length > OUT_PATH_CHARS || own.some(scope => inScope(path, scope))) continue
+    const owner = members.find(other => other.itemId !== member.itemId && other.owns?.some(scope => inScope(path, scope)))
+    if (owner && !found.some(entry => entry.path === path)) found.push({ path, owner: owner.itemId })
+  }
+  return found
+}
+
+/**
+ * What a member's first turn is told beside its own prompt, on the execution side only: that it is one of a team working
+ * at once, the team's goal, its own part and scope, every other member's part and scope, and what to say when it ends.
+ * Deterministic for one record and member; at most `BRIEF_CHARS`, the other members' titles cut first, then their
+ * scopes, then the goal.
+ */
+export function teamMemberBrief(
+  team: Pick<TeamRecord, 'members' | 'goal'>,
+  memberIndex: number,
+  harnessName: (harnessId: string) => string,
+): string {
+  const member = team.members[memberIndex]
+  if (!member) return ''
+  const called = (one: TeamMemberRecord) => one.name ?? nameOf(one.title)
+  const others = team.members.filter((_, index) => index !== memberIndex)
+  const build = (titleChars: number, ownsChars: number, goalChars: number) =>
+    [
+      '你是一个团队的成员，和其他成员同时工作，每人在自己的工作树（分支）里。',
+      ...(team.goal ? [`总任务：${clipped(team.goal, goalChars)}`] : []),
+      `你的职责：${called(member)} — ${member.title}`,
+      `你负责的范围：${member.owns ? member.owns.join('、') : '没有指定，按你的任务自行判断'}`,
+      ...(others.length
+        ? [
+            '其他成员：',
+            ...others.map(
+              other =>
+                `- ${called(other)}（${harnessName(other.harnessId)}）：${clipped(other.title, titleChars)}；负责 ${other.owns ? clipped(other.owns.join('、'), ownsChars) : '未指定'}`,
+            ),
+          ]
+        : []),
+      '约定：不要修改其他成员负责范围里的文件；确实需要时照常改，并在结束时写明改了哪些、为什么。',
+      '结束时用几行写明：改了哪些文件、对外接口有没有变化（新的函数签名、导出、配置项）、还有什么没做完。',
+    ].join('\n')
+  const steps: Array<[number, number, number]> = [
+    [Infinity, Infinity, Infinity],
+    [60, Infinity, Infinity],
+    [20, Infinity, Infinity],
+    [20, 400, Infinity],
+    [20, 120, Infinity],
+    [20, 120, 1000],
+    [20, 60, 200],
+  ]
+  for (const [titles, owns, goal] of steps) {
+    const text = build(titles, owns, goal)
+    if (text.length <= BRIEF_CHARS) return text
+  }
+  return clipped(build(20, 60, 200), BRIEF_CHARS)
 }
 
 /** Extracts an explicit permission mode pick from a member's start config, when the person selected one. */
@@ -324,8 +432,12 @@ function memberView(member: TeamMemberRecord, readable: boolean, files: boolean)
     state: member.state,
     ...(member.held ? { held: true as const } : {}),
     ...(member.mode ? { mode: member.mode } : {}),
+    ...(member.owns ? { owns: [...member.owns] } : {}),
+    ...(member.stopAfterTurn ? { stopAfterTurn: true as const } : {}),
+    ...(member.prompt && readable ? { prompt: member.prompt } : {}),
     ...(member.branch && readable ? { branch: member.branch } : {}),
     ...(member.diff && readable && files ? { diff: { ...member.diff } } : {}),
+    ...(member.outOfBounds && readable && files ? { outOfBounds: member.outOfBounds.map(entry => ({ ...entry })) } : {}),
     ...(member.refusal ? { refusal: member.refusal } : {}),
     ...(member.said && readable ? { said: member.said } : {}),
     ...(member.startedAt ? { startedAt: member.startedAt } : {}),

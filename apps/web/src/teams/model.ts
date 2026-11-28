@@ -44,10 +44,12 @@ export interface TeamRow {
   text: string
   harnessId: string
   name?: string | undefined
+  /** The scope as typed: paths separated by spaces, commas, 「、」 or line ends (`ownsOf`). */
+  owns?: string | undefined
   pick?: MemberPick | undefined
   refs?: FileMention[] | undefined
   /** Proposal entry metadata when this row originated from an agent's `propose_todos`. */
-  proposalEntry?: { index: number; read: { title: string; prompt: string } } | undefined
+  proposalEntry?: { index: number; read: { title: string; prompt: string; owns?: string[] | undefined } } | undefined
 }
 
 /** How the person splits work: asking the lead agent to propose a split, or writing/editing the member list directly. */
@@ -69,17 +71,24 @@ export function nextHarness(
 
 const chars = (text: string) => Array.from(text)
 
+/** The paths a scope field names, in order, each once; the Host checks and normalises them. */
+function ownsOf(text: string | undefined): string[] {
+  return [...new Set((text ?? '').split(/[\s,，、]+/u).filter(Boolean))]
+}
+
 /** A row as the Host takes it; a row with no words is not a task. */
-export function taskOf(row: Pick<TeamRow, 'text' | 'harnessId' | 'name'>): TeamTaskInput | undefined {
+export function taskOf(row: Pick<TeamRow, 'text' | 'harnessId' | 'name' | 'owns'>): TeamTaskInput | undefined {
   const prompt = row.text.trim()
   const first = prompt.split('\n', 1)[0]?.trim()
   if (!prompt || !first) return undefined
   const name = row.name?.trim()
+  const owns = ownsOf(row.owns)
   return {
     title: chars(first).slice(0, TEAM_LIMITS.titleChars).join(''),
     prompt,
     harnessId: row.harnessId,
     ...(name ? { name: chars(name).slice(0, TEAM_LIMITS.nameChars).join('') } : {}),
+    ...(owns.length ? { owns } : {}),
   }
 }
 
@@ -173,7 +182,8 @@ export function proposalStart(
     model?: ModelRef | undefined
     config?: TeamStartConfig | undefined
     ownModel?: true | undefined
-    read: { title: string; prompt: string }
+    owns?: string[] | undefined
+    read: { title: string; prompt: string; owns?: string[] | undefined }
   }>,
 ): NonNullable<TeamStartInput['proposal']> {
   return {
@@ -188,6 +198,7 @@ export function proposalStart(
       ...(entry.model ? { model: entry.model } : {}),
       ...(entry.config?.length ? { config: entry.config } : {}),
       ...(entry.ownModel ? { ownModel: true as const } : {}),
+      ...(entry.owns !== undefined && entry.owns.join('\n') !== (entry.read.owns ?? []).join('\n') ? { owns: entry.owns } : {}),
     })),
   }
 }

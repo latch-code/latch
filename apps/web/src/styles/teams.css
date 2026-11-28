@@ -114,6 +114,32 @@
 .team-agent-model .model-picker {
   color: var(--ink);
 }
+.team-task-owns {
+  flex: 1 1 8rem;
+  min-width: 6rem;
+  max-width: 16rem;
+  height: 24px;
+  padding-inline: var(--sp-6);
+  border: 1px solid transparent;
+  border-radius: var(--r-6);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  transition: border-color var(--m-micro) var(--e-micro);
+}
+.team-task-owns::placeholder {
+  color: var(--muted);
+}
+.team-task-owns:hover:not(:disabled),
+.team-task-owns:focus-visible {
+  border-color: var(--line);
+  outline: none;
+}
+.team-task-owns:focus-visible {
+  border-color: var(--line-strong);
+}
 .team-task-end {
   display: inline-flex;
   flex: none;
@@ -478,6 +504,18 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   font-variant-numeric: tabular-nums;
+}
+.team-out-of-bounds {
+  flex: none;
+  margin-inline-start: var(--sp-6);
+  padding-inline: var(--sp-4);
+  border: 1px solid var(--amber-line);
+  border-radius: var(--r-6);
+  color: var(--amber);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .team-member[data-state='held'] .team-member-main {
   border-color: color-mix(in srgb, var(--amber-icon) 45%, var(--line));
