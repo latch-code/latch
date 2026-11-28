@@ -63,6 +63,11 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     const team = group('团队成员')
     const autonomous = group('子 Agent')
     const row = (group: Locator, name: string) => group.getByRole('listitem').filter({ hasText: name })
+    // The group lists four rows until asked for the rest: the oldest of each name is often among the rest.
+    const showAll = async () => {
+      const more = autonomous.getByRole('button', { name: /^显示其余/u })
+      if (await more.isVisible()) await more.click()
+    }
     const openOverview = async () => {
       if (!(await overview.isVisible())) {
         const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
@@ -70,6 +75,7 @@ it('delegates from the same Codex chat, opens the actual member approval and res
         await openPanelTab(page, '概要')
       }
       await overview.waitFor()
+      await showAll()
     }
     const stop = page.getByRole('button', { name: '停止', exact: true }).filter({ visible: true })
     const cancelResponse = () =>
@@ -121,8 +127,10 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     await expect.poll(async () => (await read()).approvals.length).toBe(3)
     const ordered = (await read()).approvals
     expect(ordered.map(item => item.subagent)).toEqual(['Cedar', 'Maple', 'Pine'])
-    await row(autonomous, 'Maple').first().getByRole('button', { name: /Maple/u }).click()
-    await row(autonomous, 'Maple').first().getByRole('button', { name: '查看此成员的审批', exact: true }).click()
+    // The approvals reach the page one by one and the rows reorder as they do: the newest Maple is the one waiting.
+    const waitingMaple = row(autonomous, 'Maple').filter({ hasText: '等你处理' })
+    await waitingMaple.getByRole('button', { name: /Maple/u }).click()
+    await waitingMaple.getByRole('button', { name: '查看此成员的审批', exact: true }).click()
     await expect.poll(() => card.getAttribute('data-approval-id')).toBe(ordered[1]!.id)
     const reject = (id: string) =>
       owner.json(`approvals/${id}`, {
@@ -220,6 +228,7 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     expect(ordinaryRunId).toEqual(expect.any(String))
     expect(ordinaryRunId).not.toBe(runId)
     // Stopping a later run from its own composer cannot change these historical members.
+    await showAll()
     await cedar.getByText('已完成', { exact: true }).waitFor()
     await reachable(stop)
     const ordinaryCancel = cancelResponse()
