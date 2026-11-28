@@ -5287,6 +5287,15 @@ S4 -->|是\n继续| End["保留\\n"]`
       {
         method: 'POST',
         path: `/link/api/teams/${validTeam}/members/${validItem}`,
+        action: 'stopMember',
+        words: '停下成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { op: 'stop', requestId: '<id>', when: 'after-turn' },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/members/${validItem}`,
         action: 'continueMember',
         words: '继续成员的结果待确认',
         confirmed: true,

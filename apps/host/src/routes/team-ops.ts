@@ -12,12 +12,13 @@ import {
   nameOf,
   pastRound,
   roundOf,
+  teamMemberBrief,
   teamOpen,
   type TeamMemberRecord,
   type TeamOpReceipt,
   type TeamRecord,
 } from '../teams.ts'
-import { checkedPrompt, checkedTitle, HARNESS_ID } from '../work-items.ts'
+import { checkedOwns, checkedPrompt, checkedTitle, HARNESS_ID, ownsInput } from '../work-items.ts'
 import type { DeviceCaller, RouteContext } from './registry.ts'
 import type { WorkItemRoutes } from './work-items.ts'
 import type { TeamRouteDeps } from './teams.ts'
@@ -60,6 +61,7 @@ const addMembersSchema = z.strictObject({
           .string()
           .max(4 * KIB)
           .optional(),
+        owns: ownsInput,
         model: z.unknown().optional(),
         config: startConfig,
         ownModel: z.literal(true).optional(),
@@ -87,7 +89,7 @@ const resumeSchema = z.strictObject({
 })
 
 const memberActionSchema = z.discriminatedUnion('op', [
-  z.strictObject({ requestId, op: z.literal('stop') }),
+  z.strictObject({ requestId, op: z.literal('stop'), when: z.enum(['now', 'after-turn']).optional() }),
   z.strictObject({
     requestId,
     op: z.literal('continue'),
@@ -158,6 +160,42 @@ export function createTeamOps(env: TeamOpsEnv) {
     return sessionId
   }
 
+  /**
+   * 「这一轮做完再停」: no cancel; the member is marked `stopAfterTurn`, and once its turn ends it is held (in `advance`),
+   * so the round waits until the person continues or releases it. One that has already ended is held now.
+   */
+  async function stopAfterTurn(
+    res: ServerResponse,
+    caller: DeviceCaller,
+    id: string,
+    member: TeamMemberRecord,
+    request: string,
+    hash: string,
+  ) {
+    const itemId = member.itemId
+    if (member.stopAfterTurn || (memberEnded(member) && member.held)) return answer(res, caller, id)
+    await assertMemberSession(caller, member)
+    context.recheck(caller, 'run')
+    // A narrowing, as the stop now: it goes ahead when the audit cannot be written, and the answer says so.
+    await context.audited(
+      { action: 'team.member.stopped', actor: context.actorOf(caller), target: id, detail: { teamId: id, itemId, afterTurn: true } },
+      res,
+    )
+    const updated = await exclusive(async () => {
+      context.recheck(caller, 'run')
+      return store.update(id, (row, at) => {
+        if (row.state !== 'running') throw teamEnded()
+        const target = row.members.find(one => one.itemId === itemId)
+        if (!target) throw unknownMember()
+        if (memberEnded(target)) target.held = true
+        else target.stopAfterTurn = true
+        appendOpReceipt(row, caller.device.id, request, hash, at)
+      })
+    })
+    published(updated)
+    answer(res, caller, id)
+  }
+
   /** Stops one working member and marks `held: true` so the round waits until the person continues or releases it. */
   async function stopOneMember(
     res: ServerResponse,
@@ -166,6 +204,7 @@ export function createTeamOps(env: TeamOpsEnv) {
     itemId: string,
     request: string,
     hash: string,
+    when: 'now' | 'after-turn',
   ): Promise<void> {
     const current = visible(caller, id)
     if (checkReceipt(current, caller.device.id, request, hash)) return answer(res, caller, id)
@@ -173,6 +212,7 @@ export function createTeamOps(env: TeamOpsEnv) {
     if (starting.has(current.leadSessionId)) throw new AppError(409, 'team-starting', '团队正在开始或派活，稍后再试。')
     const member = current.members.find(one => one.itemId === itemId)
     if (!member) throw unknownMember()
+    if (when === 'after-turn') return stopAfterTurn(res, caller, id, member, request, hash)
     if (memberEnded(member)) {
       if (member.held) return answer(res, caller, id)
       throw new AppError(409, 'team-member-ended', `「${member.title}」已经结束了。`)
@@ -185,7 +225,7 @@ export function createTeamOps(env: TeamOpsEnv) {
         action: 'team.member.stopped',
         actor: context.actorOf(caller),
         target: id,
-        detail: { teamId: id, itemId },
+        detail: { teamId: id, itemId, afterTurn: false },
       },
       res,
     )
@@ -197,6 +237,7 @@ export function createTeamOps(env: TeamOpsEnv) {
         const target = row.members.find(one => one.itemId === itemId)
         if (!target) return false
         target.held = true
+        delete target.stopAfterTurn
       })
     })
     published(heldTeam)
@@ -291,9 +332,11 @@ export function createTeamOps(env: TeamOpsEnv) {
           if (!target) throw unknownMember()
           if (row.state === 'returning') row.state = 'running'
           if (row.round && !row.round.itemIds.includes(itemId)) row.round.itemIds.push(itemId)
-          for (const key of ['said', 'result', 'resultCut', 'refusal', 'endedAt', 'held'] as const) delete target[key]
+          for (const key of ['said', 'result', 'resultCut', 'refusal', 'endedAt', 'held', 'stopAfterTurn', 'outOfBounds'] as const)
+            delete target[key]
           target.state = 'starting'
           target.sendRequestId = sendRequestId
+          target.prompt = prompt
         })
       })
       published(prepared, [sessionId])
@@ -370,6 +413,7 @@ export function createTeamOps(env: TeamOpsEnv) {
         const target = row.members.find(one => one.itemId === itemId)
         if (!target) return false
         delete target.held
+        delete target.stopAfterTurn
         appendOpReceipt(row, caller.device.id, request, hash, at)
       })
       published(updated)
@@ -430,7 +474,7 @@ export function createTeamOps(env: TeamOpsEnv) {
     const body = memberActionSchema.parse(await jsonBody(req, BODY_LIMIT))
     const { requestId: request, ...fields } = body
     const hash = sha256Hex(canonicalJson({ teamId: id, itemId, ...fields }))
-    if (body.op === 'stop') return stopOneMember(res, caller, id, itemId, request, hash)
+    if (body.op === 'stop') return stopOneMember(res, caller, id, itemId, request, hash, body.when ?? 'now')
     if (body.op === 'release') return releaseOneMember(res, caller, id, itemId, request, hash)
     if (body.op === 'continue') {
       const edited = Boolean(body.prompt?.trim())
@@ -464,7 +508,7 @@ export function createTeamOps(env: TeamOpsEnv) {
           action: 'team.member.stopped',
           actor: context.actorOf(caller),
           target: id,
-          detail: { teamId: id, itemId: member.itemId },
+          detail: { teamId: id, itemId: member.itemId, afterTurn: false },
         },
         res,
       )
@@ -472,7 +516,11 @@ export function createTeamOps(env: TeamOpsEnv) {
       context.recheck(caller, 'run')
       return store.update(id, row => {
         if (row.state !== 'running') return false
-        for (const member of row.members) if (working.some(one => one.itemId === member.itemId)) member.held = true
+        for (const member of row.members)
+          if (working.some(one => one.itemId === member.itemId)) {
+            member.held = true
+            delete member.stopAfterTurn
+          }
       })
     })
     published(heldTeam)
@@ -567,9 +615,11 @@ export function createTeamOps(env: TeamOpsEnv) {
             const target = row.members.find(one => one.itemId === entry.member.itemId)
             if (!target) continue
             if (row.round && !row.round.itemIds.includes(target.itemId)) row.round.itemIds.push(target.itemId)
-            for (const key of ['said', 'result', 'resultCut', 'refusal', 'endedAt', 'held'] as const) delete target[key]
+            for (const key of ['said', 'result', 'resultCut', 'refusal', 'endedAt', 'held', 'stopAfterTurn', 'outOfBounds'] as const)
+              delete target[key]
             target.state = 'starting'
             target.sendRequestId = entry.sendRequestId
+            target.prompt = entry.prompt
           }
         })
       })
@@ -655,11 +705,13 @@ export function createTeamOps(env: TeamOpsEnv) {
       if (!prompt || prompt.length > TEAM_LIMITS.promptChars)
         throw new AppError(400, 'invalid-input', `每个成员的要求要 1–${TEAM_LIMITS.promptChars} 个字符。`)
       const name = checkedName(task.name)
+      const owns = checkedOwns(task.owns)
       return {
         title: checkedTitle(task.title),
         prompt,
         harnessId: task.harnessId,
         ...(name ? { name } : {}),
+        ...(owns ? { owns } : {}),
         ...(task.model !== undefined ? { model: task.model } : {}),
         ...(task.config?.length ? { config: task.config } : {}),
         ...(task.ownModel ? { ownModel: true as const } : {}),
@@ -729,6 +781,8 @@ export function createTeamOps(env: TeamOpsEnv) {
               name: plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title),
               harnessId: plan[index]!.harnessId,
               ...(chosenMode ? { mode: chosenMode } : {}),
+              ...(plan[index]!.owns ? { owns: plan[index]!.owns } : {}),
+              prompt: items.get(itemId)?.prompt ?? plan[index]!.prompt,
               state: 'starting' as const,
             }
           })
@@ -794,6 +848,12 @@ export function createTeamOps(env: TeamOpsEnv) {
                 withoutPrivateContext: !leadPrivate(),
                 ...(leadPrivate() ? { privateFrom: `team:${leadId}` } : {}),
                 outsideStart,
+                // The whole team as it stands with these added, from the record this request made.
+                turnGuide: teamMemberBrief(
+                  added,
+                  added.members.findIndex(one => one.itemId === itemId),
+                  deps.harnessName,
+                ),
               },
             )
             sessionId = started.sessionId

@@ -359,7 +359,7 @@ export function useTeamAddMembers(teamId: string, refresh: () => Promise<void>) 
 }
 
 export type MemberOpBody =
-  | { op: 'stop' }
+  | { op: 'stop'; when?: 'now' | 'after-turn' }
   | { op: 'continue'; prompt?: string }
   | { op: 'steer'; prompt: string; delivery?: 'queue' | 'steer' | 'interrupt' }
   | { op: 'release' }

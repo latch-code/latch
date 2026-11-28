@@ -18,7 +18,7 @@ import {
 } from '@latch/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
 import { AppError, type HarnessPlugin } from '@latch/sdk'
-import { modePickOf, TEAM_CUT_MARK, teamReturnText, type TeamRecord } from '../src/teams.ts'
+import { modePickOf, outOfBoundsPaths, TEAM_CUT_MARK, teamMemberBrief, teamReturnText, type TeamRecord } from '../src/teams.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -1408,4 +1408,304 @@ describe('start page POST /teams, acceptance, diff stats, permissions, and mid-f
       expect(done.rounds?.at(-1)).toMatchObject({ round: 2, by: 'agent', members: [{ state: 'done' }] })
     },
   )
+})
+
+describe('what each member is told it owns, and what it touched outside that', () => {
+  const ITEM = (letter: string) => `itm_${letter.repeat(22)}`
+  const record = (letter: string, name: string, extra: Partial<TeamRecord['members'][number]> = {}) => ({
+    itemId: ITEM(letter),
+    title: `${name}的任务`,
+    name,
+    harnessId: 'alpha',
+    state: 'done' as const,
+    ...extra,
+  })
+
+  it('flags only files inside another member’s scope and not its own', () => {
+    const members = [record('A', '前端', { owns: ['web', 'shared/ui'] }), record('B', '后端', { owns: ['host'] }), record('C', '杂项')]
+    expect(outOfBoundsPaths(members[0]!, members, ['web/a.ts', 'host/b.ts', 'hostile.ts', 'host', 'shared/ui/x.ts', 'README.md'])).toEqual([
+      { path: 'host/b.ts', owner: ITEM('B') },
+      { path: 'host', owner: ITEM('B') },
+    ])
+    expect(outOfBoundsPaths(members[2]!, members, ['web/a.ts'])).toEqual([{ path: 'web/a.ts', owner: ITEM('A') }])
+  })
+
+  it('briefs a member on the team, deterministically and within bounds', () => {
+    const team = {
+      goal: '重做登录',
+      members: [record('A', '前端', { owns: ['web'] }), record('B', '后端')],
+    }
+    const brief = teamMemberBrief(team, 0, id => `H-${id}`)
+    expect(brief).toBe(teamMemberBrief(structuredClone(team), 0, id => `H-${id}`))
+    expect(brief).toContain('总任务：重做登录')
+    expect(brief).toContain('你的职责：前端 — 前端的任务')
+    expect(brief).toContain('你负责的范围：web')
+    expect(brief).toContain('- 后端（H-alpha）：后端的任务；负责 未指定')
+    expect(teamMemberBrief({ members: team.members }, 1, id => id)).toContain('你负责的范围：没有指定，按你的任务自行判断')
+    const huge = {
+      goal: 'g'.repeat(4000),
+      members: Array.from({ length: TEAM_LIMITS.members }, (_, index) =>
+        record(String.fromCharCode(65 + index), `成员${index}`, {
+          title: 't'.repeat(480),
+          owns: Array.from({ length: TEAM_LIMITS.ownsPaths }, (_, path) => `${'p'.repeat(190)}/${path}`),
+        }),
+      ),
+    }
+    expect(teamMemberBrief(huge, 0, id => id).length).toBeLessThanOrEqual(6000)
+  })
+
+  it('tells the lead each scope and every out-of-scope file, and still fits one message', () => {
+    const text = teamReturnText(
+      {
+        members: [record('A', '前端', { owns: ['web'], result: 'ok', outOfBounds: [{ path: 'host/b.ts', owner: ITEM('B') }] })],
+      },
+      id => id,
+      new Set(),
+      [record('A', '前端'), record('B', '后端')],
+    )
+    expect(text).toContain('【前端】（alpha）：已完成\n负责：web\n越界改动：host/b.ts（属于「后端」）\nok')
+    const full = Array.from({ length: TEAM_LIMITS.members }, (_, index) =>
+      record(String.fromCharCode(65 + index), `成员${index}`, {
+        result: 'y'.repeat(TEAM_LIMITS.resultChars),
+        owns: Array.from({ length: TEAM_LIMITS.ownsPaths }, (_, path) => `${'p'.repeat(190)}/${path}`),
+        outOfBounds: Array.from({ length: TEAM_LIMITS.ownsPaths }, (_, path) => ({ path: `${'q'.repeat(500)}/${path}`, owner: ITEM('A') })),
+      }),
+    )
+    expect(
+      teamReturnText({ members: full, goal: 'g'.repeat(4000), acceptance: 'a'.repeat(4000) }, () => 'H'.repeat(64)).length,
+    ).toBeLessThan(16_000)
+  })
+
+  it('refuses a scope that leaves the project, hides characters or is too long, and keeps a clean one normalised', SLOW, async () => {
+    const { owner } = await fixture()
+    const lead = await leadSession(owner)
+    for (const owns of [
+      ['/abs'],
+      ['a/../b'],
+      ['a\u0007b'],
+      ['a\\b'],
+      Array.from({ length: 21 }, (_, index) => `p${index}`),
+      ['x'.repeat(201)],
+    ])
+      expect(await errorOf(await startTeam(owner, lead, { tasks: [{ ...task('一', 'echo one', 'alpha'), owns }] }))).toEqual({
+        status: 400,
+        error: 'invalid-input',
+      })
+    const team = await started(owner, lead, {
+      tasks: [{ ...task('一', 'echo one', 'alpha'), owns: ['./src//lib/', 'src/lib', ' '] }, task('二', 'echo two', 'beta')],
+    })
+    expect(team.members.map(member => member.owns)).toEqual([['src/lib'], undefined])
+    expect(team.members.map(member => member.prompt)).toEqual(['echo one', 'echo two'])
+    await teamIn(owner, team.id, 'returned')
+    const [text] = await returnsIn(owner, lead)
+    expect(text).toContain('负责：src/lib')
+  })
+
+  it(
+    'gives a member its brief on its first turn only, beside its prompt, and finds its edit inside another member’s scope',
+    SLOW,
+    async () => {
+      const calls: Array<{ system: string; user: string }> = []
+      const plugin: HarnessPlugin = {
+        id: 'brief-provider',
+        name: 'brief-fixture',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider({
+            id: 'brief-provider',
+            name: 'brief-fixture',
+            model: 'fixture',
+            async *stream({ messages, tools }) {
+              const last = messages.at(-1)
+              calls.push({
+                system: messages
+                  .filter(m => m.role === 'system')
+                  .map(m => m.content)
+                  .join('\n'),
+                user: last?.role === 'user' ? JSON.stringify(last.content) : '',
+              })
+              if (
+                last?.role === 'user'
+                && JSON.stringify(last).includes('write README')
+                && tools.some(tool => tool.name === 'write_file')
+              ) {
+                yield {
+                  type: 'tool-call',
+                  call: { id: `call-${randomUUID()}`, name: 'write_file', arguments: { path: 'README.md', content: '# studio\nmore\n' } },
+                }
+                yield { type: 'finish', reason: 'tool-calls' }
+                return
+              }
+              yield { type: 'text', text: 'done' }
+              yield { type: 'finish', reason: 'stop' }
+            },
+          })
+        },
+      }
+      const t = await startTestHost({ plugins: [plugin] })
+      cleanups.push(() => t.close())
+      const owner = await t.enroll({ listener: 'unix' })
+      const project = join(t.root, 'studio')
+      await mkdir(project)
+      await projectGit(project, 'init', '-q', '-b', 'main')
+      await writeFile(join(project, 'README.md'), '# studio\n')
+      await projectGit(project, 'add', '.')
+      await projectGit(project, 'commit', '-q', '-m', 'init')
+      expect((await owner.addFolders({ paths: [project] })).ok).toBe(true)
+      const workspaceId = (await owner.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(item =>
+        item.path.endsWith('/studio'),
+      )!.id
+      const model = { providerId: 'brief-provider', model: 'fixture' }
+      const lead = await leadSession(owner, 'lead here', { harnessId: 'standard', workspaceId, model })
+      const team = await started(owner, lead, {
+        goal: '补文档',
+        tasks: [
+          {
+            title: '写文档',
+            name: '文档',
+            prompt: 'write README',
+            harnessId: 'standard',
+            model,
+            owns: ['src'],
+            config: [{ configId: '~mode', value: 'rule' }],
+          },
+          { title: '守 README', name: '守门', prompt: 'guard only', harnessId: 'standard', model, owns: ['README.md'] },
+        ],
+      })
+      const [writer, guard] = team.members as [TeamSummary['members'][number], TeamSummary['members'][number]]
+      const finished = await teamIn(owner, team.id, 'returned')
+      expect(finished.members[0]!.outOfBounds).toEqual([{ path: 'README.md', owner: guard.itemId }])
+      expect(finished.members[1]!.outOfBounds).toBeUndefined()
+      const first = calls.find(call => call.user.includes('write README'))!
+      expect(first.system).toContain('你是一个团队的成员')
+      expect(first.system).toContain('总任务：补文档')
+      expect(first.system).toContain('你负责的范围：src')
+      expect(first.system).toMatch(/- 守门（[^）]+）：守 README；负责 README\.md/u)
+      expect(first.user).not.toContain('你是一个团队的成员')
+      expect((await detailOf(owner, writer.sessionId!)).messages[0]).toMatchObject({ role: 'user', text: 'write README' })
+      const [returned] = await returnsIn(owner, lead)
+      expect(returned).toContain('越界改动：README.md（属于「守门」）')
+      await returnedTo(owner, lead, 1)
+
+      // A later instruction is stored as the member's prompt, and its turn carries no brief.
+      const more = await round(owner, team.id, [{ itemId: writer.itemId, prompt: 'just reply' }])
+      expect(more.status).toBe(201)
+      expect(((await more.json()) as TeamAnswer).team.members[0]!.prompt).toBe('just reply')
+      await teamIn(owner, team.id, 'returned')
+      expect(calls.find(call => call.user.includes('just reply'))!.system).not.toContain('你是一个团队的成员')
+    },
+  )
+
+  it('takes a scope from a propose_todos item into the team, unless the person clears it', SLOW, async () => {
+    const plugin: HarnessPlugin = {
+      id: 'owns-provider',
+      name: 'owns-fixture',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        ctx.registerProvider({
+          id: 'owns-provider',
+          name: 'owns-fixture',
+          model: 'fixture',
+          async *stream({ messages, tools }) {
+            const last = messages.at(-1)
+            if (last?.role === 'user' && JSON.stringify(last).includes('split it') && tools.some(tool => tool.name === 'propose_todos')) {
+              yield {
+                type: 'tool-call',
+                call: {
+                  id: `call-${randomUUID()}`,
+                  name: 'propose_todos',
+                  arguments: {
+                    goal: '拆开做',
+                    items: [
+                      { name: '前端', title: '改前端', prompt: '完成前端', owns: ['./web/', 'web'] },
+                      { name: '后端', title: '改后端', prompt: '完成后端', owns: ['host'] },
+                    ],
+                  },
+                },
+              }
+              yield { type: 'finish', reason: 'tool-calls' }
+              return
+            }
+            yield { type: 'text', text: 'ok' }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const t = await startTestHost({ plugins: [plugin] })
+    cleanups.push(() => t.close())
+    const owner = await t.enroll({ listener: 'unix' })
+    const model = { providerId: 'owns-provider', model: 'fixture' }
+    const lead = await leadSession(owner, 'split it', { harnessId: 'standard', model })
+    let proposal: WorkProposalSummary | undefined
+    await vi.waitFor(async () => {
+      proposal = (await snapshotOf(owner)).workProposals?.find(row => row.from.sessionId === lead)
+      expect(proposal).toBeDefined()
+    }, WAIT)
+    expect(proposal!.entries!.map(entry => entry.owns)).toEqual([['web'], ['host']])
+    const team = await started(owner, lead, {
+      proposal: { id: proposal!.id, baseRevision: proposal!.revision, entries: [{ index: 0 }, { index: 1, owns: [] }] },
+    })
+    expect(team.members.map(member => member.owns)).toEqual([['web'], undefined])
+  })
+
+  it('lets a member finish its turn on 「这一轮做完再停」, then holds it so the round waits', SLOW, async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => (release = resolve))
+    const plugin: HarnessPlugin = {
+      id: 'gate-provider',
+      name: 'gate-fixture',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        ctx.registerProvider({
+          id: 'gate-provider',
+          name: 'gate-fixture',
+          model: 'fixture',
+          async *stream({ messages }) {
+            if (JSON.stringify(messages.at(-1)).includes('slow work')) await gate
+            yield { type: 'text', text: 'finished' }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const t = await startTestHost({ plugins: [plugin] })
+    cleanups.push(() => t.close())
+    const owner = await t.enroll({ listener: 'unix' })
+    const model = { providerId: 'gate-provider', model: 'fixture' }
+    const lead = await leadSession(owner, 'lead', { harnessId: 'standard', model })
+    const team = await started(owner, lead, {
+      tasks: [
+        { title: '慢', prompt: 'slow work', harnessId: 'standard', model },
+        { title: '快', prompt: 'quick work', harnessId: 'standard', model },
+      ],
+    })
+    const slow = team.members[0]!.itemId
+    await vi.waitFor(async () => expect((await teamOf(owner, team.id)).members.map(m => m.state)).toEqual(['running', 'done']), WAIT)
+    const body = { requestId: randomUUID(), op: 'stop', when: 'after-turn' }
+    const stopped = await owner.request(`teams/${team.id}/members/${slow}`, { method: 'POST', body })
+    expect(stopped.status).toBe(200)
+    expect(((await stopped.json()) as TeamAnswer).team.members[0]).toMatchObject({ state: 'running', stopAfterTurn: true })
+    expect((await owner.request(`teams/${team.id}/members/${slow}`, { method: 'POST', body })).status).toBe(200)
+    expect(
+      await errorOf(await owner.request(`teams/${team.id}/members/${slow}`, { method: 'POST', body: { ...body, when: 'now' } })),
+    ).toEqual({
+      status: 409,
+      error: 'request-conflict',
+    })
+    expect((await audited(t, 'team.member.stopped')).map(entry => entry.detail.afterTurn)).toEqual([true])
+    release()
+    await vi.waitFor(async () => expect((await teamOf(owner, team.id)).members[0]).toMatchObject({ state: 'done', held: true }), WAIT)
+    const held = await teamOf(owner, team.id)
+    expect(held.members[0]!.stopAfterTurn).toBeUndefined()
+    await new Promise(resolve => setTimeout(resolve, 700))
+    expect((await teamOf(owner, team.id)).state).toBe('running')
+    expect(await returnsIn(owner, lead)).toEqual([])
+    const go = await owner.request(`teams/${team.id}/members/${slow}`, { method: 'POST', body: { requestId: randomUUID(), op: 'release' } })
+    expect(go.status).toBe(200)
+    await teamIn(owner, team.id, 'returned')
+  })
 })

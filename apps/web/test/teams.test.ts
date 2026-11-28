@@ -78,6 +78,19 @@ describe('the list a person writes', () => {
     expect(Array.from(taskOf(row('长'.repeat(300)))!.title)).toHaveLength(TEAM_LIMITS.titleChars)
   })
 
+  it('reads the scope field as paths split by spaces, commas, 「、」 or line ends, each once', () => {
+    expect(taskOf({ ...row('查前端'), owns: ' apps/web, packages/ui，apps/web、docs\nREADME.md ' })).toEqual({
+      title: '查前端',
+      prompt: '查前端',
+      harnessId: 'alpha',
+      owns: ['apps/web', 'packages/ui', 'docs', 'README.md'],
+    })
+    expect(taskOf({ ...row('查前端'), owns: ' ，、 ' })).not.toHaveProperty('owns')
+    const entry = { index: 0, title: 't', prompt: 'p', harnessId: 'alpha', read: { title: 't', prompt: 'p', owns: ['web'] } }
+    expect(proposalStart({ id: 'wpp_1', revision: 1 }, [{ ...entry, owns: ['web'] }]).entries![0]).not.toHaveProperty('owns')
+    expect(proposalStart({ id: 'wpp_1', revision: 1 }, [{ ...entry, owns: [] }]).entries![0]!.owns).toEqual([])
+  })
+
   it('starts only with a task written, none too long, each with a Harness, and no more than a team holds', () => {
     expect(tasksOf([row(''), row('  ')])).toBeUndefined()
     expect(tasksOf([row('一'), row('')])?.map(task => task.title)).toEqual(['一'])

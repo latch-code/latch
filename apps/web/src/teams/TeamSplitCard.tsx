@@ -80,7 +80,11 @@ export function TeamSplitCard({
             text: entry.prompt,
             harnessId,
             ...(entry.name ? { name: entry.name } : {}),
-            proposalEntry: { index: entry.index, read: { title: entry.title, prompt: entry.prompt } },
+            ...(entry.owns?.length ? { owns: entry.owns.join(' ') } : {}),
+            proposalEntry: {
+              index: entry.index,
+              read: { title: entry.title, prompt: entry.prompt, ...(entry.owns ? { owns: entry.owns } : {}) },
+            },
           })
         }
         setRows(built)
@@ -136,6 +140,7 @@ export function TeamSplitCard({
             prompt: task.prompt,
             harnessId: task.harnessId,
             ...(task.name ? { name: task.name } : {}),
+            owns: task.owns ?? [],
             ...choices,
             read: row.proposalEntry!.read,
           })),

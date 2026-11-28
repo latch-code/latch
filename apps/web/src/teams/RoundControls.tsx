@@ -274,7 +274,8 @@ export function MemberContinueLine({
   onDraftChange?: ((text: string) => void) | undefined
   onClose: () => void
 }) {
-  const [text, setText] = useState('')
+  // Opens on the instruction the member last had, to edit rather than retype; what is sent is the whole text.
+  const [text, setText] = useState(member.prompt ?? '')
   const [error, setError] = useState('')
   const inputRef = useRef<PromptInput>(null)
   useEffect(() => {

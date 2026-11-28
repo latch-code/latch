@@ -50,6 +50,8 @@ export interface WorkItemRouteDeps {
       privateFrom?: string
       /** An agent proposed it from a turn that read outside content: the session's context holds outside content. */
       outsideStart?: boolean
+      /** Execution-side text for the first turn only, never in the user message (a team member's brief). */
+      turnGuide?: string
     },
   ) => Promise<{ sessionId: string }>
   /** A saved project, or `default`. */
@@ -87,6 +89,8 @@ export interface WorkItemStartExtra {
   privateFrom?: string
   outsideStart?: boolean
   withoutPrivateContext?: boolean
+  /** Execution-side text for the session's first turn (`teamMemberBrief`). */
+  turnGuide?: string
 }
 const createSchema = z.strictObject({
   requestId,
@@ -539,7 +543,15 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
       ...(choices.worktree === undefined && current.worktree === 'new' ? { worktree: true } : {}),
     }
     const input: Record<string, unknown> = { ...finalInput, requestId: startRequestId(caller.device.id, id, request) }
-    const payloadHash = sha256Hex(canonicalJson({ itemId: id, revision: current.revision, input: finalInput, withoutPrivateContext }))
+    const payloadHash = sha256Hex(
+      canonicalJson({
+        itemId: id,
+        revision: current.revision,
+        input: finalInput,
+        withoutPrivateContext,
+        ...(extra.turnGuide ? { turnGuide: sha256Hex(extra.turnGuide) } : {}),
+      }),
+    )
     if (prior && prior.payloadHash !== payloadHash) throw conflict()
     context.recheck(caller, 'run')
     // Executing: refused when the line cannot be written.
@@ -582,6 +594,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
         withoutPrivateContext,
         ...(privateFrom ? { privateFrom } : {}),
         ...(current.from?.external || extra.outsideStart ? { outsideStart: true } : {}),
+        ...(extra.turnGuide ? { turnGuide: extra.turnGuide } : {}),
       })
     } catch (error) {
       // Refused before anything started: the request is forgotten, as `POST /tasks` forgets a failed start.

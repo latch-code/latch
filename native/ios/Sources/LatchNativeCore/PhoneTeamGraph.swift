@@ -42,6 +42,10 @@ public enum PhoneTeamGraph {
         public let state: String
         /** Held back by the person's 停下 so the round waits until continued or released. */
         public let held: Bool
+        /** The person's 「这一轮做完再停」: it is held once its turn ends. */
+        public let stopAfterTurn: Bool
+        /** The latest instruction it was sent, when its session is readable: what 「改了再继续」 opens on. */
+        public let prompt: String?
         public let mode: String?
         public let diff: Diff?
         /** The pill's second line: why it did not start, or the first line of its last reply. */
@@ -159,7 +163,9 @@ public enum PhoneTeamGraph {
         let held = member["held"].bool
         let refusal = state == "unstarted" ? member["refusal"].string.flatMap { $0.isEmpty ? nil : $0 } : nil
         return Member(itemId: itemId, sessionId: member["sessionId"].string, name: name, title: title, harnessId: member["harnessId"].string ?? "",
-                      state: state, held: held, mode: member["mode"].string.flatMap { $0.isEmpty ? nil : $0 },
+                      state: state, held: held, stopAfterTurn: member["stopAfterTurn"].bool,
+                      prompt: member["prompt"].string.flatMap { $0.isEmpty ? nil : $0 },
+                      mode: member["mode"].string.flatMap { $0.isEmpty ? nil : $0 },
                       diff: Diff.parse(member["diff"]),
                       line: refusal ?? member["said"].string.flatMap { $0.isEmpty ? nil : $0 }, refused: refusal != nil,
                       startedAt: member["startedAt"].string, wire: wire(state, held: held))

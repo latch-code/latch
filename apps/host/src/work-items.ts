@@ -130,6 +130,11 @@ const receiptSchema = z.strictObject({
   outside: z.enum(['item-full', 'item-gone']).optional(),
   at: isoTime,
 })
+/** A member's scope as sent; `checkedOwns` says what is wrong with it, so these bounds only stop a flood. */
+export const ownsInput = z.array(z.string().max(4096)).max(64).optional()
+/** A member's scope as the Host keeps it (`TeamMember.owns`): what `checkedOwns` answers. */
+export const ownsSchema = z.array(z.string().min(1).max(TEAM_LIMITS.ownsChars)).min(1).max(TEAM_LIMITS.ownsPaths)
+
 const entryState = z.enum(['pending', 'accepted', 'dismissed'])
 /**
  * One proposed 待办. Its text is kept only while it is pending: once decided, the 待办 holds what was accepted and a
@@ -147,6 +152,8 @@ const proposalEntrySchema = z
       .min(1)
       .max(TEAM_LIMITS.nameChars * 4)
       .optional(),
+    /** The scope the agent gave that member (`TeamMember.owns`), as `checkedOwns` answers it. */
+    owns: ownsSchema.optional(),
     prompt: promptText.max(WORK_PROPOSAL_LIMITS.promptChars).optional(),
     projectId: z.string().regex(PROJECT_ID).optional(),
     harnessId: z.string().regex(HARNESS_ID).optional(),
@@ -270,6 +277,35 @@ export function checkedGoal(raw: string | undefined): string | undefined {
     throw new AppError(400, 'invalid-input', `总任务最多 ${TEAM_LIMITS.promptChars} 个字符，不能有控制字符。`)
   if (containsSecret(text)) throw new AppError(400, 'item-secret', '任务内容看起来含有密钥，没有保存。')
   return text
+}
+
+/**
+ * A member's scope (`owns`): relative `/`-separated paths in the project, at most `TEAM_LIMITS.ownsPaths` of at most
+ * `TEAM_LIMITS.ownsChars` each; a leading `./`, repeated and trailing `/` are dropped and duplicates kept once. Nothing
+ * that leaves the project (`/…`, `..`), uses a backslash, holds control or invisible characters, or looks like a secret.
+ * Undefined when it names nothing.
+ */
+export function checkedOwns(raw: readonly string[] | undefined): string[] | undefined {
+  if (raw === undefined) return undefined
+  const refuse = () =>
+    new AppError(
+      400,
+      'invalid-input',
+      `负责范围最多 ${TEAM_LIMITS.ownsPaths} 项，每项是项目里的相对路径，最多 ${TEAM_LIMITS.ownsChars} 个字符，不能以 / 开头、含 .. 或 \\。`,
+    )
+  if (raw.length > TEAM_LIMITS.ownsPaths) throw refuse()
+  const paths: string[] = []
+  for (const item of raw) {
+    let path = item.trim()
+    if (!path) continue
+    if (path.startsWith('/') || path.includes('\\') || /[\p{Cc}\p{Cf}]/u.test(path)) throw refuse()
+    while (path.startsWith('./')) path = path.slice(2).replace(/^\/+/u, '')
+    path = path.replace(/\/{2,}/gu, '/').replace(/\/+$/u, '')
+    if (!path || path.length > TEAM_LIMITS.ownsChars || path.split('/').some(part => part === '..' || part === '.')) throw refuse()
+    if (containsSecret(path)) throw new AppError(400, 'item-secret', '负责范围看起来含有密钥，没有保存。')
+    if (!paths.includes(path)) paths.push(path)
+  }
+  return paths.length ? paths : undefined
 }
 
 /** Private for good once marked, and while any of its sessions is private now (a later turn can make one so). */

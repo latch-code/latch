@@ -9,7 +9,7 @@ import {
   type TeamState,
   type TeamSummary,
 } from '@latch/protocol'
-import { Button, PlusGlyph, StatusWord, Tooltip } from '@latch/ui'
+import { Button, Menu, PlusGlyph, StatusWord, Tooltip } from '@latch/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { ApprovalDrawer, type ApprovalDrawerProps, type ApprovalStatus } from '../composer/ApprovalDrawer.tsx'
@@ -100,10 +100,26 @@ function Elapsed({ since }: { since: string }) {
   return started === undefined ? null : <span className="team-clock">{runClock(hostNow() - started)}</span>
 }
 
+/** Its changed files inside another member's scope: a small amber count, the paths on hover. */
+function OutOfBoundsMark({ member, members }: { member: TeamMember; members: readonly TeamMember[] }): ReactNode {
+  if (!member.outOfBounds?.length) return null
+  const ownerName = (itemId: string) => {
+    const owner = members.find(one => one.itemId === itemId)
+    return owner ? owner.name || owner.title : itemId
+  }
+  return (
+    <span
+      className="team-out-of-bounds"
+      title={member.outOfBounds.map(entry => TEAM_COPY.outOfBoundsPath(entry.path, ownerName(entry.owner))).join('\n')}>
+      {TEAM_COPY.outOfBounds(member.outOfBounds.length)}
+    </span>
+  )
+}
+
 export function MemberState({ member }: { member: TeamMember }) {
   return (
     <StatusWord tone={member.held ? 'waiting' : MEMBER_TONE[member.state]} className="team-member-state">
-      {memberWords(member.state, member.held)}
+      {memberWords(member.state, member.held, member.stopAfterTurn)}
       {member.state === 'running' && !member.held && member.startedAt && <Elapsed since={member.startedAt} />}
     </StatusWord>
   )
@@ -210,7 +226,19 @@ function Rail({ members, end, team }: { members: readonly TeamMember[]; end: str
   )
 }
 
-function MemberRow({ member, page, index, action }: { member: TeamMember; page: TeamPage; index: number; action?: ReactNode }) {
+function MemberRow({
+  member,
+  members,
+  page,
+  index,
+  action,
+}: {
+  member: TeamMember
+  members: readonly TeamMember[]
+  page: TeamPage
+  index: number
+  action?: ReactNode
+}) {
   const body = (
     <>
       <MemberTile harnessId={member.harnessId} harnesses={page.harnesses} />
@@ -224,13 +252,14 @@ function MemberRow({ member, page, index, action }: { member: TeamMember; page: 
           <>
             {member.said && <VisibleText text={member.said} />}
             {!memberAtWork(member.state) && <MemberDiffBadge diff={member.diff} />}
+            <OutOfBoundsMark member={member} members={members} />
           </>
         )}
       </span>
       <MemberState member={member} />
     </>
   )
-  const name = `${member.name || member.title} · ${member.title} · ${memberHarnessName(member.harnessId, page.harnesses)} · ${memberWords(member.state, member.held)}`
+  const name = `${member.name || member.title} · ${member.title} · ${memberHarnessName(member.harnessId, page.harnesses)} · ${memberWords(member.state, member.held, member.stopAfterTurn)}`
   const main = member.sessionId ? (
     <button type="button" className="team-member-main" aria-label={name} onClick={() => page.openSession(member.sessionId!)}>
       {body}
@@ -352,42 +381,40 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
 
   const renderMemberAction = (member: TeamMember): ReactNode => {
     if (!activeTeam) return null
-    if (member.state === 'running') {
+    if (memberAtWork(member.state)) {
       const stopping = busyKey === `${member.itemId}:stop`
+      const stop = (when: 'now' | 'after-turn') => {
+        void act(member.itemId, { op: 'stop', when }).then(reason => {
+          if (reason) page.onError(reason)
+        })
+      }
       return (
         <span className="team-row-actions">
-          <Button size="xs" variant="ghost" onClick={() => setDrawer({ kind: 'speak', itemId: member.itemId })}>
-            {TEAM_COPY.speakToMember}
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={stopping}
-            onClick={() => {
-              void act(member.itemId, { op: 'stop' }).then(reason => {
-                if (reason) page.onError(reason)
-              })
-            }}>
-            {stopping ? TEAM_COPY.stoppingMember : TEAM_COPY.stopMember}
-          </Button>
-        </span>
-      )
-    }
-    if (member.state === 'starting' || member.state === 'waiting') {
-      const stopping = busyKey === `${member.itemId}:stop`
-      return (
-        <span className="team-row-actions">
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={stopping}
-            onClick={() => {
-              void act(member.itemId, { op: 'stop' }).then(reason => {
-                if (reason) page.onError(reason)
-              })
-            }}>
-            {stopping ? TEAM_COPY.stoppingMember : TEAM_COPY.stopMember}
-          </Button>
+          {member.state === 'running' && (
+            <Button size="xs" variant="ghost" onClick={() => setDrawer({ kind: 'speak', itemId: member.itemId })}>
+              {TEAM_COPY.speakToMember}
+            </Button>
+          )}
+          <Menu
+            label={TEAM_COPY.stopMember}
+            align="end"
+            sections={[
+              {
+                id: 'stop',
+                items: [
+                  { id: 'now', label: TEAM_COPY.stopNow, onSelect: () => stop('now') },
+                  ...(member.stopAfterTurn
+                    ? []
+                    : [{ id: 'after-turn', label: TEAM_COPY.stopAfterTurn, onSelect: () => stop('after-turn') }]),
+                ],
+              },
+            ]}
+            trigger={props => (
+              <Button {...props} size="xs" variant="ghost" disabled={stopping}>
+                {stopping ? TEAM_COPY.stoppingMember : TEAM_COPY.stopMember}
+              </Button>
+            )}
+          />
         </span>
       )
     }
@@ -467,7 +494,14 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
         <Rail members={team.members} end={endWire(team)} team={team.state} />
         <ul className="team-members">
           {team.members.map((member, index) => (
-            <MemberRow key={member.itemId} member={member} page={page} index={index} action={renderMemberAction(member)} />
+            <MemberRow
+              key={member.itemId}
+              member={member}
+              members={team.members}
+              page={page}
+              index={index}
+              action={renderMemberAction(member)}
+            />
           ))}
         </ul>
         <Fan members={team.members} side="in" team={team.state} />

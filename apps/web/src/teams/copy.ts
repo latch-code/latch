@@ -71,6 +71,13 @@ export const TEAM_COPY = defineCopy(
     resumingAll: '正在继续…',
     moreActions: '更多操作',
     stopMember: '停下',
+    stopNow: '现在停下',
+    stopAfterTurn: '这一轮做完再停',
+    stoppingAfterTurn: '做完就停',
+    ownsPlaceholder: '负责范围',
+    ownsLabel: (position: number) => `第 ${formatNumber(position)} 项的负责范围`,
+    outOfBounds: (count: number) => `越界 ${formatNumber(count)}`,
+    outOfBoundsPath: (path: string, owner: string) => `${path}（属于「${owner}」）`,
     stoppingMember: '正在停下…',
     editAndContinue: '改了再继续',
     continueWork: '继续',
@@ -182,6 +189,13 @@ export const TEAM_COPY = defineCopy(
     resumingAll: 'Continuing…',
     moreActions: 'More actions',
     stopMember: 'Stop',
+    stopNow: 'Stop now',
+    stopAfterTurn: 'Stop after this turn',
+    stoppingAfterTurn: 'Stops after turn',
+    ownsPlaceholder: 'Owns',
+    ownsLabel: (position: number) => `Scope of task ${formatNumber(position)}`,
+    outOfBounds: (count: number) => `Outside ${formatNumber(count)}`,
+    outOfBoundsPath: (path: string, owner: string) => `${path} (owned by “${owner}”)`,
     stoppingMember: 'Stopping…',
     editAndContinue: 'Edit & continue',
     continueWork: 'Continue',
@@ -230,8 +244,9 @@ export const TEAM_COPY = defineCopy(
 
 export { CODEX_TEAM_REQUEST }
 
-export function memberWords(state: TeamMemberState, held?: boolean): string {
+export function memberWords(state: TeamMemberState, held?: boolean, stopAfterTurn?: boolean): string {
   if (held) return TEAM_COPY.held
+  if (stopAfterTurn && (state === 'starting' || state === 'running' || state === 'waiting')) return TEAM_COPY.stoppingAfterTurn
   if (state === 'starting') return TEAM_COPY.starting
   if (state === 'running') return TEAM_COPY.running
   if (state === 'waiting') return APPROVAL_COPY.waiting

@@ -187,7 +187,7 @@ describe('a team of sessions, in the page', () => {
     await panel.waitFor({ state: 'hidden' })
     await entry.click()
     expect(await promptValue(first)).toBe('endturn 查前端：登录表单在超时后做了什么')
-    expect(await panel.locator('.team-tasks').getByRole('textbox').count()).toBe(2)
+    expect(await panel.locator('.team-tasks .team-task-editor').getByRole('textbox').count()).toBe(2)
     // The second row can be moved to the other Harness and back.
     await pickers.nth(1).getByRole('button').first().click()
     await page.getByRole('menuitemradio', { name: 'Alpha', exact: true }).click()
@@ -701,9 +701,12 @@ describe('a team of sessions, in the page', () => {
     await board.getByRole('menuitemradio', { name: 'Max', exact: true }).click()
     await page.keyboard.press('Escape')
     await board.waitFor({ state: 'hidden' })
+    await panel.getByRole('textbox', { name: '第 1 项的负责范围', exact: true }).fill('cache/hit、 cache/stats')
     const sent = page.waitForRequest(request => request.url().endsWith(`/tasks/${id}/team`) && request.method() === 'POST')
     await panel.getByRole('button', { name: '开始', exact: true }).click()
     const body = (await sent).postDataJSON() as { tasks: Array<Record<string, unknown>> }
+    expect(body.tasks[0]!.owns).toEqual(['cache/hit', 'cache/stats'])
+    expect(body.tasks[1]).not.toHaveProperty('owns')
     expect(body.tasks[1]).toMatchObject({
       harnessId: 'gamma',
       ownModel: true,
@@ -959,6 +962,7 @@ describe('a team of sessions, in the page', () => {
     // Check manual split mode + batch permissions across Harnesses, and capture start-page screenshots.
     await startForm.getByRole('radio', { name: '自己写', exact: true }).click()
     await startForm.locator('.team-tasks').waitFor()
+    await startForm.getByRole('textbox', { name: '第 1 项的负责范围', exact: true }).waitFor()
     for (const [width, height, theme] of VIEWS) {
       await page.setViewportSize({ width, height })
       await page.emulateMedia({ colorScheme: theme })
@@ -1017,11 +1021,13 @@ describe('a team of sessions, in the page', () => {
       await splitCard.waitFor()
     }
 
+    await splitCard.getByRole('textbox', { name: '第 1 项的负责范围', exact: true }).fill('gateway')
     await splitCard.getByRole('button', { name: '开始', exact: true }).click()
     const startedCard = page.locator('.team-card').first()
     await startedCard.waitFor()
     const teamId = (await startedCard.getAttribute('data-team'))!
     const done = await teamIn(teamId, 'returned')
+    expect(done.members[0]!.owns).toEqual(['gateway'])
     await settled(done.leadSessionId)
     const leadMessages = (await detail(done.leadSessionId)).messages
     // User's first turn text was NOT polluted with execution-side split instructions.
@@ -1050,6 +1056,8 @@ describe('a team of sessions, in the page', () => {
     const row0 = graphCard.locator('.team-member').nth(0)
     await row0.hover()
     await row0.getByRole('button', { name: '停下', exact: true }).click()
+    await page.getByRole('menuitem', { name: '这一轮做完再停', exact: true }).waitFor()
+    await page.getByRole('menuitem', { name: '现在停下', exact: true }).click()
     await expect.poll(async () => (await teamOf(team.id)).members[0]?.held).toBe(true)
     expect((await teamOf(team.id)).state).toBe('running')
     await poll(() => graphCard.locator('.team-end').innerText()).toContain('等继续')
@@ -1071,6 +1079,8 @@ describe('a team of sessions, in the page', () => {
     await row0.hover()
     await row0.getByRole('button', { name: '改了再继续', exact: true }).click()
     const contBox = graphCard.getByRole('region', { name: /改了再继续/u })
+    // It opens on the member's current instruction.
+    await poll(() => contBox.getByRole('textbox').innerText()).toContain('endturn')
     await contBox.getByRole('textbox').fill('echo 改写提示词后查完日志。')
     await contBox.getByRole('button', { name: '继续', exact: true }).click()
     const done = await teamIn(team.id, 'returned')

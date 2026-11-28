@@ -2536,17 +2536,32 @@ const todoProperties = {
   harness: { type: 'string', maxLength: 64, description: 'A Harness id to suggest; leave it out unless you know it fits.' },
   tags: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 24 }, description: 'Short labels.' },
 } as const
+/** `propose_todos` only: a member's scope, should the group be started as a team. */
+const groupItemProperties = {
+  ...todoProperties,
+  owns: {
+    type: 'array',
+    maxItems: TEAM_LIMITS.ownsPaths,
+    items: { type: 'string', maxLength: TEAM_LIMITS.ownsChars },
+    description: 'The files or folders (relative paths) this item is responsible for, disjoint from the other items.',
+  },
+} as const
 
-/** A proposed 待办 as the model sent it, before the Host checks it: only these fields are taken. */
-function todoArgs(value: unknown): WorkTodoProposal {
+/** A proposed 待办 as the model sent it, before the Host checks it: only these fields are taken; `owns` only in a group. */
+function todoArgs(value: unknown, grouped = false): WorkTodoProposal {
   const args = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
   const title = typeof args.title === 'string' ? args.title.trim() : ''
   const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
   if (!title || !prompt) throw new Error('title and prompt must not be empty.')
   const tags = Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === 'string') : undefined
+  const owns =
+    grouped && Array.isArray(args.owns)
+      ? args.owns.filter((path): path is string => typeof path === 'string' && path.trim() !== '')
+      : undefined
   return {
     title,
     prompt,
+    ...(owns?.length ? { owns: owns.map(path => path.trim()) } : {}),
     ...(typeof args.name === 'string' && args.name.trim() ? { name: args.name.trim() } : {}),
     ...(typeof args.project === 'string' && args.project.trim() ? { project: args.project.trim() } : {}),
     ...(typeof args.harness === 'string' && args.harness.trim() ? { harness: args.harness.trim() } : {}),
@@ -2600,13 +2615,13 @@ function boardTools(run: Run, propose: NonNullable<RuntimeOptions['proposeWork']
             type: 'array',
             minItems: 2,
             maxItems: WORK_PROPOSAL_LIMITS.entries,
-            items: { type: 'object', additionalProperties: false, required: ['title', 'prompt'], properties: todoProperties },
+            items: { type: 'object', additionalProperties: false, required: ['title', 'prompt'], properties: groupItemProperties },
           },
         },
       },
       async execute(args, context) {
         const goal = typeof args.goal === 'string' ? args.goal.trim() : ''
-        const items = Array.isArray(args.items) ? args.items.map(todoArgs) : []
+        const items = Array.isArray(args.items) ? args.items.map((item: unknown) => todoArgs(item, true)) : []
         if (!goal) throw new Error('goal must not be empty.')
         if (items.length < 2 || items.length > WORK_PROPOSAL_LIMITS.entries)
           throw new Error(`items must hold 2 to ${WORK_PROPOSAL_LIMITS.entries} to-dos.`)

@@ -119,7 +119,7 @@ export const SESSION_ACTIONS = {
     count,
     harnessIds: z.array(opaqueId).max(8),
   }),
-  'team.member.stopped': z.strictObject({ teamId: prefixed('tem'), itemId: prefixed('itm') }),
+  'team.member.stopped': z.strictObject({ teamId: prefixed('tem'), itemId: prefixed('itm'), afterTurn: z.boolean().optional() }),
   'team.member.continued': z.strictObject({
     teamId: prefixed('tem'),
     itemId: prefixed('itm'),
