@@ -49,6 +49,16 @@ const serviceSchema = z.strictObject({
     )
     .max(8)
     .optional(),
+  /**
+   * A program the person installed (a name found on PATH, never a path of the package's choosing) and its arguments,
+   * run in Latch's login terminal when a page asks; plain arguments, since nothing fills a placeholder in.
+   */
+  login: z
+    .strictObject({
+      command: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$/u),
+      args: z.array(value.refine(text => !/\{[^{}]*\}/u.test(text), 'placeholder')).max(32),
+    })
+    .optional(),
 })
 /** `services` in latch-plugin.json. Optional without a default, so a package without it keeps its revision. */
 export const pluginServicesSchema = z

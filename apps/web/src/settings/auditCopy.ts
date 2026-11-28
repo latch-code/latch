@@ -214,6 +214,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'plugin.service.stopped': 'Stopped plugin service',
   'plugin.service.failed': 'Plugin service failed',
   'plugin.service.port-changed': 'Changed plugin service port',
+  'plugin.method.called': 'Called plugin method',
   'app.data.migrate': 'Migrated app data',
   'app.data.removed': 'Deleted app data',
 }

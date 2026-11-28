@@ -16,11 +16,17 @@ export const APP_ERROR_CODES = [
   'not-found',
   /** Only in the preview: starting or continuing a session does nothing there. */
   'preview',
+  /** The plugin's own Host method threw: the result carries its message (redacted, at most 500 characters). */
+  'failed',
+  /** The plugin's own Host method did not settle in time; the Host aborted it. */
+  'timeout',
 ] as const
 
 export const APP_PROTOCOL = 1
 /** The SDK version the runtime carries; a manifest asks for `^1`. */
-export const APP_SDK_VERSION = '1.0.0'
+export const APP_SDK_VERSION = '1.1.0'
+/** The longest message of a `failed` result. */
+export const APP_FAILURE_MESSAGE_CHARS = 500
 /** Where the runtime puts the modules a page bundle imports: `react`, `react/jsx-runtime` and `@latch/app-sdk`. */
 export const APP_RUNTIME_MODULES = '__latchModules'
 export type AppErrorCode = (typeof APP_ERROR_CODES)[number]
@@ -97,8 +103,29 @@ export const APP_BRIDGE_METHODS = {
   'view.setState': null,
   'nav.openSession': null,
   'diag.report': null,
+  'plugin.call': 'plugin.methods',
+  'plugin.settings.get': 'plugin.settings',
+  'plugin.settings.set': 'plugin.settings',
+  'plugin.settings.edit': 'plugin.settings',
+  'plugin.status': 'plugin.settings',
+  'plugin.services.restart': 'plugin.settings',
+  'plugin.login': 'plugin.settings',
+  'nav.openLink': 'links',
 } as const satisfies Record<string, keyof AppCapabilities | null>
 export type AppBridgeMethod = keyof typeof APP_BRIDGE_METHODS
+/** Methods that need `plugin.settings: 'write'`, not only `read`. */
+export const APP_WRITE_METHODS: ReadonlySet<AppBridgeMethod> = new Set([
+  'plugin.settings.set',
+  'plugin.settings.edit',
+  'plugin.services.restart',
+  'plugin.login',
+])
+
+/** A Host method name, as `registerMethod` and `plugin.methods` write it. */
+export const APP_METHOD_NAME = /^[a-z][a-zA-Z0-9_.-]{0,63}$/u
+
+/** What `plugin.login` signs in: the Harness the person added from one of this plugin's offers, or one of its services. */
+export type AppLoginTarget = { harness: string } | { service: string }
 
 /** The page's view state (scroll, open sections, unsaved input): only in this tab's memory, at most 64 KiB as JSON. */
 export const APP_VIEW_STATE_BYTES = 64 * 1024
@@ -115,7 +142,7 @@ export type AppFrameMessage =
 
 export type AppShellMessage =
   | { t: 'result'; id: number; ok: true; value: unknown }
-  | { t: 'result'; id: number; ok: false; code: AppErrorCode; requestId?: string; version?: number }
+  | { t: 'result'; id: number; ok: false; code: AppErrorCode; requestId?: string; version?: number; message?: string }
   | { t: 'event'; name: 'tasks'; subscription: number; offline: boolean; tasks: AppTask[] }
   | { t: 'event'; name: 'storage'; scope: string; key: string; version: number }
   | { t: 'event'; name: 'host'; info: AppHostInfo }
@@ -188,8 +215,10 @@ export function isAppShellMessage(value: unknown): value is AppShellMessage {
       && (value.ok === true
         ? exactly(value, ['t', 'id', 'ok', 'value'])
         : value.ok === false
-          && exactly(value, ['t', 'id', 'ok', 'code'], ['requestId', 'version'])
-          && (APP_ERROR_CODES as readonly unknown[]).includes(value.code))
+          && exactly(value, ['t', 'id', 'ok', 'code'], ['requestId', 'version', 'message'])
+          && (APP_ERROR_CODES as readonly unknown[]).includes(value.code)
+          // Only a plugin method's own failure carries words, and only its own.
+          && (value.message === undefined || (value.code === 'failed' && text(value.message, APP_FAILURE_MESSAGE_CHARS))))
     )
   if (value.t !== 'event') return false
   if (value.name === 'tasks')

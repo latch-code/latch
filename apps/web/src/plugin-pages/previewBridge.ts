@@ -9,6 +9,7 @@ import {
   type AppShellMessage,
   type AppStorageDocument,
   type AppTask,
+  type PluginSettingField,
 } from '@latch/protocol'
 import { capabilityAllows, taskFilter } from './model.ts'
 import type { ParentBridge } from './parentBridge.ts'
@@ -24,6 +25,8 @@ export interface PreviewBridgeDeps {
   page: { pluginId: string; appId: string; capabilities: AppCapabilities }
   /** The manifest's `preview.tasks`, else the fixed samples. */
   tasks?: readonly AppPreviewTask[]
+  /** The draft's declared `settings`: `plugin.settings.get` shows them with their defaults and no saved value. */
+  settings?: readonly PluginSettingField[]
   info: () => AppHostInfo
   send: (message: AppShellMessage) => void
   setView: (state: unknown) => void
@@ -162,6 +165,25 @@ export function createPreviewBridge(deps: PreviewBridgeDeps): ParentBridge {
         return {}
       case 'diag.report':
         return {}
+      // A draft never reaches a real Host module, real options or services: only the declared fields, never a value.
+      case 'plugin.settings.get': {
+        const fields = (deps.settings ?? []).map(field => structuredClone(field))
+        return {
+          revision: '0'.repeat(64),
+          fields,
+          values: {},
+          secrets: Object.fromEntries(fields.filter(field => field.type === 'secret').map(field => [field.key, { set: false }])),
+        }
+      }
+      case 'plugin.call':
+      case 'plugin.settings.set':
+      case 'plugin.settings.edit':
+      case 'plugin.status':
+      case 'plugin.services.restart':
+      case 'plugin.login':
+      case 'nav.openLink':
+        deps.onPreviewOnly()
+        throw new Refusal('preview')
     }
   }
 
@@ -176,7 +198,7 @@ export function createPreviewBridge(deps: PreviewBridgeDeps): ParentBridge {
         reply({ ok: false, code: 'invalid-input' })
         return
       }
-      if (!capabilityAllows(deps.page.capabilities, message.method, params.scope)) {
+      if (!capabilityAllows(deps.page.capabilities, message.method, params)) {
         reply({ ok: false, code: 'capability-denied' })
         return
       }

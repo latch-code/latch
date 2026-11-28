@@ -355,6 +355,20 @@ export class PluginServices implements PluginServiceHost {
     return { lines: structuredClone(slot.logs) }
   }
 
+  /**
+   * The login a service of the running generation declares, with the home it runs in: the login runs with that `HOME`,
+   * so what it saves is where the service reads it. Undefined when the service declares none or does not run now.
+   */
+  async loginOf(pluginId: string, serviceId: string): Promise<{ command: string; args: readonly string[]; home: string } | undefined> {
+    const gen = this.current(pluginId)
+    const service = gen?.services.find(item => item.id === serviceId)
+    if (!gen || !service?.login) return undefined
+    const home = join(this.directory, HOMES, homeName(gen.pluginId, gen.owner, service.id))
+    await mkdir(home, { recursive: true, mode: 0o700 })
+    await chmod(home, 0o700)
+    return { command: service.login.command, args: [...service.login.args], home }
+  }
+
   private known(pluginId: string, serviceId: string): Slot {
     const views = this.views(pluginId, false)
     if (!views?.some(view => view.id === serviceId)) throw new AppError(404, 'plugin-service-not-found', '这个插件没有这项服务。')

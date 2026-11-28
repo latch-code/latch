@@ -3,6 +3,8 @@
  * Host approved it. A page never holds a credential; every call names `via` and the Host checks it against the applied
  * manifest. See docs/APP-PAGES.md.
  */
+import type { PluginServiceError, PluginServiceState, PluginSettingsView } from './plugin-packages.ts'
+import type { ModelServiceOfferState, ProviderKind } from './settings.ts'
 
 /** Storage scopes a page may use: the plugin's own documents, one project's, one session's. */
 export type AppStorageScopeKind = 'plugin' | 'project' | 'session'
@@ -17,8 +19,20 @@ export interface AppCapabilities {
   /** The last reply and end state of sessions this page started. */
   'tasks.readOwn'?: true
   storage?: AppStorageScopeKind[]
+  /** The plugin's own Host methods (`PluginContext.registerMethod`) the page may call, by name. */
+  'plugin.methods'?: string[]
+  /**
+   * The plugin's own options and status: `read` shows them, `write` also saves ordinary options, opens Latch's own editor
+   * for one field, restarts a service and opens a login. Never another plugin's, never other Latch settings.
+   */
+  'plugin.settings'?: 'read' | 'write'
+  /** Web origins `nav.openLink` may open after a click: `https://<host>` or `https://*.<domain>`. */
+  links?: string[]
 }
 export type AppCapabilityName = keyof AppCapabilities
+
+/** Where Latch shows a page besides 「应用」: `settings` is the plugin's own options page under 设置 › 插件. */
+export type AppPlacement = 'settings'
 
 export interface AppManifestEntry {
   id: string
@@ -27,6 +41,8 @@ export interface AppManifestEntry {
   entry: string
   dataVersion: number
   capabilities: AppCapabilities
+  /** At most one page of a plugin; it is shown at the top of the plugin's settings and not listed under 「应用」. */
+  placement?: AppPlacement
   /** Sample sessions for the preview (`tasks.list` there); the applied page never uses them. */
   preview?: { tasks: AppPreviewTask[] }
 }
@@ -61,6 +77,7 @@ export interface AppSummary {
   version: string
   revision: string
   capabilities: AppCapabilities
+  placement?: AppPlacement
   dataVersion: number
   status: AppStatus
   /**
@@ -129,6 +146,19 @@ export interface AppDiagnostic {
   code?: string
   message: string
 }
+
+/**
+ * `GET /apps/:pluginId/pages/:appId/status`: the plugin's own services and offers as its page sees them. No ports,
+ * paths, commands or addresses.
+ */
+export interface AppPluginStatus {
+  services: Array<{ id: string; title: string; state: PluginServiceState; restarts: number; error?: PluginServiceError }>
+  modelOffers: Array<{ id: string; name: string; kind: ProviderKind; state: ModelServiceOfferState; added: boolean }>
+  harnessOffers: Array<{ id: string; name: string; found: boolean; added: boolean }>
+}
+
+/** What a page reads of its plugin's options: the same as `GET /plugins/:id/settings`, secrets only as set or not. */
+export type AppPluginSettings = Omit<PluginSettingsView, 'pluginId'>
 
 export type AppLookup = { status: 'found'; sessionId: string } | { status: 'pending' } | { status: 'not-found' }
 

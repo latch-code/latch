@@ -110,7 +110,7 @@ export const AGENT_ACTIONS = {
   /** The program's status command ran; the status is all that is kept of what it said. */
   'agent.login.checked': z.strictObject({ agentId: opaqueId, status: z.enum(['authenticated', 'unauthenticated', 'unknown']) }),
   /** A login opened in this computer's terminal: `harness`, one the harness advertised; otherwise the preset's command. */
-  'agent.login.opened': z.strictObject({ agentId: opaqueId, source: z.literal('harness').optional() }),
+  'agent.login.opened': z.strictObject({ agentId: opaqueId, source: z.enum(['harness', 'service']).optional() }),
   /**
    * The Host read a preset CLI's own key and is about to ask the vendor's official endpoint for its balance
    * (`cli-quota.ts`). Which Harness only: never the key, the balance or the account.

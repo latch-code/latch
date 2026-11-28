@@ -107,6 +107,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'plugin.service.stopped': { pluginId: 'local-gateway', serviceId: 'gateway' },
   'plugin.service.failed': { pluginId: 'local-gateway', serviceId: 'gateway', reason: 'health-timeout', restarts: 3 },
   'plugin.service.port-changed': { pluginId: 'local-gateway', serviceId: 'gateway', port: 41235 },
+  'plugin.method.called': { pluginId: 'local-gateway', appId: 'settings', method: 'cache.clear', local: true },
   'app.task.start': { pluginId: 'release-check', appId: 'main', revision: hex, requestHash: hex, workspaceId: 'default' },
   'app.data.migrate': { pluginId: 'release-check', fromGeneration: 1, toGeneration: 2, fromVersion: 1, toVersion: 2, documents: 3 },
   'app.data.removed': { pluginId: 'release-check', documents: 3 },

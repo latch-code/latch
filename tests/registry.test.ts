@@ -479,6 +479,64 @@ describe('Harness offers', () => {
   })
 })
 
+describe('Host methods for a plugin’s pages', () => {
+  const methodPlugin = (id: string, methods: Array<Record<string, unknown>>, disposed = vi.fn()): HarnessPlugin => ({
+    id,
+    name: `Plugin ${id}`,
+    version: '1',
+    description: 'fixture',
+    activate(ctx) {
+      for (const method of methods) ctx.registerMethod({ run: () => 'ok', ...method } as never)
+      ctx.onDispose(disposed)
+    },
+  })
+
+  it('checks names, keeps them unique per plugin, fills the defaults and forgets them with the generation', async () => {
+    const registry = new PluginRegistry()
+    registry.register(
+      methodPlugin('one', [{ name: 'status.read' }, { name: 'cache_clear', access: 'view', local: false, timeoutMs: 120_000 }]),
+    )
+    registry.register(methodPlugin('twice', [{ name: 'a' }, { name: 'a' }]))
+    registry.register(methodPlugin('capital', [{ name: 'Status' }]))
+    registry.register(methodPlugin('long', [{ name: 'a', timeoutMs: 120_001 }]))
+    // The same name in another plugin is its own.
+    registry.register(methodPlugin('two', [{ name: 'status.read' }]))
+    await registry.enable('one')
+    await registry.enable('two')
+    await expect(registry.enable('twice')).rejects.toMatchObject({ code: 'plugin-method-exists' })
+    await expect(registry.enable('capital')).rejects.toThrow()
+    await expect(registry.enable('long')).rejects.toThrow()
+    const lease = registry.acquireMethod('one', 'status.read')!
+    expect([lease.method.access, lease.method.local, lease.method.timeoutMs]).toEqual(['admin', true, 30_000])
+    const other = registry.acquireMethod('one', 'cache_clear')!
+    expect(other.method).toMatchObject({ access: 'view', local: false, timeoutMs: 120_000 })
+    other.release()
+    expect(registry.acquireMethod('one', 'missing')).toBeUndefined()
+    await expect(registry.disable('one')).rejects.toMatchObject({ code: 'plugin-in-use' })
+    lease.release()
+    await registry.disable('one')
+    expect(registry.acquireMethod('one', 'status.read')).toBeUndefined()
+    await registry.close()
+  })
+
+  it('publishes a replacement while a call holds the old generation, and disposes that one after the call', async () => {
+    const registry = new PluginRegistry()
+    const first = vi.fn()
+    registry.register(methodPlugin('one', [{ name: 'a', run: () => 'first' }], first))
+    await registry.enable('one')
+    const lease = registry.acquireMethod('one', 'a')!
+    await registry.replace(methodPlugin('one', [{ name: 'a', run: () => 'second' }]))
+    const next = registry.acquireMethod('one', 'a')!
+    expect(next.method.run(null, { signal: new AbortController().signal, local: true })).toBe('second')
+    next.release()
+    expect(first).not.toHaveBeenCalled()
+    expect(lease.method.run(null, { signal: new AbortController().signal, local: true })).toBe('first')
+    lease.release()
+    await vi.waitFor(() => expect(first).toHaveBeenCalledOnce())
+    await registry.close()
+  })
+})
+
 describe('plugin settings', () => {
   const declared: HarnessPlugin['settings'] = [
     { key: 'mode', title: 'Mode', type: 'text', default: 'fast' },

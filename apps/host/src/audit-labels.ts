@@ -220,6 +220,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'plugin.service.stopped': ['plugins', '停止插件服务'],
   'plugin.service.failed': ['plugins', '插件服务失败'],
   'plugin.service.port-changed': ['plugins', '更换插件服务端口'],
+  'plugin.method.called': ['plugins', '调用插件方法'],
   'app.data.migrate': ['plugins', '迁移应用数据'],
   'app.data.removed': ['plugins', '删除应用数据'],
 }

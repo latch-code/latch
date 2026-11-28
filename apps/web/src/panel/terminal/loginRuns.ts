@@ -103,7 +103,13 @@ export class LoginRuns {
    * only the Harness, a login it advertised, and the session whose terminal tab takes it. One still running is shown
    * again instead of started twice.
    */
-  async start(input: { harnessId: string; method?: string; sessionId?: string }): Promise<LoginRun> {
+  async start(input: {
+    harnessId: string
+    method?: string
+    sessionId?: string
+    /** Asks the Host some other way (a plugin page's login); `harnessId` is then only this run's key. */
+    open?: (terminal: { cols: number; rows: number }) => Promise<HarnessLoginTerminalResponse>
+  }): Promise<LoginRun> {
     const key = keyOf(input.harnessId, input.method)
     const before = this.runs.get(key)
     if (before?.state === 'running') {
@@ -112,17 +118,16 @@ export class LoginRuns {
     }
     // The ended terminal of an earlier try makes way, so tries do not pile up as tabs.
     if (before) await this.close(before).catch(() => undefined)
-    const { terminal } = await this.request<HarnessLoginTerminalResponse>(
-      `harnesses/${encodeURIComponent(input.harnessId)}/login-terminal`,
-      {
-        method: 'POST',
-        body: {
-          ...(input.method !== undefined ? { method: input.method } : {}),
-          terminal: { ...OPENING_SIZE, ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}) },
-        },
-        timeoutMs: 20_000,
-      },
-    )
+    const { terminal } = input.open
+      ? await input.open(OPENING_SIZE)
+      : await this.request<HarnessLoginTerminalResponse>(`harnesses/${encodeURIComponent(input.harnessId)}/login-terminal`, {
+          method: 'POST',
+          body: {
+            ...(input.method !== undefined ? { method: input.method } : {}),
+            terminal: { ...OPENING_SIZE, ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}) },
+          },
+          timeoutMs: 20_000,
+        })
     if (!terminal) throw new MessageError(COPY.notOpen)
     const run: LoginRun = {
       harnessId: input.harnessId,

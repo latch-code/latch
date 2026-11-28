@@ -1113,7 +1113,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `/history/…` | `routes/history.ts` | `run` + 数据范围 `all` | [HARNESSES.md](HARNESSES.md#接入已有会话) |
 | `/custom-agents…` | `routes/agents.ts` | 读 `view`，写 `run`；都要数据范围 `all` | 「我的 Agent 与定时」 |
 | `/automations…` | `routes/automations.ts` | 读 `view`，写 `run`；都要数据范围 `all` | 「我的 Agent 与定时」 |
-| `/apps/:pluginId/…`、`/app-modules/…` | `routes/apps.ts` | 读 `view`，写 `run`；先核对页面的修订与能力 | [APP-PAGES.md](APP-PAGES.md) |
+| `/apps/:pluginId/…`、`/app-modules/…` | `routes/apps.ts` | 读 `view`，写 `run`；本插件的方法按其 `access`，选项、状态、服务与登录同人自己的路由；先核对页面的修订与能力 | [APP-PAGES.md](APP-PAGES.md) |
 | `/ui-modules/:panelId/:sha256.mjs`、`/tasks/:id/ui-panels/:panelId` | `server.ts` | `view` | [PLUGIN-DEVELOPMENT.md](./PLUGIN-DEVELOPMENT.md) |
 | `/plugin-packages…` | `plugin-package-routes.ts` | 本机、管理与完整数据范围；保存 npm 新源经本机确认；更新绑定来源、安装身份与草稿基版，只写草稿；Host 审阅并核对应用的修订和权限 | [PLUGIN-DEVELOPMENT.md](./PLUGIN-DEVELOPMENT.md#应用内的自定义插件资产) |
 | `/mcp/servers…`、`/mcp/import` | `routes/mcp.ts` | 读 `view`；其余本机 `admin`，新增与放宽经本机确认 | [MCP.md](./MCP.md) |

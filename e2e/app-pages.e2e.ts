@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot, PluginPackageBundle, PluginPackageDetail } from '@latch/protocol'
 import type { TestDevice } from '@latch/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
+import { openSection, openSettings } from './helpers/layout.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const OUTPUT = 'test-results/app-pages'
@@ -402,6 +403,119 @@ export default defineApp({ page: Page, migrate: (from, docs) => docs.map(doc => 
     expect((await owner.request('plugin-packages/migrator/enabled', { body: { requestId: randomUUID(), enabled: false } })).status).toBe(
       200,
     )
+  })
+
+  it('shows a plugin’s settings page in 设置 › 插件, not under 应用, and calls the plugin’s own Host method', async () => {
+    const settingsPage = String.raw`
+const { createElement: h, useEffect, useState } = globalThis.__latchModules.react
+const { defineApp } = globalThis.__latchModules['@latch/app-sdk']
+function Page({ latch, ui }) {
+  const [fields, setFields] = useState('')
+  const [result, setResult] = useState('')
+  useEffect(() => { latch.plugin.settings.get().then(view => setFields(view.fields.map(field => field.key).join(',')), error => setFields(error.code)) }, [])
+  const ping = () => latch.plugin.call('ping', '你好').then(value => setResult(value.text), error => setResult(error.code + ':' + error.message))
+  const refused = () => latch.plugin.call('other').then(() => setResult('reached'), error => setResult(error.code))
+  const edit = () => latch.plugin.settings.edit('mode').then(value => setResult('saved:' + value.saved), error => setResult(error.code))
+  return h('div', null,
+    h('p', { id: 'count' }, fields),
+    h(ui.Button, { variant: 'primary', onClick: ping }, '调用方法'),
+    h(ui.Button, { onClick: refused }, '未声明的方法'),
+    h(ui.Button, { onClick: edit }, '编辑模式'),
+    h('p', { id: 'result' }, result),
+  )
+}
+export default defineApp({ page: Page })
+`
+    const hostModule = `export default {
+  activate(context) {
+    context.registerMethod({ name: 'ping', access: 'view', local: false, run: input => ({ text: 'pong:' + input + ':' + context.settings.get('mode') }) })
+  },
+}
+`
+    const bundle = {
+      manifest: {
+        formatVersion: 2,
+        id: 'gateway-panel',
+        name: '网关面板',
+        version: '1.0.0',
+        description: '本机网关的选项。',
+        requires: { appSdk: '^1' },
+        host: ['lib/host.mjs'],
+        settings: [{ key: 'mode', title: '模式', type: 'text', default: 'fast' }],
+        apps: [
+          {
+            id: 'options',
+            title: '网关选项',
+            entry: 'page.js',
+            dataVersion: 1,
+            placement: 'settings',
+            capabilities: { 'plugin.methods': ['ping'], 'plugin.settings': 'write' },
+          },
+        ],
+      },
+      files: [
+        { path: 'lib/host.mjs', content: hostModule },
+        { path: 'page.js', content: settingsPage },
+      ],
+    } as unknown as PluginPackageBundle
+    const draft = (await owner.json<{ package: PluginPackageDetail }>('plugin-packages', { body: { requestId: randomUUID(), bundle } }))
+      .package
+    expect(
+      (await owner.confirmed('plugin-packages/gateway-panel/apply', { body: { requestId: randomUUID(), revision: draft.revision } }))
+        .status,
+    ).toBe(200)
+    let mode = 'fast'
+    for (const viewport of [
+      { width: 1440, height: 960 },
+      { width: 390, height: 844 },
+    ]) {
+      // Reading the plugin's options is 管理此 Host, as in the person's own settings.
+      const context = await browser.newContext({ viewport })
+      contexts.push(context)
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { scopes: ['view', 'run', 'admin'] })
+      const phone = viewport.width < 600
+      if (!phone) {
+        // 应用 lists the plugin's other page, never its settings page.
+        await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '应用', exact: true }).click()
+        await page.locator('.sidebar-apps').getByRole('button', { name: TITLE }).waitFor()
+        expect(await page.locator('.sidebar-apps').getByRole('button', { name: '网关选项' }).count()).toBe(0)
+      }
+      const settings = await openSettings(page)
+      await openSection(settings, '插件')
+      await settings.locator('.plugin-nav-row').filter({ hasText: '网关面板' }).click()
+      const surface = settings.locator('.plugin-settings-page')
+      await surface.waitFor()
+      const handle = await surface.locator('iframe.app-frame').elementHandle()
+      const frame = (await handle!.contentFrame())!
+      await expect.poll(() => frame.locator('#count').textContent(), { timeout: 30_000 }).toBe('mode')
+      await expect.poll(() => surface.getAttribute('data-phase')).toBe('ready')
+      expect(await surface.getAttribute('data-covered')).toBeNull()
+      await frame.getByRole('button', { name: '调用方法' }).click()
+      await expect.poll(() => frame.locator('#result').textContent()).toBe(`pong:你好:${mode}`)
+      await frame.getByRole('button', { name: '未声明的方法' }).click()
+      await expect.poll(() => frame.locator('#result').textContent()).toBe('capability-denied')
+      // The generic options stay below the page.
+      await settings.getByText('模式', { exact: true }).first().waitFor()
+      const box = await surface.boundingBox()
+      expect(box!.width).toBeLessThanOrEqual(viewport.width)
+      await page.screenshot({ path: `${OUTPUT}/settings-page-${viewport.width}.png`, animations: 'disabled' })
+      if (phone) continue
+      // Latch's own editor for that one option, drawn by the shell over the page; the frame takes no input meanwhile.
+      await frame.getByRole('button', { name: '编辑模式' }).click()
+      const editor = page.getByRole('dialog', { name: '网关面板', exact: true })
+      await editor.waitFor()
+      await expect.poll(() => surface.locator('iframe.app-frame').getAttribute('inert')).not.toBeNull()
+      await page.screenshot({ path: `${OUTPUT}/settings-page-editor.png`, animations: 'disabled' })
+      await editor.getByRole('textbox', { name: '模式' }).fill('slow')
+      await editor.getByRole('button', { name: '保存', exact: true }).click()
+      await editor.waitFor({ state: 'detached' })
+      await expect.poll(() => frame.locator('#result').textContent()).toBe('saved:true')
+      mode = 'slow'
+      await expect.poll(() => surface.locator('iframe.app-frame').getAttribute('inert')).toBeNull()
+      await frame.getByRole('button', { name: '调用方法' }).click()
+      await expect.poll(() => frame.locator('#result').textContent()).toBe('pong:你好:slow')
+    }
   })
 
   it('takes the page away everywhere when the plugin is disabled', async () => {

@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { Context, type Fiber } from 'cordis'
-import { PROVIDER_KINDS, type PluginInfo, type SkillInfo, type UiPanelInfo } from '@latch/protocol'
+import { APP_METHOD_NAME, PROVIDER_KINDS, type PluginInfo, type SkillInfo, type UiPanelInfo } from '@latch/protocol'
 import {
   AppError,
+  type PluginMethodContext,
+  type PluginMethodDefinition,
   type HarnessDriver,
   type HarnessOffer,
   type CapabilityLease,
@@ -67,6 +69,31 @@ export const harnessOfferSchema = z.strictObject({
   install: z.string().max(240).optional(),
 })
 
+const METHOD_TIMEOUT_MS = 30_000
+export const MAX_METHOD_TIMEOUT_MS = 120_000
+const methodSchema = z.strictObject({
+  name: z.string().regex(APP_METHOD_NAME),
+  access: z.enum(['view', 'run', 'admin']).optional(),
+  local: z.boolean().optional(),
+  timeoutMs: z.number().int().min(1).max(MAX_METHOD_TIMEOUT_MS).optional(),
+  run: z.custom<PluginMethodDefinition['run']>(value => typeof value === 'function'),
+})
+
+/** A Host method as the Host calls it: its defaults filled in (`admin`, this computer only, 30 s). */
+export interface RegisteredMethod {
+  name: string
+  access: 'view' | 'run' | 'admin'
+  local: boolean
+  timeoutMs: number
+  run(input: unknown, context: PluginMethodContext): unknown
+}
+
+/** A call of one method holds the generation that registered it until `release`: a replacement waits for it. */
+export interface PluginMethodLease {
+  method: RegisteredMethod
+  release(): void
+}
+
 /** A Harness offer with the plugin that registered it. */
 export interface RegisteredHarnessOffer {
   pluginId: string
@@ -103,6 +130,7 @@ interface Entry {
   skills: SkillDefinition[]
   modelServices: Array<Readonly<ModelServiceOffer>>
   harnessOffers: Array<Readonly<HarnessOffer>>
+  methods: RegisteredMethod[]
   disposers: Array<() => void | Promise<void>>
   cleanupFailures: unknown[]
   fiber?: Fiber
@@ -243,6 +271,7 @@ export class PluginRegistry implements RuntimeRegistry {
       skills: [],
       modelServices: [],
       harnessOffers: [],
+      methods: [],
       disposers: [],
       cleanupFailures: [],
     }
@@ -390,6 +419,22 @@ export class PluginRegistry implements RuntimeRegistry {
               throw new AppError(400, 'harness-offer-limit', `一个插件至多提供 ${MAX_HARNESS_OFFERS} 个 Harness。`)
             entry.harnessOffers.push(Object.freeze(structuredClone(checked)))
           },
+          registerMethod: method => {
+            ctx.fiber.assertActive()
+            const checked = methodSchema.parse(method)
+            if (entry.methods.some(item => item.name === checked.name))
+              throw new AppError(409, 'plugin-method-exists', `方法 ${checked.name} 已注册`)
+            const run = checked.run
+            entry.methods.push(
+              Object.freeze({
+                name: checked.name,
+                access: checked.access ?? 'admin',
+                local: checked.local ?? true,
+                timeoutMs: checked.timeoutMs ?? METHOD_TIMEOUT_MS,
+                run: (input: unknown, context: PluginMethodContext) => run.call(method, input, context),
+              }),
+            )
+          },
           onDispose: disposer => {
             ctx.fiber.assertActive()
             entry.disposers.push(disposer)
@@ -474,6 +519,7 @@ export class PluginRegistry implements RuntimeRegistry {
     entry.skills = []
     entry.modelServices = []
     entry.harnessOffers = []
+    entry.methods = []
     const disposers = entry.disposers.splice(0).reverse()
     for (const dispose of disposers) {
       try {
@@ -746,6 +792,18 @@ export class PluginRegistry implements RuntimeRegistry {
         finish()
       },
     }
+  }
+
+  /**
+   * A method of the generation that runs now, held until `release`: a replacement (a settings save, an update) publishes
+   * its new generation at once but disposes this one only after the call settled. Undefined when the plugin is not
+   * enabled or its current generation registered no such method.
+   */
+  acquireMethod(pluginId: string, name: string): PluginMethodLease | undefined {
+    const entry = this.entries.get(pluginId)
+    const method = entry?.enabled ? entry.methods.find(item => item.name === name) : undefined
+    if (!entry || !method) return undefined
+    return { method, release: this.lease([entry], false) }
   }
 
   acquireHarness(id: string): HarnessLease {

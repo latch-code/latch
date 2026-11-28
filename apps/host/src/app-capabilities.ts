@@ -1,10 +1,21 @@
 import { z } from 'zod'
-import type { AppCapabilities, AppManifestEntry, AppStorageScopeKind, PluginPackageManifest } from '@latch/protocol'
+import {
+  APP_METHOD_NAME,
+  type AppCapabilities,
+  type AppManifestEntry,
+  type AppStorageScopeKind,
+  type PluginPackageManifest,
+} from '@latch/protocol'
 import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
 
 /** Plugin pages per plugin, and projects one `tasks.start` may name. */
 export const MAX_APPS = 4
 const MAX_PROJECTS = 32
+const MAX_METHODS = 32
+const MAX_LINKS = 8
+/** An exact origin, `https://<host>`, or every subdomain of one, `https://*.<domain>`: lowercase, no port, path or userinfo. */
+const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+const LINK = new RegExp(`^https://(?:\\*\\.)?${LABEL}(?:\\.${LABEL})+$`, 'u')
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u)
 const projectId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u)
 const STORAGE_KINDS = ['plugin', 'project', 'session'] as const satisfies readonly AppStorageScopeKind[]
@@ -33,6 +44,19 @@ export const appCapabilitiesSchema = z
       .max(STORAGE_KINDS.length)
       .refine(list => new Set(list).size === list.length, '存储作用域不能重复')
       .optional(),
+    'plugin.methods': z
+      .array(z.string().regex(APP_METHOD_NAME))
+      .min(1)
+      .max(MAX_METHODS)
+      .refine(list => new Set(list).size === list.length, '方法不能重复')
+      .optional(),
+    'plugin.settings': z.enum(['read', 'write']).optional(),
+    links: z
+      .array(z.string().regex(LINK))
+      .min(1)
+      .max(MAX_LINKS)
+      .refine(list => new Set(list).size === list.length, '网址不能重复')
+      .optional(),
   })
   .refine(value => !value['tasks.continue'] || value['tasks.start'], '继续会话需要同时声明开始会话')
 
@@ -50,6 +74,7 @@ export const appEntrySchema = z.strictObject({
   entry: z.string().min(1).max(256),
   dataVersion: z.number().int().min(1).max(1_000_000),
   capabilities: appCapabilitiesSchema,
+  placement: z.literal('settings').optional(),
   /** Sample sessions the preview shows instead of the fixed ones; never sent to the Host by a page. */
   preview: z
     .strictObject({
@@ -79,6 +104,7 @@ export const appsSchema = z
   .refine(list => new Set(list.map(app => app.id)).size === list.length, '页面标识不能重复')
   // Storage is the plugin's, not a page's: all its pages read and migrate the same documents.
   .refine(list => new Set(list.map(app => app.dataVersion)).size === 1, '同一插件的页面必须使用同一个数据版本')
+  .refine(list => list.filter(app => app.placement === 'settings').length <= 1, '一个插件只能有一个设置页面')
 
 export type AppSet = Record<string, AppCapabilities>
 
@@ -114,8 +140,22 @@ export function withinApproved(next: AppSet, approved: AppSet | undefined): bool
     )
       return false
     if (wanted.storage?.some(kind => !granted.storage?.includes(kind))) return false
+    if (wanted['plugin.methods']?.some(name => !granted['plugin.methods']?.includes(name))) return false
+    if (wanted['plugin.settings'] && !settingsWithin(wanted['plugin.settings'], granted['plugin.settings'])) return false
+    if (wanted.links?.some(link => !granted.links?.includes(link))) return false
   }
   return true
+}
+
+/** `read` is within `read` or `write`; `write` only within `write`. */
+function settingsWithin(wanted: 'read' | 'write', granted: 'read' | 'write' | undefined): boolean {
+  return granted === 'write' || (granted === 'read' && wanted === 'read')
+}
+
+/** Whether a page may make a call that needs `plugin.settings` at `level`. */
+export function settingsAllow(capabilities: AppCapabilities, level: 'read' | 'write'): boolean {
+  const granted = capabilities['plugin.settings']
+  return granted !== undefined && settingsWithin(level, granted)
 }
 
 const STORAGE_TEXT: Record<AppStorageScopeKind, string> = { plugin: '插件自己的', project: '按项目', session: '按会话' }
@@ -138,6 +178,11 @@ export function capabilityLines(
     if (caps['tasks.continue']) can.push('继续它开始的会话')
     if (caps['tasks.readOwn']) can.push('读它开始的会话的回复')
     if (caps.storage) can.push(`保存数据（${caps.storage.map(kind => STORAGE_TEXT[kind]).join('、')}）`)
+    if (caps['plugin.methods']) can.push(`调用插件自己的方法（${caps['plugin.methods'].join('、')}）`)
+    if (caps['plugin.settings'] === 'write') can.push('修改插件的普通选项、重启它的服务、打开它的登录')
+    else if (caps['plugin.settings'] === 'read') can.push('查看插件的选项与状态')
+    if (caps.links) can.push(`点击后打开网页（${caps.links.join('、')}）`)
+    if (app.placement === 'settings') can.push('显示在插件设置里')
     return { label: `页面「${app.title}」可以`, value: can.length ? can.join('；') : '只显示，不使用任何能力' }
   })
 }
@@ -155,10 +200,28 @@ export function capabilitySummary(apps: readonly AppManifestEntry[], adoptsData 
     const projects = new Set(starts.flatMap(item => (item.projects === 'any' ? [] : item.projects)))
     parts.push(starts.some(item => item.projects === 'any') ? '开始会话（任何项目）' : `开始会话（${projects.size} 个项目）`)
   }
+  // The plugin's own Host code and options come right after starting sessions: they are what such a page mostly does.
+  if (has('plugin.methods')) parts.push('调用插件方法')
+  if (apps.some(app => app.capabilities['plugin.settings'] === 'write')) parts.push('改插件选项')
+  else if (has('plugin.settings')) parts.push('看插件选项')
   if (has('tasks.continue')) parts.push('继续它的会话')
   if (has('tasks.readOwn')) parts.push('读它的会话回复')
   if (has('tasks.read')) parts.push('查看会话列表')
   if (has('storage')) parts.push('保存数据')
-  if (adoptsData) parts.push('接上保留的数据')
-  return parts.length ? parts.join('、') : '只显示'
+  if (has('links')) parts.push('打开网页')
+  const takeover = adoptsData ? '、接上保留的数据' : ''
+  if (!parts.length) return adoptsData ? '接上保留的数据' : '只显示'
+  // Never longer than the slot: the weakest capabilities go first, and 「等」 says that the lines list more; taking
+  // over kept data is always named. Every set of the capabilities before the plugin ones fits whole (at most 48), so
+  // those summaries are what they always were.
+  const fits = (list: string[], more: boolean) => graphemes(list.join('、') + (more ? '等' : '') + takeover) <= SUMMARY_SLOT
+  if (fits(parts, false)) return parts.join('、') + takeover
+  const kept = [...parts]
+  while (kept.length > 1 && !fits(kept, true)) kept.pop()
+  return `${kept.join('、')}等${takeover}`
 }
+
+/** The capabilities slot of the `plugin.package.apply-pages` reason (presence-reason.ts). */
+export const SUMMARY_SLOT = 48
+const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
+const graphemes = (text: string) => Array.from(segmenter.segment(text)).length

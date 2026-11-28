@@ -7,21 +7,27 @@ import {
   type AppHostInfo,
   type AppLastReply,
   type AppLookup,
+  type AppLoginTarget,
+  type AppPluginSettings,
+  type AppPluginStatus,
   type AppShellMessage,
   type AppStorageDocument,
   type AppTask,
   type AppTaskFilter,
 } from '@latch/protocol'
 
-/** A refused or failed bridge call: one of the seven fixed codes, never the Host's own words. */
+/**
+ * A refused or failed bridge call: one of the fixed codes, never the Host's own words. Only `failed`, from the plugin's
+ * own Host method, carries a message: the one the method threw, masked and cut to 500 characters.
+ */
 export class AppBridgeError extends Error {
   readonly code: AppErrorCode
   /** For `unknown`: the request ID to retry with, so a retry never starts a second session or writes twice. */
   readonly requestId: string | undefined
   /** For a write whose `ifVersion` no longer holds (`invalid-input`): the document's current version. */
   readonly version: number | undefined
-  constructor(code: AppErrorCode, requestId?: string, version?: number) {
-    super(code)
+  constructor(code: AppErrorCode, requestId?: string, version?: number, message?: string) {
+    super(code === 'failed' && message !== undefined ? message : code)
     this.name = 'AppBridgeError'
     this.code = code
     this.requestId = requestId
@@ -71,6 +77,33 @@ export interface Latch {
   nav: {
     /** Shows a session this device can see. */
     openSession(sessionId: string): Promise<void>
+    /** Opens an https address of an origin the manifest's `links` lists, right after a click in the page. */
+    openLink(url: string): Promise<void>
+  }
+  /** The page's own plugin: its Host methods, options, services and logins (`plugin.methods`, `plugin.settings`). */
+  plugin: {
+    /** A method the plugin's Host module registered; JSON in, JSON out. A throw there is `failed` with its message. */
+    call<T = unknown>(name: string, input?: unknown): Promise<T>
+    settings: {
+      /** The declared fields, saved ordinary values and, for secrets, only whether one is set. */
+      get(): Promise<AppPluginSettings>
+      /** Saves ordinary options (never a secret or a path); `null` clears one. Retry an `unknown` with the same `requestId`. */
+      set(
+        values: Record<string, string | number | boolean | null>,
+        baseRevision: string,
+        options?: { requestId?: string },
+      ): Promise<AppPluginSettings>
+      /** Opens Latch's own editor for one field, right after a click; secrets and paths on this computer only. */
+      edit(key: string): Promise<{ saved: boolean }>
+    }
+    /** The plugin's services and offers: states and names only. */
+    status(): Promise<AppPluginStatus>
+    services: {
+      /** Restarts one of the plugin's services; on this computer only. */
+      restart(id: string, options?: { requestId?: string }): Promise<void>
+    }
+    /** Opens Latch's login terminal for a Harness added from the plugin's offer, or for a service; this computer only. */
+    login(target: AppLoginTarget): Promise<void>
   }
   diag: {
     /** A line for the page's diagnostics. */
@@ -115,7 +148,7 @@ export function createBridge(
       if (!entry) return
       waiting.delete(value.id)
       if (value.ok) entry.resolve(value.value)
-      else entry.reject(new AppBridgeError(value.code, value.requestId ?? entry.requestId, value.version))
+      else entry.reject(new AppBridgeError(value.code, value.requestId ?? entry.requestId, value.version, value.message))
       return
     }
     if (value.name === 'tasks') {
@@ -205,7 +238,30 @@ export function createBridge(
         void call('view.setState', { state: view }).catch(() => {})
       },
     },
-    nav: { openSession: sessionId => call<unknown>('nav.openSession', { sessionId }).then(() => {}) },
+    nav: {
+      openSession: sessionId => call<unknown>('nav.openSession', { sessionId }).then(() => {}),
+      openLink: url => call<unknown>('nav.openLink', { url: String(url) }).then(() => {}),
+    },
+    plugin: {
+      call: <T>(name: string, input?: unknown) =>
+        call<{ result: T }>('plugin.call', { name, input: input === undefined ? null : input }).then(answer => answer.result),
+      settings: {
+        get: () => call('plugin.settings.get', {}),
+        set(values, baseRevision, options = {}) {
+          const requestId = options.requestId ?? uuid()
+          return call('plugin.settings.set', { values, baseRevision, requestId }, requestId)
+        },
+        edit: key => call('plugin.settings.edit', { key }),
+      },
+      status: () => call('plugin.status', {}),
+      services: {
+        restart(id, options = {}) {
+          const requestId = options.requestId ?? uuid()
+          return call<unknown>('plugin.services.restart', { id, requestId }, requestId).then(() => {})
+        },
+      },
+      login: target => call<unknown>('plugin.login', { target }).then(() => {}),
+    },
     diag: {
       report(message) {
         void call('diag.report', { message: String(message).slice(0, 2000) }).catch(() => {})

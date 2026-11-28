@@ -30,6 +30,28 @@ describe('the bridge client in the frame', () => {
     expect(posted).toHaveLength(1)
   })
 
+  it('calls the plugin’s own methods and options, with a method’s failure message and request IDs for writes', async () => {
+    const { latch, receive, last } = client()
+    const called = latch.plugin.call<{ ok: number }>('status.read', { a: 1 })
+    expect(isAppFrameMessage(last())).toBe(true)
+    expect(last()).toMatchObject({ method: 'plugin.call', params: { name: 'status.read', input: { a: 1 } } })
+    receive({ t: 'result', id: last().id, ok: true, value: { result: { ok: 1 } } })
+    expect(await called).toEqual({ ok: 1 })
+    const failing = latch.plugin.call('status.read')
+    expect(last().params).toEqual({ name: 'status.read', input: null })
+    receive({ t: 'result', id: last().id, ok: false, code: 'failed', message: 'the service is not signed in' })
+    const error = (await failing.catch((cause: unknown) => cause)) as AppBridgeError
+    expect([error.code, error.message]).toEqual(['failed', 'the service is not signed in'])
+    void latch.plugin.settings.set({ mode: 'slow' }, 'c'.repeat(64))
+    expect((last().params as { requestId: string }).requestId).toMatch(/^[0-9a-f-]{36}$/u)
+    void latch.plugin.services.restart('gateway', { requestId: 'r'.repeat(8) })
+    expect(last().params).toEqual({ id: 'gateway', requestId: 'r'.repeat(8) })
+    void latch.plugin.login({ service: 'gateway' })
+    expect(last()).toMatchObject({ method: 'plugin.login', params: { target: { service: 'gateway' } } })
+    void latch.nav.openLink('https://docs.example.com/')
+    expect(last()).toMatchObject({ method: 'nav.openLink', params: { url: 'https://docs.example.com/' } })
+  })
+
   it('keeps the request ID of a start for the retry of an unknown result', async () => {
     const { latch, receive, last } = client()
     const started = latch.tasks.start({ prompt: '检查' })
