@@ -101,6 +101,7 @@ interface Info {
   tokenFile: string
   tokenFileMode: number
   env: string[]
+  path: string
 }
 const info = async (port: number) => (await (await fetch(`http://127.0.0.1:${port}/info`)).json()) as Info
 const alive = (pid: number) => {
@@ -175,7 +176,12 @@ describe('a service of a --plugin package', () => {
     await mkdir(dirs.workspaceRoot, { recursive: true })
     const pkg = await writePackage(join(root, 'pkg'), { host: ['./lib/host.mjs'] })
     const lines: string[] = []
-    let host = await hostWith(dirs, { plugins: [await loadPluginPackage(pkg)], log: line => lines.push(line) })
+    const programs = join(root, 'programs')
+    let host = await hostWith(dirs, {
+      plugins: [await loadPluginPackage(pkg)],
+      log: line => lines.push(line),
+      commandDirectories: () => [programs],
+    })
     let owner = await host.enroll({ listener: 'unix' })
 
     // The secret it reads is not set yet: nothing runs, and it says why.
@@ -197,6 +203,8 @@ describe('a service of a --plugin package', () => {
     expect((await stat(running.home)).mode & 0o777).toBe(0o700)
     expect(running.env.filter(name => /^(LATCH_|NODE_OPTIONS$|LMG_)/iu.test(name))).toEqual([])
     expect(running.env).toContain('GATEWAY_MODE')
+    // It finds the programs the Host finds, as an MCP server does.
+    expect(running.path.split(':')).toContain(programs)
     expect(running.tokenFile.startsWith(dirs.dataDir)).toBe(false)
     const ports = join(dirs.dataDir, 'plugin-services', 'ports.json')
     expect((await stat(ports)).mode & 0o777).toBe(0o600)

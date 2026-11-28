@@ -81,6 +81,11 @@ export interface PluginServicesOptions {
   changed(): void
   timings?: Partial<PluginServiceTimings>
   hostEnv?: NodeJS.ProcessEnv
+  /**
+   * Where the Host finds programs (its command search, the person's login-shell PATH): a service's PATH, as an MCP
+   * server's, so a service script can start a CLI the person installed.
+   */
+  directories?: () => readonly string[]
 }
 
 const HOST_ACTOR: AuditActor = { listener: 'host' }
@@ -531,7 +536,12 @@ export class PluginServices implements PluginServiceHost {
         ['--disable-sigusr1', join(gen.root, ...serviceScript(service.script).split('/')), ...expanded.args],
         {
           cwd: home,
-          env: serverEnvironment(process.execPath, { ...expanded.env, HOME: home }, [], this.options.hostEnv),
+          env: serverEnvironment(
+            process.execPath,
+            { ...expanded.env, HOME: home },
+            this.options.directories?.() ?? [],
+            this.options.hostEnv,
+          ),
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
           shell: false,
