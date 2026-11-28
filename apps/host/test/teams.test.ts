@@ -619,6 +619,11 @@ describe('who reads a team, and as whom its results go back', () => {
     // The lead is told where each member's changes are.
     const [sent] = await returnsIn(owner, lead)
     for (const member of members) expect(sent).toContain(`它的改动在分支 ${member.worktree!.branch} 上`)
+    // And what the check before the return found: neither committed anything, so Git had nothing to merge.
+    expect(sent).toContain('合并检查（Latch 整理，没有改动任何分支')
+    expect(sent).toContain('- 「一」没有用 Git 检查：没有提交，改动不在分支上。')
+    expect(sent).toContain('- 「二」没有用 Git 检查：没有提交，改动不在分支上。')
+    expect((await teamIn(owner, team.id, 'returned')).members.every(member => !member.conflicts)).toBe(true)
   })
 })
 

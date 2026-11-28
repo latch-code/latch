@@ -618,7 +618,12 @@ export function TeamMemberList({
             })}
             onValueChange={applyAllPermissions}
           />
-          <span className="team-panel-count">{TEAM_COPY.count(rows.length, maxRows)}</span>
+          <span
+            className="team-panel-count"
+            data-many={existing.length + rows.length > TEAM_LIMITS.suggestedMembers ? '' : undefined}
+            title={existing.length + rows.length > TEAM_LIMITS.suggestedMembers ? TEAM_COPY.manyMembers : undefined}>
+            {TEAM_COPY.count(rows.length, maxRows)}
+          </span>
         </div>
       </div>
     </div>

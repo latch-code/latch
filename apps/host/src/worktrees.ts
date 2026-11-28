@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { AppError } from '@latch/sdk'
 import {
@@ -385,6 +386,20 @@ function commonDirOf(layout: GitLayout): string | undefined {
   if (basename(worktrees) === 'worktrees' && basename(dirname(worktrees)) === '.git') return dirname(worktrees)
   return undefined
 }
+
+/** Two branches that would conflict, and the files Git found conflicting (at most 20). */
+interface BranchConflictPair {
+  a: string
+  b: string
+  files: string[]
+}
+/**
+ * What a trial merge found: `checked`, the branches with commits of their own, merged two at a time; `without`, those
+ * with none (or not found), which Git could not check; `pairs`, those that conflict. Or why nothing was checked.
+ */
+export type BranchConflicts =
+  | { checked: string[]; without: string[]; pairs: BranchConflictPair[] }
+  | { skipped: 'no-git' | 'not-repository' | 'merge-driver' | 'failed' }
 
 function bucketName(root: string): string {
   const name = basename(root)
@@ -858,6 +873,87 @@ export class Worktrees {
         out => out.toString('utf8').split('\n').includes(`refs/heads/latch/${name}`),
         () => undefined,
       )
+  }
+
+  /**
+   * Which of these local branches would conflict if merged, two at a time: each pair merged in Git's object store
+   * (`merge-tree --write-tree`), never in a work tree, by the restricted Git with every filter emptied, so no hook,
+   * filter or checkout runs. Its new objects go to a temporary store that reads the repository's own as an alternate, so
+   * the repository is left as it was. A branch with no commit of its own past the project's HEAD is not checked: Git
+   * would call it clean for want of anything to merge. With a merge driver configured nothing is checked: it would be a
+   * program the repository names.
+   */
+  async conflicts(sourcePath: string, branches: readonly string[]): Promise<BranchConflicts> {
+    const git = this.git
+    if (!git) return { skipped: 'no-git' }
+    const source = await readGitLayout(sourcePath)
+    const common = source && commonDirOf(source)
+    if (!source || !common) return { skipped: 'not-repository' }
+    let listing: Buffer
+    try {
+      listing = await this.config(git, source)
+    } catch {
+      return { skipped: 'failed' }
+    }
+    const names = listing.toString('utf8').split('\0')
+    if (names.some(name => /^merge\.[\s\S]+\.driver$/u.test(name))) return { skipped: 'merge-driver' }
+    let drivers: string[]
+    try {
+      drivers = readConfig(listing, false)
+    } catch {
+      return { skipped: 'failed' }
+    }
+    const store = await mkdtemp(join(tmpdir(), 'latch-merge-'))
+    const env = {
+      ...WRITE_ENV,
+      ...filterOverrides(drivers),
+      GIT_OBJECT_DIRECTORY: store,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: join(common, 'objects'),
+    }
+    const run = (args: string[], exitCodes: number[] = [0]) =>
+      git.run(source, [...WRITE_CONFIG, ...args], { maxBytes: 1024 * 1024, env, exitCodes, timeoutMs: 20_000 })
+    try {
+      const head = await git.commit(source, 'HEAD').catch(() => undefined)
+      if (!head) return { skipped: 'failed' }
+      // Each branch's own commits: none past where it meets HEAD means nothing of it can be merged.
+      const own: string[] = []
+      const without: string[] = []
+      for (const branch of branches) {
+        if (!BRANCH_NAME.test(branch) || !(await this.validName(git, source, branch))) {
+          without.push(branch)
+          continue
+        }
+        const tip = await git.commit(source, `refs/heads/${branch}`).catch(() => undefined)
+        const base = tip ? (await run(['merge-base', head, tip], [0, 1]).catch(() => undefined))?.toString('ascii').trim() : undefined
+        if (!tip || !base || base === tip) without.push(branch)
+        else own.push(branch)
+      }
+      const pairs: BranchConflictPair[] = []
+      for (let at = 0; at < own.length; at++)
+        for (let next = at + 1; next < own.length; next++) {
+          const [a, b] = [own[at]!, own[next]!]
+          const out = await run(
+            ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', `refs/heads/${a}`, `refs/heads/${b}`],
+            [0, 1],
+          )
+          // `<tree>\0<path>\0…\0`: the conflicted paths follow the tree, each once.
+          const files = [
+            ...new Set(
+              out
+                .toString('utf8')
+                .split('\0')
+                .slice(1)
+                .filter(path => path.length > 0 && path.length <= 1024),
+            ),
+          ]
+          if (files.length) pairs.push({ a, b, files: files.slice(0, 20) })
+        }
+      return { checked: own, without, pairs }
+    } catch {
+      return { skipped: 'failed' }
+    } finally {
+      await rm(store, { recursive: true, force: true }).catch(() => {})
+    }
   }
 
   /**

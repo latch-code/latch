@@ -192,7 +192,7 @@ describe('whom a member waits for', () => {
     expect(waitState({ after: [ITEM('Z')] }, of('done', 'done'))).toBe('blocked')
   })
 
-  it('briefs on the order, asks one that others wait for to commit in its own tree, and hands over Host facts', () => {
+  it('briefs on the order, asks each member to commit in its own tree, and hands over Host facts', () => {
     const team: Pick<TeamRecord, 'members'> = {
       members: [
         { itemId: ITEM('A'), title: '定接口', name: '接口', harnessId: 'standard', state: 'running' },
@@ -205,6 +205,11 @@ describe('whom a member waits for', () => {
     expect(first).toContain('- 调用（standard）：用接口；负责 未指定；等「接口」')
     expect(teamMemberBrief(team, 0, id => id)).not.toContain('git commit')
     expect(teamMemberBrief(team, 1, id => id, { ownTree: true })).toContain('你在「接口」做完之后开始')
+    // Nobody waits for it: it commits too, for the check before the return.
+    expect(teamMemberBrief(team, 1, id => id, { ownTree: true })).toContain(
+      '结束前把改动提交到你的分支（git commit），不要留下未提交的文件：结果交回前 Latch 会把各成员的分支试合并，找出冲突。',
+    )
+    expect(teamMemberBrief(team, 1, id => id)).not.toContain('git commit')
 
     const handoff = predecessorHandoff(
       [

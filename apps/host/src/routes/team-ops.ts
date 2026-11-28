@@ -481,7 +481,7 @@ export function createTeamOps(env: TeamOpsEnv) {
           if (!target) throw unknownMember()
           if (row.state === 'returning') row.state = 'running'
           if (row.round && !row.round.itemIds.includes(itemId)) row.round.itemIds.push(itemId)
-          for (const key of ['said', 'result', 'resultCut', 'refusal', 'endedAt', 'held', 'stopAfterTurn', 'outOfBounds'] as const)
+          for (const key of ['said', 'result', 'resultCut', 'refusal', 'endedAt', 'held', 'stopAfterTurn', 'outOfBounds', 'stuck'] as const)
             delete target[key]
           target.state = 'starting'
           target.sendRequestId = sendRequestId
@@ -825,7 +825,17 @@ export function createTeamOps(env: TeamOpsEnv) {
             const target = row.members.find(one => one.itemId === entry.member.itemId)
             if (!target) continue
             if (row.round && !row.round.itemIds.includes(target.itemId)) row.round.itemIds.push(target.itemId)
-            for (const key of ['said', 'result', 'resultCut', 'refusal', 'endedAt', 'held', 'stopAfterTurn', 'outOfBounds'] as const)
+            for (const key of [
+              'said',
+              'result',
+              'resultCut',
+              'refusal',
+              'endedAt',
+              'held',
+              'stopAfterTurn',
+              'outOfBounds',
+              'stuck',
+            ] as const)
               delete target[key]
             target.state = 'starting'
             target.sendRequestId = entry.sendRequestId

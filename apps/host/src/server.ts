@@ -4074,6 +4074,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!worktree || (await worktrees.sessionOf(worktree.path)) !== sessionId) return undefined
           return (await worktrees.inventory(worktree.path)).files
         },
+        // In the project's own repository, where the members' branches are: a project of one folder, as `worktrees` says.
+        async mergeCheck(projectId, branches) {
+          const record = projectId === 'default' ? undefined : savedProject(projectId)
+          if (!record || record.folders.length !== 1) return { skipped: 'not-repository' }
+          return worktrees.conflicts(record.folders[0].path, branches)
+        },
       },
       workThreads: {
         threads: workThreads,

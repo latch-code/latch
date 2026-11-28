@@ -82,6 +82,10 @@ func phoneTeamGraphFixture(_ input: Data) throws -> [String: Any] {
         if card.notesShared { described["notesShared"] = true }
         let blockers = card.members.compactMap(\.blocker)
         if !blockers.isEmpty { described["blockers"] = blockers }
+        let marks = card.members.compactMap { one -> String? in
+            one.stuck == nil && one.conflicts == 0 && one.overlaps == 0 ? nil : "\(one.name) \(one.stuck ?? "-") \(one.conflicts) \(one.overlaps)"
+        }
+        if !marks.isEmpty { described["marks"] = marks }
         return described
     }
     func describeCard(_ card: PhoneTeamGraph.Card) -> [String: Any] {

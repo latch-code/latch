@@ -1337,3 +1337,81 @@ describe.skipIf(!git)('removing a worktree', () => {
     expect(existsSync(join(facts.submoduleData!.path, 'mod', 'modules', 'inner'))).toBe(true)
   })
 })
+
+describe.skipIf(!git)('trial merges of members’ branches', () => {
+  /** Every file under the repository's object store, so a check can show it wrote nothing there. */
+  async function objects(root: string): Promise<string[]> {
+    const found: string[] = []
+    const walk = async (path: string) => {
+      for (const entry of await readdir(path, { withFileTypes: true })) {
+        const full = join(path, entry.name)
+        if (entry.isDirectory()) await walk(full)
+        else found.push(full)
+      }
+    }
+    await walk(join(root, '.git', 'objects'))
+    return found.sort()
+  }
+
+  async function branched(t: Awaited<ReturnType<typeof setup>>, name: string, files: Record<string, string>) {
+    t.run('checkout', '-qb', name, 'main')
+    for (const [path, text] of Object.entries(files)) await writeFile(join(t.root, path), text)
+    t.run('add', '-A')
+    t.run('commit', '-qm', name)
+    t.run('checkout', '-q', 'main')
+  }
+
+  it('names the pairs that conflict, merging in a temporary store, running nothing the repository names', async () => {
+    const t = await setup()
+    await branched(t, 'one', { 'a.txt': 'one says\n' })
+    await branched(t, 'two', { 'a.txt': 'two says\n' })
+    await branched(t, 'three', { 'b.txt': 'only three\n' })
+    t.run('branch', 'four', 'main')
+    // A filter for every path: a merge that ran it would leave its mark.
+    // A filter for every path, in the repository's own attributes and in each branch's tree, and renormalising merges
+    // that would run it on every blob: a merge that ran it would leave its mark.
+    for (const name of ['one', 'two']) {
+      t.run('checkout', '-q', name)
+      await writeFile(join(t.root, '.gitattributes'), '* filter=trap\n')
+      t.run('add', '.gitattributes')
+      t.run('commit', '-qm', `${name} attributes`)
+    }
+    t.run('checkout', '-q', 'main')
+    t.run('config', 'filter.trap.clean', await t.trap('clean'))
+    t.run('config', 'filter.trap.smudge', await t.trap('smudge'))
+    t.run('config', 'filter.trap.required', 'true')
+    t.run('config', 'merge.renormalize', 'true')
+    await writeFile(join(t.root, '.git', 'info', 'attributes'), '* filter=trap\n')
+    const before = await objects(t.root)
+    const heads = t.run('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')
+    const stores = async () => (await readdir(tmpdir())).filter(name => name.startsWith('latch-merge-')).sort()
+    const storesBefore = await stores()
+
+    expect(await t.service().conflicts(t.root, ['one', 'two', 'three', 'four', 'gone', '-bad'])).toEqual({
+      checked: ['one', 'two', 'three'],
+      // No commit of its own past HEAD, not there, not a branch name: Git cannot say.
+      without: ['four', 'gone', '-bad'],
+      pairs: [{ a: 'one', b: 'two', files: ['a.txt'] }],
+    })
+    expect(await t.ran()).toEqual([])
+    expect(await objects(t.root)).toEqual(before)
+    expect(t.run('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')).toBe(heads)
+    // The project folder is as it was (read without Git, whose status would run the filter itself).
+    expect(await readFile(join(t.root, 'a.txt'), 'utf8')).toBe('one\n')
+    expect(existsSync(join(t.root, 'b.txt'))).toBe(false)
+    // Its temporary store is gone.
+    expect(await stores()).toEqual(storesBefore)
+  })
+
+  it('checks nothing with a merge driver configured, or outside a repository', async () => {
+    const t = await setup()
+    await branched(t, 'one', { 'a.txt': 'one says\n' })
+    await branched(t, 'two', { 'a.txt': 'two says\n' })
+    t.run('config', 'merge.trap.driver', `${await t.trap('merge')} %O %A %B`)
+    await writeFile(join(t.root, '.git', 'info', 'attributes'), '* merge=trap\n')
+    expect(await t.service().conflicts(t.root, ['one', 'two'])).toEqual({ skipped: 'merge-driver' })
+    expect(await t.ran()).toEqual([])
+    expect(await t.service().conflicts(t.home, ['one', 'two'])).toEqual({ skipped: 'not-repository' })
+    expect(await t.service({ git: join(t.base, 'missing-git') }).conflicts(t.root, ['one', 'two'])).toEqual({ skipped: 'no-git' })
+  })
+})

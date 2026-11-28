@@ -363,6 +363,12 @@ private struct MemberPill: View {
                 if let diff = member.diff, diff.hasChanges {
                     TeamDiffView(diff: diff)
                 }
+                if !member.atWork && member.conflicts > 0 {
+                    Text("冲突 \(member.conflicts)").font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.red).monospacedDigit()
+                }
+                if !member.atWork && member.overlaps > 0 {
+                    Text("同改 \(member.overlaps)").font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.amber).monospacedDigit()
+                }
                 HStack(spacing: 4) {
                     if member.held {
                         Text("已停下")
@@ -384,6 +390,10 @@ private struct MemberPill: View {
             }
             if let blocker = member.blocker {
                 Text("需要决定：" + PhoneConversation.visible(blocker)).font(.system(size: 13))
+                    .foregroundStyle(PhoneTheme.amber).lineLimit(1)
+                    .padding(.leading, 24)
+            } else if let stuck = member.stuck {
+                Text(stuck == "failing" ? "可能卡住：同一个调用连续失败" : "可能卡住：很久没有新动静").font(.system(size: 13))
                     .foregroundStyle(PhoneTheme.amber).lineLimit(1)
                     .padding(.leading, 24)
             } else if let line = member.line {

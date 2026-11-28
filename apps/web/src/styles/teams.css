@@ -204,6 +204,9 @@
 .team-panel-count[data-over] {
   color: var(--red);
 }
+.team-panel-count[data-many]:not([data-over]) {
+  color: var(--amber);
+}
 .team-panel-foot {
   padding-block-start: var(--sp-10);
   border-block-start: 1px solid var(--line);
@@ -525,7 +528,10 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.team-blocker {
+.team-blocker,
+.team-overlap,
+.team-conflict,
+.team-stuck {
   flex: none;
   margin-inline-start: var(--sp-6);
   padding-inline: var(--sp-4);
@@ -535,6 +541,10 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   white-space: nowrap;
+}
+.team-conflict {
+  border-color: var(--red-line);
+  color: var(--red);
 }
 .team-menu-state {
   color: var(--muted);

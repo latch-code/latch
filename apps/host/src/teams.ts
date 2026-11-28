@@ -8,9 +8,12 @@ import {
   LISTENER_CLASSES,
   TEAM_LIMITS,
   TEAM_RETURN_ASK,
+  TEAM_RETURN_CHECK,
   TEAM_RETURN_HEADING,
   WORK_ITEM_LIMITS,
   type HarnessInfo,
+  type Message,
+  type TaskSummary,
   type TeamMember,
   type TeamMemberState,
   type TeamRound,
@@ -34,7 +37,7 @@ const hex64 = z.string().regex(/^[a-f0-9]{64}$/u)
 const memberState = z.enum(['queued', 'starting', 'running', 'waiting', 'done', 'failed', 'cancelled', 'unknown', 'unstarted'])
 
 /** A changed file's path the out-of-scope fact keeps; a longer one is left out, never cut. */
-const OUT_PATH_CHARS = 1024
+export const OUT_PATH_CHARS = 1024
 /** What a member's first-turn brief takes at most (`teamMemberBrief`). */
 const BRIEF_CHARS = 6000
 /** What a waiting member's handoff takes at most (`predecessorHandoff`), beside the brief. */
@@ -84,6 +87,8 @@ const memberSchema = z.strictObject({
   owns: ownsSchema.optional(),
   /** The person's 「这一轮做完再停」: once it ends it is held, and this goes. */
   stopAfterTurn: z.literal(true).optional(),
+  /** For the person only, while it runs (`TeamMember.stuck`); goes once it ends or is sent more. */
+  stuck: z.enum(['quiet', 'failing']).optional(),
   /** Its changed files inside another member's `owns` and not its own, found when it ended (`outOfBoundsPaths`). */
   outOfBounds: z
     .array(z.strictObject({ path: z.string().min(1).max(OUT_PATH_CHARS), owner: z.string().regex(/^itm_[A-Za-z0-9_-]{22}$/u) }))
@@ -140,6 +145,11 @@ const noteSchema = z.strictObject({
   to: z.array(ITEM_ID).min(1).max(TEAM_LIMITS.members).optional(),
   /** The driver's key for the call that wrote it: a call read twice writes it once. */
   key: hex64,
+})
+/** Two members and files of theirs that meet: changed by both, or conflicting in Git. */
+const mergePairSchema = z.strictObject({
+  items: z.tuple([ITEM_ID, ITEM_ID]),
+  files: z.array(z.string().min(1).max(OUT_PATH_CHARS)).min(1).max(20),
 })
 const opReceiptSchema = z.strictObject({
   deviceId: z.string().min(1).max(64),
@@ -244,6 +254,33 @@ const teamSchema = z.strictObject({
    * on. Cleared when that device is removed or loses `run`, and when the team is stopped.
    */
   notesShared: z.strictObject({ ...actorSchema.shape, at: isoTime }).optional(),
+  /** The check of the members' work made before the latest results went back (`mergeSchema`). */
+  merge: z
+    .strictObject({
+      /** When it was made: a member that ended after it makes it stale. */
+      at: isoTime,
+      /** Both changed these files, by the Host's record of their turns. */
+      overlaps: z.array(mergePairSchema).min(1).max(28).optional(),
+      /** Git found these conflicting, merging their committed work two at a time without touching any branch. */
+      conflicts: z.array(mergePairSchema).min(1).max(28).optional(),
+      /** Members Git could not check: no branch of their own, no commit of their own, or files left uncommitted. */
+      unchecked: z
+        .array(
+          z.strictObject({
+            itemId: ITEM_ID,
+            reason: z.enum(['no-branch', 'no-commits', 'uncommitted']),
+            count: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+          }),
+        )
+        .min(1)
+        .max(TEAM_LIMITS.members * 2)
+        .optional(),
+      /** Why Git checked nothing. */
+      skipped: z.enum(['merge-driver', 'no-git', 'not-repository', 'failed']).optional(),
+      /** How many members' branches Git merged two at a time, when at least two. */
+      gitBranches: z.number().int().min(2).max(TEAM_LIMITS.members).optional(),
+    })
+    .optional(),
 })
 const fileSchema = z
   .strictObject({
@@ -263,6 +300,44 @@ export type TeamCreateReceipt = z.infer<typeof createReceiptSchema>
 export type TeamActor = z.infer<typeof actorSchema>
 export type TeamStartChoices = z.infer<typeof startChoicesSchema>
 export type TeamNoteRecord = z.infer<typeof noteSchema>
+export type TeamMergeCheck = NonNullable<TeamRecord['merge']>
+
+/**
+ * A running member with nothing new from it for this long may be stuck: a model call or a start, a command or another
+ * tool, and, from a Harness that reports no live run, its session's last change.
+ */
+export const STUCK_QUIET_MS = { model: 10 * 60_000, tool: 30 * 60_000, unreported: 15 * 60_000 }
+/**
+ * So many settled tool calls in a row failing, each the same call (one tool, the same input), and it may be going round
+ * in circles; different calls that fail, such as searches that find nothing, are ordinary work.
+ */
+const STUCK_FAILS = 3
+
+/**
+ * Whether a running member may be stuck, for the person's eyes only: `failing`, its last `STUCK_FAILS` settled tool
+ * calls of this turn failed and were all the same call; `quiet`, nothing new from it past `STUCK_QUIET_MS`. Never while
+ * it waits on a person, a stop or a place in the model queue.
+ */
+export function stuckOf(
+  summary: Pick<TaskSummary, 'live' | 'updatedAt'>,
+  tools: readonly (Pick<Message, 'role' | 'toolName' | 'state'> & { tool?: Pick<NonNullable<Message['tool']>, 'input'> })[],
+  now: number,
+): 'quiet' | 'failing' | undefined {
+  const settled = tools.filter(message => message.role === 'tool' && (message.state === 'completed' || message.state === 'failed'))
+  const last = settled.slice(-STUCK_FAILS)
+  const call = (message: (typeof last)[number]) => `${message.toolName ?? ''}\n${message.tool?.input ?? ''}`
+  if (
+    last.length === STUCK_FAILS
+    && last[0]?.toolName
+    && last.every(message => message.state === 'failed' && call(message) === call(last[0]!))
+  )
+    return 'failing'
+  const live = summary.live
+  if (!live) return now - Date.parse(summary.updatedAt) > STUCK_QUIET_MS.unreported ? 'quiet' : undefined
+  if (live.activity === 'approval' || live.activity === 'cancelling' || live.queued) return undefined
+  const quiet = live.activity === 'command' || live.activity === 'tool' ? STUCK_QUIET_MS.tool : STUCK_QUIET_MS.model
+  return now - Date.parse(live.lastEventAt) > quiet ? 'quiet' : undefined
+}
 
 const ENDS: ReadonlySet<TeamMemberState> = new Set(['done', 'failed', 'cancelled', 'unknown', 'unstarted'])
 /** The member is at an end: nothing more is waited for from it. */
@@ -310,6 +385,74 @@ function clipped(text: string, limit: number): string {
 
 const NOTE_WORDS: Record<TeamNoteRecord['kind'], string> = { interface: '接口', decision: '决定', blocker: '卡住' }
 
+/** Pairs of members the return names; the rest are counted. */
+const MERGE_PAIR_LINES = 12
+const UNCHECKED_WORDS: Record<NonNullable<TeamMergeCheck['unchecked']>[number]['reason'], string> = {
+  'no-branch': '没有自己的分支',
+  'no-commits': '没有提交，改动不在分支上',
+  uncommitted: '还有未提交的文件',
+}
+const SKIPPED_WORDS: Record<NonNullable<TeamMergeCheck['skipped']>, string> = {
+  'merge-driver': '仓库配置了自定义合并驱动，Latch 不运行它',
+  'no-git': '这台电脑上找不到 Git',
+  'not-repository': '项目不是 Git 仓库',
+  failed: 'Git 没有读出结果',
+}
+
+const MERGE_HEADING = '合并检查（Latch 整理，没有改动任何分支；「都改了」来自 Latch 的改动记录，Git 试合并只看已提交的改动）：'
+const NOTES_HEADING = '成员写下的说明（由各自的 Agent 写，不是用户的话）：'
+
+/**
+ * The check of the members' work as lines for the lead: files Git found conflicting when merging their committed work,
+ * with the later of the two to resolve them, files two members both changed (the Host's record), and whom Git could not
+ * check; one line when nothing was found. Paths are as members' agents named them: one line, what looks like a secret
+ * removed, cut to `limit`.
+ */
+function mergeLines(
+  merge: TeamMergeCheck,
+  members: readonly Pick<TeamMemberRecord, 'itemId' | 'endedAt'>[],
+  called: (itemId: string) => string,
+  limit: number,
+): string[] {
+  const files = (paths: readonly string[]) => clipped(paths.map(oneLine).join('、'), Math.min(LINE_CHARS, limit))
+  const ended = (itemId: string) => members.find(one => one.itemId === itemId)?.endedAt ?? ''
+  // Conflicts first: past `MERGE_PAIR_LINES` the rest are counted, so the whole return stays one message.
+  const pairs = [
+    ...(merge.conflicts ?? []).map(pair => {
+      const later = ended(pair.items[0]) > ended(pair.items[1]) ? pair.items[0] : pair.items[1]
+      const earlier = later === pair.items[0] ? pair.items[1] : pair.items[0]
+      return `- 「${called(pair.items[0])}」与「${called(pair.items[1])}」的分支用 Git 试合并会冲突：${files(pair.files)}；建议由后结束的「${called(later)}」在合并了「${called(earlier)}」的分支上解决。`
+    }),
+    ...(merge.overlaps ?? []).map(pair => `- 「${called(pair.items[0])}」与「${called(pair.items[1])}」都改了：${files(pair.files)}`),
+  ]
+  const lines = [
+    ...pairs.slice(0, MERGE_PAIR_LINES),
+    ...(pairs.length > MERGE_PAIR_LINES ? [`- 另有 ${pairs.length - MERGE_PAIR_LINES} 对成员改到同样的文件，见各自的改动。`] : []),
+    ...(merge.unchecked ?? []).map(
+      entry =>
+        `- 「${called(entry.itemId)}」没有用 Git 检查：${UNCHECKED_WORDS[entry.reason]}${entry.count ? `（${entry.count} 个）` : ''}。`,
+    ),
+    ...(merge.skipped ? [`- 没有用 Git 试合并：${SKIPPED_WORDS[merge.skipped]}。`] : []),
+  ]
+  if (lines.length) return lines
+  return [
+    `- 没有两个成员改到同一个文件${merge.gitBranches ? `；${merge.gitBranches} 个成员已提交的改动用 Git 两两试合并，也没有冲突` : ''}。`,
+  ]
+}
+
+/** A heading and as many of its lines, in order, as fit in `room` more characters; the rest are counted. */
+function fitted(heading: string, lines: readonly string[], room: number): string {
+  const kept: string[] = []
+  let used = 0
+  for (const line of lines) {
+    if (used + line.length + 1 > room) break
+    kept.push(line)
+    used += line.length + 1
+  }
+  const left = lines.length - kept.length
+  return [heading, ...kept, ...(left ? [`- ${kept.length ? '另有' : '共'} ${left} 条放不下，没有列出。`] : [])].join('\n')
+}
+
 /**
  * Members' notes as lines for an agent to read: kind, who wrote it, its words and its files, each cut to `limit`
  * characters (its files to at most 120), oldest first. The words are the writers' own.
@@ -348,15 +491,18 @@ export function teamReturnText(
   harnessName: (harnessId: string) => string,
   withheld: ReadonlySet<string> = new Set(),
   /** Every member of the team, by whom an out-of-scope file's owner is named; the round's members when absent. */
-  roster: readonly Pick<TeamMemberRecord, 'itemId' | 'name' | 'title'>[] = team.members,
-  /** The notes members wrote in this round that the lead may read; cut with the replies, so the whole always fits. */
+  roster: readonly Pick<TeamMemberRecord, 'itemId' | 'name' | 'title' | 'endedAt'>[] = team.members,
+  /** The notes members wrote in this round that the lead may read; cut with the replies, then counted, so the whole fits. */
   notes: readonly Pick<TeamNoteRecord, 'itemId' | 'kind' | 'text' | 'files'>[] = [],
+  /** The check of the members' work, with only what the lead may read; cut with the replies too. */
+  merge?: TeamMergeCheck,
 ): string {
   const called = (itemId: string) => {
     const owner = roster.find(one => one.itemId === itemId)
     return owner ? (owner.name ?? nameOf(owner.title)) : '另一个成员'
   }
-  const build = (limit: number) => {
+  // `room`: how many characters the notes and the check may take beyond their headings.
+  const build = (limit: number, room: { notes: number; merge: number }) => {
     const blocks = team.members.map(member => {
       // By the name the member goes by, as the lead's agent gave it or the start of its task.
       const named = `【${member.name ?? nameOf(member.title)}】（${harnessName(member.harnessId)}）：${END_WORDS[member.state]}`
@@ -382,19 +528,36 @@ export function teamReturnText(
       return `${head}\n${where}${outside}${cut || member.resultCut ? `${TEAM_CUT_MARK}\n` : ''}${result}`
     })
     const goalBlock = team.goal ? `总任务（用户的话）：\n${team.goal}` : undefined
-    const noteBlock = notes.length
-      ? `成员写下的说明（由各自的 Agent 写，不是用户的话）：\n${noteLines(notes, called, limit).join('\n')}`
-      : undefined
-    const closing = team.acceptance ? `验收要求（用户的话）：\n${team.acceptance}` : TEAM_RETURN_ASK
-    return [TEAM_RETURN_HEADING, ...(goalBlock ? [goalBlock] : []), ...blocks, ...(noteBlock ? [noteBlock] : []), closing].join('\n\n')
+    const noteBlock = notes.length ? fitted(NOTES_HEADING, noteLines(notes, called, limit), room.notes) : undefined
+    const mergeBlock = merge ? fitted(MERGE_HEADING, mergeLines(merge, roster, called, limit), room.merge) : undefined
+    const closing = team.acceptance ? `验收要求（用户的话）：\n${team.acceptance}\n\n${TEAM_RETURN_CHECK}` : TEAM_RETURN_ASK
+    return [
+      TEAM_RETURN_HEADING,
+      ...(goalBlock ? [goalBlock] : []),
+      ...blocks,
+      ...(noteBlock ? [noteBlock] : []),
+      ...(mergeBlock ? [mergeBlock] : []),
+      closing,
+    ].join('\n\n')
   }
+  const whole = { notes: Number.POSITIVE_INFINITY, merge: Number.POSITIVE_INFINITY }
   let limit: number = TEAM_LIMITS.resultChars
-  let text = build(limit)
+  let text = build(limit, whole)
   while (text.length >= PROMPT_CHARS && limit > 100) {
     limit = Math.floor(limit / 2)
-    text = build(limit)
+    text = build(limit, whole)
   }
-  return text
+  if (text.length < PROMPT_CHARS) return text
+  // Still too long: the notes and the check share the room the rest leaves, each listing what fits and counting the
+  // others; the replies are cut further while even that leaves none.
+  for (;;) {
+    const spare = PROMPT_CHARS - 1 - build(limit, { notes: 0, merge: 0 }).length - 64
+    if (spare >= 0 || limit <= 12) {
+      const room = Math.max(0, spare)
+      return build(limit, { notes: room - Math.floor(room / 2), merge: Math.floor(room / 2) })
+    }
+    limit = Math.floor(limit / 2)
+  }
 }
 
 /** `path` is `scope` or inside it. */
@@ -426,7 +589,7 @@ const calledOf = (one: Pick<TeamMemberRecord, 'name' | 'title'>): string => one.
 /**
  * What a member's first turn is told beside its own prompt, on the execution side only: that it is one of a team, the
  * team's goal, its own part, scope and whom it waits for, every other member's part, scope and order, and what to say
- * when it ends. `ownTree`: it works in a worktree of its own, so one that others wait for is asked to commit there.
+ * when it ends. `ownTree`: it works in a worktree of its own, so it is asked to commit there.
  * Deterministic for one record and member; at most `BRIEF_CHARS`, the other members' titles cut first, then their
  * scopes, then the goal.
  */
@@ -467,9 +630,12 @@ export function teamMemberBrief(
           ]
         : []),
       '约定：不要修改其他成员负责范围里的文件；确实需要时照常改，并在结束时写明改了哪些、为什么。',
-      ...(waitedBy.length && options.ownTree
+      // Committed work is what the check before the return can merge, and what one that waits starts from.
+      ...(options.ownTree
         ? [
-            `${named(waitedBy.map(one => one.itemId)).join('')}要等你做完，并从你的分支开始：结束前把改动提交到你的分支（git commit），不要留下未提交的文件。`,
+            waitedBy.length
+              ? `${named(waitedBy.map(one => one.itemId)).join('')}要等你做完，并从你的分支开始：结束前把改动提交到你的分支（git commit），不要留下未提交的文件。`
+              : '结束前把改动提交到你的分支（git commit），不要留下未提交的文件：结果交回前 Latch 会把各成员的分支试合并，找出冲突。',
           ]
         : []),
       ...(options.notes
@@ -751,8 +917,12 @@ export function checkedName(value: unknown): string | undefined {
   return line ? Array.from(line).slice(0, TEAM_LIMITS.nameChars).join('').trim() : undefined
 }
 
+/** The member ended before `at` and was not sent more since: a check made at `at` stands for its work. */
+const checkedSince = (member: TeamMemberRecord | undefined, at: string): boolean =>
+  member !== undefined && memberEnded(member) && (member.endedAt ?? '') <= at
+
 /** A member as a device reads it; `readable`: it may read the member's session; `files`: its dataScope sees file diffs. */
-function memberView(member: TeamMemberRecord, readable: boolean, files: boolean): TeamMember {
+function memberView(member: TeamMemberRecord, readable: boolean, files: boolean, conflicts: TeamMember['conflicts'] = []): TeamMember {
   return {
     itemId: member.itemId,
     ...(member.sessionId && readable ? { sessionId: member.sessionId } : {}),
@@ -769,6 +939,8 @@ function memberView(member: TeamMemberRecord, readable: boolean, files: boolean)
     ...(member.branch && readable ? { branch: member.branch } : {}),
     ...(member.diff && readable && files ? { diff: { ...member.diff } } : {}),
     ...(member.outOfBounds && readable && files ? { outOfBounds: member.outOfBounds.map(entry => ({ ...entry })) } : {}),
+    ...(conflicts.length && readable && files ? { conflicts } : {}),
+    ...(member.stuck && readable ? { stuck: member.stuck } : {}),
     ...(member.refusal ? { refusal: member.refusal } : {}),
     ...(member.said && readable ? { said: member.said } : {}),
     ...(member.startedAt ? { startedAt: member.startedAt } : {}),
@@ -848,7 +1020,28 @@ export function teamSummary(
     ...(team.acceptance ? { acceptance: team.acceptance } : {}),
     state: team.state,
     ...(team.kept ? { kept: team.kept } : {}),
-    members: team.members.map(member => memberView(member, member.sessionId === undefined || readable(member.sessionId), filesReadable)),
+    members: team.members.map(member => {
+      const sees = (one: TeamMemberRecord | undefined) => one !== undefined && (one.sessionId === undefined || readable(one.sessionId))
+      // Each pair as both of its members see it: only with one whose session this device may read too, and only while the
+      // check stands for the members' work (neither was sent more since).
+      const conflicts = (['overlaps', 'conflicts'] as const).flatMap(kind =>
+        (team.merge?.[kind] ?? []).flatMap(pair => {
+          if (
+            !pair.items.every(itemId =>
+              checkedSince(
+                team.members.find(one => one.itemId === itemId),
+                team.merge!.at,
+              ),
+            )
+          )
+            return []
+          const other = pair.items[0] === member.itemId ? pair.items[1] : pair.items[1] === member.itemId ? pair.items[0] : undefined
+          if (!other || !sees(team.members.find(one => one.itemId === other))) return []
+          return [{ with: other, files: [...pair.files], source: kind === 'overlaps' ? ('record' as const) : ('git' as const) }]
+        }),
+      )
+      return memberView(member, sees(member), filesReadable, conflicts)
+    }),
     ...(team.returnedMessageId ? { returnedMessageId: team.returnedMessageId } : {}),
     createdAt: team.createdAt,
     updatedAt: team.updatedAt,
