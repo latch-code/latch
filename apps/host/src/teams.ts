@@ -916,6 +916,27 @@ export function nameOf(title: string): string {
   return Array.from(head).slice(0, TEAM_LIMITS.nameChars).join('').trim() || '成员'
 }
 
+/**
+ * Members' names made distinct, in order: the first of a name keeps it, a later one that reads the same, among these or
+ * the team's `taken` names, gets a number (`接口 2`), cut so it stays within `TEAM_LIMITS.nameChars`. Two tasks that
+ * begin alike would otherwise be the same name on the card, in the brief and in the results the lead reads.
+ */
+export function distinctNames(names: readonly string[], taken: readonly string[] = []): string[] {
+  const used = new Set(taken)
+  return names.map(name => {
+    let next = name
+    for (let count = 2; used.has(next); count++) {
+      const suffix = ` ${count}`
+      next = `${Array.from(name)
+        .slice(0, TEAM_LIMITS.nameChars - suffix.length)
+        .join('')
+        .trimEnd()}${suffix}`
+    }
+    used.add(next)
+    return next
+  })
+}
+
 /** A name given for a member: one line, at most `TEAM_LIMITS.nameChars` characters; undefined when it says nothing. */
 export function checkedName(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined

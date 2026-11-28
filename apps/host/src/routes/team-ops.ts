@@ -12,6 +12,7 @@ import {
   memberEnded,
   membersAtWork,
   modePickOf,
+  distinctNames,
   nameOf,
   pastRound,
   queuedPlan,
@@ -1022,13 +1023,17 @@ export function createTeamOps(env: TeamOpsEnv) {
           before = structuredClone(row)
           const everyone = [...row.members.map(member => member.itemId), ...itemIds]
           const actor = actorOf(caller)
+          const names = distinctNames(
+            itemIds.map((itemId, index) => plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title)),
+            row.members.map(member => member.name ?? nameOf(member.title)),
+          )
           const records: TeamMemberRecord[] = itemIds.map((itemId, index) => {
             const chosenMode = modePickOf(plan[index]!.config, hub.info(plan[index]!.harnessId))
             const after = waits[index]?.map(position => everyone[position]!)
             return {
               itemId,
               title: items.get(itemId)?.title ?? plan[index]!.title,
-              name: plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title),
+              name: names[index]!,
               harnessId: plan[index]!.harnessId,
               ...(chosenMode ? { mode: chosenMode } : {}),
               ...(plan[index]!.owns ? { owns: plan[index]!.owns } : {}),

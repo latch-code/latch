@@ -40,6 +40,7 @@ import {
   teamReturnText,
   teamSummary,
   checkedName,
+  distinctNames,
   nameOf,
   type TeamMemberRecord,
   type TeamRecord,
@@ -1119,6 +1120,10 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     context.recheck(caller, 'run')
     const messageId = row?.from.messageId ?? (await hub.detail(leadId).catch(() => undefined))?.messages.at(-1)?.id
     const actor = actorOf(caller)
+    // Two tasks that begin alike are told apart by name everywhere the team is shown or described.
+    const names = distinctNames(
+      itemIds.map((itemId, index) => plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title ?? '成员')),
+    )
     const team = await store.transact((draft, at) => {
       if (draft.some(one => one.actor.deviceId === deviceId && one.request.requestId === body.requestId)) throw conflict()
       if (draft.filter(one => one.leadSessionId === leadId && teamOpen(one)).length >= TEAM_LIMITS.openPerLead) throw teamOpenError()
@@ -1141,7 +1146,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           return {
             itemId,
             title: items.get(itemId)?.title ?? plan[index]!.title ?? '成员',
-            name: plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title ?? '成员'),
+            name: names[index]!,
             harnessId: plan[index]!.harnessId,
             ...(chosenMode ? { mode: chosenMode } : {}),
             ...(plan[index]!.owns ? { owns: plan[index]!.owns } : {}),
