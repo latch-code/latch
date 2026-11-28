@@ -17,7 +17,7 @@ import { computerName } from '../core/securityCopy.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { TEAM_COPY } from './copy.ts'
 import { autoPickHarnesses, memberChoice, memberStart, withPick } from './memberModel.ts'
-import { acceptanceTooLong, nextHarness, proposalStart, rowTooLong, taskOf, type TeamRow } from './model.ts'
+import { acceptanceTooLong, afterOf, nextHarness, proposalStart, rowTooLong, taskOf, type TeamRow } from './model.ts'
 import { draftKey, useTeamAcceptanceDraft, useTeamStart } from './start.ts'
 import { AcceptanceField, TeamMemberList } from './TeamMemberList.tsx'
 
@@ -40,6 +40,7 @@ export function TeamSplitCard({
   const catalog = shell.catalog
   const [read, setRead] = useState<WorkProposal | null>(null)
   const [rows, setRows] = useState<TeamRow[]>([])
+  const [maxRunning, setMaxRunning] = useState<number>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const mounted = useRef(true)
@@ -87,6 +88,14 @@ export function TeamSplitCard({
             },
           })
         }
+        // Whom the agent said each waits for, by name: the rows of those names, where exactly one has it.
+        for (const [at, entry] of pending.entries()) {
+          const after = (entry.after ?? []).flatMap(name => {
+            const named = built.filter(row => row.name === name)
+            return named.length === 1 && named[0] !== built[at] ? [named[0]!.id] : []
+          })
+          if (after.length) built[at] = { ...built[at]!, after }
+        }
         setRows(built)
       })
       .catch((cause: unknown) => {
@@ -118,6 +127,7 @@ export function TeamSplitCard({
     const task = taskOf(row)
     return task ? [{ row, task, choices: startChoicesOf(row) }] : []
   })
+  const kept = parsedRows.map(item => item.row)
   const canStart =
     read !== null
     && parsedRows.length > 0
@@ -141,19 +151,26 @@ export function TeamSplitCard({
             harnessId: task.harnessId,
             ...(task.name ? { name: task.name } : {}),
             owns: task.owns ?? [],
+            // By the proposal's own indexes: the Host never has to match the agent's names.
+            after: (afterOf(row, kept) ?? []).map(position => kept[position]!.proposalEntry!.index),
             ...choices,
             read: row.proposalEntry!.read,
           })),
         ),
         ...(trimmedAcceptance ? { acceptance: trimmedAcceptance } : {}),
+        ...(maxRunning ? { maxRunning } : {}),
       })
       if (started) setAcceptance(undefined)
       return
     }
     const started = await teamStart.start({
-      tasks: parsedRows.map(({ task, choices }) => ({ ...task, ...choices })),
+      tasks: parsedRows.map(({ row, task, choices }) => {
+        const after = afterOf(row, kept)
+        return { ...task, ...(after ? { after } : {}), ...choices }
+      }),
       ...(read.goal ? { goal: read.goal } : {}),
       ...(trimmedAcceptance ? { acceptance: trimmedAcceptance } : {}),
+      ...(maxRunning ? { maxRunning } : {}),
     })
     if (started) {
       setAcceptance(undefined)
@@ -225,6 +242,7 @@ export function TeamSplitCard({
             computer={computer}
             completion={completionScope}
             onSubmitKey={() => void startTeam()}
+            maxRunning={{ value: maxRunning, onChange: setMaxRunning }}
           />
         </>
       )}

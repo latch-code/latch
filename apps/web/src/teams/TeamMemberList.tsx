@@ -10,7 +10,7 @@ import {
   type SessionCommand,
   type SessionSkill,
 } from '@latch/protocol'
-import { Button, ChevronRightGlyph, CloseGlyph, Collapse, ICON_STROKE, IconButton, PlusGlyph, ValuePicker } from '@latch/ui'
+import { Button, ChevronRightGlyph, CloseGlyph, Collapse, ICON_STROKE, IconButton, Menu, PlusGlyph, ValuePicker } from '@latch/ui'
 import { ComposerPermission } from '../composer/ComposerPermission.tsx'
 import { readOnSelect, readsOnPermission } from '../composer/harnessCatalogue.tsx'
 import { DraftModelControl } from '../composer/ModelPanel.tsx'
@@ -25,7 +25,7 @@ import { useFileMentions } from '../hooks/useFileMentions.tsx'
 import { TEAM_COPY } from './copy.ts'
 import { HarnessPick } from './HarnessPick.tsx'
 import { applyMemberTier, memberChoice, memberPermissionView, withPick } from './memberModel.ts'
-import { acceptanceTooLong, nextHarness, rowTooLong, type TeamRow } from './model.ts'
+import { acceptanceTooLong, nextHarness, rowTooLong, wouldCircle, type TeamRow } from './model.ts'
 
 const TIER_ICONS: Record<PermissionTier, keyof typeof MODE_ICONS> = {
   plan: 'eye',
@@ -40,6 +40,76 @@ export const makeTeamRow = (harnessId: string | undefined): TeamRow => ({
   text: '',
   harnessId: harnessId ?? '',
 })
+
+/** What a row is called in another row's 「等…」: its name, else the start of its first line, else its place. */
+function rowLabel(row: TeamRow, index: number): string {
+  const named = row.name?.trim() || row.text.trim().split('\n', 1)[0]?.trim()
+  return named ? Array.from(named).slice(0, TEAM_LIMITS.nameChars).join('') : TEAM_COPY.task(index + 1)
+}
+
+/**
+ * 「等…」: which other rows, or members the team already has, this one waits for; none by default. A row that would
+ * close a circle cannot be chosen; a member the team has waits for none of these rows, so it never closes one.
+ */
+function WaitPick({
+  row,
+  rows,
+  index,
+  existing,
+  locked,
+  onChange,
+}: {
+  row: TeamRow
+  rows: readonly TeamRow[]
+  index: number
+  existing: ReadonlyArray<{ id: string; label: string }>
+  locked: boolean
+  onChange: (after: string[] | undefined) => void
+}) {
+  const labelOf = (id: string) => {
+    const at = rows.findIndex(one => one.id === id)
+    return at >= 0 ? rowLabel(rows[at]!, at) : existing.find(one => one.id === id)?.label
+  }
+  const after = (row.after ?? []).filter(id => labelOf(id) !== undefined)
+  const names = after.map(id => `「${labelOf(id)}」`).join('')
+  const toggle = (id: string) => {
+    const next = after.includes(id) ? after.filter(one => one !== id) : [...after, id]
+    onChange(next.length ? next : undefined)
+  }
+  return (
+    <Menu
+      label={TEAM_COPY.waitLabel(index + 1)}
+      selection
+      sections={[
+        {
+          id: 'wait',
+          items: [
+            { id: 'none', label: TEAM_COPY.waitNone, checked: after.length === 0, onSelect: () => onChange(undefined) },
+            ...existing.map(one => ({ id: one.id, label: one.label, checked: after.includes(one.id), onSelect: () => toggle(one.id) })),
+            ...rows.flatMap((other, at) =>
+              other.id === row.id
+                ? []
+                : [
+                    {
+                      id: other.id,
+                      label: rowLabel(other, at),
+                      checked: after.includes(other.id),
+                      ...(wouldCircle(rows, row.id, other.id) ? { disabledReason: TEAM_COPY.waitCircle } : {}),
+                      onSelect: () => toggle(other.id),
+                    },
+                  ],
+            ),
+          ],
+        },
+      ]}
+      trigger={props => (
+        <Button {...props} size="xs" variant="ghost" className="team-task-wait" data-set={after.length ? '' : undefined} disabled={locked}>
+          {after.length ? TEAM_COPY.waitsFor(names) : TEAM_COPY.waitFor}
+        </Button>
+      )}
+    />
+  )
+}
 
 export interface TeamCompletionScope {
   sessionId?: string | undefined
@@ -197,6 +267,10 @@ export interface TeamMemberListProps {
   computer?: string | undefined
   completion?: TeamCompletionScope | undefined
   onSubmitKey?: (() => void) | undefined
+  /** 「同时运行」: at most this many members at work at once, the rest queued; shown where a team is started. */
+  maxRunning?: { value: number | undefined; onChange: (value: number | undefined) => void } | undefined
+  /** Members the team already has, which a row being added may wait for (`加成员`). */
+  existing?: ReadonlyArray<{ id: string; label: string }> | undefined
 }
 
 /**
@@ -220,6 +294,8 @@ export function TeamMemberList({
   computer,
   completion,
   onSubmitKey,
+  maxRunning,
+  existing = [],
 }: TeamMemberListProps) {
   const ready = useMemo(() => catalog.harnesses.filter(harness => harness.status === 'ready'), [catalog.harnesses])
   const remembered = useMemo(() => readChoice(deviceId), [deviceId])
@@ -324,7 +400,12 @@ export function TeamMemberList({
       label={TEAM_COPY.remove(index + 1)}
       disabled={locked}
       onClick={() => {
-        onRows(rows.filter(item => item.id !== row.id))
+        // Nobody waits for a row that is gone.
+        onRows(
+          rows
+            .filter(item => item.id !== row.id)
+            .map(item => (item.after?.includes(row.id) ? { ...item, after: item.after.filter(id => id !== row.id) } : item)),
+        )
         setFocusAt(Math.min(index, rows.length - 2))
       }}
     />
@@ -472,6 +553,16 @@ export function TeamMemberList({
                   disabled={locked}
                   onChange={event => editRow(row.id, { owns: event.target.value })}
                 />
+                {(rows.length > 1 || existing.length > 0) && (
+                  <WaitPick
+                    row={row}
+                    rows={rows}
+                    index={index}
+                    existing={existing}
+                    locked={locked}
+                    onChange={after => editRow(row.id, { after })}
+                  />
+                )}
                 <span className="team-task-end">
                   {over && <span className="team-task-count">{TEAM_COPY.count(row.text.trim().length, TEAM_LIMITS.promptChars)}</span>}
                   {rows.length > minRows && removeButton(row, index)}
@@ -494,6 +585,21 @@ export function TeamMemberList({
           {TEAM_COPY.add}
         </Button>
         <div className="team-panel-add-end">
+          {maxRunning && rows.length > 1 && (
+            <ValuePicker<string>
+              label={TEAM_COPY.maxRunning}
+              value={String(maxRunning.value ?? 0)}
+              size="xs"
+              width="md"
+              align="end"
+              disabled={locked}
+              options={[0, ...Array.from({ length: Math.min(rows.length - 1, 4) }, (_, at) => at + 1)].map(count => ({
+                value: String(count),
+                label: `${TEAM_COPY.maxRunning} · ${count ? TEAM_COPY.maxRunningCount(count) : TEAM_COPY.maxRunningAny}`,
+              }))}
+              onValueChange={value => maxRunning.onChange(Number(value) || undefined)}
+            />
+          )}
           <ValuePicker<PermissionTier>
             label={TEAM_COPY.allPermissions}
             value={batchTier}

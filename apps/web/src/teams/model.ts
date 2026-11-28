@@ -46,6 +46,8 @@ export interface TeamRow {
   name?: string | undefined
   /** The scope as typed: paths separated by spaces, commas, 「、」 or line ends (`ownsOf`). */
   owns?: string | undefined
+  /** The rows (`id`) it waits for: it starts once they are done. */
+  after?: string[] | undefined
   pick?: MemberPick | undefined
   refs?: FileMention[] | undefined
   /** Proposal entry metadata when this row originated from an agent's `propose_todos`. */
@@ -95,17 +97,38 @@ export function taskOf(row: Pick<TeamRow, 'text' | 'harnessId' | 'name' | 'owns'
 export const rowTooLong = (row: Pick<TeamRow, 'text'>): boolean => row.text.trim().length > TEAM_LIMITS.promptChars
 export const acceptanceTooLong = (text: string): boolean => chars(text.trim()).length > TEAM_LIMITS.acceptanceChars
 
+/** Whom a row waits for, by position among `kept` (the rows that are tasks); rows no longer there are left out. */
+export function afterOf(row: Pick<TeamRow, 'after'>, kept: readonly Pick<TeamRow, 'id'>[]): number[] | undefined {
+  const positions = (row.after ?? []).map(id => kept.findIndex(one => one.id === id)).filter(at => at >= 0)
+  return positions.length ? positions : undefined
+}
+
+/** `rowId` waiting for `candidateId` would close a circle: the candidate already waits for it, directly or not. */
+export function wouldCircle(rows: readonly Pick<TeamRow, 'id' | 'after'>[], rowId: string, candidateId: string): boolean {
+  const seen = new Set<string>()
+  const reaches = (id: string): boolean => {
+    if (id === rowId) return true
+    if (seen.has(id)) return false
+    seen.add(id)
+    return (rows.find(row => row.id === id)?.after ?? []).some(reaches)
+  }
+  return reaches(candidateId)
+}
+
 /**
  * What 开始 would send, or nothing while the list cannot start: no task written, one too long, or one without a Harness.
- * `startOf`: what each row's member starts on beside its Harness.
+ * `startOf`: what each row's member starts on beside its Harness. `existing`: members the team already has (`itemId`),
+ * which a row added to it may wait for; sent by their ID.
  */
 export function tasksOf(
   rows: readonly TeamRow[],
   startOf: (row: TeamRow) => Pick<TeamTaskInput, 'model' | 'config' | 'ownModel'> = () => ({}),
+  existing: readonly string[] = [],
 ): TeamTaskInput[] | undefined {
-  const tasks = rows.flatMap(row => {
-    const task = taskOf(row)
-    return task ? [{ ...task, ...startOf(row) }] : []
+  const kept = rows.filter(row => taskOf(row))
+  const tasks = kept.map(row => {
+    const after = [...(afterOf(row, kept) ?? []), ...(row.after ?? []).filter(id => existing.includes(id))]
+    return { ...taskOf(row)!, ...(after.length ? { after } : {}), ...startOf(row) }
   })
   if (!tasks.length || tasks.length > TEAM_LIMITS.members) return undefined
   if (rows.some(rowTooLong) || tasks.some(task => !task.harnessId)) return undefined
@@ -128,6 +151,7 @@ export function endMark(team: Pick<TeamSummary, 'state' | 'members'>): { mark: E
 
 /** A member's state in the tones every status on the page uses. */
 export const MEMBER_TONE: Record<TeamMemberState, StatusTone> = {
+  queued: 'neutral',
   starting: 'running',
   running: 'running',
   waiting: 'waiting',
@@ -139,6 +163,8 @@ export const MEMBER_TONE: Record<TeamMemberState, StatusTone> = {
 }
 
 export const memberAtWork = (state: TeamMemberState): boolean => state === 'starting' || state === 'running' || state === 'waiting'
+/** Nothing more is waited for from it: neither at work nor queued. */
+export const memberEnded = (state: TeamMemberState): boolean => state !== 'queued' && !memberAtWork(state)
 
 /** The turn a team's card follows: the one that holds `messageId`; none when that message is not in the record. */
 export function teamTurnKey(team: Pick<TeamSummary, 'messageId' | 'rounds'>, messages: readonly Message[]): string | undefined {
@@ -183,6 +209,8 @@ export function proposalStart(
     config?: TeamStartConfig | undefined
     ownModel?: true | undefined
     owns?: string[] | undefined
+    /** Whom it waits for, by proposal index; always sent, so the Host never matches the agent's names. */
+    after?: number[] | undefined
     read: { title: string; prompt: string; owns?: string[] | undefined }
   }>,
 ): NonNullable<TeamStartInput['proposal']> {
@@ -199,6 +227,7 @@ export function proposalStart(
       ...(entry.config?.length ? { config: entry.config } : {}),
       ...(entry.ownModel ? { ownModel: true as const } : {}),
       ...(entry.owns !== undefined && entry.owns.join('\n') !== (entry.read.owns ?? []).join('\n') ? { owns: entry.owns } : {}),
+      ...(entry.after !== undefined ? { after: entry.after } : {}),
     })),
   }
 }

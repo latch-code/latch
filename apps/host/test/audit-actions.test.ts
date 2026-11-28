@@ -218,6 +218,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'team.member.stopped': { teamId: `tem_${'A'.repeat(22)}`, itemId: `itm_${'A'.repeat(22)}` },
   'team.member.continued': { teamId: `tem_${'A'.repeat(22)}`, itemId: `itm_${'A'.repeat(22)}`, edited: true, interrupted: false },
   'team.member.released': { teamId: `tem_${'A'.repeat(22)}`, itemId: `itm_${'A'.repeat(22)}` },
+  'team.member.started': { teamId: `tem_${'A'.repeat(22)}`, itemId: `itm_${'A'.repeat(22)}`, by: 'dependency' },
   'team.acceptance.changed': { teamId: `tem_${'A'.repeat(22)}`, cleared: false },
   'task.prompt.queued': { sessionId, itemId: 'item-1' },
   'task.prompt.sent': { sessionId, itemId: 'item-1' },

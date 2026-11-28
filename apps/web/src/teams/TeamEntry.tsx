@@ -82,6 +82,7 @@ function TeamPanel({
   const place = { projectId: summary.workspaceId, access }
 
   const [splitting, setSplitting] = useState(false)
+  const [maxRunning, setMaxRunning] = useState<number>()
   const locked = status.state === 'sending' || status.state === 'unknown' || splitting
 
   const tasks = tasksOf(rows, row => {
@@ -99,6 +100,7 @@ function TeamPanel({
       tasks: tasks ?? [],
       ...(goal ? { goal } : {}),
       ...(acceptance.trim() ? { acceptance: acceptance.trim() } : {}),
+      ...(maxRunning ? { maxRunning } : {}),
     })
     if (!team) return
     setRows(undefined)
@@ -213,6 +215,7 @@ function TeamPanel({
           computer={computer}
           completion={completionScope}
           onSubmitKey={submit}
+          maxRunning={{ value: maxRunning, onChange: setMaxRunning }}
         />
       )}
 

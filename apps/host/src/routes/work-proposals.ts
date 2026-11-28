@@ -113,6 +113,7 @@ const todoInput = z.strictObject({
   title: shortText,
   name: shortText.optional(),
   owns: z.array(shortText).max(64).optional(),
+  after: z.array(shortText).max(64).optional(),
   prompt: z.string().max(WORK_PROPOSAL_LIMITS.promptChars * 2),
   project: z.string().max(256).optional(),
   harness: z.string().max(256).optional(),
@@ -174,6 +175,7 @@ function full(row: WorkProposalRecord, isPrivate: boolean): WorkProposal {
             title: entry.title ?? '',
             ...(entry.name ? { name: entry.name } : {}),
             ...(entry.owns ? { owns: [...entry.owns] } : {}),
+            ...(entry.after ? { after: [...entry.after] } : {}),
             prompt: entry.prompt ?? '',
             ...(entry.prompt ? { hasPrompt: true as const } : {}),
             ...(entry.projectId ? { projectId: entry.projectId } : {}),
@@ -306,10 +308,16 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
         `owns must hold at most ${TEAM_LIMITS.ownsPaths} relative paths of at most ${TEAM_LIMITS.ownsChars} characters each, with no leading /, no .. and no backslash.`,
       )
     }
+    // Names of other items of the call, matched to them only when the group is started: the person may rename any.
+    const after = todo.after?.length ? [...new Set(todo.after.map(checkedName).filter(one => one !== undefined))] : undefined
+    if (todo.after && (todo.after.length > TEAM_LIMITS.members - 1 || (after && after.length !== todo.after.length)))
+      throw refuse(400, 'proposal-invalid', `after must name at most ${TEAM_LIMITS.members - 1} other items, each once, by their name.`)
+    if (after && name && after.includes(name)) throw refuse(400, 'proposal-invalid', 'An item cannot wait for itself.')
     return {
       title,
       ...(name ? { name } : {}),
       ...(owns ? { owns } : {}),
+      ...(after?.length ? { after } : {}),
       prompt,
       ...(projectId ? { projectId } : {}),
       ...(todo.harness ? { harnessId: todo.harness } : {}),

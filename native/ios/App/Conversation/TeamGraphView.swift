@@ -70,13 +70,14 @@ struct TeamGraphView: View {
             TeamAddMemberSheet(teamId: card.id, defaultHarness: card.members.first?.harnessId)
         }
         .sheet(item: $continuingMember) { member in
+            // A queued member has not started: this is its first message, so it starts rather than continues.
             TeamMemberPromptSheet(
-                title: "改了再继续",
+                title: member.queued ? "改了再开始" : "改了再继续",
                 subtitle: member.name,
                 initial: member.prompt ?? "",
-                placeholder: "写新提示词，留空按「接着做」继续",
+                placeholder: member.queued ? "写新要求再开始，留空按原要求开始" : "写新提示词，留空按「接着做」继续",
                 allowEmpty: true,
-                submitTitle: "继续"
+                submitTitle: member.queued ? "开始" : "继续"
             ) { prompt in
                 let teamId = card.id, itemId = member.itemId
                 return await model.performTeamControl { try PhoneTeamControl.continueMember(teamId, itemId: itemId, prompt: prompt) }
@@ -194,7 +195,7 @@ struct TeamGraphView: View {
 
     private func memberHasActions(_ member: PhoneTeamGraph.Member) -> Bool {
         guard model.canRun && card.state != "kept" && card.state != "stopping" else { return false }
-        return member.canStop || member.canContinue || member.canRelease || (card.canSendRound && member.sessionId != nil)
+        return member.canStop || member.canStartNow || member.canContinue || member.canRelease || (card.canSendRound && member.sessionId != nil)
     }
 
     @ViewBuilder private func row(_ member: PhoneTeamGraph.Member) -> some View {
@@ -210,6 +211,22 @@ struct TeamGraphView: View {
 
     @ViewBuilder private func memberMenu(_ member: PhoneTeamGraph.Member) -> some View {
         Menu {
+            if member.canStartNow {
+                Button {
+                    let teamId = card.id, itemId = member.itemId
+                    Task { await model.performTeamControl { try PhoneTeamControl.startMemberNow(teamId, itemId: itemId) } }
+                } label: {
+                    Label("现在开始", systemImage: "play.circle")
+                }
+            }
+            if member.canHoldQueued {
+                Button {
+                    let teamId = card.id, itemId = member.itemId
+                    Task { await model.performTeamControl { try PhoneTeamControl.stopMember(teamId, itemId: itemId) } }
+                } label: {
+                    Label("停下", systemImage: "pause.circle")
+                }
+            }
             if member.canStop {
                 Button {
                     let teamId = card.id, itemId = member.itemId
@@ -231,7 +248,7 @@ struct TeamGraphView: View {
             }
             if member.canContinue {
                 Button { continuingMember = member } label: {
-                    Label("改了再继续…", systemImage: "play.circle")
+                    Label(member.queued ? "改了再开始…" : "改了再继续…", systemImage: member.queued ? "pencil.circle" : "play.circle")
                 }
             }
             if member.canRelease {
@@ -328,6 +345,8 @@ private struct MemberPill: View {
     let member: PhoneTeamGraph.Member
     var trailingMenu: AnyView? = nil
     private var unstarted: Bool { member.state == "unstarted" }
+    /** Not started yet: an outline of the place it will take. */
+    private var outlined: Bool { unstarted || member.queued }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -359,14 +378,14 @@ private struct MemberPill: View {
             }
             if let line = member.line {
                 Text(PhoneConversation.visible(line)).font(.system(size: 13))
-                    .foregroundStyle(member.refused ? PhoneTheme.red.opacity(0.85) : PhoneTheme.muted).lineLimit(1)
+                    .foregroundStyle(member.refused ? PhoneTheme.red.opacity(0.85) : member.holding ? PhoneTheme.amber : PhoneTheme.muted).lineLimit(1)
                     .padding(.leading, 24)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: TeamRail.row, alignment: .leading)
         .background(unstarted ? Color.clear : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(border, style: StrokeStyle(lineWidth: 1, dash: unstarted ? [4, 3] : [])))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(border, style: StrokeStyle(lineWidth: 1, dash: outlined ? [4, 3] : [])))
         .contentShape(RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .contain)
         .accessibilityLabel([member.name, member.title, model.engineName(member.harnessId), member.held ? "已停下" : PhoneTeamReturn.words(member.state), member.line]

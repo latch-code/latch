@@ -6,9 +6,11 @@ import type { ModelRef } from './settings.ts'
  * each on the Harness chosen for it, and whose results the Host hands back to the lead once every one has ended. The
  * members are ordinary sessions and ordinary 待办; the team is what ties them to the lead and brings the results back.
  *
- * Nothing starts by itself. A team starts when the person presses start on a split: one the lead's agent proposed
- * (`propose_todos`, a todo proposal of this session), or a list the person wrote. The Host starts every member as that
- * device and sends the results to the lead as that device.
+ * A team starts when the person presses start on a split: one the lead's agent proposed (`propose_todos`, a todo
+ * proposal of this session), or a list the person wrote. The Host starts every member as that device and sends the
+ * results to the lead as that device. A member that waits for others (`after`) is queued and started by the Host once
+ * every one it waits for has ended well, still as the device that queued it, checked again then; nothing else starts
+ * by itself, and nothing queued is started after the Host restarts.
  */
 
 export const TEAM_LIMITS = {
@@ -32,13 +34,16 @@ export const TEAM_LIMITS = {
   /** A member's scope (`owns`): relative paths in the project, each at most `ownsChars`. */
   ownsPaths: 20,
   ownsChars: 200,
+  /** Of a member it waits for, the changed files a waiting member is told when it starts. */
+  handoffFiles: 30,
 } as const
 
 /**
- * Where a member stands. `waiting`: it waits for the person (an approval or a question). `done`, `failed`, `cancelled`
- * and `unknown` (its Harness ended without saying how) are ends; `unstarted`: its session could not be started.
+ * Where a member stands. `queued`: it has no session yet; it waits for the members in its `after`, or for room under
+ * `maxRunning`. `waiting`: it waits for the person (an approval or a question). `done`, `failed`, `cancelled` and
+ * `unknown` (its Harness ended without saying how) are ends; `unstarted`: its session could not be started, or was not.
  */
-export type TeamMemberState = 'starting' | 'running' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'unknown' | 'unstarted'
+export type TeamMemberState = 'queued' | 'starting' | 'running' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'unknown' | 'unstarted'
 
 /** File and line counts from the Host's Git snapshot of a member's session, never from the member's own words. */
 export interface TeamMemberDiff {
@@ -68,6 +73,11 @@ export interface TeamMember {
   owns?: string[]
   /** The person asked it to stop once its current turn ends; held then, and the round waits. */
   stopAfterTurn?: true
+  /**
+   * The members (`itemId`) it waits for: it starts once every one has ended `done` and is not held. One that ended
+   * otherwise holds it (`held`) for the person to start it anyway, edit it or let it go.
+   */
+  after?: string[]
   /**
    * Files it changed inside another member's `owns` and not its own, from the Host's record of its changes: a fact for
    * the person and the lead, never a block. Only to a device that reads its session and project files, as `diff`.
@@ -122,6 +132,8 @@ export interface TeamSummary {
   agentDispatch?: true
   /** Why the lead's agent cannot be let send work now, in the Host's words; the switch is shown off and disabled. */
   dispatchRefusal?: string
+  /** At most this many members at work at once (`TeamStartInput.maxRunning`). */
+  maxRunning?: number
 }
 
 /**
@@ -179,6 +191,11 @@ export interface TeamTaskInput {
   ownModel?: true
   /** What this member is responsible for: relative paths, at most `TEAM_LIMITS.ownsPaths`. */
   owns?: string[]
+  /**
+   * Who it waits for: a number names another task of the same list by its position from 0; a string, only when adding
+   * members, names a member the team already has (`itemId`). No member may wait for itself, nor in a circle.
+   */
+  after?: Array<number | string>
 }
 
 /** A member's start choices from its Harness's options (model, thinking, permission mode); absent mode uses project default. */
@@ -205,11 +222,15 @@ export interface TeamStartInput {
       ownModel?: true
       /** Replaces the entry's proposed scope; `[]` clears it. */
       owns?: string[]
+      /** Replaces whom the agent proposed it waits for: other entries of the proposal, by `index`; `[]` clears it. */
+      after?: number[]
     }>
   }
   tasks?: TeamTaskInput[]
   goal?: string
   acceptance?: string
+  /** At most this many members at work at once; the rest are queued. Absent: no limit. */
+  maxRunning?: number
 }
 
 /** Lead session start parameters for `POST /link/api/teams` from the start page. */
@@ -242,6 +263,8 @@ export interface TeamCreateInput {
   acceptance?: string
   goal?: string
   tasks?: TeamTaskInput[]
+  /** As `TeamStartInput.maxRunning`. */
+  maxRunning?: number
 }
 
 export interface TeamCreateAnswer {
@@ -257,11 +280,16 @@ export interface TeamAddMembersInput {
 
 export type TeamMemberDelivery = 'queue' | 'steer' | 'interrupt'
 
-/** `POST /link/api/teams/:id/members/:itemId`: mid-flight member operations initiated by a person. */
+/**
+ * `POST /link/api/teams/:id/members/:itemId`: mid-flight member operations initiated by a person. On a `queued` member,
+ * `stop` holds it, `continue` starts it now (with the prompt when given), `start-now` starts it now as it is, and
+ * `release` lets it go unstarted.
+ */
 export type TeamMemberActionInput =
   /** `after-turn`: let the current turn end, then hold the member (`stopAfterTurn`); `now` (default) cancels it. */
   | { requestId: string; op: 'stop'; when?: 'now' | 'after-turn' }
   | { requestId: string; op: 'continue'; prompt?: string }
+  | { requestId: string; op: 'start-now' }
   | { requestId: string; op: 'steer'; prompt: string; delivery?: TeamMemberDelivery }
   | { requestId: string; op: 'release' }
 
@@ -315,7 +343,7 @@ export const CODEX_TEAM_REQUEST = '请启动 Codex 的子 Agent 并行处理下�
 /** Execution-side instruction given to the lead's turn on 「让带队 Agent 拆」; never written into the user's message. */
 export function teamSplitGuide(acceptance?: string): string {
   const parts = [
-    '用户要你带队完成本轮消息里的任务。先不要直接修改项目文件：请把这件事拆成可以由独立会话在各自工作树里同时进行的任务，用 `propose_todos` 一次提出来。一般拆成 2–4 项；只有工作明显互不相干时才更多，最多 8 项。每项写明简短角色名 `name`、一行标题 `title`、它负责的文件或目录 `owns`（各项互不重叠），以及能独立执行的完整 `prompt`：写清它提供或依赖的确切接口（函数签名、导出），以及做完的标准。只在确知某个已安装的 Harness 更合适时填 `harness`。你提出分工后等用户确认并点击「开始」，成员的结果会在全部结束后统一交回给你核对。',
+    '用户要你带队完成本轮消息里的任务。先不要直接修改项目文件：请把这件事拆成可以由独立会话在各自工作树里同时进行的任务，用 `propose_todos` 一次提出来。一般拆成 2–4 项；只有工作明显互不相干时才更多，最多 8 项；前后依赖很重的事交给一个成员做。每项写明简短角色名 `name`、一行标题 `title`、它负责的文件或目录 `owns`（各项互不重叠），以及能独立执行的完整 `prompt`：写清它提供或依赖的确切接口（函数签名、导出），以及做完的标准。某项必须等另一项做完才能开始时，在 `after` 里写那一项的 `name`；能同时做的不要写。只在确知某个已安装的 Harness 更合适时填 `harness`。你提出分工后等用户确认并点击「开始」，成员的结果会在全部结束后统一交回给你核对。',
   ]
   const trimmed = acceptance?.trim()
   if (trimmed) parts.push(`用户的验收要求（拆分时请一并考虑，结果交回时也会按此核对）：\n${trimmed}`)

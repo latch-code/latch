@@ -22,7 +22,9 @@ import {
 import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
 import { errorText, json, jsonBody, KIB, safeDecode } from '../http-util.ts'
 import {
+  checkedAfter,
   derivedUuid,
+  keptChoices,
   memberEnded,
   modePickOf,
   newTeamId,
@@ -32,6 +34,7 @@ import {
   saidOf,
   teamOpen,
   outOfBoundsPaths,
+  queuedPlan,
   teamMemberBrief,
   teamReturnText,
   teamSummary,
@@ -54,6 +57,7 @@ import {
 import type { ChangeRoutes } from './changes.ts'
 import type { DeviceCaller, RouteContext, RouteModule } from './registry.ts'
 import { createTeamOps } from './team-ops.ts'
+import { actorOf, createTeamQueue } from './team-queue.ts'
 import type { WorkItemRoutes } from './work-items.ts'
 import type { WorkProposalRoutes } from './work-proposals.ts'
 import { createTeamRounds } from './team-rounds.ts'
@@ -118,6 +122,8 @@ export interface TeamRouteDeps {
     input: { requestId: string; prompt: string; queue?: boolean; steer?: boolean },
     withoutPrivateContext: boolean,
   ) => Promise<'steered' | 'queued' | 'accepted'>
+  /** Files left uncommitted in a session's own worktree; undefined when it has none or it cannot be read. */
+  uncommitted: (sessionId: string) => Promise<number | undefined>
   /** How often open teams are looked at, in milliseconds. */
   pollMs?: number
 }
@@ -151,6 +157,18 @@ const startChoices = {
   ownModel: z.literal(true).optional(),
 }
 type StartChoices = { model?: unknown; config?: Array<{ configId: string; value: string }>; ownModel?: true }
+/** Whom a task of a list waits for: other tasks of the same list, by position (`checkedAfter`). */
+const afterIndexes = z
+  .array(
+    z
+      .number()
+      .int()
+      .min(0)
+      .max(TEAM_LIMITS.members - 1),
+  )
+  .max(TEAM_LIMITS.members - 1)
+  .optional()
+const maxRunningInput = z.number().int().min(1).max(TEAM_LIMITS.members).optional()
 const startSchema = z
   .strictObject({
     requestId,
@@ -180,6 +198,16 @@ const startSchema = z
                 .max(4 * KIB)
                 .optional(),
               owns: ownsInput,
+              after: z
+                .array(
+                  z
+                    .number()
+                    .int()
+                    .min(0)
+                    .max(WORK_PROPOSAL_LIMITS.entries - 1),
+                )
+                .max(TEAM_LIMITS.members - 1)
+                .optional(),
               ...startChoices,
             }),
           )
@@ -199,12 +227,14 @@ const startSchema = z
             .max(4 * KIB)
             .optional(),
           owns: ownsInput,
+          after: afterIndexes,
           ...startChoices,
         }),
       )
       .min(1)
       .max(TEAM_LIMITS.members)
       .optional(),
+    maxRunning: maxRunningInput,
     goal: z
       .string()
       .max(TEAM_LIMITS.promptChars * 2)
@@ -225,6 +255,7 @@ const taskInputSchema = z.strictObject({
     .max(4 * KIB)
     .optional(),
   owns: ownsInput,
+  after: afterIndexes,
   ...startChoices,
 })
 const createSchema = z.strictObject({
@@ -253,7 +284,42 @@ const createSchema = z.strictObject({
     .max(TEAM_LIMITS.promptChars * 2)
     .optional(),
   tasks: z.array(taskInputSchema).min(1).max(TEAM_LIMITS.members).optional(),
+  maxRunning: maxRunningInput,
 })
+
+/**
+ * Whom each chosen entry of a proposal waits for, by its position among the chosen: the person's edit (`after`, by the
+ * proposal's indexes), else the names the agent gave, which must each name one entry. Refused when one names an entry
+ * that is not started with it.
+ */
+function proposalAfter(
+  chosen: ReadonlyArray<{ index: number; after?: number[] }>,
+  entries: ReadonlyArray<{ name?: string; title?: string; after?: string[] } | undefined>,
+): Array<number[] | undefined> {
+  const position = new Map(chosen.map((edit, at) => [edit.index, at]))
+  const called = (index: number) => entries[index]?.name ?? entries[index]?.title ?? '一项'
+  return chosen.map(edit => {
+    const indexes =
+      edit.after
+      ?? (entries[edit.index]?.after ?? []).map(name => {
+        const found = entries.flatMap((entry, index) => (entry?.name === name ? [index] : []))
+        if (found.length !== 1)
+          throw new AppError(
+            409,
+            'team-after-invalid',
+            `「${called(edit.index)}」要等的「${name}」在名单里对不上，请在名单里改一下再开始。`,
+          )
+        return found[0]!
+      })
+    if (!indexes.length) return undefined
+    return indexes.map(index => {
+      const at = position.get(index)
+      if (at === undefined)
+        throw new AppError(400, 'team-after-invalid', `「${called(edit.index)}」要等的「${called(index)}」不在这次开始的名单里。`)
+      return at
+    })
+  })
+}
 
 /** A member's scope: the person's edit when they sent one (`[]` clears it), else what the agent proposed. */
 function ownsOf(edit: string[] | undefined, proposed: string[] | undefined): { owns?: string[] } {
@@ -273,6 +339,7 @@ const conflict = () => new AppError(409, 'request-conflict', '同一个请求标
 const teamOpenError = () => new AppError(409, 'team-open', '这个会话已有一个还没结束的团队，等它结束或停止后再开始下一个。')
 const scopeRequired = () => new AppError(403, 'agent-scope-required', 'Agent 含有私有记忆，请先在电脑上允许这台设备使用。')
 const RESTARTED = 'Latch 重新启动时这个成员还没有开始，没有再替你开始。'
+const STOPPED_QUEUED = '团队停止了，这个成员还在排队，没有开始。'
 
 /** A member's state from its session's summary; undefined: its first run has not been seen to end, look again. */
 function observed(summary: TaskSummary, questions: number): TeamMemberState | undefined {
@@ -289,9 +356,11 @@ function observed(summary: TaskSummary, questions: number): TeamMemberState | un
 
 /**
  * Teams: a person starts one for a session, the lead; its members are ordinary 待办 started through the
- * 待办's own start, each on its Harness, at the same time. The Host watches them and, once every one has ended, sends
- * their results to the lead as one message of the device that started the team. Nothing here starts on its own: a
- * member that had not started when the Host stopped stays unstarted.
+ * 待办's own start, each on its Harness, at the same time, except those that wait for others (`after`) or for room
+ * (`maxRunning`), which are queued. The Host watches them, starts a queued one as the device that queued it once the
+ * ones it waits for are done (`team-queue.ts`), and, once every one has ended, sends their results to the lead as one
+ * message of the device that started the team. Nothing else starts on its own: a member that had not started when the
+ * Host stopped stays unstarted, and a queued one is held.
  */
 export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, parts: Parts) {
   const { store, items } = deps
@@ -456,7 +525,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       const at = new Date(context.now()).toISOString()
       const changes = new Map<string, Partial<TeamMemberRecord>>()
       for (const member of team.members) {
-        if (memberEnded(member)) continue
+        // Queued has no session to read; one being started has none yet, which is not a lost start.
+        if (memberEnded(member) || member.state === 'queued' || queue.waking.has(member.itemId)) continue
         const change = await look(member, at, team.members)
         if (change) changes.set(member.itemId, change)
       }
@@ -480,6 +550,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           [...changes.values()].flatMap(change => (change.sessionId ? [change.sessionId] : [])),
         )
       }
+      // Those that waited start now that the ones they waited for are done, or are held when one of those failed.
+      if (team?.state === 'running') team = await queue.step(team)
       if (!team || !team.members.every(memberEnded)) return
       if (team.state === 'stopping') return keep(id, 'stopped')
       if (team.members.some(member => member.held)) return
@@ -656,6 +728,9 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         checkedTitle(task.title)
         checkedOwns(task.owns)
       }
+      // Before the lead starts: a list that cannot be started leaves no lead behind.
+      const waits = checkedAfter(body.tasks.map(task => task.after))
+      queuedPlan(waits, body.maxRunning).forEach((queued, index) => (queued ? keptChoices(body.tasks![index]!) : undefined))
     }
     const leadRequestId = derivedUuid(['team-lead', deviceId, request])
     if (!body.tasks) deps.noteSplitTurn(leadRequestId, acceptance)
@@ -687,7 +762,13 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       return
     }
     const startHash = sha256Hex(
-      canonicalJson({ leadId, tasks: body.tasks, ...(goal ? { goal } : {}), ...(acceptance ? { acceptance } : {}) }),
+      canonicalJson({
+        leadId,
+        tasks: body.tasks,
+        ...(goal ? { goal } : {}),
+        ...(acceptance ? { acceptance } : {}),
+        ...(body.maxRunning ? { maxRunning: body.maxRunning } : {}),
+      }),
     )
     const priorTeam = store.list().find(team => team.actor.deviceId === deviceId && team.request.requestId === request)
     if (priorTeam) {
@@ -721,6 +802,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           tasks: body.tasks,
           ...(goal ? { goal } : {}),
           ...(acceptance ? { acceptance } : {}),
+          ...(body.maxRunning ? { maxRunning: body.maxRunning } : {}),
         },
         startHash,
       )
@@ -790,7 +872,17 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const goalText = body.goal?.trim() ? checkedGoal(body.goal) : undefined
     const row = body.proposal ? items.proposal(body.proposal.id) : undefined
     const acceptance = body.acceptance !== undefined ? checkedAcceptance(body.acceptance) : row?.acceptance
-    let plan: Array<{ index?: number; title?: string; prompt?: string; harnessId: string; name?: string; owns?: string[] } & StartChoices>
+    let plan: Array<
+      {
+        index?: number
+        title?: string
+        prompt?: string
+        harnessId: string
+        name?: string
+        owns?: string[]
+        after?: number[]
+      } & StartChoices
+    >
     // A retry of a start whose members were all refused: its entries were accepted then, and are those 待办 now.
     const acceptedBefore = body.proposal ? items.receipt('accept', deviceId, derived('team-accept'))?.itemIds : undefined
     if (body.proposal) {
@@ -802,31 +894,45 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         const made = acceptedBefore.map(id => items.get(id))
         if (made.some(item => !item)) throw new AppError(409, 'proposal-decided', '这条提议已经处理过了。')
         // What each was to start on comes with the retry, as the first request named it.
+        const chosen =
+          body.proposal.entries ?? acceptedBefore.map(itemId => ({ index: row.entries!.findIndex(entry => entry.itemId === itemId) }))
+        const waits = proposalAfter(chosen, row.entries)
         plan = made.map((item, index) => ({
           ...choicesOf(body.proposal!.entries?.[index]),
           index,
           title: item!.title,
           ...(row.entries?.[index]?.name ? { name: row.entries[index].name } : {}),
           ...ownsOf(body.proposal!.entries?.[index]?.owns, row.entries?.[index]?.owns),
+          ...(waits[index] ? { after: waits[index] } : {}),
           harnessId: item!.harnessId ?? lead.harnessId,
         }))
       } else {
         if (row.revision !== body.proposal.baseRevision) throw new AppError(409, 'proposal-changed', '提议已有变化，请刷新后再试。')
         const pending = row.entries.flatMap((entry, index) => (entry.state === 'pending' ? [index] : []))
         const chosen: Array<
-          { index: number; title?: string; prompt?: string; harnessId?: string; name?: string; owns?: string[] } & StartChoices
+          {
+            index: number
+            title?: string
+            prompt?: string
+            harnessId?: string
+            name?: string
+            owns?: string[]
+            after?: number[]
+          } & StartChoices
         > = body.proposal.entries ?? pending.map(index => ({ index }))
         if (new Set(chosen.map(edit => edit.index)).size !== chosen.length) throw new AppError(400, 'invalid-input', '同一项只能开始一次。')
         if (!chosen.length || chosen.some(edit => !pending.includes(edit.index)))
           throw new AppError(409, 'proposal-decided', '这条提议已经处理过了。')
         // A member runs on the Harness its entry names; one that names none runs on the lead's.
         // The name the agent gave each piece of work, unless the person renamed it here.
-        // The scope too, unless the person changed it here (`[]` clears it).
-        plan = chosen.map(({ owns: _owns, ...edit }) => ({
+        // The scope and whom it waits for too, unless the person changed them here (`[]` clears either).
+        const waits = proposalAfter(chosen, row.entries)
+        plan = chosen.map(({ owns: _owns, after: _after, ...edit }, at) => ({
           ...edit,
           harnessId: edit.harnessId ?? row.entries![edit.index]!.harnessId ?? lead.harnessId,
           name: checkedName(edit.name) ?? row.entries![edit.index]!.name,
           ...ownsOf(_owns, row.entries![edit.index]!.owns),
+          ...(waits[at] ? { after: waits[at] } : {}),
         }))
       }
     } else {
@@ -842,11 +948,16 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           harnessId: task.harnessId,
           ...(name ? { name } : {}),
           ...(owns ? { owns } : {}),
+          ...(task.after?.length ? { after: task.after } : {}),
           ...choicesOf(task),
         }
       })
     }
     if (plan.length > TEAM_LIMITS.members) throw new AppError(400, 'invalid-input', `一个团队最多 ${TEAM_LIMITS.members} 个成员。`)
+    const waits = checkedAfter(plan.map(member => member.after))
+    const queued = queuedPlan(waits, body.maxRunning)
+    // A queued member starts later, unattended: what it is to start on is kept, and checked now.
+    const kept = plan.map((member, index) => (queued[index] ? keptChoices(member) : undefined))
     const goal = goalText ?? row?.goal
     const leadPrivate = () => hub.agentPrivate(leadId)
     const outsideStart = hub.outsideStartOf(leadId) || row?.external === true
@@ -907,6 +1018,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     if (itemIds.length !== plan.length) throw new AppError(409, 'proposal-decided', '这条提议已经处理过了。')
     context.recheck(caller, 'run')
     const messageId = row?.from.messageId ?? (await hub.detail(leadId).catch(() => undefined))?.messages.at(-1)?.id
+    const actor = actorOf(caller)
     const team = await store.transact((draft, at) => {
       if (draft.some(one => one.actor.deviceId === deviceId && one.request.requestId === body.requestId)) throw conflict()
       if (draft.filter(one => one.leadSessionId === leadId && teamOpen(one)).length >= TEAM_LIMITS.openPerLead) throw teamOpenError()
@@ -919,16 +1031,13 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         ...(row ? { proposalId: row.id } : {}),
         ...(goal ? { goal } : {}),
         ...(acceptance ? { acceptance } : {}),
-        actor: {
-          deviceId,
-          listener: caller.connection.listener,
-          ...(caller.nativeOpening?.windowHash ? { nativeWindowHash: caller.nativeOpening.windowHash } : {}),
-        },
+        actor,
         request: { requestId: body.requestId, hash },
         ...(leadPrivate() ? { private: true as const } : {}),
         members: itemIds.map((itemId, index) => {
           const chosenMode = modePickOf(plan[index]!.config, hub.info(plan[index]!.harnessId))
           const prompt = items.get(itemId)?.prompt ?? plan[index]!.prompt
+          const after = waits[index]?.map(position => itemIds[position]!)
           return {
             itemId,
             title: items.get(itemId)?.title ?? plan[index]!.title ?? '成员',
@@ -936,10 +1045,13 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
             harnessId: plan[index]!.harnessId,
             ...(chosenMode ? { mode: chosenMode } : {}),
             ...(plan[index]!.owns ? { owns: plan[index]!.owns } : {}),
+            ...(after ? { after } : {}),
             ...(prompt ? { prompt } : {}),
-            state: 'starting' as const,
+            ...(queued[index] ? { queuedBy: actor, ...(kept[index] ? { start: kept[index] } : {}) } : {}),
+            state: queued[index] ? ('queued' as const) : ('starting' as const),
           }
         }),
+        ...(body.maxRunning ? { maxRunning: body.maxRunning } : {}),
         state: 'running',
         returnRequestId: derivedUuid(['team-return', id]),
         createdAt: at,
@@ -952,6 +1064,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const refusals: unknown[] = []
     await Promise.all(
       team.members.map(async (member, index) => {
+        // Queued: the Host starts it once those it waits for are done, or room is made (`queue.step`).
+        if (member.state === 'queued') return
         let sessionId: string | undefined
         let refusal: string | undefined
         try {
@@ -983,7 +1097,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
               ...(leadPrivate() ? { privateFrom: `team:${leadId}` } : {}),
               outsideStart,
               // Its first turn only, beside its own prompt: the team it is part of and what each member owns.
-              turnGuide: teamMemberBrief(team, index, deps.harnessName),
+              turnGuide: teamMemberBrief(team, index, deps.harnessName, { ownTree }),
             },
           )
           sessionId = started.sessionId
@@ -1032,12 +1146,20 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     await context.audited({ action: 'team.stopped', actor: context.actorOf(caller), target: id, detail: { teamId: id } }, res)
     const team = await exclusive(async () => {
       context.recheck(caller, 'run')
-      const marked = await store.update(id, row => {
+      const marked = await store.update(id, (row, at) => {
         if (!teamOpen(row) || row.state === 'stopping') return false
         row.state = 'stopping'
         for (const member of row.members) {
           delete member.held
           delete member.stopAfterTurn
+          // Never started, and now never will be: it ends here, so the team can be kept.
+          if (member.state === 'queued') {
+            member.state = 'unstarted'
+            member.refusal = STOPPED_QUEUED
+            member.endedAt = at
+            delete member.queuedBy
+            delete member.start
+          }
         }
         // Stopping a team also takes back what its lead's agent was let do.
         delete row.dispatch
@@ -1046,10 +1168,13 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       if (marked?.state === 'stopping') published(marked)
       return marked
     })
-    // Outside the turn every team's changes take: a Harness slow to stop one member holds nothing else up.
-    if (team?.state === 'stopping')
+    // Outside the turn every team's changes take: a Harness slow to stop one member holds nothing else up. A member
+    // the Host was starting has its session by now, and is stopped with the rest.
+    if (team?.state === 'stopping') await queue.settled(id)
+    const stopping = store.get(id)
+    if (stopping?.state === 'stopping')
       await Promise.all(
-        team.members.map(async member => {
+        stopping.members.map(async member => {
           if (!member.sessionId || memberEnded(member)) return
           const runId = (await hub.summary(member.sessionId).catch(() => undefined))?.runId
           await deps
@@ -1082,6 +1207,14 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     if (timer) clearInterval(timer)
     timer = undefined
   })
+  const queue = createTeamQueue({
+    context,
+    deps,
+    itemRoutes: parts.itemRoutes,
+    ...(parts.changes ? { changes: parts.changes } : {}),
+    published,
+    sweep,
+  })
   const rounds = createTeamRounds({
     context,
     deps,
@@ -1106,7 +1239,10 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     sweep,
     leadOf,
     fullData,
+    queue,
   })
+  // Nothing queued starts by itself after a restart: held first, in the turn before any look at the teams.
+  void exclusive(() => queue.restarted())
   // Teams left open by the last run of the Host are taken up again: their members' states, then the return.
   watch()
 

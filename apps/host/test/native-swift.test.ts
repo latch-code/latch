@@ -5006,7 +5006,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       null,
     ])
     expect(result.replies).toEqual(['第一轮', '第二轮', '', ''])
-    expect(result.words).toEqual(['正在开始', '运行中', '等你处理', '已完成', '失败', '已停止', '未回报结果', '没有开始'])
+    expect(result.words).toEqual(['排队', '正在开始', '运行中', '等你处理', '已完成', '失败', '已停止', '未回报结果', '没有开始'])
   })
   it('places each 团队分工 card after the turn its latest round came from and says where the results are', async () => {
     const team = (id: string, createdAt: string, extra: Record<string, unknown>) => ({
@@ -5177,7 +5177,15 @@ S4 -->|是\n继续| End["保留\\n"]`
     const heldTeam = team('h', '2026-11-01T11:00:00Z', {
       messageId: 'm_b1',
       acceptance: '所有单测通过',
-      members: [member('nine', '己', 'cancelled', { held: true, diff: { files: 2, added: 18, removed: 4 } }), member('ten', '庚', 'done')],
+      members: [
+        member('nine', '己', 'cancelled', { held: true, diff: { files: 2, added: 18, removed: 4 } }),
+        member('ten', '庚', 'done'),
+        // Queued: whom it waits for (one held keeps it waiting); the Host's reason; one it waits for that failed.
+        member('eleven', '辛', 'queued', { sessionId: undefined, after: ['nine'] }),
+        member('twelve', '壬', 'queued', { sessionId: undefined, held: true, refusal: '排它的设备已被移除' }),
+        member('thirteen', '癸', 'queued', { sessionId: undefined, held: true, after: ['fourteen'] }),
+        member('fourteen', '子', 'failed'),
+      ],
     })
     const controlResult = await invoke({
       operation: 'phoneTeamGraph',
@@ -5193,8 +5201,15 @@ S4 -->|是\n继续| End["保留\\n"]`
       expect.objectContaining({
         id: heldTeam.id,
         end: '等你处理',
-        endCount: '2/2',
-        members: ['己 cancelled waiting said - ses_nine', '庚 done done said - ses_ten'],
+        endCount: '3/6',
+        members: [
+          '己 cancelled waiting said - ses_nine',
+          '庚 done done said - ses_ten',
+          '辛 queued none said 等「己」 -',
+          '壬 queued waiting said 排它的设备已被移除 -',
+          '癸 queued waiting said 「子」失败 -',
+          '子 failed done said - ses_fourteen',
+        ],
       }),
     ])
     const validTeam = 'tem_aaaaaaaaaaaaaaaaaaaaaa'
@@ -5319,6 +5334,15 @@ S4 -->|是\n继续| End["保留\\n"]`
         confirmed: true,
         wrongTeam: false,
         body: { op: 'release', requestId: '<id>' },
+      },
+      {
+        method: 'POST',
+        path: `/link/api/teams/${validTeam}/members/${validItem}`,
+        action: 'startMember',
+        words: '开始成员的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { op: 'start-now', requestId: '<id>' },
       },
       'refused',
       'refused',

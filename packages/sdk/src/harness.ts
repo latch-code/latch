@@ -376,6 +376,8 @@ export interface WorkTodoProposal {
   name?: string
   /** `propose_todos` only: the files or folders that member would be responsible for, relative to the project. */
   owns?: string[]
+  /** `propose_todos` only: the `name`s of other items of the same call that must be done before this one starts. */
+  after?: string[]
   project?: string
   harness?: string
   tags?: string[]

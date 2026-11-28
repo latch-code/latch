@@ -76,6 +76,7 @@ public enum PhoneTeamReturn {
     /** A member's state in words, as the web's `memberWords`. */
     public static func words(_ state: String) -> String {
         switch state {
+        case "queued": "排队"
         case "starting": "正在开始"
         case "running": "运行中"
         case "waiting": "等你处理"

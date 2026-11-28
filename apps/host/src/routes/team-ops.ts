@@ -5,12 +5,16 @@ import { TEAM_CONTINUE_PROMPT, TEAM_LIMITS, type TaskSummary, type TeamMemberSta
 import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
 import { errorText, jsonBody, KIB } from '../http-util.ts'
 import {
+  checkedAfter,
   checkedName,
   derivedUuid,
+  keptChoices,
   memberEnded,
+  membersAtWork,
   modePickOf,
   nameOf,
   pastRound,
+  queuedPlan,
   roundOf,
   teamMemberBrief,
   teamOpen,
@@ -22,6 +26,7 @@ import { checkedOwns, checkedPrompt, checkedTitle, HARNESS_ID, ownsInput } from 
 import type { DeviceCaller, RouteContext } from './registry.ts'
 import type { WorkItemRoutes } from './work-items.ts'
 import type { TeamRouteDeps } from './teams.ts'
+import { actorOf, type TeamQueue } from './team-queue.ts'
 
 export interface TeamOpsEnv {
   context: RouteContext
@@ -36,6 +41,7 @@ export interface TeamOpsEnv {
   sweep: () => void
   leadOf: (caller: DeviceCaller, sessionId: string) => Promise<TaskSummary>
   fullData: (caller: DeviceCaller) => boolean
+  queue: TeamQueue
 }
 
 const BODY_LIMIT = 256 * KIB
@@ -62,6 +68,20 @@ const addMembersSchema = z.strictObject({
           .max(4 * KIB)
           .optional(),
         owns: ownsInput,
+        // A number: another task of this list, by position; a string: a member the team has.
+        after: z
+          .array(
+            z.union([
+              z
+                .number()
+                .int()
+                .min(0)
+                .max(TEAM_LIMITS.members - 1),
+              z.string().regex(ITEM_ID),
+            ]),
+          )
+          .max(TEAM_LIMITS.members - 1)
+          .optional(),
         model: z.unknown().optional(),
         config: startConfig,
         ownModel: z.literal(true).optional(),
@@ -105,9 +125,13 @@ const memberActionSchema = z.discriminatedUnion('op', [
     delivery: z.enum(['queue', 'steer', 'interrupt']).optional(),
   }),
   z.strictObject({ requestId, op: z.literal('release') }),
+  z.strictObject({ requestId, op: z.literal('start-now') }),
 ])
 
 const conflict = () => new AppError(409, 'request-conflict', '同一个请求标识不能用于不同内容。')
+const RELEASED_QUEUED = '你选了不再等它，这个成员没有开始。'
+const notQueued = (member: TeamMemberRecord) =>
+  new AppError(409, 'team-member-started', `「${member.title}」已经开始或不在排队，请刷新后再试。`)
 const unknownMember = () => new AppError(404, 'team-member-not-found', '这个团队里没有这个成员。')
 const teamEnded = () => new AppError(409, 'team-ended', '这个团队已经结束了。')
 
@@ -145,7 +169,7 @@ function promptTextOf(raw: string | undefined, fallback?: string): string {
 
 export function createTeamOps(env: TeamOpsEnv) {
   const context: RouteContext = env.context
-  const { deps, itemRoutes, exclusive, starting, published, visible, answer, advance, sweep, leadOf, fullData } = env
+  const { deps, itemRoutes, exclusive, starting, published, visible, answer, advance, sweep, leadOf, fullData, queue } = env
   const { store, items } = deps
   const hub = context.hub
 
@@ -158,6 +182,127 @@ export function createTeamOps(env: TeamOpsEnv) {
     const summary = await hub.summary(sessionId).catch(() => undefined)
     if (!summary || summary.archived) throw new AppError(409, 'team-member-archived', `「${member.title}」的会话已归档或不在了。`)
     return sessionId
+  }
+
+  /** A queued member is still queued and not being started now. */
+  const stillQueued = (member: TeamMemberRecord) => member.state === 'queued' && !queue.waking.has(member.itemId)
+
+  /** 「停下」 on a queued member: it is held, so it is not started when those it waits for are done. */
+  async function holdQueued(
+    res: ServerResponse,
+    caller: DeviceCaller,
+    id: string,
+    member: TeamMemberRecord,
+    request: string,
+    hash: string,
+  ) {
+    const itemId = member.itemId
+    if (member.held) return answer(res, caller, id)
+    context.recheck(caller, 'run')
+    // A narrowing, as any stop: it goes ahead when the audit cannot be written, and the answer says so.
+    await context.audited(
+      { action: 'team.member.stopped', actor: context.actorOf(caller), target: id, detail: { teamId: id, itemId, afterTurn: false } },
+      res,
+    )
+    const updated = await exclusive(async () => {
+      context.recheck(caller, 'run')
+      return store.update(id, (row, at) => {
+        if (row.state !== 'running') throw teamEnded()
+        const target = row.members.find(one => one.itemId === itemId)
+        if (!target) throw unknownMember()
+        if (!stillQueued(target)) throw notQueued(target)
+        target.held = true
+        appendOpReceipt(row, caller.device.id, request, hash, at)
+      })
+    })
+    published(updated)
+    answer(res, caller, id)
+  }
+
+  /**
+   * 「现在开始」 and 「改了再开始」 on a queued member: started now as this device, without waiting for anyone, with the
+   * handoff of whatever those it waited for left. On record first, then claimed; a refusal leaves it queued and held
+   * with why, and is the answer.
+   */
+  async function startNow(
+    req: IncomingMessage,
+    res: ServerResponse,
+    caller: DeviceCaller,
+    id: string,
+    member: TeamMemberRecord,
+    prompt: string | undefined,
+    request: string,
+    hash: string,
+  ) {
+    const itemId = member.itemId
+    if (!stillQueued(member)) throw notQueued(member)
+    context.recheck(caller, 'run')
+    try {
+      await context.audited({
+        action: 'team.member.started',
+        actor: context.actorOf(caller),
+        target: id,
+        detail: { teamId: id, itemId, by: 'person' },
+      })
+    } catch {
+      throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，成员没有开始，请重试。')
+    }
+    const claimed = await exclusive(async () => {
+      context.recheck(caller, 'run')
+      return store.update(id, row => {
+        if (row.state !== 'running') throw teamEnded()
+        const target = row.members.find(one => one.itemId === itemId)
+        if (!target) throw unknownMember()
+        if (!stillQueued(target)) throw notQueued(target)
+        target.state = 'starting'
+        target.queuedBy = actorOf(caller)
+        if (prompt) target.prompt = prompt
+        delete target.held
+        delete target.refusal
+      })
+    })
+    published(claimed)
+    await queue.begin(id, itemId, caller, {
+      by: 'person',
+      req,
+      res,
+      requestId: derivedUuid(['team-start-now', caller.device.id, id, itemId, request]),
+      ...(prompt ? { prompt } : {}),
+    })
+    const done = await exclusive(() => store.update(id, (row, at) => appendOpReceipt(row, caller.device.id, request, hash, at)))
+    published(done)
+    answer(res, caller, id)
+  }
+
+  /** 「不等它」 on a queued member: it ends unstarted, and the round goes on without it. */
+  async function releaseQueued(
+    res: ServerResponse,
+    caller: DeviceCaller,
+    id: string,
+    member: TeamMemberRecord,
+    request: string,
+    hash: string,
+  ) {
+    const itemId = member.itemId
+    context.recheck(caller, 'run')
+    await context.audited({ action: 'team.member.released', actor: context.actorOf(caller), target: id, detail: { teamId: id, itemId } })
+    await exclusive(async () => {
+      context.recheck(caller, 'run')
+      const updated = await store.update(id, (row, at) => {
+        if (row.state !== 'running') throw teamEnded()
+        const target = row.members.find(one => one.itemId === itemId)
+        if (!target) throw unknownMember()
+        if (!stillQueued(target)) throw notQueued(target)
+        target.state = 'unstarted'
+        target.refusal = RELEASED_QUEUED
+        target.endedAt = at
+        for (const key of ['held', 'queuedBy', 'start'] as const) delete target[key]
+        appendOpReceipt(row, caller.device.id, request, hash, at)
+      })
+      published(updated)
+      await advance(id)
+    })
+    answer(res, caller, id)
   }
 
   /**
@@ -212,6 +357,7 @@ export function createTeamOps(env: TeamOpsEnv) {
     if (starting.has(current.leadSessionId)) throw new AppError(409, 'team-starting', '团队正在开始或派活，稍后再试。')
     const member = current.members.find(one => one.itemId === itemId)
     if (!member) throw unknownMember()
+    if (stillQueued(member)) return holdQueued(res, caller, id, member, request, hash)
     if (when === 'after-turn') return stopAfterTurn(res, caller, id, member, request, hash)
     if (memberEnded(member)) {
       if (member.held) return answer(res, caller, id)
@@ -399,6 +545,7 @@ export function createTeamOps(env: TeamOpsEnv) {
     if (!teamOpen(current) || current.state === 'stopping') throw teamEnded()
     const member = current.members.find(one => one.itemId === itemId)
     if (!member) throw unknownMember()
+    if (stillQueued(member)) return releaseQueued(res, caller, id, member, request, hash)
     if (!member.held) return answer(res, caller, id)
     context.recheck(caller, 'run')
     await context.audited({
@@ -438,6 +585,8 @@ export function createTeamOps(env: TeamOpsEnv) {
     if (current.state !== 'running') throw teamEnded()
     const member = current.members.find(one => one.itemId === itemId)
     if (!member) throw unknownMember()
+    if (member.state === 'queued')
+      throw new AppError(409, 'team-member-queued', `「${member.title}」还在排队，没有开始，请用「现在开始」或「改了再开始」。`)
     if (memberEnded(member)) throw new AppError(409, 'team-member-ended', `「${member.title}」已经结束，请用「继续」发下一轮。`)
     const sessionId = await assertMemberSession(caller, member)
     if (delivery === 'steer') {
@@ -476,6 +625,19 @@ export function createTeamOps(env: TeamOpsEnv) {
     const hash = sha256Hex(canonicalJson({ teamId: id, itemId, ...fields }))
     if (body.op === 'stop') return stopOneMember(res, caller, id, itemId, request, hash, body.when ?? 'now')
     if (body.op === 'release') return releaseOneMember(res, caller, id, itemId, request, hash)
+    if (body.op === 'start-now' || body.op === 'continue') {
+      const current = visible(caller, id)
+      const member = current.members.find(one => one.itemId === itemId)
+      if (!member) throw unknownMember()
+      if (member.state === 'queued') {
+        if (checkReceipt(current, caller.device.id, request, hash)) return answer(res, caller, id)
+        if (current.state !== 'running') throw teamEnded()
+        // Its first message: the person's edit, else what it was to start with, never 「接着做」.
+        const edited = body.op === 'continue' && body.prompt?.trim() ? promptTextOf(body.prompt) : undefined
+        return startNow(req, res, caller, id, member, edited, request, hash)
+      }
+      if (body.op === 'start-now') throw notQueued(member)
+    }
     if (body.op === 'continue') {
       const edited = Boolean(body.prompt?.trim())
       const prompt = promptTextOf(body.prompt, TEAM_CONTINUE_PROMPT)
@@ -485,7 +647,10 @@ export function createTeamOps(env: TeamOpsEnv) {
     return steerOneMember(res, caller, id, itemId, prompt, body.delivery ?? 'queue', request, hash)
   }
 
-  /** `POST /teams/:id/hold`: stop every currently working member and mark each `held: true`. */
+  /**
+   * `POST /teams/:id/hold`: stop every currently working member and mark each `held: true`; a queued one is held as it
+   * is, so it is not started either.
+   */
   async function hold(req: IncomingMessage, res: ServerResponse, caller: DeviceCaller, id: string): Promise<void> {
     context.requireScope(caller, 'run')
     context.limits.classC.take(caller.device.id)
@@ -495,15 +660,17 @@ export function createTeamOps(env: TeamOpsEnv) {
     if (checkReceipt(current, caller.device.id, body.requestId, hash)) return answer(res, caller, id)
     if (current.state !== 'running') throw teamEnded()
     if (starting.has(current.leadSessionId)) throw new AppError(409, 'team-starting', '团队正在开始或派活，稍后再试。')
+    const waiting = current.members.filter(member => stillQueued(member) && !member.held)
     const working = current.members.filter(member => !memberEnded(member) && member.sessionId)
-    if (!working.length) {
+    const beingStarted = current.members.some(member => queue.waking.has(member.itemId))
+    if (!working.length && !waiting.length && !beingStarted) {
       if (current.members.some(member => member.held)) return answer(res, caller, id)
       throw new AppError(409, 'team-member-ended', '当前没有正在运行的成员可以停下。')
     }
     for (const member of working) await assertMemberSession(caller, member)
     context.recheck(caller, 'run')
-    for (const member of working)
-      await context.audited(
+    const stopped = (member: TeamMemberRecord) =>
+      context.audited(
         {
           action: 'team.member.stopped',
           actor: context.actorOf(caller),
@@ -512,12 +679,29 @@ export function createTeamOps(env: TeamOpsEnv) {
         },
         res,
       )
+    for (const member of [...working, ...waiting]) await stopped(member)
+    // The queued first, so none of them is started while the rest stop.
+    if (waiting.length) {
+      const queuedHeld = await exclusive(async () => {
+        context.recheck(caller, 'run')
+        return store.update(id, row => {
+          if (row.state !== 'running') return false
+          for (const member of row.members) if (stillQueued(member)) member.held = true
+        })
+      })
+      published(queuedHeld)
+    }
+    // A member the Host was starting has its session once that start ends: it is stopped with the rest.
+    await queue.settled(id)
+    const now = store.get(id)
+    const stopping = (now?.members ?? []).filter(member => !memberEnded(member) && member.sessionId)
+    for (const member of stopping) if (!working.some(one => one.itemId === member.itemId)) await stopped(member)
     const heldTeam = await exclusive(async () => {
       context.recheck(caller, 'run')
       return store.update(id, row => {
         if (row.state !== 'running') return false
         for (const member of row.members)
-          if (working.some(one => one.itemId === member.itemId)) {
+          if (stopping.some(one => one.itemId === member.itemId)) {
             member.held = true
             delete member.stopAfterTurn
           }
@@ -525,7 +709,7 @@ export function createTeamOps(env: TeamOpsEnv) {
     })
     published(heldTeam)
     await Promise.all(
-      working.map(async member => {
+      stopping.map(async member => {
         const sessionId = member.sessionId!
         const runId = (await hub.summary(sessionId).catch(() => undefined))?.runId
         await deps
@@ -536,13 +720,13 @@ export function createTeamOps(env: TeamOpsEnv) {
     await exclusive(async () => {
       // Only a member its session shows as stopped is recorded cancelled; one still running settles through the sweep.
       const stillWorking = new Set<string>()
-      for (const member of working) {
+      for (const member of stopping) {
         const summary = await hub.summary(member.sessionId!).catch(() => undefined)
         if (summary?.status === 'running' || summary?.status === 'waiting-approval') stillWorking.add(member.itemId)
       }
       const updated = await store.update(id, (row, at) => {
         for (const member of row.members) {
-          if (!working.some(one => one.itemId === member.itemId)) continue
+          if (!stopping.some(one => one.itemId === member.itemId)) continue
           member.held = true
           if (stillWorking.has(member.itemId)) continue
           member.state = 'cancelled'
@@ -552,7 +736,7 @@ export function createTeamOps(env: TeamOpsEnv) {
       })
       published(
         updated,
-        working.map(member => member.sessionId!),
+        stopping.map(member => member.sessionId!),
       )
       await advance(id)
     })
@@ -579,23 +763,30 @@ export function createTeamOps(env: TeamOpsEnv) {
       byId.set(entry.itemId, entry.prompt)
     }
     const targets = body.prompts?.length ? heldMembers.filter(member => byId.has(member.itemId)) : heldMembers
+    // A queued one goes back in the queue, as this device, with its edit: it starts once those it waits for are done.
+    const requeued = targets.filter(stillQueued).map(member => {
+      const raw = byId.get(member.itemId)
+      return { member, edited: Boolean(raw?.trim()), prompt: raw?.trim() ? promptTextOf(raw) : undefined }
+    })
     const planned = await Promise.all(
-      targets.map(async member => {
-        const sessionId = await assertMemberSession(caller, member)
-        const raw = byId.get(member.itemId)
-        const edited = Boolean(raw?.trim())
-        const prompt = promptTextOf(raw, TEAM_CONTINUE_PROMPT)
-        return {
-          member,
-          sessionId,
-          prompt,
-          edited,
-          sendRequestId: derivedUuid(['team-resume', caller.device.id, id, member.itemId, body.requestId]),
-        }
-      }),
+      targets
+        .filter(member => !stillQueued(member))
+        .map(async member => {
+          const sessionId = await assertMemberSession(caller, member)
+          const raw = byId.get(member.itemId)
+          const edited = Boolean(raw?.trim())
+          const prompt = promptTextOf(raw, TEAM_CONTINUE_PROMPT)
+          return {
+            member,
+            sessionId,
+            prompt,
+            edited,
+            sendRequestId: derivedUuid(['team-resume', caller.device.id, id, member.itemId, body.requestId]),
+          }
+        }),
     )
     context.recheck(caller, 'run')
-    for (const entry of planned)
+    for (const entry of [...planned, ...requeued])
       await context.audited({
         action: 'team.member.continued',
         actor: context.actorOf(caller),
@@ -611,6 +802,14 @@ export function createTeamOps(env: TeamOpsEnv) {
         return store.update(id, row => {
           if (!teamOpen(row) || row.state === 'stopping') throw teamEnded()
           if (row.state === 'returning') row.state = 'running'
+          for (const entry of requeued) {
+            const target = row.members.find(one => one.itemId === entry.member.itemId)
+            if (!target || !stillQueued(target)) continue
+            delete target.held
+            delete target.refusal
+            target.queuedBy = actorOf(caller)
+            if (entry.prompt) target.prompt = entry.prompt
+          }
           for (const entry of planned) {
             const target = row.members.find(one => one.itemId === entry.member.itemId)
             if (!target) continue
@@ -662,14 +861,15 @@ export function createTeamOps(env: TeamOpsEnv) {
               target.startedAt = at
             }
           }
-          if (failures.size < planned.length) appendOpReceipt(row, caller.device.id, body.requestId, hash, at)
+          if (failures.size < planned.length || requeued.length) appendOpReceipt(row, caller.device.id, body.requestId, hash, at)
         }),
       )
       published(
         done,
         planned.map(entry => entry.sessionId),
       )
-      if (failures.size === planned.length) throw new AppError(409, 'team-resume-failed', [...failures.values()][0] ?? '没有成员能够继续。')
+      if (planned.length && failures.size === planned.length && !requeued.length)
+        throw new AppError(409, 'team-resume-failed', [...failures.values()][0] ?? '没有成员能够继续。')
     } finally {
       starting.delete(lead)
       sweep()
@@ -717,6 +917,23 @@ export function createTeamOps(env: TeamOpsEnv) {
         ...(task.ownModel ? { ownModel: true as const } : {}),
       }
     })
+    // Whom each waits for, over the team as it would stand: the members it has, then these. A member the team has
+    // waits for none of these, so any circle is among these alone.
+    const base = current.members.length
+    const waits = checkedAfter([
+      ...current.members.map(() => undefined),
+      ...body.tasks.map(task =>
+        task.after?.map(one => {
+          if (typeof one === 'number') return base + one
+          const at = current.members.findIndex(member => member.itemId === one)
+          if (at < 0) throw new AppError(400, 'team-after-invalid', '要等的成员不在这个团队里。')
+          return at
+        }),
+      ),
+    ]).slice(base)
+    const queued = queuedPlan(waits, current.maxRunning, membersAtWork(current))
+    // A queued member starts later, unattended: what it is to start on is kept, and checked now.
+    const kept = plan.map((member, index) => (queued[index] ? keptChoices(member) : undefined))
     const deviceId = caller.device.id
     const projectId = lead.workspaceId ?? 'default'
     const leadPrivate = () => current.private === true || hub.agentPrivate(leadId)
@@ -772,9 +989,14 @@ export function createTeamOps(env: TeamOpsEnv) {
           if (row.state === 'kept' || row.state === 'stopping') throw teamEnded()
           if (row.members.length + itemIds.length > TEAM_LIMITS.members)
             throw new AppError(400, 'invalid-input', `一个团队最多 ${TEAM_LIMITS.members} 个成员。`)
+          // Positions were read from the team as the request found it: a member added since moves them.
+          if (row.members.length !== base) throw new AppError(409, 'team-changed', '团队的成员有变化，请刷新后再试。')
           before = structuredClone(row)
+          const everyone = [...row.members.map(member => member.itemId), ...itemIds]
+          const actor = actorOf(caller)
           const records: TeamMemberRecord[] = itemIds.map((itemId, index) => {
             const chosenMode = modePickOf(plan[index]!.config, hub.info(plan[index]!.harnessId))
+            const after = waits[index]?.map(position => everyone[position]!)
             return {
               itemId,
               title: items.get(itemId)?.title ?? plan[index]!.title,
@@ -782,8 +1004,10 @@ export function createTeamOps(env: TeamOpsEnv) {
               harnessId: plan[index]!.harnessId,
               ...(chosenMode ? { mode: chosenMode } : {}),
               ...(plan[index]!.owns ? { owns: plan[index]!.owns } : {}),
+              ...(after ? { after } : {}),
               prompt: items.get(itemId)?.prompt ?? plan[index]!.prompt,
-              state: 'starting' as const,
+              ...(queued[index] ? { queuedBy: actor, ...(kept[index] ? { start: kept[index] } : {}) } : {}),
+              state: queued[index] ? ('queued' as const) : ('starting' as const),
             }
           })
           row.members.push(...records)
@@ -819,6 +1043,8 @@ export function createTeamOps(env: TeamOpsEnv) {
       const refusals: unknown[] = []
       await Promise.all(
         itemIds.map(async (itemId, index) => {
+          // Queued: the Host starts it once those it waits for are done, or room is made (`queue.step`).
+          if (queued[index]) return
           let sessionId: string | undefined
           let refusal: string | undefined
           const choices = plan[index]!
@@ -853,6 +1079,7 @@ export function createTeamOps(env: TeamOpsEnv) {
                   added,
                   added.members.findIndex(one => one.itemId === itemId),
                   deps.harnessName,
+                  { ownTree },
                 ),
               },
             )

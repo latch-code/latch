@@ -154,6 +154,17 @@ const proposalEntrySchema = z
       .optional(),
     /** The scope the agent gave that member (`TeamMember.owns`), as `checkedOwns` answers it. */
     owns: ownsSchema.optional(),
+    /** The names of other entries the agent said this one waits for (`TeamMember.after`), as `checkedName` answers each. */
+    after: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(TEAM_LIMITS.nameChars * 4),
+      )
+      .min(1)
+      .max(TEAM_LIMITS.members - 1)
+      .optional(),
     prompt: promptText.max(WORK_PROPOSAL_LIMITS.promptChars).optional(),
     projectId: z.string().regex(PROJECT_ID).optional(),
     harnessId: z.string().regex(HARNESS_ID).optional(),

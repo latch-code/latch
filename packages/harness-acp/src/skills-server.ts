@@ -86,6 +86,12 @@ const groupItemProperties = {
     items: { type: 'string', maxLength: TEAM.ownsChars },
     description: 'The files or folders (relative paths) this item is responsible for, disjoint from the other items.',
   },
+  after: {
+    type: 'array',
+    maxItems: TEAM.members - 1,
+    items: { type: 'string', maxLength: TEAM.nameChars },
+    description: 'The names of other items in this call that must be done before this one starts; leave it out when it can run at the same time.',
+  },
 }
 const MAX_LINE = 1024 * 1024
 const tools = [
@@ -268,7 +274,7 @@ const PROMPT_REFUSED = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cf}]/u
 // Only these fields are written; priority or anything else the agent sends is refused, never carried.
 function todo(args, grouped = false) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Each to-do must be an object.'
-  const fields = ['title', 'name', 'prompt', 'project', 'harness', 'tags', ...(grouped ? ['owns'] : [])]
+  const fields = ['title', 'name', 'prompt', 'project', 'harness', 'tags', ...(grouped ? ['owns', 'after'] : [])]
   const extra = Object.keys(args).filter(key => !fields.includes(key))
   if (extra.length) return 'Only ' + fields.join(', ') + ' can be proposed; priority is the user\'s alone.'
   const title = typeof args.title === 'string' ? args.title.trim() : ''
@@ -295,6 +301,11 @@ function todo(args, grouped = false) {
     if (!Array.isArray(args.owns) || args.owns.length > TEAM.ownsPaths || args.owns.some(path => typeof path !== 'string' || !path.trim() || [...path].length > TEAM.ownsChars || ONE_LINE.test(path)))
       return 'owns must be at most ' + TEAM.ownsPaths + ' relative paths of 1 to ' + TEAM.ownsChars + ' characters.'
     if (args.owns.length) value.owns = args.owns.map(path => path.trim())
+  }
+  if (grouped && args.after !== undefined) {
+    if (!Array.isArray(args.after) || args.after.length > TEAM.members - 1 || args.after.some(name => typeof name !== 'string' || !name.trim() || [...name.trim()].length > TEAM.nameChars || ONE_LINE.test(name)))
+      return 'after must be at most ' + (TEAM.members - 1) + ' names of other items, each one line of 1 to ' + TEAM.nameChars + ' characters.'
+    if (args.after.length) value.after = args.after.map(name => name.trim())
   }
   return value
 }
@@ -728,6 +739,17 @@ const todoLine = z.strictObject({
         .refine(printable),
     )
     .max(TEAM_LIMITS.ownsPaths)
+    .optional(),
+  after: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(TEAM_LIMITS.nameChars * 4)
+        .refine(printable),
+    )
+    .max(TEAM_LIMITS.members - 1)
     .optional(),
   group: z
     .strictObject({

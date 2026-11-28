@@ -20,6 +20,7 @@ import { CODEX_TEAM_REQUEST } from '../src/teams/copy.ts'
 import { applyMemberTier, memberChoice, memberModel, memberStart, withPick } from '../src/teams/memberModel.ts'
 import {
   acceptanceTooLong,
+  afterOf,
   canStartTeam,
   endMark,
   memberPlace,
@@ -29,6 +30,7 @@ import {
   taskOf,
   tasksOf,
   teamTurnKey,
+  wouldCircle,
   type TeamRow,
 } from '../src/teams/model.ts'
 
@@ -100,6 +102,23 @@ describe('the list a person writes', () => {
     expect(tasksOf(Array.from({ length: TEAM_LIMITS.members }, (_, index) => row(`第 ${index} 项`)))).toHaveLength(TEAM_LIMITS.members)
   })
 
+  it('sends whom a row waits for by its place among the tasks, leaving out rows that are no task, and never a circle', () => {
+    const rows: TeamRow[] = [
+      { ...row('接口'), id: 'a' },
+      { ...row(''), id: 'blank' },
+      { ...row('调用'), id: 'b', after: ['a', 'blank', 'gone'] },
+      { ...row('验收'), id: 'c', after: ['b'] },
+    ]
+    expect(tasksOf(rows)?.map(task => task.after)).toEqual([undefined, [0], [1]])
+    expect(afterOf({ after: ['gone'] }, rows)).toBeUndefined()
+    // A member added may wait for one the team has, sent by its ID.
+    expect(tasksOf([{ ...row('复核'), id: 'r', after: ['itm_has', 'gone'] }], undefined, ['itm_has'])?.[0]?.after).toEqual(['itm_has'])
+    expect(wouldCircle(rows, 'a', 'c')).toBe(true)
+    expect(wouldCircle(rows, 'a', 'b')).toBe(true)
+    expect(wouldCircle(rows, 'c', 'a')).toBe(false)
+    expect(wouldCircle(rows, 'b', 'c')).toBe(true)
+  })
+
   it('offers a team to a Code session that is no member, is not archived and has none open', () => {
     const lead = session('lead', 0)
     expect(canStartTeam(lead, undefined)).toBe(true)
@@ -117,14 +136,22 @@ describe('the list a person writes', () => {
     expect(
       proposalStart({ id: 'wpp_1', revision: 3 }, [
         { index: 0, ...read, harnessId: 'beta', read },
-        { index: 2, title: ' 读配置（改） ', prompt: 'echo config', harnessId: 'alpha', model: { providerId: 'p', model: 'm' }, read },
+        {
+          index: 2,
+          title: ' 读配置（改） ',
+          prompt: 'echo config',
+          harnessId: 'alpha',
+          model: { providerId: 'p', model: 'm' },
+          after: [0],
+          read,
+        },
       ]),
     ).toEqual({
       id: 'wpp_1',
       baseRevision: 3,
       entries: [
         { index: 0, harnessId: 'beta' },
-        { index: 2, title: '读配置（改）', prompt: 'echo config', harnessId: 'alpha', model: { providerId: 'p', model: 'm' } },
+        { index: 2, title: '读配置（改）', prompt: 'echo config', harnessId: 'alpha', model: { providerId: 'p', model: 'm' }, after: [0] },
       ],
     })
   })

@@ -104,6 +104,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'team.member.stopped': ['sessions', '停下团队成员'],
   'team.member.continued': ['sessions', '继续团队成员'],
   'team.member.released': ['sessions', '不再等待团队成员'],
+  'team.member.started': ['sessions', '开始排队中的团队成员'],
   'team.acceptance.changed': ['sessions', '修改团队验收要求'],
   'app.task.start': ['sessions', '确认：插件页面开始会话'],
   // Agent

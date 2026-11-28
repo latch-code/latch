@@ -363,6 +363,7 @@ export type MemberOpBody =
   | { op: 'continue'; prompt?: string }
   | { op: 'steer'; prompt: string; delivery?: 'queue' | 'steer' | 'interrupt' }
   | { op: 'release' }
+  | { op: 'start-now' }
 
 /** Runs a mid-flight member operation (`POST /teams/:id/members/:itemId`), reusing `requestId` per `(itemId, body)` when unconfirmed. */
 export function useTeamMemberOp(teamId: string, refresh: () => Promise<void>) {

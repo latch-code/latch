@@ -4056,6 +4056,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         rosterChanged(leadSessionId) {
           void hub?.teamChanged(leadSessionId)
         },
+        // Read with the restricted Git, as removing a worktree reads it: staged, unstaged and untracked files.
+        async uncommitted(sessionId) {
+          const worktree = hub?.worktreeOf(sessionId)
+          if (!worktree || (await worktrees.sessionOf(worktree.path)) !== sessionId) return undefined
+          return (await worktrees.inventory(worktree.path)).files
+        },
       },
       workThreads: {
         threads: workThreads,
@@ -5246,13 +5252,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * Appends before the action takes effect. Privilege-granting actions fail with the audit; reducing
      * ones (`tolerant`) still proceed and the response says the record is missing.
      */
-    async function audited(event: AuditEvent, tolerant?: ServerResponse): Promise<number | undefined> {
+    async function audited(event: AuditEvent, tolerant?: ServerResponse | true): Promise<number | undefined> {
       try {
         return (await audit.append(event)).seq
       } catch (error) {
         if (!tolerant) throw error
         logNoted('audit-write-failed', { error: error }, `审计记录写入失败（${event.action}）：${errorText(error)}`)
-        if (!tolerant.headersSent) tolerant.setHeader('x-latch-audit', 'failed')
+        if (tolerant !== true && !tolerant.headersSent) tolerant.setHeader('x-latch-audit', 'failed')
         return undefined
       }
     }
@@ -5400,10 +5406,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * A start of a definition saved before confirmations: from this Mac's desktop app it takes the confirmation once and
      * is bound to the program it names; from anywhere else it is refused until that has happened.
      */
-    async function bindUnconfirmedHarness(req: IncomingMessage, caller: DeviceCaller, harnessId: string | undefined): Promise<void> {
+    async function bindUnconfirmedHarness(
+      req: IncomingMessage | undefined,
+      caller: DeviceCaller,
+      harnessId: string | undefined,
+    ): Promise<void> {
       const record = harnessId ? config.settings().agents.find(agent => agent.id === harnessId) : undefined
       if (!record || record.confirmedCommand !== undefined) return
-      if (!isLocalListener(caller.connection.listener))
+      // A start the Host makes by itself has nobody at this Mac to confirm the command: never bound then.
+      if (!req || !isLocalListener(caller.connection.listener))
         throw new AppError(
           409,
           'harness-unconfirmed',
@@ -10515,10 +10526,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * this Mac, then `startSession`.
      */
     async function startPersonSession(
-      req: IncomingMessage,
+      req: IncomingMessage | undefined,
       caller: DeviceCaller,
       input: z.infer<typeof createTaskSchema>,
-      res: ServerResponse,
+      res: ServerResponse | undefined,
       /** What a narrower device wrote is started as that device's own start would be: no private context. */
       withoutPrivateContext = false,
       /**
@@ -11482,7 +11493,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ...(preview?.definitionHash ? { definitionHash: preview.definitionHash } : {}),
             },
           },
-          res,
+          // A commit the intent above covers: it never stops a session that has started, with or without a response.
+          res ?? true,
         )
         await noteAgentStarted(caller, harnessId)
         return await respondCreated(created)
