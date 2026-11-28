@@ -46,6 +46,8 @@ const serviceSchema = z.strictObject({
         path: offerPath,
         /** Ignored when the service uses `{tokenFile}`: its own token is the key. */
         requiresKey: z.boolean().optional(),
+        // A secret setting holding the key, read when the Host calls it (plugin-model-services-schema.ts checks the kind).
+        key: z.strictObject({ setting: z.string().regex(/^[a-z][a-zA-Z0-9_]{0,63}$/u) }).optional(),
       }),
     )
     .max(8)

@@ -19,7 +19,8 @@ export interface ServiceConfig {
   id?: string
   name?: string
   baseURL: string
-  apiKey: string
+  /** A function: read at each request (a key the Host reads from a plugin's setting when it is called). */
+  apiKey: string | (() => string)
   /** Default model ID. */
   model: string
   /** Models a request may choose. Empty or absent accepts any requested model. */
@@ -43,11 +44,10 @@ export interface ServicePluginInfo {
 /** A protocol adapter. Protocol failures stay failures; there is no demo fallback. */
 export function createServicePlugin(config: ServiceConfig, wire: ModelWire, info: ServicePluginInfo): HarnessPlugin {
   parseBaseURL(config.baseURL)
-  if (/[\r\n]/u.test(config.apiKey)) throw new Error('API Key 包含无效换行。')
+  const keyNow = () => (typeof config.apiKey === 'function' ? config.apiKey() : config.apiKey)
+  if (/[\r\n]/u.test(keyNow())) throw new Error('API Key 包含无效换行。')
   const models = modelList(config.model, config.models)
   const id = config.id ?? info.id
-  const apiKey = config.apiKey
-  const redacted = redactor(apiKey)
   const fetcher: FetchLike = config.fetch ?? ((input, init) => globalThis.fetch(input, init))
 
   const provider: ModelProvider = {
@@ -58,6 +58,9 @@ export function createServicePlugin(config: ServiceConfig, wire: ModelWire, info
     ...(models ? { models } : {}),
     async *stream({ messages, tools, signal, model: requested, effort: requestedEffort }): AsyncIterable<ModelDelta> {
       signal.throwIfAborted()
+      const apiKey = keyNow()
+      if (/[\r\n]/u.test(apiKey)) throw new ProviderError('API Key 包含无效换行。', 'invalid-key')
+      const redacted = redactor(apiKey)
       const safeError = messages.some(message => message.attachments?.length)
         ? (_text: string) => '模型服务无法处理本次附件请求。'
         : redacted

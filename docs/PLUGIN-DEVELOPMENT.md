@@ -187,7 +187,7 @@ pnpm start -- --data-dir <数据目录> --workspace <项目目录> --port 0 --pl
 
 ## 插件包
 
-目录里的 `latch-plugin.json` 声明各入口（`formatVersion`、`id`、`name`、`version`、`description`、`host`、`config`、`skills`、`panels`、`dataPanels`、`settings`、`services`），样子见 [release-review/latch-plugin.json](../examples/release-review/latch-plugin.json)。
+目录里的 `latch-plugin.json` 声明各入口（`formatVersion`、`id`、`name`、`version`、`description`、`host`、`config`、`skills`、`panels`、`dataPanels`、`settings`、`services`、`harnesses`、`modelServices`），样子见 [release-review/latch-plugin.json](../examples/release-review/latch-plugin.json)。
 
 - 清单是 strict 的（`pluginManifestSchema`）。`host`、`skills`、`panels`、`dataPanels` 各最多 32 项。
 - 所有入口必须在包目录内；绝对路径、逃逸路径与指向目录外的符号链接被拒绝（400 `plugin-package-invalid`）。
@@ -285,7 +285,7 @@ Host 声明可选能力 `catalog.features.pluginPackages`。资产是 `{ manifes
 
 - 审阅根据 Host 校验的清单和源码显示来源、修订、技能、静态面板、可执行入口、隔离页面当前已批准和新申请的能力。更新与回退还显示和已应用版本相比改变的文件、清单、执行摘要及来源。接管同标识旧插件留下的数据需要单独在确认里说明。
 - Host 模块可以读写本机文件、访问进程数据、启动程序或联网。React 面板与当前工作台同权，能读取页面数据或以当前设备身份调用工作台。审阅始终显示这两种代码的执行范围，已有执行摘要批准也一样。文本扫描能指出可能的文件访问、进程启动、联网、密钥和工具注册等线索。动态路径、依赖或运行时行为可能无法从文本判断，未发现线索不能证明插件安全。
-- 没有可执行摘要的包（只有技能与数据面板）首装与编辑都不需要系统确认。页面也没有可执行摘要，它的信任绑定能力集合，另行确认（[APP-PAGES.md](APP-PAGES.md#信任)）。
+- 没有可执行摘要的包（只有技能与数据面板）首装与编辑都不需要系统确认，除非它要接新的模型服务或 Harness（见「安装时接好」）。页面也没有可执行摘要，它的信任绑定能力集合，另行确认（[APP-PAGES.md](APP-PAGES.md#信任)）。
 - Host 模块、React 面板源码或执行配置改变时，`plugin.package.apply` 经 `PresenceService` 确认一次，绑定完整草稿与执行摘要；已批准的摘要跨重启复用。名称、说明、技能正文与静态数据不产生新的批准。
 - L3 会话运行或等待时不接受这项确认。
 - 批准只表示人信任这些代码，不提供隔离。技能正文是可信模块可以读取的数据；模块把文本当代码执行属于它自己的行为。
@@ -548,7 +548,7 @@ Latch 内置的会话有五档（`BUILTIN_MODES`，[permission-modes.ts](../pack
 
 ## 提供本机模型服务
 
-插件运行或找到一个说三种协议之一的本机服务时，用 `registerModelService` 把它提供给人；人在 设置 › 模型 的「插件提供」里添加，它就成为普通的已保存服务，所有能经网关的 Harness 都能用。
+插件运行或找到一个说三种协议之一的本机服务时，用 `registerModelService` 把它提供给人；人在 设置 › 模型 的「插件提供」里添加，它就成为普通的已保存服务，所有能经网关的 Harness 都能用。端口固定在一个设置里的服务也可以只在清单里声明（`modelServices`），安装时接好，见「安装时接好」。
 
 ```ts
 interface ModelServiceOffer {
@@ -598,7 +598,7 @@ interface ModelServiceOffer {
 - **就绪与崩溃。** Host 轮询 `GET http://127.0.0.1:<端口><health.path>` 直到 2xx 才算 `running`，超过 `startupTimeoutMs` 算失败；运行中连续 3 次健康检查失败算崩溃。意外退出或崩溃后间隔 2、4、8 秒重启，10 分钟内至多 3 次，之后 `failed` 并带最后的原因（`exited`、`health-timeout`、`health-failed`、`spawn-failed`）；人按「重启」重新计数。
 - **等人。** 以 `waits` 里的退出码退出时不重启、不计入崩溃：状态 `waiting-login`（等登录）或 `waiting-setting`（等填写），审计 `plugin.service.stopped`。人按「重启」或页面经 `latch.plugin.services.restart(id)` 再启动；保存插件设置会再激活插件，等填写的服务随之启动。
 - **生命周期。** 注册表发布插件的哪一代，哪一代的服务就运行：激活成功并发布之后才启动，旧一代的服务在新一代启动前停止，所以保存设置、更新与开发时重新加载都不会和自己抢端口；激活失败时原来的服务照常。停用、删除、再激活与 Host 关闭都先向进程组发 SIGTERM，10 秒后 SIGKILL，只结束这个进程组。
-- **提供。** `offers` 的每一项按「提供本机模型服务」登记为这个插件的提供，地址是运行时的 `http://127.0.0.1:<端口><path>`，没在运行时算停止；添加、确认、密钥与网关照常。
+- **提供。** `offers` 的每一项按「提供本机模型服务」登记为这个插件的提供，地址是运行时的 `http://127.0.0.1:<端口><path>`，没在运行时算停止。安装的插件在应用时接好它（见「安装时接好」），密钥可以写成 `key: { setting }`（一个密钥设置），代替 `requiresKey`；服务用了 `{tokenFile}` 时，接好的记录调用时带服务自己的令牌，不用密钥设置；`--plugin` 加载的插件照旧由人添加。
 - **审计。** 启动前写 `plugin.service.started`（插件、服务、端口、自动重启次数），写不进就不启动（`failed`，原因 `audit`）；另有 `plugin.service.stopped`、`plugin.service.failed`（收紧，审计失败照常）与 `plugin.service.port-changed`。detail 不含参数、变量或设置。
 - **输出。** 标准输出与标准错误的最后约 200 行只在内存，逐行经 `redactKnownSecrets`；不进 `host.log`、SSE、快照或审计。
 - **登录。** 可选的 `login: { command, args }`：`command` 是程序名（不带路径分隔符与空白），`args` 至多 32 个、每个至多 1024 字节、没有 `{…}` 占位符。只在声明时进入执行摘要，应用的确认单多一行「服务「…」的登录命令」。页面经 `latch.plugin.login({ service })` 打开它：只在这台电脑、要 `run`，先审计 `agent.login.opened`；Host 在 PATH 里找这个程序，按找到的绝对路径、以人自己的环境（真实的 `HOME`，和在自己的终端里运行一样）在 Latch 的登录终端里运行，找不到就不运行；服务要用这份登录时，启动该命令行时自己给它人的 `HOME`（服务默认的 `HOME` 是服务的家）。登录状态检查尚未实现。
@@ -615,7 +615,7 @@ interface ModelServiceOffer {
 
 ## 提供 Harness
 
-插件可以把这台电脑上一个说 ACP 的程序提供给人：写明程序名、参数和它自己的登录方式，人在 设置 › Harness 的「插件提供」里按「添加」，它就成为普通的自定义 Harness。在清单（格式 1 与 2）里声明，或在 Host 模块里调用 `registerHarnessOffer`，两者等价。
+插件可以把这台电脑上一个说 ACP 的程序提供给人：写明程序名、参数和它自己的登录方式。安装的插件在清单（格式 1 与 2）里声明的，应用时接好（见「安装时接好」）；Host 模块调用 `registerHarnessOffer` 的、`--plugin` 加载的包，以及应用时还没装好的程序，由人在 设置 › Harness 的「插件提供」里按「添加」，成为普通的自定义 Harness。
 
 ```json
 "harnesses": [
@@ -635,8 +635,37 @@ interface ModelServiceOffer {
 - **找到程序。** Host 像自定义命令一样在 PATH 与安装目录里找 `command`（`GET /link/api/harness-offers` 的 `found`）；找不到时显示「未安装」，悬停看 `install`，不能添加。
 - **添加。** 只在这台 Mac 上，有 `admin`。`POST /link/api/agents` 带 `offer: { pluginId, id }`：提供必须属于已启用的插件，命令与参数必须和提供完全一致（否则 409 `agent-offer-changed`），不能带预设或账号目录，每个提供只能添加一个定义（409 `agent-offer-added`）。之后与自定义命令一样经本机确认 `harness.command.apply`：确认单列出解析出的路径、参数、变量名，声明了登录时多一行登录命令。定义上的 `offer` 与 `login` 只由 Host 设置，客户端改不了。
 - **登录。** 定义没有预设的登录时，「登录」在 Latch 的登录终端（或系统终端）里运行 `<确认的路径> <login.args>`，规则同其他登录：只在这台电脑、需要 `run`、先审计 `agent.login.opened`，变量不写进脚本；命令解析到别的程序时不运行。登录状态检查尚未实现：Latch 不知道这个程序怎样报告登录。
-- **之后。** 它是普通的自定义 Harness：可以改名、开关、删除；改命令或参数就不再关联这个提供，登录参数一起丢掉，提供又可以添加。插件停用或删除时定义留着，照常运行；删除后定义旁显示插件 ID。
-- **信任。** 命令是这台电脑上的程序，以你的账户权限运行，不是沙箱。提供本身只是数据，不进执行摘要；运行它的那一刻是人添加时的本机确认。
+- **之后。** 人添加的是普通的自定义 Harness：可以改名、开关、删除；改命令或参数就不再关联这个提供，登录参数一起丢掉，提供又可以添加。插件停用或删除时定义留着，照常运行；删除后定义旁显示插件 ID。安装时接好的归插件，随它停用与删除（见「安装时接好」）。
+- **信任。** 命令是这台电脑上的程序，以你的账户权限运行，不是沙箱。提供本身只是数据，不进执行摘要；运行它的那一刻是应用插件或人添加时的本机确认。
+
+## 安装时接好
+
+自定义插件清单里的 `modelServices`、`services[].offers` 与 `harnesses` 在应用时一起接好：一次确认，之后不用逐个添加、确认或填密钥。
+
+```json
+"settings": [
+  { "key": "port", "title": "端口", "type": "number", "default": 8642 },
+  { "key": "token", "title": "Key", "type": "secret" }
+],
+"modelServices": [
+  { "id": "chat", "name": "本机网关", "kind": "openai-compatible", "port": { "setting": "port" }, "path": "/v1", "health": { "path": "/health" }, "key": { "setting": "token" } }
+]
+```
+
+- **`modelServices`。** 这台电脑上、不由 Latch 启动的模型服务，至多 8 个，strict，格式 1 与 2 都可以。地址总是 `http://127.0.0.1:<端口><path>`：`port.setting` 是一个 `number` 设置（默认值须是 1–65535 的整数），`path` 为空（就是源本身，Anthropic 协议的服务这样写，客户端自己加 `/v1/messages`）或以 `/` 开头，`health.path` 以 `/` 开头，都没有 `..` 与查询串、至多 256 字节；`key.setting` 是一个 `secret` 设置，几个服务可以共用。`id` 同模型服务提供的格式，不能与 `services[].offers` 重名。只在声明时进入修订与执行摘要。`--plugin` 加载的包把它们当作普通的提供，由人添加。
+- **一次确认。** 应用要接新的或变了的项时，`plugin.package.apply` 经本机确认，没有代码的包也一样；确认单每项一行：模型服务的名称、协议与地址（托管服务写「本机服务，由 Latch 启动」），Harness 的名称、PATH 里找到的绝对路径、参数与登录命令。端口在应用这一刻读设置；找不到的 Harness 写「未安装，不接」，装好后可以照旧在「插件提供」里添加；端口没有值的服务写「端口未设置，不接」。确认参数带这些行的 `wiringHash`，确认之后、写入之前在串行区里再算一次，变了就 409 `plugin-wiring-changed`，什么都不接。只保持或撤下的应用不为接线再要确认。
+- **记录归插件。** 接好的模型服务与 Harness 带 `offer.owned`，在 设置 › 模型 与 设置 › Harness 里写「由 <插件> 提供」：地址、协议、命令与密钥不能在那里改，也不能单独删除（409 `provider-offer-owned`、`agent-offer-owned`）；名称、开关与模型由人选。用旧方式添加过的提供保持原样，不再接第二次；代码注册的提供照旧手动添加。
+- **密钥。** 记录从不保存密钥：网关、模型列表与连接检查调用时读 `key.setting` 的值，只发往确认过的地址；健康检查不带密钥。没填时是「需要 Key」，请求被拒绝（409 `provider-key-missing`）；在插件自己的设置里填一次，共用它的服务都能用，之后 Host 列出模型。
+- **地址。** 确认过的地址与出站许可由 Host 从接线推导，不写进策略：插件启用、接线列着这一项、托管服务此刻就在那里监听时才算。端口设置改了，记录留在确认过的地址并显示「地址变了」，在 设置 › 模型 里「更新地址」确认一次新地址；托管服务换端口时记录自动跟随。托管服务第一次运行、端口已知时才有记录。
+
+| 变化 | 接好的模型服务与 Harness |
+| --- | --- |
+| 停用 | 不可用：菜单不列、网关拒绝；有会话在用时 409 `plugin-in-use` |
+| 启用 | 恢复，开关与模型保持 |
+| 更新、回退 | 按 ID 比较：新的接好（在这次确认里），去掉的撤下，没变的保留开关与模型，变了的重新接（列在确认里；换了协议的模型服务是新记录） |
+| 删除 | 一起删除；用过它们的会话只读保留 |
+
+撤下是收紧：先写 `plugin.wiring.withdrawn`，写不进照常撤下并带 `x-latch-audit: failed`；接好之前写 `plugin.wiring.applied`，写不进就拒绝应用。插件详情的「提供」一组列出每项的状态，`GET /link/api/plugins/:id/provides`（`admin`）给出同样的内容，不含地址、路径与命令；页面的 `latch.plugin.status()` 把接好的项报告为 `added: true`。
 
 ## 注册完整 Harness Driver
 

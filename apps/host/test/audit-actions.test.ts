@@ -105,6 +105,8 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'plugin.settings.changed': { pluginId: 'weekly-notes', set: 2, cleared: 1, secret: true, path: false },
   'plugin.service.started': { pluginId: 'local-gateway', serviceId: 'gateway', port: 41234, restarts: 1 },
   'plugin.service.stopped': { pluginId: 'local-gateway', serviceId: 'gateway' },
+  'plugin.wiring.applied': { pluginId: 'local-gateway', wiringHash: 'a'.repeat(64), models: 2, harnesses: 1 },
+  'plugin.wiring.withdrawn': { pluginId: 'local-gateway', models: 1, harnesses: 0 },
   'plugin.service.failed': { pluginId: 'local-gateway', serviceId: 'gateway', reason: 'health-timeout', restarts: 3 },
   'plugin.service.port-changed': { pluginId: 'local-gateway', serviceId: 'gateway', port: 41235 },
   'plugin.method.called': { pluginId: 'local-gateway', appId: 'settings', method: 'cache.clear', local: true },

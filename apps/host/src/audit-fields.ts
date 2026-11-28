@@ -287,6 +287,8 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'plugin.settings.changed': { pluginId: 'short', set: 'show', cleared: 'show', secret: 'show', path: 'show' },
   'plugin.service.started': { pluginId: 'short', serviceId: 'short', port: 'show', restarts: 'show' },
   'plugin.service.stopped': { pluginId: 'short', serviceId: 'short' },
+  'plugin.wiring.applied': { pluginId: 'short', wiringHash: 'short', models: 'show', harnesses: 'show' },
+  'plugin.wiring.withdrawn': { pluginId: 'short', models: 'show', harnesses: 'show' },
   'plugin.service.failed': { pluginId: 'short', serviceId: 'short', reason: 'show', restarts: 'show' },
   'plugin.service.port-changed': { pluginId: 'short', serviceId: 'short', port: 'show' },
   'plugin.method.called': { pluginId: 'short', appId: 'short', method: 'show', local: 'show' },

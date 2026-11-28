@@ -27,6 +27,7 @@ import {
   externalUpdateError,
 } from './plugin-external-source.ts'
 import { pluginReviewSource } from './plugin-package-review.ts'
+import { appliedWiringSchema, type AppliedWiring } from './plugin-wiring.ts'
 
 const LIMIT = 64 * 1024 * 1024,
   MAX_RECEIPTS = 10000
@@ -92,6 +93,11 @@ const recordSchema = z.strictObject({
   catalog: catalogOriginSchema.optional(),
   external: externalOriginSchema.optional(),
   appliedOrigin: originSchema.optional(),
+  /**
+   * What the applied snapshot's confirmation wired (plugin-wiring.ts): absolute paths and ports, so it never leaves the
+   * Host in a summary. Absent when the snapshot wires nothing.
+   */
+  wiring: appliedWiringSchema.optional(),
   /** Earlier applied snapshots, newest first. */
   history: z
     .array(z.strictObject({ revision: hash, bundle: bundleSchema, origin: originSchema.optional() }))
@@ -113,7 +119,7 @@ const stateSchema = z.strictObject({
   receipts: z.record(hash, receiptSchema),
 })
 export type PluginAssetRecord = z.infer<typeof recordSchema>
-export type PluginAssetDescriptor = Omit<PluginAssetRecord, 'bundle' | 'appliedBundle' | 'history' | 'appliedOrigin'> & {
+export type PluginAssetDescriptor = Omit<PluginAssetRecord, 'bundle' | 'appliedBundle' | 'history' | 'appliedOrigin' | 'wiring'> & {
   name: string
   version: string
   appliedVersion?: string
@@ -125,7 +131,7 @@ export function installIdOf(record: Pick<PluginAssetRecord, 'id' | 'installId'>)
   return record.installId ?? sha256Hex(canonicalJson(['plugin-install', record.id])).slice(0, 22)
 }
 export function describePluginAsset(record: PluginAssetRecord): PluginAssetDescriptor {
-  const { bundle, appliedBundle, appliedOrigin: _, history, ...rest } = record
+  const { bundle, appliedBundle, appliedOrigin: _, history, wiring: _wiring, ...rest } = record
   return {
     ...rest,
     trusted: [...rest.trusted],
@@ -138,7 +144,19 @@ export function describePluginAsset(record: PluginAssetRecord): PluginAssetDescr
 }
 type State = z.infer<typeof stateSchema>
 type DownloadOperation = 'npm-stage' | 'catalog-stage' | 'external-stage'
-type Operation = 'create' | 'save' | 'import' | DownloadOperation | 'dev' | 'trust' | 'apply' | 'rollback' | 'enable' | 'disable' | 'delete'
+type Operation =
+  | 'create'
+  | 'save'
+  | 'import'
+  | DownloadOperation
+  | 'dev'
+  | 'trust'
+  | 'apply'
+  | 'rollback'
+  | 'enable'
+  | 'disable'
+  | 'delete'
+  | 'rewire'
 export interface PluginAssetActor {
   actor: AuditActor & { deviceId: string }
   authorize(): void
@@ -833,6 +851,7 @@ export class PluginAssets {
     approve?: AppSet,
     binding?: PluginReviewBinding,
     adoptsData?: true,
+    wiring?: AppliedWiring,
   ): Promise<PluginAssetMutation> {
     return this.change(
       id,
@@ -847,6 +866,7 @@ export class PluginAssets {
         if (record.executionHash && !record.trusted.includes(record.executionHash))
           throw new AppError(403, 'plugin-package-untrusted', '请先在这台电脑上批准插件的可执行内容。')
         this.publishApplied(state, record, revision, structuredClone(record.bundle), pluginReviewSource(record, revision, true), approve)
+        setWiring(record, wiring)
       },
       effect,
       { adoptsData, reviewedInstallId: binding?.reviewedInstallId },
@@ -862,6 +882,7 @@ export class PluginAssets {
     approve?: AppSet,
     binding?: PluginReviewBinding,
     adoptsData?: true,
+    wiring?: AppliedWiring,
   ): Promise<PluginAssetMutation> {
     return this.change(
       id,
@@ -880,6 +901,7 @@ export class PluginAssets {
         const origin = pluginReviewSource(record, revision)
         record.history = record.history!.filter(entry => entry.revision !== revision)
         this.publishApplied(state, record, revision, structuredClone(earlier.bundle), origin, approve)
+        setWiring(record, wiring)
       },
       effect,
       { adoptsData, reviewedInstallId: binding?.reviewedInstallId },
@@ -956,6 +978,17 @@ export class PluginAssets {
       enabled ? { reviewedInstallId: binding?.reviewedInstallId } : undefined,
     )
   }
+  /**
+   * Moves one model service of the applied wiring to the address the person just confirmed (「更新地址」): the record's
+   * plan is what the confirmation named, on record first like every other change.
+   */
+  rewire(id: string, actor: PluginAssetActor, rewire: (wiring: AppliedWiring) => AppliedWiring): Promise<PluginAssetMutation> {
+    return this.change(id, 'rewire', randomUUID(), { rewire: randomUUID() }, actor, state => {
+      const record = this.find(state, id)
+      if (!record.wiring) throw new AppError(409, 'plugin-wiring-changed', '这个插件没有接好的模型服务。')
+      record.wiring = appliedWiringSchema.parse(rewire(structuredClone(record.wiring)))
+    })
+  }
   remove(id: string, revision: string, requestId: string, actor: PluginAssetActor, effect: Effect): Promise<PluginAssetMutation> {
     return this.change(
       id,
@@ -1016,4 +1049,10 @@ export class PluginAssets {
   async close(): Promise<void> {
     await this.tail.catch(() => {})
   }
+}
+
+/** The wiring a confirmation covered goes with the snapshot it was confirmed for; none clears what was there. */
+function setWiring(record: PluginAssetRecord, wiring: AppliedWiring | undefined): void {
+  if (wiring) record.wiring = structuredClone(wiring)
+  else delete record.wiring
 }

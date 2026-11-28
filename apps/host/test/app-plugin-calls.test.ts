@@ -368,8 +368,8 @@ describe('a page and its plugin’s options, status and logins', () => {
   })
 })
 
-describe('a page opening the login of a Harness added from its plugin’s offer', () => {
-  it('runs the confirmed program with the offer’s login, and nothing once the definition no longer follows the offer', async () => {
+describe('a page opening the login of a Harness its plugin wired', () => {
+  it('runs the confirmed program with the offer’s login, and nothing for a Harness the plugin does not offer', async () => {
     const offer = { id: 'vendor', name: 'Vendor Agent', command: 'vendor-acp', args: ['--acp'], login: { args: ['auth', 'login'] } }
     const root = await mkdtemp(join(tmpdir(), 'latch-page-offer-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
@@ -380,23 +380,21 @@ describe('a page opening the login of a Harness added from its plugin’s offer'
       commandDirectories: () => [root],
       loginPrograms: name => (name === 'vendor-acp' ? program : undefined),
     })
+    // Installing the plugin wired its Harness (plugin-wiring.ts): no separate 「添加」.
     const { via } = await install(host, owner, bundle({ harnesses: [offer] }))
-    const login = () => owner.request(`${page}/login`, { body: { via, target: { harness: 'vendor' } } })
-    expect(await answer(await login())).toMatchObject([404, { error: 'plugin-login-not-found' }])
-    const { agent } = await owner.confirmedJson<{ agent: { id: string } }>('agents', {
-      method: 'POST',
-      body: { name: offer.name, command: offer.command, args: offer.args, offer: { pluginId: PLUGIN, id: 'vendor' } },
-    })
+    const login = (harness = 'vendor') => owner.request(`${page}/login`, { body: { via, target: { harness } } })
     const status = await owner.json<AppPluginStatus>(`${page}/status?revision=${via.revision}`)
     expect(status.harnessOffers).toEqual([{ id: 'vendor', name: 'Vendor Agent', found: true, added: true }])
+    const { agents } = await owner.json<{ agents: Array<{ id: string; offer?: { owned?: true } }> }>('agents?recheck=0')
+    const agent = agents.find(item => item.offer?.owned)!
     expect((await login()).status).toBe(200)
     expect(scripts.at(-1)).toContain(`'${program}' 'auth' 'login'`)
     expect((await audits(host)).filter(entry => entry.action === 'agent.login.opened').map(entry => entry.detail)).toEqual([
       { agentId: agent.id },
     ])
-    // Another command unlinks the definition from the offer, and with it the page's way to its login.
-    await owner.confirmedJson(`agents/${agent.id}`, { method: 'PUT', body: { args: ['--acp', '--verbose'] } })
-    expect(await answer(await login())).toMatchObject([404, { error: 'plugin-login-not-found' }])
+    expect(await answer(await login('other'))).toMatchObject([404, { error: 'plugin-login-not-found' }])
+    // What runs is the plugin's: the definition cannot be moved off the offer here.
+    expect((await owner.request(`agents/${agent.id}`, { method: 'PUT', body: { args: ['--acp', '--verbose'] } })).status).toBe(409)
   })
 })
 

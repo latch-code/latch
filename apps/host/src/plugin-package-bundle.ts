@@ -123,6 +123,8 @@ export function checkedPluginBundle(input: unknown): { bundle: PluginPackageBund
         config: manifest.host.length ? manifest.config : {},
         // Only when declared, so the hash of a package without services stays what it was.
         ...(manifest.services ? { services: manifest.services } : {}),
+        // Likewise: the services the package wires; their wiring is confirmed again whenever it changes.
+        ...(manifest.modelServices ? { modelServices: manifest.modelServices } : {}),
         files: bundle.files.filter(file => code.has(file.path) || /\.mjs$/iu.test(file.path) || !skills.has(file.path)),
       }),
     )

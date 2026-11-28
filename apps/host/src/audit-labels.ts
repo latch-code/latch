@@ -218,6 +218,8 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'plugin.settings.changed': ['plugins', '修改插件设置'],
   'plugin.service.started': ['plugins', '启动插件服务'],
   'plugin.service.stopped': ['plugins', '停止插件服务'],
+  'plugin.wiring.applied': ['plugins', '接好插件提供的服务'],
+  'plugin.wiring.withdrawn': ['plugins', '撤下插件提供的服务'],
   'plugin.service.failed': ['plugins', '插件服务失败'],
   'plugin.service.port-changed': ['plugins', '更换插件服务端口'],
   'plugin.method.called': ['plugins', '调用插件方法'],

@@ -9,6 +9,7 @@ import { pluginSettingsSchema } from './plugin-settings-schema.ts'
 import { PLUGIN_SERVICE_HOST, pluginServicesSchema, serviceDeclarationProblem, serviceScript } from './plugin-services-schema.ts'
 import type { PluginServiceHost } from './plugin-services.ts'
 import { pluginHarnessOffersSchema } from './plugin-harness-offers-schema.ts'
+import { modelServicesProblem, pluginModelServicesSchema, validPort } from './plugin-model-services-schema.ts'
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u)
 const manifestFields = {
@@ -64,6 +65,8 @@ const manifestFields = {
   services: pluginServicesSchema.optional(),
   // Likewise: programs on this computer offered as Harnesses; data only, confirmed when the person adds one.
   harnesses: pluginHarnessOffersSchema.optional(),
+  // Likewise: model services on this computer that Latch does not start; data only, wired when the package is installed.
+  modelServices: pluginModelServicesSchema.optional(),
 }
 /** Format 1 loads unchanged; format 2 adds pages (`apps`) and the SDK range they need. Both are strict. */
 export const pluginManifestSchema = z
@@ -80,6 +83,8 @@ export const pluginManifestSchema = z
   .superRefine((manifest, context) => {
     const problem = serviceDeclarationProblem(manifest.services, manifest.settings)
     if (problem) context.addIssue({ code: 'custom', message: problem, path: ['services'] })
+    const modelProblem = modelServicesProblem(manifest.modelServices, manifest.services, manifest.settings)
+    if (modelProblem) context.addIssue({ code: 'custom', message: modelProblem, path: ['modelServices'] })
   })
 
 function hostModule(value: unknown): value is HostModule {
@@ -162,6 +167,18 @@ export async function loadPluginPackage(path: string): Promise<HarnessPlugin> {
       for (const { document, ...panel } of manifest.dataPanels)
         context.registerUiPanel({ ...panel, render: () => structuredClone(document) })
       for (const offer of manifest.harnesses ?? []) context.registerHarnessOffer(structuredClone(offer))
+      // Offered at the port its setting names now; an installed package also has them wired (plugin-wiring.ts).
+      for (const service of manifest.modelServices ?? [])
+        context.registerModelService({
+          id: service.id,
+          name: service.name,
+          kind: service.kind,
+          requiresKey: service.key !== undefined,
+          endpoint: () => {
+            const port = context.settings.get(service.port.setting)
+            return validPort(port) ? `http://127.0.0.1:${port}${service.path}` : undefined
+          },
+        })
       for (const module of modules) await module.activate(context, structuredClone(manifest.config))
       if (manifest.services) {
         const host = (context as unknown as Record<symbol, PluginServiceHost | undefined>)[PLUGIN_SERVICE_HOST]

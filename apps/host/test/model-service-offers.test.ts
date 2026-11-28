@@ -149,7 +149,7 @@ it('lists running, stopped and invalid offers, adds one only on this computer wi
   expect(preview.lines).toContainEqual({ label: '地址', value: live })
   const saved = async () =>
     (await owner.json<{ providers: ProviderSettings[] }>('providers')).providers.find(item => item.id === provider.id)
-  expect((await saved())?.offer).toEqual(OFFER)
+  expect((await saved())?.offer).toEqual({ ...OFFER, pluginName: 'Local models' })
   expect((await offers()).offers[0]).toMatchObject({ providerId: provider.id, state: 'running' })
   expect((await owner.json<AppSnapshot>('snapshot')).catalog?.providers.some(item => item.id === provider.id)).toBe(true)
 
@@ -163,7 +163,7 @@ it('lists running, stopped and invalid offers, adds one only on this computer wi
   // The link is the Host's: never set or changed by a client.
   const plain = await owner.request(`providers/${provider.id}`, { method: 'PUT', body: { offer: { pluginId: 'x', id: 'y' } } })
   expect(plain.status).toBe(400)
-  expect((await saved())?.offer).toEqual(OFFER)
+  expect((await saved())?.offer).toEqual({ ...OFFER, pluginName: 'Local models' })
 })
 
 it('forwards a gateway Harness to the offered service with its key, stops when the offer moves or stops, and follows only the live address', async () => {

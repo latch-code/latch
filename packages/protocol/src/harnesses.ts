@@ -397,6 +397,8 @@ export interface AgentRecord {
 export interface HarnessOfferRef {
   pluginId: string
   id: string
+  /** Wired when its plugin was installed: the plugin owns it, and it goes with the plugin. */
+  owned?: true
 }
 
 /** A Harness a plugin offers, as 设置 › Harness lists it (`GET /link/api/harness-offers`, this Mac with 管理 only). */

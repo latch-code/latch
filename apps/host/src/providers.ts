@@ -103,20 +103,26 @@ export function usableKey(record: ProviderRecord): string {
   return record.apiKey && keyBoundTo(record, record.baseURL) ? record.apiKey : ''
 }
 
-/** One plugin per configured provider; the plugin ID equals the provider ID. Requests go through `deps.fetch`. */
+/**
+ * One plugin per configured provider; the plugin ID equals the provider ID. Requests go through `deps.fetch`. `apiKey`:
+ * how the Host picks its key at each request (the stored one when absent).
+ */
 export function providerPlugin(
   record: ProviderRecord,
-  deps: { fetch: FetchLike; acquire?: (signal: AbortSignal, bytes: number) => Promise<() => void> },
+  deps: { fetch: FetchLike; acquire?: (signal: AbortSignal, bytes: number) => Promise<() => void>; apiKey?: () => string },
 ): HarnessPlugin {
   // Saved with a protocol Latch no longer speaks: the service keeps its place in the list, so it can be removed, and
   // contributes no provider, so nothing is ever sent to it.
   if (!isProviderKind(record.kind))
     return { id: record.id, name: record.name, version: '1.0.0', description: '这个模型服务用的协议不再支持。', activate() {} }
+  // A plugin's service whose models are not listed yet: nothing to choose, so nothing to send.
+  if (!record.models.length)
+    return { id: record.id, name: record.name, version: '1.0.0', description: '这个模型服务还没有列出模型。', activate() {} }
   return factories[record.kind]({
     id: record.id,
     name: record.name,
     baseURL: record.baseURL,
-    apiKey: usableKey(record),
+    apiKey: deps.apiKey ?? usableKey(record),
     model: record.defaultModel,
     models: record.models,
     ...(record.modelCapabilities ? { modelCapabilities: structuredClone(record.modelCapabilities) } : {}),

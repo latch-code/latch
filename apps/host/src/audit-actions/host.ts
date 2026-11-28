@@ -67,6 +67,7 @@ export const HOST_ACTIONS = {
       'enable',
       'disable',
       'delete',
+      'rewire',
     ]),
     before: hex64,
     after: hex64,
@@ -86,6 +87,13 @@ export const HOST_ACTIONS = {
     port: z.number().int().min(1).max(65_535),
     restarts: count,
   }),
+  /**
+   * An apply or rollback is about to wire what its confirmation listed: the hash of those rows and how many model
+   * services and Harnesses it wires. Written before anything is wired; a failure refuses the apply.
+   */
+  'plugin.wiring.applied': z.strictObject({ pluginId: pageId, wiringHash: hex64, models: count, harnesses: count }),
+  /** The Host took away what a plugin wired (an update or rollback that drops it, the plugin removed): how many of each. */
+  'plugin.wiring.withdrawn': z.strictObject({ pluginId: pageId, models: count, harnesses: count }),
   /** The Host stopped a service it ran (disabled, replaced, deleted, restarted or the Host closing). */
   'plugin.service.stopped': z.strictObject({ pluginId: pageId, serviceId: pageId }),
   /** A service the Host gave up restarting, with why as a code; never its output. */

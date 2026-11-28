@@ -38,6 +38,7 @@ import {
 } from './plugin-assets.ts'
 import { PLUGIN_PACKAGE_BYTES, checkedPluginBundle } from './plugin-package-bundle.ts'
 import { loadPluginPackage } from './plugin-packages.ts'
+import { assertSamePlan, type PlannedItem, type PluginWiringHooks, type WiringPlan } from './plugin-wiring.ts'
 import { capabilitySet, capabilitySetHash, withinApproved } from './app-capabilities.ts'
 import { buildPages, type BuildOutcome } from './app-build.ts'
 import type { AppBuilds } from './app-builds.ts'
@@ -93,6 +94,8 @@ export interface PluginApplyConfirmation extends PluginReviewBinding {
   capabilitiesHash?: string
   /** The plugin takes over page data that a deleted plugin with this ID kept. */
   adoptsData?: true
+  /** What the apply wires (plugin-wiring.ts), one row each; `hash` binds the rows to the confirmation. */
+  wiring?: { items: PlannedItem[]; hash: string }
 }
 /** How an apply or rollback with pages came to be trusted; recorded before it takes effect. */
 export interface PluginAppTrust {
@@ -162,6 +165,8 @@ interface Options<Caller> {
   removeSettings?(id: string, installId: string): Promise<void>
   /** Plugin packages a new version held off on its first start (update-window.ts); turning one on or removing it releases it. */
   held?: { isHeld(id: string): boolean; release(id: string): Promise<void> }
+  /** The model services and Harnesses an applied package wires (plugin-wiring.ts). */
+  wiring?: PluginWiringHooks<Caller>
 }
 
 /** Constructing the object is inert. Only activate imports the approved immutable source; disposal removes that generation. */
@@ -402,7 +407,10 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
     const serviceLogins = (bundle.manifest.services ?? []).flatMap(service =>
       service.login ? [{ title: service.title, command: service.login.command, args: [...service.login.args] }] : [],
     )
-    if (untrusted || widens)
+    // What it wires is read now and confirmed with everything else: a new or changed item needs the confirmation even
+    // for a package without code, and for a snapshot whose code was trusted before.
+    const wiring = options.wiring?.plan(id, bundle.manifest)
+    if (untrusted || widens || wiring?.widens)
       await options.confirm(req, caller, {
         id,
         name: bundle.manifest.name,
@@ -418,6 +426,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
         ...(contextPanels ? { contextPanels } : {}),
         ...(widens ? { apps, capabilitiesHash } : {}),
         ...(adoptsData ? { adoptsData } : {}),
+        ...(wiring?.items.length ? { wiring: { items: wiring.items, hash: wiring.hash } } : {}),
       })
     if (apps.length)
       await options.appTrust?.(caller, { id, revision, capabilitiesHash, operation, trust: widens ? 'confirmed' : 'capabilities-approved' })
@@ -425,7 +434,25 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
       approve: widens ? set : undefined,
       capabilitiesHash,
       adoptsData,
+      wiring,
     }
+  }
+  /**
+   * Inside the serial section, after the confirmation: the plan read again must be the one confirmed; a widening one is
+   * on record before anything is wired, and records a session uses are not taken away from it.
+   */
+  async function wiringFor(caller: Caller, id: string, bundle: PluginPackageBundle, confirmed: WiringPlan | undefined) {
+    const fresh = options.wiring?.plan(id, bundle.manifest)
+    assertSamePlan(confirmed, fresh)
+    if (fresh?.narrows || fresh?.widens) await options.wiring!.assertIdle(id, fresh.wiring)
+    if (fresh?.widens) await options.wiring!.audit(caller, id, fresh)
+    return fresh?.wiring
+  }
+  /** After a change was published: the plugin's records follow it. Withdrawing is never held up by its audit. */
+  async function settleWiring(res: ServerResponse, id: string): Promise<void> {
+    if (!options.wiring) return
+    const { audited } = await options.wiring.settle(id)
+    if (!audited && !res.headersSent) res.setHeader('x-latch-audit', 'failed')
   }
   /** Swaps the registered package for the snapshot `state` holds; a failure leaves the previous one mounted. */
   const activate =
@@ -897,6 +924,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             if (fresh.executionHash !== candidate.executionHash || installIdOf(fresh) !== installIdOf(candidate))
               throw new AppError(409, 'plugin-package-changed', '插件可执行内容已变化，请重新检查。')
             if (fresh.executionHash) await assets.trust(id, fresh.executionHash, pluginTrustRequestId(input.requestId), actor)
+            const wiring = await wiringFor(caller, id, fresh.bundle, trust.wiring)
             const result = await assets.apply(
               id,
               input.revision,
@@ -906,7 +934,9 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
               trust.approve,
               input,
               trust.adoptsData,
+              wiring,
             )
+            await settleWiring(res, id)
             await reply(result, 200, id)
           })
           return true
@@ -946,6 +976,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             assets.checkReview(id, input)
             if (installIdOf(fresh.record) !== installIdOf(record))
               throw new AppError(409, 'plugin-package-changed', '插件安装记录已变化，请重新审阅。')
+            const wiring = await wiringFor(caller, id, fresh.bundle, trust.wiring)
             const result = await assets.rollback(
               id,
               input.revision,
@@ -955,7 +986,9 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
               trust.approve,
               input,
               trust.adoptsData,
+              wiring,
             )
+            await settleWiring(res, id)
             await reply(result, 200, id)
           })
           return true
@@ -969,46 +1002,46 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
               if (replay) return reply(replay, 200, id)
               assets.checkReview(id, input)
             }
-            await reply(
-              await assets.setEnabled(
-                id,
-                input.enabled,
-                input.requestId,
-                actor,
-                async (state, commit) => {
-                  if (input.enabled) namespace(id)
-                  if (installedIds.has(id)) await options.unmount(id)
-                  actor.authorize()
-                  if (input.enabled) {
-                    try {
-                      await registry.replace(
-                        installedAssetPlugin(
-                          assets,
-                          state.packages.find(record => record.id === id)!,
-                        ),
-                        async () => {
-                          actor.authorize()
-                          await commit()
-                        },
-                        { revision: state.packages.find(record => record.id === id)!.appliedRevision },
-                      )
-                      installedIds.add(id)
-                      options.settingsDeclared?.(id)
-                    } catch (cause) {
-                      await options.mount(id)
-                      throw cause
-                    }
-                    await options.mount(id)
-                  } else {
-                    if (installedIds.has(id) && registry.list().some(plugin => plugin.id === id)) registry.retire(id)
-                    await commit()
-                  }
-                },
-                input,
-              ),
-              200,
+            const result = await assets.setEnabled(
               id,
+              input.enabled,
+              input.requestId,
+              actor,
+              async (state, commit) => {
+                if (input.enabled) namespace(id)
+                // What it wired becomes unavailable with it: not while a session uses it.
+                else await options.wiring?.assertIdle(id)
+                if (installedIds.has(id)) await options.unmount(id)
+                actor.authorize()
+                if (input.enabled) {
+                  try {
+                    await registry.replace(
+                      installedAssetPlugin(
+                        assets,
+                        state.packages.find(record => record.id === id)!,
+                      ),
+                      async () => {
+                        actor.authorize()
+                        await commit()
+                      },
+                      { revision: state.packages.find(record => record.id === id)!.appliedRevision },
+                    )
+                    installedIds.add(id)
+                    options.settingsDeclared?.(id)
+                  } catch (cause) {
+                    await options.mount(id)
+                    throw cause
+                  }
+                  await options.mount(id)
+                } else {
+                  if (installedIds.has(id) && registry.list().some(plugin => plugin.id === id)) registry.retire(id)
+                  await commit()
+                }
+              },
+              input,
             )
+            await settleWiring(res, id)
+            await reply(result, 200, id)
           })
           await options.held?.release(id).catch(() => undefined)
           return true
@@ -1019,6 +1052,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
           await options.serial(actor, async () => {
             const installId = assets.has(id) ? installIdOf(assets.get(id)) : undefined
             const result = await assets.remove(id, input.baseRevision, input.requestId, actor, async (_state, commit) => {
+              await options.wiring?.assertIdle(id)
               if (installedIds.has(id)) await options.unmount(id)
               actor.authorize()
               if (installedIds.has(id) && registry.list().some(plugin => plugin.id === id)) registry.retire(id, true)
@@ -1030,6 +1064,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
               res.setHeader('x-latch-audit', 'failed')
             await options.builds?.remove(id).catch(() => undefined)
             if (installId !== undefined && !assets.has(id)) await options.removeSettings?.(id, installId)
+            await settleWiring(res, id)
             await reply(result, 200, id)
           })
           await options.held?.release(id).catch(() => undefined)
