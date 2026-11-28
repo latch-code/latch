@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { AppError } from '@latch/sdk'
+import { canPropose } from '@latch/protocol'
 import { errorText } from '../http-util.ts'
 import {
   membersAtWork,
@@ -272,7 +273,8 @@ export function createTeamQueue(env: TeamQueueEnv) {
         )
       const branch = handed.length === 1 && ownTree ? handed[0]!.branch : undefined
       const index = team.members.findIndex(one => one.itemId === itemId)
-      const brief = teamMemberBrief(team, index, deps.harnessName, { ownTree })
+      const harness = hub.info(member.harnessId)
+      const brief = teamMemberBrief(team, index, deps.harnessName, { ownTree, notes: harness !== undefined && canPropose(harness) })
       const handoff = handed.length ? predecessorHandoff(handed, branch ? { branch } : {}) : ''
       const notes = env.notes.pending(store.get(teamId) ?? team, itemId)
       const prompt = (how.by === 'person' ? how.prompt : undefined) ?? member.prompt

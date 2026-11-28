@@ -243,6 +243,11 @@ describe('a member’s note', () => {
       expect((await userTexts(owner, team.members[1]!.sessionId!)).join('\n')).not.toContain('签名改成')
       const [returned] = (await userTexts(owner, lead)).filter(text => text.startsWith(TEAM_RETURN_HEADING))
       expect(returned).toContain('[接口]「接口」：签名改成 f(a, b)（文件：api/x.ts）')
+      // Once the team has returned, the member's own later turns offer none of them.
+      const writer = done.members[0]!.sessionId!
+      await owner.json(`tasks/${writer}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: 'plain after the team' } })
+      await vi.waitFor(() => expect(calls.find(call => call.user.includes('plain after the team'))).toBeDefined(), WAIT)
+      expect(calls.find(call => call.user.includes('plain after the team'))!.tools).not.toContain('team_note')
     },
   )
 
@@ -356,15 +361,14 @@ describe('a member’s note', () => {
       open('a')
       await teamIn(owner, team.id, 'returned')
       const dispatched = await patch(owner, team.id, { requestId: randomUUID(), agentDispatch: true })
-      if (dispatched.status === 200) {
-        const shared = await patch(owner, team.id, { requestId: randomUUID(), notesShared: true })
-        expect(((await shared.json()) as TeamAnswer).team).toMatchObject({ agentDispatch: true, notesShared: true })
-        const off = await patch(owner, team.id, { requestId: randomUUID(), notesShared: false })
-        expect(((await off.json()) as TeamAnswer).team).toMatchObject({ agentDispatch: true })
-        expect(
-          ((await (await patch(owner, team.id, { requestId: randomUUID(), notesShared: true })).json()) as TeamAnswer).team.notesShared,
-        ).toBe(true)
-      } else expect((await patch(owner, team.id, { requestId: randomUUID(), notesShared: true })).status).toBe(200)
+      expect(dispatched.status).toBe(200)
+      const shared = await patch(owner, team.id, { requestId: randomUUID(), notesShared: true })
+      expect(((await shared.json()) as TeamAnswer).team).toMatchObject({ agentDispatch: true, notesShared: true })
+      const off = await patch(owner, team.id, { requestId: randomUUID(), notesShared: false })
+      expect(((await off.json()) as TeamAnswer).team).toMatchObject({ agentDispatch: true })
+      expect(
+        ((await (await patch(owner, team.id, { requestId: randomUUID(), notesShared: true })).json()) as TeamAnswer).team.notesShared,
+      ).toBe(true)
       const round = await owner.request(`teams/${team.id}/rounds`, {
         method: 'POST',
         body: { requestId: randomUUID(), sends: [{ itemId: team.members[0]!.itemId, prompt: 'gate:b more' }] },
