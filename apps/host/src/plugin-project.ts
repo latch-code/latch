@@ -1,7 +1,7 @@
-import { lstat, readFile, realpath } from 'node:fs/promises'
+import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AppError } from '@latch/sdk'
-import { externalLimit, type ExternalPluginFiles } from './plugin-external-files.ts'
+import { externalLimit, PAGE_DIR, PAGE_ENTRIES, PAGE_FILE, safeSourcePath, type ExternalPluginFiles } from './plugin-external-files.ts'
 import { readPluginRoot } from './plugin-external-reader.ts'
 
 const linked = () => new AppError(400, 'plugin-project-link', '插件工程里声明的文件不能是符号链接或硬链接。')
@@ -31,8 +31,26 @@ function projectFiles(root: string): ExternalPluginFiles {
       if (bytes.length > limit) throw externalLimit()
       return bytes
     },
-    pageFiles() {
-      throw new AppError(400, 'plugin-project-pages', '页面工程（latch-app.json）尚未支持命令行检查与打包，请在创造模式中制作页面。')
+    /** A page project's sources, chosen as a local folder's are: the page file kinds under `src/`, links refused. */
+    async pageFiles() {
+      const paths: string[] = []
+      let visited = 0
+      const walk = async (prefix: string) => {
+        const directory = join(root, ...prefix.split('/'))
+        const info = await lstat(directory).catch(() => undefined)
+        if (!info) return
+        if (!info.isDirectory()) throw linked()
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+          if (++visited > PAGE_ENTRIES) throw externalLimit()
+          const file = `${prefix}/${entry.name}`
+          if (!safeSourcePath(file)) continue
+          if (entry.isSymbolicLink()) throw linked()
+          if (entry.isDirectory()) await walk(file)
+          else if (entry.isFile() && PAGE_FILE.test(entry.name)) paths.push(file)
+        }
+      }
+      await walk(PAGE_DIR)
+      return paths
     },
   }
 }

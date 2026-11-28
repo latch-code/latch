@@ -10,13 +10,13 @@ import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
 const PINNED = {
   'shift-handoff': { revision: 'd6cd8eae8c77846d348f4ef875d5b30d524932841eaa42d55524eea227ad809a', executionHash: undefined },
   'release-review': {
-    revision: '49bf1fce57142034065475ab0b1e5b054d549a465e6072590d27b964a3a13910',
-    executionHash: '10fd39984a91ee20340971a6e1e0c220e36d5d87fccdec824b35a29abc75fb30',
+    revision: '1d4cc2ba7de91ae0161907fb94263e4622d5842a3ee20c0a68737c52a780dbfe',
+    executionHash: '42308c4da22209a9ed259422f5c0dd93f6fbea4606af4b21a1225a202e958d70',
   },
   'release-check': { revision: 'c6ede096af39fad487e0f208c97f8dfff7e37dacf2f106c78f0a8d37e812e18b', executionHash: undefined },
   'context-insights': {
-    revision: '162dced1b52685239bec63bee046505f62acc58c077714024166d0efc8af434d',
-    executionHash: '06feabb5670dfddd0aa090779b75b8ebb876676f1601fbcb834411178b78f25e',
+    revision: 'bcce4ce80765d646f1e4642d6285b7d7c564f430cdfa1ae153702f33172a84b6',
+    executionHash: 'd5993634b1b335955376cfc58adc9980f4307ab9719a94b032051e8efbcfe61b',
   },
 }
 

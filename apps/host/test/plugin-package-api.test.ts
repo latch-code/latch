@@ -128,8 +128,8 @@ it('reviews and stages the exact bundled release, keeping other sources and neve
     version: candidate.bundle.manifest.version,
     source: { kind: 'catalog', version: candidate.bundle.manifest.version },
     confirmationRequired: true,
-    hostModules: ['host.mjs'],
-    panels: [expect.objectContaining({ entry: 'panel.mjs' })],
+    hostModules: ['lib/host.mjs'],
+    panels: [expect.objectContaining({ entry: 'lib/panel.mjs' })],
     findings: expect.arrayContaining([
       expect.objectContaining({ kind: 'host-access' }),
       expect.objectContaining({ kind: 'workbench-access' }),

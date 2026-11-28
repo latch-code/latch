@@ -41,8 +41,8 @@ sources:
 | `@latch/sdk/plugins`、`@latch/sdk/harness` | 只含类型的子路径，即前两个文件，不含 `AppError` |
 | `latch/plugin-sdk`、`latch/harness-sdk`（[src/](../src/)） | 根包的兼容入口，再导出上面两个子路径；以旧包名安装的插件写 `harness-link/plugin-sdk` 同样可以编译 |
 | `@latch/protocol/types` | 它们引用的浏览器 DTO |
-| `@latch/ui` | 客户端面板的 props 类型 `PluginPanelProps` |
-| `@latch/plugin-sdk`（`pnpm build:plugin-sdk` 生成） | 给仓库外的插件工程：plugins.ts、harness.ts、bridge.ts 的类型与 `definePlugin`、`defineHostModule`（[define.ts](../packages/sdk/src/define.ts)），入口 [author.ts](../packages/sdk/src/author.ts)，不含 `AppError` |
+| `@latch/protocol/types` 的 [plugin-panels.ts](../packages/protocol/src/plugin-panels.ts) | 面板模块收到的 props：`SessionPanelProps`、`ContextPanelProps`，不依赖 React 的类型；工作台经它们渲染每个模块，传入的 React 与 `@latch/ui` 控件不再相符时 web 的类型检查失败 |
+| `@latch/plugin-sdk`（`pnpm build:plugin-sdk` 生成） | 给仓库外的插件工程：plugins.ts、harness.ts、bridge.ts 的类型，面板 props 与数据面板文档的类型（[panels.ts](../packages/sdk/src/panels.ts)），`definePlugin`、`defineHostModule`（[define.ts](../packages/sdk/src/define.ts)），入口 [author.ts](../packages/sdk/src/author.ts)，不含 `AppError` |
 
 签名以这些文件为准，本文只写签名说不出的规则。`@latch/sdk` 与 `@latch/protocol` 只在本仓库的 workspace 中使用；仓库外的工程用下文「插件工程」里的 `@latch/plugin-sdk`，它尚未发布到 npm。本地插件编译为 ESM `.mjs`。内置模型协议的 HTTP 辅助（[providers/http.ts](../apps/host/src/plugins/providers/http.ts)）不属于 SDK。
 
@@ -63,7 +63,7 @@ sources:
 - **构建。** 模板用 esbuild 把 `src/host.ts` 连同 SDK 打成一个自包含的 `lib/host.mjs`，清单的 `host` 指向它。不放在 `dist/`、`build/` 或 `node_modules/`：Host 从 GitHub、本机目录或导出文件读取来源时跳过这些目录。
 - **测试与类型。** `npm test` 用 Node 24 的类型剥离直接运行 `test/*.test.ts`；`tsconfig.json` 用 `lib: ["ES2023", "DOM"]` 取得 SDK 用到的 `AbortSignal`、`URL`，模块用到 `node:` 时再加 `@types/node`。
 - **错误。** SDK 不含 `AppError`：打进插件的副本与 Host 的不是同一个类，`instanceof` 认不出。抛普通的 `Error`。
-- **一份规则。** `check`、`pack` 与 `catalog` 的源码在 `apps/host/src/plugin-cli/`，直接调用 Host 读取来源的模块（`plugin-external-reader.ts`、`plugin-package-bundle.ts`、`plugin-packages.ts`），暂存时连同依赖打成一个文件。只有依赖运行中 Host 的检查不在其中，例如 Host 已登记的秘密值。命令行不检查工程在磁盘上的位置，也还不支持页面工程（`latch-app.json`）。
+- **一份规则。** `check`、`pack` 与 `catalog` 的源码在 `apps/host/src/plugin-cli/`，直接调用 Host 读取来源的模块（`plugin-external-reader.ts`、`plugin-package-bundle.ts`、`plugin-packages.ts`），暂存时连同依赖打成一个文件。只有依赖运行中 Host 的检查不在其中，例如 Host 已登记的秘密值。命令行不检查工程在磁盘上的位置。页面工程（格式 2 的 `latch-app.json`）同样检查与打包：Latch 自己构建页面，所以包里是清单与 `src/` 下的页面源码（`.ts`、`.tsx`、`.js`、`.css`、`.png`、`.webp`），与「添加插件」读本机文件夹时相同。
 - **开发时重新加载。** `pnpm start -- --data-dir <临时目录> --workspace <项目目录> --port 0 --plugin <工程目录> --plugin-watch` 按 `check` 的方式读取每个 `--plugin` 目录，并监视它们。改动停止 300 毫秒后再读一次；修订变了就把包复制到新的私有临时目录并从那里导入，以避开 Node 的 ESM 缓存，再经注册表的替换事务发布新一代，Harness 卸下后重新挂载。读不出、激活失败或插件 ID 变了时只记日志，原来的一代继续运行。旧一代的副本在租约释放后删除。`--plugin-watch` 只用于从源码运行的 Host，打包的应用拒绝它；它也要求至少一个插件包目录。
 
 ### 发布 SDK 与 CLI
@@ -165,7 +165,7 @@ pnpm start -- --data-dir <数据目录> --workspace <项目目录> --port 0 --pl
 
 内置插件用同一组接口，在 `apps/host/src/plugins/<种类>/<id>/`；ACP Driver 是单独的包 `@latch/harness-acp`。插件目录只导入 `@latch/sdk`、`@latch/protocol`、已安装的包、本目录与同一种类共用的文件，不导入 Host 或其他插件目录；Host 的能力（出站 `fetch`、受保护路径）经插件参数传入，`pnpm lint` 检查（[ARCHITECTURE.md](./ARCHITECTURE.md#workspace-项目)）。
 
-示例：[text-statistics.mjs](../examples/text-statistics.mjs)（一个工具）、[session-overview.mjs](../examples/session-overview.mjs)（数据面板）、[release-review/](../examples/release-review/)（技能、工具、数据面板与 React 面板的包）、[release-check/](../examples/release-check/)（页面）、[message-port/](../examples/message-port/)（连接载体）。
+示例：[text-statistics.mjs](../examples/text-statistics.mjs)（一个工具）、[session-overview.mjs](../examples/session-overview.mjs)（数据面板）、[release-review/](../examples/release-review/)（技能、工具、数据面板与 React 面板的包）、[release-check/](../examples/release-check/)（页面）、[message-port/](../examples/message-port/)（连接载体）。四个官方插件的副本（`examples/latch.catalog.json` 列出的）与 [plugin-market](https://github.com/latch-code/plugin-market) 打包的内容相同：Host 模块与面板是那里由 TypeScript 源码构建的 `lib/*.mjs`，源码与测试只在那个仓库。
 
 ## 插件包
 
@@ -315,14 +315,14 @@ context.registerSkill({ id: 'review', name: '发布检查', description: '逐项
 **React 面板。** 包的 `panels` 或 `registerClientPanel({ id, title, description?, harnessIds?, context?, source })`：
 
 - `source` 是预先构建的 ESM（不超过 1 MB），默认导出函数组件。Host 不运行 JSX/TypeScript 编译器，不用 `eval`。
-- 组件收到 `PluginPanelProps<TaskSummary>`：用工作台传入的 `react` 与 `ui` 控件，不带第二份 React。
+- 组件收到 `SessionPanelProps`（`TaskSummary` 为 `session`）：用工作台传入的 `react` 与 `ui` 控件，不带第二份 React。`readData` 得到 `{ panel: UiPanelDocument }`。
 - `compose(text)` 只把文本追加到当前会话草稿，由人检查后用原输入框发送；面板不直接执行，不覆盖已有草稿。`readData(id, signal?)` 读同一包的数据面板，绑定当前会话与查看权限。
 - 订阅、计时器与连接放在 `useEffect` 并返回清理函数；切换会话、离开页签或停用包会卸载组件。不在模块顶层建立资源：模块缓存留到页面关闭。
 - Host 只在认证的 `GET /link/api/ui-modules/:panelId/:sha256.mjs` 返回当前启用的版本（`no-store`）；旧摘要与停用的版本 404。客户端只从 Host 同源加载，不放宽 CSP。
 
 **上下文统计面板。** React 面板可显式声明 `context: true`，随 `.mjs` 入口一起计入执行摘要。已有安装增加此声明时需重新在 Mac 上确认。旧版 Host 会按严格清单校验拒绝不认识的字段。
 
-- 组件收到 `ContextPluginPanelProps<SessionContext>`，包含 `react`、共享控件 `ui`、工作台 `locale`、统计 `context`、`revealTurn(ref)` 和可选的 `revealTool(ref)`。工作台从当前设备获准查看的会话详情生成统计。空会话返回空统计，加载和会话切换由工作台显示读取状态。
+- 组件收到 `ContextPanelProps`（`SessionContext` 为 `context`），包含 `react`、共享控件 `ui`、工作台 `locale`、统计 `context`、`revealTurn(ref)` 和可选的 `revealTool(ref)`。工作台从当前设备获准查看的会话详情生成统计。空会话返回空统计，加载和会话切换由工作台显示读取状态。
 - `context.kind` 区分 Standard 请求记录与外部 Harness。Standard 的请求可带 `toolContributions`，分别列出本次输入里最大的工具结果和本次首次观测纳入的最大结果，每组最多 5 条。条目给出 UTF-8 字节数和纳入类型。能唯一对应原始工具行时，附上固定名称或工具类别和临时 `toolRef`。
 - `window` 与 `windows` 保留报告过的窗口占用、容量与来源。Claude 的完整组成和上一响应的用量各自保留，并归属原来的采样时刻。相邻两轮的来源、容量和上下文区段都可比较时，`windows` 才给出已用 token 的 `delta`。`events` 记录显式清空和观测到的压缩，未知数据留空。
 - `revealTurn(ref)` 定位统计中的用户回合，`revealTool(ref)` 展开必要的折叠并定位统计中的具体工具行。同一面板显示期间，仍在统计中的目标保留引用。面板关闭、会话切换、停用或卸载时引用失效。两种引用各自绑定目标类型。接口只提供有限统计、固定标签、回合序号和临时引用，模块仍以工作台的可信代码运行。

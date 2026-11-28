@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
@@ -195,5 +195,59 @@ describe('latch-plugin', () => {
     expect((await cli(repo, 'catalog')).code).toBe(0)
     const updated = JSON.parse(await readFile(join(repo, 'latch.catalog.json'), 'utf8'))
     expect(updated.plugins).toEqual([expect.objectContaining({ id: 'notes', version: '0.2.0' })])
+  })
+
+  it('checks and packs a page project with its sources, as adding the folder in Latch reads it', async () => {
+    const root = await scratch()
+    const project = join(root, 'release-check')
+    await cp(resolve('examples/release-check'), project, { recursive: true })
+    const manifest = JSON.parse(await readFile(join(project, 'latch-app.json'), 'utf8'))
+    await writeFile(join(project, 'package.json'), JSON.stringify({ name: 'latch-plugin-release-check', version: manifest.version }))
+    // Not a page source: stays out of the bundle, as the Host's walk of src/ leaves it out.
+    await writeFile(join(project, 'src/notes.md'), 'draft\n')
+
+    const checked = await cli(project, 'check')
+    expect(checked.code, checked.err).toBe(0)
+    expect(checked.out).not.toContain('执行摘要')
+    const revision = /修订 ([a-f0-9]{64})/u.exec(checked.out)![1]
+    const data = await scratch()
+    const read = await readExternalPlugin({ kind: 'local-folder', directory: project }, '', reader(data))
+    expect(read.revision).toBe(revision)
+    expect(read.bundle.files.map(file => file.path)).toEqual(['src/checklist.ts', 'src/index.tsx', 'src/style.css'])
+
+    expect((await cli(project, 'pack')).code).toBe(0)
+    const bytes = await readFile(join(project, `releases/release-check-${manifest.version}.latch-plugin.json`))
+    const packed = checkedBundleBytes(bytes)
+    expect(packed.revision).toBe(revision)
+    expect(packed.bundle.manifest).toMatchObject({ formatVersion: 2, id: 'release-check', apps: [{ entry: 'src/index.tsx' }] })
+  })
+
+  it('reports what a page project lacks: a second manifest, its entry, a link under src/, a format 1 declaration', async () => {
+    const root = await scratch()
+    const project = join(root, 'page')
+    await cp(resolve('examples/release-check'), project, { recursive: true })
+    const manifest = JSON.parse(await readFile(join(project, 'latch-app.json'), 'utf8'))
+
+    await writeFile(join(project, 'latch-plugin.json'), '{}')
+    expect((await cli(project, 'check')).err).toContain('只能有一个')
+    await rm(join(project, 'latch-plugin.json'))
+
+    await writeFile(
+      join(project, 'latch-app.json'),
+      JSON.stringify({ ...manifest, apps: [{ ...manifest.apps[0], entry: 'src/main.tsx' }] }),
+    )
+    const missing = await cli(project, 'check')
+    expect(missing.code).toBe(1)
+    expect(missing.err).toContain('缺少 src/main.tsx')
+    expect(missing.err).not.toContain('npm run build')
+
+    await writeFile(join(project, 'latch-app.json'), JSON.stringify({ ...manifest, formatVersion: 1 }))
+    expect((await cli(project, 'check')).code).toBe(1)
+
+    await writeFile(join(project, 'latch-app.json'), JSON.stringify(manifest))
+    await symlink(join(project, 'src/style.css'), join(project, 'src/linked.css'))
+    const linked = await cli(project, 'check')
+    expect(linked.code).toBe(1)
+    expect(linked.err).toContain('plugin-project-link')
   })
 })

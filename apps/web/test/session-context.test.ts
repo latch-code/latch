@@ -274,7 +274,7 @@ it('keeps older latest-request records and allows a session with no context meas
 
 async function renderContextPlugin(context: SessionContext) {
   const { default: Panel }: { default: React.ComponentType<ui.ContextPluginPanelProps<SessionContext>> } = await import(
-    new URL('../../../examples/context-insights/panel.mjs', import.meta.url).href
+    new URL('../../../examples/context-insights/lib/panel.mjs', import.meta.url).href
   )
   return renderToStaticMarkup(React.createElement(Panel, { react: React, ui, locale: 'zh-CN', context, revealTurn() {}, revealTool() {} }))
 }

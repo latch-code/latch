@@ -13,10 +13,8 @@ import {
   StatusPill,
   TextAreaField,
   TextField,
-  type ContextPluginPanelProps,
-  type PluginPanelProps,
 } from '@latch/ui'
-import type { SessionContext, TaskDetail, TaskSummary, UiPanelInfo } from '@latch/protocol'
+import type { ContextPanelProps, SessionPanelProps, TaskDetail, TaskSummary, UiPanelInfo } from '@latch/protocol'
 import { api, MessageError } from '../core/api.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useSessionContext } from '../panel/sessionContext.ts'
@@ -42,8 +40,10 @@ const COPY = defineCopy(
 
 const ui = { Button, Checkbox, TextField, TextAreaField, InlineNotice, StatusPill, Loading }
 const contextUi = { ...ui, IconButton, BarChart, LineChart, ShareBar, Meter }
-type ContextProps = ContextPluginPanelProps<SessionContext>
-type Panel = (props: PluginPanelProps<TaskSummary> | ContextProps) => ReactNode
+// The author types that @latch/plugin-sdk ships: rendering through them checks that the real React instance and controls
+// still fit what authors were promised.
+type ContextProps = ContextPanelProps
+type Panel = (props: SessionPanelProps | ContextProps) => ReactNode
 // Browsers retain failed ESM entries too. Keep the retry generation across component unmounts.
 const failedModules = new Map<string, number>()
 
@@ -170,7 +170,7 @@ export function ClientPluginPanel({
         compose={text => {
           if (mounted.current && canCompose && typeof text === 'string' && text.trim() && text.length <= 16_000) onCompose(text)
         }}
-        readData={(id, signal) => {
+        readData={(id, signal?: AbortSignal) => {
           if (!/^[a-zA-Z0-9_-]{1,64}$/u.test(id) || !lifetime.current || !mounted.current)
             return Promise.reject(new MessageError('面板已关闭。'))
           return api(`tasks/${encodeURIComponent(summary.id)}/ui-panels/${encodeURIComponent(`${panel.pluginId}:${id}`)}`, {

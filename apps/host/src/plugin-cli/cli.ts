@@ -67,7 +67,7 @@ function parse(argv: string[]): { positional: string[]; flags: Map<string, strin
 
 const text = (value: string | true | undefined) => (typeof value === 'string' ? value : undefined)
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
-const exists = (path: string) =>
+const exists = (path: string): Promise<boolean> =>
   stat(path).then(
     info => info.isFile(),
     () => false,
@@ -107,36 +107,48 @@ async function init(target: string | undefined, flags: Map<string, string | true
   return 0
 }
 
+const PLUGIN_MANIFEST = 'latch-plugin.json'
+const APP_MANIFEST = 'latch-app.json'
+
 /** Problems with friendly wording first, then everything the Host's reader refuses. No rule here is the CLI's own. */
 async function inspect(directory: string): Promise<{ problems: string[]; checked?: Checked; npmName?: string }> {
   const problems: string[] = []
-  if (await exists(join(directory, 'latch-app.json'))) problems.push('页面工程（latch-app.json）尚未支持命令行检查与打包')
+  const plugin = await exists(join(directory, PLUGIN_MANIFEST)),
+    app = await exists(join(directory, APP_MANIFEST))
+  if (plugin && app) return { problems: [`${PLUGIN_MANIFEST} 与 ${APP_MANIFEST} 只能有一个：插件包用前者，页面工程用后者`] }
+  const name = app ? APP_MANIFEST : PLUGIN_MANIFEST
   let value: unknown
   try {
-    value = await readJson(join(directory, 'latch-plugin.json'))
+    value = await readJson(join(directory, name))
   } catch (cause) {
     return { problems: [describe(cause)] }
   }
-  if (value === undefined) return { problems: [...problems, '缺少 latch-plugin.json'] }
+  if (value === undefined) return { problems: [`缺少 ${PLUGIN_MANIFEST}（页面工程为 ${APP_MANIFEST}）`] }
   const packed = typeof value === 'object' && value !== null && ('manifest' in value || 'bundle' in value)
+  if (packed && app) problems.push(`${APP_MANIFEST} 是页面声明，不能是导出的插件包`)
   const parsed = packed ? undefined : pluginManifestSchema.safeParse(value)
   if (parsed && !parsed.success)
-    for (const issue of parsed.error.issues) problems.push(`latch-plugin.json ${issue.path.join('.') || '(根)'}：${issue.message}`)
+    for (const issue of parsed.error.issues) problems.push(`${name} ${issue.path.join('.') || '(根)'}：${issue.message}`)
   const manifest = parsed?.success ? parsed.data : undefined
   if (manifest && !releaseVersionSchema.safeParse(manifest.version).success)
     problems.push(`version 必须是 SemVer 发行版本号，例如 1.2.3：${manifest.version}`)
+  // What the Host's reader requires of a page declaration; Latch builds the page from these sources itself.
+  const pages = manifest?.formatVersion === 2 ? (manifest.apps ?? []) : []
+  if (manifest && app && (manifest.formatVersion !== 2 || !pages.length || manifest.host.length || manifest.panels.length))
+    problems.push(`${APP_MANIFEST} 需要 formatVersion 2 与 apps，不能有 host 或 panels`)
   if (manifest) {
     const declared = [
       ...manifest.host.map(file => ({ file, built: true })),
       ...manifest.skills.map(skill => ({ file: skill.file, built: false })),
       ...manifest.panels.map(panel => ({ file: panel.entry, built: true })),
+      ...pages.map(page => ({ file: page.entry, built: false })),
     ]
     for (const { file, built } of declared)
       if (!(await exists(join(directory, file)))) problems.push(`缺少 ${file}${built ? '：先运行 npm run build' : ''}`)
   }
   const project = projectSchema.safeParse(await readJson(join(directory, 'package.json')).catch(() => undefined)).data
   if (manifest && project?.version !== undefined && project.version !== manifest.version)
-    problems.push(`package.json 的 version（${project.version}）与 latch-plugin.json 的 version（${manifest.version}）不同`)
+    problems.push(`package.json 的 version（${project.version}）与 ${name} 的 version（${manifest.version}）不同`)
   if (problems.length) return { problems }
   try {
     const checked = await readPluginProject(directory)

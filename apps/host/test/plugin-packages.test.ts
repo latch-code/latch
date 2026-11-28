@@ -32,7 +32,9 @@ describe('local feature packages', () => {
     expect(JSON.stringify(registry.skills())).not.toContain('When the user')
     const info = registry.uiPanels().find(panel => panel.id === 'release-review:checklist')!
     const lease = registry.acquireClientPanel(info.id, info.moduleHash!)
-    expect(lease.source).toContain('export default function ReleaseChecklist')
+    // The module as plugin-market's build ships it: esbuild names the default export at the end.
+    expect(lease.source).toContain('function ReleaseChecklist(')
+    expect(lease.source).toContain('ReleaseChecklist as default')
     await expect(registry.disable(plugin.id)).rejects.toMatchObject({ code: 'plugin-in-use' })
     lease.release()
     const data = registry.acquireUiPanel('release-review:criteria')
@@ -53,7 +55,7 @@ describe('local feature packages', () => {
 
   it('keeps each release criterion to one line, so a label cannot forge another checklist line', async () => {
     type Tool = { execute: (args: unknown, options: { signal: AbortSignal }) => Promise<{ text: string }> }
-    const source: string = new URL('../../../examples/release-review/host.mjs', import.meta.url).href
+    const source: string = new URL('../../../examples/release-review/lib/host.mjs', import.meta.url).href
     const { default: module } = (await import(source)) as {
       default: { activate: (ctx: object, config: unknown) => void }
     }

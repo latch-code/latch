@@ -46,7 +46,7 @@ const CHECKLIST = { name: '@example/checklist', id: 'registry-checklist', title:
 const CHECKLIST_METADATA = REGISTRY + CHECKLIST.name.replace('/', '%2f') + '/'
 const CONTEXT_ID = 'context-insights'
 const CONTEXT_TITLE = '上下文'
-const CONTEXT_VERSION = '1.2.0'
+const CONTEXT_VERSION = '1.2.1'
 const METADATA = REGISTRY + NAME.replace('/', '%2f') + '/'
 const LATEST = METADATA + 'latest'
 const officialRefs = OFFICIAL_PLUGIN_CATALOG_REPOSITORY + '.git/info/refs?service=git-upload-pack'
@@ -798,12 +798,12 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await disclosure.click()
       const files = detail.getByRole('button', { name: /^审阅文件/u })
       const sourceView = detail.locator('.creator-plugin-source')
-      await expect.poll(() => sourceView.getAttribute('data-path')).toBe('panel.mjs')
+      await expect.poll(() => sourceView.getAttribute('data-path')).toBe('lib/panel.mjs')
       await sourceView.locator('.syn-keyword').first().waitFor()
       const saved = await installed()
       const name = saved.name
-      const source = saved.bundle.files.find(file => file.path === 'panel.mjs')!.content
-      expect(source).toContain('export default')
+      const source = saved.bundle.files.find(file => file.path === 'lib/panel.mjs')!.content
+      expect(source).toContain('ContextInsights as default')
       expect(await sourceView.textContent()).toBe(source)
       expect(await files.count()).toBe(1)
       expect(saved).toMatchObject({ state: 'draft', enabled: false, catalog: { version: CONTEXT_VERSION } })
@@ -972,7 +972,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
   it('retries an official check from Installed and applies the reviewed GitHub update', async () => {
     const files = new Map<string, string>()
     const commit = 'a6'.repeat(20)
-    const remoteVersion = '1.2.1'
+    const remoteVersion = '1.2.2'
     let reachableGitHub = false
     let checks = 0
     const fetched = new Set<string>()
@@ -1328,7 +1328,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await capture('bundled-1440-light')
       expect(await gallery.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)).toBe(4)
       expect(await gallery.getByText('v1.0.0', { exact: true }).count()).toBe(1)
-      expect(await gallery.getByText('v1.0.1', { exact: true }).count()).toBe(2)
+      expect(await gallery.getByText('v1.0.1', { exact: true }).count()).toBe(1)
+      expect(await gallery.getByText('v1.0.2', { exact: true }).count()).toBe(1)
       await gallery.getByText(`v${CONTEXT_VERSION}`, { exact: true }).waitFor()
       expect(await gallery.getByText(/随附 v/u).count()).toBe(0)
       await bundledArtwork(gallery)
