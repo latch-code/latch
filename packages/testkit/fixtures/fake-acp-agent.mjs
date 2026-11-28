@@ -6,7 +6,7 @@
 // the model service a client pointed it at, as Codex (`providers/set`) would.
 // Process-wide behaviour comes from environment variables; each turn's behaviour from the prompt's first word.
 // Several processes may share FAKE_ACP_STATE (one per session), so every save merges into what is on disk.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -1873,6 +1873,25 @@ const scenarios = {
         { type: 'diff', path: '/w/b.txt', newText: 'b\n' },
       ],
     })
+    return END
+  },
+  // `sh <command>`: runs the first line of the input with /bin/sh in the session's folder, without the person's Git
+  // configuration, and reports it as a tool row that fails on a non-zero exit; for tests that need an agent's own work on
+  // disk, such as a commit in its worktree. Whatever the Host appends after that line (a member's brief) is not run.
+  sh: ({ input, session, say, tool }) => {
+    const command = input
+      .trim()
+      .split('\n')[0]
+      .replace(/^sh\s+/u, '')
+    tool({ toolCallId: 'call_sh', title: command, kind: 'execute', status: 'in_progress', rawInput: { command } })
+    const done = spawnSync('/bin/sh', ['-c', command], {
+      cwd: session.cwd,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: session.cwd, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    })
+    const out = `${done.stdout ?? ''}${done.stderr ?? ''}`.slice(0, 2000) || String(done.status)
+    tool({ toolCallId: 'call_sh', status: done.status === 0 ? 'completed' : 'failed', content: [text(out)] }, 'tool_call_update')
+    say(done.status === 0 ? 'ran' : `failed ${done.status}`)
     return END
   },
   // `shell-row <command>`: reports a shell command that ran, as a tool row, without running anything.

@@ -140,7 +140,7 @@ export interface TeamRouteDeps {
 interface Parts {
   itemRoutes: Pick<WorkItemRoutes, 'createItem' | 'startItem'>
   proposals: Pick<WorkProposalRoutes, 'acceptTodos' | 'isPrivate'>
-  changes?: Pick<ChangeRoutes, 'sessionTotals' | 'sessionFiles'>
+  changes?: Pick<ChangeRoutes, 'sessionTotals' | 'sessionFiles' | 'recording'>
 }
 
 const START = /^\/link\/api\/tasks\/([^/]+)\/team$/u
@@ -151,6 +151,11 @@ const SNAPSHOT_TEAMS = 32
 const POLL_MS = 500
 /** A member idle with no outcome on record and no reply: after this long its Harness is taken to have ended it unsaid. */
 const SILENT_END_MS = 60_000
+/**
+ * A member idle while its run's changes are still being put on record is read again, up to this long, so its changed
+ * files (越界, the handoff, the check before the return) are its whole turn's; past it, it ends with what is there.
+ */
+const RECORDING_WAIT_MS = 15_000
 /** A running member's tool calls are read for 「可能卡住」 at most this often. */
 const STUCK_LOOK_MS = 30_000
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
@@ -384,6 +389,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   /** Teams whose return is on record in this process; a later try writes no second line. */
   const returnAudited = new Set<string>()
   const logged = new Set<string>()
+  /** Members seen idle while their changes were still being recorded, since when. */
+  const recordingSince = new Map<string, number>()
   /** Running members' latest tool calls of this turn, with when they were read. */
   const toolLooks = new Map<string, { at: number; tools: Parameters<typeof stuckOf>[1] }>()
   let timer: ReturnType<typeof setInterval> | undefined
@@ -485,6 +492,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const summary = await hub.summary(sessionId).catch(() => undefined)
     if (!summary) return (await gone(sessionId)) ? { state: 'unknown', endedAt: at } : undefined
     let state = observed(summary, deps.questions(sessionId))
+    // At work again: a wait for its last turn's changes, if any, is over.
+    if (state === 'running' || state === 'waiting') recordingSince.delete(member.itemId)
     if (state === 'running') {
       const stuck = await stuckNow(member, summary)
       return state === member.state && stuck === member.stuck ? undefined : { state, ...(stuck ? { stuck } : {}) }
@@ -492,6 +501,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     toolLooks.delete(member.itemId)
     if (state === 'waiting') return state === member.state && !member.stuck ? undefined : { state }
     if (deps.queued(sessionId) > 0) return member.state === 'running' ? undefined : { state: 'running' }
+    if (parts.changes?.recording(sessionId)) {
+      const since = recordingSince.get(member.itemId) ?? context.now()
+      recordingSince.set(member.itemId, since)
+      if (context.now() - since < RECORDING_WAIT_MS) return undefined
+    }
+    recordingSince.delete(member.itemId)
     const detail = await hub.detail(sessionId).catch(() => undefined)
     if (!detail) return undefined
     // A later round: only what follows its own message counts; before that message is on record, the earlier round's

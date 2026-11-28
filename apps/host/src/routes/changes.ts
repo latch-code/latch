@@ -123,6 +123,8 @@ export type ChangeRoutes = RouteModule & {
    * result cards and 资料库; undefined when the record cannot say. The caller has checked the device may see them.
    */
   sessionFiles(sessionId: string): Promise<ChangedFile[] | undefined>
+  /** A run of the session is open or its changes are still being put on record: its turn's files are not all there yet. */
+  recording(sessionId: string): boolean
   /**
    * Whether one of the session's own settled turns changed files and is not undone, as the changes record says once
    * the latest settled run is on it: what lets a session in a shared folder hold its work on the board. False when the
@@ -553,5 +555,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     }
   }
 
-  return { route, features: () => ({ changes: true }), edits, sessionFiles, changed, sessionTotals }
+  const recording = (sessionId: string) => open.has(sessionId) || settling.has(sessionId)
+
+  return { route, features: () => ({ changes: true }), edits, sessionFiles, recording, changed, sessionTotals }
 }
