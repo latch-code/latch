@@ -154,6 +154,8 @@ import {
   type TaskStatus,
   type TaskSummary,
   type UnusableProvider,
+  type ModelServiceOfferInfo,
+  type ModelServiceOffersResponse,
   type WorkspaceInfo,
   type ListenerClass,
   type TokenUsage,
@@ -429,6 +431,7 @@ import {
   usableKey,
   type ModelListInput,
 } from './providers.ts'
+import { OfferStates, type OfferReading } from './model-service-offers.ts'
 import { createDemoPlugin } from './plugins/providers/demo/index.ts'
 import { createToolsPlugin } from './plugins/tools/safe-tools/index.ts'
 import { standardHarnessDriver } from './plugins/standard/index.ts'
@@ -765,8 +768,12 @@ const providerCreateSchema = z.object({
   defaultModel: modelId,
   enabled: z.boolean().optional(),
   confirmOrigin: z.boolean().optional(),
+  /** Adds the service a plugin offers: the address and protocol must be what the offer says now. */
+  offer: z.strictObject({ pluginId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u), id: z.string().regex(PROVIDER_ID) }).optional(),
 })
 const providerUpdateSchema = z.object({
+  /** Set only by the Host, when the service is added from an offer. */
+  offer: z.never().optional(),
   name: z.string().trim().min(1).max(80).optional(),
   kind: providerKind.optional(),
   baseURL: httpURL.optional(),
@@ -1384,6 +1391,7 @@ function guardDataDir(plugin: HarnessPlugin, dataDir: string, workspace: string)
         registerProvider: provider => ctx.registerProvider(provider),
         registerHarness: driver => ctx.registerHarness(driver),
         registerTransport: driver => ctx.registerTransport(driver),
+        registerModelService: offer => ctx.registerModelService(offer),
         registerUiPanel: panel => ctx.registerUiPanel(panel),
         registerClientPanel: panel => ctx.registerClientPanel(panel),
         registerSkill: skill => ctx.registerSkill(skill),
@@ -1715,6 +1723,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const lifecycle = new HostLifecycle(instanceId, now)
     const registry = new PluginRegistry()
     startupCleanup.push(() => registry.close())
+    // What each plugin's model service offer says now; a change reaches clients like any other catalog change.
+    // Clients are told only once the Host serves them: a reading during startup lands before the snapshot exists.
+    let offersPublished = false
+    const offerStates = new OfferStates(
+      () => registry.modelServices(),
+      () => {
+        if (offersPublished) refresh()
+      },
+    )
+    startupCleanup.push(() => offerStates.close())
     /**
      * The Host's read of DeepSeek Harness's DeepSeek balance with that CLI's own key (`cli-quota.ts`), for a definition
      * that still is the preset's own when asked. On record before the key leaves; a failed audit sends nothing.
@@ -5876,10 +5894,52 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      */
     function unusableReason(record: ProviderRecord): UnusableProvider['reason'] | undefined {
       if (!isProviderKind(record.kind)) return 'unsupported'
+      const offer = offerReason(record)
+      if (offer) return offer
       const destination = recordDestination(record)
       if (destination === 'unconfirmed') return 'origin-unconfirmed'
       if (destination === 'preset' && !usableKey(record)) return 'key-missing'
       return undefined
+    }
+
+    /**
+     * A service added from a plugin's offer is used only while the offer runs at exactly the saved address: its plugin
+     * enabled, the offer still registered, and its last reading `running` there. Anything else sends nothing, so a key
+     * never reaches a port the offer no longer reports.
+     */
+    function offerReason(record: ProviderRecord): 'offer-stopped' | 'offer-moved' | undefined {
+      if (!record.offer) return undefined
+      const { pluginId, id } = record.offer
+      if (!offerStates.find(pluginId, id)) return 'offer-stopped'
+      const reading = offerStates.cached(pluginId, id)
+      // Not read since its plugin started: read it now, and hold the service back until then.
+      if (!reading) void offerStates.refresh()
+      if (reading?.state !== 'running' || offerStates.find(pluginId, id)?.offer.kind !== record.kind) return 'offer-stopped'
+      return reading.baseURL === record.baseURL ? undefined : 'offer-moved'
+    }
+
+    /** Reads the offer now (not from the cache) and refuses unless it runs at `baseURL` with `kind`. */
+    async function liveOffer(ref: { pluginId: string; id: string }, expected: { kind?: string; baseURL: string }): Promise<OfferReading> {
+      const item = offerStates.find(ref.pluginId, ref.id)
+      const reading = item ? await offerStates.read(item) : undefined
+      if (
+        !item
+        || reading?.state !== 'running'
+        || reading.baseURL !== expected.baseURL
+        || (expected.kind !== undefined && item.offer.kind !== expected.kind)
+      )
+        throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务已停止或换了地址，请重新打开 设置 › 模型 再试。')
+      return reading
+    }
+
+    function offerTaken(ref: { pluginId: string; id: string }): boolean {
+      return effectiveProviders().some(record => record.offer?.pluginId === ref.pluginId && record.offer.id === ref.id)
+    }
+
+    /** A saved key goes to a linked service only while its offer runs at the saved address. */
+    function assertOfferUsable(record: ProviderRecord): void {
+      if (offerReason(record))
+        throw new AppError(409, 'provider-offer-changed', '插件提供的模型服务没有在运行，或它的地址变了，请在 设置 › 模型 里更新。')
     }
 
     /**
@@ -12764,6 +12824,37 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { configured: true })
         return true
       }
+      if (path === '/link/api/model-service-offers' && method === 'GET') {
+        requireScope(caller, 'admin')
+        await offerStates.refresh()
+        recheck(caller, 'admin')
+        const offers: ModelServiceOfferInfo[] = offerStates
+          .list()
+          .flatMap(({ item, reading }) => {
+            const linked = effectiveProviders().find(
+              record => record.offer?.pluginId === item.pluginId && record.offer.id === item.offer.id,
+            )
+            const running = reading?.state === 'running' && reading.baseURL !== undefined
+            return [
+              {
+                pluginId: item.pluginId,
+                pluginName: item.pluginName,
+                id: item.offer.id,
+                name: item.offer.name,
+                kind: item.offer.kind,
+                requiresKey: item.offer.requiresKey !== false,
+                ...(item.offer.help ? { help: item.offer.help } : {}),
+                state: reading?.state ?? 'stopped',
+                ...(running ? { baseURL: reading.baseURL } : {}),
+                ...(linked ? { providerId: linked.id } : {}),
+                ...(linked && running && linked.baseURL !== reading.baseURL ? { moved: true as const } : {}),
+              },
+            ]
+          })
+          .slice(0, 64)
+        json(res, { offers } satisfies ModelServiceOffersResponse)
+        return true
+      }
       if (path === '/link/api/providers' && method === 'GET') {
         requireScope(caller, 'admin')
         json(res, {
@@ -12819,9 +12910,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return true
         }
         if (requestId) config.requireProviderAdditionRoom()
+        const offer = input.offer
+        if (offer) {
+          // Only on this computer, where the offer runs; its address is confirmed here like any other.
+          requireLocal(caller)
+          if (offerTaken(offer)) throw new AppError(409, 'provider-offer-added', '这个插件提供的模型服务已经添加过了。')
+          await liveOffer(offer, { kind: input.kind, baseURL: input.baseURL })
+        }
         const id = input.id ?? newProviderId(input.presetId ?? input.name)
         if (idTaken(id)) throw new AppError(409, 'provider-exists', `标识 ${id} 已被占用`)
-        const plan = await planDestination(input.baseURL, { key: Boolean(apiKey), confirm: input.confirmOrigin === true })
+        const plan = await planDestination(input.baseURL, {
+          key: Boolean(apiKey),
+          confirm: input.confirmOrigin === true || offer !== undefined,
+        })
         await holdPresetKey(caller, input.baseURL, Boolean(apiKey))
         const stepup = confirmsDestination(plan)
           ? await confirmDestination(req, caller, plan, {
@@ -12836,6 +12937,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (replayed) return settleProviderAddition(caller, replayed)
           if (requestId) config.requireProviderAdditionRoom()
           if (idTaken(id)) throw new AppError(409, 'provider-exists', `标识 ${id} 已被占用`)
+          if (offer) {
+            // Once more after the confirmation: what was confirmed must still be where the offer listens.
+            if (offerTaken(offer)) throw new AppError(409, 'provider-offer-added', '这个插件提供的模型服务已经添加过了。')
+            await liveOffer(offer, { kind: input.kind, baseURL: input.baseURL })
+          }
           const next: ProviderRecord = {
             id,
             name: input.name,
@@ -12848,6 +12954,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             models: withModel(input.models, input.defaultModel),
             ...(input.modelCapabilities ? { modelCapabilities: input.modelCapabilities } : {}),
             defaultModel: input.defaultModel,
+            ...(offer ? { offer: { pluginId: offer.pluginId, id: offer.id } } : {}),
           }
           const addition =
             requestId && inputHash
@@ -12896,6 +13003,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!record) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
           const { kind } = record
           if (!isProviderKind(kind)) throw providerUnsupported(record)
+          assertOfferUsable(record)
           // A saved provider's own key goes along, so only to a confirmed or preset address.
           json(
             res,
@@ -12913,6 +13021,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!current || (pluginInfo(id) && pluginInfo(id)?.managed !== 'provider'))
             throw new AppError(404, 'provider-not-found', '找不到该模型服务')
           if (!isProviderKind(current.kind)) throw providerUnsupported(current)
+          // A service added from an offer keeps the offer's protocol, and moves only to where the offer listens now.
+          const checkOffer = async (record: ProviderRecord) => {
+            if (!record.offer) return
+            if (input.kind !== undefined && input.kind !== record.kind)
+              throw new AppError(409, 'provider-offer-owned', '插件提供的模型服务不能改协议。')
+            if (input.baseURL !== undefined && input.baseURL !== record.baseURL)
+              await liveOffer(record.offer, { baseURL: input.baseURL }).catch(() => {
+                throw new AppError(409, 'provider-offer-owned', '插件提供的模型服务只能改到它现在的地址。')
+              })
+          }
+          await checkOffer(current)
           const newKey = typeof input.apiKey === 'string' && input.apiKey ? input.apiKey : undefined
           if (newKey) requireKeyEntry(caller)
           const confirming = input.confirmOrigin === true
@@ -12940,6 +13059,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               throw new AppError(404, 'provider-not-found', '找不到该模型服务')
             if (!isProviderKind(before.kind)) throw providerUnsupported(before)
             checkTarget(before)
+            await checkOffer(before)
             if (newKey) recheck(caller, 'secrets')
             const baseURL = input.baseURL ?? before.baseURL
             const scope = keyScopeOf(baseURL)
@@ -13069,6 +13189,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const record = effectiveProvider(input.providerId)
           if (!record) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
           if (record.apiKey) {
+            assertOfferUsable(record)
             if (!keyBoundTo(record, input.baseURL))
               throw new AppError(409, 'key-origin-mismatch', '已保存的密钥只能发往保存时的地址，请重新输入密钥')
             apiKey = usableKey(record)
@@ -14741,6 +14862,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         void handle(req, res, listener).catch(error => fail(res, error, listener))
       },
     })
+    // Once every plugin is mounted: a saved service of an offer is usable from the start rather than after the first tick.
+    await offerStates.refresh()
+    offersPublished = true
+    offerStates.start()
     await nativeRoutes.start({ handle, fail, cleanup: dispose => startupCleanup.push(dispose) })
     const started = listeners
     startupCleanup.push(() => started.close())
@@ -14841,6 +14966,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             () => agentProbes.close(),
             () => harnessHub.close(),
             () => modelGateway.close(),
+            () => offerStates.close(),
             // Lines of requests that ended as the Host stops are written before it is gone.
             () => usageLedger.flushed(),
             () => turnLog.flushed(),

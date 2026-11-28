@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { KeyRound, ListRestart } from 'lucide-react'
-import { type AppSnapshot, type ProviderPreset, type ProviderSettings } from '@latch/protocol'
+import {
+  type AppSnapshot,
+  type ModelServiceOfferInfo,
+  type ModelServiceOffersResponse,
+  type ProviderPreset,
+  type ProviderSettings,
+} from '@latch/protocol'
 import { Button, DemoMark, Dialog, InlineNotice, Menu, EditGlyph, PlusGlyph, TrashGlyph } from '@latch/ui'
 import { deferredComponent } from '../components/DeferredContent.tsx'
 import { ProviderTile } from '../components/BrandTile.tsx'
@@ -76,6 +82,13 @@ const COPY = defineCopy(
     actions: (name: string) => `${name} 的操作`,
     keySentTo: (address: string) => `密钥只发往 ${address}`,
     confirmRemove: (name: string) => `移除「${name}」？`,
+    offers: '插件提供',
+    running: '运行中',
+    notRunning: '未运行',
+    moved: '地址变了',
+    add: '添加',
+    updateAddress: '更新地址',
+    addOffer: (name: string) => `添加 ${name}`,
   },
   {
     details: 'Service details',
@@ -117,6 +130,13 @@ const COPY = defineCopy(
     actions: (name: string) => `Actions for ${name}`,
     keySentTo: (address: string) => `The key goes only to ${address}`,
     confirmRemove: (name: string) => `Remove “${name}”?`,
+    offers: 'From plugins',
+    running: 'Running',
+    notRunning: 'Not running',
+    moved: 'Address changed',
+    add: 'Add',
+    updateAddress: 'Update address',
+    addOffer: (name: string) => `Add ${name}`,
   },
 )
 
@@ -195,6 +215,17 @@ function useServiceHealth(
   }
 }
 
+/** What a saved service's plugin offer says now: undefined for a service that is not linked, or one usable as saved. */
+function offerProblem(
+  provider: ProviderSettings,
+  offers: readonly ModelServiceOfferInfo[] | undefined,
+): { kind: 'stopped' } | { kind: 'moved'; offer: ModelServiceOfferInfo } | undefined {
+  if (!provider.offer || offers === undefined) return undefined
+  const offer = offers.find(item => item.pluginId === provider.offer!.pluginId && item.id === provider.offer!.id)
+  if (offer?.state !== 'running' || !offer.baseURL) return { kind: 'stopped' }
+  return offer.baseURL === provider.baseURL ? undefined : { kind: 'moved', offer }
+}
+
 /** The state at a service's end: quiet while it works, a red word with the way out when it does not. */
 function ServiceStatus({
   provider,
@@ -251,6 +282,35 @@ function ServiceStatus({
   }
 }
 
+/** A linked service whose offer does not run where it was saved: 未运行, or 地址变了 with 更新地址. */
+function OfferStatus({
+  problem,
+  blocked,
+  onFollow,
+}: {
+  problem: ReturnType<typeof offerProblem>
+  blocked: string | undefined
+  onFollow: (offer: ModelServiceOfferInfo) => void
+}) {
+  if (!problem) return null
+  if (problem.kind === 'stopped')
+    return (
+      <span className="service-status" data-tone="warn">
+        {COPY.notRunning}
+      </span>
+    )
+  return (
+    <>
+      <span className="service-status" data-tone="warn" title={problem.offer.baseURL}>
+        {COPY.moved}
+      </span>
+      <Button variant="outline" disabled={blocked !== undefined} tooltip={blocked} onClick={() => onFollow(problem.offer)}>
+        {COPY.updateAddress}
+      </Button>
+    </>
+  )
+}
+
 export function ProvidersSection({
   snapshot,
   access,
@@ -277,6 +337,23 @@ export function ProvidersSection({
   const [addCommitting, setAddCommitting] = useState(false)
   const [keyFor, setKeyFor] = useState<SupportedProvider | null>(null)
   const [removing, setRemoving] = useState<ProviderSettings | null>(null)
+  const [offers, setOffers] = useState<ModelServiceOfferInfo[] | undefined>(undefined)
+  const [addingOffer, setAddingOffer] = useState<ModelServiceOfferInfo | null>(null)
+  // 更新地址 of a service with a key: the key is bound to the old address, so it is typed again with the move.
+  const [moving, setMoving] = useState<{ provider: SupportedProvider; baseURL: string } | null>(null)
+  const [moveError, setMoveError] = useState('')
+  // 「插件提供」 is listed on this Mac only; any device with 管理 reads the offers for its linked services' state.
+  const offersHere = access.local && access.admin
+  const loadOffers = useCallback(async () => {
+    if (!access.admin) return
+    try {
+      const next = await api<ModelServiceOffersResponse>('model-service-offers')
+      if (mounted.current) setOffers(next.offers)
+    } catch {
+      // The list is an extra on this page: without it, the services still show as saved.
+      if (mounted.current) setOffers(current => current ?? [])
+    }
+  }, [access.admin])
   const reading = useRef<AbortController | undefined>(undefined)
   const mounted = useRef(false)
   const load = useCallback(async () => {
@@ -316,18 +393,30 @@ export function ProvidersSection({
     const unsubscribe = reads.subscribeProviderChanges(() => {
       setReadConfig(false)
       void load()
+      void loadOffers()
     })
     void load()
+    void loadOffers()
     return () => {
       unsubscribe()
       mounted.current = false
       reading.current?.abort()
     }
-  }, [load, reads])
-  const { health, recheck, report } = useServiceHealth(
-    (readConfig ? data?.providers : undefined) ?? EMPTY_PROVIDERS,
-    data?.presets ?? EMPTY_PRESETS,
+  }, [load, loadOffers, reads])
+  // The Host tells every client when a linked service starts, stops or moves: which services are usable changes with it.
+  const usable = JSON.stringify([snapshot.catalog?.providers.map(provider => provider.id), snapshot.catalog?.unusableProviders])
+  useEffect(() => {
+    void loadOffers()
+  }, [usable, loadOffers])
+  // A linked service is checked only once the offers are read and it runs where it was saved: the Host refuses otherwise.
+  const checkable = useMemo(
+    () =>
+      readConfig
+        ? data?.providers.filter(provider => !provider.offer || (offers !== undefined && !offerProblem(provider, offers)))
+        : undefined,
+    [readConfig, data, offers],
   )
+  const { health, recheck, report } = useServiceHealth(checkable ?? EMPTY_PROVIDERS, data?.presets ?? EMPTY_PRESETS)
 
   const abilities = providerAbilities(access, hostView(snapshot)?.presence)
   const computer = computerName(snapshot.hostName)
@@ -357,7 +446,28 @@ export function ProvidersSection({
     setTargetError('')
     reads.providersChanged()
     onChanged()
+    void loadOffers()
   }
+  const moveTo = async (provider: SupportedProvider, baseURL: string, apiKey?: string): Promise<string> => {
+    try {
+      await updateProvider(provider, { baseURL, ...(apiKey ? { apiKey } : {}), ...(abilities.confirm ? { confirmOrigin: true } : {}) })
+      recheck(provider.id)
+      changed()
+      return ''
+    } catch (cause) {
+      onTargetError(cause)
+      return inlineError(cause)
+    }
+  }
+  const followOffer = (provider: SupportedProvider, offer: ModelServiceOfferInfo) => {
+    if (!offer.baseURL) return
+    setMoveError('')
+    if (provider.hasKey || offer.requiresKey) setMoving({ provider, baseURL: offer.baseURL })
+    else void moveTo(provider, offer.baseURL).then(setMoveError)
+  }
+  const pluginName = (provider: ProviderSettings) =>
+    provider.offer && (offers?.find(item => item.pluginId === provider.offer!.pluginId)?.pluginName ?? provider.offer.pluginId)
+  const newOffers = offers?.filter(offer => !offer.providerId) ?? []
   const saved = (provider: ProviderSettings) => {
     recheck(provider.id)
     changed()
@@ -370,7 +480,9 @@ export function ProvidersSection({
     setAdding({ preset: null })
   }
   const closeAdd = () => {
-    if (!addCommitting) setAdding(null)
+    if (addCommitting) return
+    setAdding(null)
+    setAddingOffer(null)
   }
   const notice: ReactNode = error ? (
     <InlineNotice tone="error" action={<Button onClick={() => void load()}>{COPY.retry}</Button>}>
@@ -400,6 +512,7 @@ export function ProvidersSection({
   const main = (
     <>
       {conflict}
+      {moveError && <InlineNotice tone="error">{moveError}</InlineNotice>}
       <SettingsGroup
         title={COPY.title}
         meta={
@@ -432,6 +545,7 @@ export function ProvidersSection({
                       <span className="settings-row-note">{COPY.local}</span>
                     )}
                     {defaultProvider === provider.id && <span className="settings-row-note">{COPY.default}</span>}
+                    {pluginName(provider) && <span className="settings-row-note">{pluginName(provider)}</span>}
                   </span>
                 }
                 description={COPY.models(providerKindLabels[provider.kind], provider.models.length)}
@@ -441,16 +555,24 @@ export function ProvidersSection({
                 trailing={
                   <>
                     <HealthLine health={provider.health} />
-                    <ServiceStatus
-                      provider={provider}
-                      presets={data.presets}
-                      health={health[provider.id]}
-                      computer={computer}
-                      keyBlocked={keyBlocked}
-                      onUpdateKey={() => {
-                        setKeyFor(provider)
-                      }}
+                    <OfferStatus
+                      problem={provider.enabled ? offerProblem(provider, offers) : undefined}
+                      blocked={targetBlocked}
+                      onFollow={offer => followOffer(provider, offer)}
                     />
+                    {/* Nothing is sent while its offer is stopped or elsewhere: an earlier check says nothing now. */}
+                    {!(provider.enabled && offerProblem(provider, offers)) && (
+                      <ServiceStatus
+                        provider={provider}
+                        presets={data.presets}
+                        health={health[provider.id]}
+                        computer={computer}
+                        keyBlocked={keyBlocked}
+                        onUpdateKey={() => {
+                          setKeyFor(provider)
+                        }}
+                      />
+                    )}
                     <Menu
                       label={COPY.actions(provider.name)}
                       align="end"
@@ -528,6 +650,43 @@ export function ProvidersSection({
           )
         )}
       </SettingsGroup>
+      {offersHere && newOffers.length > 0 && (
+        <SettingsGroup title={COPY.offers}>
+          {newOffers.map(offer => (
+            <SettingsRow
+              key={`${offer.pluginId}:${offer.id}`}
+              className="provider-row is-static"
+              leading={<ProviderTile provider={{ id: offer.id, kind: 'plugin' }} size={24} />}
+              title={
+                <span className="settings-row-name">
+                  {offer.name}
+                  <span className="settings-row-note">{offer.pluginName}</span>
+                </span>
+              }
+              description={providerKindLabels[offer.kind]}
+              trailing={
+                <>
+                  <span
+                    className="service-status"
+                    data-tone={offer.state === 'running' ? undefined : 'warn'}
+                    title={offer.state === 'running' ? offer.baseURL : offer.help}>
+                    {offer.state === 'running' ? COPY.running : COPY.notRunning}
+                  </span>
+                  <Button
+                    variant="outline"
+                    aria-label={COPY.addOffer(offer.name)}
+                    disabled={!data || offer.state !== 'running'}
+                    onClick={() => {
+                      setAddingOffer(offer)
+                    }}>
+                    {COPY.add}
+                  </Button>
+                </>
+              }
+            />
+          ))}
+        </SettingsGroup>
+      )}
       {external.length > 0 && (
         <SettingsGroup title={COPY.other}>
           {external.map(provider => (
@@ -552,12 +711,12 @@ export function ProvidersSection({
       )}
       {snapshot.catalog && <ModelVisibilitySettings catalog={snapshot.catalog} />}
       <Dialog
-        open={adding !== null && !!data}
+        open={(adding !== null || addingOffer !== null) && !!data}
         size="lg"
-        title={SERVICE_FORM.title}
+        title={addingOffer ? COPY.addOffer(addingOffer.name) : SERVICE_FORM.title}
         onClose={closeAdd}
         footer={
-          adding?.preset ? (
+          adding?.preset || addingOffer ? (
             <div ref={setSheetFooter} className="provider-sheet-footer" />
           ) : (
             <Button size="md" onClick={closeAdd}>
@@ -565,9 +724,10 @@ export function ProvidersSection({
             </Button>
           )
         }>
-        {data && adding && (
+        {data && (adding || addingOffer) && (
           <ProviderAddContent
-            preset={adding.preset}
+            preset={addingOffer ? null : (adding?.preset ?? null)}
+            {...(addingOffer ? { offer: addingOffer } : {})}
             data={data}
             abilities={abilities}
             computer={computer}
@@ -577,6 +737,7 @@ export function ProvidersSection({
             onConfirmed={changed}
             onSaved={() => {
               setAdding(null)
+              setAddingOffer(null)
               changed()
             }}
             onCancel={closeAdd}
@@ -610,6 +771,25 @@ export function ProvidersSection({
         }}
         onClose={() => {
           setKeyFor(null)
+        }}
+      />
+      <FieldDialog
+        open={moving !== null}
+        title={COPY.updateAddress}
+        subtitle={moving && keyScopeOf(moving.baseURL) ? COPY.keySentTo(shownAddress(keyScopeOf(moving.baseURL)!)) : undefined}
+        label={SERVICE_FORM.key}
+        type="password"
+        placeholder={COPY.enterKey}
+        hint={PROVIDER_COPY.keyHeld.label}
+        confirmLabel={abilities.confirm ? COPY.saveTouchID : COPY.save}
+        onSubmit={async value => {
+          if (!moving) return ''
+          const text = await moveTo(moving.provider, moving.baseURL, value)
+          if (!text) setMoving(null)
+          return text
+        }}
+        onClose={() => {
+          setMoving(null)
         }}
       />
       {removing && (

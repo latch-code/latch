@@ -2,7 +2,7 @@
 import type { HarnessDriver } from './harness.ts'
 import type { TransportDriver } from './transports.ts'
 export type * from './transports.ts'
-import type { ModelCapabilities, TaskSummary, TurnSpend, UiPanelDocument, UiPanelInfo } from '@latch/protocol/types'
+import type { ModelCapabilities, ProviderKind, TaskSummary, TurnSpend, UiPanelDocument, UiPanelInfo } from '@latch/protocol/types'
 
 export type { PluginInfo } from '@latch/protocol/types'
 
@@ -160,8 +160,26 @@ export interface ModelProvider {
     run?: { sessionId: string; runId: string }
   }): AsyncIterable<ModelDelta>
 }
+/**
+ * A model service on this computer that a plugin runs or finds, offered to the person to add under 设置 › 模型. The
+ * person adds it as an ordinary saved service and confirms its address once; the plugin never sees the key. Only
+ * `http://127.0.0.1:<port>` or `http://[::1]:<port>` endpoints are accepted. One offer speaks one protocol.
+ */
+export interface ModelServiceOffer {
+  /** Local to the plugin; same shape as a saved service's ID (`/^[a-z0-9][a-z0-9_-]{0,47}$/`). */
+  id: string
+  name: string
+  kind: ProviderKind
+  /** Default true. */
+  requiresKey?: boolean
+  /** Shown while it is not running: what the person does to start it. Plain text, at most 240 characters. */
+  help?: string
+  /** Where it listens now, e.g. `http://127.0.0.1:8080/v1`. Undefined: not running. Called with a 2 s deadline. */
+  endpoint(context: { signal: AbortSignal }): Promise<string | undefined> | string | undefined
+}
 export interface PluginContext {
   registerProvider(provider: ModelProvider): void
+  registerModelService(offer: ModelServiceOffer): void
   registerTool(tool: ToolDefinition): void
   registerHarness(driver: HarnessDriver): void
   registerTransport(driver: TransportDriver): void

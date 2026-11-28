@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Context, type Fiber } from 'cordis'
-import type { PluginInfo, SkillInfo, UiPanelInfo } from '@latch/protocol'
+import { PROVIDER_KINDS, type PluginInfo, type SkillInfo, type UiPanelInfo } from '@latch/protocol'
 import {
   AppError,
   type HarnessDriver,
@@ -8,6 +8,7 @@ import {
   type HarnessLease,
   type HarnessPlugin,
   type ModelProvider,
+  type ModelServiceOffer,
   type PluginContext,
   type RuntimeRegistry,
   type ToolDefinition,
@@ -32,6 +33,23 @@ const skillSchema = z
   })
   .strict()
 
+const modelServiceSchema = z.strictObject({
+  id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u),
+  name: z.string().trim().min(1).max(80),
+  kind: z.enum(PROVIDER_KINDS),
+  requiresKey: z.boolean().optional(),
+  help: z.string().max(240).optional(),
+  endpoint: z.custom<ModelServiceOffer['endpoint']>(value => typeof value === 'function'),
+})
+
+/** A model service offer with the plugin that registered it, as the Host reads it. */
+export interface RegisteredModelService {
+  pluginId: string
+  pluginName: string
+  enabled: boolean
+  offer: Readonly<ModelServiceOffer>
+}
+
 interface Entry {
   revision?: string
   activation: string
@@ -50,6 +68,7 @@ interface Entry {
   panels: UiPanelDefinition[]
   clientPanels: Array<ClientPanelDefinition & { hash: string }>
   skills: SkillDefinition[]
+  modelServices: Array<Readonly<ModelServiceOffer>>
   disposers: Array<() => void | Promise<void>>
   cleanupFailures: unknown[]
   fiber?: Fiber
@@ -120,6 +139,7 @@ export class PluginRegistry implements RuntimeRegistry {
       panels: [],
       clientPanels: [],
       skills: [],
+      modelServices: [],
       disposers: [],
       cleanupFailures: [],
     }
@@ -246,6 +266,15 @@ export class PluginRegistry implements RuntimeRegistry {
             if (entry.skills.some(item => item.id === checked.id)) throw new AppError(409, 'skill-exists', '技能标识重复。')
             entry.skills.push(checked)
           },
+          registerModelService: offer => {
+            ctx.fiber.assertActive()
+            const { endpoint, ...checked } = modelServiceSchema.parse(offer)
+            if (entry.modelServices.some(item => item.id === checked.id))
+              throw new AppError(409, 'model-service-exists', '模型服务标识重复。')
+            entry.modelServices.push(
+              Object.freeze({ ...checked, endpoint: (context: { signal: AbortSignal }) => endpoint.call(offer, context) }),
+            )
+          },
           onDispose: disposer => {
             ctx.fiber.assertActive()
             entry.disposers.push(disposer)
@@ -323,6 +352,7 @@ export class PluginRegistry implements RuntimeRegistry {
     entry.panels = []
     entry.clientPanels = []
     entry.skills = []
+    entry.modelServices = []
     const disposers = entry.disposers.splice(0).reverse()
     for (const dispose of disposers) {
       try {
@@ -469,6 +499,13 @@ export class PluginRegistry implements RuntimeRegistry {
       )
   }
 
+  /** Model service offers with their owner; a disabled plugin has none. The Host reads `endpoint`; nothing here calls it. */
+  modelServices(): RegisteredModelService[] {
+    return [...this.entries.values()].flatMap(entry =>
+      entry.modelServices.map(offer => ({ pluginId: entry.plugin.id, pluginName: entry.plugin.name, enabled: entry.enabled, offer })),
+    )
+  }
+
   private panelInfo(entry: Entry, panel: UiPanelDefinition | (ClientPanelDefinition & { hash: string })): UiPanelInfo {
     return {
       id: `${entry.plugin.id}:${panel.id}`,
@@ -528,6 +565,7 @@ export class PluginRegistry implements RuntimeRegistry {
         ...e.panels.map(panel => `${panel.listed === false ? 'data' : 'ui'}:${panel.id}`),
         ...e.clientPanels.flatMap(panel => [`ui:${panel.id}`, ...(panel.context ? [`ui-context:${panel.id}`] : [])]),
         ...e.skills.map(skill => `skill:${skill.id}`),
+        ...e.modelServices.map(offer => `model-service:${offer.id}`),
       ],
       ...(e.managed ? { managed: e.managed } : {}),
     }))

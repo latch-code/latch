@@ -139,6 +139,7 @@ async function activate(plugin: HarnessPlugin): Promise<HarnessDriver> {
     registerClientPanel: () => {},
     registerSkill: () => {},
     registerTransport: () => {},
+    registerModelService: () => {},
     registerUiPanel: () => {
       throw new Error('unexpected panel')
     },

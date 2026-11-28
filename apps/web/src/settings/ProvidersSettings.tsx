@@ -7,6 +7,8 @@ import {
   PROVIDER_KINDS,
   type ModelCapabilities,
   type ModelFallback,
+  type ModelServiceOfferInfo,
+  type ModelServiceOfferRef,
   type ProviderKind,
   type ProviderPreset,
   type ProviderSettings,
@@ -902,7 +904,10 @@ export function ProviderAddForm({
   footer,
   onBusy,
   additionOwner,
+  offer,
 }: {
+  /** Adding a plugin's offer: its protocol and address are fixed, and nothing is kept as a draft. */
+  offer?: ModelServiceOfferRef
   compact?: boolean
   /** The Host computer's name, for the lines that send another device there (`computerName`). */
   computer?: string
@@ -921,7 +926,7 @@ export function ProviderAddForm({
   onCancel: () => void
 }) {
   // What was typed before 查看会话 left settings for a session, handed back once.
-  const [restored] = useState(() => peekProviderDraft(preset.id))
+  const [restored] = useState(() => (offer ? undefined : peekProviderDraft(preset.id)))
   const [name, setName] = useState(restored?.name ?? preset.name)
   const [kind, setKind] = useState<ProviderKind>(restored?.kind ?? preset.kind)
   const [baseURL, setBaseURL] = useState(restored?.baseURL ?? preset.baseURL)
@@ -935,10 +940,12 @@ export function ProviderAddForm({
   typed.current = { preset, name, kind, baseURL, apiKey, models, defaultModel }
   useEffect(
     () =>
-      keepWhileAway(() => {
-        keepProviderDraft(typed.current)
-      }),
-    [],
+      offer
+        ? undefined
+        : keepWhileAway(() => {
+            keepProviderDraft(typed.current)
+          }),
+    [offer],
   )
   const [saving, setSaving] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -1065,7 +1072,7 @@ export function ProviderAddForm({
     const body: NewProvider = {
       name,
       kind,
-      presetId: preset.id,
+      ...(offer ? { offer } : { presetId: preset.id }),
       baseURL,
       models: chosen,
       defaultModel: choice,
@@ -1258,6 +1265,7 @@ export function ProviderAddForm({
         <TextField
           label={SERVICE_FORM.address}
           type="url"
+          readOnly={offer !== undefined}
           value={baseURL}
           placeholder="https://api.example.com/v1"
           spellCheck={false}
@@ -1992,8 +2000,11 @@ export function ProviderAddContent({
   onSaved,
   onCancel,
   onBusy,
+  offer,
 }: {
   preset: ProviderPreset | null
+  /** A plugin's offer to add, in place of the presets. */
+  offer?: ModelServiceOfferInfo
   data: ProvidersResponse
   abilities: ProviderAbilities
   computer: string
@@ -2007,8 +2018,24 @@ export function ProviderAddContent({
 }) {
   return (
     <div className="provider-sheet">
-      <PresetGrid presets={data.presets} chosen={preset?.id} disabled={committing} onPick={onPick} />
-      {preset && (
+      {offer?.baseURL ? (
+        <ProviderAddForm
+          key={`${offer.pluginId}:${offer.id}`}
+          preset={{ id: 'custom', name: offer.name, kind: offer.kind, baseURL: offer.baseURL, requiresKey: offer.requiresKey }}
+          offer={{ pluginId: offer.pluginId, id: offer.id }}
+          data={data}
+          abilities={abilities}
+          computer={computer}
+          footer={footer}
+          onBusy={onBusy}
+          onConfirmed={onConfirmed}
+          onSaved={onSaved}
+          onCancel={onCancel}
+        />
+      ) : (
+        <PresetGrid presets={data.presets} chosen={preset?.id} disabled={committing} onPick={onPick} />
+      )}
+      {preset && !offer && (
         <ProviderAddForm
           key={preset.id}
           preset={preset}

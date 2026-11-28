@@ -234,6 +234,7 @@ interface LatchPlugin {
 
 interface PluginContext {
   registerProvider(provider: ModelProvider): void
+  registerModelService(offer: ModelServiceOffer): void
   registerTool(tool: ToolDefinition): void
   registerHarness(driver: HarnessDriver): void
   registerTransport(driver: TransportDriver): void
@@ -248,7 +249,7 @@ interface PluginContext {
 
 - **激活。** 在 `activate` 中注册与初始化；建立定时器、订阅、连接后立即 `onDispose`。激活失败也清理已登记的资源。
 - **清理。** `onDispose` 按登记的逆序逐个等待；一个失败不跳过其余，错误最后以 `AggregateError` 报告。
-- **唯一性。** Provider ID、工具名、Harness ID 与连接载体 ID 在所有插件间唯一（409 `provider-exists`、`tool-exists`、`harness-exists`、`transport-exists`）；技能与两种面板的 ID 在包内唯一。工具名与 Harness ID 须匹配 `^[a-zA-Z0-9_-]{1,64}$`。
+- **唯一性。** Provider ID、工具名、Harness ID 与连接载体 ID 在所有插件间唯一（409 `provider-exists`、`tool-exists`、`harness-exists`、`transport-exists`）；技能、两种面板与模型服务提供的 ID 在包内唯一（409 `model-service-exists`）。工具名与 Harness ID 须匹配 `^[a-zA-Z0-9_-]{1,64}$`。
 - **租约。** 内置 Harness 的一次运行固定一个 Provider 与当时的工具、技能（对话模式不租工具）；挂载中的 Harness 持有租约直到卸载或 Host 关闭。两种租约分开计数，都阻止停用与删除。
 - **`activeRuns`。** `registry.list()` 只数运行租约，挂载不算；`GET /link/api/plugins` 再加上该插件的 Harness 中运行或等待批准的会话数。只加载了 Harness、没有会话在跑时为 0。
 - **`disable` / `unregister`**（启动参数与设置页管理的插件）：有租约时 409 `plugin-in-use`，更新进行中 409 `plugin-busy`。
@@ -405,7 +406,7 @@ Latch 内置的会话有五档（`BUILTIN_MODES`，[permission-modes.ts](../pack
 
 ## 注册模型 Provider
 
-设置页可以直接添加 Chat Completions、Responses 或 Anthropic Messages 协议的模型服务；只有接入其他协议时才写 Provider 插件（`ModelProvider`，见 [plugins.ts](../packages/sdk/src/plugins.ts)）。
+设置页可以直接添加 Chat Completions、Responses 或 Anthropic Messages 协议的模型服务；插件在这台电脑上运行或找到的这类服务用「提供本机模型服务」交给人添加。只有接入其他协议时才写 Provider 插件（`ModelProvider`，见 [plugins.ts](../packages/sdk/src/plugins.ts)）。Provider 插件的模型只给内置 Harness，其他 Harness 只用已保存的服务。
 
 - 请求带 `model` 时必须用该模型，不静默替换；不支持时抛错。
 - `modelCapabilities` 按模型显式声明 `vision` 与可接受的思考深度（由弱到强）。`effort` 只会是该模型声明过的一项，未声明的必须拒绝（`effort-unavailable`）；不带 `effort` 时用模型自己的默认。
@@ -431,6 +432,27 @@ Latch 内置的会话有五档（`BUILTIN_MODES`，[permission-modes.ts](../pack
 **出站与密钥。** 内置模型服务的请求经 Host 出站策略，密钥只发往保存时的地址。插件上下文不提供 Host 的出站 `fetch`；第三方插件自己的网络访问不受出站策略约束。
 
 内置三种协议是参考实现：`apps/host/src/plugins/providers/` 的 `chat-wire.ts`、`responses-wire.ts`、`anthropic-wire.ts`（地址、请求体、分片组装、终止校验、大小限制）、`service.ts`（模型与思考深度的选择、取消）与 `http.ts`（SSE 分帧、错误读取、密钥脱敏）。
+
+## 提供本机模型服务
+
+插件运行或找到一个说三种协议之一的本机服务时，用 `registerModelService` 把它提供给人；人在 设置 › 模型 的「插件提供」里添加，它就成为普通的已保存服务，所有能经网关的 Harness 都能用。
+
+```ts
+interface ModelServiceOffer {
+  id: string // 插件内唯一，同服务 ID 的格式
+  name: string
+  kind: 'openai-compatible' | 'openai-responses' | 'anthropic'
+  requiresKey?: boolean // 默认 true
+  help?: string // 没在运行时显示：怎样启动它，至多 240 字
+  endpoint(context: { signal: AbortSignal }): Promise<string | undefined> | string | undefined
+}
+```
+
+- **地址。** `endpoint` 返回此刻监听的地址，没在运行返回 `undefined`。Host 每 10 秒、启动时与打开设置时读一次，限时 2 秒；出错或超时算没在运行。只接受 `http://127.0.0.1:<端口>` 或 `http://[::1]:<端口>` 加路径，端口必须写明；`localhost`、HTTPS、userinfo、查询串或其他地址都算无效，不能添加。
+- **添加。** 只在这台电脑上添加；Host 在确认前后各读一次地址，协议与地址必须和此刻一致。地址照旧确认一次（`provider.confirm-origin`），每个地址一次。每个提供只能添加一次。
+- **密钥。** 人在 Latch 里填写，插件拿不到；Host 只把它发往保存时的地址。
+- **停止与换地址。** 插件停用或移除、服务没在运行时，保存的服务留着但不用；插件报告另一个地址时也不用，人在设置里按「更新地址」改到新地址、再确认一次，端口变了要重新填写密钥。Host 不自动跟随地址。
+- **一种协议。** 一个提供只说一种协议；同一个服务说几种时，分别注册。
 
 ## 注册完整 Harness Driver
 

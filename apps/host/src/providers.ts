@@ -145,6 +145,7 @@ export function providerSettings(record: ProviderRecord): ProviderSettings {
     defaultModel: record.defaultModel,
     ...(record.fallbacks && Object.keys(record.fallbacks).length ? { fallbacks: structuredClone(record.fallbacks) } : {}),
     ...(record.maxConcurrent !== undefined ? { maxConcurrent: record.maxConcurrent } : {}),
+    ...(record.offer ? { offer: { ...record.offer } } : {}),
   }
 }
 

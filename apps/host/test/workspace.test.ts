@@ -29,6 +29,7 @@ async function mount(options?: Parameters<typeof createWorkspacePlugin>[0]): Pro
     registerClientPanel: () => {},
     registerSkill: () => {},
     registerTransport: () => {},
+    registerModelService: () => {},
     registerUiPanel: () => {},
     onDispose: () => {},
   })

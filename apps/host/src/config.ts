@@ -49,6 +49,8 @@ export interface ProviderRecord {
   fallbacks?: Record<string, ModelFallback[]>
   /** The most requests the Host gives this service at a time; absent, only the Host's own limit applies. */
   maxConcurrent?: number
+  /** The plugin offer it was added from; set only by the Host. It is used only while the offer runs at `baseURL`. */
+  offer?: { pluginId: string; id: string }
 }
 
 export interface ProviderAddition {
@@ -268,6 +270,7 @@ const providerSchema = z
       .record(modelId, z.array(z.object({ providerId: id('服务标识'), model: modelId })).max(MAX_MODEL_FALLBACKS, '备选过多'))
       .optional(),
     maxConcurrent: z.number().int().min(1).max(MAX_SERVICE_CONCURRENCY).optional(),
+    offer: z.strictObject({ pluginId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u), id: id('服务标识') }).optional(),
   })
   .superRefine((value, context) => {
     if (new Set(value.models).size !== value.models.length)

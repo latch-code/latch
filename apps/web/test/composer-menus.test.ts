@@ -231,6 +231,17 @@ describe('the services a Harness cannot use, folded into one row', () => {
     expect(unusableServices(catalog, info, 'studio-mini').at(1)?.reason).toBe('地址还没确认 · 在 studio-mini 上确认')
   })
 
+  it('says why a service from a plugin offer is held back for the built-in Harness', () => {
+    const info = builtin()
+    const catalog = catalogOf(info, {
+      unusableProviders: [
+        { id: 'a', name: 'Runner A', reason: 'offer-stopped' },
+        { id: 'b', name: 'Runner B', reason: 'offer-moved' },
+      ],
+    })
+    expect(unusableServices(catalog, info).map(item => item.reason)).toEqual(['提供它的插件没有在运行', '它的地址变了，在设置里更新'])
+  })
+
   it('draws one folded row with the count, and no service until it is opened', () => {
     const info = chatOnly()
     const unavailable = unusableServices(catalogOf(info), info)
