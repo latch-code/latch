@@ -42,7 +42,7 @@ Latch 是跨电脑与手机的 AI Agent 工作台。Node Host（`apps/host`）�
 pnpm install
 pnpm check:quick     # fmt:check、lint、typecheck、check:boundaries、check:agents
 pnpm check           # check:quick 加 knip 与 test，逐项汇报
-pnpm check -- --plan # 按改动列出该跑的检查；--full 整批全量；--base <ref> 指定比较的提交
+pnpm check -- --plan # 按改动列出该跑的检查；--full 全量；--base <ref> 指定比较的提交
 pnpm exec vitest run --config vitest.config.ts <目录>/<name>.test.ts
 pnpm build           # 含 host、web 与 presence；e2e 用 dist/web
 LATCH_BROWSER_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' pnpm test:e2e
@@ -116,8 +116,8 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 
 ## 完成标准
 
-1. 每项改动只验证受影响的部分：按 `pnpm check -- --plan` 与 `latch-verify` 跑 `check:quick`、运行这段代码的项目单测、覆盖它的 e2e 文件与[定向安全用例](docs/TESTING.md#按改动选择回归)。新功能不跑全量单测与 e2e。
-2. 整批改动合入后或发布前跑一次 `pnpm check -- --plan --full`：`pnpm build`、`pnpm check`、全部 e2e、Electron 与 `check:supply`，构建后 `dist/` 无测试代码。
+1. 每项改动只验证受影响的部分：按 `pnpm check -- --plan` 与 `latch-verify` 跑 `check:quick`、运行这段代码的项目单测、覆盖它的 e2e 文件与[定向安全用例](docs/TESTING.md#按改动选择回归)，不跑全量单测与 e2e。
+2. `pnpm check -- --plan --full`（`pnpm build`、`pnpm check`、全部 e2e、Electron、`check:supply`，`dist/` 无测试代码）只在所有者要求时跑，整批合入也不跑。
 3. 改了布局或交互，在手机、平板、桌面宽度与深色下看真实渲染（`latch-ui-check`）；共享 UI 由计划加上 `e2e/design.e2e.ts`、`e2e/visual.e2e.ts`。夹具、测试确认和演示模型无法替代真实模型、Touch ID 或真机验证。系统确认只由本人用 `pnpm latch presence test` 检查。
 4. 行为变化时运行 `pnpm docs:affected`，更新对应 `docs/` 机制文档与 `AGENTS.md`。
 5. 汇报时区分已执行与未执行的检查。

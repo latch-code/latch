@@ -45,7 +45,7 @@ sources:
 ```sh
 pnpm check:quick                             # fmt:check、lint、typecheck、check:boundaries、check:agents
 pnpm check                                   # check:quick 加 knip 与 test；每项都运行，最后逐项汇报
-pnpm check -- --plan                         # 只列出改动要求的检查，不运行；--full 整批全量；--base <ref> 比较某个提交以来的改动
+pnpm check -- --plan                         # 只列出改动要求的检查，不运行；--full 全量（所有者要求时）；--base <ref> 比较某个提交以来的改动
 pnpm typecheck                               # tsc -b
 pnpm lint                                    # oxlint；导入边界、循环导入与运行环境的全局变量是错误，其余只报告
 pnpm fmt:check                               # oxfmt 检查；pnpm fmt 写入，不处理 Markdown 与 packages/testkit/vectors/
@@ -138,13 +138,13 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 验证分两档，规则都在 `scripts/verify-plan.ts`：
 
 - **每项改动**：`pnpm check -- --plan` 只列受影响的部分：`check:quick`、运行这段代码的项目单测（包的改动加上依赖它的项目）、界面与错误文案的扫描、覆盖它的 e2e 文件，以及共享编码、确认组件、Electron 与布局的定向检查。覆盖的 e2e 是改动的用例、与改动文件或其目录同名的用例（`settings/` → `settings*.e2e.ts`，单复数都算），以及连接、登记、审批、取消、流式与中继文件所属流程的用例（`FLOW_E2E`）。设计系统、页面外壳与全局样式加上 `design.e2e.ts`、`visual.e2e.ts`。新功能不跑全量单测与 e2e。
-- **整批合入后或发布前**：`pnpm check -- --plan --full` 列出全部检查，跑一次。依赖文件、测试辅助与规则不认识的路径在每项改动时也要求全部检查。
+- **全量只在所有者要求时**（如发布前）：`pnpm check -- --plan --full` 列出全部检查。整批合入后也只跑各项改动涉及的部分。依赖文件、测试辅助与规则不认识的路径在每项改动时会要求全部检查。
 
 计划只按路径判断。下面是它算不出来的部分：
 
 - 名称匹配不到、却有 e2e 驱动这条流程时（例如用例按界面文字找到改动的组件），把那个用例加进去。
 - 改动触及连接、登记、审批、取消或流式状态时，即使计划没有列出，也运行下表的定向用例与对应 e2e。
-- 改共享协议（`packages/protocol/src/types.ts`、`packages/sdk/src/bridge.ts`、`plugins.ts`、`harness.ts`）时，跑完整的 `pnpm test` 与受影响流程的 e2e；全部 e2e 留到整批结束。
+- 改共享协议（`packages/protocol/src/types.ts`、`packages/sdk/src/bridge.ts`、`plugins.ts`、`harness.ts`）时，跑计划列出的单测与受影响流程的 e2e；不跑全部 e2e。
 - 计划对桌面端只列 `e2e/desktop.e2e.ts` 与同名的 `desktop-*.e2e.ts`（带 `LATCH_ELECTRON_E2E=1`）；其他 Electron 用例见 [Electron e2e](#electron-e2e)。
 - 真实 CLI、iOS 模拟器与性能测量默认跳过，见下面三节。
 

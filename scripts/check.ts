@@ -39,8 +39,8 @@ if (values.plan) {
   console.log(`相对 ${values.base} 的改动：${changes.length} 个文件。`)
   console.log(
     values.full
-      ? '范围：全量，整批改动合入后或发布前运行一次。'
-      : '范围：这次改动影响的部分。整批改动合入后或发布前运行一次 pnpm check -- --plan --full。',
+      ? '范围：全量，只在所有者要求时运行（如发布前）。'
+      : '范围：这次改动影响的部分。整批合入后也只跑各项改动涉及的部分；全量只在所有者要求时运行。',
   )
   if (plan.unknown.length > 0) console.log(`这些路径不在规则中，所以运行全部检查：${plan.unknown.join('、')}`)
   console.log('运行：')
