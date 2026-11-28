@@ -25,6 +25,8 @@ export const APP_ERROR_CODES = [
 export const APP_PROTOCOL = 1
 /** The SDK version the runtime carries; a manifest asks for `^1`. */
 export const APP_SDK_VERSION = '1.1.0'
+/** The tallest height a page may report, in CSS pixels; the shell clamps it further. */
+export const APP_FRAME_HEIGHT_MAX = 20_000
 /** The longest message of a `failed` result. */
 export const APP_FAILURE_MESSAGE_CHARS = 500
 /** Where the runtime puts the modules a page bundle imports: `react`, `react/jsx-runtime` and `@latch/app-sdk`. */
@@ -64,6 +66,11 @@ export interface AppHostInfo {
   canRun: boolean
   /** The Harnesses this device sees, by ID and display name only: no commands, paths or settings. */
   harnesses: AppHarness[]
+  /**
+   * This device is the computer that runs the Host (`host.sock`): only here can a page restart a service, open a login
+   * or have a secret or a path filled in. Always false in a preview.
+   */
+  local: boolean
   /** The page runs in a draft's preview: nothing it does reaches the Host. */
   preview?: true
 }
@@ -137,6 +144,8 @@ export type AppFrameMessage =
   | { t: 'key'; key: string; code: string; meta: boolean; ctrl: boolean; shift: boolean; alt: boolean }
   | { t: 'error'; message: string }
   | { t: 'rendered' }
+  /** The page's own height in CSS pixels, so a settings page can size its frame to it. */
+  | { t: 'height'; px: number }
   | { t: 'migrated'; documents: Array<{ scope: string; key: string; value: unknown }> }
   | { t: 'migrate-failed'; message: string }
 
@@ -192,6 +201,14 @@ export function isAppFrameMessage(value: unknown): value is AppFrameMessage {
       return exactly(value, ['t', 'message']) && text(value.message, 8 * 1024)
     case 'rendered':
       return exactly(value, ['t'])
+    case 'height':
+      return (
+        exactly(value, ['t', 'px'])
+        && typeof value.px === 'number'
+        && Number.isFinite(value.px)
+        && value.px >= 0
+        && value.px <= APP_FRAME_HEIGHT_MAX
+      )
     case 'migrated':
       return (
         exactly(value, ['t', 'documents'])

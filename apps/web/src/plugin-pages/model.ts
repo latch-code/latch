@@ -227,6 +227,17 @@ export function frameShortcutAllowed(action: unknown): boolean {
 }
 
 /** Opening a page fails this many times in a row before it shows only the error card. */
+/** A settings page's frame is never shorter than this, so its loading line and a one-line page both have room. */
+export const SETTINGS_FRAME_MIN = 120
+/** Nor taller: a longer page scrolls inside its frame. */
+export const SETTINGS_FRAME_MAX = 1200
+
+/** The frame height for a settings page that reported `px`; undefined (the fixed height) until it reports a usable one. */
+export function settingsFrameHeight(px: number | undefined): number | undefined {
+  if (px === undefined || !Number.isFinite(px) || px < 0) return undefined
+  return Math.min(SETTINGS_FRAME_MAX, Math.max(SETTINGS_FRAME_MIN, Math.ceil(px)))
+}
+
 export const OPEN_ATTEMPTS = 3
 
 /**

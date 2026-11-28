@@ -23,14 +23,16 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-async function mount(local: boolean, fetch: (url: string, init?: RequestInit) => Promise<Response>) {
+async function mount(local: boolean, fetch: (url: string, init?: RequestInit) => Promise<Response>, only?: string) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', vi.fn(fetch))
   setLocale('zh-CN')
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
-  await act(async () => root.render(createElement(PluginSettingsGroup, { pluginId: 'notes', local, disabled: false })))
+  await act(async () =>
+    root.render(createElement(PluginSettingsGroup, { pluginId: 'notes', local, disabled: false, ...(only ? { only } : {}) })),
+  )
   return host
 }
 function type(input: HTMLInputElement, value: string) {
@@ -77,5 +79,28 @@ describe('plugin settings group', () => {
     await act(async () => button(host, '保存')!.click())
     expect(bodies[2]).toMatchObject({ values: { token: 'new-secret-value' } })
     expect(bodies[2]!.requestId).not.toBe(bodies[0]!.requestId)
+  })
+
+  it('says 填写 for a secret not set yet and 更换 for one that is', async () => {
+    const unset = { ...VIEW, secrets: { token: { set: false } } }
+    expect(button(await mount(true, async () => Response.json(unset)), '填写')).toBeDefined()
+    document.body.replaceChildren()
+    const host = await mount(true, async () => Response.json(VIEW))
+    expect(button(host, '更换')).toBeDefined()
+    expect(button(host, '填写')).toBeUndefined()
+  })
+
+  it('opens the one field a page asked for ready to type in: a secret in edit mode, focused', async () => {
+    const secret = await mount(true, async () => Response.json(VIEW), 'token')
+    const input = secret.querySelector<HTMLInputElement>('input[type="password"]')
+    expect(input).not.toBeNull()
+    expect(document.activeElement).toBe(input)
+    expect(button(secret, '更换')).toBeUndefined()
+    document.body.replaceChildren()
+    const plain = await mount(false, async () => Response.json(VIEW), 'name')
+    expect(document.activeElement).toBe(plain.querySelector('input'))
+    document.body.replaceChildren()
+    // Away from this Mac a secret is never typed in.
+    expect((await mount(false, async () => Response.json(VIEW), 'token')).querySelector('input[type="password"]')).toBeNull()
   })
 })

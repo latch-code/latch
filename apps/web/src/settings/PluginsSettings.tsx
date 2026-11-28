@@ -41,8 +41,14 @@ const COPY = defineCopy(
     details: '查看详情',
     browseMarketplace: '浏览插件市场',
     modelService: '模型服务',
-    ui: '界面',
-    data: '数据',
+    modelAdapter: '模型接入',
+    hostedService: '托管服务',
+    harnessDriver: 'Harness 驱动',
+    harnessOffer: 'Harness',
+    ui: '面板',
+    data: '数据面板',
+    workbenchPage: '工作台页面',
+    otherKind: '其他',
     pageSurface: '页面 · 侧栏入口',
     alwaysOn: '始终开启',
     on: '已开启',
@@ -62,7 +68,7 @@ const COPY = defineCopy(
     enablePlugin: '启用插件',
     catalogUpdate: '精选目录有可下载的新版',
     reviewVersion: '前往插件市场',
-    provides: '提供',
+    provides: '包含',
     content: '内容',
     editOnMac: '在 Mac 上的 Latch 里编辑',
     edit: '编辑…',
@@ -85,9 +91,15 @@ const COPY = defineCopy(
     list: 'Plugins',
     details: 'View details',
     browseMarketplace: 'Browse Plugin Marketplace',
-    modelService: 'Model service',
-    ui: 'UI',
-    data: 'Data',
+    modelService: 'Model services',
+    modelAdapter: 'Model adapters',
+    hostedService: 'Hosted services',
+    harnessDriver: 'Harness drivers',
+    harnessOffer: 'Harnesses',
+    ui: 'Panels',
+    data: 'Data panels',
+    workbenchPage: 'Workbench pages',
+    otherKind: 'Other',
     pageSurface: 'Page · Available in the sidebar',
     alwaysOn: 'Always on',
     on: 'On',
@@ -107,7 +119,7 @@ const COPY = defineCopy(
     enablePlugin: 'Enable plugin',
     catalogUpdate: 'A newer catalog version is available',
     reviewVersion: 'Open Plugin Marketplace',
-    provides: 'Provides',
+    provides: 'Includes',
     content: 'Content',
     editOnMac: 'Edit in Latch on the Mac',
     edit: 'Edit…',
@@ -124,15 +136,24 @@ const COPY = defineCopy(
   },
 )
 
-const CAPABILITY_LABELS: Partial<Record<string, 'modelService' | 'tools' | 'ui' | 'skills' | 'data' | 'connections' | 'workbench'>> = {
-  provider: 'modelService',
+/**
+ * Every kind a plugin's capability list names (`PluginInfo.capabilities`, from the registry and the Host), by the word the
+ * detail's 「包含」 row shows. `ui-context` marks a panel that already counts under `ui`, so it is not counted again.
+ */
+const CAPABILITY_LABELS = {
+  provider: 'modelAdapter',
+  'model-service': 'modelService',
+  service: 'hostedService',
+  harness: 'harnessDriver',
+  'harness-offer': 'harnessOffer',
   tool: 'tools',
-  ui: 'ui',
   skill: 'skills',
+  ui: 'ui',
   data: 'data',
   transport: 'connections',
-  workspace: 'workbench',
-}
+  workspace: 'workbenchPage',
+  'ui-context': null,
+} as const satisfies Record<string, keyof typeof COPY | null>
 const kindsOf = (capabilities: readonly string[]) => capabilities.map(capability => capability.split(':')[0])
 
 const BUILTIN_NAMES: Readonly<Record<string, { name: string; englishName: string; description: string; englishDescription: string }>> = {
@@ -191,15 +212,17 @@ function builtInCopy(plugin: PluginInfo) {
   return words?.name === plugin.name ? words : undefined
 }
 
+/** What a plugin includes, as readable words with counts: never its internal kinds. */
 function provides(capabilities: readonly string[]): string {
-  const counts = new Map<string, number>()
-  for (const kind of kindsOf(capabilities)) if (kind) counts.set(kind, (counts.get(kind) ?? 0) + 1)
-  return [...counts]
-    .map(([kind, count]) => {
-      const label = CAPABILITY_LABELS[kind]
-      return `${label ? COPY[label] : kind === 'harness' ? 'Harness' : kind} ${formatNumber(count)}`
-    })
-    .join(' · ')
+  const counts = new Map<keyof typeof COPY, number>()
+  for (const kind of kindsOf(capabilities)) {
+    if (!kind) continue
+    const label: keyof typeof COPY | null = Object.hasOwn(CAPABILITY_LABELS, kind)
+      ? CAPABILITY_LABELS[kind as keyof typeof CAPABILITY_LABELS]
+      : 'otherKind'
+    if (label) counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return [...counts].map(([label, count]) => `${COPY[label] as string} ${formatNumber(count)}`).join(' · ')
 }
 
 type Item = { key: string; name: string; description: string; state: string; attention: boolean } & (

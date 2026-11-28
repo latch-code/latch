@@ -284,6 +284,8 @@ describe('installing a plugin that offers model services and Harnesses', () => {
     await apply(host, owner, await create(owner, bundleOf(manifest(service.port))))
     const [provider] = await owned(owner)
     expect((await provides(owner)).models[0]).toMatchObject({ id: 'chat', state: 'key-missing', providerId: provider!.id, models: 0 })
+    // The list says why, so 设置 › 模型 shows 「需要 Key」 and asks for no models.
+    expect(provider!.unusable).toEqual({ reason: 'key-missing' })
     const refused = await owner.request(`providers/${provider!.id}/models`, { method: 'POST', body: {} })
     expect(refused.status).toBe(409)
     expect(await errorOf(refused)).toBe('provider-key-missing')
@@ -292,6 +294,7 @@ describe('installing a plugin that offers model services and Harnesses', () => {
     await saveSettings(owner, { token: SECRET })
     // Saving the key lists its models: the record is usable from then on.
     await expect.poll(async () => (await owned(owner))[0]?.models, { timeout: 5000 }).toEqual(['local-model'])
+    expect((await owned(owner))[0]).not.toHaveProperty('unusable')
     expect(service.keys.every(key => key === `Bearer ${SECRET}`)).toBe(true)
     expect((await provides(owner)).models[0]).toMatchObject({ state: 'running', models: 1 })
     const listed = await owner.json<{ models: string[] }>(`providers/${provider!.id}/models`, { method: 'POST', body: {} })
@@ -477,6 +480,8 @@ describe('installing a plugin that offers model services and Harnesses', () => {
     const [provider] = await owned(owner)
     expect(provider!.baseURL).toBe(`http://127.0.0.1:${service.port}/v1`)
     expect((await provides(owner)).models[0]?.state).toBe('moved')
+    // Where its port setting points now: the one address 「更新地址」 may take.
+    expect(provider!.unusable).toEqual({ reason: 'offer-moved', baseURL: `http://127.0.0.1:${moved.port}/v1` })
     expect((await owner.json<AppSnapshot>('snapshot')).catalog?.unusableProviders).toContainEqual({
       id: provider!.id,
       name: provider!.name,

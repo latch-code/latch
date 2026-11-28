@@ -8,7 +8,18 @@ import type { AppShellMessage, AppSnapshot, AppSummary, TaskSummary } from '@lat
 import { appFrameCsp, readAppFrame } from '@latch/host/app-frame'
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import { AppFrame, FRAME_ALLOW, frameSource, hostInfo, isFrameReady } from '../src/plugin-pages/AppFrame.tsx'
-import { acceptFrameKey, openStep, appTasks, bridgeCode, frameShortcutAllowed, listedApps, originTitle } from '../src/plugin-pages/model.ts'
+import {
+  acceptFrameKey,
+  openStep,
+  appTasks,
+  bridgeCode,
+  frameShortcutAllowed,
+  listedApps,
+  originTitle,
+  settingsFrameHeight,
+  SETTINGS_FRAME_MAX,
+  SETTINGS_FRAME_MIN,
+} from '../src/plugin-pages/model.ts'
 import { BRIDGE_LIMITS, createParentBridge, type ParentBridgeDeps } from '../src/plugin-pages/parentBridge.ts'
 import { secureSurfaceOpen } from '../src/plugin-pages/secureCover.ts'
 import { visibleEntries } from '../src/shell/routes.ts'
@@ -103,8 +114,30 @@ describe('the host facts a page reads', () => {
     ])
     for (const harness of info.harnesses) expect(Object.keys(harness).sort()).toEqual(['id', 'name'])
     expect(info).not.toHaveProperty('preview')
-    expect(Object.keys(info).sort()).toEqual(['appProtocol', 'canRun', 'harnesses', 'offline', 'sdk', 'theme'])
-    expect(hostInfo('light', true, false, { preview: true })).toMatchObject({ preview: true, canRun: false, harnesses: [] })
+    expect(Object.keys(info).sort()).toEqual(['appProtocol', 'canRun', 'harnesses', 'local', 'offline', 'sdk', 'theme'])
+    expect(info.local).toBe(false)
+    expect(hostInfo('light', true, true, { local: true }).local).toBe(true)
+    // A preview never reaches this computer, whatever device shows it.
+    expect(hostInfo('light', true, false, { preview: true, local: true })).toMatchObject({
+      preview: true,
+      canRun: false,
+      local: false,
+      harnesses: [],
+    })
+  })
+})
+
+describe('a settings page frame', () => {
+  it('takes the height its page reports, within its bounds, and keeps the fixed one until a page reports', () => {
+    expect(settingsFrameHeight(undefined)).toBeUndefined()
+    expect(settingsFrameHeight(Number.NaN)).toBeUndefined()
+    expect(settingsFrameHeight(-4)).toBeUndefined()
+    expect(settingsFrameHeight(0)).toBe(SETTINGS_FRAME_MIN)
+    expect(settingsFrameHeight(48)).toBe(SETTINGS_FRAME_MIN)
+    expect(settingsFrameHeight(240.4)).toBe(241)
+    expect(settingsFrameHeight(SETTINGS_FRAME_MAX)).toBe(SETTINGS_FRAME_MAX)
+    // Taller pages scroll inside the frame.
+    expect(settingsFrameHeight(20_000)).toBe(SETTINGS_FRAME_MAX)
   })
 })
 

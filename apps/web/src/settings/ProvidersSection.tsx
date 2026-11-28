@@ -86,6 +86,7 @@ const COPY = defineCopy(
     running: '运行中',
     notRunning: '未运行',
     moved: '地址变了',
+    needsKey: '需要 Key',
     ownedBy: (plugin: string) => `由 ${plugin} 提供`,
     add: '添加',
     updateAddress: '更新地址',
@@ -135,6 +136,7 @@ const COPY = defineCopy(
     running: 'Running',
     notRunning: 'Not running',
     moved: 'Address changed',
+    needsKey: 'Needs key',
     ownedBy: (plugin: string) => `From ${plugin}`,
     add: 'Add',
     updateAddress: 'Update address',
@@ -217,15 +219,24 @@ function useServiceHealth(
   }
 }
 
-/** What a saved service's plugin offer says now: undefined for a service that is not linked, or one usable as saved. */
-function offerProblem(
-  provider: ProviderSettings,
-  offers: readonly ModelServiceOfferInfo[] | undefined,
-): { kind: 'stopped' } | { kind: 'moved'; offer: ModelServiceOfferInfo } | undefined {
+type OfferProblem = { kind: 'stopped' } | { kind: 'key' } | { kind: 'moved'; baseURL?: string; offer?: ModelServiceOfferInfo }
+
+/**
+ * What a saved service's plugin offer says now: undefined for a service that is not linked, or one usable as saved. A
+ * plugin's own service (`offer.owned`) takes the Host's own reason (`unusable`): the offer's reading cannot see a missing key.
+ */
+function offerProblem(provider: ProviderSettings, offers: readonly ModelServiceOfferInfo[] | undefined): OfferProblem | undefined {
+  if (provider.offer?.owned) {
+    const held = provider.unusable
+    if (!held) return undefined
+    if (held.reason === 'key-missing') return { kind: 'key' }
+    if (held.reason === 'offer-stopped') return { kind: 'stopped' }
+    return held.baseURL ? { kind: 'moved', baseURL: held.baseURL } : { kind: 'moved' }
+  }
   if (!provider.offer || offers === undefined) return undefined
   const offer = offers.find(item => item.pluginId === provider.offer!.pluginId && item.id === provider.offer!.id)
   if (offer?.state !== 'running' || !offer.baseURL) return { kind: 'stopped' }
-  return offer.baseURL === provider.baseURL ? undefined : { kind: 'moved', offer }
+  return offer.baseURL === provider.baseURL ? undefined : { kind: 'moved', baseURL: offer.baseURL, offer }
 }
 
 /** The state at a service's end: quiet while it works, a red word with the way out when it does not. */
@@ -284,31 +295,34 @@ function ServiceStatus({
   }
 }
 
-/** A linked service whose offer does not run where it was saved: 未运行, or 地址变了 with 更新地址. */
+/** A linked service whose offer does not run where it was saved: 未运行, 需要 Key, or 地址变了 with 更新地址. */
 function OfferStatus({
   problem,
   blocked,
   onFollow,
 }: {
-  problem: ReturnType<typeof offerProblem>
+  problem: OfferProblem | undefined
   blocked: string | undefined
-  onFollow: (offer: ModelServiceOfferInfo) => void
+  onFollow: (baseURL: string, offer: ModelServiceOfferInfo | undefined) => void
 }) {
   if (!problem) return null
-  if (problem.kind === 'stopped')
+  if (problem.kind !== 'moved')
     return (
       <span className="service-status" data-tone="warn">
-        {COPY.notRunning}
+        {problem.kind === 'key' ? COPY.needsKey : COPY.notRunning}
       </span>
     )
+  const { baseURL, offer } = problem
   return (
     <>
-      <span className="service-status" data-tone="warn" title={problem.offer.baseURL}>
+      <span className="service-status" data-tone="warn" title={baseURL}>
         {COPY.moved}
       </span>
-      <Button variant="outline" disabled={blocked !== undefined} tooltip={blocked} onClick={() => onFollow(problem.offer)}>
-        {COPY.updateAddress}
-      </Button>
+      {baseURL && (
+        <Button variant="outline" disabled={blocked !== undefined} tooltip={blocked} onClick={() => onFollow(baseURL, offer)}>
+          {COPY.updateAddress}
+        </Button>
+      )}
     </>
   )
 }
@@ -406,15 +420,22 @@ export function ProvidersSection({
     }
   }, [load, loadOffers, reads])
   // The Host tells every client when a linked service starts, stops or moves: which services are usable changes with it.
+  // A plugin's own service says why it is held in the list itself, so the list is read again too.
   const usable = JSON.stringify([snapshot.catalog?.providers.map(provider => provider.id), snapshot.catalog?.unusableProviders])
+  const seenUsable = useRef(usable)
   useEffect(() => {
     void loadOffers()
-  }, [usable, loadOffers])
+    if (seenUsable.current === usable) return
+    seenUsable.current = usable
+    void load()
+  }, [usable, loadOffers, load])
   // A linked service is checked only once the offers are read and it runs where it was saved: the Host refuses otherwise.
   const checkable = useMemo(
     () =>
       readConfig
-        ? data?.providers.filter(provider => !provider.offer || (offers !== undefined && !offerProblem(provider, offers)))
+        ? data?.providers.filter(
+            provider => !provider.offer || ((provider.offer.owned || offers !== undefined) && !offerProblem(provider, offers)),
+          )
         : undefined,
     [readConfig, data, offers],
   )
@@ -461,12 +482,11 @@ export function ProvidersSection({
       return inlineError(cause)
     }
   }
-  const followOffer = (provider: SupportedProvider, offer: ModelServiceOfferInfo) => {
-    if (!offer.baseURL) return
+  const followOffer = (provider: SupportedProvider, baseURL: string, offer: ModelServiceOfferInfo | undefined) => {
     setMoveError('')
     // A plugin's own service takes its key from the plugin's settings: nothing to type again.
-    if (!provider.offer?.owned && (provider.hasKey || offer.requiresKey)) setMoving({ provider, baseURL: offer.baseURL })
-    else void moveTo(provider, offer.baseURL).then(setMoveError)
+    if (!provider.offer?.owned && (provider.hasKey || offer?.requiresKey)) setMoving({ provider, baseURL })
+    else void moveTo(provider, baseURL).then(setMoveError)
   }
   const pluginName = (provider: ProviderSettings) =>
     provider.offer && (offers?.find(item => item.pluginId === provider.offer!.pluginId)?.pluginName ?? provider.offer.pluginId)
@@ -565,7 +585,7 @@ export function ProvidersSection({
                     <OfferStatus
                       problem={provider.enabled ? offerProblem(provider, offers) : undefined}
                       blocked={targetBlocked}
-                      onFollow={offer => followOffer(provider, offer)}
+                      onFollow={(baseURL, offer) => followOffer(provider, baseURL, offer)}
                     />
                     {/* Nothing is sent while its offer is stopped or elsewhere: an earlier check says nothing now. */}
                     {!(provider.enabled && offerProblem(provider, offers)) && (

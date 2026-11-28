@@ -145,6 +145,8 @@ const COPY = defineCopy(
     replace: '替换…',
     addressBeforeFetch: '确认地址后才能获取模型',
     keyBeforeFetch: '填写密钥后才能获取模型',
+    ownedKeyFirst: '在插件的设置里填写 Key 后才能获取模型',
+    ownedRunFirst: '插件的服务运行后才能获取模型',
     removeKey: '移除密钥',
     deleteService: '删除服务',
     ownedBy: (plugin: string) => `由 ${plugin} 提供`,
@@ -250,6 +252,8 @@ const COPY = defineCopy(
     replace: 'Replace…',
     addressBeforeFetch: 'Confirm the address to fetch models',
     keyBeforeFetch: 'Add a key to fetch models',
+    ownedKeyFirst: 'Fill in the key in the plugin’s settings to fetch models',
+    ownedRunFirst: 'Fetch models once the plugin’s service runs',
     removeKey: 'Remove key',
     deleteService: 'Delete service',
     ownedBy: (plugin: string) => `From ${plugin}`,
@@ -1513,6 +1517,9 @@ export function ProviderPage({
   const protocols = protocolChoices(preset, provider.kind)
   // Wired when its plugin was installed: its address, protocol and key are the plugin's, and it goes with the plugin.
   const owned = provider.offer?.owned === true
+  // The Host lists nothing for an owned service it holds back; asking would only end in a refusal.
+  const held =
+    owned && provider.unusable ? (provider.unusable.reason === 'key-missing' ? COPY.ownedKeyFirst : COPY.ownedRunFirst) : undefined
   const declaresThinking = Object.values(provider.modelCapabilities ?? {}).some(capabilities => capabilities.thinking?.length)
   const presenter = trackedPresenter(setWaiting)
   const probe = useProbe(async () => {
@@ -1527,17 +1534,17 @@ export function ProviderPage({
   })
   const checked = useRef(false)
   useEffect(() => {
-    if (!configReady || !checkOnOpen || unconfirmed || keyless || checked.current) return
+    if (!configReady || !checkOnOpen || unconfirmed || keyless || held || checked.current) return
     checked.current = true
     void probe.runCheck()
-  }, [configReady, checkOnOpen, unconfirmed, keyless, probe])
+  }, [configReady, checkOnOpen, unconfirmed, keyless, held, probe])
 
   const fetched = useRef(false)
   useEffect(() => {
-    if (!configReady || !fetchOnOpen || unconfirmed || keyless || fetched.current) return
+    if (!configReady || !fetchOnOpen || unconfirmed || keyless || held || fetched.current) return
     fetched.current = true
     void probe.fetchModels()
-  }, [configReady, fetchOnOpen, unconfirmed, keyless, probe])
+  }, [configReady, fetchOnOpen, unconfirmed, keyless, held, probe])
 
   /** One change; a confirmation, when the Host asks for one, resends the identical body. Returns the error. */
   const update = async (body: Record<string, unknown>): Promise<string> => {
@@ -1744,8 +1751,8 @@ export function ProviderPage({
         <BudgetRow scope="service" id={provider.id} spend={spending.spend} admin={admin} disabled={busy} onChanged={spending.reload} />
         <CheckRow
           busy={probe.busy === 'check'}
-          disabled={busy || !configReady || unconfirmed || keyless}
-          disabledReason={unconfirmed ? PROVIDER_COPY.checkNeedsAddress : keyless ? PROVIDER_COPY.checkNeedsKey : undefined}
+          disabled={busy || !configReady || unconfirmed || keyless || held !== undefined}
+          disabledReason={unconfirmed ? PROVIDER_COPY.checkNeedsAddress : keyless ? PROVIDER_COPY.checkNeedsKey : held}
           result={probe.check}
           reasonBelow={failedAction !== undefined}
           listingNeutral
@@ -1833,7 +1840,7 @@ export function ProviderPage({
         fetching={probe.busy === 'fetch'}
         disabled={busy}
         failed={listingFailed}
-        fetchBlocked={unconfirmed ? COPY.addressBeforeFetch : keyless ? COPY.keyBeforeFetch : undefined}
+        fetchBlocked={unconfirmed ? COPY.addressBeforeFetch : keyless ? COPY.keyBeforeFetch : held}
         onFetch={() => {
           void probe.fetchModels()
         }}

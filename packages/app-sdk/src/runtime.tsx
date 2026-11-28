@@ -3,6 +3,7 @@ import { Component, useEffect, type ReactNode } from 'react'
 import * as JsxRuntime from 'react/jsx-runtime'
 import { createRoot } from 'react-dom/client'
 import {
+  APP_FRAME_HEIGHT_MAX,
   APP_MODULE_BYTES,
   APP_PROTOCOL,
   APP_RUNTIME_MODULES,
@@ -54,6 +55,32 @@ class Boundary extends Component<{ ui: AppUi; onError: (cause: unknown) => void;
   override render() {
     const { Notice } = this.props.ui
     return this.state.failed ? <Notice tone="error" title="页面出错了" /> : this.props.children
+  }
+}
+
+/**
+ * Reports the page's own height (`#app`, which has no minimum, so it shrinks with its content) once it is drawn and
+ * whenever it changes, at most once a frame and only when the whole-pixel value moved.
+ */
+export function reportHeight(host: HTMLElement, send: (message: AppFrameMessage) => void): () => void {
+  let last = -1
+  let queued = 0
+  const measure = () => {
+    queued = 0
+    const px = Math.min(APP_FRAME_HEIGHT_MAX, Math.max(0, Math.ceil(host.getBoundingClientRect().height)))
+    if (px === last) return
+    last = px
+    send({ t: 'height', px })
+  }
+  const schedule = () => {
+    if (!queued) queued = requestAnimationFrame(measure)
+  }
+  const observer = new ResizeObserver(schedule)
+  observer.observe(host)
+  schedule()
+  return () => {
+    observer.disconnect()
+    if (queued) cancelAnimationFrame(queued)
   }
 }
 
@@ -193,6 +220,7 @@ async function boot(init: AppFrameInit, port: MessagePort, send: (message: AppFr
       <Mounted
         onMount={() => {
           send({ t: 'rendered' })
+          reportHeight(host, send)
         }}>
         <Page latch={latch} ui={ui} />
       </Mounted>
