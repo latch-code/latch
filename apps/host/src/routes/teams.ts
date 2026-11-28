@@ -32,6 +32,7 @@ import {
   roundMembers,
   roundOf,
   saidOf,
+  stuckOf,
   teamOpen,
   outOfBoundsPaths,
   queuedPlan,
@@ -57,6 +58,8 @@ import {
 import type { ChangeRoutes } from './changes.ts'
 import type { DeviceCaller, RouteContext, RouteModule } from './registry.ts'
 import { createTeamOps } from './team-ops.ts'
+import type { BranchConflicts } from '../worktrees.ts'
+import { createTeamMerge, mergeFor } from './team-merge.ts'
 import { createTeamNotes } from './team-notes.ts'
 import { actorOf, createTeamQueue } from './team-queue.ts'
 import type { WorkItemRoutes } from './work-items.ts'
@@ -128,6 +131,8 @@ export interface TeamRouteDeps {
   ) => Promise<'steered' | 'queued' | 'accepted'>
   /** Files left uncommitted in a session's own worktree; undefined when it has none or it cannot be read. */
   uncommitted: (sessionId: string) => Promise<number | undefined>
+  /** A trial merge of members' branches in the project's repository (`Worktrees.conflicts`), changing nothing. */
+  mergeCheck: (projectId: string, branches: readonly string[]) => Promise<BranchConflicts>
   /** How often open teams are looked at, in milliseconds. */
   pollMs?: number
 }
@@ -146,6 +151,8 @@ const SNAPSHOT_TEAMS = 32
 const POLL_MS = 500
 /** A member idle with no outcome on record and no reply: after this long its Harness is taken to have ended it unsaid. */
 const SILENT_END_MS = 60_000
+/** A running member's tool calls are read for 「可能卡住」 at most this often. */
+const STUCK_LOOK_MS = 30_000
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
 /** A member's start choices from its Harness's own options, bounded as `POST /tasks` bounds `config`; checked by that start. */
 const startConfig = z
@@ -377,6 +384,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   /** Teams whose return is on record in this process; a later try writes no second line. */
   const returnAudited = new Set<string>()
   const logged = new Set<string>()
+  /** Running members' latest tool calls of this turn, with when they were read. */
+  const toolLooks = new Map<string, { at: number; tools: Parameters<typeof stuckOf>[1] }>()
   let timer: ReturnType<typeof setInterval> | undefined
   let chain: Promise<unknown> = Promise.resolve()
   let sweepWaiting = false
@@ -476,7 +485,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const summary = await hub.summary(sessionId).catch(() => undefined)
     if (!summary) return (await gone(sessionId)) ? { state: 'unknown', endedAt: at } : undefined
     let state = observed(summary, deps.questions(sessionId))
-    if (state === 'running' || state === 'waiting') return state === member.state ? undefined : { state }
+    if (state === 'running') {
+      const stuck = await stuckNow(member, summary)
+      return state === member.state && stuck === member.stuck ? undefined : { state, ...(stuck ? { stuck } : {}) }
+    }
+    toolLooks.delete(member.itemId)
+    if (state === 'waiting') return state === member.state && !member.stuck ? undefined : { state }
     if (deps.queued(sessionId) > 0) return member.state === 'running' ? undefined : { state: 'running' }
     const detail = await hub.detail(sessionId).catch(() => undefined)
     if (!detail) return undefined
@@ -521,6 +535,40 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     }
   }
 
+  /**
+   * Whether a running member may be stuck (`stuckOf`), for the person: its tool calls of this turn are read again at most
+   * every `STUCK_LOOK_MS`; how long it has been quiet is read from the summary at every look.
+   */
+  async function stuckNow(member: TeamMemberRecord, summary: TaskSummary): Promise<TeamMemberRecord['stuck']> {
+    const now = context.now()
+    let seen = toolLooks.get(member.itemId)
+    if (!seen || now - seen.at >= STUCK_LOOK_MS) {
+      const detail = await hub.detail(member.sessionId!).catch(() => undefined)
+      const from = detail
+        ? member.sendRequestId
+          ? detail.messages.findIndex(message => message.role === 'user' && message.requestId === member.sendRequestId)
+          : 0
+        : -1
+      const tools =
+        from >= 0
+          ? detail!.messages
+              .slice(from)
+              .filter(message => message.role === 'tool')
+              .slice(-8)
+              // Only what the rule reads: a call's output may be large.
+              .map(({ role, toolName, state, tool }) => ({
+                role,
+                ...(toolName ? { toolName } : {}),
+                ...(state ? { state } : {}),
+                ...(tool?.input ? { tool: { input: tool.input.slice(0, 2000) } } : {}),
+              }))
+          : (seen?.tools ?? [])
+      seen = { at: now, tools }
+      toolLooks.set(member.itemId, seen)
+    }
+    return stuckOf(summary, seen.tools, now)
+  }
+
   /** One team's next step: its members' states, then the return or the keep once every one has ended. */
   async function advance(id: string): Promise<void> {
     let team = store.get(id)
@@ -555,6 +603,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
               continue
             }
             Object.assign(member, change)
+            if (!change.stuck) delete member.stuck
             if (!memberEnded(member)) continue
             if (!change.outOfBounds) delete member.outOfBounds
             // 「这一轮做完再停」: it ended its turn, so it is held and the round waits for the person.
@@ -645,12 +694,19 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       return
     }
     if (already) return returned(team.id, already.id)
-    if (context.closing() || store.get(team.id)?.state !== 'returning') return
+    const now = store.get(team.id)
+    if (context.closing() || now?.state !== 'returning') return
+    // The check of the members' work goes with the results: made once, on its own, and waited for on later looks.
+    if (!merge.ready(now, summary.workspaceId ?? 'default')) return
+    team = now
     // A member that is private now, while the lead is not: its words stay in its own session.
     const withheld = new Set(
       hub.agentPrivate(lead)
         ? []
         : team.members.flatMap(member => (member.sessionId && hub.agentPrivate(member.sessionId) ? [member.sessionId] : [])),
+    )
+    const withheldItems = new Set(
+      team.members.flatMap(member => (member.sessionId && withheld.has(member.sessionId) ? [member.itemId] : [])),
     )
     const prompt = teamReturnText(
       {
@@ -662,6 +718,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       withheld,
       team.members,
       notes.forLead(team),
+      team.merge ? mergeFor(team.merge, withheldItems) : undefined,
     )
     const once = `${team.id}:${roundOf(team)}`
     if (!returnAudited.has(once)) {
@@ -1239,6 +1296,14 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     timer = undefined
   })
   const notes = createTeamNotes({ context, deps, exclusive, published, sweep })
+  const merge = createTeamMerge({
+    store,
+    now: () => context.now(),
+    log: noteOnce,
+    files: async sessionId => (await parts.changes?.sessionFiles(sessionId)) ?? undefined,
+    mergeCheck: deps.mergeCheck,
+    uncommitted: deps.uncommitted,
+  })
   const queue = createTeamQueue({
     context,
     deps,

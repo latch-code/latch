@@ -61,6 +61,11 @@ public enum PhoneTeamGraph {
         public let after: [String]
         /** What its agent wrote it is stuck on in its current turn (`team_note`, kind `blocker`): for the person. */
         public var blocker: String? = nil
+        /** While it runs, for the person only: `quiet` (nothing new for long) or `failing` (one tool failing in a row). */
+        public var stuck: String? = nil
+        /** Members it would conflict with in Git, and members it changed the same files as, from the last results' check. */
+        public var conflicts = 0
+        public var overlaps = 0
         /** When it started, for its clock while it runs. */
         public let startedAt: String?
         public let wire: Wire
@@ -81,6 +86,9 @@ public enum PhoneTeamGraph {
                               stopAfterTurn: stopAfterTurn, prompt: prompt, mode: mode, diff: diff, line: line, refused: refused, holding: holding,
                               after: after, startedAt: startedAt, wire: wire)
             copy.blocker = blocker
+            copy.stuck = stuck
+            copy.conflicts = conflicts
+            copy.overlaps = overlaps
             return copy
         }
     }
@@ -201,7 +209,7 @@ public enum PhoneTeamGraph {
         let state = member["state"].string ?? "unknown"
         let held = member["held"].bool
         let refusal = state == "unstarted" ? member["refusal"].string.flatMap { $0.isEmpty ? nil : $0 } : nil
-        return Member(itemId: itemId, sessionId: member["sessionId"].string, name: name, title: title, harnessId: member["harnessId"].string ?? "",
+        var one = Member(itemId: itemId, sessionId: member["sessionId"].string, name: name, title: title, harnessId: member["harnessId"].string ?? "",
                       state: state, held: held, stopAfterTurn: member["stopAfterTurn"].bool,
                       prompt: member["prompt"].string.flatMap { $0.isEmpty ? nil : $0 },
                       mode: member["mode"].string.flatMap { $0.isEmpty ? nil : $0 },
@@ -211,6 +219,11 @@ public enum PhoneTeamGraph {
                       refused: refusal != nil, holding: state == "queued" && !(member["refusal"].string ?? "").isEmpty,
                       after: member["after"].array.compactMap(\.string),
                       startedAt: member["startedAt"].string, wire: wire(state, held: held))
+        if state == "running", let stuck = member["stuck"].string, stuck == "quiet" || stuck == "failing" { one.stuck = stuck }
+        let met = member["conflicts"].array
+        one.conflicts = met.filter { $0["source"].string == "git" }.count
+        one.overlaps = met.filter { $0["source"].string == "record" }.count
+        return one
     }
 
     /**

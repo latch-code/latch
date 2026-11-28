@@ -118,6 +118,50 @@ function OutOfBoundsMark({ member, members }: { member: TeamMember; members: rea
 }
 
 /**
+ * Files it and other members meet on, from the check made before the last results went back: 「冲突」 in red for what
+ * Git found conflicting, 「同改」 in amber for files both changed; whom and which files on hover.
+ */
+export function memberMeets(member: TeamMember, members: readonly TeamMember[]): { git: string[]; record: string[] } {
+  const lines = (source: 'record' | 'git') =>
+    (member.conflicts ?? [])
+      .filter(entry => entry.source === source)
+      .map(entry => {
+        const other = members.find(one => one.itemId === entry.with)
+        return TEAM_COPY.conflictWith(other ? other.name || other.title : entry.with, entry.files.join('、'))
+      })
+  return { git: lines('git'), record: lines('record') }
+}
+
+function ConflictMarks({ member, members }: { member: TeamMember; members: readonly TeamMember[] }): ReactNode {
+  if (!member.conflicts?.length) return null
+  const { git, record } = memberMeets(member, members)
+  return (
+    <>
+      {git.length > 0 && (
+        <span className="team-conflict" title={git.join('\n')}>
+          {TEAM_COPY.conflicts(git.length)}
+        </span>
+      )}
+      {record.length > 0 && (
+        <span className="team-overlap" title={record.join('\n')}>
+          {TEAM_COPY.overlaps(record.length)}
+        </span>
+      )}
+    </>
+  )
+}
+
+/** 「可能卡住」 while it runs: amber, why on hover. For the person only; the lead and the members never see it. */
+function StuckMark({ member }: { member: TeamMember }): ReactNode {
+  if (member.state !== 'running' || !member.stuck) return null
+  return (
+    <span className="team-stuck" title={member.stuck === 'failing' ? TEAM_COPY.stuckFailing : TEAM_COPY.stuckQuiet}>
+      {TEAM_COPY.stuck}
+    </span>
+  )
+}
+
+/**
  * What a queued member's row says: why it is held (the Host's reason, or the one it waits for that did not do its part),
  * else whom it waits for. `hold`: said in amber, for the person to decide.
  */
@@ -306,7 +350,9 @@ function MemberRow({
           <>
             {!memberAtWork(member.state) && <MemberDiffBadge diff={member.diff} />}
             <OutOfBoundsMark member={member} members={members} />
+            {!memberAtWork(member.state) && <ConflictMarks member={member} members={members} />}
             <BlockerMark note={blocker} />
+            <StuckMark member={member} />
           </>
         )}
       </span>

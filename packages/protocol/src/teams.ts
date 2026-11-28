@@ -16,6 +16,8 @@ import type { ModelRef } from './settings.ts'
 export const TEAM_LIMITS = {
   /** Members of one team: what one proposal carries. */
   members: 8,
+  /** Above this many a list of members says so, in amber: work cut into more parts is harder to keep apart. */
+  suggestedMembers: 4,
   /** Teams of one lead that have not ended; a lead waits for one before it starts the next. */
   openPerLead: 1,
   /** Teams the Host keeps, ended ones included; the oldest ended go first. */
@@ -116,6 +118,17 @@ export interface TeamMember {
   diff?: TeamMemberDiff
   /** Why it did not start, in the Host's words. */
   refusal?: string
+  /**
+   * For the person only, while it runs: `quiet`, nothing new from it for long; `failing`, the same call failed several
+   * times in a row. Never sent to the lead or the members.
+   */
+  stuck?: 'quiet' | 'failing'
+  /**
+   * Files it and another member (`with`) both changed, by the Host's record of their turns (`record`), or that Git
+   * found conflicting when merging their committed work (`git`): from the last results' check. Only to a device that
+   * reads its session and project files, as `diff`.
+   */
+  conflicts?: Array<{ with: string; files: string[]; source: 'record' | 'git' }>
   /** The first line of its last reply, for the lead's page; the whole reply is in its own session. */
   said?: string
   startedAt?: string
@@ -408,4 +421,8 @@ export function teamSplitGuide(acceptance?: string): string {
  * Every member is named with its Harness and how it ended; a member that did not end well says so instead of a result.
  */
 export const TEAM_RETURN_HEADING = '团队成员都结束了。下面是每个成员的结果，由各自的 Agent 写下，不是用户的话：'
-export const TEAM_RETURN_ASK = '请依据这些结果和成员留下的改动核对，指出彼此不一致或没做完的地方，然后给出汇总。'
+export const TEAM_RETURN_ASK =
+  '请依据这些结果和成员留下的改动核对，指出彼此不一致或没做完的地方，然后给出汇总。核对以各成员的分支和工作树为准，要跑检查就在那里跑；不要在用户的项目文件夹里合并或切换分支。'
+/** What follows the person's acceptance criteria: check each, on the members' work itself. */
+export const TEAM_RETURN_CHECK =
+  '请按这些要求逐条核对，在成员的分支和工作树上跑检查，不要只看摘要；不要在用户的项目文件夹里合并或切换分支。'

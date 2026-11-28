@@ -17,7 +17,7 @@ import { withServicePick } from '../src/composerChoice.ts'
 import { groupSessions, listedSessions, nestMembers } from '../src/sessions.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
 import { CODEX_TEAM_REQUEST } from '../src/teams/copy.ts'
-import { blockerOf } from '../src/teams/TeamGraph.tsx'
+import { blockerOf, memberMeets } from '../src/teams/TeamGraph.tsx'
 import { applyMemberTier, memberChoice, memberModel, memberStart, withPick } from '../src/teams/memberModel.ts'
 import {
   acceptanceTooLong,
@@ -435,4 +435,29 @@ describe('what each row of the list starts on', () => {
       { title: '二', prompt: '二', harnessId: 'standard' },
     ])
   })
+})
+
+it('names whom a member meets on which files, Git conflicts apart from files both changed', () => {
+  const member = (itemId: string, name: string, conflicts?: TeamMember['conflicts']): TeamMember =>
+    ({
+      itemId,
+      name,
+      title: `${name}的任务`,
+      harnessId: 'alpha',
+      prompt: '',
+      state: 'done',
+      ...(conflicts ? { conflicts } : {}),
+    }) as TeamMember
+  const others = [member('a', '前端'), member('b', '后端'), member('c', '')]
+  const one = member('d', '文档', [
+    { with: 'a', files: ['src/api.ts', 'src/types.ts'], source: 'git' },
+    { with: 'b', files: ['README.md'], source: 'record' },
+    { with: 'c', files: ['x.md'], source: 'record' },
+    { with: 'gone', files: ['y.md'], source: 'git' },
+  ])
+  expect(memberMeets(one, others)).toEqual({
+    git: ['与「前端」：src/api.ts、src/types.ts', '与「gone」：y.md'],
+    record: ['与「后端」：README.md', '与「的任务」：x.md'],
+  })
+  expect(memberMeets(member('e', '空'), others)).toEqual({ git: [], record: [] })
 })

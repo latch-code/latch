@@ -5064,7 +5064,7 @@ S4 -->|是\n继续| End["保留\\n"]`
         { round: 2, by: 'agent', state: 'running', members: [], messageId: 'm_steer', createdAt: 't' },
       ],
       members: [
-        member('six', '丙', 'running', { startedAt: '2026-11-01T10:00:00Z' }),
+        member('six', '丙', 'running', { startedAt: '2026-11-01T10:00:00Z', stuck: 'quiet' }),
         member('seven', '丁', 'waiting', { said: '要你批准' }),
         member('eight', '戊', 'done', { said: '你好' }),
       ],
@@ -5169,6 +5169,8 @@ S4 -->|是\n继续| End["保留\\n"]`
         returned: null,
         dispatch: true,
         members: ['丙 running flow said - ses_six', '丁 waiting waiting said 要你批准 ses_seven', '戊 done done said 你好 ses_eight'],
+        // 「可能卡住」 while it runs: name, why, then Git conflicts and same-file counts.
+        marks: ['丙 quiet 0 0'],
       },
     ])
     expect(result.ends).toEqual(['members', 'you', 'pending', 'stopping', 'returned', 'kept'])
@@ -5184,12 +5186,18 @@ S4 -->|是\n继续| End["保留\\n"]`
       ],
       members: [
         member('nine', '己', 'cancelled', { held: true, diff: { files: 2, added: 18, removed: 4 } }),
-        member('ten', '庚', 'done'),
+        member('ten', '庚', 'done', {
+          conflicts: [
+            { with: 'nine', files: ['src/a.ts'], source: 'git' },
+            { with: 'fourteen', files: ['src/b.ts'], source: 'record' },
+          ],
+        }),
         // Queued: whom it waits for (one held keeps it waiting); the Host's reason; one it waits for that failed.
         member('eleven', '辛', 'queued', { sessionId: undefined, after: ['nine'] }),
         member('twelve', '壬', 'queued', { sessionId: undefined, held: true, refusal: '排它的设备已被移除' }),
         member('thirteen', '癸', 'queued', { sessionId: undefined, held: true, after: ['fourteen'] }),
-        member('fourteen', '子', 'failed'),
+        // Said only while it runs.
+        member('fourteen', '子', 'failed', { stuck: 'failing' }),
       ],
     })
     const controlResult = await invoke({
@@ -5209,6 +5217,7 @@ S4 -->|是\n继续| End["保留\\n"]`
         endCount: '3/6',
         notesShared: true,
         blockers: ['卡在接口上'],
+        marks: ['庚 - 1 1'],
         members: [
           '己 cancelled waiting said - ses_nine',
           '庚 done done said - ses_ten',

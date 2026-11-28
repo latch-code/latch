@@ -276,7 +276,17 @@ export function createTeamRounds(env: RoundEnv) {
           if (how.by === 'agent') row.agentRounds = (row.agentRounds ?? 0) + 1
           for (const member of row.members) {
             if (!sessions.has(member.itemId)) continue
-            for (const key of ['said', 'result', 'resultCut', 'refusal', 'startedAt', 'endedAt', 'stopAfterTurn', 'outOfBounds'] as const)
+            for (const key of [
+              'said',
+              'result',
+              'resultCut',
+              'refusal',
+              'startedAt',
+              'endedAt',
+              'stopAfterTurn',
+              'outOfBounds',
+              'stuck',
+            ] as const)
               delete member[key]
             member.state = 'starting'
             member.sendRequestId = derivedUuid(['team-round', teamId, round, member.itemId])
