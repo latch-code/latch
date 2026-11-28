@@ -257,6 +257,43 @@ describe('a team of sessions, in the page', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
   }, 180_000)
 
+  it('queues a member that waits for another with 「等…」, says whom it waits for, and starts it once that one is done', async () => {
+    const id = await lead('先定接口再调用')
+    await open('先定接口再调用')
+    await page.getByRole('button', { name: '用团队分工', exact: true }).filter({ visible: true }).click()
+    const panel = page.getByRole('dialog', { name: '团队分工', exact: true })
+    await panel.getByRole('textbox', { name: '第 1 项', exact: true }).fill('permission 定接口')
+    await panel.getByRole('textbox', { name: '第 2 项', exact: true }).fill('echo 接上调用')
+    const wait = panel.locator('.team-task-wait').nth(1)
+    expect(await wait.innerText()).toBe('等…')
+    await wait.click()
+    await page.getByRole('menuitemradio', { name: 'permission 定接口', exact: true }).click()
+    await poll(() => wait.innerText()).toBe('等「permission 定接口」')
+    // The first now cannot wait for the second: that would be a circle.
+    await panel.locator('.team-task-wait').nth(0).click()
+    expect(await page.getByRole('menuitemradio', { name: /echo 接上调用/u }).getAttribute('aria-disabled')).toBe('true')
+    await page.keyboard.press('Escape')
+    await panel.getByRole('button', { name: '开始', exact: true }).click()
+    await panel.waitFor({ state: 'hidden' })
+    const team = (await snapshot()).teams!.find(row => row.leadSessionId === id)!
+    expect(team.members[1]).toMatchObject({ state: 'queued', after: [team.members[0]!.itemId] })
+    await membersIn(team.id, ['waiting', 'queued'])
+    const rows = card(team.id).locator('.team-member')
+    await poll(() => rows.nth(1).innerText()).toMatch(/等「permission 定接口」[\s\S]*排队/u)
+    await rows.nth(1).getByRole('button', { name: '现在开始', exact: true }).waitFor()
+    await shots('queued', '先定接口再调用', async view => {
+      await view.locator(`.team-card[data-team="${team.id}"] .team-member[data-state="queued"]`).waitFor()
+    })
+    // The snapshot read right after the start can come before the first member's session is on record.
+    const first = (await teamOf(team.id)).members[0]!.sessionId!
+    await poll(async () => (await snapshot()).approvals.some(row => row.sessionId === first)).toBe(true)
+    const approval = (await snapshot()).approvals.find(row => row.sessionId === first)!
+    await owner.confirmed(`approvals/${approval.id}`, { method: 'POST', body: { decision: 'allow', requestId: randomUUID() } })
+    const done = await teamIn(team.id, 'returned')
+    expect(done.members.map(member => member.state)).toEqual(['done', 'done'])
+    await poll(() => rows.nth(1).innerText()).toContain('已完成')
+  }, 120_000)
+
   it('shows members at work, one waiting for the person in amber, and the results handed back before the reply', async () => {
     const id = await lead('核对支付回调')
     const team = await startTeam(id, {

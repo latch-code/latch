@@ -382,6 +382,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'team.member.stopped': { teamId: 'short', itemId: 'short', afterTurn: 'show' },
   'team.member.continued': { teamId: 'short', itemId: 'short', edited: 'show', interrupted: 'show' },
   'team.member.released': { teamId: 'short', itemId: 'short' },
+  'team.member.started': { teamId: 'short', itemId: 'short', by: 'show' },
   'team.acceptance.changed': { teamId: 'short', cleared: 'show' },
   'terminal.open': { sessionId: 'short', workspaceId: 'short', terminalId: 'short' },
   'work.item.changed': { itemId: 'short', revision: 'show', op: 'show', sessionId: 'short', titleHash: 'short' },

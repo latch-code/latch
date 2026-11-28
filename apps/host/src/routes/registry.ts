@@ -129,9 +129,10 @@ export interface RouteContext {
   serial: <T>(caller: Caller, scope: DeviceScope | undefined, operation: () => Promise<T>) => Promise<T>
   /**
    * Appends before the action takes effect. Privilege-granting actions fail with the audit; reducing ones (`tolerant`)
-   * still proceed and the response says the record is missing.
+   * still proceed and the response says the record is missing. `true`: tolerant with no response to tell, as for a
+   * record of what the Host did by itself; the failure is logged.
    */
-  audited: (event: AuditEvent, tolerant?: ServerResponse) => Promise<number | undefined>
+  audited: (event: AuditEvent, tolerant?: ServerResponse | true) => Promise<number | undefined>
 }
 
 /** One request under `/link/api/`. */

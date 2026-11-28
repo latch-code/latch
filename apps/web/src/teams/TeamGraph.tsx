@@ -9,7 +9,7 @@ import {
   type TeamState,
   type TeamSummary,
 } from '@latch/protocol'
-import { Button, Menu, PlusGlyph, StatusWord, Tooltip } from '@latch/ui'
+import { Button, IconButton, Menu, MoreGlyph, PlusGlyph, StatusWord, Tooltip } from '@latch/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { ApprovalDrawer, type ApprovalDrawerProps, type ApprovalStatus } from '../composer/ApprovalDrawer.tsx'
@@ -20,7 +20,7 @@ import { hostNow, parseTime, useTicker } from '../core/hostClock.ts'
 import { formatNumber, useLocale } from '../core/i18n.ts'
 import type { ApprovalGate, DeviceAccess } from '../core/permissions.ts'
 import { TEAM_COPY, endWords, keptWords, memberWords } from './copy.ts'
-import { MEMBER_TONE, endMark, memberAtWork } from './model.ts'
+import { MEMBER_TONE, endMark, memberAtWork, memberEnded } from './model.ts'
 import {
   AddMembersBox,
   AgainButton,
@@ -116,6 +116,20 @@ function OutOfBoundsMark({ member, members }: { member: TeamMember; members: rea
   )
 }
 
+/**
+ * What a queued member's row says: why it is held (the Host's reason, or the one it waits for that did not do its part),
+ * else whom it waits for. `hold`: said in amber, for the person to decide.
+ */
+function waitWords(member: TeamMember, members: readonly TeamMember[]): { text: string; hold: boolean } | undefined {
+  if (member.state !== 'queued') return undefined
+  if (member.refusal) return { text: member.refusal, hold: true }
+  const before = (member.after ?? []).flatMap(itemId => members.filter(one => one.itemId === itemId))
+  const failed = before.find(one => memberEnded(one.state) && one.state !== 'done' && !one.held)
+  if (failed) return { text: TEAM_COPY.waitBlocked(failed.name || failed.title, memberWords(failed.state)), hold: true }
+  if (!before.length) return undefined
+  return { text: TEAM_COPY.waitsFor(before.map(one => `「${one.name || one.title}」`).join('')), hold: false }
+}
+
 export function MemberState({ member }: { member: TeamMember }) {
   return (
     <StatusWord tone={member.held ? 'waiting' : MEMBER_TONE[member.state]} className="team-member-state">
@@ -130,7 +144,7 @@ const NARROW = { row: 52, gap: 8, rail: 32, spine: 18, end: 32 } as const
 
 function wireStates(member: TeamMember): { into: string; out: string | undefined } {
   const into =
-    member.state === 'unstarted'
+    member.state === 'unstarted' || member.state === 'queued'
       ? 'none'
       : member.state === 'waiting' || member.held
         ? 'waiting'
@@ -166,7 +180,7 @@ function runs(member: TeamMember, team: TeamState): { out: Run | undefined; back
   const out =
     member.state === 'running' || member.state === 'starting'
       ? 'flow'
-      : member.state === 'unstarted' || member.state === 'waiting' || member.held
+      : member.state === 'unstarted' || member.state === 'queued' || member.state === 'waiting' || member.held
         ? undefined
         : 'sent'
   const back = member.state !== 'done' || member.held ? undefined : team === 'returning' ? 'stream' : 'back'
@@ -239,15 +253,21 @@ function MemberRow({
   index: number
   action?: ReactNode
 }) {
+  const wait = waitWords(member, members)
   const body = (
     <>
       <MemberTile harnessId={member.harnessId} harnesses={page.harnesses} />
       <span className="team-member-title" title={member.title}>
         <VisibleText text={member.name || member.title} />
       </span>
-      <span className="team-member-said" data-refusal={member.state === 'unstarted' && member.refusal ? '' : undefined}>
+      <span
+        className="team-member-said"
+        data-refusal={member.state === 'unstarted' && member.refusal ? '' : undefined}
+        data-hold={wait?.hold ? '' : undefined}>
         {member.state === 'unstarted' && member.refusal ? (
           <VisibleText text={member.refusal} />
+        ) : wait ? (
+          <VisibleText text={wait.text} />
         ) : (
           <>
             {member.said && <VisibleText text={member.said} />}
@@ -265,7 +285,7 @@ function MemberRow({
       {body}
     </button>
   ) : (
-    <div className="team-member-main" aria-label={name} tabIndex={member.refusal ? 0 : undefined}>
+    <div className="team-member-main" aria-label={wait ? `${name} · ${wait.text}` : name} tabIndex={member.refusal ? 0 : undefined}>
       {body}
     </div>
   )
@@ -274,9 +294,9 @@ function MemberRow({
       className="team-member"
       data-state={member.held ? 'held' : member.state}
       data-work={member.state === 'running' || member.state === 'starting' ? '' : undefined}
-      data-ended={memberAtWork(member.state) ? undefined : ''}
+      data-ended={memberEnded(member.state) ? '' : undefined}
       style={{ '--team-row': index } as CSSProperties}>
-      <Tooltip content={member.state === 'unstarted' ? member.refusal : undefined}>{main}</Tooltip>
+      <Tooltip content={member.state === 'unstarted' || member.state === 'queued' ? member.refusal : undefined}>{main}</Tooltip>
       {action}
     </li>
   )
@@ -284,7 +304,7 @@ function MemberRow({
 
 function End({ team, page }: { team: TeamSummary; page: TeamPage }) {
   const { mark, tone } = endMark(team)
-  const ended = team.members.filter(member => !memberAtWork(member.state)).length
+  const ended = team.members.filter(member => memberEnded(member.state)).length
   const word = (
     <StatusWord tone={tone} className="team-end-word">
       {endWords(mark)}
@@ -381,6 +401,40 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
 
   const renderMemberAction = (member: TeamMember): ReactNode => {
     if (!activeTeam) return null
+    if (member.state === 'queued') {
+      const run = (action: { op: 'start-now' } | { op: 'stop' } | { op: 'release' }) => {
+        void act(member.itemId, action).then(reason => {
+          if (reason) page.onError(reason)
+        })
+      }
+      return (
+        <span className="team-row-actions">
+          <Button size="xs" variant="ghost" loading={busyKey === `${member.itemId}:start-now`} onClick={() => run({ op: 'start-now' })}>
+            {TEAM_COPY.startNow}
+          </Button>
+          {member.held ? (
+            <Menu
+              label={TEAM_COPY.moreActions}
+              align="end"
+              sections={[
+                {
+                  id: 'held',
+                  items: [
+                    { id: 'edit', label: TEAM_COPY.editAndStart, onSelect: () => setDrawer({ kind: 'continue', itemId: member.itemId }) },
+                    { id: 'release', label: TEAM_COPY.skipHeld, onSelect: () => run({ op: 'release' }) },
+                  ],
+                },
+              ]}
+              trigger={props => <IconButton {...props} size="xs" icon={MoreGlyph} label={TEAM_COPY.moreActions} />}
+            />
+          ) : (
+            <Button size="xs" variant="ghost" loading={busyKey === `${member.itemId}:stop`} onClick={() => run({ op: 'stop' })}>
+              {TEAM_COPY.stopMember}
+            </Button>
+          )}
+        </span>
+      )
+    }
     if (memberAtWork(member.state)) {
       const stopping = busyKey === `${member.itemId}:stop`
       const stop = (when: 'now' | 'after-turn') => {

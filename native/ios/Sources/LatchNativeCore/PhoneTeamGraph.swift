@@ -48,19 +48,37 @@ public enum PhoneTeamGraph {
         public let prompt: String?
         public let mode: String?
         public let diff: Diff?
-        /** The pill's second line: why it did not start, or the first line of its last reply. */
+        /**
+         * The pill's second line: why it did not start; for a queued one, why it is held or whom it waits for; else the
+         * first line of its last reply.
+         */
         public let line: String?
         /** `line` is the Host's refusal. */
         public let refused: Bool
+        /** `line` says why a queued member is held, for the person to decide: in amber. */
+        public let holding: Bool
+        /** The members (`itemId`) it waits for. */
+        public let after: [String]
         /** When it started, for its clock while it runs. */
         public let startedAt: String?
         public let wire: Wire
 
         public var atWork: Bool { PhoneTeamGraph.atWork(state) }
         public var ended: Bool { PhoneTeamGraph.memberEnded(state) }
+        /** No session yet: it waits for others, or for room. */
+        public var queued: Bool { state == "queued" }
         public var canStop: Bool { atWork }
-        public var canContinue: Bool { sessionId != nil && ended }
+        /** A queued member not held: 「停下」 holds it so it is not started. */
+        public var canHoldQueued: Bool { queued && !held }
+        public var canStartNow: Bool { queued }
+        public var canContinue: Bool { (sessionId != nil && ended) || (queued && held) }
         public var canRelease: Bool { held }
+
+        func with(line: String, holding: Bool) -> Member {
+            Member(itemId: itemId, sessionId: sessionId, name: name, title: title, harnessId: harnessId, state: state, held: held,
+                   stopAfterTurn: stopAfterTurn, prompt: prompt, mode: mode, diff: diff, line: line, refused: refused, holding: holding,
+                   after: after, startedAt: startedAt, wire: wire)
+        }
     }
 
     public struct Card: Equatable, Sendable, Identifiable {
@@ -93,8 +111,10 @@ public enum PhoneTeamGraph {
         public var endCount: String? { end == .members || end == .you ? "\(ended)/\(members.count)" : nil }
 
         public var canToggleDispatch: Bool { newest && state != "kept" }
-        public var canHoldAll: Bool { state == "running" && members.contains(where: \.atWork) }
-        public var canResumeAll: Bool { state == "running" && !members.contains(where: \.atWork) && members.contains(where: \.held) }
+        public var canHoldAll: Bool { state == "running" && members.contains(where: { $0.atWork || $0.canHoldQueued }) }
+        public var canResumeAll: Bool {
+            state == "running" && !members.contains(where: { $0.atWork || $0.canHoldQueued }) && members.contains(where: \.held)
+        }
         public var canStopTeam: Bool { state != "kept" && state != "returned" && state != "stopping" }
         public var canEditAcceptance: Bool { state != "kept" && state != "returned" }
         public var canAddMember: Bool { newest && state != "kept" && members.count < 8 }
@@ -139,7 +159,7 @@ public enum PhoneTeamGraph {
 
     public static func card(_ team: NativeJSON, newest: Bool) -> Card? {
         guard let id = team["id"].string else { return nil }
-        let members = team["members"].array.compactMap(member)
+        let members = waits(team["members"].array.compactMap(member))
         let rounds = team["rounds"].array
         let latest = rounds.count > 1 ? rounds.last : nil
         let goal = team["goal"].string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
@@ -150,7 +170,7 @@ public enum PhoneTeamGraph {
             id: id, state: state, newest: newest, goal: goal, acceptance: acceptance, members: members,
             round: latest.map { $0["round"].integer.map(Int.init) ?? rounds.count },
             byAgent: latest?["by"].string == "agent", end: end(state: state, members: members.map(\.state), held: held),
-            ended: members.filter { !atWork($0.state) }.count, returnedMessageId: state == "returned" ? team["returnedMessageId"].string : nil,
+            ended: members.filter { !atWork($0.state) && !$0.queued }.count, returnedMessageId: state == "returned" ? team["returnedMessageId"].string : nil,
             kept: state == "kept" ? keptWords(team["kept"].string) : nil, endWire: endWire(state),
             dispatch: newest && team["agentDispatch"].bool)
     }
@@ -167,8 +187,27 @@ public enum PhoneTeamGraph {
                       prompt: member["prompt"].string.flatMap { $0.isEmpty ? nil : $0 },
                       mode: member["mode"].string.flatMap { $0.isEmpty ? nil : $0 },
                       diff: Diff.parse(member["diff"]),
-                      line: refusal ?? member["said"].string.flatMap { $0.isEmpty ? nil : $0 }, refused: refusal != nil,
+                      line: state == "queued" ? member["refusal"].string.flatMap { $0.isEmpty ? nil : $0 }
+                          : refusal ?? member["said"].string.flatMap { $0.isEmpty ? nil : $0 },
+                      refused: refusal != nil, holding: state == "queued" && !(member["refusal"].string ?? "").isEmpty,
+                      after: member["after"].array.compactMap(\.string),
                       startedAt: member["startedAt"].string, wire: wire(state, held: held))
+    }
+
+    /**
+     * A queued member's line where the Host gave no reason: the one it waits for that ended without doing its part, else
+     * whom it waits for (the web's `waitWords`).
+     */
+    private static func waits(_ members: [Member]) -> [Member] {
+        members.map { member in
+            guard member.queued, member.line == nil else { return member }
+            let before = member.after.compactMap { id in members.first { $0.itemId == id } }
+            if let failed = before.first(where: { (memberEnded($0.state) || $0.state == "unstarted") && $0.state != "done" && !$0.held }) {
+                return member.with(line: "「\(failed.name)」\(PhoneTeamReturn.words(failed.state))", holding: true)
+            }
+            guard !before.isEmpty else { return member }
+            return member.with(line: "等" + before.map { "「\($0.name)」" }.joined(), holding: false)
+        }
     }
 
     /** Where the results are: with the members (or the person, while one waits or is held), on their way, or settled. */
@@ -189,7 +228,7 @@ public enum PhoneTeamGraph {
     public static func wire(_ state: String, held: Bool = false) -> Wire {
         if held { return .waiting }
         return switch state {
-        case "unstarted": .none
+        case "unstarted", "queued": .none
         case "waiting": .waiting
         case "starting", "running": .flow
         default: .done

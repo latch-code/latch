@@ -103,6 +103,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'team.member.stopped': 'Stopped a team member',
   'team.member.continued': 'Continued a team member',
   'team.member.released': 'Stopped waiting for a team member',
+  'team.member.started': 'Started a queued team member',
   'team.acceptance.changed': 'Changed team acceptance criteria',
   'work.item.changed': 'Changed to-do',
   'work.item.started': 'Started a session from a to-do',

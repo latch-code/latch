@@ -38,7 +38,7 @@ public struct PhoneTeamRoundReceipt: Codable, Equatable, Sendable {
 public struct PhoneTeamControl: Equatable, Sendable {
     public enum Action: String, Equatable, Sendable {
         case stopTeam, dispatch, acceptance, holdAll, resumeAll, round
-        case addMember, stopMember, continueMember, steerMember, releaseMember
+        case addMember, stopMember, continueMember, steerMember, releaseMember, startMember
     }
     public enum Delivery: String, Equatable, Sendable {
         case queue, steer, interrupt
@@ -87,6 +87,7 @@ public struct PhoneTeamControl: Equatable, Sendable {
             case "continue": action = .continueMember
             case "steer": action = .steerMember
             case "release": action = .releaseMember
+            case "start-now": action = .startMember
             default: return nil
             }
             return
@@ -109,6 +110,7 @@ public struct PhoneTeamControl: Equatable, Sendable {
         case .addMember: "加成员的结果待确认"
         case .steerMember: "发给成员的结果待确认"
         case .releaseMember: "放行成员的结果待确认"
+        case .startMember: "开始成员的结果待确认"
         }
     }
 
@@ -194,6 +196,12 @@ public struct PhoneTeamControl: Equatable, Sendable {
         let checked = try checkedPrompt(prompt)
         return try NativePendingWrite(method: .post, path: "/link/api/teams/\(team)/members/\(itemId)",
             fields: ["op": .string("steer"), "prompt": .string(checked), "delivery": .string(delivery.rawValue)])
+    }
+
+    /** 「现在开始」 on a queued member: started now, without waiting for those it waits for. */
+    public static func startMemberNow(_ team: String, itemId: String) throws -> NativePendingWrite {
+        guard validTeam(team), PhoneWorkItems.validItem(itemId) else { throw NativeFailure.invalidRecord }
+        return try NativePendingWrite(method: .post, path: "/link/api/teams/\(team)/members/\(itemId)", fields: ["op": .string("start-now")])
     }
 
     public static func releaseMember(_ team: String, itemId: String) throws -> NativePendingWrite {

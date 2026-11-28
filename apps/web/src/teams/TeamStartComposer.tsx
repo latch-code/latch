@@ -133,6 +133,7 @@ export function TeamStartComposer({
     return [first, makeTeamRow(nextHarness([first], ready, validLeadId))]
   })
   const { status, create, forget } = useTeamCreate(key, refresh)
+  const [maxRunning, setMaxRunning] = useState<number>()
 
   const place = { projectId: choice.workspaceId, access }
   const memberTasks = useMemo(
@@ -204,7 +205,7 @@ export function TeamStartComposer({
       },
       ...(acceptance.trim() ? { acceptance: acceptance.trim() } : {}),
       ...(promptText ? { goal: promptText } : {}),
-      ...(splitWay === 'manual' && memberTasks ? { tasks: memberTasks } : {}),
+      ...(splitWay === 'manual' && memberTasks ? { tasks: memberTasks, ...(maxRunning ? { maxRunning } : {}) } : {}),
     })
     if (!answer) return
     attachmentDraft?.clear()
@@ -476,6 +477,7 @@ export function TeamStartComposer({
               computer={computer}
               completion={completionScope}
               onSubmitKey={() => void submit()}
+              maxRunning={{ value: maxRunning, onChange: setMaxRunning }}
             />
           </div>
         </Collapse>

@@ -2545,9 +2545,16 @@ const groupItemProperties = {
     items: { type: 'string', maxLength: TEAM_LIMITS.ownsChars },
     description: 'The files or folders (relative paths) this item is responsible for, disjoint from the other items.',
   },
+  after: {
+    type: 'array',
+    maxItems: TEAM_LIMITS.members - 1,
+    items: { type: 'string', maxLength: TEAM_LIMITS.nameChars },
+    description:
+      'The names of other items in this call that must be done before this one starts; leave it out when it can run at the same time.',
+  },
 } as const
 
-/** A proposed 待办 as the model sent it, before the Host checks it: only these fields are taken; `owns` only in a group. */
+/** A proposed 待办 as the model sent it, before the Host checks it: only these fields are taken; `owns` and `after` only in a group. */
 function todoArgs(value: unknown, grouped = false): WorkTodoProposal {
   const args = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
   const title = typeof args.title === 'string' ? args.title.trim() : ''
@@ -2558,10 +2565,15 @@ function todoArgs(value: unknown, grouped = false): WorkTodoProposal {
     grouped && Array.isArray(args.owns)
       ? args.owns.filter((path): path is string => typeof path === 'string' && path.trim() !== '')
       : undefined
+  const after =
+    grouped && Array.isArray(args.after)
+      ? args.after.filter((name): name is string => typeof name === 'string' && name.trim() !== '')
+      : undefined
   return {
     title,
     prompt,
     ...(owns?.length ? { owns: owns.map(path => path.trim()) } : {}),
+    ...(after?.length ? { after: after.map(name => name.trim()) } : {}),
     ...(typeof args.name === 'string' && args.name.trim() ? { name: args.name.trim() } : {}),
     ...(typeof args.project === 'string' && args.project.trim() ? { project: args.project.trim() } : {}),
     ...(typeof args.harness === 'string' && args.harness.trim() ? { harness: args.harness.trim() } : {}),

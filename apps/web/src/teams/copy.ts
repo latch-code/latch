@@ -74,6 +74,19 @@ export const TEAM_COPY = defineCopy(
     stopNow: '现在停下',
     stopAfterTurn: '这一轮做完再停',
     stoppingAfterTurn: '做完就停',
+    queued: '排队',
+    waitFor: '等…',
+    waitsFor: (names: string) => `等${names}`,
+    waitLabel: (position: number) => `第 ${formatNumber(position)} 项等哪几项做完再开始`,
+    waitNone: '不等',
+    waitCircle: '会绕成一圈',
+    waitBlocked: (name: string, words: string) => `「${name}」${words}`,
+    startNow: '现在开始',
+    editAndStart: '改了再开始',
+    startPlaceholder: '写新要求再开始，或留空按原要求开始',
+    maxRunning: '同时运行',
+    maxRunningAny: '不限',
+    maxRunningCount: (count: number) => `最多 ${formatNumber(count)} 个`,
     ownsPlaceholder: '负责范围',
     ownsLabel: (position: number) => `第 ${formatNumber(position)} 项的负责范围`,
     outOfBounds: (count: number) => `越界 ${formatNumber(count)}`,
@@ -192,6 +205,19 @@ export const TEAM_COPY = defineCopy(
     stopNow: 'Stop now',
     stopAfterTurn: 'Stop after this turn',
     stoppingAfterTurn: 'Stops after turn',
+    queued: 'Queued',
+    waitFor: 'After…',
+    waitsFor: (names: string) => `After ${names}`,
+    waitLabel: (position: number) => `What task ${formatNumber(position)} waits for`,
+    waitNone: 'None',
+    waitCircle: 'Would wait in a circle',
+    waitBlocked: (name: string, words: string) => `“${name}” ${words}`,
+    startNow: 'Start now',
+    editAndStart: 'Edit & start',
+    startPlaceholder: 'New instructions, or leave empty to start as written',
+    maxRunning: 'At once',
+    maxRunningAny: 'No limit',
+    maxRunningCount: (count: number) => `Up to ${formatNumber(count)}`,
     ownsPlaceholder: 'Owns',
     ownsLabel: (position: number) => `Scope of task ${formatNumber(position)}`,
     outOfBounds: (count: number) => `Outside ${formatNumber(count)}`,
@@ -247,6 +273,7 @@ export { CODEX_TEAM_REQUEST }
 export function memberWords(state: TeamMemberState, held?: boolean, stopAfterTurn?: boolean): string {
   if (held) return TEAM_COPY.held
   if (stopAfterTurn && (state === 'starting' || state === 'running' || state === 'waiting')) return TEAM_COPY.stoppingAfterTurn
+  if (state === 'queued') return TEAM_COPY.queued
   if (state === 'starting') return TEAM_COPY.starting
   if (state === 'running') return TEAM_COPY.running
   if (state === 'waiting') return APPROVAL_COPY.waiting

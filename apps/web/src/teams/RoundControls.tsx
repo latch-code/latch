@@ -110,7 +110,8 @@ export function HoldResumeButton({
   const { sending: holding, hold } = useTeamHold(team.id, page.refresh)
   const { sending: resuming, resume } = useTeamResume(team.id, page.refresh)
   if (!page.canStop || team.state !== 'running') return null
-  const anyWorking = team.members.some(member => memberAtWork(member.state))
+  // A queued member counts: 全部停下 holds it too, so it is not started while the rest are stopped.
+  const anyWorking = team.members.some(member => memberAtWork(member.state) || (member.state === 'queued' && !member.held))
   const anyHeld = team.members.some(member => member.held)
   if (anyWorking) {
     return (
@@ -284,6 +285,9 @@ export function MemberContinueLine({
   const continuing = busyKey === `${member.itemId}:continue`
   const releasing = busyKey === `${member.itemId}:release`
   const over = text.trim().length > TEAM_LIMITS.promptChars
+  // A queued member has not started: this is its first message, so it starts rather than continues.
+  const queued = member.state === 'queued'
+  const action = queued ? TEAM_COPY.editAndStart : TEAM_COPY.editAndContinue
   const go = async () => {
     if (continuing || releasing || over) return
     setError('')
@@ -293,7 +297,7 @@ export function MemberContinueLine({
     else onClose()
   }
   return (
-    <div className="team-inline-box" role="region" aria-label={`${TEAM_COPY.editAndContinue} · ${member.name || member.title}`}>
+    <div className="team-inline-box" role="region" aria-label={`${action} · ${member.name || member.title}`}>
       <div className="team-inline-head">
         <Icon icon={CornerDownRight} size={12} />
         <span className="team-inline-title">{member.name || member.title}</span>
@@ -307,8 +311,8 @@ export function MemberContinueLine({
             onDraftChange?.(value)
           }}
           catalogue={{}}
-          attributes={{ label: `${TEAM_COPY.editAndContinue} · ${member.name || member.title}` }}
-          placeholder={TEAM_COPY.continuePlaceholder}
+          attributes={{ label: `${action} · ${member.name || member.title}` }}
+          placeholder={queued ? TEAM_COPY.startPlaceholder : TEAM_COPY.continuePlaceholder}
           disabled={continuing || releasing}
           onKeyDown={event => {
             if (event.isComposing || event.keyCode === 229) return false
@@ -353,7 +357,7 @@ export function MemberContinueLine({
           )}
         </div>
         <Button size="xs" variant="primary" disabled={over || releasing} loading={continuing} onClick={() => void go()}>
-          {TEAM_COPY.continueWork}
+          {queued ? TEAM_COPY.start : TEAM_COPY.continueWork}
         </Button>
       </div>
     </div>
@@ -579,12 +583,18 @@ export function AddMembersBox({
   const { sending, add } = useTeamAddMembers(team.id, page.refresh)
 
   const place = { projectId: page.leadWorkspaceId, access: page.access }
+  // A member added may wait for one the team has: picked in its 「等…」, sent by ID.
+  const existing = team.members.map(member => ({ id: member.itemId, label: member.name || member.title }))
   const tasks =
     page.access
-    && tasksOf(rows, row => {
-      const base = row.harnessId ? memberChoice(catalog, remembered, row.harnessId, place) : undefined
-      return memberStart(catalog, base && withPick(catalog, base, row.pick))
-    })
+    && tasksOf(
+      rows,
+      row => {
+        const base = row.harnessId ? memberChoice(catalog, remembered, row.harnessId, place) : undefined
+        return memberStart(catalog, base && withPick(catalog, base, row.pick))
+      },
+      existing.map(member => member.id),
+    )
 
   const submit = async () => {
     if (!tasks || sending) return
@@ -624,6 +634,7 @@ export function AddMembersBox({
             : undefined
         }
         onSubmitKey={() => void submit()}
+        existing={existing}
       />
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
       <div className="team-inline-foot">

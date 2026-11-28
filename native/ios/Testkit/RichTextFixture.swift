@@ -69,7 +69,7 @@ func phoneTeamReturnFixture(_ input: Data) throws -> [String: Any] {
     }
     let replies = vectors["replies"].array.map { PhoneTeamReturn.reply(vectors["session"].array, requestId: $0.string) }
     return ["heading": PhoneTeamReturn.heading, "cards": cards, "replies": replies,
-            "words": ["starting", "running", "waiting", "done", "failed", "cancelled", "unknown", "unstarted"].map(PhoneTeamReturn.words)]
+            "words": ["queued", "starting", "running", "waiting", "done", "failed", "cancelled", "unknown", "unstarted"].map(PhoneTeamReturn.words)]
 }
 
 /** Team cards as the phone places them in the lead's conversation: which turn each follows, its rows and its end. */
@@ -133,6 +133,7 @@ func phoneTeamGraphFixture(_ input: Data) throws -> [String: Any] {
             inspect { try PhoneTeamControl.continueMember(validTeam, itemId: validItem, prompt: "改看缓存") },
             inspect { try PhoneTeamControl.steerMember(validTeam, itemId: validItem, prompt: "补查幂等", delivery: .steer) },
             inspect { try PhoneTeamControl.releaseMember(validTeam, itemId: validItem) },
+            inspect { try PhoneTeamControl.startMemberNow(validTeam, itemId: validItem) },
             inspect { try PhoneTeamControl.stopTeam("bad") },
             inspect { try PhoneTeamControl.sendRound(validTeam, itemId: validItem, prompt: "   ") },
             inspect { try PhoneTeamControl.setAcceptance(validTeam, acceptance: String(repeating: "a", count: 4001)) },

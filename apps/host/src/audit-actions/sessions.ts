@@ -127,6 +127,8 @@ export const SESSION_ACTIONS = {
     interrupted: z.boolean(),
   }),
   'team.member.released': z.strictObject({ teamId: prefixed('tem'), itemId: prefixed('itm') }),
+  /** A queued member started: by the Host once those it waited for were done (`dependency`), or by a person's 「现在开始」. */
+  'team.member.started': z.strictObject({ teamId: prefixed('tem'), itemId: prefixed('itm'), by: z.enum(['dependency', 'person']) }),
   'team.acceptance.changed': z.strictObject({ teamId: prefixed('tem'), cleared: z.boolean() }),
   /** A person marked the 待办 done (`closed`) or reopened it. */
   'work.item.closed': z.strictObject({ itemId: prefixed('itm'), closed: z.boolean() }),

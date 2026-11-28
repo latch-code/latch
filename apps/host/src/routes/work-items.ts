@@ -39,11 +39,12 @@ export interface WorkItemRouteDeps {
    * `POST /tasks` without a custom Agent, exactly: the body is parsed with its schema, an empty prompt refused, an
    * unconfirmed Harness bound, then `startSession` (confirmations, L3 start audits, project queue, worktree, receipts).
    */
+  /** `req` and `res` are absent for a start the Host makes by itself (a team member it was waiting to start). */
   start: (
-    req: IncomingMessage,
+    req: IncomingMessage | undefined,
     caller: DeviceCaller,
     body: Record<string, unknown>,
-    res: ServerResponse,
+    res: ServerResponse | undefined,
     options: {
       withoutPrivateContext: boolean
       /** The 待办 is private: the session starts as private as it, whatever context it carries. */
@@ -511,8 +512,8 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
 
   /** The start itself, for `POST …/start` and for a team's member (`extra`): everything above, and what it answers with. */
   async function startItem(
-    req: IncomingMessage,
-    res: ServerResponse,
+    req: IncomingMessage | undefined,
+    res: ServerResponse | undefined,
     caller: DeviceCaller,
     id: string,
     body: WorkItemStartBody,
@@ -632,7 +633,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
   }
 
   async function joinStarted(
-    res: ServerResponse,
+    res: ServerResponse | undefined,
     caller: DeviceCaller,
     id: string,
     request: string,
@@ -698,7 +699,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
     item: WorkItemRecord,
     sessionId: string,
     priv: boolean,
-    res: ServerResponse,
+    res: ServerResponse | undefined,
   ): Promise<void> {
     const event: AuditEvent = {
       action: 'work.item.changed',
@@ -707,7 +708,8 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
       detail: { itemId: item.id, revision: item.revision + 1, op: 'joined', sessionId, titleHash: titleHash(item) },
     }
     if (!priv) {
-      await context.audited(event, res)
+      // The session has started: a join it is not on record for still joins, as with a response that says so.
+      await context.audited(event, res ?? true)
       return
     }
     try {

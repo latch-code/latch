@@ -140,6 +140,13 @@
 .team-task-owns:focus-visible {
   border-color: var(--line-strong);
 }
+.team-task-wait {
+  flex: none;
+  color: var(--muted);
+}
+.team-task-wait[data-set] {
+  color: var(--ink);
+}
 .team-task-end {
   display: inline-flex;
   flex: none;
@@ -695,6 +702,10 @@ button.team-member-main:hover {
   border-style: dashed;
   background: transparent;
 }
+/* Not started yet: an outline of the place it will take. */
+.team-member[data-state='queued'] .team-member-main {
+  border-style: dashed;
+}
 /* Light passing across the pill of a member at work. */
 .team-member[data-work] .team-member-main::after {
   position: absolute;
@@ -734,6 +745,10 @@ button.team-member-main:hover {
 /* Why a member did not start: said in red, quieted toward the muted ink so the state word stays the loud part. */
 .team-member-said[data-refusal] {
   color: color-mix(in srgb, var(--red) 70%, var(--muted));
+}
+/* A queued member held for the person: why, in amber. */
+.team-member-said[data-hold] {
+  color: color-mix(in srgb, var(--amber) 80%, var(--muted));
 }
 .team-member-state {
   flex: none;
