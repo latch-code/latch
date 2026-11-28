@@ -114,38 +114,131 @@
 .team-agent-model .model-picker {
   color: var(--ink);
 }
-.team-task-owns {
-  flex: 1 1 8rem;
-  min-width: 6rem;
-  max-width: 16rem;
-  height: 24px;
-  padding-inline: var(--sp-6);
-  border: 1px solid transparent;
-  border-radius: var(--r-6);
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
+/*
+ * A row's head: its number, what it owns, whom it waits for and its remove. The number and the scope start at the same
+ * place in every row; 「在…之后」, unset, shows only while the row is pointed at or focused, and always on touch.
+ */
+.team-task-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  padding-inline: var(--sp-4) var(--sp-2);
+  padding-block-start: var(--sp-2);
+}
+.team-task-head .team-task-end {
+  margin-inline-start: auto;
+}
+.team-task-num {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
-  transition: border-color var(--m-micro) var(--e-micro);
+  font-variant-numeric: tabular-nums;
 }
-.team-task-owns::placeholder {
+.team-task-owns.ui-button,
+.team-task-wait.ui-button {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
   color: var(--muted);
 }
-.team-task-owns:hover:not(:disabled),
-.team-task-owns:focus-visible {
-  border-color: var(--line);
+.team-task-owns.ui-button[data-set],
+.team-task-wait.ui-button[data-set] {
+  color: var(--ink);
+}
+.team-task-wait.ui-button:not([data-set], [aria-expanded='true']) {
+  opacity: 0;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+.team-task:hover .team-task-wait.ui-button,
+.team-task:focus-within .team-task-wait.ui-button {
+  opacity: 1;
+}
+@media (hover: none) {
+  .team-task-wait.ui-button:not([data-set], [aria-expanded='true']) {
+    opacity: 1;
+  }
+}
+.team-task-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-owns-editor {
+  display: grid;
+  gap: var(--sp-6);
+  min-width: 0;
+  padding: var(--sp-6);
+}
+.team-owns-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.team-owns-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: var(--sp-6) var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.team-owns-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-owns-input {
+  width: 100%;
+  height: 28px;
+  padding-inline: var(--sp-6);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+.team-owns-input::placeholder {
+  color: var(--muted);
+}
+.team-owns-input:focus-visible {
+  border-color: var(--line-strong);
   outline: none;
 }
-.team-task-owns:focus-visible {
-  border-color: var(--line-strong);
-}
-.team-task-wait {
-  flex: none;
-  color: var(--muted);
-}
-.team-task-wait[data-set] {
-  color: var(--ink);
+/* The suggestions sit in the editor itself, not in a layer of their own. */
+.team-owns-editor .ui-suggest {
+  position: static;
+  display: flex;
+  flex-direction: column;
+  max-height: 14rem;
+  padding: 0;
+  overflow: auto;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  opacity: 1;
+  transform: none;
 }
 .team-task-end {
   display: inline-flex;
