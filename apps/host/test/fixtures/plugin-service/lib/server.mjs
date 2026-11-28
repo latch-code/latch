@@ -1,5 +1,5 @@
 // A tiny model service for plugin-services.test.ts: `/healthz`, `/info`, `/v1/models` and `/v1/chat/completions` (a
-// fixed reply), behind the token read from the file `--token-file` names. `--greeting crash` exits at once, `hang` never
+// fixed reply), behind the token read from the file `--token-file` names. `--greeting crash` exits at once with 3, `signin` with 4, `hang` never
 // becomes healthy, `fade` stops answering health checks after the first. It keeps a grandchild in its process group so a test can see the whole group go.
 import { spawn } from 'node:child_process'
 import { appendFileSync, readFileSync, statSync } from 'node:fs'
@@ -18,6 +18,7 @@ appendFileSync(join(process.env.HOME, 'starts.log'), `${process.pid} ${greeting}
 console.log(`starting with token ${token}`)
 console.error(`greeting ${greeting}`)
 if (greeting === 'crash') process.exit(3)
+if (greeting === 'signin') process.exit(4)
 const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
 
 const send = (res, status, body) => {

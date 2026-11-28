@@ -55,8 +55,9 @@ export interface PluginHarnessOffer {
 
 /**
  * A JavaScript file of the package the Host runs with its own Node, on a loopback port it picks and keeps. `args` and
- * `env` values may use `{port}`, `{home}`, `{setting:<key>}` (a non-secret setting) and `{secretFile:<key>}` (the path
- * of a private file holding a secret setting).
+ * `env` values may use `{port}`, `{home}`, `{setting:<key>}` (a non-secret setting), `{secretFile:<key>}` (the path
+ * of a private file holding a secret setting) and `{tokenFile}` (the path of a private file holding the service's own
+ * `lst1.` token, new at each start, which the Host sends as the key of the service's offers).
  */
 export interface PluginServiceDeclaration {
   id: string
@@ -72,8 +73,10 @@ export interface PluginServiceDeclaration {
   offers?: Array<{ id: string; name: string; kind: ProviderKind; path: string; requiresKey?: boolean }>
   /** A program on PATH the person runs in Latch's login terminal to sign the service in (`plugin.login` from a page). */
   login?: { command: string; args: string[] }
+  /** Exit codes (`"1"`–`"255"`) after which it waits for the person to sign in or fill a setting, not restarted. */
+  waits?: Record<string, 'login' | 'setting'>
 }
-export type PluginServiceState = 'starting' | 'running' | 'stopped' | 'port-in-use' | 'failed'
+export type PluginServiceState = 'starting' | 'running' | 'stopped' | 'port-in-use' | 'failed' | 'waiting-login' | 'waiting-setting'
 /** Why a service is not running, as a code: never its output. */
 export type PluginServiceError = 'exited' | 'health-timeout' | 'health-failed' | 'spawn-failed' | 'setting-missing' | 'audit'
 /** `GET /plugins/:id/services`: `port` only for this computer. */

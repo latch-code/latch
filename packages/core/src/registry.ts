@@ -27,6 +27,7 @@ import {
 import { z } from 'zod'
 import { checkedClientPanel, checkedUiPanel, renderUiPanel } from './ui-panels.ts'
 import { sha256Hex } from './node-kit/digest.ts'
+import { redactKnownSecrets } from './node-kit/redact.ts'
 
 const skillSchema = z
   .object({
@@ -175,6 +176,17 @@ function defaultPluginSettings(plugin: HarnessPlugin): PluginSettings {
   })
 }
 
+/** One argument of a Cordis log message as text: an error by its message, never its stack. */
+function cordisArgument(value: unknown): string {
+  if (value instanceof Error) return value.message
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value) ?? String(value)
+  } catch {
+    return String(value)
+  }
+}
+
 const IN_USE = '任务、界面读取或当前加载的 Harness 正在使用此插件，请结束任务或关闭节点后再'
 
 /** Cordis owns plugin fibers; leases and staged publication are application policy. */
@@ -197,6 +209,16 @@ export class PluginRegistry implements RuntimeRegistry {
   ) {
     this.root = root
     this.log = log
+    // What Cordis catches itself (an effect, a listener or an unload that threw) goes to its logger, which exports
+    // nowhere by default: errors and warnings come here, masked, under the plugin whose fiber raised them.
+    root.logger.exporter({
+      levels: { default: 1 },
+      export: message => {
+        const name = message.fiber?.deref()?.name
+        const text = redactKnownSecrets(message.args.map(cordisArgument).join(' '))
+        this.log(redactKnownSecrets(name && name !== 'root' ? `Plugin ${name}: Cordis ${message.type}` : `Cordis ${message.type}`), text)
+      },
+    })
   }
 
   /** Where activations read their settings from; set before the first plugin is enabled. */

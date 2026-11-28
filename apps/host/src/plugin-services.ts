@@ -23,7 +23,8 @@ import { redactKnownSecrets, sha256Hex, writeFileAtomic } from '@latch/core/node
 import type { AuditActor } from './audit.ts'
 import { signal } from './git-delivery.ts'
 import { serverEnvironment } from './mcp.ts'
-import { DEFAULT_STARTUP_TIMEOUT_MS, placeholders, serviceScript } from './plugin-services-schema.ts'
+import { DEFAULT_STARTUP_TIMEOUT_MS, placeholders, serviceScript, usesTokenFile } from './plugin-services-schema.ts'
+import { newServiceToken, type OfferTokens } from './plugin-service-tokens.ts'
 
 export const PLUGIN_SERVICES_DIRECTORY = 'plugin-services'
 const PORTS_FILE = 'ports.json'
@@ -106,6 +107,10 @@ interface Running {
   exited: Promise<void>
   /** Set once the Host ends it: its exit is then not a crash. */
   ending: boolean
+  /** Its own `lst1.` token, when it reads one through `{tokenFile}`: gone with the process. */
+  token?: string
+  /** The code it exited with, once it did by itself. */
+  code?: number | null
   healthTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -192,7 +197,7 @@ function groupAlive(pgid: number): boolean {
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms).unref())
 
-export class PluginServices implements PluginServiceHost {
+export class PluginServices implements PluginServiceHost, OfferTokens {
   private readonly timings: PluginServiceTimings
   private readonly generations = new Map<string, Generation[]>()
   /** The generation the registry published, as of its last change; a candidate that claimed since is not it yet. */
@@ -244,7 +249,8 @@ export class PluginServices implements PluginServiceHost {
           id: offer.id,
           name: offer.name,
           kind: offer.kind,
-          ...(offer.requiresKey === undefined ? {} : { requiresKey: offer.requiresKey }),
+          // Its own token is the key: the person never types one.
+          ...(usesTokenFile(service) ? { requiresKey: false } : offer.requiresKey === undefined ? {} : { requiresKey: offer.requiresKey }),
           help: `随「${service.title}」运行。`,
           endpoint: () => {
             const slot = this.slots.get(slotKey(pluginId, service.id))
@@ -343,6 +349,20 @@ export class PluginServices implements PluginServiceHost {
         ...(slot?.error ? { error: slot.error } : {}),
       }
     })
+  }
+
+  /**
+   * The token of the service that offers `offerId` of the running generation, with the offer's address on its current
+   * port: only while that service runs, reads `{tokenFile}`, and has passed its health check.
+   */
+  offerToken(pluginId: string, offerId: string): { token: string; baseURL: string } | undefined {
+    const gen = this.current(pluginId)
+    const service = gen?.services.find(item => item.offers?.some(offer => offer.id === offerId))
+    const offer = service?.offers?.find(item => item.id === offerId)
+    const slot = service && this.slots.get(slotKey(pluginId, service.id))
+    const token = slot?.running?.token
+    if (!offer || !slot || slot.gen !== gen || slot.state !== 'running' || slot.port === undefined || !token) return undefined
+    return { token, baseURL: `http://127.0.0.1:${slot.port}${offer.path}` }
   }
 
   /** The declared service IDs of the generation that runs now, for the plugin list. */
@@ -522,7 +542,9 @@ export class PluginServices implements PluginServiceHost {
     await chmod(home, 0o700)
     const runDir = await mkdtemp(join(this.options.tmpRoot, 'plugin-service-'))
     const discard = () => rm(runDir, { recursive: true, force: true }).catch(() => {})
-    const expanded = await this.expand(service, gen.settings, { port, home, runDir }).catch(async error => {
+    // New at every start; only in this process's memory and the run directory's file.
+    const token = usesTokenFile(service) ? newServiceToken() : undefined
+    const expanded = await this.expand(service, gen.settings, { port, home, runDir, token }).catch(async error => {
       await discard()
       throw error
     })
@@ -572,9 +594,19 @@ export class PluginServices implements PluginServiceHost {
       return this.crashed(slot, epoch, 'spawn-failed')
     }
     let exited!: () => void
-    const running: Running = { child, pid, runDir, exited: new Promise<void>(resolve => (exited = resolve)), ending: false }
+    const running: Running = {
+      child,
+      pid,
+      runDir,
+      exited: new Promise<void>(resolve => (exited = resolve)),
+      ending: false,
+      ...(token ? { token } : {}),
+    }
     child.once('error', () => {})
-    child.once('exit', () => exited())
+    child.once('exit', code => {
+      running.code = code
+      exited()
+    })
     slot.running = running
     void running.exited
       .then(async () => {
@@ -584,7 +616,8 @@ export class PluginServices implements PluginServiceHost {
         await discard()
         if (running.ending || slot.running !== running) return
         delete slot.running
-        await this.crashed(slot, epoch, 'exited')
+        const waits = running.code ? service.waits?.[String(running.code)] : undefined
+        await (waits ? this.waiting(slot, epoch, waits) : this.crashed(slot, epoch, 'exited'))
       })
       .catch(this.noted)
     this.capture(slot, child, 'stdout')
@@ -601,7 +634,7 @@ export class PluginServices implements PluginServiceHost {
   private async expand(
     service: PluginServiceDeclaration,
     settings: PluginSettings,
-    at: { port: number; home: string; runDir: string },
+    at: { port: number; home: string; runDir: string; token: string | undefined },
   ): Promise<{ args: string[]; env: Record<string, string> } | undefined> {
     const files = new Map<string, string>()
     const one = async (text: string): Promise<string | undefined> => {
@@ -610,7 +643,16 @@ export class PluginServices implements PluginServiceHost {
         if (part.kind === 'text') out += part.text
         else if (part.kind === 'port') out += String(at.port)
         else if (part.kind === 'home') out += at.home
-        else if (part.kind === 'setting') {
+        else if (part.kind === 'tokenFile') {
+          if (at.token === undefined) return undefined
+          let path = files.get('\0token')
+          if (!path) {
+            path = join(at.runDir, 'token')
+            await writeFile(path, at.token, { mode: 0o600, flag: 'wx' })
+            files.set('\0token', path)
+          }
+          out += path
+        } else if (part.kind === 'setting') {
           const value = settings.get(part.key)
           if (value === undefined) return undefined
           out += String(value)
@@ -706,6 +748,20 @@ export class PluginServices implements PluginServiceHost {
       await this.end(slot, running)
       await this.crashed(slot, epoch, reason)
     })
+  }
+
+  /** It exited with a code it declares as waiting for the person: no retry and no count until restarted or set again. */
+  private async waiting(slot: Slot, epoch: number, waits: 'login' | 'setting'): Promise<void> {
+    if (slot.epoch !== epoch || this.closing) return
+    this.set(slot, waits === 'login' ? 'waiting-login' : 'waiting-setting')
+    await this.options
+      .audit({
+        action: 'plugin.service.stopped',
+        actor: HOST_ACTOR,
+        target: slot.pluginId,
+        detail: { pluginId: slot.pluginId, serviceId: slot.serviceId },
+      })
+      .catch(() => this.options.log(`审计记录写入失败（plugin.service.stopped）`))
   }
 
   /** After a crash: another try after the next wait, or `failed` once the waits within the window are used up. */

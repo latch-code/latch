@@ -334,6 +334,8 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 
 - 插件包的 `services` 只能运行包里的 `.mjs`，用 Host 自己的 Node（`process.execPath`），`shell: false`、标准输入关闭、自己的进程组（[PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md#托管服务)）。脚本与 `services` 声明进入执行摘要，应用时经 `plugin.package.apply` 确认；只有服务的包也有执行摘要。不运行 PATH 上的命令、任意可执行文件或人指向的程序。它有 Host 用户的权限，不是沙箱。
 - 环境只有 `serverEnvironment`（MCP 本机命令同用）的几个基础与代理变量、`HOME` 与声明的 `env`；没有 `LATCH_*`、`NODE_OPTIONS`、网关令牌或 Host 的秘密。声明的变量名不能是保留名（`isReservedAgentEnvName`，另加 `NODE_PATH`）。秘密只以 `{secretFile:…}` 的文件路径给出：文件 0600，在运行时目录下每次运行自己的 0700 目录里，进程结束即删；`{setting:…}` 引用秘密字段的声明被拒绝。
+- **服务的令牌。** 用 `{tokenFile}` 的服务每次启动得到新的 `lst1.` 令牌（32 个随机字节），只在 Host 内存与这次运行目录里的 0600 文件，进程结束即删；不进参数、变量、URL、SSE、审计、`providers.json`、`policy.json` 或错误，`redactKnownSecrets` 按格式遮盖。它只用于这个服务，以及网关、模型列表与检查对它的调用：从它的提供添加（或由插件拥有）的服务调用时，Host 按协议的密钥头发送此刻的令牌，代替保存的密钥，只发往服务此刻端口上的提供地址（`plugin-service-tokens.ts`）。令牌不进服务的指纹，重启不撤销网关凭据。服务自己核对令牌；它挡住其他用户，同一用户的进程本来可信。
+- 以声明的 `waits` 退出码退出时不重启、不计崩溃，状态 `waiting-login` 或 `waiting-setting`，审计 `plugin.service.stopped`；人重启或保存设置（再激活）后再启动。
 - 每个（安装身份、服务）一个回环端口，首次启动时选定并写入 `plugin-services/ports.json`（0600，strict），之后一直复用；被占用时状态是 `port-in-use`，不自动换，人在这台电脑上按「换端口」（审计 `plugin.service.port-changed`）。家目录 `plugin-services/homes/<哈希>`（0700），是进程的工作目录与 `HOME`；随插件资产删除，`--plugin` 的插件按 `startup` 保留。
 - 启动前审计 `plugin.service.started`（插件、服务、端口、自动重启次数），写不进就不启动（`failed`，原因 `audit`）；`plugin.service.stopped`、`plugin.service.failed` 是收紧，审计失败照常。停止先向进程组发 SIGTERM，10 秒后 SIGKILL，只结束这个进程组；Host 关闭时在注册表之前停止所有服务。
 - 输出最后 200 行只在内存，逐行经 `redactKnownSecrets`，不进 `host.log`、SSE、快照或审计；只有 `admin` 且数据范围 `all` 的设备能读。端口只告诉本机；重启与换端口只经 `host.sock`。

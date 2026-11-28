@@ -63,4 +63,18 @@ describe('plugin services group', () => {
     await act(async () => buttons(local, '日志')[0]!.click())
     expect(local.textContent).toContain('listening')
   })
+
+  it('marks a service that waits for the person in amber, with 重启 to start it again', async () => {
+    const waiting: PluginServiceView[] = [
+      { id: 'login', title: 'Login', state: 'waiting-login', restarts: 0 },
+      { id: 'setting', title: 'Setting', state: 'waiting-setting', restarts: 0 },
+    ]
+    const host = await mount({ local: true, logs: false }, async () => Response.json({ services: waiting }))
+    const words = [...host.querySelectorAll('.ui-status-word')].map(item => [item.textContent, item.getAttribute('data-tone')])
+    expect(words).toEqual([
+      ['等登录', 'warn'],
+      ['等填写', 'warn'],
+    ])
+    expect(buttons(host, '重启')).toHaveLength(2)
+  })
 })

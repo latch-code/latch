@@ -631,3 +631,40 @@ describe('plugin settings', () => {
     await registry.close()
   })
 })
+
+describe('Cordis errors', () => {
+  it('reach the registry log, masked and under the plugin whose effect threw', async () => {
+    const context = new Context()
+    const lines: Array<[string, unknown]> = []
+    const registry = new PluginRegistry(context, (message, error) => lines.push([message, error]))
+    const token = `lmg1.${'g-'.repeat(21)}x`
+    // An effect whose cleanup throws: Cordis catches that itself while it unloads the plugin.
+    const fiber = context.plugin({
+      name: 'thrower',
+      apply(ctx: Context) {
+        ctx.effect(
+          () => () => {
+            throw new Error(`cleanup failed with ${token}`)
+          },
+          'fixture effect',
+        )
+      },
+    })
+    await fiber
+    await fiber.dispose()
+    expect(lines).toContainEqual(['Plugin thrower: Cordis error', 'cleanup failed with [redacted]'])
+    expect(JSON.stringify(lines)).not.toContain(token)
+
+    // A Latch plugin whose activation throws: rethrown to the caller, and Cordis's own line names it as registered.
+    registry.register({
+      id: 'brokenPlugin',
+      name: 'Broken',
+      version: '1',
+      description: 'fixture',
+      activate: () => Promise.reject(new Error('no')),
+    })
+    await expect(registry.enable('brokenPlugin')).rejects.toThrow('no')
+    expect(lines).toContainEqual(['Plugin brokenPlugin: Cordis error', 'no'])
+    await registry.close()
+  })
+})

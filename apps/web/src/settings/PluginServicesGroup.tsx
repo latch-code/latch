@@ -21,6 +21,8 @@ const COPY = defineCopy(
       stopped: '已停止',
       'port-in-use': '端口被占用',
       failed: '失败',
+      'waiting-login': '等登录',
+      'waiting-setting': '等填写',
     } satisfies Record<PluginServiceState, string>,
     error: {
       exited: '进程退出',
@@ -45,6 +47,8 @@ const COPY = defineCopy(
       stopped: 'Stopped',
       'port-in-use': 'Port in use',
       failed: 'Failed',
+      'waiting-login': 'Needs sign-in',
+      'waiting-setting': 'Needs settings',
     },
     error: {
       exited: 'Process exited',
@@ -123,7 +127,7 @@ export function PluginServicesGroup({
   return (
     <SettingsGroup title={COPY.title}>
       {services.map(service => {
-        const warn = service.state === 'failed' || service.state === 'port-in-use'
+        const warn = service.state !== 'starting' && service.state !== 'running' && service.state !== 'stopped'
         const reason = service.error ? COPY.error[service.error] : undefined
         const details = [
           ...(service.port !== undefined ? [COPY.port(service.port)] : []),

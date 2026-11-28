@@ -324,6 +324,13 @@ interface PluginContext {
 - **`disable` / `unregister`**（启动参数与设置页管理的插件）：有租约时 409 `plugin-in-use`，更新进行中 409 `plugin-busy`。
 - **`retire(id)`**（应用内自定义插件的收紧）：立即撤下贡献、禁止新租约；旧代等最后一个租约真实释放后清理。
 - **`replace(plugin, beforeCommit?, options?)`**：先激活候选，再执行持久化回调，成功后不再等待地发布。旧代仍被运行使用时不阻止替换，保留到最后一个租约释放再清理，清理失败只记日志。`preserveEnabled: true` 让已停用的插件保持停用。
+- **Cordis 自己接住的错误。** 注册表在 Cordis 的日志器上挂一个导出器：Cordis 自己捕获的错误与警告（副作用、监听器、卸载时抛出）逐条经 `redactKnownSecrets` 写进 Host 日志，带上所属插件的 ID；激活失败照常抛给调用方，日志里另有一行。
+
+| 扩展点 | 状态 |
+| --- | --- |
+| Provider、模型服务提供、Harness 提供、工具、Harness Driver、连接载体、技能、两种面板、页面方法、设置、托管服务 | 已实现 |
+| 插件之间的 `provide` / `inject`（一个插件用另一个插件的服务） | 尚未实现：需要跨插件的生命周期与依赖契约 |
+| 设置按字段选择应用方式（只重启服务、不再激活） | 尚未实现：保存设置一律再激活整个插件 |
 
 ### 执行修订
 
@@ -555,23 +562,26 @@ interface ModelServiceOffer {
     "id": "gateway",
     "title": "本机网关",
     "script": "./lib/server.mjs",
-    "args": ["--port", "{port}", "--token-file", "{secretFile:token}", "--mode", "{setting:mode}"],
+    "args": ["--port", "{port}", "--token-file", "{tokenFile}", "--key-file", "{secretFile:key}", "--mode", "{setting:mode}"],
     "env": { "GATEWAY_DATA": "{home}/data" },
     "health": { "path": "/healthz" },
     "startupTimeoutMs": 30000,
-    "offers": [{ "id": "chat", "name": "本机网关", "kind": "openai-compatible", "path": "/v1" }]
+    "offers": [{ "id": "chat", "name": "本机网关", "kind": "openai-compatible", "path": "/v1" }],
+    "waits": { "3": "login", "4": "setting" }
   }
 ]
 ```
 
-- **声明。** 至多 8 个，strict。`id` 同其他标识且不重复，`title` 1–48 字；`script` 是包里的 `.mjs` 文件；`args` 至多 32 个、`env` 至多 32 个，每个值至多 1024 字节，变量名不能是保留名（`PATH`、`HOME`、`NODE_OPTIONS`、`NODE_PATH`、代理、`LATCH_*` 等，同 Agent 定义的规则）；`health.path` 以 `/` 开头；`startupTimeoutMs` 1000–120000，默认 30000；`offers` 的 `id` 同模型服务提供的格式、在包内唯一，`path` 为空或以 `/` 开头。没有 `services` 的包修订与执行摘要不变。
-- **占位符。** 只在 `args` 与 `env` 的值里：`{port}`、`{home}`、`{setting:<key>}`（一个非秘密设置的当前值或默认值）、`{secretFile:<key>}`（存着那个秘密设置的值的文件路径，从不是值本身）。其他 `{…}` 都无效；引用的设置必须已声明且种类相符，秘密只能用 `{secretFile:…}`。引用的设置没有值时服务不启动，状态 `failed`、原因 `setting-missing`，人填写后随再激活启动。
+- **声明。** 至多 8 个，strict。`id` 同其他标识且不重复，`title` 1–48 字；`script` 是包里的 `.mjs` 文件；`args` 至多 32 个、`env` 至多 32 个，每个值至多 1024 字节，变量名不能是保留名（`PATH`、`HOME`、`NODE_OPTIONS`、`NODE_PATH`、代理、`LATCH_*` 等，同 Agent 定义的规则）；`health.path` 以 `/` 开头；`startupTimeoutMs` 1000–120000，默认 30000；`offers` 的 `id` 同模型服务提供的格式、在包内唯一，`path` 为空或以 `/` 开头；`waits` 至多 8 项，键是退出码 `"1"`–`"255"`，值是 `login` 或 `setting`。没有 `services` 的包修订与执行摘要不变，`waits` 只在声明时进入执行摘要。
+- **占位符。** 只在 `args` 与 `env` 的值里：`{port}`、`{home}`、`{tokenFile}`（服务自己的令牌所在文件的路径，见下）、`{setting:<key>}`（一个非秘密设置的当前值或默认值）、`{secretFile:<key>}`（存着那个秘密设置的值的文件路径，从不是值本身）。其他 `{…}` 都无效；引用的设置必须已声明且种类相符，秘密只能用 `{secretFile:…}`。引用的设置没有值时服务不启动，状态 `failed`、原因 `setting-missing`，人填写后随再激活启动。
 - **信任。** 只运行包里的代码：脚本与 `services` 声明进入执行摘要，应用时随 Host 模块一同经本机确认，只有服务的包也一样。Host 用自己的 Node（`process.execPath --disable-sigusr1 <脚本> …args`）运行，`shell: false`，标准输入关闭，独立进程组。它有 Host 用户的全部权限，不是沙箱；运行任意程序、PATH 命令或下载的二进制尚未实现，需要另一种本机确认。
 - **环境。** 只有几个基础变量（`USER`、`LANG`、`TMPDIR` 等）、代理设置、`PATH`（Host 的 Node 所在目录加上 Host 查找命令的目录，与 MCP 服务器相同，脚本因此能启动人装好的命令行工具）、`HOME`（服务的家）与声明的 `env`；没有 `LATCH_*`、`NODE_OPTIONS`、网关令牌、模型密钥或 Host 的其他秘密。
 - **端口。** 每个安装的每个服务一个回环端口，首次启动时选定并保存，之后每次启动都用它，保存的模型服务地址不会变。启动时端口被占用就停在 `port-in-use`，不重试；人在这台 Mac 上按「换端口」选一个新端口并保存（审计）。换了端口，提供的地址也变了：已保存的模型服务要在 设置 › 模型 里「更新地址」并重新填写密钥。Host 被强行结束（不是正常关闭）时服务进程可能留着，下次启动就是 `port-in-use`。
 - **家。** `<数据目录>/plugin-services/homes/` 下每个安装的每个服务一个 0700 目录，首次启动时创建，是工作目录与 `HOME`；更新、回退、再激活后不变，随插件资产删除。`--plugin` 的插件按 ID 保存，不传这个 `--plugin` 时保留。
 - **秘密。** `{secretFile:…}` 的文件 0600，在运行时目录下这次运行自己的 0700 目录里，进程结束即删除；服务自己读文件。
+- **服务的令牌。** 用了 `{tokenFile}` 的服务每次启动都得到一个新令牌（`lst1.` 加 32 个随机字节的 base64url），只在 Host 内存与那个 0600 文件里（同上，进程结束即删除），不进参数（只有路径）、变量、URL、SSE、审计、`providers.json`、`policy.json` 或错误，日志里按格式遮盖。它的 `offers` 不要人填密钥（忽略 `requiresKey`）：网关、模型列表与检查调用从这项提供添加的服务时，Host 换上此刻的令牌，按协议放进平常的密钥头（OpenAI 两种协议 `Authorization: Bearer`，Anthropic `x-api-key`），代替保存的密钥，只发往服务此刻端口上的提供地址；服务重启后已开的会话照常，用新令牌。Latch 不代理请求：服务要自己核对令牌，拒绝没带的请求。令牌挡住这台电脑上的其他用户；同一用户的进程本来就可信，挡不住。健康检查不带令牌，`health.path` 应不经令牌回答。
 - **就绪与崩溃。** Host 轮询 `GET http://127.0.0.1:<端口><health.path>` 直到 2xx 才算 `running`，超过 `startupTimeoutMs` 算失败；运行中连续 3 次健康检查失败算崩溃。意外退出或崩溃后间隔 2、4、8 秒重启，10 分钟内至多 3 次，之后 `failed` 并带最后的原因（`exited`、`health-timeout`、`health-failed`、`spawn-failed`）；人按「重启」重新计数。
+- **等人。** 以 `waits` 里的退出码退出时不重启、不计入崩溃：状态 `waiting-login`（等登录）或 `waiting-setting`（等填写），审计 `plugin.service.stopped`。人按「重启」或页面经 `latch.plugin.services.restart(id)` 再启动；保存插件设置会再激活插件，等填写的服务随之启动。
 - **生命周期。** 注册表发布插件的哪一代，哪一代的服务就运行：激活成功并发布之后才启动，旧一代的服务在新一代启动前停止，所以保存设置、更新与开发时重新加载都不会和自己抢端口；激活失败时原来的服务照常。停用、删除、再激活与 Host 关闭都先向进程组发 SIGTERM，10 秒后 SIGKILL，只结束这个进程组。
 - **提供。** `offers` 的每一项按「提供本机模型服务」登记为这个插件的提供，地址是运行时的 `http://127.0.0.1:<端口><path>`，没在运行时算停止；添加、确认、密钥与网关照常。
 - **审计。** 启动前写 `plugin.service.started`（插件、服务、端口、自动重启次数），写不进就不启动（`failed`，原因 `audit`）；另有 `plugin.service.stopped`、`plugin.service.failed`（收紧，审计失败照常）与 `plugin.service.port-changed`。detail 不含参数、变量或设置。
@@ -580,13 +590,13 @@ interface ModelServiceOffer {
 
 | 请求（`/link/api` 下） | 行为 |
 | --- | --- |
-| `GET /plugins/:id/services` | `admin`：`{ services: [{ id, title, state, port?, startedAt?, restarts, error? }] }`，`state` 是 `starting`、`running`、`stopped`、`port-in-use` 或 `failed`；`port` 只给这台电脑；没有服务时 404 `plugin-services-not-found` |
+| `GET /plugins/:id/services` | `admin`：`{ services: [{ id, title, state, port?, startedAt?, restarts, error? }] }`，`state` 是 `starting`、`running`、`stopped`、`port-in-use`、`failed`、`waiting-login` 或 `waiting-setting`；`port` 只给这台电脑；没有服务时 404 `plugin-services-not-found` |
 | `GET /plugins/:id/services/:sid/logs` | `admin` 且数据范围 `all`（否则 403 `plugin-service-scope`）：`{ lines: [{ at, stream, text }] }` |
 | `POST /plugins/:id/services/:sid/restart`、`POST …/port` | 只经 `host.sock`、`admin`：`{ requestId }`，重启或换端口后返回同上的列表；同一设备重试同一 `requestId` 不再执行，换了操作 409 `request-conflict`；插件未启用 409 `plugin-service-stopped` |
 
 插件自己的设置页（`placement: "settings"`）可以经 `latch.plugin.status()` 看服务的状态（没有端口）、经 `latch.plugin.services.restart(id)` 在这台电脑上重启，见 [APP-PAGES](APP-PAGES.md#插件自己的方法与选项)。
 
-「设置 › 插件」的插件页有「服务」一组：状态（失败与端口被占用标琥珀，原因在悬停里）、本机才显示的端口、重启与换端口，以及给能看全部数据的设备折叠的日志。状态变化像插件变化一样通知客户端。
+「设置 › 插件」的插件页有「服务」一组：状态（失败、端口被占用、等登录与等填写标琥珀，原因在悬停里）、本机才显示的端口、重启与换端口，以及给能看全部数据的设备折叠的日志。状态变化像插件变化一样通知客户端。
 
 ## 提供 Harness
 
