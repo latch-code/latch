@@ -5177,6 +5177,11 @@ S4 -->|是\n继续| End["保留\\n"]`
     const heldTeam = team('h', '2026-11-01T11:00:00Z', {
       messageId: 'm_b1',
       acceptance: '所有单测通过',
+      notesShared: true,
+      notes: [
+        { seq: 1, itemId: 'ten', kind: 'interface', text: '签名改了', round: 1, at: '2026-11-01T11:01:00.000Z' },
+        { seq: 2, itemId: 'ten', kind: 'blocker', text: '卡在接口上', round: 1, at: '2026-11-01T11:02:00.000Z' },
+      ],
       members: [
         member('nine', '己', 'cancelled', { held: true, diff: { files: 2, added: 18, removed: 4 } }),
         member('ten', '庚', 'done'),
@@ -5202,6 +5207,8 @@ S4 -->|是\n继续| End["保留\\n"]`
         id: heldTeam.id,
         end: '等你处理',
         endCount: '3/6',
+        notesShared: true,
+        blockers: ['卡在接口上'],
         members: [
           '己 cancelled waiting said - ses_nine',
           '庚 done done said - ses_ten',
@@ -5250,6 +5257,15 @@ S4 -->|是\n继续| End["保留\\n"]`
         confirmed: true,
         wrongTeam: false,
         body: { acceptance: null, requestId: '<id>' },
+      },
+      {
+        method: 'PATCH',
+        path: `/link/api/teams/${validTeam}`,
+        action: 'notesShared',
+        words: '互通说明开关的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { notesShared: true, requestId: '<id>' },
       },
       {
         method: 'POST',

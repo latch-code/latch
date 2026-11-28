@@ -57,6 +57,7 @@ import {
 import type { ChangeRoutes } from './changes.ts'
 import type { DeviceCaller, RouteContext, RouteModule } from './registry.ts'
 import { createTeamOps } from './team-ops.ts'
+import { createTeamNotes } from './team-notes.ts'
 import { actorOf, createTeamQueue } from './team-queue.ts'
 import type { WorkItemRoutes } from './work-items.ts'
 import type { WorkProposalRoutes } from './work-proposals.ts'
@@ -95,8 +96,11 @@ export interface TeamRouteDeps {
     caller: DeviceCaller,
     sessionId: string,
     input: { requestId: string; prompt: string },
-    how: { agent: boolean; outside: boolean; withoutPrivateContext: boolean },
+    /** `guide`: execution-side text for that turn only (members' notes that had not reached it). */
+    how: { agent: boolean; outside: boolean; withoutPrivateContext: boolean; guide?: string },
   ) => Promise<void>
+  /** What these member sessions' agents read of their team changed: their drivers read it again. */
+  membersChanged: (sessionIds: readonly string[]) => void
   /**
    * Why the lead's agent cannot send a round as the device that let it, now: that device is gone or lost `run`. The
    * person's 「让它自己派活」 is the trust in these members, so no Harness level holds a round back.
@@ -411,6 +415,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     if (team) {
       deps.changed(team, [team.leadSessionId, ...sessionIds])
       deps.rosterChanged(team.leadSessionId)
+      notes.membersChanged(team)
     }
     watch()
   }
@@ -525,16 +530,30 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       const at = new Date(context.now()).toISOString()
       const changes = new Map<string, Partial<TeamMemberRecord>>()
       for (const member of team.members) {
-        // Queued has no session to read; one being started has none yet, which is not a lost start.
-        if (memberEnded(member) || member.state === 'queued' || queue.waking.has(member.itemId)) continue
+        // Queued has no session to read; one being started has none yet, which is not a lost start; one being given notes
+        // in a turn of its own is between turns.
+        if (memberEnded(member) || member.state === 'queued' || queue.waking.has(member.itemId) || notes.following.has(member.itemId))
+          continue
         const change = await look(member, at, team.members)
         if (change) changes.set(member.itemId, change)
       }
       if (changes.size) {
+        const follow: string[] = []
         team = await store.update(id, row => {
           for (const member of row.members) {
             const change = changes.get(member.itemId)
             if (!change || memberEnded(member)) continue
+            // Notes written for it while it was at work: it does not end yet, it gets them in a turn of their own.
+            if (
+              change.state === 'done'
+              && !member.held
+              && !member.stopAfterTurn
+              && row.state === 'running'
+              && notes.dueFor(row, member.itemId).length
+            ) {
+              follow.push(member.itemId)
+              continue
+            }
             Object.assign(member, change)
             if (!memberEnded(member)) continue
             if (!change.outOfBounds) delete member.outOfBounds
@@ -549,6 +568,11 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           team,
           [...changes.values()].flatMap(change => (change.sessionId ? [change.sessionId] : [])),
         )
+        // Outside the turn every team's changes take, as a round's sends are.
+        for (const itemId of follow) {
+          notes.following.add(itemId)
+          void notes.follow(id, itemId)
+        }
       }
       // Those that waited start now that the ones they waited for are done, or are held when one of those failed.
       if (team?.state === 'running') team = await queue.step(team)
@@ -575,7 +599,10 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       if (!teamOpen(row)) return false
       row.state = 'kept'
       row.kept = reason
+      // An ended team passes nothing more on.
+      delete row.notesShared
     })
+    if (before.notesShared && team?.state === 'kept') await notes.ended(id, 'ended')
     published(team)
   }
 
@@ -634,6 +661,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       deps.harnessName,
       withheld,
       team.members,
+      notes.forLead(team),
     )
     const once = `${team.id}:${roundOf(team)}`
     if (!returnAudited.has(once)) {
@@ -1098,6 +1126,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
               outsideStart,
               // Its first turn only, beside its own prompt: the team it is part of and what each member owns.
               turnGuide: teamMemberBrief(team, index, deps.harnessName, { ownTree }),
+              teamMember: true,
             },
           )
           sessionId = started.sessionId
@@ -1161,10 +1190,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
             delete member.start
           }
         }
-        // Stopping a team also takes back what its lead's agent was let do.
+        // Stopping a team also takes back what its lead's agent was let do, and what its members' notes may reach.
         delete row.dispatch
+        delete row.notesShared
       })
       if (marked?.state === 'stopping' && current.dispatch) void rounds.dispatchEnded(id, 'stopped')
+      if (marked?.state === 'stopping' && current.notesShared) void notes.ended(id, 'stopped')
       if (marked?.state === 'stopping') published(marked)
       return marked
     })
@@ -1207,6 +1238,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     if (timer) clearInterval(timer)
     timer = undefined
   })
+  const notes = createTeamNotes({ context, deps, exclusive, published, sweep })
   const queue = createTeamQueue({
     context,
     deps,
@@ -1214,6 +1246,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     ...(parts.changes ? { changes: parts.changes } : {}),
     published,
     sweep,
+    notes,
   })
   const rounds = createTeamRounds({
     context,
@@ -1225,6 +1258,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     answer,
     sweep,
     fullData,
+    notes,
   })
   const ops = createTeamOps({
     context,
@@ -1240,6 +1274,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     leadOf,
     fullData,
     queue,
+    notes,
   })
   // Nothing queued starts by itself after a restart: held first, in the turn before any look at the teams.
   void exclusive(() => queue.restarted())
@@ -1288,7 +1323,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     sweep,
     roster: rounds.roster,
     dispatch: rounds.dispatch,
-    devicesChanged: rounds.devicesChanged,
+    memberView: notes.memberView,
+    note: notes.note,
+    async devicesChanged(): Promise<void> {
+      await rounds.devicesChanged()
+      await notes.devicesChanged()
+    },
     close: () => (timer ? clearInterval(timer) : undefined),
   }
 }

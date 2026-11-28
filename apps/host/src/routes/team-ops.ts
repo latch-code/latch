@@ -26,6 +26,7 @@ import { checkedOwns, checkedPrompt, checkedTitle, HARNESS_ID, ownsInput } from 
 import type { DeviceCaller, RouteContext } from './registry.ts'
 import type { WorkItemRoutes } from './work-items.ts'
 import type { TeamRouteDeps } from './teams.ts'
+import type { TeamNotes } from './team-notes.ts'
 import { actorOf, type TeamQueue } from './team-queue.ts'
 
 export interface TeamOpsEnv {
@@ -42,6 +43,8 @@ export interface TeamOpsEnv {
   leadOf: (caller: DeviceCaller, sessionId: string) => Promise<TaskSummary>
   fullData: (caller: DeviceCaller) => boolean
   queue: TeamQueue
+  /** Members' notes that concern a member and have not reached it ride on its next turn. */
+  notes: Pick<TeamNotes, 'pending'>
 }
 
 const BODY_LIMIT = 256 * KIB
@@ -169,7 +172,7 @@ function promptTextOf(raw: string | undefined, fallback?: string): string {
 
 export function createTeamOps(env: TeamOpsEnv) {
   const context: RouteContext = env.context
-  const { deps, itemRoutes, exclusive, starting, published, visible, answer, advance, sweep, leadOf, fullData, queue } = env
+  const { deps, itemRoutes, exclusive, starting, published, visible, answer, advance, sweep, leadOf, fullData, queue, notes } = env
   const { store, items } = deps
   const hub = context.hub
 
@@ -486,13 +489,21 @@ export function createTeamOps(env: TeamOpsEnv) {
         })
       })
       published(prepared, [sessionId])
+      // Notes that concern it and have not reached it ride on this turn, on the execution side.
+      const pending = prepared ? notes.pending(prepared, itemId) : undefined
       try {
         await deps.sendToMember(
           caller,
           sessionId,
           { requestId: sendRequestId, prompt },
-          { agent: false, outside, withoutPrivateContext: !leadPrivate },
+          {
+            agent: false,
+            outside: outside || pending !== undefined,
+            withoutPrivateContext: !leadPrivate,
+            ...(pending ? { guide: pending.guide } : {}),
+          },
         )
+        await pending?.done()
       } catch (error) {
         const taken = (await hub.detail(sessionId).catch(() => undefined))?.messages.some(
           message => message.role === 'user' && message.requestId === sendRequestId,
@@ -829,13 +840,20 @@ export function createTeamOps(env: TeamOpsEnv) {
       const failures = new Map<string, string>()
       await Promise.all(
         planned.map(async entry => {
+          const pending = prepared ? notes.pending(prepared, entry.member.itemId) : undefined
           try {
             await deps.sendToMember(
               caller,
               entry.sessionId,
               { requestId: entry.sendRequestId, prompt: entry.prompt },
-              { agent: false, outside, withoutPrivateContext: !leadPrivate },
+              {
+                agent: false,
+                outside: outside || pending !== undefined,
+                withoutPrivateContext: !leadPrivate,
+                ...(pending ? { guide: pending.guide } : {}),
+              },
             )
+            await pending?.done()
           } catch (error) {
             const taken = (await hub.detail(entry.sessionId).catch(() => undefined))?.messages.some(
               message => message.role === 'user' && message.requestId === entry.sendRequestId,
@@ -1081,6 +1099,7 @@ export function createTeamOps(env: TeamOpsEnv) {
                   deps.harnessName,
                   { ownTree },
                 ),
+                teamMember: true,
               },
             )
             sessionId = started.sessionId

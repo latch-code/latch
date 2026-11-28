@@ -7,6 +7,7 @@ import { errorText, jsonBody, KIB } from '../http-util.ts'
 import { derivedUuid, memberEnded, nameOf, pastRound, roundOf, teamOpen, type TeamMemberRecord, type TeamRecord } from '../teams.ts'
 import { checkedAcceptance, checkedPrompt } from '../work-items.ts'
 import type { DeviceCaller, RouteContext } from './registry.ts'
+import type { TeamNotes } from './team-notes.ts'
 import { appendOpReceipt } from './team-ops.ts'
 import type { TeamRouteDeps } from './teams.ts'
 
@@ -23,6 +24,8 @@ export interface RoundEnv {
   answer: (res: ServerResponse, caller: DeviceCaller, id: string, status?: number) => void
   sweep: () => void
   fullData: (caller: DeviceCaller) => boolean
+  /** Members' notes: a round carries those that concern a member and have not reached it. */
+  notes: TeamNotes
 }
 
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
@@ -47,8 +50,9 @@ const changeSchema = z
       .max(TEAM_LIMITS.acceptanceChars * 2)
       .nullable()
       .optional(),
+    notesShared: z.boolean().optional(),
   })
-  .refine(body => body.agentDispatch !== undefined || body.acceptance !== undefined, '没有要修改的内容。')
+  .refine(body => body.agentDispatch !== undefined || body.acceptance !== undefined || body.notesShared !== undefined, '没有要修改的内容。')
 const agentSends = z
   .array(
     z.strictObject({
@@ -290,13 +294,21 @@ export function createTeamRounds(env: RoundEnv) {
           const sessionId = sessions.get(send.member.itemId)!
           const sent = made.members.find(member => member.itemId === send.member.itemId)!
           let refusal: string | undefined
+          // Notes that concern it and have not reached it ride on this turn, on the execution side.
+          const notes = env.notes.pending(made, send.member.itemId)
           try {
             await deps.sendToMember(
               caller,
               sessionId,
               { requestId: sent.sendRequestId!, prompt: send.prompt },
-              { agent: how.by === 'agent', outside, withoutPrivateContext: how.by === 'agent' || !leadPrivate },
+              {
+                agent: how.by === 'agent',
+                outside: outside || notes !== undefined,
+                withoutPrivateContext: how.by === 'agent' || !leadPrivate,
+                ...(notes ? { guide: notes.guide } : {}),
+              },
             )
+            await notes?.done()
           } catch (error) {
             // A send whose answer was lost may still have been taken: the member's own record says so.
             const taken = (await hub.detail(sessionId).catch(() => undefined))?.messages.some(
@@ -379,7 +391,10 @@ export function createTeamRounds(env: RoundEnv) {
     else await context.audit.append(entry).catch(error => context.log(`审计记录写入失败（team.dispatch.ended）：${errorText(error)}`))
   }
 
-  /** `PATCH /teams/:id`: `agentDispatch` switch and/or `acceptance` update while results have not returned yet. */
+  /**
+   * `PATCH /teams/:id`: `acceptance` while results have not returned yet, the `notesShared` switch and the
+   * `agentDispatch` switch, each only when given.
+   */
   async function change(req: IncomingMessage, res: ServerResponse, caller: DeviceCaller, id: string): Promise<void> {
     context.requireScope(caller, 'run')
     context.limits.classC.take(caller.device.id)
@@ -428,8 +443,13 @@ export function createTeamRounds(env: RoundEnv) {
           if (recorded) team = recorded
         }
       }
-      if (agentDispatch === undefined) return env.answer(res, caller, id)
     }
+    // Each field on its own: a body without `agentDispatch` leaves that switch as it is.
+    if (body.notesShared !== undefined) {
+      await env.notes.share(res, caller, team, body.notesShared)
+      team = store.get(id) ?? team
+    }
+    if (agentDispatch === undefined) return env.answer(res, caller, id)
     if (!agentDispatch) {
       if (team.dispatch) {
         const off = await store.update(id, row => {

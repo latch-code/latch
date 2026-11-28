@@ -190,14 +190,13 @@ const promptParams = z.object({
   prompt: z.array(z.object({ type: text, text: text.optional(), data: text.optional(), mimeType: text.optional() })),
 })
 const optionParams = z.object({ sessionId: text, configId: text, value: text.max(1024) })
+/** What one MCP server argument may hold: Latch's own servers pass their whole source as one (`skillsServer`). */
+export const CODEX_MCP_ARG_CHARS = 64 * 1024
 const mcpServer = z.object({
   name: text.min(1).max(128),
   command: text.min(1).max(4096),
-  // Latch's own servers pass their source to `node -e` as one argument (`latch-skills` about 8 KiB).
-  args: z
-    .array(text.max(32 * 1024))
-    .max(64)
-    .default([]),
+  // Latch's own servers pass their source to `node -e` as one argument (`latch-skills` about 36 KiB with the team's tools).
+  args: z.array(text.max(CODEX_MCP_ARG_CHARS)).max(64).default([]),
   env: z
     .array(z.object({ name: text.min(1).max(256), value: text.max(16384) }))
     .max(64)

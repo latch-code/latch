@@ -55,6 +55,8 @@ export interface StoredTask {
   proposals?: number
   /** Created with `workProposals`: its runs offer the board's proposal tools. */
   workProposals?: true
+  /** Created with `teamMember`: its runs offer the member's team tools from its first one on. */
+  teamMember?: true
   pluginCreation?: true
   /** Created with `teamLeadWait`: first user message's context waits here until the first real model turn runs. */
   leadContext?: { content: string; attachmentRefs?: AttachmentRef[] }
@@ -313,6 +315,7 @@ const stateSchema = z.object({
       outsideRead: z.literal(true).optional(),
       proposals: z.number().int().min(0).max(1000).optional(),
       workProposals: z.literal(true).optional(),
+      teamMember: z.literal(true).optional(),
       pluginCreation: z.literal(true).optional(),
       leadContext: z
         .object({

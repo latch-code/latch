@@ -6,6 +6,7 @@ import {
   type HostCatalog,
   type TeamMember,
   type TeamMemberDiff,
+  type TeamNote,
   type TeamState,
   type TeamSummary,
 } from '@latch/protocol'
@@ -130,6 +131,31 @@ function waitWords(member: TeamMember, members: readonly TeamMember[]): { text: 
   return { text: TEAM_COPY.waitsFor(before.map(one => `「${one.name || one.title}」`).join('')), hold: false }
 }
 
+/**
+ * The blocker a member's agent wrote in its current turn (`team_note`, kind `blocker`): for the person to decide, so it
+ * is shown on its row until the member's next turn starts.
+ */
+export function blockerOf(team: Pick<TeamSummary, 'notes' | 'round'>, member: TeamMember): TeamNote | undefined {
+  const round = team.round ?? 1
+  return team.notes?.findLast(
+    note =>
+      note.itemId === member.itemId
+      && note.kind === 'blocker'
+      && note.round === round
+      && (member.startedAt === undefined || note.at >= member.startedAt),
+  )
+}
+
+/** 「需要决定」: an amber mark, the member's own words on hover. */
+function BlockerMark({ note }: { note: TeamNote | undefined }): ReactNode {
+  if (!note) return null
+  return (
+    <span className="team-blocker" title={note.text}>
+      {TEAM_COPY.needsDecision}
+    </span>
+  )
+}
+
 export function MemberState({ member }: { member: TeamMember }) {
   return (
     <StatusWord tone={member.held ? 'waiting' : MEMBER_TONE[member.state]} className="team-member-state">
@@ -246,12 +272,14 @@ function MemberRow({
   page,
   index,
   action,
+  blocker,
 }: {
   member: TeamMember
   members: readonly TeamMember[]
   page: TeamPage
   index: number
   action?: ReactNode
+  blocker?: TeamNote | undefined
 }) {
   const wait = waitWords(member, members)
   const body = (
@@ -264,15 +292,21 @@ function MemberRow({
         className="team-member-said"
         data-refusal={member.state === 'unstarted' && member.refusal ? '' : undefined}
         data-hold={wait?.hold ? '' : undefined}>
-        {member.state === 'unstarted' && member.refusal ? (
-          <VisibleText text={member.refusal} />
-        ) : wait ? (
-          <VisibleText text={wait.text} />
-        ) : (
+        {/* The words give way; the marks after them keep their width. */}
+        <span className="team-said-text">
+          {member.state === 'unstarted' && member.refusal ? (
+            <VisibleText text={member.refusal} />
+          ) : wait ? (
+            <VisibleText text={wait.text} />
+          ) : (
+            member.said && <VisibleText text={member.said} />
+          )}
+        </span>
+        {!(member.state === 'unstarted' && member.refusal) && !wait && (
           <>
-            {member.said && <VisibleText text={member.said} />}
             {!memberAtWork(member.state) && <MemberDiffBadge diff={member.diff} />}
             <OutOfBoundsMark member={member} members={members} />
+            <BlockerMark note={blocker} />
           </>
         )}
       </span>
@@ -555,6 +589,7 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
               page={page}
               index={index}
               action={renderMemberAction(member)}
+              blocker={blockerOf(team, member)}
             />
           ))}
         </ul>

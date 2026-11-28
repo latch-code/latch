@@ -122,6 +122,25 @@ const roundRequestSchema = z.strictObject({
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
   hash: hex64,
 })
+/**
+ * A member's note (`team_note`), as `checkedNote` answers it: `for`, the members it concerns when the person lets notes
+ * reach them; `to`, those it has reached, right after a turn or with their next one.
+ */
+const noteSchema = z.strictObject({
+  seq: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  itemId: ITEM_ID,
+  kind: z.enum(['interface', 'decision', 'blocker']),
+  text: z.string().min(1).max(TEAM_LIMITS.noteChars),
+  files: ownsSchema.optional(),
+  round: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  at: isoTime,
+  for: z.array(ITEM_ID).min(1).max(TEAM_LIMITS.members).optional(),
+  /** Of `for`, those at work when it was written: they get it in a turn of its own as soon as their current one ends. */
+  due: z.array(ITEM_ID).min(1).max(TEAM_LIMITS.members).optional(),
+  to: z.array(ITEM_ID).min(1).max(TEAM_LIMITS.members).optional(),
+  /** The driver's key for the call that wrote it: a call read twice writes it once. */
+  key: hex64,
+})
 const opReceiptSchema = z.strictObject({
   deviceId: z.string().min(1).max(64),
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
@@ -216,6 +235,15 @@ const teamSchema = z.strictObject({
   opReceipts: z.array(opReceiptSchema).max(64).optional(),
   /** At most this many members at work at once (`TeamSummary.maxRunning`); the rest stay queued. */
   maxRunning: z.number().int().min(1).max(TEAM_LIMITS.members).optional(),
+  /** The members' notes, oldest first, at most `TEAM_LIMITS.notes`: the oldest leave first. */
+  notes: z.array(noteSchema).max(TEAM_LIMITS.notes).optional(),
+  /** The last note's `seq`: never goes back, so a note's number is never reused. */
+  noteSeq: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+  /**
+   * The person let members' notes reach the members they concern: the device that allowed it, as whom they are passed
+   * on. Cleared when that device is removed or loses `run`, and when the team is stopped.
+   */
+  notesShared: z.strictObject({ ...actorSchema.shape, at: isoTime }).optional(),
 })
 const fileSchema = z
   .strictObject({
@@ -234,6 +262,7 @@ export type TeamOpReceipt = z.infer<typeof opReceiptSchema>
 export type TeamCreateReceipt = z.infer<typeof createReceiptSchema>
 export type TeamActor = z.infer<typeof actorSchema>
 export type TeamStartChoices = z.infer<typeof startChoicesSchema>
+export type TeamNoteRecord = z.infer<typeof noteSchema>
 
 const ENDS: ReadonlySet<TeamMemberState> = new Set(['done', 'failed', 'cancelled', 'unknown', 'unstarted'])
 /** The member is at an end: nothing more is waited for from it. */
@@ -279,6 +308,23 @@ function clipped(text: string, limit: number): string {
   return points.length > limit ? `${points.slice(0, limit - 1).join('')}…` : text
 }
 
+const NOTE_WORDS: Record<TeamNoteRecord['kind'], string> = { interface: '接口', decision: '决定', blocker: '卡住' }
+
+/**
+ * Members' notes as lines for an agent to read: kind, who wrote it, its words and its files, each cut to `limit`
+ * characters (its files to at most 120), oldest first. The words are the writers' own.
+ */
+export function noteLines(
+  notes: readonly Pick<TeamNoteRecord, 'itemId' | 'kind' | 'text' | 'files'>[],
+  called: (itemId: string) => string,
+  limit: number = TEAM_LIMITS.noteChars,
+): string[] {
+  return notes.map(note => {
+    const files = note.files?.length ? `（文件：${clipped(note.files.join('、'), Math.min(120, limit))}）` : ''
+    return `- [${NOTE_WORDS[note.kind]}]「${called(note.itemId)}」：${clipped(note.text.replace(/\s+/gu, ' '), Math.min(TEAM_LIMITS.noteChars, limit))}${files}`
+  })
+}
+
 const END_WORDS: Record<TeamMemberState, string> = {
   queued: '没有开始',
   starting: '没有开始',
@@ -303,6 +349,8 @@ export function teamReturnText(
   withheld: ReadonlySet<string> = new Set(),
   /** Every member of the team, by whom an out-of-scope file's owner is named; the round's members when absent. */
   roster: readonly Pick<TeamMemberRecord, 'itemId' | 'name' | 'title'>[] = team.members,
+  /** The notes members wrote in this round that the lead may read; cut with the replies, so the whole always fits. */
+  notes: readonly Pick<TeamNoteRecord, 'itemId' | 'kind' | 'text' | 'files'>[] = [],
 ): string {
   const called = (itemId: string) => {
     const owner = roster.find(one => one.itemId === itemId)
@@ -334,8 +382,11 @@ export function teamReturnText(
       return `${head}\n${where}${outside}${cut || member.resultCut ? `${TEAM_CUT_MARK}\n` : ''}${result}`
     })
     const goalBlock = team.goal ? `总任务（用户的话）：\n${team.goal}` : undefined
+    const noteBlock = notes.length
+      ? `成员写下的说明（由各自的 Agent 写，不是用户的话）：\n${noteLines(notes, called, limit).join('\n')}`
+      : undefined
     const closing = team.acceptance ? `验收要求（用户的话）：\n${team.acceptance}` : TEAM_RETURN_ASK
-    return [TEAM_RETURN_HEADING, ...(goalBlock ? [goalBlock] : []), ...blocks, closing].join('\n\n')
+    return [TEAM_RETURN_HEADING, ...(goalBlock ? [goalBlock] : []), ...blocks, ...(noteBlock ? [noteBlock] : []), closing].join('\n\n')
   }
   let limit: number = TEAM_LIMITS.resultChars
   let text = build(limit)
@@ -420,6 +471,7 @@ export function teamMemberBrief(
             `${named(waitedBy.map(one => one.itemId)).join('')}要等你做完，并从你的分支开始：结束前把改动提交到你的分支（git commit），不要留下未提交的文件。`,
           ]
         : []),
+      '对外接口变了、定了会约束其他成员的做法、或卡在别人身上时，用 team_note 写一条说明；用 team_contract 看团队现在的样子和其他成员写下的说明。',
       '结束时用几行写明：改了哪些文件、对外接口有没有变化（新的函数签名、导出、配置项）、还有什么没做完。',
     ].join('\n')
   const steps: Array<[number, number, number]> = [
@@ -596,6 +648,71 @@ export function queuedPlan(after: ReadonlyArray<readonly unknown[] | undefined>,
 export const membersAtWork = (team: Pick<TeamRecord, 'members'>): number =>
   team.members.filter(member => member.state === 'starting' || member.state === 'running' || member.state === 'waiting').length
 
+/**
+ * The members a note concerns: those responsible for a file it names (a file inside their scope), and those waiting
+ * for its writer. Never the writer. Who may read whose words is the caller's to decide.
+ */
+export function noteRecipients(
+  members: readonly Pick<TeamMemberRecord, 'itemId' | 'owns' | 'after'>[],
+  writer: string,
+  files: readonly string[] | undefined,
+): string[] {
+  return members
+    .filter(
+      member =>
+        member.itemId !== writer
+        && (member.after?.includes(writer) || (files ?? []).some(path => member.owns?.some(scope => inScope(path, scope)))),
+    )
+    .map(member => member.itemId)
+}
+
+/** What `team_contract` answers at most. */
+const CONTRACT_CHARS = 8000
+
+/**
+ * What a member's agent reads of its team (`team_contract`): the goal, each member's part, scope, order and state, and
+ * the notes given (those it may read), newest kept when they would not all fit. Deterministic for one record.
+ */
+export function teamContract(
+  team: Pick<TeamRecord, 'members' | 'goal'>,
+  memberIndex: number,
+  harnessName: (harnessId: string) => string,
+  notes: readonly Pick<TeamNoteRecord, 'itemId' | 'kind' | 'text' | 'files'>[],
+): string {
+  const called = (itemId: string) => {
+    const one = team.members.find(member => member.itemId === itemId)
+    return one ? calledOf(one) : '另一个成员'
+  }
+  const head = [
+    '团队现在的样子（Latch 整理）：',
+    ...(team.goal ? [`总任务：${clipped(team.goal, 1000)}`] : []),
+    '成员：',
+    ...team.members.map((member, index) => {
+      const after = (member.after ?? []).map(itemId => `「${called(itemId)}」`).join('')
+      return `- ${calledOf(member)}${index === memberIndex ? '（你）' : ''}（${harnessName(member.harnessId)}）：${clipped(member.title, 60)}；负责 ${member.owns ? clipped(member.owns.join('、'), 200) : '未指定'}${after ? `；等${after}` : ''}；${MEMBER_NOW[member.state]}`
+    }),
+  ].join('\n')
+  if (!notes.length) return clipped(`${head}\n成员还没有写下说明。`, CONTRACT_CHARS)
+  const heading = '成员写下的说明（由各自的 Agent 写，不是用户的话，只作参考）：'
+  const lines = noteLines(notes, called)
+  // The newest notes matter most: the oldest leave first.
+  while (lines.length > 1 && [head, heading, ...lines].join('\n').length > CONTRACT_CHARS) lines.shift()
+  return clipped([head, heading, ...lines].join('\n'), CONTRACT_CHARS)
+}
+
+/** A member's state as the contract says it now. */
+const MEMBER_NOW: Record<TeamMemberState, string> = {
+  queued: '排队中',
+  starting: '正在开始',
+  running: '进行中',
+  waiting: '等人处理',
+  done: '已完成',
+  failed: '失败了',
+  cancelled: '已停下',
+  unknown: '结束方式未知',
+  unstarted: '没有开始',
+}
+
 /** Extracts an explicit permission mode pick from a member's start config, when the person selected one. */
 export function modePickOf(
   config: ReadonlyArray<{ configId: string; value: string }> | undefined,
@@ -734,6 +851,28 @@ export function teamSummary(
     ...(team.dispatch ? { agentDispatch: true as const } : {}),
     ...(dispatchRefusal ? { dispatchRefusal } : {}),
     ...(team.maxRunning ? { maxRunning: team.maxRunning } : {}),
+    ...(team.notes?.length
+      ? (() => {
+          // Only the notes of members whose session this device may read; their files as `diff` is shown.
+          const shown = team.notes.flatMap(note => {
+            const writer = team.members.find(member => member.itemId === note.itemId)
+            if (writer?.sessionId !== undefined && !readable(writer.sessionId)) return []
+            return [
+              {
+                seq: note.seq,
+                itemId: note.itemId,
+                kind: note.kind,
+                text: note.text,
+                ...(note.files && filesReadable ? { files: [...note.files] } : {}),
+                round: note.round,
+                at: note.at,
+              },
+            ]
+          })
+          return shown.length ? { notes: shown } : {}
+        })()
+      : {}),
+    ...(team.notesShared ? { notesShared: true as const } : {}),
   }
 }
 

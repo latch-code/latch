@@ -235,6 +235,35 @@ export function useDispatchSwitch(teamId: string, refresh: () => Promise<void>) 
   return { sending, change }
 }
 
+/** 「成员之间互通说明」 (`PATCH /teams/:id` `notesShared`): `sending` is the value it is being turned to. */
+export function useNotesSwitch(teamId: string, refresh: () => Promise<void>) {
+  const [sending, setSending] = useState<boolean | undefined>(undefined)
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+  const change = useCallback(
+    async (notesShared: boolean): Promise<string | undefined> => {
+      setSending(notesShared)
+      try {
+        await api<TeamAnswer>(`teams/${encodeURIComponent(teamId)}`, { method: 'PATCH', body: { notesShared } })
+        await refresh().catch(() => {})
+        return undefined
+      } catch (cause) {
+        await refresh().catch(() => {})
+        return errorMessage(cause)
+      } finally {
+        if (alive.current) setSending(undefined)
+      }
+    },
+    [teamId, refresh],
+  )
+  return { sending, change }
+}
+
 /** Updates a team's `acceptance` before results return, reusing `requestId` on uncertain outcomes. */
 export function useTeamAcceptance(teamId: string, refresh: () => Promise<void>) {
   const [sending, setSending] = useState(false)

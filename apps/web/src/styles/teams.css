@@ -505,6 +505,7 @@
 }
 .team-diff-stat {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--sp-2);
   margin-inline-start: var(--sp-6);
@@ -523,6 +524,21 @@
   line-height: var(--lh-caption);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.team-blocker {
+  flex: none;
+  margin-inline-start: var(--sp-6);
+  padding-inline: var(--sp-4);
+  border: 1px solid var(--amber-line);
+  border-radius: var(--r-6);
+  color: var(--amber);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  white-space: nowrap;
+}
+.team-menu-state {
+  color: var(--muted);
+  font-size: var(--fs-caption);
 }
 .team-member[data-state='held'] .team-member-main {
   border-color: color-mix(in srgb, var(--amber-icon) 45%, var(--line));
@@ -739,6 +755,17 @@ button.team-member-main:hover {
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* In the graph a row's words give way and the marks after them keep their width. */
+.team-member .team-member-said {
+  display: flex;
+  align-items: center;
+}
+.team-said-text {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

@@ -3101,6 +3101,7 @@ export class AgentRuntime implements Bridge {
       ...(input.teamLeadWait ? { teamLeadWait: true as const } : {}),
       ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
       ...(input.workProposals && this.options.proposeWork ? { workProposals: true as const } : {}),
+      ...(input.workProposals && input.teamMember && this.options.proposeWork ? { teamMember: true as const } : {}),
     }
     if (scope?.passed?.via !== 'acp') return this.record(create)
     // Whether the agent takes the other folders is known only once it has started, so it starts before the session
@@ -3153,6 +3154,8 @@ export class AgentRuntime implements Bridge {
     teamLeadWait?: true
     /** The Host lets this session's agent propose for the board (`CreateTaskInput.workProposals`). */
     workProposals?: true
+    /** With it: started as a member of a team (`CreateTaskInput.teamMember`). */
+    teamMember?: true
     pluginCreation?: true
   }): Promise<{ sessionId: string }> {
     const { sessionId, prompt, cwd, launch, scope, attachments, fileRefs = [], agentContext, startConfig, route, fork } = create
@@ -3208,6 +3211,7 @@ export class AgentRuntime implements Bridge {
           ...(agentContext?.skillBodies?.length ? { skills: true as const } : {}),
           ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
           ...(create.workProposals ? { workProposals: true as const } : {}),
+          ...(create.workProposals && create.teamMember ? { teamMember: true as const } : {}),
           ...(agentContext?.unattended ? { unattended: true as const } : {}),
           ...(agentContext?.brief ? { brief: agentContext.brief } : {}),
           ...(agentContext?.note ? { note: agentContext.note } : {}),
@@ -3288,6 +3292,7 @@ export class AgentRuntime implements Bridge {
         ...(agentContext?.skillBodies?.length ? { skills: true as const } : {}),
         ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
         ...(create.workProposals ? { workProposals: true as const } : {}),
+        ...(create.workProposals && create.teamMember ? { teamMember: true as const } : {}),
         ...(create.pluginCreation ? { pluginCreation: true as const } : {}),
         // Whether or not it may propose: an unattended run also keeps Code's idle reclaim (`idleFor`).
         ...(agentContext?.unattended ? { unattended: true as const } : {}),
@@ -3351,6 +3356,7 @@ export class AgentRuntime implements Bridge {
         ...(agentContext?.skillBodies?.length ? { skills: true as const } : {}),
         ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
         ...(create.workProposals ? { workProposals: true as const } : {}),
+        ...(create.workProposals && create.teamMember ? { teamMember: true as const } : {}),
         // Whether or not it may propose: an unattended run also keeps Code's idle reclaim (`idleFor`).
         ...(agentContext?.unattended ? { unattended: true as const } : {}),
         ...(agentContext?.brief ? { brief: agentContext.brief } : {}),
@@ -3544,16 +3550,26 @@ export class AgentRuntime implements Bridge {
     return promise
   }
 
-  /** The roster beside the session's server, as the Host has it now; removed while its agent may not send work. */
+  /**
+   * What the session's agent reads of its team, beside its server, as the Host has it now: a lead's roster while its
+   * agent may send work, a member's view while its team is at work; removed otherwise.
+   */
   async teamChanged(sessionId: string): Promise<void> {
     const task = this.state.tasks[sessionId]
     if (!task?.acp.workProposals || !this.teamTools()) return
-    await writeTeamRoster(skillsDirectory(this.options.dataDir, sessionId), this.options.teamRoster!(sessionId))
+    await writeTeamRoster(
+      skillsDirectory(this.options.dataDir, sessionId),
+      this.options.teamRoster?.(sessionId),
+      this.options.teamMember?.(sessionId),
+    )
   }
 
-  /** Whether the Host gives sessions with the board's channel the team tools. */
+  /** Whether the Host gives sessions with the board's channel the team tools: a lead's, a member's, or both. */
   private teamTools(): boolean {
-    return this.options.teamRoster !== undefined && this.options.dispatchTeam !== undefined
+    return (
+      (this.options.teamRoster !== undefined && this.options.dispatchTeam !== undefined)
+      || (this.options.teamMember !== undefined && this.options.noteTeam !== undefined)
+    )
   }
 
   async markOutsideContent(sessionId: string, origin: MessageOrigin = 'mcp-prompt'): Promise<void> {
@@ -4845,15 +4861,37 @@ export class AgentRuntime implements Bridge {
     const next = previous.then(async () => {
       const task = this.state.tasks[taskId]
       const dispatch = this.options.dispatchTeam
-      if (!task?.acp.workProposals || !dispatch || !this.teamTools()) return
+      const note = this.options.noteTeam
+      if (!task?.acp.workProposals || !this.teamTools()) return
       const turn = proposalTurn(task)
       const directory = skillsDirectory(this.options.dataDir, taskId)
       const from = { line: task.acp.roundsRead ?? 0, offset: task.acp.roundsOffset ?? 0 }
-      const { calls, refused, next: after } = await readRounds(directory, from)
+      const { calls, notes, refused, next: after } = await readRounds(directory, from)
       if (after.line === from.line && after.offset === from.offset) return
       for (const first of refused)
         await writeRoundAnswer(directory, first, false, 'Not sent: the round was not in the expected form.').catch(() => {})
+      // A member's notes: the Host's word on each, which never repeats the note.
+      for (const call of notes) {
+        const answer = note
+          ? await note({
+              sessionId: taskId,
+              ...(turn.messageId ? { messageId: turn.messageId } : {}),
+              kind: call.note.kind,
+              text: call.note.text,
+              ...(call.note.files ? { files: call.note.files } : {}),
+              key: `note:${call.first}`,
+            }).then(
+              ({ text }) => ({ ok: true, text }),
+              (error: unknown) => ({ ok: false, text: clip(message(error), 300) || 'Not noted.' }),
+            )
+          : { ok: false, text: 'Not noted: this conversation cannot write to a team.' }
+        await writeRoundAnswer(directory, call.first, answer.ok, answer.text).catch(() => {})
+      }
       for (const call of calls) {
+        if (!dispatch) {
+          await writeRoundAnswer(directory, call.first, false, 'Not sent: this conversation cannot send work to a team.').catch(() => {})
+          continue
+        }
         const answer = await dispatch({
           sessionId: taskId,
           ...(turn.messageId ? { messageId: turn.messageId } : {}),
@@ -7468,8 +7506,12 @@ export class AgentRuntime implements Bridge {
     const team = task.acp.workProposals === true && this.teamTools()
     if (team) {
       await this.clearRounds(taskId)
-      await writeTeamRoster(skillsDirectory(this.options.dataDir, taskId), this.options.teamRoster!(taskId)).catch((error: unknown) =>
-        this.limits.log(`${this.agent.name} 会话 ${taskId} 的团队名单没有写入：${clip(this.redact(message(error)), 200)}`),
+      // A member's first start comes before the Host has it on record: its tools are listed from the start all the same,
+      // and its view of the team follows as soon as the Host has it (`teamChanged`).
+      const member = this.options.teamMember?.(taskId) ?? (task.acp.teamMember ? { contract: TEAM_STARTING } : undefined)
+      await writeTeamRoster(skillsDirectory(this.options.dataDir, taskId), this.options.teamRoster?.(taskId), member).catch(
+        (error: unknown) =>
+          this.limits.log(`${this.agent.name} 会话 ${taskId} 的团队名单没有写入：${clip(this.redact(message(error)), 200)}`),
       )
     }
     const skilled = !live.consultationRun && (task.acp.skills === true || task.acp.proposals === true || board || team)
@@ -9991,11 +10033,11 @@ export class AgentRuntime implements Bridge {
 
 /** The server's own tools: calling them reads nothing from outside. Compared by exact name, after the server's prefix. */
 /** One of the skills server's board tools, by the same exact-name rule as `ownTool`. */
-/** A tool that waits for the Host's answer: a board proposal, or a round sent to the team (`send_to_members`). */
+/** A tool that waits for the Host's answer: a board proposal, a round sent to the team (`send_to_members`), or a note (`team_note`). */
 function boardTool(message: Pick<Message, 'toolName' | 'tool'>): boolean {
   if (!ownTool(message)) return false
   const own = (message.toolName ?? message.tool?.title)?.trim().replace(SERVER_PREFIX, '')
-  return own === 'propose_todo' || own === 'propose_todos' || own === 'propose_card' || own === 'send_to_members'
+  return own === 'propose_todo' || own === 'propose_todos' || own === 'propose_card' || own === 'send_to_members' || own === 'team_note'
 }
 
 const OWN_TOOLS: ReadonlySet<string> = new Set([
@@ -10009,9 +10051,13 @@ const OWN_TOOLS: ReadonlySet<string> = new Set([
   // The team's titles, Harnesses and states, which the person started; and a round, whose prompts reach only members.
   'list_members',
   'send_to_members',
+  // A note it writes; `team_contract` is not here: it reads other agents' words.
+  'team_note',
 ])
 /** How agents name an MCP tool of `latch-skills`: Claude Code's `mcp__latch-skills__x`, others' `latch-skills: x` and similar. */
 const SERVER_PREFIX = /^(?:mcp__latch[-_]skills__|latch[-_]skills(?:\s*[:/.]\s*|__))/u
+/** What a member's `team_contract` says before the Host has the session on record as the member. */
+const TEAM_STARTING = '团队正在开始，Latch 还没有记下你是哪个成员：过几秒再读一次。'
 /** Kinds that name what they touch in `locations`; any other kind (fetch, search, execute, think, other) may read anything. */
 const LOCAL_KINDS: ReadonlySet<string> = new Set(['read', 'edit', 'delete', 'move'])
 

@@ -53,6 +53,8 @@ export interface WorkItemRouteDeps {
       outsideStart?: boolean
       /** Execution-side text for the first turn only, never in the user message (a team member's brief). */
       turnGuide?: string
+      /** A team's member (`WorkItemStartExtra.teamMember`). */
+      teamMember?: true
     },
   ) => Promise<{ sessionId: string }>
   /** A saved project, or `default`. */
@@ -92,6 +94,8 @@ export interface WorkItemStartExtra {
   withoutPrivateContext?: boolean
   /** Execution-side text for the session's first turn (`teamMemberBrief`). */
   turnGuide?: string
+  /** It starts as a team's member: its first turn already offers the member's team tools. */
+  teamMember?: true
 }
 const createSchema = z.strictObject({
   requestId,
@@ -596,6 +600,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
         ...(privateFrom ? { privateFrom } : {}),
         ...(current.from?.external || extra.outsideStart ? { outsideStart: true } : {}),
         ...(extra.turnGuide ? { turnGuide: extra.turnGuide } : {}),
+        ...(extra.teamMember ? { teamMember: true as const } : {}),
       })
     } catch (error) {
       // Refused before anything started: the request is forgotten, as `POST /tasks` forgets a failed start.

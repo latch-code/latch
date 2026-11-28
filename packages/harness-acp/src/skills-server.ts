@@ -11,9 +11,12 @@ import {
   PROPOSE_TODO_GUIDE,
   PROPOSE_TODOS_GUIDE,
   SEND_TO_MEMBERS_GUIDE,
+  TEAM_CONTRACT_GUIDE,
   TEAM_LIMITS,
+  TEAM_NOTE_GUIDE,
   WORK_PROPOSAL_LIMITS,
   type AgentSkillBody,
+  type TeamMemberView,
   type TeamRoster,
 } from '@latch/protocol'
 
@@ -62,7 +65,7 @@ const team = modes.includes('team')
 // Round lines the Host already took from earlier copies of the rounds file: the next line's index goes on from them.
 const roundsEarlier = Math.max(0, Math.min(Number(process.argv[5]) || 0, 1000))
 const ROUNDS = ${JSON.stringify(ROUND_LIMITS)}
-const TEAM = ${JSON.stringify({ members: TEAM_LIMITS.members, promptChars: TEAM_LIMITS.promptChars, nameChars: TEAM_LIMITS.nameChars, ownsPaths: TEAM_LIMITS.ownsPaths, ownsChars: TEAM_LIMITS.ownsChars })}
+const TEAM = ${JSON.stringify({ members: TEAM_LIMITS.members, promptChars: TEAM_LIMITS.promptChars, nameChars: TEAM_LIMITS.nameChars, ownsPaths: TEAM_LIMITS.ownsPaths, ownsChars: TEAM_LIMITS.ownsChars, noteChars: TEAM_LIMITS.noteChars, noteFiles: TEAM_LIMITS.noteFiles })}
 // Lines the Host already took from earlier copies of the file count toward the session's limit.
 const earlier = Math.max(0, Math.min(Number(process.argv[3]) || 0, 1000))
 // How long a board proposal waits for the Host's answer (the driver writes it to answers.jsonl), in milliseconds.
@@ -219,8 +222,31 @@ const teamTools = [
     },
   },
 ]
-// The roster the driver keeps beside this file while the person lets the agent send work; nothing when it is off.
-function roster() {
+// A member's own: its team as the Host has it, and a note for the rest of the team.
+const memberTools = [
+  {
+    name: 'team_contract',
+    description: ${JSON.stringify(TEAM_CONTRACT_GUIDE)},
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'team_note',
+    description: ${JSON.stringify(TEAM_NOTE_GUIDE)},
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['interface', 'decision', 'blocker'] },
+        text: { type: 'string', maxLength: TEAM.noteChars, description: 'What changed or what you are stuck on, in a few lines.' },
+        files: { type: 'array', maxItems: TEAM.noteFiles, items: { type: 'string', maxLength: TEAM.ownsChars }, description: 'Files it concerns, relative to the project.' },
+      },
+      required: ['kind', 'text'],
+      additionalProperties: false,
+    },
+  },
+]
+// What the driver keeps beside this file: the roster while the person lets a lead's agent send work, or a member's
+// view of its team while that team is at work; nothing otherwise.
+function teamFile() {
   let fd
   try {
     fd = openSync(join(directory, 'team.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -230,15 +256,22 @@ function roster() {
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024) return undefined
-    const value = JSON.parse(readFileSync(fd, 'utf8'))
-    return value && Array.isArray(value.members) ? value : undefined
+    return JSON.parse(readFileSync(fd, 'utf8'))
   } catch {
     return undefined
   } finally {
     closeSync(fd)
   }
 }
-const listed = () => (team && roster() ? [...tools, ...teamTools] : tools)
+function roster() {
+  const value = teamFile()
+  return value && Array.isArray(value.members) ? value : undefined
+}
+function membership() {
+  const value = teamFile()
+  return value && value.role === 'member' && typeof value.contract === 'string' ? value : undefined
+}
+const listed = () => (team && roster() ? [...tools, ...teamTools] : team && membership() ? [...tools, ...memberTools] : tools)
 const text = value => ({ content: [{ type: 'text', text: value }] })
 const refused = value => ({ ...text(value), isError: true })
 const TIME = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/
@@ -476,8 +509,53 @@ function sendToMembers(args) {
   }
   return roundAnswer(first)
 }
+const NOT_MEMBER = 'This conversation is not a member of a team at work now.'
+function teamContract() {
+  const found = membership()
+  return found ? text(found.contract) : refused(NOT_MEMBER)
+}
+// A member's note: one line in the same file as a lead's rounds, answered the same way, by the Host's own words.
+function teamNote(args) {
+  if (!membership()) return refused(NOT_MEMBER)
+  if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key => key !== 'kind' && key !== 'text' && key !== 'files'))
+    return refused('Pass { "kind": "interface" | "decision" | "blocker", "text": "…", "files": ["…"] }.')
+  if (args.kind !== 'interface' && args.kind !== 'decision' && args.kind !== 'blocker') return refused('kind must be interface, decision or blocker.')
+  const body = typeof args.text === 'string' ? args.text.trim() : ''
+  if (!body || [...body].length > TEAM.noteChars || PROMPT_REFUSED.test(body)) return refused('text must be 1 to ' + TEAM.noteChars + ' characters.')
+  const value = { kind: args.kind, text: body }
+  if (args.files !== undefined) {
+    if (!Array.isArray(args.files) || args.files.length > TEAM.noteFiles || args.files.some(path => typeof path !== 'string' || !path.trim() || [...path].length > TEAM.ownsChars || ONE_LINE.test(path)))
+      return refused('files must be at most ' + TEAM.noteFiles + ' relative paths of 1 to ' + TEAM.ownsChars + ' characters.')
+    if (args.files.length) value.files = args.files.map(path => path.trim())
+  }
+  const line = JSON.stringify({ kind: 'note', note: value })
+  if (Buffer.byteLength(line) + 1 > ROUNDS.line) return refused('The note is too long.')
+  let fd
+  try {
+    fd = openSync(
+      join(directory, 'rounds.jsonl'),
+      constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      0o600,
+    )
+  } catch {
+    return refused('Notes cannot be written from this session.')
+  }
+  let first
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.nlink !== 1) return refused('Notes cannot be written from this session.')
+    if (stat.size + Buffer.byteLength(line) + 1 > ROUNDS.bytes) return refused('This session has written as many notes as it may until it starts again.')
+    const held = stat.size ? readFileSync(fd, 'utf8') : ''
+    first = roundsEarlier + held.split('\n').filter(Boolean).length
+    if (first - roundsEarlier + 1 > ROUNDS.count) return refused('This session has written as many notes as it may until it starts again.')
+    writeSync(fd, line + '\n')
+  } finally {
+    closeSync(fd)
+  }
+  return roundAnswer(first, 'Written for the team; the Host has not answered yet.')
+}
 // The Host's word on a round, by its first line: the round's number or why it was refused, in the Host's own words.
-function roundAnswer(first) {
+function roundAnswer(first, unanswered = 'Written for the team; if it is taken, the results come back here as one message once every member has ended.') {
   const until = Date.now() + WAIT
   return new Promise(resolve => {
     const look = () => {
@@ -499,8 +577,7 @@ function roundAnswer(first) {
         } finally {
           closeSync(fd)
         }
-      if (Date.now() >= until)
-        return resolve(text('Written for the team; if it is taken, the results come back here as one message once every member has ended.'))
+      if (Date.now() >= until) return resolve(text(unanswered))
       setTimeout(look, 100)
     }
     look()
@@ -519,6 +596,8 @@ function call(params) {
   if (board && params?.name === 'propose_card') return proposeCard(params.arguments)
   if (team && params?.name === 'list_members') return listMembers()
   if (team && params?.name === 'send_to_members') return sendToMembers(params.arguments)
+  if (team && params?.name === 'team_contract') return teamContract()
+  if (team && params?.name === 'team_note') return teamNote(params.arguments)
   throw Object.assign(new Error('Unknown tool'), { code: -32602 })
 }
 function answer(method, params) {
@@ -540,9 +619,10 @@ let watching = false
 function watchTeam() {
   if (watching) return
   watching = true
-  let shown = Boolean(roster())
+  const which = () => (roster() ? 'lead' : membership() ? 'member' : '')
+  let shown = which()
   setInterval(() => {
-    const now = Boolean(roster())
+    const now = which()
     if (now === shown) return
     shown = now
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }) + '\n')
@@ -919,6 +999,33 @@ const roundLine = z.strictObject({
     .refine(value => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cf}]/u.test(value)),
   group: z.strictObject({ label: z.string().regex(/^[A-Za-z0-9_-]{8,32}$/u), count: z.number().int().min(1).max(TEAM_LIMITS.members) }),
 })
+/** A member's `team_note`: one line, answered by its own line number. */
+const noteLine = z.strictObject({
+  kind: z.literal('note'),
+  note: z.strictObject({
+    kind: z.enum(['interface', 'decision', 'blocker']),
+    text: z
+      .string()
+      .trim()
+      .min(1)
+      .max(TEAM_LIMITS.noteChars * 2)
+      .refine(value => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cf}]/u.test(value)),
+    files: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(TEAM_LIMITS.ownsChars * 2),
+      )
+      .max(TEAM_LIMITS.noteFiles)
+      .optional(),
+  }),
+})
+export interface NoteCall {
+  first: number
+  note: z.infer<typeof noteLine>['note']
+}
 /** One `send_to_members` call, its lines gathered: `first` is the line the server waits for an answer on. */
 export interface RoundCall {
   first: number
@@ -935,13 +1042,27 @@ const ROUND_LINES = 1000
 export async function readRounds(
   directory: string,
   from: ProposalCursor,
-): Promise<{ calls: RoundCall[]; refused: number[]; next: ProposalCursor }> {
+): Promise<{ calls: RoundCall[]; notes: NoteCall[]; refused: number[]; next: ProposalCursor }> {
   const rows = await readLines(directory, ROUNDS_FILE, from, { ...ROUND_LIMITS, count: ROUND_LINES })
   const calls: RoundCall[] = [],
+    notes: NoteCall[] = [],
     refused: number[] = []
   let next = from
   for (let at = 0; at < rows.length;) {
     const head = rows[at]!
+    // A member's note is a line of its own.
+    let note: z.infer<typeof noteLine> | undefined
+    try {
+      note = noteLine.parse(JSON.parse(head.text))
+    } catch {
+      note = undefined
+    }
+    if (note) {
+      notes.push({ first: head.index, note: note.note })
+      next = { line: head.index + 1, offset: head.end }
+      at++
+      continue
+    }
     let parsed: z.infer<typeof roundLine> | undefined
     try {
       parsed = roundLine.parse(JSON.parse(head.text))
@@ -967,7 +1088,7 @@ export async function readRounds(
     next = { line: last.index + 1, offset: last.end }
     at += count
   }
-  return { calls, refused, next }
+  return { calls, notes, refused, next }
 }
 
 /** The Host's word on one round call, by its first line: the round's number or why not, never the prompts. */
@@ -987,17 +1108,18 @@ export async function writeRoundAnswer(directory: string, line: number, ok: bool
 }
 
 /**
- * The roster the agent reads (`list_members`), written beside the server while the person lets the agent send work
- * (0600, atomic), and removed when not: the server lists the team tools only while it is there.
+ * What the agent reads of its team, written beside the server (0600, atomic): a lead's roster (`list_members`) while the
+ * person lets it send work, or a member's view (`team_contract`) while its team is at work; removed when neither, and the
+ * server lists the team tools only while it is there. A member's view has no `members`, so it never lists a lead's tools.
  */
-export async function writeTeamRoster(directory: string, roster: TeamRoster | undefined): Promise<void> {
-  if (!roster) {
+export async function writeTeamRoster(directory: string, roster: TeamRoster | undefined, member?: TeamMemberView): Promise<void> {
+  if (!roster && !member) {
     await rm(join(directory, TEAM_FILE), { force: true })
     return
   }
   await mkdir(directory, { recursive: true, mode: 0o700 })
   await chmod(directory, 0o700)
-  await writeFileAtomic(join(directory, TEAM_FILE), JSON.stringify(roster))
+  await writeFileAtomic(join(directory, TEAM_FILE), JSON.stringify(roster ?? { role: 'member', contract: member!.contract }))
 }
 
 /** As `clearTakenProposals`, for the rounds file and its answers. */
