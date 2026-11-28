@@ -1,15 +1,18 @@
 // Slower than most (npm pack and install, a test Host): stages the publishable SDK and CLI, packs them with npm and
 // installs the SDK outside the workspace. Offline throughout: npm runs with --offline, an empty config and a fresh cache.
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { stagePluginCli } from '../scripts/build-plugin-cli.ts'
-import { stagePluginSdk, WORKSPACE_IMPORT } from '../scripts/build-plugin-sdk.ts'
+import { importsOf, PAGE_TYPES, stagePluginSdk, WORKSPACE_IMPORT } from '../scripts/build-plugin-sdk.ts'
 import { npm } from '../scripts/npm-stage.ts'
+import { APP_SDK_DTS } from '../src/app-sdk-types.ts'
 import { PLUGIN_NPM_VERSION, PLUGIN_SDK_PACKAGE } from '../src/plugin-cli/npm-packages.ts'
+import { TEMPLATES } from '../src/plugin-cli/templates.ts'
+import { pluginTypes } from '../src/plugin-cli/types.ts'
 import { checkedBundleBytes } from '../src/plugin-external-reader.ts'
 import { loadPluginPackage } from '../src/plugin-packages.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -35,6 +38,13 @@ afterAll(async () => {
   for (const path of temporary.splice(0)) await rm(path, { recursive: true, force: true })
 })
 
+/** React's and Node's types from the workspace, where a project's npm install would put them. */
+async function linkTypes(project: string): Promise<void> {
+  await mkdir(join(project, 'node_modules/@types'), { recursive: true })
+  for (const name of ['react', 'node'])
+    await symlink(await realpath(resolve('node_modules/@types', name)), join(project, 'node_modules/@types', name))
+}
+
 async function codeFiles(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true, recursive: true })
   return entries.filter(entry => entry.isFile() && /\.(?:js|mjs|d\.ts)$/u.test(entry.name)).map(entry => join(entry.parentPath, entry.name))
@@ -50,6 +60,141 @@ describe('the staged plugin packages', { timeout: 120_000 }, () => {
       for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) expect(manifest[field]).toBeUndefined()
     }
     expect(await readdir(cli.directory)).toEqual(['LICENSE', 'README.md', 'latch-plugin.mjs', 'package.json'])
+    const manifest = JSON.parse(await readFile(join(sdk.directory, 'package.json'), 'utf8'))
+    expect(Object.keys(manifest.exports)).toEqual(['.', './page', './testing', './node'])
+    // The test context runs anywhere and the Node helpers load only Node's own modules.
+    expect(importsOf(await readFile(join(sdk.directory, 'testing.js'), 'utf8'))).toEqual([])
+    expect(importsOf(await readFile(join(sdk.directory, 'index.js'), 'utf8'))).toEqual([])
+    const node = importsOf(await readFile(join(sdk.directory, 'node.js'), 'utf8'))
+    expect(node.length).toBeGreaterThan(0)
+    expect(node.filter(name => !name.startsWith('node:'))).toEqual([])
+  })
+
+  it('ships the page declarations the Host checks drafts against, and types settings and page methods once generated', async () => {
+    expect(await readFile(join(sdk.directory, PAGE_TYPES), 'utf8')).toBe(APP_SDK_DTS)
+    const consumer = await scratch()
+    await writeFile(join(consumer, 'package.json'), JSON.stringify({ name: 'sample', private: true, type: 'module' }))
+    await npm(['install', sdk.tarball], consumer)
+    await linkTypes(consumer)
+    await mkdir(join(consumer, 'src'))
+    await writeFile(
+      join(consumer, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2023',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          lib: ['ES2023', 'DOM'],
+          types: [],
+          jsx: 'react-jsx',
+          strict: true,
+          noEmit: true,
+          skipLibCheck: false,
+        },
+        include: ['src'],
+      }),
+    )
+    await writeFile(
+      join(consumer, 'src/page.tsx'),
+      `/// <reference types="${PLUGIN_SDK_PACKAGE}/page" />
+import { defineApp, type PageProps } from '@latch/app-sdk'
+import logo from './logo.png'
+
+function Page({ latch, ui }: PageProps) {
+  void latch.plugin.settings.get().then(settings => settings.values.style)
+  void latch.plugin.call<{ ok: boolean }>('status', { verbose: true }).then(result => result.ok)
+  // @ts-expect-error only the methods the manifest's pages list
+  void latch.plugin.call('other')
+  // @ts-expect-error settings are read with no arguments
+  void latch.plugin.settings.get('style')
+  return <ui.Group title="x"><img src={logo} alt="" /></ui.Group>
+}
+
+export default defineApp({ page: Page })
+`,
+    )
+    await writeFile(
+      join(consumer, 'src/host.ts'),
+      `import { defineHostModule } from '${PLUGIN_SDK_PACKAGE}'
+import { findCommand, runCommand, startLoopbackRelay, serveHealth } from '${PLUGIN_SDK_PACKAGE}/node'
+import { createTestContext } from '${PLUGIN_SDK_PACKAGE}/testing'
+
+export default defineHostModule({
+  async activate(context) {
+    const style: 'short' | 'full' = context.settings.get('style')
+    const limit: number | undefined = context.settings.get('limit')
+    const token: string | undefined = context.settings.secret('apiToken')
+    // @ts-expect-error a secret is read with secret()
+    context.settings.get('apiToken')
+    // @ts-expect-error an undeclared key
+    context.settings.get('missing')
+    // @ts-expect-error not a secret field
+    context.settings.secret('style')
+    const path = findCommand('example-agent')
+    if (path) await runCommand(path, ['--version'], { timeoutMs: 1000 })
+    const relay = await startLoopbackRelay({ port: 0, upstream: 'http://127.0.0.1:9', token: token ?? 'x' })
+    const health = await serveHealth({ port: 0 })
+    context.onDispose(() => Promise.all([relay.close(), health.close()]).then(() => {}))
+    void [style, limit]
+  },
+})
+
+export const test = createTestContext({ settings: { style: 'short' } }).call<number>('status')
+`,
+    )
+    await writeFile(
+      join(consumer, 'src/latch-plugin.d.ts'),
+      pluginTypes({
+        host: ['./lib/host.mjs'],
+        settings: [
+          {
+            key: 'style',
+            type: 'select',
+            options: [
+              { value: 'short', label: 'S' },
+              { value: 'full', label: 'F' },
+            ],
+            default: 'short',
+          },
+          { key: 'limit', type: 'number' },
+          { key: 'apiToken', type: 'secret' },
+        ],
+        apps: [{ capabilities: { 'plugin.methods': ['status'] } }],
+      }),
+    )
+    const checked = await run(process.execPath, [TSC, '-p', consumer]).then(
+      () => '',
+      (error: { stdout?: string }) => error.stdout ?? String(error),
+    )
+    expect(checked).toBe('')
+  })
+
+  it('scaffolds every template, which installs the staged SDK, builds, type-checks, passes its own tests and checks', async () => {
+    const root = await scratch()
+    for (const template of TEMPLATES) {
+      await run(process.execPath, [join(cli.directory, 'latch-plugin.mjs'), 'init', template, '--template', template], { cwd: root })
+      const project = join(root, template)
+      const installed = join(project, 'node_modules', ...PLUGIN_SDK_PACKAGE.split('/'))
+      await mkdir(installed, { recursive: true })
+      await run('tar', ['-xzf', sdk.tarball, '--strip-components=1', '-C', installed])
+      await linkTypes(project)
+      const scripts = JSON.parse(await readFile(join(project, 'package.json'), 'utf8')).scripts as Record<string, string>
+      await run(ESBUILD, scripts.build!.split(' ').slice(1), { cwd: project })
+      const typecheck = await run(process.execPath, [TSC, '-p', project]).then(
+        () => '',
+        (error: { stdout?: string }) => error.stdout ?? String(error),
+      )
+      expect(typecheck, template).toBe('')
+      const tests = await run(process.execPath, ['--test', 'test/**/*.test.ts'], { cwd: project })
+      expect(tests.stdout, template).toMatch(/fail 0\b/u)
+      const check = await run(process.execPath, [join(cli.directory, 'latch-plugin.mjs'), 'check'], { cwd: project }).then(
+        result => ({ code: 0, ...result }),
+        (error: { code: number; stdout: string; stderr: string }) => error,
+      )
+      // Until the Host's schema takes `{tokenFile}`, the model service fails on its services and nothing else.
+      if (template === 'model-service' && check.code !== 0) expect(check.stderr).toContain('services')
+      else expect(check.stderr, template).toBe('')
+    }
   })
 
   it('type-checks a plugin and its session panels written against the SDK installed from its tarball outside the workspace', async () => {

@@ -47,6 +47,9 @@ sources:
 | `@latch/protocol/types` | 它们引用的浏览器 DTO |
 | `@latch/protocol/types` 的 [plugin-panels.ts](../packages/protocol/src/plugin-panels.ts) | 面板模块收到的 props：`SessionPanelProps`、`ContextPanelProps`，不依赖 React 的类型；工作台经它们渲染每个模块，传入的 React 与 `@latch/ui` 控件不再相符时 web 的类型检查失败 |
 | `@latch/plugin-sdk`（`pnpm build:plugin-sdk` 生成） | 给仓库外的插件工程：plugins.ts、harness.ts、bridge.ts 的类型，面板 props 与数据面板文档的类型（[panels.ts](../packages/sdk/src/panels.ts)），`definePlugin`、`defineHostModule`（[define.ts](../packages/sdk/src/define.ts)），入口 [author.ts](../packages/sdk/src/author.ts)，不含 `AppError` |
+| `@latch/plugin-sdk/page` | 只有声明：页面看到的 `@latch/app-sdk` 与 `.css`、`.png`、`.webp` 导入，暂存时原样写入 Host 检查页面草稿用的 `APP_SDK_DTS`（[app-sdk-types.ts](../apps/host/src/app-sdk-types.ts)）。页面写 `/// <reference types="@latch/plugin-sdk/page" />`，工程装 `@types/react` |
+| `@latch/plugin-sdk/testing` | [testing.ts](../packages/sdk/src/testing.ts)，与平台无关，运行时没有导入 |
+| `@latch/plugin-sdk/node` | [node/](../packages/sdk/src/node/)，只用 Node 自带模块，由作者的构建打进插件；公开类型不提 Node 的类型，不装 `@types/node` 也能检查 |
 
 签名以这些文件为准，本文只写签名说不出的规则。`@latch/sdk` 与 `@latch/protocol` 只在本仓库的 workspace 中使用；仓库外的工程用下文「插件工程」里的 `@latch/plugin-sdk`，它尚未发布到 npm。本地插件编译为 ESM `.mjs`。内置模型协议的 HTTP 辅助（[providers/http.ts](../apps/host/src/plugins/providers/http.ts)）不属于 SDK。
 
@@ -58,14 +61,25 @@ sources:
 
 | 命令 | 做什么 |
 | --- | --- |
-| `latch-plugin init <目录> [--id <id>] [--name <名称>]` | 单插件工程：`package.json`（脚本 `build`、`test`、`typecheck`、`check`、`pack`）、`tsconfig.json`、格式 1 的 `latch-plugin.json`、`src/host.ts`、`SKILL.md`、`test/`、README 与 `.gitignore`。ID 默认取目录名，经 Host 的清单 schema 校验 |
-| `latch-plugin init <目录> --workspace` | 多插件仓库：`plugins/<id>/` 是上面的工程，根 `package.json` 用 npm workspaces，`npm run release` 依次构建、检查、打包并写 `latch.catalog.json` |
+| `latch-plugin init <目录> [--id <id>] [--name <名称>] [--template <模板>]` | 单插件工程：`package.json`（脚本 `build`、`test`、`typecheck`、`types`、`check`、`pack`）、`tsconfig.json`、`latch-plugin.json`、生成的 `src/latch-plugin.d.ts`、源码、`test/`、README 与 `.gitignore`。ID 默认取目录名，经 Host 的清单 schema 校验；带页面的模板另核对名称能写进确认单。模板见下 |
+| `latch-plugin init <目录> --workspace` | 多插件仓库：`plugins/<id>/` 是上面的工程（同样可带 `--template`），根 `package.json` 用 npm workspaces，`npm run release` 依次构建、检查、打包并写 `latch.catalog.json` |
+| `latch-plugin types [目录]` | 按清单写 `src/latch-plugin.d.ts`，见「类型生成」；清单不合 Host 的 schema 时列出问题，不写 |
 | `latch-plugin check [目录]` | 按 Host 的规则检查：清单 schema 与 SemVer、包内路径、文本与图片、单个文件与总大小、文件数、疑似密钥，再生成导出包并用 Host 的包校验器核对；逐条列出问题。0 通过，1 有问题，2 用法错误 |
 | `latch-plugin pack [目录] [--out <目录>]` | 默认写到 `releases/`：`<id>-<版本>.latch-plugin.json`（与导出的文件相同，「导入文件…」可直接读）和 `npm/`（`package.json` 的 `name` 取工程的包名、`version` 等于清单版本、`files: ["latch-plugin.json"]`，见「从 npm 仓库下载」）；打印文件的 SHA-256 |
 | `latch-plugin catalog [根目录] [--check]` | 把 `releases/` 与 `plugins/*/releases/` 里每个插件最高版本的包写成 `latch.catalog.json` 的 `bundle` 条目（`id`、`bundle`、`sha256`、`version`、`name`、`description`），保留其他条目；`--check` 在文件过期时失败 |
 
-- **构建。** 模板用 esbuild 把 `src/host.ts` 连同 SDK 打成一个自包含的 `lib/host.mjs`，清单的 `host` 指向它。不放在 `dist/`、`build/` 或 `node_modules/`：Host 从 GitHub、本机目录或导出文件读取来源时跳过这些目录。
-- **测试与类型。** `npm test` 用 Node 24 的类型剥离直接运行 `test/*.test.ts`；`tsconfig.json` 用 `lib: ["ES2023", "DOM"]` 取得 SDK 用到的 `AbortSignal`、`URL`，模块用到 `node:` 时再加 `@types/node`。
+| 模板 | 内容 |
+| --- | --- |
+| `basic`（默认） | 格式 1：`src/host.ts` 注册一个工具，`SKILL.md` 一份技能 |
+| `settings-page` | 格式 2：`host/host.ts` 读选项、注册 `view` 方法；`src/settings.tsx` 是 `placement: "settings"` 的页面，能力 `plugin.methods: ["view"]` 与 `plugin.settings: "write"`，读写普通选项、打开秘密的编辑框、调用方法 |
+| `model-service` | 格式 1：托管服务 `service/server.ts`（构建为 `lib/server.mjs`），参数 `["--port", "{port}", "--token-file", "{tokenFile}"]`，只回答带令牌文件里那个令牌的 `GET /v1/models`，`offers` 提供 `/v1`。`{tokenFile}` 由 Host 写入令牌文件，网关调用时换上它作密钥 |
+| `cli-harness` | 格式 2：`harnesses` 提供一个虚构的 ACP 命令 `example-agent`；`status` 方法用 `findCommand`、`runCommand` 查安装与版本（不返回路径）；设置页显示它，添加后用 `latch.plugin.login({ harness })` 打开登录 |
+
+- **构建。** 模板用 esbuild 把 Host 模块（或服务脚本）连同 SDK 打成一个自包含的 `lib/*.mjs`，清单指向它。不放在 `dist/`、`build/` 或 `node_modules/`：Host 从 GitHub、本机目录或导出文件读取来源时跳过这些目录。带页面的模板（格式 2 的 `latch-plugin.json`）包里只有清单列出的文件：页面只带入口文件，所以模板的页面写在一个文件里；只有 `latch-app.json` 的页面工程带上 `src/` 下的全部页面文件。Host 模块源码放在 `host/`：包里的每个 `.ts` 都在没有模块解析的沙箱里做类型检查，那里找不到 `@latch/plugin-sdk`。
+- **测试与类型。** `npm test` 用 Node 24 的类型剥离直接运行 `test/*.test.ts`；`tsconfig.json` 用 `lib: ["ES2023", "DOM"]` 取得 SDK 用到的 `AbortSignal`、`URL`，模块用到 `node:` 时再加 `@types/node`（`model-service` 已加），页面另要 `@types/react`。模板写入的这些版本等于 `pnpm-workspace.yaml` 的 catalog（`PLUGIN_TOOLCHAIN`，`build:plugin-cli` 核对）。
+- **测试辅助。** `createTestContext({ settings?, secrets?, config? })`（`@latch/plugin-sdk/testing`）返回记录全部注册的 `PluginContext`：`providers`、`modelServices`、`harnessOffers`、`methods`、`tools`、`harnesses`、`transports`、`skills`、`uiPanels`、`clientPanels`、`disposers`。`settings.get` 只返回传入的值，不套清单的默认值。`call(name, input, { local?, timeoutMs? })` 像 Host 那样调用方法：输入与结果经 JSON（≤ 64 KiB、≤ 256 KiB），超时中止 `signal` 并立刻拒绝，抛出的 `Error` 的消息成为 `failed`，`local` 的方法拒绝 `local: false`；拒绝是带 `code` 的 `TestCallError`。`dispose()` 逆序等待每个清理，失败最后合成 `AggregateError`。它**不检查** Host 的安全：没有设备 scope、审计、页面能力与 `via`、限速，错误也不脱敏。
+- **Node 辅助**（`@latch/plugin-sdk/node`）。`findCommand(name, { path? })`：PATH 上可执行的普通文件的绝对路径，名称带路径分隔符时不找，找不到 `undefined`。`runCommand(path, args, { timeoutMs, input?, cwd?, env?, maxOutputBytes?, signal? })`：只收绝对路径，不经 shell，程序在自己的进程组里，超时或中止时杀掉整组；每路输出默认至多 1 MiB，多的丢掉并标 `truncated`；结果 `{ code, signal, stdout, stderr, timedOut, truncated }`，只在启动不了时拒绝。`startLoopbackRelay({ port, upstream, token? })`：只监听 127.0.0.1 的 HTTP 反向代理，请求与响应体（含 SSE）边到边转；给了 `token` 时没有 `Authorization: Bearer <token>` 或 `x-api-key: <token>` 的请求回答 401（经 SHA-256 后定长比较），转发前去掉这两个头；不转 WebSocket 升级。`serveHealth({ port, path?, check? })`：127.0.0.1 上的健康检查，`check` 返回 `false`、抛错或 5 秒没回答为 503。
+- **类型生成。** `latch-plugin types` 写的 `src/latch-plugin.d.ts` 只有字面类型：有 `host` 时增补 `@latch/plugin-sdk` 的 `LatchPluginSettingsMap`（每个非秘密字段的值类型：`text`、`path` 为 `string`，`number`、`boolean`，`select` 为选项值的联合；没有默认值的再加 `undefined`）与 `LatchPluginSecretsMap`（秘密字段），于是 `context.settings.get` 只收声明的非秘密键、`secret` 只收秘密键；两者都空时 `PluginSettings` 与以前一样接受任何键。页面列了 `plugin.methods` 时增补 `@latch/app-sdk` 的 `AppPluginMethods`，`latch.plugin.call` 只收这些名字（所有页面的并集）。`check` 在文件存在且与清单不一致时只在标准错误提示，退出码不变。Host 的沙箱构建读到这个文件也能通过：没有模块解析时对 `@latch/plugin-sdk` 的增补不生效，对 `@latch/app-sdk` 的增补照常核对方法名。
 - **错误。** SDK 不含 `AppError`：打进插件的副本与 Host 的不是同一个类，`instanceof` 认不出。抛普通的 `Error`。
 - **一份规则。** `check`、`pack` 与 `catalog` 的源码在 `apps/host/src/plugin-cli/`，直接调用 Host 读取来源的模块（`plugin-external-reader.ts`、`plugin-package-bundle.ts`、`plugin-packages.ts`），暂存时连同依赖打成一个文件。只有依赖运行中 Host 的检查不在其中，例如 Host 已登记的秘密值。命令行不检查工程在磁盘上的位置。页面工程（格式 2 的 `latch-app.json`）同样检查与打包：Latch 自己构建页面，所以包里是清单与 `src/` 下的页面源码（`.ts`、`.tsx`、`.js`、`.css`、`.png`、`.webp`），与「添加插件」读本机文件夹时相同。
 - **开发时重新加载。** `pnpm start -- --data-dir <临时目录> --workspace <项目目录> --port 0 --plugin <工程目录> --plugin-watch` 按 `check` 的方式读取每个 `--plugin` 目录，并监视它们。改动停止 300 毫秒后再读一次；修订变了就把包复制到新的私有临时目录并从那里导入，以避开 Node 的 ESM 缓存，再经注册表的替换事务发布新一代，Harness 卸下后重新挂载。读不出、激活失败或插件 ID 变了时只记日志，原来的一代继续运行。旧一代的副本在租约释放后删除。`--plugin-watch` 只用于从源码运行的 Host，打包的应用拒绝它；它也要求至少一个插件包目录。
@@ -75,7 +89,7 @@ sources:
 1. 确认 npm 上 `@latch` scope 归本项目所有，再发布任何包。
 2. 在 [npm-packages.ts](../apps/host/src/plugin-cli/npm-packages.ts) 改版本。脚手架写入的 devDependencies 读同一个常量，esbuild 与 TypeScript 版本必须等于 `pnpm-workspace.yaml` 的 catalog（`build:plugin-cli` 核对）。
 3. 运行 `pnpm build:plugin-sdk` 与 `pnpm build:plugin-cli`，生成 `dist/npm/plugin-sdk/`、`dist/npm/plugin-cli/` 与它们旁边的 `.tgz`；运行 `pnpm exec vitest run --config vitest.config.ts apps/host/test/plugin-npm-staging.test.ts`。
-4. 在每个目录运行 `npm pack --dry-run`，核对只有 `package.json`、`README.md`、`LICENSE` 与 SDK 的 `index.js`、`types/`，或 CLI 的 `latch-plugin.mjs`。
+4. 在每个目录运行 `npm pack --dry-run`，核对只有 `package.json`、`README.md`、`LICENSE` 与 SDK 的 `index.js`、`testing.js`、`node.js`、`page.d.ts`、`types/`，或 CLI 的 `latch-plugin.mjs`。暂存时核对：声明不引用 workspace 包与 `node:` 模块，`index.js`、`testing.js` 没有任何导入，`node.js` 只导入 `node:` 模块。
 5. 在每个目录运行 `npm publish --ignore-scripts --access public`。
 
 ## 创造模式与插件市场

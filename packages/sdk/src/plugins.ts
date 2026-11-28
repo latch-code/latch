@@ -235,12 +235,31 @@ export interface PluginContext {
   /** What a person saved for this plugin's declared settings, as of this activation; a saved change activates it again. */
   readonly settings: PluginSettings
 }
+/**
+ * The plugin's declared settings by key, for a typed `context.settings`: `latch-plugin types` writes
+ * `src/latch-plugin.d.ts`, which augments this (`declare module '@latch/plugin-sdk'`) with each non-secret field's value
+ * type, and `LatchPluginSecretsMap` with each secret field. While both are empty, any key is accepted.
+ */
+export interface LatchPluginSettingsMap {}
+/** The plugin's declared `secret` fields by key (the value is always `true`); see `LatchPluginSettingsMap`. */
+export interface LatchPluginSecretsMap {}
+/** A read-only view of the plugin's settings, typed by its declared fields once `latch-plugin types` generated them. */
+export type PluginSettings = [keyof LatchPluginSettingsMap, keyof LatchPluginSecretsMap] extends [never, never]
+  ? AnyPluginSettings
+  : DeclaredPluginSettings
 /** A read-only view of the plugin's settings. Only Host modules receive it; client panels never do. */
-export interface PluginSettings {
+export interface AnyPluginSettings {
   /** A saved value, else the declared default; `undefined` for an unset field without one, an undeclared key or a secret. */
   get(key: string): PluginSettingValue | undefined
   /** A `secret` field's value. Keep it inside the Host: never in tool results, panels, logs or errors. */
   secret(key: string): string | undefined
+}
+/** `PluginSettings` for a plugin whose fields `latch-plugin types` declared: only their keys, with their value types. */
+export interface DeclaredPluginSettings {
+  /** A saved value, else the declared default; `undefined` only for a field without a default that is unset. */
+  get<K extends keyof LatchPluginSettingsMap>(key: K): LatchPluginSettingsMap[K]
+  /** A `secret` field's value. Keep it inside the Host: never in tool results, panels, logs or errors. */
+  secret(key: keyof LatchPluginSecretsMap): string | undefined
 }
 export interface SkillDefinition {
   /** Local to this package. Enabled skills are included in each Standard run, including chat. */

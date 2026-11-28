@@ -20,12 +20,23 @@ when it adds a plugin folder or imports a \`.latch-plugin.json\` file.
 \`\`\`sh
 npx ${PLUGIN_CLI_PACKAGE} init my-plugin        # or --workspace for plugins/<id>/ and npm run release
 cd my-plugin && npm install && npm run build
+latch-plugin types                              # src/latch-plugin.d.ts: typed settings and page method names
 latch-plugin check                              # manifest, paths, sizes, secrets and the exported bundle
 latch-plugin pack                               # releases/<id>-<version>.latch-plugin.json and releases/npm/
 latch-plugin catalog --check                    # in a workspace: latch.catalog.json lists the packed bundles
 \`\`\`
 
-Scaffolds depend on ${PLUGIN_SDK_PACKAGE}@${PLUGIN_NPM_VERSION}. Exit codes: 0 done, 1 problems found, 2 usage error.
+\`init --template <name>\` picks the scaffold:
+
+| Template | What |
+| --- | --- |
+| \`basic\` (default) | A host module with one tool, a skill and a test |
+| \`settings-page\` | A host module with a \`view\` method and the plugin's own settings page (\`placement: "settings"\`) that reads its options and calls the method |
+| \`model-service\` | A managed service script that serves an OpenAI-compatible \`/v1/models\` to requests carrying the token Latch writes to \`{tokenFile}\` |
+| \`cli-harness\` | A \`harnesses\` entry for a command on PATH, a \`status\` method built on \`${PLUGIN_SDK_PACKAGE}/node\`, and a settings page with a login button |
+
+\`check\` warns, without failing, when \`src/latch-plugin.d.ts\` no longer matches the manifest. Scaffolds depend on
+${PLUGIN_SDK_PACKAGE}@${PLUGIN_NPM_VERSION}. Exit codes: 0 done, 1 problems found, 2 usage error.
 `
 
 /** The toolchain a scaffold pins must be the one the repository is tested with. */

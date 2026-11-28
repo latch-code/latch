@@ -336,7 +336,7 @@ sandbox allow-scripts; default-src 'none'; script-src 'sha256-<runtime>' blob:; 
 | `nav.openSession(id)` | 无 | 只限这台设备列出的会话。壳层盖着框、父页面没有刚发生的用户手势、或会话等你处理（审批或提问）时回答 `forbidden`：等你处理的会话只从列表打开 |
 | `diag.report(message)` | 无 | `POST /apps/:pluginId/diagnostics`，来源 `bridge` |
 | `host.info()` | 无 | SDK 版本、主题、是否离线、能否开始会话、这台设备看得到的 Harness（只有 `{ id, name }`，不含命令、路径与设置） |
-| `plugin.call(name, input)` | `plugin.methods` 列出 `name` | `POST …/methods/:name` |
+| `plugin.call(name, input)` | `plugin.methods` 列出 `name` | `POST …/methods/:name`；声明里 `name` 的类型是 `AppPluginMethodName`，`latch-plugin types` 填了 `AppPluginMethods` 时只收列出的名字，否则任何字符串 |
 | `plugin.settings.get()` | `plugin.settings` | `GET …/settings` |
 | `plugin.settings.set(values, baseRevision)` | `plugin.settings: write` | `PUT …/settings`，`requestId` 由 SDK 生成 |
 | `plugin.settings.edit(key)` | `plugin.settings: write` | 壳层打开 Latch 自己的编辑框（只这一项），关闭后回答 `{ saved }`；秘密与路径只在这台电脑，值不进框；要有刚发生的手势、框没被盖住 |

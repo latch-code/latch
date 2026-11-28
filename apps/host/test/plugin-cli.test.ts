@@ -4,11 +4,16 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { PluginPackageBundle } from '@latch/protocol'
 import type { PluginContext, ToolDefinition } from '@latch/sdk'
+import { buildPages, hostBuildTools } from '../src/app-build.ts'
 import { runPluginCli } from '../src/plugin-cli/cli.ts'
 import { PLUGIN_CLI_PACKAGE, PLUGIN_NPM_VERSION, PLUGIN_SDK_PACKAGE } from '../src/plugin-cli/npm-packages.ts'
+import { TEMPLATES, templateManifest } from '../src/plugin-cli/templates.ts'
+import { pluginTypes, TYPES_FILE } from '../src/plugin-cli/types.ts'
 import { checkedBundleBytes, readExternalPlugin } from '../src/plugin-external-reader.ts'
 import { loadPluginPackage } from '../src/plugin-packages.ts'
+import { readPluginProject } from '../src/plugin-project.ts'
 
 const temporary: string[] = []
 afterEach(async () => {
@@ -27,17 +32,33 @@ async function cli(cwd: string, ...argv: string[]): Promise<{ code: number; out:
   return { code, out: out.join('\n'), err: err.join('\n') }
 }
 
-/** The template's own build, with the workspace esbuild and the SDK taken from source instead of an installed package. */
+/** Where the SDK's entries come from instead of an installed package: its sources. */
+const SDK_SOURCES: Record<string, string> = {
+  [PLUGIN_SDK_PACKAGE]: resolve('packages/sdk/src/define.ts'),
+  [`${PLUGIN_SDK_PACKAGE}/node`]: resolve('packages/sdk/src/node/index.ts'),
+  [`${PLUGIN_SDK_PACKAGE}/testing`]: resolve('packages/sdk/src/testing.ts'),
+}
+
+/** The template's own build script (`esbuild <entry> … --outfile=<file>`), with the workspace esbuild. */
 async function buildProject(directory: string): Promise<void> {
+  const script = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')).scripts.build as string
+  const [, entry] = script.split(' ')
   await build({
     absWorkingDir: directory,
-    entryPoints: ['src/host.ts'],
-    outfile: 'lib/host.mjs',
+    entryPoints: [entry!],
+    outfile: script.split('--outfile=')[1]!,
     bundle: true,
     platform: 'node',
     format: 'esm',
     target: 'node22',
-    alias: { [PLUGIN_SDK_PACKAGE]: resolve('packages/sdk/src/define.ts') },
+    plugins: [
+      {
+        name: 'sdk-sources',
+        setup(builder) {
+          builder.onResolve({ filter: /^@latch\/plugin-sdk(?:\/|$)/ }, args => ({ path: SDK_SOURCES[args.path] ?? args.path }))
+        },
+      },
+    ],
     logLevel: 'silent',
   })
 }
@@ -282,5 +303,95 @@ describe('latch-plugin', () => {
     const linked = await cli(project, 'check')
     expect(linked.code).toBe(1)
     expect(linked.err).toContain('plugin-project-link')
+  })
+})
+
+describe('latch-plugin templates and types', () => {
+  const names = { id: 'sample', name: 'Sample', npmName: 'latch-plugin-sample' }
+
+  for (const template of TEMPLATES)
+    it(`scaffolds ${template}, which builds, checks and packs, its pages building in the Host's sandbox`, async () => {
+      const root = await scratch()
+      const project = join(root, 'sample')
+      const init = await cli(root, 'init', 'sample', '--template', template)
+      expect(init.code, init.err).toBe(0)
+      expect(await readFile(join(project, TYPES_FILE), 'utf8')).toBe(
+        pluginTypes(JSON.parse(await readFile(join(project, 'latch-plugin.json'), 'utf8'))),
+      )
+      await buildProject(project)
+      const checked = await cli(project, 'check')
+      expect(checked.code, checked.err).toBe(0)
+      // A fresh scaffold's generated types match its manifest.
+      expect(checked.err).toBe('')
+      const packed = await cli(project, 'pack')
+      expect(packed.code, packed.err).toBe(0)
+      if (!templateManifest(template, names).apps) return
+      const { bundle } = await readPluginProject(project)
+      expect(bundle.files.map(file => file.path)).toContain('src/settings.tsx')
+      expect(bundle.files.some(file => file.path.startsWith('host/'))).toBe(false)
+      // With the generated types added: a latch-app.json folder carries all of src/, and the Host type-checks every .ts
+      // of the bundle without module resolution, so the file must hold up alone there.
+      const built = await buildPages(await withTypes(project, bundle), hostBuildTools())
+      expect(built.diagnostics).toEqual([])
+      expect([built.status, built.typeChecked]).toEqual(['ok', true])
+    })
+
+  async function withTypes(project: string, bundle: PluginPackageBundle): Promise<PluginPackageBundle> {
+    return { ...bundle, files: [...bundle.files, { path: TYPES_FILE, content: await readFile(join(project, TYPES_FILE), 'utf8') }] }
+  }
+
+  it('makes a page method the manifest does not list an error in the Host build', async () => {
+    const root = await scratch()
+    const project = join(root, 'sample')
+    expect((await cli(root, 'init', 'sample', '--template', 'settings-page')).code).toBe(0)
+    await buildProject(project)
+    const page = join(project, 'src/settings.tsx')
+    await writeFile(page, (await readFile(page, 'utf8')).replace("tokenSet: boolean }>('view'", "tokenSet: boolean }>('other'"))
+    const { bundle } = await readPluginProject(project)
+    const built = await buildPages(await withTypes(project, bundle), hostBuildTools())
+    expect(built.status).toBe('failed')
+    expect(built.diagnostics.map(item => item.message).join('\n')).toContain('"other"')
+  })
+
+  it('writes the types from the manifest, and check warns without failing while they are stale', async () => {
+    const root = await scratch()
+    const project = join(root, 'sample')
+    await cli(root, 'init', 'sample', '--template', 'settings-page')
+    await buildProject(project)
+    const manifestPath = join(project, 'latch-plugin.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    manifest.settings.push({ key: 'limit', title: '上限', type: 'number' }, { key: 'loud', title: '响亮', type: 'boolean', default: false })
+    manifest.apps[0].capabilities['plugin.methods'].push('cache.clear')
+    await writeFile(manifestPath, JSON.stringify(manifest))
+
+    const stale = await cli(project, 'check')
+    expect(stale.code).toBe(0)
+    expect(stale.err).toContain('latch-plugin types')
+    expect(await cli(project, 'types')).toMatchObject({ code: 0, out: `已写入 ${TYPES_FILE}` })
+    const types = await readFile(join(project, TYPES_FILE), 'utf8')
+    expect(types).toContain("declare module '@latch/plugin-sdk' {")
+    expect(types).toContain('    greeting: string\n')
+    expect(types).toContain('    style: "short" | "full"\n')
+    expect(types).toContain('    limit: number | undefined\n')
+    expect(types).toContain('    loud: boolean\n')
+    expect(types).toContain('    apiToken: true\n')
+    expect(types).toContain('    "cache.clear": true\n    "view": true\n')
+    expect((await cli(project, 'check')).err).toBe('')
+    expect((await cli(project, 'types')).out).toContain('是最新的')
+
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, settings: [{ key: 'Bad key', title: 'x', type: 'text' }] }))
+    expect((await cli(project, 'types')).code).toBe(1)
+  })
+
+  it('refuses an unknown template and a page name the sheet cannot show, and keeps --workspace for each', async () => {
+    const root = await scratch()
+    expect((await cli(root, 'init', 'x', '--template', 'nope')).code).toBe(2)
+    expect((await cli(root, 'init', 'colon', '--template', 'cli-harness', '--name', 'A: B')).code).toBe(1)
+    for (const template of TEMPLATES) {
+      expect((await cli(root, 'init', `ws-${template}`, '--workspace', '--template', template, '--id', 'inner')).code).toBe(0)
+      const plugin = join(root, `ws-${template}`, 'plugins/inner')
+      expect(JSON.parse(await readFile(join(plugin, 'latch-plugin.json'), 'utf8')).id).toBe('inner')
+      expect(await readFile(join(plugin, TYPES_FILE), 'utf8')).toContain('latch-plugin types')
+    }
   })
 })
