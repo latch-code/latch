@@ -76,21 +76,20 @@ async function openInSystemTerminal(script: string): Promise<void> {
   }
 }
 
-/** A plugin service's login, resolved by the Host: the program's absolute path on PATH, its arguments and the service's home. */
+/** A plugin service's login, resolved by the Host: the program's absolute path on PATH and its arguments. */
 export interface AppServiceLogin {
   pluginId: string
   serviceId: string
   title: string
   path: string
   args: readonly string[]
-  home: string
 }
 
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 
-/** The script for a service's login: the resolved program by its absolute path, with the service's own `HOME`. */
+/** The script for a service's login: the resolved program by its absolute path, in the person's own environment. */
 function serviceLoginScript(login: AppServiceLogin, inLatch: boolean): string {
-  const lines = ['#!/bin/sh', 'rm -f -- "$0"', `HOME=${quote(login.home)} ${[login.path, ...login.args].map(quote).join(' ')}`]
+  const lines = ['#!/bin/sh', 'rm -f -- "$0"', [login.path, ...login.args].map(quote).join(' ')]
   if (!inLatch) lines.push(`printf '\\n%s\\n' ${quote('完成后回到 Latch。这个窗口可以关闭。')}`)
   return `${lines.join('\n')}\n`
 }
@@ -128,7 +127,7 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
    * Runs a login command for a person on this computer: in a Latch terminal when `terminal` is given (a device that may
    * open one), else in the system's terminal app. On record first; when the audit cannot be written, nothing runs. A
    * Harness's command comes from its definition; a plugin service's is the program found on PATH for the name its
-   * reviewed declaration gives, run by that absolute path with the service's own `HOME`.
+   * reviewed declaration gives, run by that absolute path in the person's own environment.
    */
   async function openLogin(
     caller: DeviceCaller,

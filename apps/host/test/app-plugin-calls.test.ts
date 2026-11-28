@@ -345,7 +345,7 @@ describe('a page and its plugin’s options, status and logins', () => {
     expect(await answer(await status())).toMatchObject([429, { error: 'app-rate-limited' }])
   })
 
-  it('opens a service’s login on this computer only, by the program found on PATH, with the service’s home', async () => {
+  it('opens a service’s login on this computer only, by the program found on PATH, as the person’s own terminal would', async () => {
     const { host, owner, bin, scripts } = await fixture()
     const { via } = await install(host, owner, bundle())
     const login = (device: TestDevice, target: Record<string, string>) => device.request(`${page}/login`, { body: { via, target } })
@@ -359,7 +359,8 @@ describe('a page and its plugin’s options, status and logins', () => {
     expect((await login(owner, { service: 'gateway' })).status).toBe(200)
     expect(scripts).toHaveLength(1)
     expect(scripts[0]).toContain(`'${join(bin, 'vendor-login')}' 'auth' 'login'`)
-    expect(scripts[0]).toMatch(/HOME='[^']*plugin-services\/homes\/[a-f0-9]{32}'/u)
+    // The person's own login, as in their own terminal: not one kept in the service's home.
+    expect(scripts[0]).not.toContain('HOME=')
     const opened = (await audits(host)).filter(entry => entry.action === 'agent.login.opened')
     expect(opened.map(entry => entry.detail)).toEqual([{ agentId: `${PLUGIN}:gateway`, source: 'service' }])
     // No Harness was added from an offer of this plugin.

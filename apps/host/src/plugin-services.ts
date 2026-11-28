@@ -376,17 +376,14 @@ export class PluginServices implements PluginServiceHost, OfferTokens {
   }
 
   /**
-   * The login a service of the running generation declares, with the home it runs in: the login runs with that `HOME`,
-   * so what it saves is where the service reads it. Undefined when the service declares none or does not run now.
+   * The login a service of the running generation declares. It runs as the person would run it in their own terminal,
+   * with their own `HOME`: the login of their command-line tool, not one kept in the service's home. Undefined when the
+   * service declares none or does not run now.
    */
-  async loginOf(pluginId: string, serviceId: string): Promise<{ command: string; args: readonly string[]; home: string } | undefined> {
-    const gen = this.current(pluginId)
-    const service = gen?.services.find(item => item.id === serviceId)
-    if (!gen || !service?.login) return undefined
-    const home = join(this.directory, HOMES, homeName(gen.pluginId, gen.owner, service.id))
-    await mkdir(home, { recursive: true, mode: 0o700 })
-    await chmod(home, 0o700)
-    return { command: service.login.command, args: [...service.login.args], home }
+  loginOf(pluginId: string, serviceId: string): { command: string; args: readonly string[] } | undefined {
+    const service = this.current(pluginId)?.services.find(item => item.id === serviceId)
+    if (!service?.login) return undefined
+    return { command: service.login.command, args: [...service.login.args] }
   }
 
   private known(pluginId: string, serviceId: string): Slot {

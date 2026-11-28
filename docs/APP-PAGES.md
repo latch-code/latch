@@ -221,7 +221,7 @@ sources:
 **登录。** 只在这台电脑、需要 `run`，先审计 `agent.login.opened` 再运行，规则同 Harness 的登录。
 
 - `harness`：人从本插件这个提供添加的 Harness 定义（`offer: { pluginId, id }`）的登录；还没添加时 404 `plugin-login-not-found`。
-- `service`：服务声明的 `login`（[托管服务](PLUGIN-DEVELOPMENT.md#托管服务)）。Host 在 PATH 里找这个程序名，按找到的绝对路径、带服务自己的 `HOME` 运行；找不到 409 `plugin-login-missing`，不运行别的东西。审计的 `agentId` 是 `<pluginId>:<serviceId>`，`source: service`。
+- `service`：服务声明的 `login`（[托管服务](PLUGIN-DEVELOPMENT.md#托管服务)）。Host 在 PATH 里找这个程序名，按找到的绝对路径、以人自己的环境运行（和在自己的终端里一样，不用服务的家）；找不到 409 `plugin-login-missing`，不运行别的东西。审计的 `agentId` 是 `<pluginId>:<serviceId>`，`source: service`。
 - 有 Latch 终端时在登录终端对话框里运行，否则在系统终端里。
 
 ## 草稿、构建与预览
