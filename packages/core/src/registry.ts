@@ -201,6 +201,7 @@ export class PluginRegistry implements RuntimeRegistry {
   private readonly disposals = new Set<Promise<void>>()
   private settingsSource: PluginSettingsSource = defaultPluginSettings
   private contextExtension: (plugin: HarnessPlugin) => Readonly<Record<symbol, unknown>> = () => ({})
+  private commandFinder: (name: string) => string | undefined = () => undefined
   private readonly watchers = new Set<(id: string) => void>()
 
   constructor(
@@ -224,6 +225,11 @@ export class PluginRegistry implements RuntimeRegistry {
   /** Where activations read their settings from; set before the first plugin is enabled. */
   useSettings(source: PluginSettingsSource): void {
     this.settingsSource = source
+  }
+
+  /** How `context.findCommand` finds a program: the Host's own lookup. Without one, nothing is found. */
+  useCommands(find: (name: string) => string | undefined): void {
+    this.commandFinder = find
   }
 
   /**
@@ -462,6 +468,7 @@ export class PluginRegistry implements RuntimeRegistry {
             entry.disposers.push(disposer)
           },
           settings,
+          findCommand: name => (typeof name === 'string' && name ? this.commandFinder(name) : undefined),
           ...this.contextExtension(entry.plugin),
         }
         await entry.plugin.activate(context)

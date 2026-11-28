@@ -418,7 +418,7 @@ function cliHarness(names: ProjectNames): Template {
     devDependencies: { '@types/react': PLUGIN_TOOLCHAIN['@types/react'] },
     files: {
       'host/host.ts': `import { defineHostModule } from '${PLUGIN_SDK_PACKAGE}'
-import { findCommand, runCommand } from '${PLUGIN_SDK_PACKAGE}/node'
+import { runCommand } from '${PLUGIN_SDK_PACKAGE}/node'
 
 export const COMMAND = 'example-agent'
 
@@ -428,8 +428,9 @@ export interface AgentStatus {
   version?: string
 }
 
-export async function agentStatus(signal?: AbortSignal): Promise<AgentStatus> {
-  const path = findCommand(COMMAND)
+/** \`find\` is \`context.findCommand\`: the Host's own lookup, which also sees the person's login-shell PATH. */
+export async function agentStatus(find: (name: string) => string | undefined, signal?: AbortSignal): Promise<AgentStatus> {
+  const path = find(COMMAND)
   if (!path) return { installed: false }
   const result = await runCommand(path, ['--version'], { timeoutMs: 5000, maxOutputBytes: 4096, ...(signal ? { signal } : {}) })
   const version = result.code === 0 ? result.stdout.trim().split('\\n')[0]?.slice(0, 80) : undefined
@@ -442,7 +443,7 @@ export default defineHostModule({
       name: 'status',
       access: 'view',
       timeoutMs: 10_000,
-      run: (_input, { signal }) => agentStatus(signal),
+      run: (_input, { signal }) => agentStatus(name => context.findCommand(name), signal),
     })
   },
 })
@@ -509,25 +510,24 @@ import { test } from 'node:test'
 import { createTestContext } from '${PLUGIN_SDK_PACKAGE}/testing'
 import plugin, { COMMAND } from '../host/host.ts'
 
-test('reports whether the program is on PATH and its version', async () => {
-  const context = createTestContext()
-  await plugin.activate(context, context.config)
+test('reports whether the Host finds the program and the version it prints', async () => {
+  const missing = createTestContext()
+  await plugin.activate(missing, missing.config)
+  assert.deepEqual(await missing.call('status'), { installed: false })
   const folder = await mkdtemp(join(tmpdir(), 'example-agent-'))
-  const path = process.env.PATH
   try {
-    process.env.PATH = folder
-    assert.deepEqual(await context.call('status'), { installed: false })
     await writeFile(join(folder, COMMAND), '#!/bin/sh\\necho "example-agent 1.2.3"\\n')
     await chmod(join(folder, COMMAND), 0o755)
-    assert.deepEqual(await context.call('status'), { installed: true, version: 'example-agent 1.2.3' })
+    const found = createTestContext({ commands: { [COMMAND]: join(folder, COMMAND) } })
+    await plugin.activate(found, found.config)
+    assert.deepEqual(await found.call('status'), { installed: true, version: 'example-agent 1.2.3' })
   } finally {
-    process.env.PATH = path
     await rm(folder, { recursive: true, force: true })
   }
 })
 `,
     },
-    readme: `一个 Harness 提供：清单的 \`harnesses\` 把这台电脑上的 \`example-agent acp\` 交给人在「设置 › Harness」添加（添加时在这台 Mac 上确认一次，它以你的账户权限运行，不是沙箱）。\`host/host.ts\` 的 \`status\` 方法用 \`${PLUGIN_SDK_PACKAGE}/node\` 的 \`findCommand\` 与 \`runCommand\` 查安装与版本；设置页显示它，并在添加后用 \`latch.plugin.login({ harness })\` 打开登录。把 \`example-agent\` 换成真正的命令。`,
+    readme: `一个 Harness 提供：清单的 \`harnesses\` 把这台电脑上的 \`example-agent acp\` 交给人在「设置 › Harness」添加（添加时在这台 Mac 上确认一次，它以你的账户权限运行，不是沙箱）。\`host/host.ts\` 的 \`status\` 方法用 \`context.findCommand\`（和 Host 一样找命令）与 \`${PLUGIN_SDK_PACKAGE}/node\` 的 \`runCommand\` 查安装与版本；设置页显示它，并在添加后用 \`latch.plugin.login({ harness })\` 打开登录。把 \`example-agent\` 换成真正的命令。`,
   }
 }
 

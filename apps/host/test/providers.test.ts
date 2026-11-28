@@ -51,6 +51,7 @@ async function mount(...plugins: HarnessPlugin[]) {
       registerModelService: () => {},
       registerHarnessOffer: () => {},
       registerMethod: () => {},
+      findCommand: () => undefined,
       settings: { get: () => undefined, secret: () => undefined },
       registerUiPanel() {},
       onDispose(dispose) {
