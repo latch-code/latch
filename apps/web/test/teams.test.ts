@@ -18,6 +18,8 @@ import { groupSessions, listedSessions, nestMembers } from '../src/sessions.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
 import { CODEX_TEAM_REQUEST } from '../src/teams/copy.ts'
 import { blockerOf, memberMeets } from '../src/teams/TeamGraph.tsx'
+import { ownsSuggestions } from '../src/teams/OwnsPick.tsx'
+import { afterRefs } from '../src/teams/TeamMemberList.tsx'
 import { applyMemberTier, memberChoice, memberModel, memberStart, withPick } from '../src/teams/memberModel.ts'
 import {
   acceptanceTooLong,
@@ -460,4 +462,29 @@ it('names whom a member meets on which files, Git conflicts apart from files bot
     record: ['与「后端」：README.md', '与「的任务」：x.md'],
   })
   expect(memberMeets(member('e', '空'), others)).toEqual({ git: [], record: [] })
+})
+
+it('suggests a scope’s folders before files, from what the project search found, never one already chosen', () => {
+  const files = [{ path: 'src/api/client.ts' }, { path: 'src/api/types.ts' }, { path: 'docs/api.md' }, { path: 'web/src/app.tsx' }]
+  expect(ownsSuggestions(files, 'api', [])).toEqual(['src/api', 'src/api/client.ts', 'src/api/types.ts', 'docs/api.md', 'web/src/app.tsx'])
+  // Folders by depth, then name; a chosen path is not offered again.
+  expect(ownsSuggestions(files, 'src', ['src'])).toEqual([
+    'src/api',
+    'web/src',
+    'src/api/client.ts',
+    'src/api/types.ts',
+    'docs/api.md',
+    'web/src/app.tsx',
+  ])
+  expect(ownsSuggestions(files, '  ', [])).toEqual([])
+  const many = Array.from({ length: 20 }, (_, at) => ({ path: `lib/f${at}.ts` }))
+  expect(ownsSuggestions(many, 'lib', [])).toHaveLength(8)
+})
+
+it('says whom a row waits for by the rows’ numbers, in order, then the team’s members by name', () => {
+  const rows = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+  const existing = [{ id: 'm', label: '接口' }]
+  expect(afterRefs(['c', 'a'], rows, existing)).toBe('1、3')
+  expect(afterRefs(['m', 'b'], rows, existing)).toBe('2、「接口」')
+  expect(afterRefs(['gone'], rows, existing)).toBe('')
 })

@@ -74,7 +74,7 @@ export function nextHarness(
 const chars = (text: string) => Array.from(text)
 
 /** The paths a scope field names, in order, each once; the Host checks and normalises them. */
-function ownsOf(text: string | undefined): string[] {
+export function ownsOf(text: string | undefined): string[] {
   return [...new Set((text ?? '').split(/[\s,，、]+/u).filter(Boolean))]
 }
 

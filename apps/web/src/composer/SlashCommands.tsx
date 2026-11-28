@@ -29,6 +29,7 @@ const COPY = defineCopy(
     reportedEmpty: '当前会话没有可用的 Harness 命令',
     groupedElsewhere: '没有可单独列出的 Harness 命令',
     unsupported: '当前接入方式不提供 Harness 命令',
+    noSkills: (harness: string) => `${harness} 还没有可选的技能`,
     unavailable: '这个动作在当前页面不可用',
     sendAsTyped: (value1: string, value2: string) => `没有「/${value1}」· Enter 原样发给 ${value2}`,
     commands: '命令与提示模板',
@@ -51,6 +52,7 @@ const COPY = defineCopy(
     reportedEmpty: 'No Harness commands are available in this session',
     groupedElsewhere: 'No separate Harness commands to list',
     unsupported: 'This connection does not provide Harness commands',
+    noSkills: (harness: string) => `${harness} has no skills to choose yet`,
     unavailable: 'This action is unavailable here',
     sendAsTyped: (value1: string, value2: string) => `No “/${value1}” · Enter sends it as typed to ${value2}`,
     commands: 'Commands and prompt templates',
@@ -118,6 +120,7 @@ export function useSlashCommands({
   session = false,
   source = 'session',
   historyScope,
+  skillsOnly = false,
 }: {
   draft: string
   caret: number | null
@@ -133,6 +136,8 @@ export function useSlashCommands({
   reading?: boolean
   source?: CommandListSource
   historyScope?: { deviceId: string; harnessId?: string }
+  /** A text for another session to run (a team member's task): its Harness's skills and the templates, no commands. */
+  skillsOnly?: boolean
 } & SlashContext) {
   const id = useId()
   const [dismissed, setDismissed] = useState<string | null>(null)
@@ -230,7 +235,8 @@ export function useSlashCommands({
     harnessName,
     harnessMedia,
     previousSession,
-    noCommands: emptyCommandList(source, commands, { reading, harnessName }),
+    noCommands: skillsOnly ? COPY.noSkills(harnessName) : emptyCommandList(source, commands, { reading, harnessName }),
+    skillsOnly,
     skillsTruncated,
     enterLabel:
       options[active]?.kind === 'command' && !needsInput(options[active]?.inputHint) && !running && inSession ? COPY.run : COPY.choose,
@@ -278,7 +284,7 @@ export function SlashCommands({
   const groups = menu.query
     ? ['search' as const]
     : (['recent', 'command', 'skill', 'template', 'action'] as const).filter(
-        kind => kind === 'command' || menu.options.some(option => (option.recent ? 'recent' : option.kind) === kind),
+        kind => (kind === 'command' && !menu.skillsOnly) || menu.options.some(option => (option.recent ? 'recent' : option.kind) === kind),
       )
   const empty = menu.query
     ? latchActionOf('/' + menu.query)

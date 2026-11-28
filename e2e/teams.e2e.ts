@@ -1,4 +1,4 @@
-import { chromium, type Browser, type Page, type Request } from '@playwright/test'
+import { chromium, type Browser, type Locator, type Page, type Request } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
@@ -267,18 +267,39 @@ describe('a team of sessions, in the page', () => {
     await panel.getByRole('textbox', { name: '第 1 项', exact: true }).fill('permission 定接口')
     await panel.getByRole('textbox', { name: '第 2 项', exact: true }).fill('echo 接上调用')
     const wait = panel.locator('.team-task-wait').nth(1)
-    expect(await wait.innerText()).toBe('等…')
+    expect(await wait.innerText()).toBe('在…之后')
     await wait.click()
-    await page.getByRole('menuitemradio', { name: 'permission 定接口', exact: true }).click()
-    await poll(() => wait.innerText()).toBe('等「permission 定接口」')
+    // The rows are listed by number with the start of each task, and the chip says it by number.
+    await page.getByRole('menuitemradio', { name: '1 · permission 定接口', exact: true }).click()
+    await poll(() => wait.innerText()).toBe('在 1 之后')
     // The first now cannot wait for the second: that would be a circle.
     await panel.locator('.team-task-wait').nth(0).click()
     expect(await page.getByRole('menuitemradio', { name: /echo 接上调用/u }).getAttribute('aria-disabled')).toBe('true')
     await page.keyboard.press('Escape')
-    await panel.getByRole('button', { name: '开始', exact: true }).click()
+    // Each row's scope from its chip: a pasted list splits into paths, Enter adds what was typed.
+    const scope = async (position: number, typed: string) => {
+      await panel.getByRole('button', { name: new RegExp(`^第 ${position} 项的负责范围`, 'u') }).click()
+      const input = page.getByRole('combobox', { name: `第 ${position} 项的负责范围`, exact: true })
+      await input.fill(typed)
+      await input.press('Enter')
+      await page.keyboard.press('Escape')
+    }
+    await scope(1, 'src/api、 src/types')
+    await scope(2, 'src/client')
+    const owns = panel.locator('.team-task-owns')
+    expect(await owns.nth(0).innerText()).toBe('src/api +1')
+    expect(await owns.nth(0).getAttribute('aria-label')).toBe('第 1 项的负责范围：src/api、src/types')
+    expect(await owns.nth(1).innerText()).toBe('src/client')
+    const startButton = panel.getByRole('button', { name: '开始', exact: true })
+    const startedTeam = page.waitForResponse(
+      response => response.url().endsWith(`/tasks/${id}/team`) && response.request().method() === 'POST',
+    )
+    await startButton.click()
+    expect((await startedTeam).status()).toBe(201)
     await panel.waitFor({ state: 'hidden' })
     const team = (await snapshot()).teams!.find(row => row.leadSessionId === id)!
     expect(team.members[1]).toMatchObject({ state: 'queued', after: [team.members[0]!.itemId] })
+    expect(team.members.map(member => member.owns)).toEqual([['src/api', 'src/types'], ['src/client']])
     await membersIn(team.id, ['waiting', 'queued'])
     const rows = card(team.id).locator('.team-member')
     await poll(() => rows.nth(1).innerText()).toMatch(/等「permission 定接口」[\s\S]*排队/u)
@@ -740,7 +761,10 @@ describe('a team of sessions, in the page', () => {
     await board.getByRole('menuitemradio', { name: 'Max', exact: true }).click()
     await page.keyboard.press('Escape')
     await board.waitFor({ state: 'hidden' })
-    await panel.getByRole('textbox', { name: '第 1 项的负责范围', exact: true }).fill('cache/hit、 cache/stats')
+    await panel.getByRole('button', { name: /^第 1 项的负责范围/u }).click()
+    await page.getByRole('combobox', { name: '第 1 项的负责范围', exact: true }).fill('cache/hit、 cache/stats')
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Escape')
     const sent = page.waitForRequest(request => request.url().endsWith(`/tasks/${id}/team`) && request.method() === 'POST')
     await panel.getByRole('button', { name: '开始', exact: true }).click()
     const body = (await sent).postDataJSON() as { tasks: Array<Record<string, unknown>> }
@@ -1105,7 +1129,7 @@ describe('a team of sessions, in the page', () => {
     // Check manual split mode + batch permissions across Harnesses, and capture start-page screenshots.
     await startForm.getByRole('radio', { name: '自己写', exact: true }).click()
     await startForm.locator('.team-tasks').waitFor()
-    await startForm.getByRole('textbox', { name: '第 1 项的负责范围', exact: true }).waitFor()
+    await startForm.getByRole('button', { name: '第 1 项的负责范围', exact: true }).waitFor()
     for (const [width, height, theme] of VIEWS) {
       await page.setViewportSize({ width, height })
       await page.emulateMedia({ colorScheme: theme })
@@ -1143,6 +1167,18 @@ describe('a team of sessions, in the page', () => {
     const splitCard = page.locator('.team-split-card')
     await splitCard.waitFor()
     expect(await splitCard.getByRole('button', { name: /^验收要求/u }).innerText()).toContain('已写')
+    // A scope on the first row only, so the rows' chips differ: each row's number and scope still start at one place.
+    await splitCard.getByRole('button', { name: /^第 1 项的负责范围/u }).click()
+    await page.getByRole('combobox', { name: '第 1 项的负责范围', exact: true }).fill('src/gateway、 src/retry')
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Escape')
+    // The second waits for the first: said beside its number.
+    await splitCard.locator('.team-task-wait').nth(1).click()
+    await page.getByRole('menuitemradio', { name: /^1 · echo 网关配的是/u }).click()
+    await page.keyboard.press('Escape')
+    expect(await splitCard.locator('.team-task-wait').nth(1).innerText()).toBe('在 1 之后')
+    const lefts = async (selector: string) =>
+      Promise.all([0, 1].map(async at => Math.round((await splitCard.locator(selector).nth(at).boundingBox())!.x)))
     for (const [width, height, theme] of VIEWS) {
       await page.setViewportSize({ width, height })
       await page.emulateMedia({ colorScheme: theme })
@@ -1152,6 +1188,18 @@ describe('a team of sessions, in the page', () => {
         await splitCard.waitFor()
       }
       await splitCard.evaluate(node => node.scrollIntoView({ block: 'center' }))
+      expect(await splitCard.locator('.team-task-owns').nth(0).innerText()).toBe('src/gateway +1')
+      for (const selector of ['.team-task-num', '.team-task-owns']) {
+        const [first, second] = await lefts(selector)
+        expect(first, `${selector} ${width} ${theme}`).toBe(second)
+      }
+      // The scope's editor: its paths as chips over the input, a popover on wide screens and a sheet on a phone.
+      await splitCard.getByRole('button', { name: /^第 1 项的负责范围/u }).click()
+      await page.getByRole('combobox', { name: '第 1 项的负责范围', exact: true }).waitFor()
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${OUTPUT}/owns-editor--${width}--${theme}.png`, animations: 'disabled', caret: 'hide' })
+      await page.keyboard.press('Escape')
+      await page.getByRole('combobox', { name: '第 1 项的负责范围', exact: true }).waitFor({ state: 'hidden' })
       await page.mouse.move(width - 2, 2)
       await noHorizontalOverflow(page)
       await page.screenshot({ path: `${OUTPUT}/split-card--${width}--${theme}.png`, animations: 'disabled', caret: 'hide' })
@@ -1164,13 +1212,21 @@ describe('a team of sessions, in the page', () => {
       await splitCard.waitFor()
     }
 
-    await splitCard.getByRole('textbox', { name: '第 1 项的负责范围', exact: true }).fill('gateway')
+    // The scope the lead's agent proposed is replaced: its chip removed, another added.
+    await splitCard.getByRole('button', { name: /^第 1 项的负责范围/u }).click()
+    const scopeInput = page.getByRole('combobox', { name: '第 1 项的负责范围', exact: true })
+    const removes = page.getByRole('button', { name: /^移除 /u })
+    while ((await removes.count()) > 0) await removes.first().click()
+    await scopeInput.fill('gateway')
+    await scopeInput.press('Enter')
+    await page.keyboard.press('Escape')
     await splitCard.getByRole('button', { name: '开始', exact: true }).click()
     const startedCard = page.locator('.team-card').first()
     await startedCard.waitFor()
     const teamId = (await startedCard.getAttribute('data-team'))!
     const done = await teamIn(teamId, 'returned')
     expect(done.members[0]!.owns).toEqual(['gateway'])
+    expect(done.members[1]!.after).toEqual([done.members[0]!.itemId])
     await settled(done.leadSessionId)
     const leadMessages = (await detail(done.leadSessionId)).messages
     // User's first turn text was NOT polluted with execution-side split instructions.

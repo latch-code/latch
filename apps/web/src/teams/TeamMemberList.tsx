@@ -3,6 +3,7 @@ import {
   BUILTIN_MODES,
   readsProjectFiles,
   TEAM_LIMITS,
+  type FileContext,
   type FileMention,
   type HostCatalog,
   type PermissionTier,
@@ -22,8 +23,12 @@ import { newRequestId } from '../core/api.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { useFileMentions } from '../hooks/useFileMentions.tsx'
+import { useHarnessCommands } from '../hooks/useHarnessCommands.ts'
+import { HarnessTile } from '../components/BrandTile.tsx'
+import { harnessName } from '../core/harnessName.ts'
 import { TEAM_COPY } from './copy.ts'
 import { HarnessPick } from './HarnessPick.tsx'
+import { OwnsPick } from './OwnsPick.tsx'
 import { applyMemberTier, memberChoice, memberPermissionView, withPick } from './memberModel.ts'
 import { acceptanceTooLong, nextHarness, rowTooLong, wouldCircle, type TeamRow } from './model.ts'
 
@@ -41,15 +46,35 @@ export const makeTeamRow = (harnessId: string | undefined): TeamRow => ({
   harnessId: harnessId ?? '',
 })
 
-/** What a row is called in another row's 「等…」: its name, else the start of its first line, else its place. */
-function rowLabel(row: TeamRow, index: number): string {
-  const named = row.name?.trim() || row.text.trim().split('\n', 1)[0]?.trim()
-  return named ? Array.from(named).slice(0, TEAM_LIMITS.nameChars).join('') : TEAM_COPY.task(index + 1)
+/** Of a row's first line, what 「在…之后」's menu shows beside its number. */
+const WAIT_LINE_CHARS = 48
+
+/** A row's first line, cut for one menu line; its place when it has no words yet. */
+function lineOf(row: TeamRow): string {
+  const line = row.name?.trim() || row.text.trim().split('\n', 1)[0]?.trim() || ''
+  const points = Array.from(line)
+  return points.length > WAIT_LINE_CHARS ? `${points.slice(0, WAIT_LINE_CHARS - 1).join('')}…` : line
 }
 
 /**
- * 「等…」: which other rows, or members the team already has, this one waits for; none by default. A row that would
- * close a circle cannot be chosen; a member the team has waits for none of these rows, so it never closes one.
+ * Whom a row waits for, as its chip says it: the rows by their numbers, in order, then the team's members by name
+ * (「在 1、3 之后」, 「在 2、「接口」之后」). Numbers never read alike, however alike two tasks begin.
+ */
+export function afterRefs(
+  after: readonly string[],
+  rows: ReadonlyArray<Pick<TeamRow, 'id'>>,
+  existing: ReadonlyArray<{ id: string; label: string }>,
+): string {
+  const numbers = rows.flatMap((one, at) => (after.includes(one.id) ? [String(at + 1)] : []))
+  const named = existing.flatMap(one => (after.includes(one.id) ? [`「${one.label}」`] : []))
+  return [...numbers, ...named].join('、')
+}
+
+/**
+ * 「在…之后」: which other rows, or members the team already has, this one waits for; none by default. A row that would
+ * close a circle cannot be chosen; a member the team has waits for none of these rows, so it never closes one. Unset,
+ * the chip shows only while the row is pointed at or focused (always on touch): a row that waits says so beside its
+ * number, the rest stay quiet.
  */
 function WaitPick({
   row,
@@ -66,12 +91,9 @@ function WaitPick({
   locked: boolean
   onChange: (after: string[] | undefined) => void
 }) {
-  const labelOf = (id: string) => {
-    const at = rows.findIndex(one => one.id === id)
-    return at >= 0 ? rowLabel(rows[at]!, at) : existing.find(one => one.id === id)?.label
-  }
-  const after = (row.after ?? []).filter(id => labelOf(id) !== undefined)
-  const names = after.map(id => `「${labelOf(id)}」`).join('')
+  const known = new Set([...rows.map(one => one.id), ...existing.map(one => one.id)])
+  const after = (row.after ?? []).filter(id => known.has(id) && id !== row.id)
+  const refs = afterRefs(after, rows, existing)
   const toggle = (id: string) => {
     const next = after.includes(id) ? after.filter(one => one !== id) : [...after, id]
     onChange(next.length ? next : undefined)
@@ -92,7 +114,7 @@ function WaitPick({
                 : [
                     {
                       id: other.id,
-                      label: rowLabel(other, at),
+                      label: lineOf(other) ? `${at + 1} · ${lineOf(other)}` : String(at + 1),
                       checked: after.includes(other.id),
                       ...(wouldCircle(rows, row.id, other.id) ? { disabledReason: TEAM_COPY.waitCircle } : {}),
                       onSelect: () => toggle(other.id),
@@ -103,8 +125,15 @@ function WaitPick({
         },
       ]}
       trigger={props => (
-        <Button {...props} size="xs" variant="ghost" className="team-task-wait" data-set={after.length ? '' : undefined} disabled={locked}>
-          {after.length ? TEAM_COPY.waitsFor(names) : TEAM_COPY.waitFor}
+        <Button
+          {...props}
+          size="xs"
+          variant="ghost"
+          className="team-task-wait"
+          data-set={after.length ? '' : undefined}
+          title={after.length ? TEAM_COPY.afterRows(refs) : undefined}
+          disabled={locked}>
+          <span className="team-task-chip-text">{after.length ? TEAM_COPY.afterRows(refs) : TEAM_COPY.afterPick}</span>
         </Button>
       )}
     />
@@ -275,8 +304,9 @@ export interface TeamMemberListProps {
 
 /**
  * Shared member list (`3.3`): used by Start Page (`我来分`), Existing Session (`我来分`), Inline Split Card (`分工卡`), and
- * TeamGraph (`加成员`). Every row uses `PromptEditor` (`@` files, `$` skills, paste), while all rows share a single
- * `@` file / `$` skill completion popover that follows only the focused row.
+ * TeamGraph (`加成员`). Every row uses `PromptEditor` (`@` files, `/` skills, paste), while all rows share a single
+ * `@` file / `/` skill completion popover that follows only the focused row. A row's `/` offers the skills of its own
+ * Harness, as its last session reported them, never the lead's commands: the member runs on its own Harness.
  */
 export function TeamMemberList({
   rows,
@@ -345,6 +375,44 @@ export function TeamMemberList({
   }
 
   const activeCaret = activeRow && focused?.text === activeRow.text ? focused.caret : null
+  // The focused row's Harness's skills, as its last session reported them; kept by Harness for the rows' tokens.
+  const workspaceId = completion?.workspaceId ?? projectId
+  const activeChoice = activeRow ? choiceOf(activeRow) : undefined
+  const activeHarness = activeChoice?.harnessId ? findHarness(catalog, activeChoice.harnessId) : undefined
+  const memberCatalogue = useHarnessCommands(
+    !locked && activeHarness?.status === 'ready' && activeHarness.commandCatalogue
+      ? {
+          harnessId: activeHarness.id,
+          ...(workspaceId ? { workspaceId } : {}),
+          mode: 'agent',
+          ...(activeChoice?.model ? { model: activeChoice.model } : {}),
+        }
+      : undefined,
+    JSON.stringify([deviceId, activeHarness?.id, activeHarness?.commandCatalogue?.generation, workspaceId]),
+  )
+  const [harnessSkills, setHarnessSkills] = useState<Record<string, { skills: readonly SessionSkill[]; truncated: boolean }>>({})
+  useEffect(() => {
+    if (!activeHarness || !memberCatalogue?.skills) return
+    const next = { skills: memberCatalogue.skills, truncated: memberCatalogue.skillsTruncated === true }
+    setHarnessSkills(previous =>
+      previous[activeHarness.id]?.skills === next.skills ? previous : { ...previous, [activeHarness.id]: next },
+    )
+  }, [activeHarness, memberCatalogue])
+  /** A row's Harness's skills: the lead session's when it is the lead's Harness, else what its last session reported. */
+  const skillsOf = (harnessId: string) =>
+    harnessId && harnessId === leadHarnessId && completion?.skills?.length
+      ? { skills: completion.skills, truncated: completion.skillsTruncated === true }
+      : harnessSkills[harnessId]
+  const activeSkills = activeRow ? skillsOf(activeRow.harnessId) : undefined
+  /** Where a row's scope paths are searched: the lead's files, only for a device that reads project files. */
+  const filesOf = (row: TeamRow): FileContext | undefined =>
+    !completion || !readsProjectFiles(completion.dataScope ?? 'all')
+      ? undefined
+      : completion.sessionId
+        ? { kind: 'session', sessionId: completion.sessionId }
+        : workspaceId
+          ? { kind: 'workspace', workspaceId, harnessId: row.harnessId || leadHarnessId || 'standard' }
+          : undefined
   const fileChoice = useMemo(
     () =>
       activeRow && completion && (completion.sessionId || completion.workspaceId)
@@ -367,11 +435,14 @@ export function TeamMemberList({
   const slash = useSlashCommands({
     draft: activeRow?.text ?? '',
     caret: activeCaret,
-    commands: completion?.commands,
-    skills: completion?.skills,
-    skillsTruncated: completion?.skillsTruncated,
+    commands: [],
+    skills: activeSkills?.skills,
+    skillsTruncated: activeSkills?.truncated,
     templates: completion?.templates,
     enabled: Boolean(activeRow) && !locked,
+    skillsOnly: true,
+    // Named after the member's own Harness: the menu is about what that one offers.
+    ...(activeHarness ? { harnessName: harnessName(activeHarness), harnessMedia: <HarnessTile harness={activeHarness} size={16} /> } : {}),
     ...(completion ? { historyScope: { deviceId: completion.deviceId, harnessId: activeRow?.harnessId } } : {}),
     onDraft: (next, selection) => {
       editFocusedDraft(next, selection)
@@ -439,6 +510,29 @@ export function TeamMemberList({
                 if (next instanceof Node && event.currentTarget.contains(next)) return
                 setFocused(prev => (prev?.rowId === row.id ? undefined : prev))
               }}>
+              <div className="team-task-head">
+                <span className="team-task-num" aria-hidden="true">
+                  {index + 1}
+                </span>
+                <OwnsPick
+                  value={row.owns}
+                  position={index + 1}
+                  locked={locked}
+                  files={filesOf(row)}
+                  onChange={owns => editRow(row.id, { owns })}
+                />
+                {(rows.length > 1 || existing.length > 0) && (
+                  <WaitPick
+                    row={row}
+                    rows={rows}
+                    index={index}
+                    existing={existing}
+                    locked={locked}
+                    onChange={after => editRow(row.id, { after })}
+                  />
+                )}
+                {rows.length > minRows && <span className="team-task-end">{removeButton(row, index)}</span>}
+              </div>
               <div className="team-prompt-box team-task-editor">
                 <PromptEditor
                   inputRef={getInputRef(row.id)}
@@ -450,7 +544,7 @@ export function TeamMemberList({
                   onCaret={(caret, value) => {
                     setFocused(prev => (prev?.rowId === row.id ? { rowId: row.id, text: value, caret } : prev))
                   }}
-                  catalogue={{ commands: completion?.commands, skills: completion?.skills }}
+                  catalogue={{ commands: [], skills: skillsOf(row.harnessId)?.skills }}
                   refs={row.refs}
                   attributes={{
                     label: TEAM_COPY.task(index + 1),
@@ -542,31 +636,11 @@ export function TeamMemberList({
                     />
                   </span>
                 )}
-                <input
-                  type="text"
-                  className="team-task-owns"
-                  value={row.owns ?? ''}
-                  placeholder={TEAM_COPY.ownsPlaceholder}
-                  aria-label={TEAM_COPY.ownsLabel(index + 1)}
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={locked}
-                  onChange={event => editRow(row.id, { owns: event.target.value })}
-                />
-                {(rows.length > 1 || existing.length > 0) && (
-                  <WaitPick
-                    row={row}
-                    rows={rows}
-                    index={index}
-                    existing={existing}
-                    locked={locked}
-                    onChange={after => editRow(row.id, { after })}
-                  />
+                {over && (
+                  <span className="team-task-end">
+                    <span className="team-task-count">{TEAM_COPY.count(row.text.trim().length, TEAM_LIMITS.promptChars)}</span>
+                  </span>
                 )}
-                <span className="team-task-end">
-                  {over && <span className="team-task-count">{TEAM_COPY.count(row.text.trim().length, TEAM_LIMITS.promptChars)}</span>}
-                  {rows.length > minRows && removeButton(row, index)}
-                </span>
               </div>
             </li>
           )
