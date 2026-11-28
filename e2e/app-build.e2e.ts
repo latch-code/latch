@@ -254,7 +254,15 @@ describe('page drafts from a session, built by the Host (browser)', () => {
         const prompt = home.getByRole('textbox', { name: '新会话消息' })
         const draft = '没有发送的普通会话草稿'
         await prompt.fill(draft)
-        expect(await home.getByRole('button', { name: /^模式：/u }).count()).toBe(0)
+        // Without admin there is no 创造模式: the start picker offers 常规 and 团队 only.
+        await home.getByRole('button', { name: /^模式：/u }).click()
+        // A menu on wider screens, a sheet on a phone: either way the options are shown by their names.
+        const team = page.getByText('团队', { exact: true }).filter({ visible: true })
+        await team.first().waitFor()
+        expect(await page.getByText('创造模式').filter({ visible: true }).count()).toBe(0)
+        await page.keyboard.press('Escape')
+        await team.first().waitFor({ state: 'hidden' })
+        expect(await prompt.inputValue().catch(async () => await prompt.innerText())).toContain(draft)
         const assetReads: string[] = []
         page.on('request', request => {
           if (new URL(request.url()).pathname.includes('/api/plugin-packages')) assetReads.push(request.method())
