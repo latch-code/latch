@@ -600,7 +600,7 @@ interface ModelServiceOffer {
 - **提供。** `offers` 的每一项按「提供本机模型服务」登记为这个插件的提供，地址是运行时的 `http://127.0.0.1:<端口><path>`，没在运行时算停止；添加、确认、密钥与网关照常。
 - **审计。** 启动前写 `plugin.service.started`（插件、服务、端口、自动重启次数），写不进就不启动（`failed`，原因 `audit`）；另有 `plugin.service.stopped`、`plugin.service.failed`（收紧，审计失败照常）与 `plugin.service.port-changed`。detail 不含参数、变量或设置。
 - **输出。** 标准输出与标准错误的最后约 200 行只在内存，逐行经 `redactKnownSecrets`；不进 `host.log`、SSE、快照或审计。
-- **登录。** 可选的 `login: { command, args }`：`command` 是程序名（不带路径分隔符与空白），`args` 至多 32 个、每个至多 1024 字节、没有 `{…}` 占位符。只在声明时进入执行摘要，应用的确认单多一行「服务「…」的登录命令」。页面经 `latch.plugin.login({ service })` 打开它：只在这台电脑、要 `run`，先审计 `agent.login.opened`；Host 在 PATH 里找这个程序，按找到的绝对路径、以服务的家为 `HOME` 在 Latch 的登录终端里运行，找不到就不运行。登录状态检查尚未实现。
+- **登录。** 可选的 `login: { command, args }`：`command` 是程序名（不带路径分隔符与空白），`args` 至多 32 个、每个至多 1024 字节、没有 `{…}` 占位符。只在声明时进入执行摘要，应用的确认单多一行「服务「…」的登录命令」。页面经 `latch.plugin.login({ service })` 打开它：只在这台电脑、要 `run`，先审计 `agent.login.opened`；Host 在 PATH 里找这个程序，按找到的绝对路径、以人自己的环境（真实的 `HOME`，和在自己的终端里运行一样）在 Latch 的登录终端里运行，找不到就不运行；服务要用这份登录时，启动该命令行时自己给它人的 `HOME`（服务默认的 `HOME` 是服务的家）。登录状态检查尚未实现。
 
 | 请求（`/link/api` 下） | 行为 |
 | --- | --- |

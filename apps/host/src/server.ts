@@ -4295,12 +4295,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         offerAgent: (pluginId, offerId) =>
           config.settings().agents.find(agent => agent.offer?.pluginId === pluginId && agent.offer.id === offerId)?.id,
         async serviceLogin(pluginId, serviceId) {
-          const login = await pluginServices.loginOf(pluginId, serviceId)
+          const login = pluginServices.loginOf(pluginId, serviceId)
           if (!login) return undefined
           const path = resolveCommand(login.command)
           if (!path) return 'missing'
           const title = pluginServices.views(pluginId, false)?.find(view => view.id === serviceId)?.title ?? serviceId
-          return { pluginId, serviceId, title, path, args: login.args, home: login.home }
+          return { pluginId, serviceId, title, path, args: login.args }
         },
       },
       pluginSettings: {
