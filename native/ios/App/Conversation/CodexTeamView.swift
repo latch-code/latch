@@ -1,12 +1,10 @@
 import LatchNativeCore
 import SwiftUI
 
-/** The actual Codex members in one conversation, using the same approval card as the turn. */
+/** The subagents Codex spawned in one conversation, using the same approval card as the turn. Team members are Latch sessions, listed elsewhere. */
 struct CodexTeamView: View {
     @EnvironmentObject private var model: PhoneModel
     let sessionId: String
-    @Binding var draft: String
-    let canPrepare: Bool
     @State private var open = false
     @State private var selected: String?
     @State private var approvalID: String?
@@ -17,6 +15,7 @@ struct CodexTeamView: View {
         var members: [NativeJSON] = []
     }
 
+    /** Earlier turns sent from the team panel began with this request; it is left out where such a turn is quoted. */
     private static let request = "请启动 Codex 的子 Agent 并行处理下列任务。分工后等待各成员结果，再汇总给我。"
     private var ownsContent: Bool {
         model.sessionId == sessionId && model.detail["summary"]["id"].string == sessionId && model.verifiedUntil.map { $0 > Date() } == true
@@ -24,8 +23,6 @@ struct CodexTeamView: View {
     private var messages: [NativeJSON] { ownsContent ? model.detail["messages"].array : [] }
     private var approvals: [NativeJSON] { ownsContent ? model.detail["approvals"].array : [] }
     private var availability: String? { ownsContent ? model.detail["codexTeam"].string : nil }
-    private var canAdd: Bool { canPrepare && availability == "available" }
-    private var conflict: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") }
 
     private var delegations: [Delegation] {
         var ordered: [String] = []
@@ -45,11 +42,11 @@ struct CodexTeamView: View {
     var body: some View {
         let groups = delegations
         let chosen = groups.first { $0.id == selected } ?? groups.first
-        if availability != nil || chosen != nil {
+        if let chosen {
             Button {
                 open = true
             } label: {
-                Label(chosen == nil ? "用团队分工" : "Agent 团队", systemImage: "person.2")
+                Label("子 Agent", systemImage: "person.2")
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
                     .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
             }
@@ -59,29 +56,15 @@ struct CodexTeamView: View {
                     NavigationStack {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
-                                if let chosen {
-                                    members(chosen, groups: groups)
-                                } else {
-                                    Text("发送分工请求后，Codex 自行创建成员。这里会显示实际分工和成员回报。").font(PhoneTheme.body)
-                                }
+                                members(chosen, groups: groups)
                                 if availability == "disabled" { note("当前 Codex 会话的原生协作已关闭。") }
                                 if model.detail["summary"]["modelRoute"] != .null { note("成员走当前会话的模型服务，调用量合计在此会话。") }
-                                if chosen != nil, model.connected, model.hasScope("view"), model.detail["activity"] != .null,
+                                if model.connected, model.hasScope("view"), model.detail["activity"] != .null,
                                    ["running", "waiting-approval"].contains(model.currentSummary["status"].string ?? "") {
                                     let context = model.currentStopContext
                                     Button(model.stoppingCurrent ? "正在停止本轮…" : "停止本轮", role: .destructive) {
                                         Task { if let context { await model.stop(context: context) } }
                                     }.buttonStyle(.bordered).disabled(context == nil || model.stoppingCurrent)
-                                }
-                                if canAdd {
-                                    note(conflict ? "输入框里已有斜杠命令，先发送或移除它。" : "把分工请求放入输入框，写清目标后亲自发送。")
-                                    Button("加入输入框") {
-                                        draft = PhonePending.joined(Self.request, draft)
-                                        if draft == Self.request { draft += "\n\n" }
-                                        open = false
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .disabled(conflict || draft.hasPrefix(Self.request))
                                 }
                             }
                             .frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
@@ -89,7 +72,7 @@ struct CodexTeamView: View {
                         }
                         .foregroundStyle(PhoneTheme.ink)
                         .background(PhoneTheme.canvas)
-                        .navigationTitle("Agent 团队")
+                        .navigationTitle("子 Agent")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { open = false } } }
                     }

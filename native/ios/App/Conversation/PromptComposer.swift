@@ -186,8 +186,7 @@ struct PromptComposer: View {
                     .padding(.horizontal, 12)
             }
             if let draftId {
-                CodexTeamView(sessionId: draftId, draft: rawDraft,
-                    canPrepare: gate == nil && model.canRun && model.connected && !running && !drawerOpen && !sending && !model.busy && model.pending.isEmpty)
+                CodexTeamView(sessionId: draftId)
             }
             if editsOffline && model.offline {
                 Label("Mac 不在线，连上后可发送", systemImage: "wifi.slash")

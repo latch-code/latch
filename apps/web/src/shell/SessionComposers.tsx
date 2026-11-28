@@ -353,7 +353,6 @@ export function SessionComposer({
     mentionChoice,
     sendDraft,
     sendSplitDraft,
-    sendTeamPrompt,
     retryDraft,
     abandonPending,
     abandoning,
@@ -1160,7 +1159,6 @@ export function SessionComposer({
               key={current.summary.id}
               summary={current.summary}
               catalog={shell.catalog}
-              codexAvailable={current.codexTeam === 'available'}
               deviceId={shell.snapshot.device.id}
               access={access}
               leadModelLabel={effectiveModel?.model ?? ownModelName(current.config) ?? current.summary.model}
@@ -1179,7 +1177,6 @@ export function SessionComposer({
                 open: teamSend && teamPrepare,
                 sendSplit: sendSplitDraft,
               }}
-              send={{ open: teamSend, go: sendTeamPrompt }}
             />
           ) : undefined
         }

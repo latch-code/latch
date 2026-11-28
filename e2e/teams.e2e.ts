@@ -169,12 +169,12 @@ describe('a team of sessions, in the page', () => {
     await pickers.nth(1).getByRole('button').first().click()
     await page.getByRole('menuitemradio', { name: 'Beta', exact: true }).click()
     expect(await pickers.nth(1).innerText()).toContain('Beta')
-    // Nothing written: nothing to start, and 让带队 Agent 拆 is disabled when the session input is empty (never stuffing text).
+    // Nothing written: nothing to start, and 带队起草 is disabled when the session input is empty (never stuffing text).
     expect(await panel.getByRole('button', { name: '开始', exact: true }).isDisabled()).toBe(true)
     const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-    await panel.getByRole('radio', { name: '让带队 Agent 拆', exact: true }).click()
-    expect(await panel.getByRole('button', { name: '发送并让带队拆分', exact: true }).isDisabled()).toBe(true)
-    await panel.getByRole('radio', { name: '我来分', exact: true }).click()
+    await panel.getByRole('radio', { name: '带队起草', exact: true }).click()
+    expect(await panel.getByRole('button', { name: '让带队起草名单', exact: true }).isDisabled()).toBe(true)
+    await panel.getByRole('radio', { name: '自己写', exact: true }).click()
     expect(await promptValue(input)).toBe('')
     expect((await detail(id)).messages.filter(message => message.role === 'user')).toHaveLength(1)
     await first.fill('endturn 查前端：登录表单在超时后做了什么')
@@ -725,7 +725,7 @@ describe('a team of sessions, in the page', () => {
     await teamIn(team.id, 'returned')
   }, 180_000)
 
-  it("hands the list to Codex's own subagents as one message to this session, leaving the input as it was", async () => {
+  it("keeps Codex's own subagents out of the team panel: a Codex session's team is sessions on any Harness", async () => {
     const response = await owner.confirmed('tasks', {
       method: 'POST',
       body: { requestId: randomUUID(), prompt: 'echo 先看看', harnessId: 'codex' },
@@ -735,54 +735,17 @@ describe('a team of sessions, in the page', () => {
     await owner.json(`tasks/${id}`, { method: 'PATCH', body: { title: '整理两个页面' } })
     await poll(async () => (await detail(id)).codexTeam).toBe('available')
     await open('整理两个页面')
-    const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-    await input.fill('先别发')
     const entry = page.getByRole('button', { name: '用团队分工', exact: true }).filter({ visible: true })
     await entry.click()
     const panel = page.getByRole('dialog', { name: '团队分工', exact: true })
-    const modes = panel.getByRole('radiogroup', { name: '分工方式', exact: true })
-    expect(await modes.getByRole('radio', { name: '各开会话', exact: true }).getAttribute('aria-checked')).toBe('true')
-    // The old way in, which put the request into the input, is gone.
-    expect(await panel.getByRole('button', { name: '用 Codex 自带的子 Agent', exact: true }).count()).toBe(0)
-    await modes.getByRole('radio', { name: 'Codex 子 Agent', exact: true }).click()
-    // Codex chooses who does what: the rows are their words alone.
-    expect(await panel.locator('.team-harness, .team-agent-model').count()).toBe(0)
-    await panel.getByRole('textbox', { name: '第 1 项', exact: true }).fill('检查窄屏\n看 390 宽')
-    await panel.getByRole('textbox', { name: '第 2 项', exact: true }).fill('核对回执')
-    await panelShots('panel-codex', entry, async () => {
-      await page.locator('.team-panel[data-mode="codex"]').waitFor()
-    })
-    // The mode is remembered for this session while the page lives.
+    await panel.getByRole('radio', { name: '自己写', exact: true }).click()
+    await panel.getByRole('textbox', { name: '第 1 项', exact: true }).waitFor()
+    expect(await panel.getByRole('radio', { name: 'Codex 子 Agent', exact: true }).count()).toBe(0)
+    expect(await panel.getByRole('radiogroup', { name: '分工方式', exact: true }).count()).toBe(0)
+    // Every row picks its own Harness, Codex among them.
+    expect(await panel.locator('.team-harness').count()).toBe(2)
     await page.keyboard.press('Escape')
     await panel.waitFor({ state: 'hidden' })
-    await entry.click()
-    expect(await modes.getByRole('radio', { name: 'Codex 子 Agent', exact: true }).getAttribute('aria-checked')).toBe('true')
-    const before = (await detail(id)).messages.filter(message => message.role === 'user').length
-    await panel.getByRole('button', { name: '开始', exact: true }).click()
-    await panel.waitFor({ state: 'hidden' })
-    await poll(async () => (await detail(id)).messages.filter(message => message.role === 'user').length).toBe(before + 1)
-    const sent = (await detail(id)).messages.filter(message => message.role === 'user').at(-1)!.text
-    expect(sent).toBe(
-      '请启动 Codex 的子 Agent 并行处理下列任务。分工后等待各成员结果，再汇总给我。\n\n1. 检查窄屏\n   看 390 宽\n2. 核对回执',
-    )
-    expect((await detail(id)).messages.findLast(message => message.role === 'user')?.teamRequest).toBe(true)
-    expect(await promptValue(input)).toBe('先别发')
-    // No team of sessions was made: Codex's own members are the record's.
-    expect((await snapshot()).teams?.some(row => row.leadSessionId === id)).toBe(false)
-    // While the session works (a member waits for the person), the next list waits in its queue, as a typed message would.
-    await poll(async () => (await detail(id)).summary.status).toBe('waiting-approval')
-    await entry.click()
-    await panel.waitFor()
-    expect(await modes.getByRole('radio', { name: 'Codex 子 Agent', exact: true }).getAttribute('aria-checked')).toBe('true')
-    await panel.getByRole('textbox', { name: '第 1 项', exact: true }).fill('再看一遍')
-    await panel.getByRole('button', { name: '开始', exact: true }).click()
-    await panel.waitFor({ state: 'hidden' })
-    await poll(async () => (await detail(id)).queue?.map(item => item.text)).toEqual([
-      '请启动 Codex 的子 Agent 并行处理下列任务。分工后等待各成员结果，再汇总给我。\n\n1. 再看一遍',
-    ])
-    expect((await detail(id)).messages.filter(message => message.role === 'user').length).toBe(before + 1)
-    expect(await promptValue(input)).toBe('先别发')
-    await input.fill('')
   }, 180_000)
 
   it('sends existing members another round from the input with @, its results titled with the round', async () => {
@@ -994,7 +957,7 @@ describe('a team of sessions, in the page', () => {
     expect(await acceptToggle.innerText()).toContain('已写')
 
     // Check manual split mode + batch permissions across Harnesses, and capture start-page screenshots.
-    await startForm.getByRole('radio', { name: '我来分', exact: true }).click()
+    await startForm.getByRole('radio', { name: '自己写', exact: true }).click()
     await startForm.locator('.team-tasks').waitFor()
     for (const [width, height, theme] of VIEWS) {
       await page.setViewportSize({ width, height })
@@ -1016,8 +979,8 @@ describe('a team of sessions, in the page', () => {
       await startForm.waitFor()
     }
 
-    // Switch to 让带队 Agent 拆: user message stays clean, and lead's propose_todos renders inline as TeamSplitCard.
-    await startForm.getByRole('radio', { name: '让带队 Agent 拆', exact: true }).click()
+    // Switch to 带队起草: user message stays clean, and lead's propose_todos renders inline as TeamSplitCard.
+    await startForm.getByRole('radio', { name: '带队起草', exact: true }).click()
     const splitPrompt = `board ${JSON.stringify({
       tool: 'propose_todos',
       args: {

@@ -3,7 +3,6 @@ import {
   BUILTIN_MODES,
   readsProjectFiles,
   TEAM_LIMITS,
-  WORK_ITEM_LIMITS,
   type FileMention,
   type HostCatalog,
   type PermissionTier,
@@ -26,7 +25,7 @@ import { useFileMentions } from '../hooks/useFileMentions.tsx'
 import { TEAM_COPY } from './copy.ts'
 import { HarnessPick } from './HarnessPick.tsx'
 import { applyMemberTier, memberChoice, memberPermissionView, withPick } from './memberModel.ts'
-import { acceptanceTooLong, nextHarness, rowTooLong, type TeamMode, type TeamRow } from './model.ts'
+import { acceptanceTooLong, nextHarness, rowTooLong, type TeamRow } from './model.ts'
 
 const TIER_ICONS: Record<PermissionTier, keyof typeof MODE_ICONS> = {
   plan: 'eye',
@@ -190,8 +189,6 @@ export interface TeamMemberListProps {
   projectId?: string | undefined
   leadHarnessId?: string | undefined
   access: Pick<DeviceAccess, 'legacy' | 'local' | 'admin' | 'scopes'>
-  mode?: TeamMode | undefined
-  codexMessage?: { text: string; tooLong: boolean } | undefined
   maxRows?: number | undefined
   minRows?: number | undefined
   locked: boolean
@@ -215,8 +212,6 @@ export function TeamMemberList({
   projectId,
   leadHarnessId,
   access,
-  mode = 'sessions',
-  codexMessage,
   maxRows = TEAM_LIMITS.members,
   minRows = 1,
   locked,
@@ -341,11 +336,11 @@ export function TeamMemberList({
       {!locked && activeRow && <SlashCommands menu={slash} anchorRef={focusedAnchorRef} />}
       <ol className="team-tasks">
         {rows.map((row, index) => {
-          const choice = mode === 'sessions' ? choiceOf(row) : undefined
+          const choice = choiceOf(row)
           const harness = choice ? findHarness(catalog, choice.harnessId) : undefined
           const permView = choice ? memberPermissionView(catalog, choice, access) : undefined
           const isActive = activeRow?.id === row.id
-          const over = mode === 'sessions' && rowTooLong(row)
+          const over = rowTooLong(row)
           return (
             <li
               key={row.id}
@@ -402,79 +397,75 @@ export function TeamMemberList({
                   }}
                 />
               </div>
-              {mode === 'sessions' ? (
-                <div className="team-task-foot">
-                  <HarnessPick
-                    value={row.harnessId}
-                    ready={ready}
-                    listed={catalog.harnesses}
-                    disabled={locked}
-                    onChange={harnessId => {
-                      setBatchTier(undefined)
-                      editRow(row.id, { harnessId, pick: undefined })
-                    }}
-                  />
-                  {choice && (
-                    <span className="team-agent-model">
-                      <DraftModelControl
-                        withLevel
-                        catalog={catalog}
-                        choice={choice}
-                        access={access}
-                        disabled={locked}
-                        onManageModels={onManageModels}
-                        onProvidersChanged={() => {
-                          void refresh()
-                        }}
-                        onRead={refresh}
-                        computer={computer}
-                        onChoice={patch => {
-                          const { model, config } = patch
+              <div className="team-task-foot">
+                <HarnessPick
+                  value={row.harnessId}
+                  ready={ready}
+                  listed={catalog.harnesses}
+                  disabled={locked}
+                  onChange={harnessId => {
+                    setBatchTier(undefined)
+                    editRow(row.id, { harnessId, pick: undefined })
+                  }}
+                />
+                {choice && (
+                  <span className="team-agent-model">
+                    <DraftModelControl
+                      withLevel
+                      catalog={catalog}
+                      choice={choice}
+                      access={access}
+                      disabled={locked}
+                      onManageModels={onManageModels}
+                      onProvidersChanged={() => {
+                        void refresh()
+                      }}
+                      onRead={refresh}
+                      computer={computer}
+                      onChoice={patch => {
+                        const { model, config } = patch
+                        editRow(row.id, {
+                          pick: {
+                            ...row.pick,
+                            ...('model' in patch ? { model } : {}),
+                            ...('config' in patch ? { config } : {}),
+                          },
+                        })
+                      }}
+                    />
+                  </span>
+                )}
+                {choice && permView && (
+                  <span className="team-member-permission">
+                    <ComposerPermission
+                      permission={{
+                        view: permView,
+                        onChoose: value => {
+                          const optionId = permView.option?.id ?? '~mode'
+                          setBatchTier(undefined)
                           editRow(row.id, {
                             pick: {
                               ...row.pick,
-                              ...('model' in patch ? { model } : {}),
-                              ...('config' in patch ? { config } : {}),
+                              config: { ...choice.config, ...row.pick?.config, [optionId]: value },
                             },
                           })
-                        }}
-                      />
-                    </span>
-                  )}
-                  {choice && permView && (
-                    <span className="team-member-permission">
-                      <ComposerPermission
-                        permission={{
-                          view: permView,
-                          onChoose: value => {
-                            const optionId = permView.option?.id ?? '~mode'
-                            setBatchTier(undefined)
-                            editRow(row.id, {
-                              pick: {
-                                ...row.pick,
-                                config: { ...choice.config, ...row.pick?.config, [optionId]: value },
+                        },
+                        ...(!locked
+                          ? {
+                              onOpen: () => {
+                                if (readsOnPermission(harness, access)) readOnSelect(harness, refresh)
                               },
-                            })
-                          },
-                          ...(!locked
-                            ? {
-                                onOpen: () => {
-                                  if (readsOnPermission(harness, access)) readOnSelect(harness, refresh)
-                                },
-                              }
-                            : {}),
-                        }}
-                      />
-                    </span>
-                  )}
-                  <span className="team-task-end">
-                    {over && <span className="team-task-count">{TEAM_COPY.count(row.text.trim().length, TEAM_LIMITS.promptChars)}</span>}
-                    {rows.length > minRows && removeButton(row, index)}
+                            }
+                          : {}),
+                      }}
+                    />
                   </span>
-                </div>
-              ) : (
-                rows.length > minRows && <span className="team-task-corner">{removeButton(row, index)}</span>
-              )}
+                )}
+                <span className="team-task-end">
+                  {over && <span className="team-task-count">{TEAM_COPY.count(row.text.trim().length, TEAM_LIMITS.promptChars)}</span>}
+                  {rows.length > minRows && removeButton(row, index)}
+                </span>
+              </div>
             </li>
           )
         })}
@@ -492,33 +483,25 @@ export function TeamMemberList({
           {TEAM_COPY.add}
         </Button>
         <div className="team-panel-add-end">
-          {mode === 'sessions' && (
-            <ValuePicker<PermissionTier>
-              label={TEAM_COPY.allPermissions}
-              value={batchTier}
-              placeholder={TEAM_COPY.allPermissions}
-              size="xs"
-              width="md"
-              align="end"
-              disabled={locked || rows.length === 0}
-              options={BUILTIN_MODES.map(tier => {
-                const Glyph = MODE_ICONS[TIER_ICONS[tier]]
-                return {
-                  value: tier,
-                  label: MODE_COPY.tierTitles[tier],
-                  media: <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />,
-                }
-              })}
-              onValueChange={applyAllPermissions}
-            />
-          )}
-          {codexMessage?.tooLong ? (
-            <span className="team-panel-count" data-over="">
-              {TEAM_COPY.count(codexMessage.text.length, WORK_ITEM_LIMITS.promptChars)}
-            </span>
-          ) : (
-            <span className="team-panel-count">{TEAM_COPY.count(rows.length, maxRows)}</span>
-          )}
+          <ValuePicker<PermissionTier>
+            label={TEAM_COPY.allPermissions}
+            value={batchTier}
+            placeholder={TEAM_COPY.allPermissions}
+            size="xs"
+            width="md"
+            align="end"
+            disabled={locked || rows.length === 0}
+            options={BUILTIN_MODES.map(tier => {
+              const Glyph = MODE_ICONS[TIER_ICONS[tier]]
+              return {
+                value: tier,
+                label: MODE_COPY.tierTitles[tier],
+                media: <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />,
+              }
+            })}
+            onValueChange={applyAllPermissions}
+          />
+          <span className="team-panel-count">{TEAM_COPY.count(rows.length, maxRows)}</span>
         </div>
       </div>
     </div>

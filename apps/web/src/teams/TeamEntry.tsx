@@ -17,11 +17,11 @@ import { useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { TEAM_COPY } from './copy.ts'
 import { autoPickHarnesses, memberChoice, memberStart, withPick } from './memberModel.ts'
-import { acceptanceTooLong, codexTeamMessage, nextHarness, tasksOf, type TeamMode, type TeamSplitWay } from './model.ts'
-import { draftKey, useTeamAcceptanceDraft, useTeamDraft, useTeamMode, useTeamSplitWay, useTeamStart } from './start.ts'
+import { acceptanceTooLong, nextHarness, tasksOf, type TeamSplitWay } from './model.ts'
+import { draftKey, useTeamAcceptanceDraft, useTeamDraft, useTeamSplitWay, useTeamStart } from './start.ts'
 import { AcceptanceField, makeTeamRow, TeamMemberList } from './TeamMemberList.tsx'
 
-/** State of the open session's input for `让带队 Agent 拆` (execution-side split turn, never stuffing text into the input). */
+/** State of the open session's input for 「带队起草」 (an execution-side drafting turn; nothing is put into the input). */
 interface TeamPrepare {
   draft: string
   hasAttachments?: boolean | undefined
@@ -29,14 +29,7 @@ interface TeamPrepare {
   sendSplit: (acceptance?: string) => Promise<boolean>
 }
 
-/** One message to this session, through the input's own send (its checks, queue and receipts), leaving the input as it is. */
-interface TeamSend {
-  open: boolean
-  go: (text: string) => Promise<boolean>
-}
-
 export interface TeamEntryProps {
-  codexAvailable: boolean
   summary: TaskSummary
   catalog: HostCatalog
   deviceId: string
@@ -50,7 +43,6 @@ export interface TeamEntryProps {
   templates?: readonly PromptTemplate[] | undefined
   refresh: () => Promise<void>
   prepare: TeamPrepare
-  send: TeamSend
   onManageModels?: (() => void) | undefined
   computer?: string | undefined
 }
@@ -69,10 +61,8 @@ function TeamPanel({
   templates,
   refresh,
   prepare,
-  send,
   onManageModels,
   computer,
-  codexAvailable,
 }: TeamEntryProps) {
   const close = useLayerClose()
   const ready = useMemo(() => autoPickHarnesses(catalog), [catalog])
@@ -87,21 +77,17 @@ function TeamPanel({
   const [pickedWay, setWay] = useTeamSplitWay(key, 'manual')
   const splitWay: TeamSplitWay = splitSupported ? pickedWay : 'manual'
 
-  const [pickedMode, setMode] = useTeamMode(key)
-  const mode: TeamMode = codexAvailable ? pickedMode : 'sessions'
   const { status, start, forget } = useTeamStart(key, summary.id, refresh)
   const remembered = useMemo(() => readChoice(deviceId), [deviceId])
   const place = { projectId: summary.workspaceId, access }
 
-  const [delivering, setDelivering] = useState(false)
   const [splitting, setSplitting] = useState(false)
-  const locked = status.state === 'sending' || status.state === 'unknown' || delivering || splitting
+  const locked = status.state === 'sending' || status.state === 'unknown' || splitting
 
   const tasks = tasksOf(rows, row => {
     const base = row.harnessId ? memberChoice(catalog, remembered, row.harnessId, place) : undefined
     return memberStart(catalog, base && withPick(catalog, base, row.pick))
   })
-  const message = mode === 'codex' ? codexTeamMessage(rows) : undefined
   const acceptOver = acceptanceTooLong(acceptance)
   const slash = prepare.draft.trimStart().startsWith('/')
   const emptyComposer = !prepare.draft.trim() && !prepare.hasAttachments
@@ -117,20 +103,6 @@ function TeamPanel({
     if (!team) return
     setRows(undefined)
     setAcceptance(undefined)
-    close()
-  }
-
-  const deliverCodex = async () => {
-    if (delivering || !message || message.tooLong || !send.open) return
-    setDelivering(true)
-    let sent = false
-    try {
-      sent = await send.go(message.text)
-    } finally {
-      setDelivering(false)
-    }
-    if (!sent) return
-    setRows(undefined)
     close()
   }
 
@@ -150,7 +122,6 @@ function TeamPanel({
 
   const submit = () => {
     if (splitWay === 'agent') void deliverSplit()
-    else if (mode === 'codex') void deliverCodex()
     else void go()
   }
 
@@ -182,7 +153,6 @@ function TeamPanel({
   return (
     <form
       className="team-panel"
-      data-mode={mode}
       data-way={splitWay}
       onSubmit={event => {
         event.preventDefault()
@@ -229,40 +199,21 @@ function TeamPanel({
       <AcceptanceField value={acceptance} onChange={setAcceptance} disabled={locked} completion={completionScope} onSubmitKey={submit} />
 
       {splitWay === 'manual' && (
-        <>
-          {codexAvailable && (
-            <div className="team-panel-head">
-              <SegmentedControl<TeamMode>
-                size="sm"
-                label={TEAM_COPY.modes}
-                value={mode}
-                disabled={locked}
-                options={[
-                  { value: 'sessions', label: TEAM_COPY.sessionsMode, title: TEAM_COPY.sessionsModeHint },
-                  { value: 'codex', label: TEAM_COPY.codexMode, title: TEAM_COPY.codexModeHint },
-                ]}
-                onValueChange={setMode}
-              />
-            </div>
-          )}
-          <TeamMemberList
-            rows={rows}
-            onRows={next => setRows(next)}
-            catalog={catalog}
-            deviceId={deviceId}
-            projectId={summary.workspaceId}
-            leadHarnessId={summary.harnessId}
-            access={access}
-            mode={mode}
-            codexMessage={message}
-            locked={locked}
-            refresh={refresh}
-            onManageModels={onManageModels}
-            computer={computer}
-            completion={completionScope}
-            onSubmitKey={submit}
-          />
-        </>
+        <TeamMemberList
+          rows={rows}
+          onRows={next => setRows(next)}
+          catalog={catalog}
+          deviceId={deviceId}
+          projectId={summary.workspaceId}
+          leadHarnessId={summary.harnessId}
+          access={access}
+          locked={locked}
+          refresh={refresh}
+          onManageModels={onManageModels}
+          computer={computer}
+          completion={completionScope}
+          onSubmitKey={submit}
+        />
       )}
 
       {status.state === 'refused' && <InlineNotice tone="error">{status.reason}</InlineNotice>}
@@ -304,15 +255,6 @@ function TeamPanel({
               </Button>
             </span>
           </Tooltip>
-        ) : mode === 'codex' ? (
-          <Button
-            size="sm"
-            variant="primary"
-            type="submit"
-            disabled={!message || message.tooLong || !send.open || status.state === 'unknown'}
-            loading={delivering}>
-            {TEAM_COPY.start}
-          </Button>
         ) : (
           <Button
             size="sm"

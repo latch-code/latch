@@ -1646,12 +1646,6 @@ export function useSessionController({
     clearUnverified(selectedId)
     await submission.send({ prompt, ...(teamRequest ? { teamRequest } : {}) })
   }
-  /** A team request gets a turn of its own, including while another turn runs. */
-  const sendTeamPrompt = async (prompt: string) => {
-    if (inputId === null || !(await settingsLanded(inputId))) return false
-    clearUnverified(inputId)
-    return submission.send({ prompt, teamRequest: true }, active && canQueue ? 'queue' : undefined)
-  }
   const retryStopped = () => {
     if (stopRetry?.kind === 'draft') void sendDraft()
     else if (stopRetry?.kind === 'prompt') void resend(stopRetry.prompt, stopRetry.teamRequest)
@@ -2007,7 +2001,6 @@ export function useSessionController({
     mentionChoice,
     sendDraft,
     sendSplitDraft,
-    sendTeamPrompt,
     retryDraft,
     abandonPending,
     abandoning,
