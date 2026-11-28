@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { AppError, type HarnessPlugin, type HostModule } from '@latch/sdk'
 import { isUiPanelDocument, type UiPanelDocument } from '@latch/protocol'
 import { appPluginNameSchema, appRequiresSchema, appsSchema } from './app-capabilities.ts'
+import { pluginSettingsSchema } from './plugin-settings-schema.ts'
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u)
 const manifestFields = {
@@ -54,6 +55,8 @@ const manifestFields = {
     )
     .max(32)
     .default([]),
+  // No default: a package without settings keeps its revision and execution hash.
+  settings: pluginSettingsSchema.optional(),
 }
 /** Format 1 loads unchanged; format 2 adds pages (`apps`) and the SDK range they need. Both are strict. */
 export const pluginManifestSchema = z.discriminatedUnion('formatVersion', [
@@ -135,6 +138,7 @@ export async function loadPluginPackage(path: string): Promise<HarnessPlugin> {
     version: manifest.version,
     description: manifest.description,
     package: { formatVersion: manifest.formatVersion },
+    ...(manifest.settings ? { settings: manifest.settings } : {}),
     async activate(context) {
       for (const skill of skills) context.registerSkill(skill)
       for (const panel of panels) context.registerClientPanel(panel)

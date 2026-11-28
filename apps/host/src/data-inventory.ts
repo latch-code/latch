@@ -98,7 +98,7 @@ export function dataKinds(): Array<Omit<DataKind, 'bytes' | 'files' | 'truncated
     },
     secrets: {
       label: '密钥与连接凭据',
-      entries: ['providers.json', 'mcp', 'identity', 'native'],
+      entries: ['providers.json', 'mcp', 'plugin-settings', 'identity', 'native'],
       retention: '一直保留，直到你删除；只在这台电脑，从不导出',
     },
     logs: { label: '运行日志', entries: ['host.log'], retention: '一直保留，不轮转' },

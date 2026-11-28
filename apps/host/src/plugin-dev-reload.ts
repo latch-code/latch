@@ -23,6 +23,7 @@ export async function devPlugin(directory: string, copies: string = tmpdir()): P
     version: manifest.version,
     description: manifest.description,
     package: { formatVersion: manifest.formatVersion },
+    ...(manifest.settings ? { settings: manifest.settings } : {}),
     revision,
     async activate(context) {
       const copy = await mkdtemp(join(copies, 'latch-plugin-dev-'))

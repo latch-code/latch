@@ -13,6 +13,10 @@ sources:
   - apps/host/src/plugin-npm.ts
   - apps/host/src/npm-source.ts
   - apps/host/src/plugin-packages.ts
+  - apps/host/src/plugin-settings.ts
+  - apps/host/src/plugin-settings-schema.ts
+  - apps/host/src/routes/plugin-settings.ts
+  - apps/web/src/settings/PluginSettingsGroup.tsx
   - apps/host/src/plugin-project.ts
   - apps/host/src/plugin-dev-reload.ts
   - apps/host/src/plugin-cli
@@ -169,7 +173,7 @@ pnpm start -- --data-dir <数据目录> --workspace <项目目录> --port 0 --pl
 
 ## 插件包
 
-目录里的 `latch-plugin.json` 声明各入口（`formatVersion`、`id`、`name`、`version`、`description`、`host`、`config`、`skills`、`panels`、`dataPanels`），样子见 [release-review/latch-plugin.json](../examples/release-review/latch-plugin.json)。
+目录里的 `latch-plugin.json` 声明各入口（`formatVersion`、`id`、`name`、`version`、`description`、`host`、`config`、`skills`、`panels`、`dataPanels`、`settings`），样子见 [release-review/latch-plugin.json](../examples/release-review/latch-plugin.json)。
 
 - 清单是 strict 的（`pluginManifestSchema`）。`host`、`skills`、`panels`、`dataPanels` 各最多 32 项。
 - 所有入口必须在包目录内；绝对路径、逃逸路径与指向目录外的符号链接被拒绝（400 `plugin-package-invalid`）。
@@ -180,6 +184,35 @@ pnpm start -- --data-dir <数据目录> --workspace <项目目录> --port 0 --pl
 - 作者预先构建 ESM 并备好 Host 模块的本地依赖。
 
 `formatVersion: 2` 另可带 `apps`（页面，最多 4 个）与 `requires.appSdk`；格式 1 原样加载。页面的清单、能力、信任、构建与桥见 [APP-PAGES.md](APP-PAGES.md)。
+
+## 插件设置
+
+`config` 是作者写死的数据；`settings` 声明由人在「设置 › 插件 › 选项」填写的字段，最多 32 个，strict：
+
+```json
+"settings": [
+  { "key": "folder", "title": "笔记目录", "type": "path", "required": true },
+  { "key": "style", "title": "风格", "type": "select", "options": [{ "value": "short", "label": "简短" }], "default": "short" },
+  { "key": "apiToken", "title": "访问令牌", "type": "secret" }
+]
+```
+
+- `key` 匹配 `^[a-z][a-zA-Z0-9_]{0,63}$` 且不重复；`title` 1–48 字，`description` 至多 240 字。`type` 是 `text`、`number`、`boolean`、`select`、`path` 或 `secret`；`options`（1–32 个 `{ value, label }`）只给 `select`；`default` 须与类型相符，`secret` 与 `path` 没有默认值。`required: true` 的字段不能清除。
+- `path` 是 Host 电脑上的绝对路径，只核对形状，Host 不打开它。文本与秘密至多 4096 字节，路径 1024 字节。
+- 没有 `settings` 的包修订与执行摘要不变；声明不属于执行内容，改它不需要新的代码批准。单文件 `.mjs` 插件可以在插件对象上写同样的 `settings`。
+
+**读取。** Host 模块在 `activate` 里读 `context.settings`：`get(key)` 返回保存的值或声明的默认值，`secret(key)` 只返回 `secret` 字段的值；未声明的键都是 `undefined`。值在这次激活里固定。`required` 只表示不能清除，首次启用时字段仍可能未填：`activate` 要能在未填时启动，否则人没有机会填写（`--plugin` 的插件启动失败时 Host 不启动）。保存修改后 Host 用新值再激活一次：先激活新的一代，成功后才写入，失败时原来的一代与原值继续（502 `plugin-settings-activation-failed`）；插件的修订和已保存的执行授权不变。已应用的资产再激活时复用已加载的模块，状态应放在 `activate` 里，不放在模块顶层。客户端面板拿不到设置。
+
+**保存在哪里。** `<数据目录>/plugin-settings/` 里的 `values.json`（普通值、修订与请求回执）与 `secrets.json`（秘密值），目录 0700、文件 0600，不进时间机器备份。值按插件 ID 与安装身份保存：资产用 `installId`，删除资产时一起删除，再以同一 ID 安装从空开始；`--plugin` 加载的插件没有安装记录，按 ID 保存（`startup`），不传这个 `--plugin` 时值仍保留到下次传入。更新、回退或开发时重新加载后，键与类型都没变、值仍合法的保留，其余（含秘密）删除。
+
+**秘密。** 秘密值不回任何设备，`GET` 只说 `{ set }`；它不进 SSE、快照、导出的 `.latch-plugin.json`、审计、日志或错误，设置期间登记到 `redactKnownSecrets`，8 个字符以下的值不会这样被遮住。插件自己把它写进工具结果、面板或日志，属于插件的行为。
+
+| 请求（`/link/api` 下） | 行为 |
+| --- | --- |
+| `GET /plugins/:id/settings` | `admin`：`{ pluginId, revision, fields, values, secrets }`，`values` 只含保存过的普通值，`secrets` 每项 `{ set }`；没有声明时 404 `plugin-settings-not-found` |
+| `PUT /plugins/:id/settings` | `admin`：`{ requestId, baseRevision, values: { key: 值 \| null } }`，只改列出的键，`null` 清除。未声明的键、类型不符、清除必填项 400 `plugin-settings-invalid`；`baseRevision` 过期 409 `plugin-settings-changed`。写入或清除 `secret`、`path` 字段只经 `host.sock`（403 `local-only`）。同一设备重试同一 `requestId` 得到当前设置，不再执行；换了内容 409 `request-conflict` |
+
+审计 `plugin.settings.changed` 在新值生效之前写入，只记插件 ID、设置与清除的个数、是否涉及秘密或路径。只清除的修改在审计失败时照常进行并带 `x-latch-audit: failed`；设置了值的修改在审计失败时拒绝。
 
 ## 应用内的自定义插件资产
 
@@ -261,6 +294,7 @@ interface LatchPlugin {
   version: string
   description: string
   package?: { formatVersion: 1 | 2 } // 目录插件包才有
+  settings?: readonly PluginSettingField[] // 见「插件设置」
   activate(context: PluginContext): void | Promise<void>
 }
 
@@ -274,6 +308,7 @@ interface PluginContext {
   registerUiPanel(panel: UiPanelDefinition): void
   registerClientPanel(panel: ClientPanelDefinition): void
   onDispose(dispose: () => void | Promise<void>): void
+  readonly settings: PluginSettings // 见「插件设置」
 }
 ```
 

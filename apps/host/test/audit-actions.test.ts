@@ -102,6 +102,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'plugin.package.changed': { operation: 'apply', before: hex, after: hex },
   'plugin.package.build': { revision: hex, result: 'ok', bundleHashes: [hex], bytes: 1200, diagnostics: 0, typeChecked: true },
   'plugin.package.app-trust': { operation: 'apply', trust: 'confirmed', revision: hex, capabilitiesHash: hex },
+  'plugin.settings.changed': { pluginId: 'weekly-notes', set: 2, cleared: 1, secret: true, path: false },
   'app.task.start': { pluginId: 'release-check', appId: 'main', revision: hex, requestHash: hex, workspaceId: 'default' },
   'app.data.migrate': { pluginId: 'release-check', fromGeneration: 1, toGeneration: 2, fromVersion: 1, toVersion: 2, documents: 3 },
   'app.data.removed': { pluginId: 'release-check', documents: 3 },

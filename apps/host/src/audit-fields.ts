@@ -284,6 +284,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     typeChecked: 'show',
   },
   'plugin.package.changed': { operation: 'show', before: 'short', after: 'short' },
+  'plugin.settings.changed': { pluginId: 'short', set: 'show', cleared: 'show', secret: 'show', path: 'show' },
   'policy.changed': { before: 'short', after: 'short', fields: 'show', lowering: 'show' },
   'policy.changed-outside': { expected: 'short', actual: 'short' },
   'policy.created': { before: 'short', after: 'short', fields: 'show', lowering: 'show' },

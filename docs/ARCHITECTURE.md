@@ -322,6 +322,12 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **安装窗口**（`/host/update-window…`）只给经 `host.sock` 登记、在 `host.sock` 上调用的设备；只有持有者能续期、提交或离开（409 `update-window-held`）；提交时一步核对没有在忙的工作（409 `host-busy`）。提交之后新会话、新的一轮、排队、终端与以你的账户运行的 Git 写入都 409 `host-updating`；记录过的请求重试得到原来的答复。这些都是收紧，审计失败不阻止。
 - **通知。** 正文是固定文字，标题去掉控制字符并限长、默认隐藏；preload 给页面的状态只有偏好、`supported` 与 `consent`，没有标题、正文或会话参数。断连、鉴权失败或不支持通知时不伪造提醒；人关掉之后不自动再开；读坏的偏好按关闭处理。
 
+### 插件设置
+
+- 插件在清单的 `settings` 声明、人在「设置 › 插件」填写的值只由 Host 读取（[PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md#插件设置)）。`secret` 字段的值不回任何设备，不进 SSE、快照、导出的 `.latch-plugin.json`、审计 detail、日志或错误；设置期间登记到 `redactKnownSecrets`（8 个字符以上），清除或随插件删除后撤下。
+- 写入或清除 `secret`、`path` 字段只经 `host.sock`（`requireLocal`）；其他字段有 `admin` 的设备都能改。先审计 `plugin.settings.changed`（设置与清除的个数、是否涉及秘密或路径，不含键与值），只清除的修改在审计失败时照常并带 `x-latch-audit: failed`，有设置值的则拒绝。
+- 值按插件 ID 与安装身份保存，`--plugin` 的插件按 ID（`startup`）；删除插件资产时一并删除，之后以同一 ID 安装的插件从空开始。
+
 ### 客户端
 
 - 设置的分类失去权限时正文立即卸载；晚到的模块不挂载旧分类、不发起它的读取；读取收到 401 或 403 时立即卸载受保护的内容。读回的数据只在当前设置实例的内存里，Host、设备、权限或数据范围变了就丢弃；用旧的服务列表画出时，等新的读回之后才允许改地址、协议或密钥。
@@ -798,6 +804,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `providers.json` | 模型服务、密钥及其绑定的源与路径、「出错时改用」与「同时请求」上限（0600）；`provider.json` 是只在首次启动时迁移、不被修改的单一配置 |
 | `gateway/` | 用量账本、汇总与预算（见「模型网关」） |
 | `usage/` | 网关以外的轮次：自己登录与插件服务 |
+| `plugin-settings/values.json`、`plugin-settings/secrets.json` | 插件设置的普通值、修订与请求回执，以及秘密值（目录 0700、文件 0600，strict，见「插件设置」） |
 | `mcp/servers.json`、`mcp/secrets.json`、`mcp-ended.json` | MCP 服务器定义与秘密值（目录 0700、文件 0600）、登录已结束但令牌未删净的服务器 ID（[MCP.md](./MCP.md)） |
 | `customization.json` | 外观的修订与写入回执（[CUSTOMIZATION.md](CUSTOMIZATION.md)） |
 | `sessions-meta.json` | Host 为每个会话保存的元数据：标题覆盖、置顶、归档、标签、优先级、看板记号、所属项目、会话文件夹或工作树、分叉来源、接入来源、Agent 归属、绑定的 PR，以及审批、取消、交付与配置修改的回执 |
@@ -823,7 +830,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 
 **启动顺序。** `pnpm start`：取得 `host.lock` → 检查没有不取锁的 Host 在运行 → 清理插件的旧代 → 加载 `--plugin`（带 `--plugin-watch` 时按 `latch-plugin check` 的方式读取，启动后监视）→ （macOS）按需构建确认组件 → `startServer` → 写入 `host.json`。
 
-`startServer`：数据目录（0700，属于当前用户）→ 打开并校验审计 → Host 身份 → 安全策略（含带外修改检测）→ 设备登记（含撤销日志重放）→ 运行目录 → 配置文件与 MCP 定义 → 时间机器排除 → TLS 材料检查 → 启动目录检查 → 设置的带外修改检测与已保存项目的重新检查 → 插件、模型服务与 Agent → Harness 挂载 → 监听入口 → 审计 `host.started` → 写入 `project-context.json`。
+`startServer`：数据目录（0700，属于当前用户）→ 打开并校验审计 → Host 身份 → 安全策略（含带外修改检测）→ 设备登记（含撤销日志重放）→ 运行目录 → 配置文件、MCP 定义与插件设置 → 时间机器排除 → TLS 材料检查 → 启动目录检查 → 设置的带外修改检测与已保存项目的重新检查 → 插件、模型服务与 Agent → Harness 挂载 → 监听入口 → 审计 `host.started` → 写入 `project-context.json`。
 
 **写入。** 配置写入使用临时文件、fsync、原子 rename 与目录 fsync，并按文件串行。损坏的配置文件以 `config-corrupt` 报告文件名并保持原样，不会被覆盖。
 
@@ -860,7 +867,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | 设备登记 | `auth/` | 撤销或凭据过期 90 天后删去登记；撤销记录一直保留 |
 | 插件与应用数据 | `plugin-packages/`、`plugin-data/` | 每个插件 5 个可回退版本、3 代应用数据 |
 | 设置 | `settings.json`、`policy.json`、`customization.json`、`shortcuts.json`、`prompt-templates.json`、`project-context.json`、`mcp-ended.json` | 一直保留；外观 20 个修订 |
-| 密钥与连接凭据 | `providers.json`、`mcp/`、`identity/`、`native/` | 直到你删除；从不导出 |
+| 密钥与连接凭据 | `providers.json`、`mcp/`、`plugin-settings/`、`identity/`、`native/` | 直到你删除；从不导出 |
 | 运行日志 | `host.log` | 一直保留，不轮转 |
 
 数据目录之外的工作树、Agent 的家、系统临时目录里的录屏与截图只写出位置与保留，不统计。各 Harness 自己保存的会话和模型服务那边的历史不归 Latch，页面在一个悬停里说明一次。
@@ -1112,6 +1119,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `POST /workspaces/clone`、`GET /workspaces/clone/:id`、`POST …/clone/:id/cancel` | 本机 `admin`；开始另需签名 | 克隆成新项目（见「Git 与工作树」） |
 | `PATCH /workspaces/:id`、`DELETE /workspaces/:id`、`DELETE /workspaces/:id/folders/:folderId` | `admin` | 重命名、图标、文件夹顺序；移除项目或文件夹（文件不删除） |
 | `GET /plugins`、`POST /plugins/:id`、`PUT /preferences` | `admin` | 插件列表与启停、新会话默认值；`pinned` 及其之后的 Harness 与模型只能经 `host.sock` 修改 |
+| `GET`/`PUT /plugins/:id/settings` | `admin`；`secret` 与 `path` 字段只经 `host.sock` | 插件声明的设置（见「插件设置」） |
 | `GET`/`PATCH /policy` | 设备；修改 `admin`，加入出站地址需本机与本机确认 | 安全策略及其哈希；放宽只有 `hostEgressAllow` 一项 |
 | `GET /traffic` | `admin` 或匿名 | 流量计数 |
 | `POST /diagnostics` | 本机 `admin` 或匿名 | 见「会话文件」的诊断导出 |

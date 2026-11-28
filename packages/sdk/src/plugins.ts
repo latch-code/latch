@@ -2,9 +2,18 @@
 import type { HarnessDriver } from './harness.ts'
 import type { TransportDriver } from './transports.ts'
 export type * from './transports.ts'
-import type { ModelCapabilities, ProviderKind, TaskSummary, TurnSpend, UiPanelDocument, UiPanelInfo } from '@latch/protocol/types'
+import type {
+  ModelCapabilities,
+  PluginSettingField,
+  PluginSettingValue,
+  ProviderKind,
+  TaskSummary,
+  TurnSpend,
+  UiPanelDocument,
+  UiPanelInfo,
+} from '@latch/protocol/types'
 
-export type { PluginInfo } from '@latch/protocol/types'
+export type { PluginInfo, PluginSettingField, PluginSettingType, PluginSettingValue } from '@latch/protocol/types'
 
 export interface ToolCall {
   id: string
@@ -187,6 +196,15 @@ export interface PluginContext {
   registerClientPanel(panel: ClientPanelDefinition): void
   registerSkill(skill: SkillDefinition): void
   onDispose(dispose: () => void | Promise<void>): void
+  /** What a person saved for this plugin's declared settings, as of this activation; a saved change activates it again. */
+  readonly settings: PluginSettings
+}
+/** A read-only view of the plugin's settings. Only Host modules receive it; client panels never do. */
+export interface PluginSettings {
+  /** A saved value, else the declared default; `undefined` for an unset field without one, an undeclared key or a secret. */
+  get(key: string): PluginSettingValue | undefined
+  /** A `secret` field's value. Keep it inside the Host: never in tool results, panels, logs or errors. */
+  secret(key: string): string | undefined
 }
 export interface SkillDefinition {
   /** Local to this package. Enabled skills are included in each Standard run, including chat. */
@@ -237,6 +255,8 @@ export interface LatchPlugin {
   description: string
   /** Present for a directory package loaded from latch-plugin.json; legacy module plugins remain supported. */
   package?: { formatVersion: 1 | 2 }
+  /** Fields a person fills in; a package's come from `settings` in latch-plugin.json. */
+  settings?: readonly PluginSettingField[]
   activate(context: PluginContext): void | Promise<void>
 }
 /** Compatibility name for existing plugin modules. A plugin may contribute a whole feature. */

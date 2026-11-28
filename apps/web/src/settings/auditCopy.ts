@@ -197,6 +197,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'plugin.package.changed': 'Changed plugin',
   'plugin.package.build': 'Built plugin',
   'plugin.package.app-trust': 'Trusted plugin page',
+  'plugin.settings.changed': 'Changed plugin settings',
   'app.data.migrate': 'Migrated app data',
   'app.data.removed': 'Deleted app data',
 }

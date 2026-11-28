@@ -374,4 +374,6 @@ export interface PluginInfo {
   managed?: 'provider' | 'agent' | 'core'
   /** Shipped with Latch (project files, the demo's tools and model): not a plugin someone added. */
   builtIn?: true
+  /** It declares settings a person fills in (`GET /plugins/:id/settings`). */
+  settings?: true
 }

@@ -34,6 +34,7 @@ export const DIAGNOSTIC_CATEGORIES = {
   'plugin-load-failed': 'error',
   'plugin-cleanup-failed': 'error',
   'plugin-rollback-failed': 'error',
+  'plugin-settings-failed': 'error',
   'cleanup-failed': 'error',
   'security-event-failed': 'error',
   'permission-unconfirmed': 'warn',

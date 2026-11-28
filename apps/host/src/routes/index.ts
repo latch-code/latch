@@ -13,6 +13,7 @@ import { createGitRoutes, type GitRouteOptions } from './git.ts'
 import { createHistoryRoutes, type HistoryRouteDeps } from './history.ts'
 import { createMcpRoutes, type McpRouteDeps } from './mcp.ts'
 import { createNativeRoutes, type NativeRouteDeps, type NativeRoutes } from './native.ts'
+import { createPluginSettingsRoutes, type PluginSettingsRouteDeps } from './plugin-settings.ts'
 import { RouteRegistry, type RouteContext } from './registry.ts'
 import { createReviewNoteRoutes, type ReviewNoteRouteDeps } from './review-notes.ts'
 import { createShortcutRoutes, type ShortcutRouteDeps } from './shortcuts.ts'
@@ -51,6 +52,7 @@ export interface RouteDeps {
   customization: CustomizationRouteDeps
   shortcuts: ShortcutRouteDeps
   data: DataRouteDeps
+  pluginSettings: PluginSettingsRouteDeps
 }
 
 /**
@@ -125,6 +127,7 @@ export function createRoutes(
       customization,
       createShortcutRoutes(context, deps.shortcuts),
       createDataRoutes(context, deps.data),
+      createPluginSettingsRoutes(context, deps.pluginSettings),
       apps,
     ]),
   }
