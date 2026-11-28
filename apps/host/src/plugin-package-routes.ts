@@ -154,6 +154,10 @@ interface Options<Caller> {
   mount(id: string): Promise<void>
   changed(): void
   unavailableReason?(id: string): string | undefined
+  /** A version of the plugin was published: its saved settings are checked against what it declares now. */
+  settingsDeclared?(id: string): void
+  /** The plugin was deleted: the settings of that installation go with it. */
+  removeSettings?(id: string, installId: string): Promise<void>
   /** Plugin packages a new version held off on its first start (update-window.ts); turning one on or removing it releases it. */
   held?: { isHeld(id: string): boolean; release(id: string): Promise<void> }
 }
@@ -162,16 +166,46 @@ interface Options<Caller> {
 export function installedAssetPlugin(assets: PluginAssets, record: PluginAssetRecord): HarnessPlugin {
   const bundle = record.appliedBundle
   if (!bundle) throw new AppError(409, 'plugin-package-not-applied', '请先应用这个插件。')
+  // A settings change activates this same object again while the running generation still serves: both use one
+  // materialized copy, so saving settings neither costs the run's import budget nor loads the modules a second time.
+  interface Shared {
+    path: Promise<string>
+    users: number
+    release: () => Promise<void>
+  }
+  let shared: Shared | undefined
   return {
     id: record.id,
     name: bundle.manifest.name,
     version: bundle.manifest.version,
     description: bundle.manifest.description,
     package: { formatVersion: 1 },
+    ...(bundle.manifest.settings ? { settings: bundle.manifest.settings } : {}),
     async activate(context) {
-      const generation = await assets.materialize(record)
-      context.onDispose(generation.release)
-      const plugin = await loadPluginPackage(generation.path)
+      if (!shared) {
+        const generation = assets.materialize(record)
+        const current: Shared = {
+          path: generation.then(value => value.path),
+          users: 0,
+          release: () =>
+            generation.then(
+              value => value.release(),
+              () => {},
+            ),
+        }
+        shared = current
+        generation.catch(() => {
+          if (shared === current) shared = undefined
+        })
+      }
+      const current = shared
+      current.users++
+      context.onDispose(async () => {
+        if (--current.users > 0) return
+        if (shared === current) shared = undefined
+        await current.release()
+      })
+      const plugin = await loadPluginPackage(await current.path)
       await plugin.activate(context)
     },
   }
@@ -406,6 +440,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
           { revision: state.packages.find(record => record.id === id)!.appliedRevision },
         )
         installedIds.add(id)
+        options.settingsDeclared?.(id)
       } catch (cause) {
         await options.mount(id)
         if (cause instanceof AppError) throw cause
@@ -952,6 +987,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
                         { revision: state.packages.find(record => record.id === id)!.appliedRevision },
                       )
                       installedIds.add(id)
+                      options.settingsDeclared?.(id)
                     } catch (cause) {
                       await options.mount(id)
                       throw cause
@@ -975,6 +1011,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
           const input = deleteSchema.parse(await jsonBody(req))
           actor.authorize()
           await options.serial(actor, async () => {
+            const installId = assets.has(id) ? installIdOf(assets.get(id)) : undefined
             const result = await assets.remove(id, input.baseRevision, input.requestId, actor, async (_state, commit) => {
               if (installedIds.has(id)) await options.unmount(id)
               actor.authorize()
@@ -986,6 +1023,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             if (options.removeData && !(await options.removeData(caller, id, input.deleteData === true)).audited)
               res.setHeader('x-latch-audit', 'failed')
             await options.builds?.remove(id).catch(() => undefined)
+            if (installId !== undefined && !assets.has(id)) await options.removeSettings?.(id, installId)
             await reply(result, 200, id)
           })
           await options.held?.release(id).catch(() => undefined)

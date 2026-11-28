@@ -10,6 +10,7 @@ import {
   type ModelProvider,
   type ModelServiceOffer,
   type PluginContext,
+  type PluginSettings,
   type RuntimeRegistry,
   type ToolDefinition,
   type UiPanelDefinition,
@@ -98,6 +99,20 @@ export interface PluginRevisionSnapshot {
   persistent: boolean
 }
 export type RegistryLogger = (message: string, error: unknown) => void
+/** What one activation of a plugin reads as `context.settings`; read once per activation. */
+export type PluginSettingsSource = (plugin: HarnessPlugin) => PluginSettings
+
+/** Declared defaults only, for a registry without a Host store: secrets are never set. */
+function defaultPluginSettings(plugin: HarnessPlugin): PluginSettings {
+  const fields = plugin.settings ?? []
+  return Object.freeze({
+    get: (key: string) => {
+      const field = fields.find(item => item.key === key)
+      return field && field.type !== 'secret' ? field.default : undefined
+    },
+    secret: () => undefined,
+  })
+}
 
 const IN_USE = '任务、界面读取或当前加载的 Harness 正在使用此插件，请结束任务或关闭节点后再'
 
@@ -111,6 +126,7 @@ export class PluginRegistry implements RuntimeRegistry {
   /** Replaced generations that still serve leases; each is disposed when its last lease ends. */
   private readonly retired = new Set<Entry>()
   private readonly disposals = new Set<Promise<void>>()
+  private settingsSource: PluginSettingsSource = defaultPluginSettings
 
   constructor(
     root: Context = new Context(),
@@ -118,6 +134,30 @@ export class PluginRegistry implements RuntimeRegistry {
   ) {
     this.root = root
     this.log = log
+  }
+
+  /** Where activations read their settings from; set before the first plugin is enabled. */
+  useSettings(source: PluginSettingsSource): void {
+    this.settingsSource = source
+  }
+
+  /** The settings the current generation of a plugin declares, if any. */
+  declaredSettings(id: string): HarnessPlugin['settings'] {
+    return this.entries.get(id)?.plugin.settings
+  }
+
+  /**
+   * Activates the current plugin object again (its saved settings changed), keeping its revision and owner. `enabled`
+   * is whether the plugin should run: one that should but failed to start is started now. A failure leaves the
+   * running generation and nothing of `beforeCommit` happens.
+   */
+  async reactivate(id: string, beforeCommit: () => Promise<void>, enabled: boolean): Promise<void> {
+    const entry = this.entry(id)
+    await this.replace(entry.plugin, beforeCommit, {
+      ...(entry.revision ? { revision: entry.revision } : {}),
+      ...(entry.managed ? { managed: entry.managed } : {}),
+      preserveEnabled: !enabled,
+    })
   }
 
   private newEntry(plugin: HarnessPlugin, managed?: PluginInfo['managed'], revision?: string): Entry {
@@ -175,6 +215,8 @@ export class PluginRegistry implements RuntimeRegistry {
     entry.activation = randomUUID()
     // A retired generation is no longer acquirable, so its registrations do not block a new one.
     const candidates = () => [...this.entries.values(), ...this.staged.values()].filter(other => other !== previous)
+    const source = this.settingsSource(entry.plugin)
+    const settings: PluginSettings = Object.freeze({ get: (key: string) => source.get(key), secret: (key: string) => source.secret(key) })
     const loading = this.root.plugin({
       name: entry.plugin.id,
       apply: async (ctx: Context) => {
@@ -279,6 +321,7 @@ export class PluginRegistry implements RuntimeRegistry {
             ctx.fiber.assertActive()
             entry.disposers.push(disposer)
           },
+          settings,
         }
         await entry.plugin.activate(context)
       },
@@ -568,6 +611,7 @@ export class PluginRegistry implements RuntimeRegistry {
         ...e.modelServices.map(offer => `model-service:${offer.id}`),
       ],
       ...(e.managed ? { managed: e.managed } : {}),
+      ...(e.plugin.settings?.length ? { settings: true as const } : {}),
     }))
   }
 

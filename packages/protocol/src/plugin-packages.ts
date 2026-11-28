@@ -29,6 +29,37 @@ export interface PluginPackageManifest {
   dataPanels?: Array<{ id: string; title: string; description?: string; harnessIds?: string[]; document: UiPanelDocument }>
   /** Pages (format 2): isolated frames that reach the Host only through the capabilities listed here. */
   apps?: AppManifestEntry[]
+  /** Fields a person fills in under 设置 › 插件; the Host keeps the values and gives them to its modules. */
+  settings?: PluginSettingField[]
+}
+
+/** `path`: an absolute path on the Host computer. `secret`: a value that never leaves the Host. */
+export type PluginSettingType = 'text' | 'number' | 'boolean' | 'select' | 'path' | 'secret'
+export type PluginSettingValue = string | number | boolean
+export interface PluginSettingField {
+  key: string
+  title: string
+  description?: string
+  type: PluginSettingType
+  required?: true
+  /** Not for `secret` or `path`; of the field's type, one of `options` for `select`. */
+  default?: PluginSettingValue
+  /** `select` only. */
+  options?: Array<{ value: string; label: string }>
+}
+/** `GET /plugins/:id/settings`: saved non-secret values, and only whether each secret is set. */
+export interface PluginSettingsView {
+  pluginId: string
+  revision: string
+  fields: PluginSettingField[]
+  values: Record<string, PluginSettingValue>
+  secrets: Record<string, { set: boolean }>
+}
+/** `PUT /plugins/:id/settings`: a partial change; `null` clears a value. */
+export interface PluginSettingsUpdate {
+  requestId: string
+  baseRevision: string
+  values: Record<string, PluginSettingValue | null>
 }
 export interface PluginPackageBundle {
   manifest: PluginPackageManifest

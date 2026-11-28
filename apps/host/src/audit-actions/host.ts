@@ -71,6 +71,11 @@ export const HOST_ACTIONS = {
     before: hex64,
     after: hex64,
   }),
+  /**
+   * The settings a person saved for a plugin: how many fields were set and cleared, and whether a secret or a path was
+   * among them. Never a key, a value or a hash of one. Written before the new values take effect.
+   */
+  'plugin.settings.changed': z.strictObject({ pluginId: pageId, set: count, cleared: count, secret: z.boolean(), path: z.boolean() }),
   /** A page draft built with the Host's fixed tools: the result and the bundles' hashes, never the source. */
   'plugin.package.build': z.strictObject({
     revision: hex64,

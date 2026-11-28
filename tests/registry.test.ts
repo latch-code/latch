@@ -440,3 +440,59 @@ describe('model service offers', () => {
     await registry.close()
   })
 })
+
+describe('plugin settings', () => {
+  const declared: HarnessPlugin['settings'] = [
+    { key: 'mode', title: 'Mode', type: 'text', default: 'fast' },
+    { key: 'token', title: 'Token', type: 'secret' },
+  ]
+  it('gives each activation a read-only view: declared defaults without a source, then what the source says', async () => {
+    const seen: Array<[unknown, unknown, unknown]> = []
+    const settingsPlugin: HarnessPlugin = {
+      id: 'configured',
+      name: 'Configured',
+      version: '1',
+      description: '',
+      settings: declared,
+      activate(ctx) {
+        seen.push([ctx.settings.get('mode'), ctx.settings.secret('token'), ctx.settings.get('token')])
+        expect(Object.isFrozen(ctx.settings)).toBe(true)
+        if (ctx.settings.get('mode') === 'broken') throw new Error('refused')
+      },
+    }
+    const registry = new PluginRegistry()
+    registry.register(settingsPlugin, { revision: 'a'.repeat(64) })
+    await registry.enable('configured')
+    expect(seen).toEqual([['fast', undefined, undefined]])
+    expect(registry.declaredSettings('configured')).toBe(declared)
+    expect(registry.list().find(item => item.id === 'configured')?.settings).toBe(true)
+
+    let mode = 'slow'
+    registry.useSettings(plugin => ({
+      get: key => (key === 'mode' && plugin.id === 'configured' ? mode : undefined),
+      secret: key => (key === 'token' ? 'value-of-token' : undefined),
+    }))
+    const committed = vi.fn(async () => {})
+    await registry.reactivate('configured', committed, true)
+    expect(committed).toHaveBeenCalledOnce()
+    expect(seen.at(-1)).toEqual(['slow', 'value-of-token', undefined])
+    // The revision a saved grant names survives a settings change.
+    expect(registry.revisionSnapshot(['configured'])).toEqual({ persistent: true, revisions: { configured: 'a'.repeat(64) } })
+
+    mode = 'broken'
+    const refused = vi.fn(async () => {})
+    await expect(registry.reactivate('configured', refused, true)).rejects.toThrow('refused')
+    expect(refused).not.toHaveBeenCalled()
+    expect(registry.list().find(item => item.id === 'configured')?.enabled).toBe(true)
+
+    // A plugin that should not run is saved without starting.
+    await registry.disable('configured')
+    const count = seen.length
+    const saved = vi.fn(async () => {})
+    await registry.reactivate('configured', saved, false)
+    expect(saved).toHaveBeenCalledOnce()
+    expect(seen).toHaveLength(count)
+    expect(registry.list().find(item => item.id === 'configured')?.enabled).toBe(false)
+    await registry.close()
+  })
+})

@@ -445,7 +445,9 @@ import { createSessionRoutes } from './session-routes.ts'
 import { createFileRoutes } from './files/index.ts'
 import { FileDirectoryReader } from './files/directory.ts'
 import { FileReferenceStore } from './files/reference-store.ts'
-import { PluginAssets } from './plugin-assets.ts'
+import { installIdOf, PluginAssets } from './plugin-assets.ts'
+import { PLUGIN_SETTINGS_DIRECTORY, PluginSettingsStore, STARTUP_OWNER } from './plugin-settings.ts'
+import { pluginSettingsSchema } from './plugin-settings-schema.ts'
 import { AppDataStore } from './app-data.ts'
 import { AppDiagnostics } from './app-diagnostics.ts'
 import { AppBuilds } from './app-builds.ts'
@@ -1401,6 +1403,7 @@ function guardDataDir(plugin: HarnessPlugin, dataDir: string, workspace: string)
         registerClientPanel: panel => ctx.registerClientPanel(panel),
         registerSkill: skill => ctx.registerSkill(skill),
         onDispose: dispose => ctx.onDispose(dispose),
+        settings: ctx.settings,
         registerTool: tool =>
           ctx.registerTool({
             ...tool,
@@ -1653,10 +1656,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const config = await HostConfig.open(dataDir)
     // Latch's own MCP servers: definitions and, apart, the values of their variables (docs/MCP.md).
     const mcpStore = await McpStore.open(dataDir, now)
+    // What people entered for plugins' settings, secrets apart; masked in what the Host sends out from here on.
+    const pluginSettings = await PluginSettingsStore.open(dataDir)
     // Key material, Agent definitions, MCP servers and the Host identity stay out of Time Machine backups; sessions, the
     // audit log and the policy are backed up as usual.
     await excludeFromBackup(
-      [authDir, join(dataDir, 'identity'), join(dataDir, MCP_DIRECTORY), ...BACKUP_EXCLUDED_CONFIG_FILES.map(file => join(dataDir, file))],
+      [
+        authDir,
+        join(dataDir, 'identity'),
+        join(dataDir, MCP_DIRECTORY),
+        join(dataDir, PLUGIN_SETTINGS_DIRECTORY),
+        ...BACKUP_EXCLUDED_CONFIG_FILES.map(file => join(dataDir, file)),
+      ],
       { log },
     )
     // 「操控这台 Mac」 from before the current defaults: the switches the person did not move follow them, on record first.
@@ -1728,6 +1739,29 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const lifecycle = new HostLifecycle(instanceId, now)
     const registry = new PluginRegistry()
     startupCleanup.push(() => registry.close())
+    // Whose settings a plugin reads: a `--plugin` package's are its ID's (`startup`), an asset's its installation's.
+    const startupPluginIds = new Set((options.plugins ?? []).map(plugin => plugin.id))
+    let settingsAssets: PluginAssets | undefined
+    const pluginSettingsOwner = (id: string): string | undefined =>
+      startupPluginIds.has(id) ? STARTUP_OWNER : settingsAssets?.has(id) ? installIdOf(settingsAssets.get(id)) : undefined
+    const declaredSettings = (fields: unknown) => {
+      const parsed = pluginSettingsSchema.safeParse(fields ?? [])
+      if (!parsed.success) throw new AppError(400, 'plugin-settings-invalid', '插件声明的设置无效。')
+      return parsed.data
+    }
+    registry.useSettings(plugin =>
+      pluginSettings.settingsFor(plugin.id, pluginSettingsOwner(plugin.id) ?? 'none', declaredSettings(plugin.settings)),
+    )
+    /** After a plugin's declarations may have changed: values no longer declared as they were are dropped. */
+    const reconcileSettings = async (id: string) => {
+      const owner = pluginSettingsOwner(id)
+      if (owner === undefined || !registry.list().some(plugin => plugin.id === id)) return
+      try {
+        await pluginSettings.reconcile(id, owner, declaredSettings(registry.declaredSettings(id)))
+      } catch (error) {
+        logNoted('plugin-settings-failed', { id, error }, `插件 ${id} 的设置未能核对：${errorText(error)}`)
+      }
+    }
     // What each plugin's model service offer says now; a change reaches clients like any other catalog change.
     // Clients are told only once the Host serves them: a reading during startup lands before the snapshot exists.
     let offersPublished = false
@@ -2780,6 +2814,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     const pluginAssets = await PluginAssets.open(dataDir, { audit })
     startupCleanup.push(() => pluginAssets.close())
+    settingsAssets = pluginAssets
     const appData = await AppDataStore.open(dataDir, { now })
     startupCleanup.push(() => appData.close())
     const appDiagnostics = new AppDiagnostics(id => appData.pluginDirectory(id), now)
@@ -2813,6 +2848,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         logNoted('plugin-load-failed', { id: record.id }, `自定义插件 ${record.id} 未加载，请检查本地声明与依赖。`)
       }
     }
+    // Values of an installation that is gone go; a `--plugin` package's stay until it is passed again.
+    await pluginSettings
+      .remove((id, owner) => owner !== STARTUP_OWNER && !(pluginAssets.has(id) && installIdOf(pluginAssets.get(id)) === owner))
+      .catch(error => logNoted('plugin-settings-failed', { error }, `插件设置未能清理：${errorText(error)}`))
+    for (const id of new Set(pluginSettings.owners().map(entry => entry.pluginId))) await reconcileSettings(id)
 
     const sessionLifecycle = new SessionLifecycle({ log, ...(options.lifecycleBounds ? { bounds: options.lifecycleBounds } : {}) })
     const lifecycleListeners = sessionLifecycle.listenOnly()
@@ -4250,6 +4290,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               },
             }
           : {}),
+      },
+      pluginSettings: {
+        store: pluginSettings,
+        owner: pluginSettingsOwner,
+        wanted: id =>
+          pluginAssets.has(id) ? pluginAssets.get(id).enabled && !heldPlugins.isHeld(id) : !config.settings().plugins.disabled.includes(id),
+        unmount: unmountPlugin,
+        mount: mountPlugin,
+        auditFailed,
       },
       mcp: {
         store: mcpStore,
@@ -8021,6 +8070,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       registry,
       installedIds: assetPluginIds,
       held: heldPlugins,
+      settingsDeclared: id => void reconcileSettings(id),
+      removeSettings: (id, installId) =>
+        pluginSettings
+          .remove((pluginId, owner) => pluginId === id && owner === installId)
+          .catch(error => logNoted('plugin-settings-failed', { id, error }, `插件 ${id} 的设置未能删除：${errorText(error)}`)),
       builds: appBuilds,
       // The tools never read the Host's own data, wherever it lives.
       build: bundle => buildPages(bundle, hostBuildTools(), { hidden: [dataDir] }),
@@ -14956,6 +15010,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await mountPlugin(plugin.id)
           refresh()
         }
+        await reconcileSettings(plugin.id)
       },
       close() {
         return (shutdown ??= (async () => {

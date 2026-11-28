@@ -85,6 +85,7 @@ export default defineHostModule({
 \`\`\`
 
 - \`defineHostModule\` types a module listed under \`host\` in \`latch-plugin.json\`; \`definePlugin\` types a single-module plugin.
+- \`context.settings\` reads the values a person saved for the \`settings\` your \`latch-plugin.json\` declares; \`secret(key)\` returns a secret field's value, which must stay inside the Host.
 - Throw a plain \`Error\`. The SDK does not export Latch's internal error class, since a bundled copy would not be the Host's.
 - The declarations use \`AbortSignal\` and \`URL\`: compile with \`lib: ["ES2023", "DOM"]\` or with \`@types/node\`.
 - Bundle the host module, the SDK included, into one \`.mjs\` file. \`${PLUGIN_CLI_PACKAGE}\` scaffolds, checks and packs a project.

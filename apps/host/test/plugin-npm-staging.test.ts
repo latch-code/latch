@@ -76,7 +76,7 @@ describe('the staged plugin packages', { timeout: 120_000 }, () => {
     )
     await writeFile(
       join(consumer, 'src/host.ts'),
-      `import { defineHostModule, definePlugin, type ModelServiceOffer } from '${PLUGIN_SDK_PACKAGE}'
+      `import { defineHostModule, definePlugin, type ModelServiceOffer, type PluginSettingField, type PluginSettingValue } from '${PLUGIN_SDK_PACKAGE}'
 import type * as sdk from '${PLUGIN_SDK_PACKAGE}'
 
 const offer: ModelServiceOffer = {
@@ -90,6 +90,10 @@ const offer: ModelServiceOffer = {
 export default defineHostModule({
   activate(context, config) {
     const greeting = typeof config.greeting === 'string' ? config.greeting : 'hello'
+    const style: PluginSettingValue | undefined = context.settings.get('style')
+    const token: string | undefined = context.settings.secret('token')
+    // @ts-expect-error the settings view is read-only
+    context.settings = { get: () => undefined, secret: () => undefined }
     context.registerTool({
       name: 'sample_echo',
       description: 'Echo the input.',
@@ -109,11 +113,17 @@ export default defineHostModule({
   },
 })
 
+const fields: PluginSettingField[] = [
+  { key: 'style', title: 'Style', type: 'select', options: [{ value: 'short', label: 'Short' }], default: 'short' },
+  { key: 'token', title: 'Token', type: 'secret' },
+]
+
 export const single = definePlugin({
   id: 'single',
   name: 'Single',
   version: '1.0.0',
   description: '',
+  settings: fields,
   activate(context) {
     context.onDispose(() => {})
   },

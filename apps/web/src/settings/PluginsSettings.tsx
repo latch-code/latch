@@ -19,6 +19,7 @@ import { packageState, PluginReachGroup, usePluginAssets } from './PluginAssetsS
 import { canEditPluginPackages, needsPageBuild, packageReach, pluginInUseReason, pluginReach, type PluginReach } from './pluginAssets.ts'
 import { AppDraftCard } from './NewAppCard.tsx'
 import { CreatorPluginReview } from './CreatorPluginReview.tsx'
+import { PluginSettingsGroup } from './PluginSettingsGroup.tsx'
 import { isPluginPackageReview, PluginSourceText } from './PluginMutationReview.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { isAppleMobile } from '../plugin-marketplace/route.ts'
@@ -310,6 +311,7 @@ function PluginDetail({
   source,
   onMarketplace,
   creatorDraft,
+  options,
 }: {
   item: Item
   busy: boolean
@@ -328,6 +330,8 @@ function PluginDetail({
   source?: PluginPackageReviewSource
   onMarketplace?: () => void
   creatorDraft?: ReactNode
+  /** The settings the plugin declares, for a device that may manage this Host. */
+  options?: ReactNode
 }) {
   const [diagnostics, setDiagnostics] = useState<AppSummary | null>(null)
   const [exportError, setExportError] = useState('')
@@ -447,6 +451,7 @@ function PluginDetail({
           />
         ))}
       </SettingsGroup>
+      {options}
       {diagnostics && <DiagnosticsDialog page={diagnostics} onClose={() => setDiagnostics(null)} />}
       <PluginReachGroup reach={reach} {...(onRetryReach ? { onRetryRead: onRetryReach } : {})} />
     </>
@@ -618,6 +623,17 @@ export function PluginsSettings({
       onRollback={assets.rollback}
       {...(draftSource ? { source: draftSource } : {})}
       {...(onMarketplace ? { onMarketplace } : {})}
+      options={
+        access.admin
+        && selected.plugin?.settings && (
+          <PluginSettingsGroup
+            key={selected.plugin.id}
+            pluginId={selected.plugin.id}
+            local={access.local}
+            disabled={busy !== null || assets.locked}
+          />
+        )
+      }
       creatorDraft={
         canEdit
         && selectedRecord && (

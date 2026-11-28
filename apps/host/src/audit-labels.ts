@@ -215,6 +215,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'plugin.package.changed': ['plugins', '修改插件'],
   'plugin.package.build': ['plugins', '构建插件'],
   'plugin.package.app-trust': ['plugins', '信任插件页面'],
+  'plugin.settings.changed': ['plugins', '修改插件设置'],
   'app.data.migrate': ['plugins', '迁移应用数据'],
   'app.data.removed': ['plugins', '删除应用数据'],
 }
