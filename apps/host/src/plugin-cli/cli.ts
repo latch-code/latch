@@ -8,7 +8,17 @@ import { checkedBundleBytes, parseCatalog } from '../plugin-external-reader.ts'
 import { pluginManifestSchema } from '../plugin-packages.ts'
 import { readPluginProject } from '../plugin-project.ts'
 import { PLUGIN_CLI_PACKAGE, PLUGIN_NPM_VERSION } from './npm-packages.ts'
-import { npmNameFor, pluginManifest, pluginProject, projectId, workspaceProject } from './templates.ts'
+import {
+  isTemplate,
+  npmNameFor,
+  pluginManifest,
+  pluginProject,
+  projectId,
+  TEMPLATES,
+  templateManifest,
+  workspaceProject,
+} from './templates.ts'
+import { pluginTypes, TYPES_FILE } from './types.ts'
 
 export interface CliIo {
   cwd: string
@@ -21,7 +31,9 @@ const CATALOG = 'latch.catalog.json'
 const BUNDLE_SUFFIX = '.latch-plugin.json'
 const HELP = `latch-plugin ${PLUGIN_NPM_VERSION}：Latch 插件工程的脚手架、检查与打包
 
-  latch-plugin init <目录> [--id <id>] [--name <名称>] [--workspace]
+  latch-plugin init <目录> [--id <id>] [--name <名称>] [--template <模板>] [--workspace]
+                                               模板：${TEMPLATES.join('、')}，默认 basic
+  latch-plugin types [目录]                    按 latch-plugin.json 写 ${TYPES_FILE}
   latch-plugin check [目录]
   latch-plugin pack [目录] [--out <目录>]      默认写到 <目录>/releases
   latch-plugin catalog [根目录] [--check]      收录 releases/ 与 plugins/*/releases/ 里的包`
@@ -43,7 +55,7 @@ const catalogDocument = z.object({ plugins: z.array(z.record(z.string(), z.unkno
 function parse(argv: string[]): { positional: string[]; flags: Map<string, string | true> } {
   const positional: string[] = [],
     flags = new Map<string, string | true>()
-  const valued = new Set(['--id', '--name', '--out'])
+  const valued = new Set(['--id', '--name', '--out', '--template'])
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]
     if (arg === undefined) break
@@ -92,17 +104,23 @@ async function init(target: string | undefined, flags: Map<string, string | true
   if (entries.length) throw new Error(`${directory} 已有文件，请选择空目录`)
   const id = text(flags.get('--id')) ?? projectId(basename(directory))
   const name = text(flags.get('--name')) ?? id
+  const template = text(flags.get('--template')) ?? 'basic'
+  if (!isTemplate(template)) throw new UsageError(`没有模板 ${template}，可用：${TEMPLATES.join('、')}`)
   const names = { id, name, npmName: npmNameFor(id) }
   // The Host's own schema decides whether the ID and name can be loaded.
   const manifest = pluginManifestSchema.safeParse(pluginManifest(names))
   if (!manifest.success) throw new Error(`插件 ID 或名称不符合 Latch 的规则（ID 只能用字母、数字、_ 与 -，至多 64 个字符）：${id}`)
-  const files = flags.has('--workspace') ? workspaceProject(names) : pluginProject(names)
+  // A package with pages shows its name on the confirmation sheet, which allows fewer characters.
+  const pages = templateManifest(template, names)
+  if ('apps' in pages && !pluginManifestSchema.safeParse(pages).success)
+    throw new Error(`带页面的插件名称不能包含「」『』、冒号或换行，至多 80 个字符：${name}`)
+  const files = flags.has('--workspace') ? workspaceProject(names, template) : pluginProject(names, template)
   for (const [path, content] of Object.entries(files)) {
     const file = join(directory, ...path.split('/'))
     await mkdir(join(file, '..'), { recursive: true })
     await writeFile(file, content, { flag: 'wx' })
   }
-  io.out(`已创建 ${directory}（插件 ${id}）`)
+  io.out(`已创建 ${directory}（插件 ${id}，模板 ${template}）`)
   io.out('下一步：npm install && npm run build && npm run check')
   return 0
 }
@@ -172,6 +190,38 @@ async function check(target: string | undefined, io: CliIo): Promise<number> {
   io.out(`检查通过：${manifest.id} ${manifest.version}，${checked.bundle.files.length} 个文件`)
   io.out(`修订 ${checked.revision}`)
   if (checked.executionHash) io.out(`执行摘要 ${checked.executionHash}（含可执行代码，首次应用需在 Mac 上确认）`)
+  // Only a warning: the file types the author's own code, and Latch never reads it.
+  const generated = await readFile(join(directory, TYPES_FILE), 'utf8').catch(() => undefined)
+  if (generated !== undefined && generated !== pluginTypes(manifest))
+    io.err(`提示：${TYPES_FILE} 与清单不一致，运行 latch-plugin types 更新`)
+  return 0
+}
+
+async function types(target: string | undefined, io: CliIo): Promise<number> {
+  const directory = resolve(io.cwd, target ?? '.')
+  const name = (await exists(join(directory, APP_MANIFEST))) ? APP_MANIFEST : PLUGIN_MANIFEST
+  let value: unknown
+  try {
+    value = await readJson(join(directory, name))
+  } catch (cause) {
+    return report([describe(cause)], io)
+  }
+  if (value === undefined) return report([`缺少 ${PLUGIN_MANIFEST}（页面工程为 ${APP_MANIFEST}）`], io)
+  const parsed = pluginManifestSchema.safeParse(value)
+  if (!parsed.success)
+    return report(
+      parsed.error.issues.map(issue => `${name} ${issue.path.join('.') || '(根)'}：${issue.message}`),
+      io,
+    )
+  const file = join(directory, TYPES_FILE)
+  const content = pluginTypes(parsed.data)
+  if ((await readFile(file, 'utf8').catch(() => undefined)) === content) {
+    io.out(`${TYPES_FILE} 是最新的`)
+    return 0
+  }
+  await mkdir(join(file, '..'), { recursive: true })
+  await writeFile(file, content)
+  io.out(`已写入 ${TYPES_FILE}`)
   return 0
 }
 
@@ -296,6 +346,8 @@ export async function runPluginCli(argv: string[], io: CliIo): Promise<number> {
     switch (command) {
       case 'init':
         return await init(target, flags, io)
+      case 'types':
+        return await types(target, io)
       case 'check':
         return await check(target, io)
       case 'pack':

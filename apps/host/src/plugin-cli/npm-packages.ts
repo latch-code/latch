@@ -11,4 +11,10 @@ export const PLUGIN_CLI_PACKAGE = '@latch/plugin-cli'
  * The toolchain a scaffold pins: the versions in the repository's catalog (pnpm-workspace.yaml), so a new project builds
  * with what Latch is tested with. Staging the CLI refuses to run when they differ from the catalog.
  */
-export const PLUGIN_TOOLCHAIN = { esbuild: '0.28.2', typescript: '7.0.2' } as const
+export const PLUGIN_TOOLCHAIN = {
+  esbuild: '0.28.2',
+  typescript: '7.0.2',
+  // A template whose page imports React's types (`@latch/plugin-sdk/page`), or whose code imports node: modules.
+  '@types/react': '19.3.0',
+  '@types/node': '22.20.5',
+} as const

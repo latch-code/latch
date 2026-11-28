@@ -2,7 +2,7 @@
 
 插件作者面：`LatchPlugin`（兼容名 `HarnessPlugin`）、`PluginContext`、Provider、Tool、技能、数据与 React 面板（`src/plugins.ts`）、`HarnessDriver`（`src/harness.ts`）、`Bridge`（Host 与 Harness 之间的协议，`src/bridge.ts`）、`AppError`（`src/errors.ts`）与恒等辅助 `definePlugin`、`defineHostModule`（`src/define.ts`）。不含 Host 的实现。`src/author.ts` 是暂存发布的 `@latch/plugin-sdk` 入口（`apps/host/scripts/build-plugin-sdk.ts`），不导出 `AppError`，不引用 workspace 包（`apps/host/test/plugin-npm-staging.test.ts`）。
 
-运行环境 node；只依赖 `@latch/protocol`，且只用 `@latch/protocol/types`。`tsconfig.sdk.json` 开启 `isolatedDeclarations`（导出须写明类型）与 `erasableSyntaxOnly`（Node 会只剥离类型就加载本包）。入口 `@latch/sdk`，以及只含类型的 `./plugins`、`./harness`。
+运行环境 node；只依赖 `@latch/protocol`，且只用 `@latch/protocol/types`。`tsconfig.sdk.json` 开启 `isolatedDeclarations`（导出须写明类型）与 `erasableSyntaxOnly`（Node 会只剥离类型就加载本包）。入口 `@latch/sdk`，以及只含类型的 `./plugins`、`./harness`；作者的运行时辅助 `./testing`（`src/testing.ts`，平台无关、不导入任何模块）与 `./node`（`src/node/`，只用 `node:`，公开类型不提 Node 的类型）。
 
 不变量：
 

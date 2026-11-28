@@ -49,6 +49,12 @@ declare module '@latch/app-sdk' {
     harnessOffers: Array<{ id: string; name: string; found: boolean; added: boolean }>
   }
   export type AppLoginTarget = { harness: string } | { service: string }
+  /**
+   * The method names \`latch.plugin.call\` accepts. \`latch-plugin types\` fills it from the manifest's \`plugin.methods\`
+   * (\`src/latch-plugin.d.ts\`); while it is empty, any name.
+   */
+  export interface AppPluginMethods {}
+  export type AppPluginMethodName = [keyof AppPluginMethods] extends [never] ? string : Extract<keyof AppPluginMethods, string>
 
   export interface AppTask {
     id: string
@@ -125,7 +131,7 @@ declare module '@latch/app-sdk' {
       openLink(url: string): Promise<void>
     }
     plugin: {
-      call<T = unknown>(name: string, input?: unknown): Promise<T>
+      call<T = unknown>(name: AppPluginMethodName, input?: unknown): Promise<T>
       settings: {
         get(): Promise<AppPluginSettings>
         set(
