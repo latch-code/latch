@@ -27,7 +27,7 @@ import { AppError } from '@latch/sdk'
 import { checkLogin, loginCheckAddsDate, loginTerminalScript } from '@latch/harness-acp'
 import { json, jsonBody, safeDecode } from '../http-util.ts'
 import type { TerminalService } from '../terminal/service.ts'
-import { CONFIG_BODY_LIMIT, type Caller, type RouteContext, type RouteModule } from './registry.ts'
+import { CONFIG_BODY_LIMIT, type Caller, type DeviceCaller, type RouteContext, type RouteModule } from './registry.ts'
 
 export interface AgentLoginDeps {
   /** A saved definition, or a preset this device may save one from. */
@@ -76,7 +76,32 @@ async function openInSystemTerminal(script: string): Promise<void> {
   }
 }
 
+/** A plugin service's login, resolved by the Host: the program's absolute path on PATH, its arguments and the service's home. */
+export interface AppServiceLogin {
+  pluginId: string
+  serviceId: string
+  title: string
+  path: string
+  args: readonly string[]
+  home: string
+}
+
+const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+
+/** The script for a service's login: the resolved program by its absolute path, with the service's own `HOME`. */
+function serviceLoginScript(login: AppServiceLogin, inLatch: boolean): string {
+  const lines = ['#!/bin/sh', 'rm -f -- "$0"', `HOME=${quote(login.home)} ${[login.path, ...login.args].map(quote).join(' ')}`]
+  if (!inLatch) lines.push(`printf '\\n%s\\n' ${quote('完成后回到 Latch。这个窗口可以关闭。')}`)
+  return `${lines.join('\n')}\n`
+}
+
 export interface AgentLoginRoutes extends RouteModule {
+  /** `POST /harnesses/:id/login-terminal`, or a plugin service's login a page asked for (routes/apps.ts). */
+  openLogin(
+    caller: DeviceCaller,
+    target: { harness: string; method?: string } | { service: AppServiceLogin },
+    terminal?: { sessionId?: string | undefined; cols: number; rows: number },
+  ): Promise<HarnessLoginTerminalResponse>
   /** A test start ran the program and read its login; a remembered answer that differs, or one still being read, is older. */
   probed(id: string, status: HarnessLoginStatus): void
   /** Login evidence already read by the Host, without running the agent again. */
@@ -98,7 +123,89 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
     stopping.abort()
   })
   const opensHere = deps.openTerminal !== undefined || process.platform === 'darwin'
+
+  /**
+   * Runs a login command for a person on this computer: in a Latch terminal when `terminal` is given (a device that may
+   * open one), else in the system's terminal app. On record first; when the audit cannot be written, nothing runs. A
+   * Harness's command comes from its definition; a plugin service's is the program found on PATH for the name its
+   * reviewed declaration gives, run by that absolute path with the service's own `HOME`.
+   */
+  async function openLogin(
+    caller: DeviceCaller,
+    target: { harness: string; method?: string } | { service: AppServiceLogin },
+    terminal: z.infer<typeof terminalBody>['terminal'],
+  ): Promise<HarnessLoginTerminalResponse> {
+    context.requireLocal(caller)
+    context.requireScope(caller, 'run')
+    // A Latch terminal is a shell of this account, which reads whatever the account can: the devices that may open one.
+    const mayUseTerminal = () => {
+      context.recheck(caller, 'run')
+      if (context.devices.get(caller.device.id)?.dataScope !== 'all')
+        throw new AppError(403, 'terminal-scope', '这台设备的数据范围不包括终端')
+    }
+    if (terminal) mayUseTerminal()
+    let id: string
+    let name: string
+    let script: string | undefined
+    let detail: { agentId: string; source?: 'harness' | 'service' }
+    if ('harness' in target) {
+      id = target.harness
+      const record = deps.record(id, caller)
+      name = record?.name ?? id
+      script = record && loginTerminalScript(record, target.method, terminal ? { inLatch: true } : {})
+      if (!script) throw new AppError(404, 'harness-no-login', 'Latch 不知道这个 Harness 的登录命令。')
+      detail = { agentId: id, ...(target.method !== undefined ? { source: 'harness' as const } : {}) }
+    } else {
+      const login = target.service
+      id = `${login.pluginId}:${login.serviceId}`
+      name = login.title
+      script = serviceLoginScript(login, terminal !== undefined)
+      detail = { agentId: id, source: 'service' }
+    }
+    await context.audit.append({ action: 'agent.login.opened', actor: context.actorOf(caller), target: id, stepup: 'none', detail })
+    context.recheck(caller, 'run')
+    if (terminal) {
+      const terminals = deps.terminals
+      if (!terminals) throw new AppError(503, 'terminal-unavailable', '终端组件不可用，请重新构建 Latch')
+      // The shell is handed a path, never the command: nothing of the script is parsed by the person's own shell.
+      const file = await writeLoginScript(script, PLAIN_PATH.test(tmpdir()) ? tmpdir() : '/tmp')
+      const discard = () => {
+        void rm(file, { force: true })
+      }
+      const opened = await terminals
+        .create(
+          terminal.sessionId ?? HARNESS_LOGIN_SESSION,
+          { listener: caller.connection.listener, deviceId: caller.device.id },
+          { cols: terminal.cols, rows: terminal.rows },
+          mayUseTerminal,
+          {
+            command: `exec /bin/sh ${file}`,
+            login: { harnessId: id, name },
+            // However it ended, what was known before is what the person just set out to change.
+            onEnd() {
+              discard()
+              forget(id)
+            },
+          },
+        )
+        .catch((error: unknown) => {
+          discard()
+          throw error
+        })
+      forget(id)
+      return { opened: true, terminal: opened }
+    }
+    await (deps.openTerminal ?? openInSystemTerminal)(script).catch((error: unknown) => {
+      context.log(`打开终端失败：${error instanceof Error ? error.message : String(error)}`)
+      throw new AppError(502, 'terminal-open-failed', '没有打开终端。请自己在终端里运行这条命令。')
+    })
+    // What was known before is what the person is now changing.
+    forget(id)
+    return { opened: true }
+  }
+
   return {
+    openLogin,
     reported(id) {
       const pushed = deps.login(id)?.reported
       const cached = known.get(id)
@@ -141,63 +248,7 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
         context.requireLocal(caller)
         context.requireScope(caller, 'run')
         const { method, terminal } = terminalBody.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
-        // A Latch terminal is a shell of this account, which reads whatever the account can: the devices that may open one.
-        const mayUseTerminal = () => {
-          context.recheck(caller, 'run')
-          if (context.devices.get(caller.device.id)?.dataScope !== 'all')
-            throw new AppError(403, 'terminal-scope', '这台设备的数据范围不包括终端')
-        }
-        if (terminal) mayUseTerminal()
-        const record = deps.record(id, caller)
-        const script = record && loginTerminalScript(record, method, terminal ? { inLatch: true } : {})
-        if (!script) throw new AppError(404, 'harness-no-login', 'Latch 不知道这个 Harness 的登录命令。')
-        await context.audit.append({
-          action: 'agent.login.opened',
-          actor: context.actorOf(caller),
-          target: id,
-          stepup: 'none',
-          detail: { agentId: id, ...(method !== undefined ? { source: 'harness' as const } : {}) },
-        })
-        context.recheck(caller, 'run')
-        if (terminal) {
-          const terminals = deps.terminals
-          if (!terminals) throw new AppError(503, 'terminal-unavailable', '终端组件不可用，请重新构建 Latch')
-          // The shell is handed a path, never the command: nothing of the script is parsed by the person's own shell.
-          const file = await writeLoginScript(script, PLAIN_PATH.test(tmpdir()) ? tmpdir() : '/tmp')
-          const discard = () => {
-            void rm(file, { force: true })
-          }
-          const opened = await terminals
-            .create(
-              terminal.sessionId ?? HARNESS_LOGIN_SESSION,
-              { listener: caller.connection.listener, deviceId: caller.device.id },
-              { cols: terminal.cols, rows: terminal.rows },
-              mayUseTerminal,
-              {
-                command: `exec /bin/sh ${file}`,
-                login: { harnessId: id, name: record.name },
-                // However it ended, what was known before is what the person just set out to change.
-                onEnd() {
-                  discard()
-                  forget(id)
-                },
-              },
-            )
-            .catch((error: unknown) => {
-              discard()
-              throw error
-            })
-          forget(id)
-          json(res, { opened: true, terminal: opened } satisfies HarnessLoginTerminalResponse)
-          return true
-        }
-        await (deps.openTerminal ?? openInSystemTerminal)(script).catch((error: unknown) => {
-          context.log(`打开终端失败：${error instanceof Error ? error.message : String(error)}`)
-          throw new AppError(502, 'terminal-open-failed', '没有打开终端。请自己在终端里运行这条命令。')
-        })
-        // What was known before is what the person is now changing.
-        forget(id)
-        json(res, { opened: true })
+        json(res, await openLogin(caller, { harness: id, ...(method !== undefined ? { method } : {}) }, terminal))
         return true
       }
       context.requireScope(caller, 'run')

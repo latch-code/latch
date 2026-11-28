@@ -50,6 +50,10 @@ const COPY = defineCopy(
     taskContinue: '向应用开始的会话发送消息',
     taskReadOwn: '读取应用开始的会话的最后一条回复和结束状态',
     storage: '读写应用数据',
+    methods: '调用插件自己的方法',
+    settingsRead: '查看插件的选项与状态',
+    settingsWrite: '修改插件的普通选项、重启服务、打开登录',
+    links: '点击后打开网页',
     scopes: { plugin: '插件', project: '项目', session: '会话' },
     noCapabilities: '未声明工作台能力',
     added: '较已安装版本新增或放宽',
@@ -129,6 +133,10 @@ const COPY = defineCopy(
     taskContinue: 'Send input to sessions started by this app',
     taskReadOwn: 'Read the last reply and end state of sessions started by this app',
     storage: 'Read and write app data',
+    methods: 'Call the plugin’s own methods',
+    settingsRead: 'See the plugin’s options and status',
+    settingsWrite: 'Change the plugin’s ordinary options, restart services, open logins',
+    links: 'Open web pages after a click',
     scopes: { plugin: 'plugin', project: 'project', session: 'session' },
     noCapabilities: 'No declared workbench capabilities',
     added: 'Added or expanded from the installed version',
@@ -194,6 +202,13 @@ function capabilityLines(capabilities: AppCapabilities): string[] {
     ...(capabilities['tasks.continue'] ? [COPY.taskContinue] : []),
     ...(capabilities['tasks.readOwn'] ? [COPY.taskReadOwn] : []),
     ...(capabilities.storage?.length ? [COPY.storage + ' · ' + listText(capabilities.storage.map(scope => COPY.scopes[scope]))] : []),
+    ...(capabilities['plugin.methods']?.length ? [COPY.methods + ' · ' + listText(capabilities['plugin.methods'])] : []),
+    ...(capabilities['plugin.settings'] === 'write'
+      ? [COPY.settingsWrite]
+      : capabilities['plugin.settings'] === 'read'
+        ? [COPY.settingsRead]
+        : []),
+    ...(capabilities.links?.length ? [COPY.links + ' · ' + listText(capabilities.links)] : []),
   ]
 }
 
@@ -255,6 +270,11 @@ function validCapabilities(value: unknown): boolean {
         return record(capability) && (capability.projects === 'any' || strings(capability.projects))
       case 'storage':
         return Array.isArray(capability) && capability.every(scope => scope === 'plugin' || scope === 'project' || scope === 'session')
+      case 'plugin.methods':
+      case 'links':
+        return strings(capability)
+      case 'plugin.settings':
+        return capability === 'read' || capability === 'write'
       default:
         return false
     }
@@ -367,6 +387,10 @@ const declarationFindings = new Set([
   'reads-sessions',
   'reads-own-replies',
   'writes-storage',
+  'calls-plugin-methods',
+  'reads-plugin-settings',
+  'changes-plugin-settings',
+  'opens-links',
 ])
 
 export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview; extra?: ReactNode }) {

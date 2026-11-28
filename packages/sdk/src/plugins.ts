@@ -194,10 +194,37 @@ export interface ModelServiceOffer {
  * person's permissions: not a sandbox. Also declared as `harnesses` in latch-plugin.json.
  */
 export type HarnessOffer = PluginHarnessOffer
+/**
+ * A method of the plugin's Host module that its own pages call (`latch.plugin.call(name, input)`), when a page's
+ * `plugin.methods` lists the name and the person approved that. The Host checks the page, the device's scope for
+ * `access` and, with `local`, that the call comes from this computer; `run` and `admin` calls are audited first.
+ */
+export interface PluginMethodDefinition {
+  /** `^[a-z][a-zA-Z0-9_.-]{0,63}$`, unique within the plugin. */
+  name: string
+  /** The device scope a call needs. Default `admin`. */
+  access?: 'view' | 'run' | 'admin'
+  /** Only from this computer (`host.sock`). Default true. */
+  local?: boolean
+  /** Default 30000, at most 120000; then `signal` aborts and the page gets `timeout`. */
+  timeoutMs?: number
+  /**
+   * `input` is the page's JSON value (at most 64 KiB); the result must be JSON (at most 256 KiB). A thrown `Error`'s
+   * message, masked and cut to 500 characters, is what the page reads; never put a secret in it.
+   */
+  run(input: unknown, context: PluginMethodContext): unknown
+}
+export interface PluginMethodContext {
+  signal: AbortSignal
+  /** The call came from this computer (`host.sock`). */
+  local: boolean
+}
 export interface PluginContext {
   registerProvider(provider: ModelProvider): void
   registerModelService(offer: ModelServiceOffer): void
   registerHarnessOffer(offer: HarnessOffer): void
+  /** A Host method for this plugin's pages; registered per activation and gone with it. */
+  registerMethod(method: PluginMethodDefinition): void
   registerTool(tool: ToolDefinition): void
   registerHarness(driver: HarnessDriver): void
   registerTransport(driver: TransportDriver): void

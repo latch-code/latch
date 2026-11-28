@@ -79,7 +79,9 @@ public struct PhoneAppEntry: Equatable, Sendable, Identifiable {
 public enum PhoneApps {
     public static func listed(_ snapshot: NativeJSON) -> [PhoneAppEntry] {
         snapshot["apps"].array.compactMap { page in
-            guard page["status"].string != "disabled", let pluginId = page["pluginId"].string, let appId = page["appId"].string else { return nil }
+            // A plugin's settings page (`placement: settings`) belongs to 设置 › 插件, which this app does not show.
+            guard page["status"].string != "disabled", page["placement"].string != "settings",
+                let pluginId = page["pluginId"].string, let appId = page["appId"].string else { return nil }
             return PhoneAppEntry(pluginId: pluginId, appId: appId, title: page["title"].string ?? appId,
                 plugin: "插件 · " + (page["pluginName"].string ?? pluginId), icon: page["icon"].string)
         }

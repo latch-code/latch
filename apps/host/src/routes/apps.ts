@@ -1,19 +1,27 @@
 import { createHash } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
-import type {
-  AppCapabilities,
-  AppDataEvent,
-  AppLastReply,
-  AppLookup,
-  AppManifestEntry,
-  AppSummary,
-  HostFeatures,
-  ModelRef,
-  TaskDetail,
+import {
+  APP_FAILURE_MESSAGE_CHARS,
+  APP_METHOD_NAME,
+  isLocalListener,
+  type AppCapabilities,
+  type AppDataEvent,
+  type AppLastReply,
+  type AppLookup,
+  type AppManifestEntry,
+  type AppPluginSettings,
+  type AppPluginStatus,
+  type AppSummary,
+  type HostFeatures,
+  type ModelRef,
+  type PluginSettingsView,
+  type TaskDetail,
 } from '@latch/protocol'
 import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
-import { withinApproved } from '../app-capabilities.ts'
+import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch/core/node-kit'
+import { settingsAllow, withinApproved } from '../app-capabilities.ts'
+import type { AgentLoginRoutes, AppServiceLogin } from './agent-login.ts'
 import { DOCUMENT_BYTES, PLUGIN_BYTES, scopeKind, scopeSchema, keySchema, type AppDataStore, type DataOwner } from '../app-data.ts'
 import type { AppDiagnostics } from '../app-diagnostics.ts'
 import { json, jsonBody, KIB, safeDecode } from '../http-util.ts'
@@ -28,6 +36,13 @@ export const APP_DIAGNOSTICS_PER_MINUTE = 20
 export const APP_WRITES_PER_MINUTE = 60
 /** The longest reply text a page reads back. */
 export const LAST_REPLY_BYTES = 64 * KIB
+/** Calls of the plugin's own Host methods per page, per device, per minute, by the method's access. */
+export const APP_VIEW_CALLS_PER_MINUTE = 120
+export const APP_WRITE_CALLS_PER_MINUTE = 30
+/** Calls of one plugin's methods running at once, from all its pages and devices. */
+export const APP_METHOD_CONCURRENCY = 8
+export const METHOD_INPUT_BYTES = 64 * KIB
+export const METHOD_RESULT_BYTES = 256 * KIB
 const MINUTE = 60_000
 
 const hex = z.string().regex(/^[a-f0-9]{64}$/u)
@@ -61,6 +76,22 @@ const migrateSchema = z.strictObject({
   fromGeneration: z.number().int().min(1),
   toVersion: z.number().int().min(1),
   documents: z.array(z.strictObject({ scope: scopeSchema, key: keySchema, value: z.unknown() })).max(2000),
+})
+const callSchema = z.strictObject({ via: viaSchema, input: z.unknown() })
+const settingsSchema = z.strictObject({
+  via: viaSchema,
+  requestId: uuid,
+  baseRevision: hex,
+  values: z.record(z.string().max(64), z.union([z.string().max(8192), z.number(), z.boolean(), z.null()])),
+})
+const restartSchema = z.strictObject({ via: viaSchema, requestId: uuid })
+const loginSchema = z.strictObject({
+  via: viaSchema,
+  target: z.union([
+    z.strictObject({ harness: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u) }),
+    z.strictObject({ service: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u) }),
+  ]),
+  terminal: z.strictObject({ cols: z.number().int().min(10).max(500), rows: z.number().int().min(4).max(300) }).optional(),
 })
 const diagnosticSchema = z.strictObject({
   via: viaSchema,
@@ -108,6 +139,23 @@ export interface AppRouteDeps {
   pageSession(caller: DeviceCaller, sessionId: string, write?: boolean): Promise<void>
   /** Sends `app.data` to the streams whose device may read that scope; `restricted`: only to devices with all data. */
   broadcast(event: Omit<AppDataEvent, 'type' | 'instanceId'>, restricted?: boolean): void
+  /** The plugin's own options, status, services and login, for its pages; absent, those calls answer 404. */
+  plugin?: AppPluginDeps
+}
+
+/** What a page reaches of its own plugin, through the routes a person's own settings use. */
+export interface AppPluginDeps {
+  describeSettings(pluginId: string): PluginSettingsView
+  /** `PUT /plugins/:id/settings` with the body's `{ requestId, baseRevision, values }`. */
+  updateSettings(caller: DeviceCaller, pluginId: string, body: unknown, res?: ServerResponse): Promise<PluginSettingsView>
+  status(pluginId: string): Promise<AppPluginStatus>
+  /** `POST /plugins/:id/services/:sid/restart`. */
+  restartService(caller: DeviceCaller, pluginId: string, serviceId: string, requestId: string): Promise<void>
+  /** The Harness definition the person added from this plugin's offer, by agent ID. */
+  offerAgent(pluginId: string, offerId: string): string | undefined
+  /** A running service's declared login with its program found on PATH; `missing` when the program is not found. */
+  serviceLogin(pluginId: string, serviceId: string): Promise<AppServiceLogin | 'missing' | undefined>
+  openLogin: AgentLoginRoutes['openLogin']
 }
 
 export interface AppRoutes extends RouteModule {
@@ -175,6 +223,11 @@ const MODULE = new RegExp(`^/link/api/app-modules/${PLUGIN}/${PLUGIN}/([a-f0-9]{
 const DATA = new RegExp(`^/link/api/apps/${PLUGIN}/data(?:/([^/]+)(?:/([^/]+))?)?$`, 'u')
 const DIAGNOSTICS = new RegExp(`^/link/api/apps/${PLUGIN}/diagnostics$`, 'u')
 const PAGE = new RegExp(`^/link/api/apps/${PLUGIN}/pages/${PLUGIN}/(lookup|sessions)/([^/]+)(/last-reply)?$`, 'u')
+/** The page's own plugin: a Host method, its options, its status, a service restart, a login. */
+const OWN = new RegExp(
+  `^/link/api/apps/${PLUGIN}/pages/${PLUGIN}/(?:methods/([^/]+)|(settings|status|login)|services/${PLUGIN}/restart)$`,
+  'u',
+)
 
 /**
  * Plugin pages reach the Host through these routes and `via` on task starts and input. The Host trusts only its own
@@ -247,6 +300,200 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
       refuse(page.pluginId, page.appId, caller.device.id, `storage:${scopeKind(scope)}`)
     if (scopeKind(scope) === 'session') await deps.pageSession(caller, scope.slice('session:'.length), write)
     context.recheck(caller, write ? 'run' : 'view')
+  }
+
+  const viewCalls = new Window(APP_VIEW_CALLS_PER_MINUTE, context.now)
+  const writeCalls = new Window(APP_WRITE_CALLS_PER_MINUTE, context.now)
+  /** Method calls still running per plugin, counted until each really settles, including one answered as timed out. */
+  const running = new Map<string, number>()
+  /** Every call still running: the Host stopping aborts them and waits for them to settle (bounded by the lifecycle). */
+  const calls = new Set<{ controller: AbortController; settled: Promise<unknown> }>()
+  context.lifecycle.on('hostStopping', async () => {
+    for (const item of calls) item.controller.abort()
+    await Promise.all([...calls].map(item => item.settled))
+  })
+
+  /** A page's call of its plugin's Host method `name` (docs/APP-PAGES.md#插件自己的方法). */
+  async function callMethod(caller: DeviceCaller, page: Gate, name: string, input: unknown, res: ServerResponse): Promise<void> {
+    if (!page.app.capabilities['plugin.methods']!.includes(name))
+      refuse(page.pluginId, page.appId, caller.device.id, `plugin.methods:${name}`)
+    const probe = context.plugins.acquireMethod(page.pluginId, name)
+    if (!probe) throw new AppError(404, 'plugin-method-not-found', '插件没有提供这个方法。')
+    let lease: typeof probe | undefined = probe
+    try {
+      const { access, local: localOnly, timeoutMs } = probe.method
+      context.requireScope(caller, access)
+      const local = isLocalListener(caller.connection.listener)
+      if (localOnly) context.requireLocal(caller)
+      if (Buffer.byteLength(JSON.stringify(input ?? null)) > METHOD_INPUT_BYTES)
+        throw new AppError(413, 'plugin-method-input-too-large', '输入超过 64 KiB。')
+      const window = access === 'view' ? viewCalls : writeCalls
+      if (!window.take(`${page.pluginId}/${page.appId}\n${caller.device.id}`))
+        throw new AppError(429, 'app-rate-limited', '这个页面调用太频繁，请稍后再试。', { retryAfter: 60 })
+      if ((running.get(page.pluginId) ?? 0) >= APP_METHOD_CONCURRENCY)
+        throw new AppError(429, 'plugin-method-busy', '这个插件同时进行的调用太多，请稍后再试。', { retryAfter: 1 })
+      // On record before it runs; a run or admin call whose record cannot be written does not run.
+      if (access !== 'view')
+        await context.audited({
+          action: 'plugin.method.called',
+          actor: context.actorOf(caller),
+          target: page.pluginId,
+          detail: { pluginId: page.pluginId, appId: page.appId, method: name, local },
+        })
+      context.recheck(caller, access)
+      running.set(page.pluginId, (running.get(page.pluginId) ?? 0) + 1)
+      const held = lease
+      lease = undefined
+      const controller = new AbortController()
+      let settled: Promise<unknown>
+      try {
+        settled = Promise.resolve(held.method.run(structuredClone(input ?? null), { signal: controller.signal, local }))
+      } catch (error) {
+        settled = Promise.reject(error)
+      }
+      // The generation and the slot are held until the method really settles, not when the page is answered.
+      const item = {
+        controller,
+        settled: settled
+          .catch(() => {})
+          .finally(() => {
+            calls.delete(item)
+            held.release()
+            const left = (running.get(page.pluginId) ?? 1) - 1
+            if (left > 0) running.set(page.pluginId, left)
+            else running.delete(page.pluginId)
+          }),
+      }
+      calls.add(item)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const outcome = await Promise.race([
+        settled.then(
+          value => ({ kind: 'value' as const, value }),
+          (error: unknown) => ({ kind: 'error' as const, error }),
+        ),
+        new Promise<{ kind: 'timeout' }>(resolve => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs)
+        }),
+      ])
+      clearTimeout(timer)
+      if (outcome.kind === 'timeout') {
+        controller.abort()
+        throw new AppError(504, 'plugin-method-timeout', '插件方法没有按时完成。')
+      }
+      if (outcome.kind === 'error') {
+        const raw = outcome.error instanceof Error ? outcome.error.message : ''
+        throw new AppError(422, 'plugin-method-failed', redactKnownSecrets(String(raw)).slice(0, APP_FAILURE_MESSAGE_CHARS))
+      }
+      let text: string | undefined
+      try {
+        text = JSON.stringify(outcome.value ?? null)
+      } catch {
+        throw new AppError(502, 'plugin-method-result-invalid', '插件方法的结果不是 JSON。')
+      }
+      if (Buffer.byteLength(text) > METHOD_RESULT_BYTES)
+        throw new AppError(502, 'plugin-method-result-too-large', '插件方法的结果超过 256 KiB。')
+      context.recheck(caller, access)
+      json(res, { result: JSON.parse(text) as unknown })
+    } finally {
+      lease?.release()
+    }
+  }
+
+  /** The page's own plugin; `plugin.settings` at `level`, then the device's own scope as the person's routes ask it. */
+  async function own(
+    caller: DeviceCaller,
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    method: string,
+    match: [string, string, string, string?, string?, string?],
+  ): Promise<void> {
+    const [, pluginId, appId, methodName, kind, serviceId] = match
+    if (methodName !== undefined) {
+      if (method !== 'POST') throw new AppError(404, 'not-found', '接口不存在。')
+      const name = safeDecode(methodName)
+      if (!APP_METHOD_NAME.test(name)) throw new AppError(400, 'invalid-input', '方法名无效。')
+      const input = callSchema.parse(await jsonBody(req, METHOD_INPUT_BYTES + 4 * KIB))
+      const page = gate(caller, input.via, 'plugin.methods', pluginId)
+      if (input.via.app !== `${pluginId}/${appId}`) throw new AppError(400, 'invalid-input', '页面与插件不一致。')
+      await callMethod(caller, page, name, input.input, res)
+      return
+    }
+    const plugin = deps.plugin
+    if (!plugin) throw new AppError(404, 'not-found', '接口不存在。')
+    const pageOf = async (level: 'read' | 'write'): Promise<{ page: Gate; body?: unknown }> => {
+      const body = method === 'GET' ? undefined : await jsonBody(req, 64 * KIB)
+      const via = method === 'GET' ? viaFromQuery(url, pluginId, appId) : viaSchema.parse((body as { via?: unknown } | null)?.via)
+      if (via.app !== `${pluginId}/${appId}`) throw new AppError(400, 'invalid-input', '页面与插件不一致。')
+      const page = gate(caller, via, 'plugin.settings', pluginId)
+      if (!settingsAllow(page.app.capabilities, level)) refuse(pluginId, appId, caller.device.id, `plugin.settings:${level}`)
+      return { page, body }
+    }
+    if (kind === 'settings' && method === 'GET') {
+      await pageOf('read')
+      context.requireScope(caller, 'admin')
+      const { pluginId: _omitted, ...view } = plugin.describeSettings(pluginId)
+      json(res, view satisfies AppPluginSettings)
+      return
+    }
+    if (kind === 'settings' && method === 'PUT') {
+      const { body } = await pageOf('write')
+      const input = settingsSchema.parse(body)
+      context.requireScope(caller, 'admin')
+      // Only this plugin's ordinary options: a secret or a path is Latch's own editor's, on this computer.
+      const types = new Map(plugin.describeSettings(pluginId).fields.map(field => [field.key, field.type]))
+      for (const key of Object.keys(input.values)) {
+        const type = types.get(key)
+        if (type === undefined || type === 'secret' || type === 'path')
+          throw new AppError(400, 'invalid-input', '页面只能修改插件的普通选项。')
+      }
+      const { pluginId: _omitted, ...view } = await plugin.updateSettings(
+        caller,
+        pluginId,
+        { requestId: input.requestId, baseRevision: input.baseRevision, values: input.values },
+        res,
+      )
+      json(res, view satisfies AppPluginSettings)
+      return
+    }
+    if (kind === 'status' && method === 'GET') {
+      await pageOf('read')
+      context.requireScope(caller, 'admin')
+      // Reading the status probes the plugin's services: the same budget as the page's view calls.
+      if (!viewCalls.take(`${pluginId}/${appId}\n${caller.device.id}`))
+        throw new AppError(429, 'app-rate-limited', '这个页面调用太频繁，请稍后再试。', { retryAfter: 60 })
+      const status = await plugin.status(pluginId)
+      context.recheck(caller, 'admin')
+      json(res, status)
+      return
+    }
+    if (serviceId !== undefined && method === 'POST') {
+      const { body } = await pageOf('write')
+      const input = restartSchema.parse(body)
+      await plugin.restartService(caller, pluginId, safeDecode(serviceId), input.requestId)
+      json(res, { restarted: true })
+      return
+    }
+    if (kind === 'login' && method === 'POST') {
+      const { body } = await pageOf('write')
+      const input = loginSchema.parse(body)
+      context.requireLocal(caller)
+      context.requireScope(caller, 'run')
+      let opened
+      if ('harness' in input.target) {
+        const agentId = plugin.offerAgent(pluginId, input.target.harness)
+        if (!agentId) throw new AppError(404, 'plugin-login-not-found', '还没有添加这个插件提供的 Harness。')
+        opened = await plugin.openLogin(caller, { harness: agentId }, input.terminal)
+      } else {
+        const login = await plugin.serviceLogin(pluginId, input.target.service)
+        if (!login) throw new AppError(404, 'plugin-login-not-found', '这项服务没有登录命令。')
+        if (login === 'missing') throw new AppError(409, 'plugin-login-missing', '这台电脑上找不到这项服务的登录程序。')
+        opened = await plugin.openLogin(caller, { service: login }, input.terminal)
+      }
+      json(res, opened)
+      return
+    }
+    throw new AppError(404, 'not-found', '接口不存在。')
   }
 
   context.lifecycle.on('sessionDeleted', async ({ sessionId }) => {
@@ -367,6 +614,7 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
             version: bundle.manifest.version,
             revision: record.appliedRevision,
             capabilities: structuredClone(app.capabilities),
+            ...(app.placement ? { placement: app.placement } : {}),
             dataVersion: app.dataVersion,
             status,
             ...(built ? { bundleHash: built.hash } : {}),
@@ -414,6 +662,11 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
       if (!path.startsWith(ROOT)) return false
       context.requireScope(caller, 'view')
       const url = requestUrl(req.url)
+      const ownMatch = OWN.exec(path)
+      if (ownMatch) {
+        await own(caller, req, res, url, method, ownMatch as unknown as [string, string, string, string?, string?, string?])
+        return true
+      }
       const pageMatch = PAGE.exec(path)
       if (pageMatch) {
         const [, pluginId, appId, kind, id, lastReply] = pageMatch as unknown as [string, string, string, string, string, string?]

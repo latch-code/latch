@@ -54,6 +54,13 @@ function newCapabilities(wanted: AppCapabilities, previous: AppCapabilities | un
   }
   const storage = wanted.storage?.filter(scope => !previous?.storage?.includes(scope))
   if (storage?.length) added.storage = storage
+  const methods = wanted['plugin.methods']?.filter(name => !previous?.['plugin.methods']?.includes(name))
+  if (methods?.length) added['plugin.methods'] = methods
+  const settings = wanted['plugin.settings']
+  if (settings && previous?.['plugin.settings'] !== 'write' && previous?.['plugin.settings'] !== settings)
+    added['plugin.settings'] = settings
+  const links = wanted.links?.filter(link => !previous?.links?.includes(link))
+  if (links?.length) added.links = links
   return added
 }
 
@@ -131,12 +138,22 @@ export function reviewPluginPackage(
     ['reads-sessions', 'tasks.read'],
     ['reads-own-replies', 'tasks.readOwn'],
     ['writes-storage', 'storage'],
+    ['calls-plugin-methods', 'plugin.methods'],
+    ['opens-links', 'links'],
   ] as const
   for (const [kind, cap] of scopeFindings)
     add(
       kind,
       (manifest.apps ?? []).filter(app => app.capabilities[cap]).map(app => app.entry),
     )
+  add(
+    'reads-plugin-settings',
+    (manifest.apps ?? []).filter(app => app.capabilities['plugin.settings'] === 'read').map(app => app.entry),
+  )
+  add(
+    'changes-plugin-settings',
+    (manifest.apps ?? []).filter(app => app.capabilities['plugin.settings'] === 'write').map(app => app.entry),
+  )
 
   const old = installed?.appliedBundle && installed.appliedRevision !== revision ? checkedPluginBundle(installed.appliedBundle) : undefined
   const oldSource = old && installed ? pluginReviewSource(installed, old.revision) : undefined

@@ -6,6 +6,7 @@ import { NOTICE_COPY } from '../core/securityCopy.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { Loading, SettingsGroup, SettingsRow } from './common.tsx'
+import { onPluginSettingsSaved, pluginSettingsSaved } from './pluginSettingsChanges.ts'
 
 const COPY = defineCopy(
   {
@@ -76,7 +77,20 @@ function changes(view: PluginSettingsView, draft: Draft): Record<string, PluginS
  * The settings a plugin declares, under its page in 设置 › 插件. Secrets and paths are written only on this Mac; a secret
  * shows only whether it is set. A save whose result is unknown keeps its request ID, so saving again is the same request.
  */
-export function PluginSettingsGroup({ pluginId, local, disabled }: { pluginId: string; local: boolean; disabled: boolean }) {
+export function PluginSettingsGroup({
+  pluginId,
+  local,
+  disabled,
+  only,
+  onSaved,
+}: {
+  pluginId: string
+  local: boolean
+  disabled: boolean
+  /** Just this field, in the editor a plugin page opens (`plugin.settings.edit`). */
+  only?: string
+  onSaved?: () => void
+}) {
   useLocale()
   const [view, setView] = useState<PluginSettingsView | null>(null)
   const [draft, setDraft] = useState<Draft>({})
@@ -102,6 +116,14 @@ export function PluginSettingsGroup({ pluginId, local, disabled }: { pluginId: s
     pending.current = null
     void load()
   }, [load])
+  // Saved elsewhere in this shell (the plugin's own page, its editor): read again, keeping what is being typed.
+  useEffect(
+    () =>
+      onPluginSettingsSaved(id => {
+        if (id === pluginId) void load()
+      }),
+    [pluginId, load],
+  )
 
   if (!view) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading label={COPY.loading} />
   if (view.fields.length === 0) return null
@@ -132,6 +154,8 @@ export function PluginSettingsGroup({ pluginId, local, disabled }: { pluginId: s
       setDraft({})
       setEditing(new Set())
       setSaved(true)
+      pluginSettingsSaved(pluginId)
+      onSaved?.()
     } catch (cause) {
       if (!isUncertain(cause)) pending.current = null
       setError(isUncertain(cause) ? `${errorMessage(cause)} ${COPY.retry}` : errorMessage(cause))
@@ -146,9 +170,10 @@ export function PluginSettingsGroup({ pluginId, local, disabled }: { pluginId: s
   const hint = (field: PluginSettingField) =>
     localOnly(field) && !local ? COPY.onThisMac : field.description ? <VisibleText text={field.description} /> : undefined
 
+  const fields = only === undefined ? view.fields : view.fields.filter(field => field.key === only)
   return (
-    <SettingsGroup title={COPY.title}>
-      {view.fields.map(field => {
+    <SettingsGroup {...(only === undefined ? { title: COPY.title } : {})}>
+      {fields.map(field => {
         const value = Object.hasOwn(draft, field.key) ? draft[field.key] : shown(view, field)
         if (field.type === 'boolean')
           return (

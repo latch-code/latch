@@ -97,6 +97,16 @@ export const HOST_ACTIONS = {
   }),
   /** A person chose another loopback port for a service (换端口), before it is used. */
   'plugin.service.port-changed': z.strictObject({ pluginId: pageId, serviceId: pageId, port: z.number().int().min(1).max(65_535) }),
+  /**
+   * A page called its plugin's own Host method that needs `run` or `admin`, before the method runs: which page and
+   * method, and whether the call came from this computer. Never the input or the result.
+   */
+  'plugin.method.called': z.strictObject({
+    pluginId: pageId,
+    appId: pageId,
+    method: z.string().regex(/^[a-z][a-zA-Z0-9_.-]{0,63}$/u),
+    local: z.boolean(),
+  }),
   /** A page draft built with the Host's fixed tools: the result and the bundles' hashes, never the source. */
   'plugin.package.build': z.strictObject({
     revision: hex64,

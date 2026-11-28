@@ -47,7 +47,7 @@ import { readPreferences, setPreference, switchWorkView, toggleWorkView, usePref
 import { openItemPage, type WorkItemSessionTarget } from '../board/itemPage.ts'
 import { useProposalWrites } from '../board/proposals.ts'
 import { shortcutMatches, shortcutWorksOnPage, workbenchShortcut, type TerminalPaneAction } from '../workbenchShortcuts.ts'
-import { frameShortcutAllowed } from '../plugin-pages/model.ts'
+import { frameShortcutAllowed, listedApps } from '../plugin-pages/model.ts'
 import { isMarketplaceLink, marketplaceAvailable, marketplaceUrl, type MarketplaceTab } from '../plugin-marketplace/route.ts'
 import { conversationShown } from '../composer/useArmed.ts'
 import {
@@ -486,7 +486,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     settingsSections(snapshot, access),
     phone,
     snapshot.catalog?.features?.customAgents === true,
-    snapshot.apps?.some(page => page.status !== 'disabled') === true,
+    listedApps(snapshot).length > 0,
   )
   /** The delegation this device sent from 我的 Agent and has no answer for; kept apart from the new session's draft. */
   const delegation = useDelegation(snapshot, refresh, text => {

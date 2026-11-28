@@ -1391,6 +1391,7 @@ function guardDataDir(plugin: HarnessPlugin, dataDir: string, workspace: string)
         registerTransport: driver => ctx.registerTransport(driver),
         registerModelService: offer => ctx.registerModelService(offer),
         registerHarnessOffer: offer => ctx.registerHarnessOffer(offer),
+        registerMethod: method => ctx.registerMethod(method),
         registerUiPanel: panel => ctx.registerUiPanel(panel),
         registerClientPanel: panel => ctx.registerClientPanel(panel),
         registerSkill: skill => ctx.registerSkill(skill),
@@ -4256,6 +4257,51 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           : {}),
       },
       pluginServices: { services: pluginServices },
+      pluginPages: {
+        // What a page of the plugin may read about itself: states and names only, no port, path, command or address.
+        async status(id) {
+          await offerStates.refresh().catch(() => {})
+          const agents = config.settings().agents
+          return {
+            services: (pluginServices.views(id, false) ?? []).map(view => ({
+              id: view.id,
+              title: view.title,
+              state: view.state,
+              restarts: view.restarts,
+              ...(view.error ? { error: view.error } : {}),
+            })),
+            modelOffers: offerStates
+              .list()
+              .filter(({ item }) => item.pluginId === id)
+              .map(({ item, reading }) => ({
+                id: item.offer.id,
+                name: item.offer.name,
+                kind: item.offer.kind,
+                state: reading?.state ?? 'stopped',
+                added: effectiveProviders().some(record => record.offer?.pluginId === id && record.offer.id === item.offer.id),
+              })),
+            harnessOffers: registry
+              .harnessOffers()
+              .filter(item => item.enabled && item.pluginId === id)
+              .map(({ offer }) => ({
+                id: offer.id,
+                name: offer.name,
+                found: resolveCommand(offer.command) !== undefined,
+                added: agents.some(agent => agent.offer?.pluginId === id && agent.offer.id === offer.id),
+              })),
+          }
+        },
+        offerAgent: (pluginId, offerId) =>
+          config.settings().agents.find(agent => agent.offer?.pluginId === pluginId && agent.offer.id === offerId)?.id,
+        async serviceLogin(pluginId, serviceId) {
+          const login = await pluginServices.loginOf(pluginId, serviceId)
+          if (!login) return undefined
+          const path = resolveCommand(login.command)
+          if (!path) return 'missing'
+          const title = pluginServices.views(pluginId, false)?.find(view => view.id === serviceId)?.title ?? serviceId
+          return { pluginId, serviceId, title, path, args: login.args, home: login.home }
+        },
+      },
       pluginSettings: {
         store: pluginSettings,
         owner: pluginSettingsOwner,
@@ -8124,6 +8170,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   { label: 'React 面板', value: String(input.clientPanels) },
                   ...(input.contextPanels ? [{ label: '读取会话上下文统计的面板', value: String(input.contextPanels) }] : []),
                   { label: '可执行内容摘要', value: input.executionHash },
+                  ...(input.serviceLogins ?? []).map(login => ({
+                    label: `服务「${redactKnownSecrets(login.title)}」的登录命令`,
+                    value: redactKnownSecrets([login.command, ...login.args].join(' ')),
+                  })),
                 ]
               : []),
             ...(input.apps ? capabilityLines(input.apps, id => savedProject(id)?.name ?? id) : []),

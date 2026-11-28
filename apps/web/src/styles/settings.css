@@ -2203,6 +2203,30 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
+/* 设置 › 插件: the plugin's own settings page, at a fixed height; the page scrolls inside its frame. */
+.plugin-settings-page {
+  position: relative;
+  display: flex;
+  height: 420px;
+  margin-bottom: var(--sp-16);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--canvas);
+}
+.plugin-settings-page > .ui-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+}
+.plugin-settings-page:not([data-phase='ready']) .app-frame {
+  opacity: 0;
+}
+.plugin-settings-page > .ui-empty,
+.plugin-settings-page > .ui-error-state {
+  margin: auto;
+}
 .new-app-preview-frame {
   display: flex;
   height: 360px;
@@ -2237,6 +2261,9 @@
   }
   .new-app-preview-frame {
     height: 300px;
+  }
+  .plugin-settings-page {
+    height: 360px;
   }
 }
 

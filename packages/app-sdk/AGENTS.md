@@ -7,7 +7,7 @@
 不变量：
 
 - 本包只在页面框里运行：Web 页面只用 `@latch/protocol` 的消息类型与校验，不导入本包（运行时入口除外，它单独构建成框的固定引导页）。
-- 框里没有凭据与 Host 地址：桥只经父页面给的一个 MessagePort，不发网络请求；`APP_BRIDGE_METHODS` 是框能调用的全部方法，没有批准、授权、确认、配对或改设置类的方法。
+- 框里没有凭据与 Host 地址：桥只经父页面给的一个 MessagePort，不发网络请求；`APP_BRIDGE_METHODS` 是框能调用的全部方法，没有批准、授权、确认或配对类的方法；改设置只限本插件普通选项，秘密与路径只经壳层的编辑框。
 - 运行时只认父页面的一次 `init`（来源是 `parent`、nonce 来自地址的片段），先核对模块的 SHA-256 再从 Blob 导入；之后不再处理窗口消息。Cmd/Ctrl 组合键与 Esc 先转给壳层。
 - 原语封装逐个列出能传的属性：不传 `secure`、图标、快捷键或其他属性；不提供对话框、面板、抽屉、菜单或 Toast。
 - 页面产物导入的 `react`、`react/jsx-runtime` 与 `@latch/app-sdk` 由运行时放在 `globalThis.__latchModules`（冻结、不可改写），版本与 Web 同一 catalog。

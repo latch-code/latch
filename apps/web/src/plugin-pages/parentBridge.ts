@@ -1,6 +1,11 @@
 import {
+  APP_FAILURE_MESSAGE_CHARS,
+  APP_METHOD_NAME,
   APP_VIEW_STATE_BYTES,
   appScopeKind,
+  type AppPluginSettings,
+  type AppPluginStatus,
+  type HarnessLoginTerminalResponse,
   type AppErrorCode,
   type AppFrameMessage,
   type AppHostInfo,
@@ -14,10 +19,25 @@ import {
   type AppTaskFilter,
 } from '@latch/protocol'
 import type { ApiError, ApiOptions } from '../core/api.ts'
-import { appRef, appTasks, bridgeCode, capabilityAllows, sessionWaits, storageDocument, taskFilter } from './model.ts'
+import {
+  appRef,
+  appTasks,
+  bridgeCode,
+  capabilityAllows,
+  linkAllowed,
+  pluginSettingsView,
+  pluginStatusView,
+  sessionWaits,
+  storageDocument,
+  taskFilter,
+} from './model.ts'
 
 /** Mirrors of the Host's limits per page and device per minute, only so a page hears no sooner than it would anyway. */
-export const BRIDGE_LIMITS = { starts: 6, writes: 60, reports: 20 } as const
+export const BRIDGE_LIMITS = { starts: 6, writes: 60, reports: 20, calls: 120 } as const
+const METHOD_INPUT_BYTES = 64 * 1024
+/** A Host method may take up to 120 s; the shell waits a little longer for the Host's own answer. */
+const METHOD_WAIT_MS = 125_000
+const ID = /^[a-zA-Z0-9_-]{1,64}$/u
 const MINUTE = 60_000
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const SESSION_ID = /^[A-Za-z0-9_.:-]{1,256}$/u
@@ -38,6 +58,16 @@ export interface ParentBridgeDeps {
   covered?: () => boolean
   /** The person has just used the page (the parent's transient user activation). */
   activated?: () => boolean
+  /** This device is this computer (`host.sock`): secrets, paths, restarts and logins happen only here. */
+  local?: () => boolean
+  /** Opens Latch's own editor for one of the plugin's options; `saved` once the person saved it. */
+  editSetting?: (key: string) => Promise<{ saved: boolean }>
+  /** The page saved the plugin's options: other views of them read them again. */
+  settingsSaved?: () => void
+  /** Opens a web address the way Latch opens one, outside the frame. */
+  openLink?: (url: string) => void
+  /** Shows a login the Host opened: `open` asks for it, with a Latch terminal when this shell has one. */
+  login?: (key: string, open: (terminal?: { cols: number; rows: number }) => Promise<HarnessLoginTerminalResponse>) => Promise<void>
 }
 
 export interface ParentBridge {
@@ -55,7 +85,7 @@ export interface ParentBridge {
 class Refusal extends Error {
   constructor(
     readonly code: AppErrorCode,
-    readonly extra: { requestId?: string; version?: number } = {},
+    readonly extra: { requestId?: string; version?: number; message?: string } = {},
   ) {
     super(code)
   }
@@ -117,14 +147,25 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
     } catch (cause) {
       const code = bridgeCode(cause)
       const version = ((cause as ApiError | undefined)?.details as { version?: unknown } | undefined)?.version
+      const hostMessage = (cause as ApiError | undefined)?.hostMessage
       throw new Refusal(code, {
         ...(code === 'unknown' && requestId ? { requestId } : {}),
         ...((cause as ApiError | undefined)?.code === 'app-data-conflict' && Number.isSafeInteger(version)
           ? { version: version as number }
           : {}),
+        // The plugin's own words, which the Host masked; no other Host text reaches the frame.
+        ...(code === 'failed' ? { message: typeof hostMessage === 'string' ? hostMessage.slice(0, APP_FAILURE_MESSAGE_CHARS) : '' } : {}),
       })
     }
   }
+  const needLocal = () => {
+    if (deps.local?.() !== true) throw new Refusal('forbidden')
+  }
+  /** Something the shell draws over the page: never while it covers the frame, never without a gesture just made. */
+  const needGesture = () => {
+    if (deps.covered?.() === true || deps.activated?.() !== true) throw new Refusal('forbidden')
+  }
+  const readSettings = async () => pluginSettingsView(await ask<AppPluginSettings>(`${pageBase}/settings?revision=${page.revision}`))
   const tasksFor = (filter: AppTaskFilter): AppTask[] => appTasks(deps.snapshot(), filter, page)
   /** Why the shell refused, in the page's diagnostics (the page itself gets only the code). */
   const report = (message: string) => {
@@ -348,6 +389,109 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
             .catch(() => {})
         return {}
       }
+      case 'plugin.call': {
+        if (
+          !keysWithin(params, ['name', 'input'])
+          || typeof params.name !== 'string'
+          || !APP_METHOD_NAME.test(params.name)
+          || jsonBytes(params.input) > METHOD_INPUT_BYTES
+        )
+          throw new Refusal('invalid-input')
+        needOnline()
+        if (!take('calls')) throw new Refusal('rate-limited')
+        const answer = await ask<{ result: unknown }>(`${pageBase}/methods/${encodeURIComponent(params.name)}`, {
+          method: 'POST',
+          timeoutMs: METHOD_WAIT_MS,
+          body: { via, input: params.input ?? null },
+        })
+        return { result: JSON.parse(JSON.stringify(answer.result ?? null)) as unknown }
+      }
+      case 'plugin.settings.get':
+        if (!keysWithin(params, [])) throw new Refusal('invalid-input')
+        needOnline()
+        return readSettings()
+      case 'plugin.settings.set': {
+        if (
+          !keysWithin(params, ['values', 'baseRevision', 'requestId'])
+          || record(params.values) === undefined
+          || typeof params.baseRevision !== 'string'
+          || !/^[a-f0-9]{64}$/u.test(params.baseRevision)
+          || Object.keys(params.values as object).length > 32
+          || jsonBytes(params.values) > 64 * 1024
+        )
+          throw new Refusal('invalid-input')
+        const requestId = writeRequest(params)
+        needOnline()
+        if (!take('writes')) throw new Refusal('rate-limited')
+        const saved = pluginSettingsView(
+          await ask<AppPluginSettings>(
+            `${pageBase}/settings`,
+            { method: 'PUT', timeoutMs: 60_000, body: { via, requestId, baseRevision: params.baseRevision, values: params.values } },
+            requestId,
+          ),
+        )
+        deps.settingsSaved?.()
+        return saved
+      }
+      case 'plugin.settings.edit': {
+        if (!keysWithin(params, ['key']) || typeof params.key !== 'string' || !/^[a-z][a-zA-Z0-9_]{0,63}$/u.test(params.key))
+          throw new Refusal('invalid-input')
+        needGesture()
+        needOnline()
+        const field = (await readSettings()).fields.find(item => item.key === params.key)
+        if (!field) throw new Refusal('not-found')
+        // A secret or a path is written on this computer only; its value never passes through the page.
+        if ((field.type === 'secret' || field.type === 'path') && deps.local?.() !== true) throw new Refusal('forbidden')
+        if (!deps.editSetting) throw new Refusal('forbidden')
+        const { saved } = await deps.editSetting(field.key)
+        return { saved: saved === true }
+      }
+      case 'plugin.status':
+        if (!keysWithin(params, [])) throw new Refusal('invalid-input')
+        needOnline()
+        return pluginStatusView(await ask<AppPluginStatus>(`${pageBase}/status?revision=${page.revision}`))
+      case 'plugin.services.restart': {
+        if (!keysWithin(params, ['id', 'requestId']) || typeof params.id !== 'string' || !ID.test(params.id))
+          throw new Refusal('invalid-input')
+        const requestId = writeRequest(params)
+        needLocal()
+        needOnline()
+        await ask(
+          `${pageBase}/services/${encodeURIComponent(params.id)}/restart`,
+          { method: 'POST', timeoutMs: 60_000, body: { via, requestId } },
+          requestId,
+        )
+        return {}
+      }
+      case 'plugin.login': {
+        const target = record(params.target)
+        const kind =
+          target && keysWithin(target, ['harness', 'service']) && Object.keys(target).length === 1 ? Object.keys(target)[0] : undefined
+        const id = kind ? target![kind] : undefined
+        if (!keysWithin(params, ['target']) || !kind || typeof id !== 'string' || !ID.test(id)) throw new Refusal('invalid-input')
+        needGesture()
+        needLocal()
+        needOnline()
+        if (!deps.login) throw new Refusal('forbidden')
+        const body = { via, target: { [kind]: id } }
+        await deps.login(`${appRef(page)}\n${kind}\n${id}`, terminal =>
+          ask<HarnessLoginTerminalResponse>(`${pageBase}/login`, {
+            method: 'POST',
+            timeoutMs: 20_000,
+            body: { ...body, ...(terminal ? { terminal } : {}) },
+          }),
+        )
+        return {}
+      }
+      case 'nav.openLink': {
+        if (!keysWithin(params, ['url'])) throw new Refusal('invalid-input')
+        // Only an address the person approved for this page, and only right after they clicked in it.
+        if (!linkAllowed(params.url, page.capabilities.links)) throw new Refusal('forbidden')
+        needGesture()
+        if (!deps.openLink) throw new Refusal('forbidden')
+        deps.openLink(new URL(params.url).href)
+        return {}
+      }
     }
   }
 
@@ -355,14 +499,16 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
     call(message) {
       if (disposed) return
       const params = record(message.params)
-      const reply = (outcome: { ok: true; value: unknown } | { ok: false; code: AppErrorCode; requestId?: string; version?: number }) => {
+      const reply = (
+        outcome: { ok: true; value: unknown } | { ok: false; code: AppErrorCode; requestId?: string; version?: number; message?: string },
+      ) => {
         send({ t: 'result', id: message.id, ...outcome } as AppShellMessage)
       }
       if (!params) {
         reply({ ok: false, code: 'invalid-input' })
         return
       }
-      if (!capabilityAllows(page.capabilities, message.method, params.scope)) {
+      if (!capabilityAllows(page.capabilities, message.method, params)) {
         reply({ ok: false, code: 'capability-denied' })
         return
       }

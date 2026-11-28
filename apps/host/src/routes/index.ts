@@ -1,6 +1,6 @@
 import { createAgentLoginRoutes, type AgentLoginDeps, type AgentLoginRoutes } from './agent-login.ts'
 import { createAgentRoutes, type AgentRouteDeps } from './agents.ts'
-import { createAppRoutes, type AppRouteDeps, type AppRoutes } from './apps.ts'
+import { createAppRoutes, type AppPluginDeps, type AppRouteDeps, type AppRoutes } from './apps.ts'
 import { createAutomationRoutes, type AutomationRouteDeps } from './automations.ts'
 import { createBranchRoutes, type BranchRouteDeps } from './branches.ts'
 import { createBrowserRoutes, type BrowserRouteDeps } from './browser.ts'
@@ -55,6 +55,8 @@ export interface RouteDeps {
   data: DataRouteDeps
   pluginSettings: PluginSettingsRouteDeps
   pluginServices: PluginServiceRouteDeps
+  /** What a page reads of its own plugin besides its options and services: status, the Harness from its offer, a login. */
+  pluginPages: Pick<AppPluginDeps, 'status' | 'offerAgent' | 'serviceLogin'>
 }
 
 /**
@@ -77,9 +79,20 @@ export function createRoutes(
   routes: RouteRegistry
 } {
   const native = createNativeRoutes(context, deps.native)
-  const apps = createAppRoutes(context, deps.apps)
   const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation)
   const agentLogin = createAgentLoginRoutes(context, { ...deps.agentLogin, terminals: deps.terminals })
+  const pluginSettings = createPluginSettingsRoutes(context, deps.pluginSettings)
+  const pluginServices = createPluginServiceRoutes(context, deps.pluginServices)
+  const apps = createAppRoutes(context, {
+    ...deps.apps,
+    plugin: {
+      ...deps.pluginPages,
+      describeSettings: id => pluginSettings.describe(id),
+      updateSettings: (caller, id, body, res) => pluginSettings.update(caller, id, body, res),
+      restartService: (caller, id, serviceId, requestId) => pluginServices.act(caller, id, serviceId, 'restart', requestId),
+      openLogin: (caller, target, terminal) => agentLogin.openLogin(caller, target, terminal),
+    },
+  })
   const changes = createChangeRoutes(context)
   const customization = createCustomizationRoutes(context, deps.customization)
   const workProposals = createWorkProposalRoutes(context, deps.workProposals)
@@ -129,8 +142,8 @@ export function createRoutes(
       customization,
       createShortcutRoutes(context, deps.shortcuts),
       createDataRoutes(context, deps.data),
-      createPluginSettingsRoutes(context, deps.pluginSettings),
-      createPluginServiceRoutes(context, deps.pluginServices),
+      pluginSettings,
+      pluginServices,
       apps,
     ]),
   }

@@ -1,5 +1,7 @@
 import type {
   AppCapabilities,
+  AppPluginSettings,
+  AppPluginStatus,
   AppErrorCode,
   AppSnapshot,
   AppStorageDocument,
@@ -8,7 +10,7 @@ import type {
   AppTaskFilter,
   TaskSummary,
 } from '@latch/protocol'
-import { APP_BRIDGE_METHODS, appScopeKind, type AppBridgeMethod } from '@latch/protocol'
+import { APP_BRIDGE_METHODS, APP_WRITE_METHODS, appScopeKind, type AppBridgeMethod } from '@latch/protocol'
 import { ApiError, ApiTimeoutError } from '../core/api.ts'
 import { waitsOnYou } from '../sessions.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -25,9 +27,14 @@ const COPY = defineCopy(
 /** `<pluginId>/<appId>`, as `via.app` and a session's `origin.app` name a page. */
 export const appRef = (page: Pick<AppSummary, 'pluginId' | 'appId'>) => `${page.pluginId}/${page.appId}`
 
-/** The pages the navigation lists: every applied page that is not disabled. */
+/** The pages the navigation lists: every applied page that is not disabled; a settings page shows in 设置 › 插件 only. */
 export function listedApps(snapshot: AppSnapshot): AppSummary[] {
-  return (snapshot.apps ?? []).filter(page => page.status !== 'disabled')
+  return (snapshot.apps ?? []).filter(page => page.status !== 'disabled' && page.placement !== 'settings')
+}
+
+/** A plugin's settings page, when it has one that is not disabled. */
+export function settingsPage(snapshot: AppSnapshot, pluginId: string): AppSummary | undefined {
+  return snapshot.apps?.find(page => page.pluginId === pluginId && page.placement === 'settings' && page.status !== 'disabled')
 }
 
 export function findApp(snapshot: AppSnapshot, pluginId: string, appId: string): AppSummary | undefined {
@@ -86,14 +93,93 @@ export function taskFilter(value: unknown): AppTaskFilter | undefined {
   }
 }
 
-/** Whether the manifest lets the page make this call: the method's capability, and a storage scope it declares. */
-export function capabilityAllows(capabilities: AppCapabilities, method: AppBridgeMethod, scope?: unknown): boolean {
+/**
+ * Whether the manifest lets the page make this call: the method's capability, a storage scope it declares, a Host
+ * method it lists, and `write` for the calls that change something.
+ */
+export function capabilityAllows(capabilities: AppCapabilities, method: AppBridgeMethod, params: Record<string, unknown> = {}): boolean {
   const needed = APP_BRIDGE_METHODS[method]
   if (needed === null) return true
   if (!capabilities[needed]) return false
+  if (APP_WRITE_METHODS.has(method)) return capabilities['plugin.settings'] === 'write'
+  if (method === 'plugin.call') return typeof params.name === 'string' && capabilities['plugin.methods']!.includes(params.name)
   if (needed !== 'storage' || method === 'storage.watch') return true
-  const kind = typeof scope === 'string' ? appScopeKind(scope) : undefined
+  const kind = typeof params.scope === 'string' ? appScopeKind(params.scope) : undefined
   return kind !== undefined && capabilities.storage!.includes(kind)
+}
+
+/**
+ * Whether `url` may be opened for a page whose `links` are `allowed`: https only, no userinfo or port, and its host is a
+ * listed `https://<host>` or a subdomain of a listed `https://*.<domain>` (never the domain itself).
+ */
+export function linkAllowed(url: unknown, allowed: readonly string[] | undefined): url is string {
+  if (!allowed?.length || typeof url !== 'string' || url.length > 2048) return false
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return false
+  const host = parsed.hostname.toLowerCase().replace(/\.$/u, '')
+  if (!host) return false
+  return allowed.some(entry => {
+    if (entry.startsWith('https://*.')) {
+      const domain = entry.slice('https://*.'.length)
+      return host.endsWith(`.${domain}`) && host.length > domain.length + 1
+    }
+    return entry === `https://${host}`
+  })
+}
+
+const plainValue = (value: unknown): value is string | number | boolean =>
+  typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))
+
+/** The plugin's options as a page sees them: declared fields, ordinary values, and for secrets only whether one is set. */
+export function pluginSettingsView(value: AppPluginSettings): AppPluginSettings {
+  const fields = (value.fields ?? []).map(field => ({
+    key: String(field.key),
+    title: String(field.title),
+    ...(field.description !== undefined ? { description: String(field.description) } : {}),
+    type: field.type,
+    ...(field.required ? { required: true as const } : {}),
+    ...(plainValue(field.default) ? { default: field.default } : {}),
+    ...(field.options ? { options: field.options.map(option => ({ value: String(option.value), label: String(option.label) })) } : {}),
+  }))
+  const ordinary = new Set(fields.filter(field => field.type !== 'secret').map(field => field.key))
+  const secrets = new Set(fields.filter(field => field.type === 'secret').map(field => field.key))
+  return {
+    revision: String(value.revision),
+    fields,
+    values: Object.fromEntries(Object.entries(value.values ?? {}).filter(([key, item]) => ordinary.has(key) && plainValue(item))),
+    secrets: Object.fromEntries([...secrets].map(key => [key, { set: value.secrets?.[key]?.set === true }])),
+  }
+}
+
+/** The plugin's status as a page sees it: states and names only. */
+export function pluginStatusView(value: AppPluginStatus): AppPluginStatus {
+  return {
+    services: (value.services ?? []).map(item => ({
+      id: String(item.id),
+      title: String(item.title),
+      state: item.state,
+      restarts: Number(item.restarts) || 0,
+      ...(item.error ? { error: item.error } : {}),
+    })),
+    modelOffers: (value.modelOffers ?? []).map(item => ({
+      id: String(item.id),
+      name: String(item.name),
+      kind: item.kind,
+      state: item.state,
+      added: item.added === true,
+    })),
+    harnessOffers: (value.harnessOffers ?? []).map(item => ({
+      id: String(item.id),
+      name: String(item.name),
+      found: item.found === true,
+      added: item.added === true,
+    })),
+  }
 }
 
 /** A stored document with only the fields a page sees. */
@@ -105,13 +191,18 @@ export function storageDocument(value: AppStorageDocument): AppStorageDocument {
 export function bridgeCode(error: unknown): AppErrorCode {
   if (error instanceof ApiTimeoutError || !(error instanceof ApiError)) return 'unknown'
   const { status, code } = error
+  // Only these two carry the plugin's own outcome; every other Host answer is one of the fixed codes.
+  if (status === 422 && code === 'plugin-method-failed') return 'failed'
+  if (status === 504 && code === 'plugin-method-timeout') return 'timeout'
   if (code === 'app-capability-denied' || (status === 409 && (code === 'app-revision-stale' || code === 'app-disabled')))
     return 'capability-denied'
   if (status === 401 || status === 403) return 'forbidden'
   if (status === 429) return 'rate-limited'
   if (status === 404) return 'not-found'
   if (status === 400 || status === 413) return 'invalid-input'
-  if (status === 409) return code === 'app-data-conflict' || code === 'request-conflict' ? 'invalid-input' : 'forbidden'
+  // A conflict the page resolves by reading again and retrying, not a refusal.
+  if (status === 409)
+    return code === 'app-data-conflict' || code === 'request-conflict' || code === 'plugin-settings-changed' ? 'invalid-input' : 'forbidden'
   return 'unknown'
 }
 

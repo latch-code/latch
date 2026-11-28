@@ -20,6 +20,8 @@ import { canEditPluginPackages, needsPageBuild, packageReach, pluginInUseReason,
 import { AppDraftCard } from './NewAppCard.tsx'
 import { CreatorPluginReview } from './CreatorPluginReview.tsx'
 import { PluginSettingsGroup } from './PluginSettingsGroup.tsx'
+import { PluginSettingsPage } from '../plugin-pages/PluginSettingsPage.tsx'
+import { appRef, settingsPage } from '../plugin-pages/model.ts'
 import { PluginServicesGroup } from './PluginServicesGroup.tsx'
 import { isPluginPackageReview, PluginSourceText } from './PluginMutationReview.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -313,6 +315,7 @@ function PluginDetail({
   onMarketplace,
   creatorDraft,
   options,
+  settingsPage,
 }: {
   item: Item
   busy: boolean
@@ -333,6 +336,8 @@ function PluginDetail({
   creatorDraft?: ReactNode
   /** The settings the plugin declares, for a device that may manage this Host. */
   options?: ReactNode
+  /** The plugin's own settings page (`placement: 'settings'`), above everything else. */
+  settingsPage?: ReactNode
 }) {
   const [diagnostics, setDiagnostics] = useState<AppSummary | null>(null)
   const [exportError, setExportError] = useState('')
@@ -348,6 +353,7 @@ function PluginDetail({
   return (
     <>
       {!phone && <SectionHeading title={item.name} />}
+      {settingsPage}
       {item.description && (
         <p className="plugin-description">
           <VisibleText text={item.description} />
@@ -578,6 +584,8 @@ export function PluginsSettings({
   const draftSource =
     read?.detail && isPluginPackageReview(read.detail.review, read.detail.revision) ? read.detail.review.source : undefined
 
+  const ownPage = selected && settingsPage(snapshot, selected.kind === 'package' ? selected.record.id : (selected.plugin?.id ?? ''))
+
   if (plugins === null) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading label={COPY.loading} />
 
   const installBlocked = assets.locked ? COPY.finishChange : undefined
@@ -624,6 +632,11 @@ export function PluginsSettings({
       onRollback={assets.rollback}
       {...(draftSource ? { source: draftSource } : {})}
       {...(onMarketplace ? { onMarketplace } : {})}
+      settingsPage={
+        ownPage && (
+          <PluginSettingsPage key={appRef(ownPage)} page={ownPage} snapshot={snapshot} access={access} onOpenSession={onOpenSession} />
+        )
+      }
       options={
         access.admin && (
           <>

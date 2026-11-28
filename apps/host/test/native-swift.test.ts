@@ -7953,6 +7953,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       apps: [
         { pluginId: 'release-check', appId: 'main', title: '发布检查', pluginName: '发布检查', status: 'ready' },
         { pluginId: 'old', appId: 'main', title: '停用的', pluginName: '旧', status: 'disabled' },
+        { pluginId: 'gateway-panel', appId: 'options', title: '选项', pluginName: '网关面板', status: 'ready', placement: 'settings' },
       ],
       tasks: [
         { id: 'a', title: '新', status: 'idle', updatedAt: at(9), agent: { customAgentId: review } },

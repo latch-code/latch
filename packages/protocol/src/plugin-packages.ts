@@ -70,6 +70,8 @@ export interface PluginServiceDeclaration {
   startupTimeoutMs?: number
   /** Model services it offers under 设置 › 模型 while it runs, at `http://127.0.0.1:<port><path>`. */
   offers?: Array<{ id: string; name: string; kind: ProviderKind; path: string; requiresKey?: boolean }>
+  /** A program on PATH the person runs in Latch's login terminal to sign the service in (`plugin.login` from a page). */
+  login?: { command: string; args: string[] }
 }
 export type PluginServiceState = 'starting' | 'running' | 'stopped' | 'port-in-use' | 'failed'
 /** Why a service is not running, as a code: never its output. */
@@ -259,6 +261,10 @@ export type PluginPackageFindingKind =
   | 'reads-sessions'
   | 'reads-own-replies'
   | 'writes-storage'
+  | 'calls-plugin-methods'
+  | 'reads-plugin-settings'
+  | 'changes-plugin-settings'
+  | 'opens-links'
 
 /** A Host review of one canonical snapshot. Source observations are textual indicators of possible behavior. */
 export interface PluginPackageReview {

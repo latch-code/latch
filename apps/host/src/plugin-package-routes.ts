@@ -86,6 +86,8 @@ export interface PluginApplyConfirmation extends PluginReviewBinding {
   hostModules: number
   clientPanels: number
   contextPanels?: number
+  /** With `executionHash`: the login commands its services declare, which the person may later run from a page. */
+  serviceLogins?: Array<{ title: string; command: string; args: string[] }>
   /** Present when the pages ask for more than this computer approved: every page with all its capabilities. */
   apps?: AppManifestEntry[]
   capabilitiesHash?: string
@@ -397,6 +399,9 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
     const adoptsData = await dataTakeover(bundle, owner)
     const widens = apps.length > 0 && (!withinApproved(set, record.approvedApps) || (adoptsData === true && !recoveringAdoption))
     const contextPanels = bundle.manifest.panels?.filter(panel => panel.context === true).length
+    const serviceLogins = (bundle.manifest.services ?? []).flatMap(service =>
+      service.login ? [{ title: service.title, command: service.login.command, args: [...service.login.args] }] : [],
+    )
     if (untrusted || widens)
       await options.confirm(req, caller, {
         id,
@@ -407,6 +412,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
         ...(binding.baseAppliedRevision !== undefined ? { baseAppliedRevision: binding.baseAppliedRevision } : {}),
         ...(binding.reviewedInstallId !== undefined ? { reviewedInstallId: binding.reviewedInstallId } : {}),
         ...(untrusted ? { executionHash: untrusted } : {}),
+        ...(untrusted && serviceLogins.length ? { serviceLogins } : {}),
         hostModules: bundle.manifest.host?.length ?? 0,
         clientPanels: bundle.manifest.panels?.length ?? 0,
         ...(contextPanels ? { contextPanels } : {}),

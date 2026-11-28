@@ -336,6 +336,7 @@ export function AppDraftCard({
               preview={{
                 moduleUrl: `${route(record.id)}/builds/${pagePreview.bundleHash}.js`,
                 ...(app?.preview?.tasks ? { tasks: app.preview.tasks } : {}),
+                ...(manifest?.settings ? { settings: manifest.settings } : {}),
                 onPreviewOnly: () => setNotice(COPY.previewNoSessions),
               }}
             />

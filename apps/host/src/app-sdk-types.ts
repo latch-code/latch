@@ -18,13 +18,37 @@ declare module '@latch/app-sdk' {
     | 'invalid-input'
     | 'not-found'
     | 'preview'
+    | 'failed'
+    | 'timeout'
 
   export class AppBridgeError extends Error {
     readonly code: AppErrorCode
     readonly requestId: string | undefined
     readonly version: number | undefined
-    constructor(code: AppErrorCode, requestId?: string, version?: number)
+    /** \`message\` is the code, except for \`failed\`: there it is what the plugin's Host method threw. */
+    constructor(code: AppErrorCode, requestId?: string, version?: number, message?: string)
   }
+
+  export interface AppPluginSettings {
+    revision: string
+    fields: Array<{
+      key: string
+      title: string
+      description?: string
+      type: 'text' | 'number' | 'boolean' | 'select' | 'path' | 'secret'
+      required?: true
+      default?: string | number | boolean
+      options?: Array<{ value: string; label: string }>
+    }>
+    values: Record<string, string | number | boolean>
+    secrets: Record<string, { set: boolean }>
+  }
+  export interface AppPluginStatus {
+    services: Array<{ id: string; title: string; state: 'starting' | 'running' | 'stopped' | 'port-in-use' | 'failed'; restarts: number; error?: string }>
+    modelOffers: Array<{ id: string; name: string; kind: string; state: 'running' | 'stopped' | 'invalid'; added: boolean }>
+    harnessOffers: Array<{ id: string; name: string; found: boolean; added: boolean }>
+  }
+  export type AppLoginTarget = { harness: string } | { service: string }
 
   export interface AppTask {
     id: string
@@ -98,6 +122,22 @@ declare module '@latch/app-sdk' {
     }
     nav: {
       openSession(sessionId: string): Promise<void>
+      openLink(url: string): Promise<void>
+    }
+    plugin: {
+      call<T = unknown>(name: string, input?: unknown): Promise<T>
+      settings: {
+        get(): Promise<AppPluginSettings>
+        set(
+          values: Record<string, string | number | boolean | null>,
+          baseRevision: string,
+          options?: { requestId?: string },
+        ): Promise<AppPluginSettings>
+        edit(key: string): Promise<{ saved: boolean }>
+      }
+      status(): Promise<AppPluginStatus>
+      services: { restart(id: string, options?: { requestId?: string }): Promise<void> }
+      login(target: AppLoginTarget): Promise<void>
     }
     diag: {
       report(message: string): void
@@ -238,10 +278,14 @@ export default defineApp({ page: Page })
 | \`"tasks.continue": true\` | \`latch.tasks.continue\`：给本页面开始的会话发新消息（要同时声明 tasks.start） |
 | \`"tasks.readOwn": true\` | \`latch.tasks.readReply\`：本页面开始的会话的最后回复 |
 | \`"storage": ["plugin", "project", "session"]\` | \`latch.storage.*\`：作用域 \`plugin\`、\`project:<id>\`、\`session:<id>\` 的 JSON 文档 |
+| \`"plugin.methods": ["status.read"]\` | \`latch.plugin.call(name, input)\`：本插件 Host 模块用 \`registerMethod\` 注册的方法 |
+| \`"plugin.settings": "read"\` 或 \`"write"\` | \`latch.plugin.settings.get\`、\`latch.plugin.status\`；\`write\` 另有 \`settings.set\`（普通选项）、\`settings.edit\`（Latch 自己的编辑框）、\`services.restart\`、\`login\` |
+| \`"links": ["https://docs.example.com"]\` | \`latch.nav.openLink(url)\`：点击后打开这些来源的 https 网址；\`https://*.example.com\` 是它的子域名 |
 
 只声明需要的能力；能力变多时，应用要在这台 Mac 上确认一次。
 
-- 写请求失败码是 \`AppBridgeError.code\`：\`capability-denied\`、\`forbidden\`、\`offline\`、\`unknown\`（用同一个 \`requestId\` 重试）、\`rate-limited\`、\`invalid-input\`、\`not-found\`；预览里开始或继续会话得到 \`preview\`。
+- 写请求失败码是 \`AppBridgeError.code\`：\`capability-denied\`、\`forbidden\`、\`offline\`、\`unknown\`（用同一个 \`requestId\` 重试）、\`rate-limited\`、\`invalid-input\`、\`not-found\`；插件方法抛错是 \`failed\`（\`message\` 是方法自己的话），超时是 \`timeout\`；预览里开始或继续会话、调用插件得到 \`preview\`。
+- \`apps[].placement: "settings"\` 让页面显示在「设置 › 插件」这个插件的详情顶部，不出现在「应用」里；每个插件最多一个。
 - \`latch.view.setState\` 保存滚动、展开等界面状态（≤ 64 KiB），重新加载与新版本会带过去。
 - \`apps[].preview.tasks\` 可以给预览写几条样例会话：\`[{ "title": "…", "status": "idle" }]\`。
 

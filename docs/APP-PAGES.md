@@ -29,6 +29,7 @@ sources:
 - 只在不透明隔离框里运行，拿不到设备凭据，不能联网。
 - 只能经父页面的桥使用清单里声明、并在这台电脑上确认过的能力。每次调用先由父页面核对，再由 Host 按已应用清单核对（`via`），最后才是设备自己的 scope 与数据范围。
 - 页面开始的会话只用项目的默认权限、不带私有上下文；人放宽过的会话页面不能继续。
+- 页面只碰自己插件的东西：它的 Host 方法、普通选项、服务与登录。秘密与路径只在 Latch 自己的编辑框里、只在这台电脑上改，值不进页面；Latch 的其他设置页面改不了。
 - 草稿只经 Host 的固定工具在沙箱里构建；未信任的草稿从不在 Host 或可信页面里运行。
 - 框里没有安全界面：审批、本机确认、登记与 Toast 都由壳层画在框外。
 
@@ -77,14 +78,19 @@ sources:
 | `tasks.continue` | 只对本页面开始的会话；须同时声明 `tasks.start` |
 | `tasks.readOwn` | 本页面开始的会话的最后回复 |
 | `storage` | `plugin`、`project`、`session` 的子集 |
+| `plugin.methods` | 本插件 Host 模块注册的方法名（1–32 个，`^[a-z][a-zA-Z0-9_.-]{0,63}$`） |
+| `plugin.settings` | `read`：本插件的选项与状态；`write`：另可改普通选项、打开 Latch 的编辑框、重启服务、打开登录 |
+| `links` | `nav.openLink` 可打开的来源（1–8 个）：`https://<host>` 或 `https://*.<domain>`，小写，不带端口、路径与 userinfo |
 
-没有批准、授权、确认、配对或改设置类的能力。
+- `apps[].placement: "settings"`：页面显示在「设置 › 插件」这个插件详情的顶部，不列在「应用」里；每个插件最多一个。它不是能力，不进能力集合。
+
+没有批准、授权、确认或配对类的能力；改设置只限本插件自己的普通选项。
 
 ## 信任
 
 页面的信任绑定**能力集合**，不绑定代码：页面框拿不到页面权限，新代码能做的不超过已批准的能力。
 
-- **要确认的应用。** 第一次应用，或能力比已批准的更宽（新页面、新能力、`projects` 变宽、存储作用域变多）时，`POST /plugin-packages/:id/apply` 经 `PresenceService` 的 `plugin.package.apply` 确认；确认绑定的参数含能力集合的哈希。
+- **要确认的应用。** 第一次应用，或能力比已批准的更宽（新页面、新能力、`projects` 变宽、存储作用域变多、多一个方法名、`read` 变 `write`、多一个网址来源）时，`POST /plugin-packages/:id/apply` 经 `PresenceService` 的 `plugin.package.apply` 确认；确认绑定的参数含能力集合的哈希。
 - **只审计的应用。** 能力不变或更窄的应用不确认。
 - **审计先行。** 两种情况都先写 `plugin.package.app-trust`（`operation`、`trust: confirmed | capabilities-approved`、修订与能力哈希），写入失败就不应用。
 - **已批准的集合**记在资产记录的 `approvedApps`：确认后换成确认里列出的那个集合，不确认的应用不改它。
@@ -92,7 +98,7 @@ sources:
 
 **确认的文字。**
 
-- 系统表单用理由格式 `plugin.package.apply-pages`：能力在插件名称之前，所有页面的能力合在一起，最强的在前（`capabilitySummary`），不超过该槽位的 48 个字符，所以从不被截断。具体项目只在逐行内容里写名称，表单上写「开始会话（N 个项目）」。
+- 系统表单用理由格式 `plugin.package.apply-pages`：能力在插件名称之前，所有页面的能力合在一起，最强的在前（`capabilitySummary`），不超过该槽位的 48 个字符，所以从不被截断。具体项目只在逐行内容里写名称，表单上写「开始会话（N 个项目）」。插件自己的方法与选项排在开始会话之后；放不下时从最弱的起省去，以「等」结尾，逐行内容仍全部列出。不带这些能力的包，表单文字与以前相同。
 - 逐行内容每个页面一行（`capabilityLines`），标题经 `escapeSecurityText`。
 - 这个理由格式属于共享安全编码（`security-v1.json`、`LatchPresence.swift`），改动后确认组件的签名会变。
 
@@ -192,6 +198,32 @@ sources:
 - `GET /apps/:pluginId/diagnostics?app=&revision=`（`view`）。
 - `POST /apps/:pluginId/diagnostics` `{ via, source, code?, message }`（`view`）：每台设备每分钟最多 20 条，Host 记下的拒绝也计在里面。
 
+## 插件自己的方法与选项
+
+页面经下面的路由用自己插件的 Host 模块与选项（`routes/apps.ts`）。每次先过「每次调用的核对」，再按能力、设备 scope 与入口核对；底下是人自己的设置路由，scope 不因页面放低。
+
+| 请求（`/link/api/apps/:pluginId/pages/:appId` 下） | 能力 | 设备 | 说明 |
+| --- | --- | --- | --- |
+| `POST /methods/:name` | `plugin.methods` 列出 `name` | 方法的 `access`；`local` 的只经 `host.sock` | `{ via, input }` → `{ result }` |
+| `GET /settings?revision=` | `plugin.settings` | `admin` | `{ revision, fields, values, secrets }`，同 `GET /plugins/:id/settings`，秘密只有 `{ set }` |
+| `PUT /settings` | `write` | `admin` | `{ via, requestId, baseRevision, values }`；只收普通字段，秘密、路径与未声明的键 400 `invalid-input`；其余（审计、再激活、回执、冲突）同设置的 `PUT` |
+| `GET /status?revision=` | `plugin.settings` | `admin` | `{ services: [{ id, title, state, restarts, error? }], modelOffers: [{ id, name, kind, state, added }], harnessOffers: [{ id, name, found, added }] }`；没有端口、路径、命令与地址 |
+| `POST /services/:sid/restart` | `write` | `admin`，只经 `host.sock` | `{ via, requestId }`，同服务的重启 |
+| `POST /login` | `write` | `run`，只经 `host.sock` | `{ via, target: { harness } \| { service }, terminal? }`，见下 |
+
+**方法调用的顺序。** 页面与能力（未列出的名字 403 `app-capability-denied`）→ 当前一代注册了它（404 `plugin-method-not-found`）→ `access` 的 scope → `local` 的入口（403 `local-only`）→ 输入 ≤ 64 KiB（413）→ 限速：每个页面每台设备每分钟 `view` 120 次、`run` 与 `admin` 30 次（429 `app-rate-limited`）→ 每个插件同时至多 8 个调用（429 `plugin-method-busy`）→ `run` 与 `admin` 先审计 `plugin.method.called`（插件、页面、方法、是否本机），写不进就不运行 → 运行。
+
+- 调用持有那一代的租约直到方法真实结算：保存设置或更新发布新的一代，旧的一代等调用结束后才清理；超时回答之后仍占着并发名额，直到方法结束。
+- 方法抛出的 `Error` 回答 422 `plugin-method-failed`，`message` 是它自己的话，先经 `redactKnownSecrets` 再截到 500 字；超时先中止 `signal`，回答 504 `plugin-method-timeout`。
+- 结果要是 JSON、≤ 256 KiB，否则 502 `plugin-method-result-invalid` / `plugin-method-result-too-large`。Host 停止时中止并等待仍在运行的调用。
+- 读 `status` 会探测插件的服务，和 `view` 方法共用每分钟 120 次。
+
+**登录。** 只在这台电脑、需要 `run`，先审计 `agent.login.opened` 再运行，规则同 Harness 的登录。
+
+- `harness`：人从本插件这个提供添加的 Harness 定义（`offer: { pluginId, id }`）的登录；还没添加时 404 `plugin-login-not-found`。
+- `service`：服务声明的 `login`（[托管服务](PLUGIN-DEVELOPMENT.md#托管服务)）。Host 在 PATH 里找这个程序名，按找到的绝对路径、带服务自己的 `HOME` 运行；找不到 409 `plugin-login-missing`，不运行别的东西。审计的 `agentId` 是 `<pluginId>:<serviceId>`，`source: service`。
+- 有 Latch 终端时在登录终端对话框里运行，否则在系统终端里。
+
 ## 草稿、构建与预览
 
 整条路径只在这台 Mac 的桌面端：`host.sock` 上数据范围 `all` 的管理设备，与插件资产管理相同。别的设备只看到已应用的页面。
@@ -246,7 +278,7 @@ sources:
 **预览。** 同一个页面框、同一份产物，产物经 `GET /plugin-packages/:id/builds/:bundleHash.js`（同样的管理设备规则；`application/octet-stream`、`nosniff`，`sec-fetch-dest` 不是 `empty` 时 403）。父页面接的是预览桥（`previewBridge.ts`），**它从不调用 Host**：
 
 - `tasks.list/subscribe` 给清单的 `preview.tasks` 或固定样例；`tasks.lookup` 为 `not-found`。
-- `tasks.start/continue` 与 `nav.openSession` 回答 `preview`。
+- `tasks.start/continue`、`nav.openSession`、`nav.openLink` 与 `plugin.*` 回答 `preview`；只有 `plugin.settings.get` 回答草稿声明的字段与默认值，没有保存的值。草稿从不碰真的 Host 模块、选项或服务。
 - 存储只在这个桥的内存里，关掉预览就没了；`diag.report` 什么都不发，运行时错误不上报。
 - `host.info()` 带 `preview: true`，`canRun` 为假，没有 Harness。
 - 能力照常按清单核对。
@@ -304,10 +336,18 @@ sandbox allow-scripts; default-src 'none'; script-src 'sha256-<runtime>' blob:; 
 | `nav.openSession(id)` | 无 | 只限这台设备列出的会话。壳层盖着框、父页面没有刚发生的用户手势、或会话等你处理（审批或提问）时回答 `forbidden`：等你处理的会话只从列表打开 |
 | `diag.report(message)` | 无 | `POST /apps/:pluginId/diagnostics`，来源 `bridge` |
 | `host.info()` | 无 | SDK 版本、主题、是否离线、能否开始会话、这台设备看得到的 Harness（只有 `{ id, name }`，不含命令、路径与设置） |
+| `plugin.call(name, input)` | `plugin.methods` 列出 `name` | `POST …/methods/:name` |
+| `plugin.settings.get()` | `plugin.settings` | `GET …/settings` |
+| `plugin.settings.set(values, baseRevision)` | `plugin.settings: write` | `PUT …/settings`，`requestId` 由 SDK 生成 |
+| `plugin.settings.edit(key)` | `plugin.settings: write` | 壳层打开 Latch 自己的编辑框（只这一项），关闭后回答 `{ saved }`；秘密与路径只在这台电脑，值不进框；要有刚发生的手势、框没被盖住 |
+| `plugin.status()` | `plugin.settings` | `GET …/status` |
+| `plugin.services.restart(id)` | `plugin.settings: write` | `POST …/services/:id/restart`，只在这台电脑 |
+| `plugin.login(target)` | `plugin.settings: write` | `POST …/login`，只在这台电脑，要有刚发生的手势 |
+| `nav.openLink(url)` | `links` | 只在壳层：https、来源在 `links` 里、刚发生的手势、框没被盖住，像 Latch 打开别的网址那样在框外打开；否则 `forbidden` |
 
-- **父页面先查**：形状、清单里的能力（不在清单里的直接 `capability-denied`，不问 Host）、页面仍挂着；再用自己的凭据问 Host。
+- **父页面先查**：形状、清单里的能力（不在清单里的直接 `capability-denied`，不问 Host；`write` 与方法名也在这里查）、页面仍挂着；再用自己的凭据问 Host。
 - **写请求的 `requestId` 由 SDK 生成**；结果未知（`unknown`）时错误里带回它，用同一个重试。
-- **限速在父页面镜像一份**（`BRIDGE_LIMITS`：开始与继续每分钟 6 次、写入 60 次、上报 20 次），只为让页面早点知道；Host 仍是权威。
+- **限速在父页面镜像一份**（`BRIDGE_LIMITS`：开始与继续每分钟 6 次、写入 60 次、上报 20 次、方法调用 120 次），只为让页面早点知道；Host 仍是权威。
 - **订阅。** 断线时先发一次 `offline`（带上次的列表），重新同步后发一次完整列表，不跨缺口补增量。
 - **停用、卸载、换版本**时父页面关闭端口与订阅，之后什么都不再发。
 - **换版本。** 应用、回退、启停与删除后 Host 向每个事件流发 SSE `app.updated` `{ pluginId }`，客户端重读快照；页面的修订或 `bundleHash` 变了就重建框，`view` 状态带过去。
@@ -316,6 +356,7 @@ sandbox allow-scripts; default-src 'none'; script-src 'sha256-<runtime>' blob:; 
 ## 壳层
 
 - **入口。** 有未停用的页面时才出现「应用」入口，路由 `apps/<pluginId>/<appId>`；停用后入口、框、端口与订阅立刻消失。页面打开时会话栏不卸载，会话、草稿与阅读位置不变。
+- **设置页面。** `placement: "settings"` 的页面不列在「应用」里，显示在「设置 › 插件」这个插件详情的顶部：固定高度，页面在框里滚动，通用的「选项」「服务」组在它下面照旧。设置对话框是它的焦点边界；别的对话框、安全界面或 Toast 盖上来时框设 `inert`。手机浏览器宽度同样可用。
 - **页头是壳层的。** 标题、插件名称与版本、重新加载与诊断在框外；这台 Mac 的管理设备另有停用与回退，回退先打开插件修订审阅。
 - **安全界面在框外。** 壳层有 `[data-secure]` 界面、打开的对话框或 Toast 时，框设 `inert`（`secureCover.ts`）。设置内的预览由包住它的设置对话框管理焦点；真正盖到预览上的其他对话框、安全界面或 Toast 仍会设 `inert`。`ui` 原语没有 `secure` 变体，也没有对话框、面板、菜单或 Toast。
 - **回到会话时重新待命。** 会话从页面下面回到眼前（页面的 `nav.openSession`、切回 Code、标签页重新显示）时，审批与提问卡重新经过 320 ms 的待命，双击的第二下落不到「允许」上。
@@ -339,16 +380,18 @@ Harness 没登录等 Host 的原因不交给页面：失败的开始只得到「
 
 ## 失败码
 
-页面看到的是固定的七种：`capability-denied`、`forbidden`、`offline`、`unknown`、`rate-limited`、`invalid-input`、`not-found`；预览桥另有 `preview`。Host 的回答由父页面对应过去（`plugin-pages/model.ts`），Host 的原文不给页面：
+页面看到的是固定的七种：`capability-denied`、`forbidden`、`offline`、`unknown`、`rate-limited`、`invalid-input`、`not-found`；插件方法另有 `failed`（带方法自己的 `message`）与 `timeout`，预览桥另有 `preview`。Host 的回答由父页面对应过去（`plugin-pages/model.ts`），Host 的原文不给页面，只有 `failed` 的 `message` 是插件方法自己的话（运行时也只在 `failed` 上收 `message`）：
 
 | Host | 页面 |
 | --- | --- |
+| 422 `plugin-method-failed` | `failed` |
+| 504 `plugin-method-timeout` | `timeout` |
 | 403 `app-capability-denied`、409 `app-revision-stale`、409 `app-disabled` | `capability-denied` |
 | 其他 403、401 | `forbidden` |
 | 429 | `rate-limited` |
 | 400、413 | `invalid-input` |
 | 404 | `not-found` |
-| 409 `app-data-conflict`、`request-conflict` | `invalid-input`（冲突时带当前 `version`） |
+| 409 `app-data-conflict`、`request-conflict`、`plugin-settings-changed` | `invalid-input`（数据冲突时带当前 `version`；选项变了就重读再保存） |
 | 其他 409 | `forbidden` |
 | 5xx、网络错误、超时 | `unknown`（同一个 `requestId` 重试） |
 

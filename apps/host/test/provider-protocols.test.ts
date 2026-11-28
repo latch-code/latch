@@ -25,6 +25,7 @@ async function mount(plugin: HarnessPlugin): Promise<ModelProvider> {
     registerTransport: () => {},
     registerModelService: () => {},
     registerHarnessOffer: () => {},
+    registerMethod: () => {},
     settings: { get: () => undefined, secret: () => undefined },
     registerUiPanel() {},
     onDispose() {},

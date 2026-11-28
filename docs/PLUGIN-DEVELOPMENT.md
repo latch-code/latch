@@ -302,6 +302,7 @@ interface PluginContext {
   registerProvider(provider: ModelProvider): void
   registerModelService(offer: ModelServiceOffer): void
   registerHarnessOffer(offer: HarnessOffer): void // 见「提供 Harness」
+  registerMethod(method: PluginMethodDefinition): void // 见「给自己页面的 Host 方法」
   registerTool(tool: ToolDefinition): void
   registerHarness(driver: HarnessDriver): void
   registerTransport(driver: TransportDriver): void
@@ -371,6 +372,28 @@ context.registerSkill({ id: 'review', name: '发布检查', description: '逐项
 - 读取 `GET /link/api/tasks/:id/ui-panels/:panelId`：设备须有 `view`，私有会话还须有 `all` 数据范围。Host 在运行回调之前和返回结果之前各核对一次。取消是协作式的，回调真实结算后才释放租约。插件异常只向页面返回通用错误（502 `ui-panel-failed`）。
 
 **尚未实现：** 订阅其他远程插件目录、按项目选择插件、通用的跨插件服务依赖、时间线渲染扩展。它们需要各自的生命周期与消费方契约。
+
+## 给自己页面的 Host 方法
+
+插件的页面（[APP-PAGES](APP-PAGES.md#插件自己的方法与选项)）经 `latch.plugin.call(name, input)` 调用本插件 Host 模块注册的方法，可以据此做插件自己的设置页：
+
+```ts
+context.registerMethod({
+  name: 'cache.clear', // ^[a-z][a-zA-Z0-9_.-]{0,63}$，插件内唯一
+  access: 'admin', // 'view' | 'run' | 'admin'，默认 admin
+  local: true, // 只经 host.sock，默认 true
+  timeoutMs: 30_000, // 默认 30000，至多 120000
+  async run(input, { signal, local }) {
+    return { cleared: 3 }
+  },
+})
+```
+
+- **谁能调。** 只有页面清单 `plugin.methods` 列出、人在这台电脑上批准过的名字；设备要有 `access` 的 scope，`local` 的只从这台电脑。`run` 与 `admin` 的调用先审计 `plugin.method.called`（插件、页面、方法、是否本机），不记输入与结果。
+- **输入与结果。** 都是 JSON：输入 ≤ 64 KiB，结果 ≤ 256 KiB。方法自己校验输入。
+- **失败。** 抛普通 `Error`：页面得到 `failed` 与它的 `message`（经 `redactKnownSecrets`、截到 500 字），所以消息里不要放秘密；超时 `signal` 中止，页面得到 `timeout`。
+- **生命周期。** 每一代激活注册、随这一代清理，同名重复 409 `plugin-method-exists`。一次调用持有它所在的那一代，直到真实结算：保存设置后的再激活与更新立刻发布新的一代，旧的一代等调用结束再清理。Host 停止时中止仍在运行的调用。
+- **限额。** 每个页面每台设备每分钟 `view` 120 次、`run` 与 `admin` 30 次；每个插件同时至多 8 个调用。
 
 ## 连接载体
 
@@ -553,12 +576,15 @@ interface ModelServiceOffer {
 - **提供。** `offers` 的每一项按「提供本机模型服务」登记为这个插件的提供，地址是运行时的 `http://127.0.0.1:<端口><path>`，没在运行时算停止；添加、确认、密钥与网关照常。
 - **审计。** 启动前写 `plugin.service.started`（插件、服务、端口、自动重启次数），写不进就不启动（`failed`，原因 `audit`）；另有 `plugin.service.stopped`、`plugin.service.failed`（收紧，审计失败照常）与 `plugin.service.port-changed`。detail 不含参数、变量或设置。
 - **输出。** 标准输出与标准错误的最后约 200 行只在内存，逐行经 `redactKnownSecrets`；不进 `host.log`、SSE、快照或审计。
+- **登录。** 可选的 `login: { command, args }`：`command` 是程序名（不带路径分隔符与空白），`args` 至多 32 个、每个至多 1024 字节、没有 `{…}` 占位符。只在声明时进入执行摘要，应用的确认单多一行「服务「…」的登录命令」。页面经 `latch.plugin.login({ service })` 打开它：只在这台电脑、要 `run`，先审计 `agent.login.opened`；Host 在 PATH 里找这个程序，按找到的绝对路径、以服务的家为 `HOME` 在 Latch 的登录终端里运行，找不到就不运行。登录状态检查尚未实现。
 
 | 请求（`/link/api` 下） | 行为 |
 | --- | --- |
 | `GET /plugins/:id/services` | `admin`：`{ services: [{ id, title, state, port?, startedAt?, restarts, error? }] }`，`state` 是 `starting`、`running`、`stopped`、`port-in-use` 或 `failed`；`port` 只给这台电脑；没有服务时 404 `plugin-services-not-found` |
 | `GET /plugins/:id/services/:sid/logs` | `admin` 且数据范围 `all`（否则 403 `plugin-service-scope`）：`{ lines: [{ at, stream, text }] }` |
 | `POST /plugins/:id/services/:sid/restart`、`POST …/port` | 只经 `host.sock`、`admin`：`{ requestId }`，重启或换端口后返回同上的列表；同一设备重试同一 `requestId` 不再执行，换了操作 409 `request-conflict`；插件未启用 409 `plugin-service-stopped` |
+
+插件自己的设置页（`placement: "settings"`）可以经 `latch.plugin.status()` 看服务的状态（没有端口）、经 `latch.plugin.services.restart(id)` 在这台电脑上重启，见 [APP-PAGES](APP-PAGES.md#插件自己的方法与选项)。
 
 「设置 › 插件」的插件页有「服务」一组：状态（失败与端口被占用标琥珀，原因在悬停里）、本机才显示的端口、重启与换端口，以及给能看全部数据的设备折叠的日志。状态变化像插件变化一样通知客户端。
 

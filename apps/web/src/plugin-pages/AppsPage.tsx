@@ -614,6 +614,8 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
             onOpenSession={shell.choose}
             onShortcut={shell.frameShortcut}
             onEscape={escapeFrame}
+            local={access.local}
+            terminals={snapshot.catalog?.features?.terminal === true}
           />
         )}
       </>
@@ -633,6 +635,8 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
           onOpenSession={shell.choose}
           onShortcut={shell.frameShortcut}
           onEscape={escapeFrame}
+          local={access.local}
+          terminals={snapshot.catalog?.features?.terminal === true}
         />
       </>
     )

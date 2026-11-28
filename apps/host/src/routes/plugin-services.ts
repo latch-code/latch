@@ -7,7 +7,7 @@ import { AppError } from '@latch/sdk'
 import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
 import { json, jsonBody, safeDecode } from '../http-util.ts'
 import type { PluginServices } from '../plugin-services.ts'
-import { CONFIG_BODY_LIMIT, type RouteContext, type RouteModule } from './registry.ts'
+import { CONFIG_BODY_LIMIT, type DeviceCaller, type RouteContext, type RouteModule } from './registry.ts'
 
 export interface PluginServiceRouteDeps {
   services: PluginServices
@@ -18,7 +18,12 @@ const ONE = /^\/link\/api\/plugins\/([^/]+)\/services\/([^/]+)\/(logs|restart|po
 const actionSchema = z.strictObject({ requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u) })
 const MAX_RECEIPTS = 256
 
-export function createPluginServiceRoutes(context: RouteContext, deps: PluginServiceRouteDeps): RouteModule {
+export interface PluginServiceRoutes extends RouteModule {
+  /** `POST /plugins/:id/services/:sid/restart|port` after its body was read: this computer, `admin`, one receipt per request. */
+  act(caller: DeviceCaller, id: string, serviceId: string, kind: 'restart' | 'port', requestId: string): Promise<void>
+}
+
+export function createPluginServiceRoutes(context: RouteContext, deps: PluginServiceRouteDeps): PluginServiceRoutes {
   const { services } = deps
   /** Requests already carried out, by device and request ID, with what they asked. Kept in memory: a restart is not data. */
   const receipts = new Map<string, string>()
@@ -27,7 +32,30 @@ export function createPluginServiceRoutes(context: RouteContext, deps: PluginSer
     if (!views) throw new AppError(404, 'plugin-services-not-found', '这个插件没有服务。')
     return { services: views }
   }
+  async function act(caller: DeviceCaller, id: string, serviceId: string, kind: 'restart' | 'port', requestId: string): Promise<void> {
+    context.requireScope(caller, 'admin')
+    context.requireLocal(caller)
+    context.limits.classC.take(caller.device.id)
+    const key = sha256Hex(canonicalJson(['plugin-service', caller.device.id, requestId]))
+    const asked = sha256Hex(canonicalJson([id, serviceId, kind]))
+    const done = receipts.get(key)
+    if (done !== undefined) {
+      if (done !== asked) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的操作')
+      return
+    }
+    await context.serial(caller, 'admin', async () => {
+      if (receipts.has(key)) return
+      context.recheck(caller, 'admin')
+      const actor = context.actorOf(caller)
+      if (kind === 'restart') await services.restart(id, serviceId, actor)
+      else await services.changePort(id, serviceId, actor)
+      receipts.set(key, asked)
+      if (receipts.size > MAX_RECEIPTS) receipts.delete(receipts.keys().next().value!)
+    })
+    context.refresh()
+  }
   return {
+    act,
     async route({ req, res, caller, path, method }) {
       const all = LIST.exec(path)
       const one = all ? undefined : ONE.exec(path)
@@ -53,25 +81,7 @@ export function createPluginServiceRoutes(context: RouteContext, deps: PluginSer
       if (method !== 'POST') throw new AppError(404, 'not-found', '接口不存在。')
       context.requireLocal(caller)
       const input = actionSchema.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
-      context.limits.classC.take(caller.device.id)
-      const key = sha256Hex(canonicalJson(['plugin-service', caller.device.id, input.requestId]))
-      const asked = sha256Hex(canonicalJson([id, serviceId, kind]))
-      const done = receipts.get(key)
-      if (done !== undefined) {
-        if (done !== asked) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的操作')
-        json(res, list(id, local))
-        return true
-      }
-      await context.serial(caller, 'admin', async () => {
-        if (receipts.has(key)) return
-        context.recheck(caller, 'admin')
-        const actor = context.actorOf(caller)
-        if (kind === 'restart') await services.restart(id, serviceId, actor)
-        else await services.changePort(id, serviceId, actor)
-        receipts.set(key, asked)
-        if (receipts.size > MAX_RECEIPTS) receipts.delete(receipts.keys().next().value!)
-      })
-      context.refresh()
+      await act(caller, id, serviceId, kind === 'restart' ? 'restart' : 'port', input.requestId)
       json(res, list(id, local))
       return true
     },

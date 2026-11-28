@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   APP_MODULE_BYTES,
   APP_PROTOCOL,
@@ -10,8 +10,14 @@ import {
   type AppPreviewTask,
   type AppSnapshot,
   type AppSummary,
+  type PluginSettingField,
 } from '@latch/protocol'
+import { Dialog } from '@latch/ui'
 import { api } from '../core/api.ts'
+import { VisibleText } from '../components/VisibleText.tsx'
+import { loginRuns } from '../panel/terminal/loginRuns.ts'
+import { PluginSettingsGroup } from '../settings/PluginSettingsGroup.tsx'
+import { pluginSettingsSaved } from '../settings/pluginSettingsChanges.ts'
 import { onAppData } from '../core/appEvents.ts'
 import { currentShell, shellFrameUrl } from '../core/shell.ts'
 import { acceptFrameKey, appRef, storageDocument } from './model.ts'
@@ -80,7 +86,11 @@ interface FrameProps {
    * A draft's preview: the bundle from `moduleUrl` (the build route), a bridge that never calls the Host, and no
    * diagnostics sent anywhere.
    */
-  preview?: { moduleUrl: string; tasks?: readonly AppPreviewTask[]; onPreviewOnly: () => void }
+  preview?: { moduleUrl: string; tasks?: readonly AppPreviewTask[]; settings?: readonly PluginSettingField[]; onPreviewOnly: () => void }
+  /** This device is this computer (`host.sock`). */
+  local?: boolean
+  /** The Host offers this device Latch terminals: a login runs in one. */
+  terminals?: boolean
 }
 
 /**
@@ -101,11 +111,29 @@ export function AppFrame({
   onShortcut,
   onEscape,
   preview,
+  local = false,
+  terminals = false,
 }: FrameProps) {
   const frame = useRef<HTMLIFrameElement>(null)
   const bridge = useRef<ParentBridge | null>(null)
-  const latest = useRef({ snapshot, online, info, onOutcome, onOpenSession, onShortcut, onEscape, migration, covered, preview })
-  latest.current = { snapshot, online, info, onOutcome, onOpenSession, onShortcut, onEscape, migration, covered, preview }
+  /** The option a page asked Latch's own editor for; answered once the editor closes. */
+  const [editing, setEditing] = useState<{ key: string; done: (saved: boolean) => void } | null>(null)
+  const editor = useRef<{ key: string; done: (saved: boolean) => void } | null>(null)
+  const latest = useRef({
+    snapshot,
+    online,
+    info,
+    onOutcome,
+    onOpenSession,
+    onShortcut,
+    onEscape,
+    migration,
+    covered,
+    preview,
+    local,
+    terminals,
+  })
+  latest.current = { snapshot, online, info, onOutcome, onOpenSession, onShortcut, onEscape, migration, covered, preview, local, terminals }
   const nonce = useMemo(() => crypto.randomUUID().replaceAll('-', ''), [page.revision, page.bundleHash, migration])
   // A preview keeps its view state apart from the applied page's.
   const key = (preview ? 'preview:' : '') + appRef(page)
@@ -170,6 +198,7 @@ export function AppFrame({
         ? createPreviewBridge({
             page,
             ...(previewing.tasks ? { tasks: previewing.tasks } : {}),
+            ...(previewing.settings ? { settings: previewing.settings } : {}),
             info: () => latest.current.info,
             send: message => {
               if (!disposed) channel.port1.postMessage(message)
@@ -198,6 +227,24 @@ export function AppFrame({
             },
             covered: () => latest.current.covered,
             activated: () => navigator.userActivation?.isActive === true,
+            local: () => latest.current.local,
+            editSetting: key =>
+              new Promise(resolve => {
+                editor.current?.done(false)
+                const entry = { key, done: (saved: boolean) => resolve({ saved }) }
+                editor.current = entry
+                setEditing(entry)
+              }),
+            settingsSaved: () => {
+              pluginSettingsSaved(page.pluginId)
+            },
+            openLink: url => {
+              window.open(url, '_blank', 'noopener,noreferrer')
+            },
+            login: async (key, open) => {
+              if (latest.current.terminals) await loginRuns.start({ harnessId: key, open })
+              else await open()
+            },
           })
       channel.port1.onmessage = event => {
         if (disposed) return
@@ -289,19 +336,46 @@ export function AppFrame({
     bridge.current?.hostChanged()
   }, [info.theme, info.offline, info.canRun, JSON.stringify(info.harnesses), info.preview])
 
+  // A frame that goes away answers an editor still open: nothing was saved for it.
+  useEffect(
+    () => () => {
+      editor.current?.done(false)
+      editor.current = null
+    },
+    [],
+  )
+  const closeEditor = (saved: boolean) => {
+    editor.current?.done(saved)
+    editor.current = null
+    setEditing(null)
+  }
+
   return (
-    <iframe
-      key={nonce}
-      ref={frame}
-      className="app-frame"
-      title={page.title}
-      src={frameSource(nonce)}
-      sandbox="allow-scripts"
-      allow={FRAME_ALLOW}
-      referrerPolicy="no-referrer"
-      inert={covered || undefined}
-      hidden={migration !== undefined || undefined}
-    />
+    <>
+      <iframe
+        key={nonce}
+        ref={frame}
+        className="app-frame"
+        title={page.title}
+        src={frameSource(nonce)}
+        sandbox="allow-scripts"
+        allow={FRAME_ALLOW}
+        referrerPolicy="no-referrer"
+        inert={covered || undefined}
+        hidden={migration !== undefined || undefined}
+      />
+      {editing && (
+        <Dialog open size="lg" title={<VisibleText text={page.pluginName} />} onClose={() => closeEditor(false)}>
+          <PluginSettingsGroup
+            pluginId={page.pluginId}
+            local={local}
+            disabled={false}
+            only={editing.key}
+            onSaved={() => closeEditor(true)}
+          />
+        </Dialog>
+      )}
+    </>
   )
 }
 
