@@ -543,7 +543,7 @@ interface ModelServiceOffer {
 - **声明。** 至多 8 个，strict。`id` 同其他标识且不重复，`title` 1–48 字；`script` 是包里的 `.mjs` 文件；`args` 至多 32 个、`env` 至多 32 个，每个值至多 1024 字节，变量名不能是保留名（`PATH`、`HOME`、`NODE_OPTIONS`、`NODE_PATH`、代理、`LATCH_*` 等，同 Agent 定义的规则）；`health.path` 以 `/` 开头；`startupTimeoutMs` 1000–120000，默认 30000；`offers` 的 `id` 同模型服务提供的格式、在包内唯一，`path` 为空或以 `/` 开头。没有 `services` 的包修订与执行摘要不变。
 - **占位符。** 只在 `args` 与 `env` 的值里：`{port}`、`{home}`、`{setting:<key>}`（一个非秘密设置的当前值或默认值）、`{secretFile:<key>}`（存着那个秘密设置的值的文件路径，从不是值本身）。其他 `{…}` 都无效；引用的设置必须已声明且种类相符，秘密只能用 `{secretFile:…}`。引用的设置没有值时服务不启动，状态 `failed`、原因 `setting-missing`，人填写后随再激活启动。
 - **信任。** 只运行包里的代码：脚本与 `services` 声明进入执行摘要，应用时随 Host 模块一同经本机确认，只有服务的包也一样。Host 用自己的 Node（`process.execPath --disable-sigusr1 <脚本> …args`）运行，`shell: false`，标准输入关闭，独立进程组。它有 Host 用户的全部权限，不是沙箱；运行任意程序、PATH 命令或下载的二进制尚未实现，需要另一种本机确认。
-- **环境。** 只有几个基础变量（`USER`、`LANG`、`TMPDIR` 等）、代理设置、指向 Host 的 Node 所在目录的 `PATH`、`HOME`（服务的家）与声明的 `env`；没有 `LATCH_*`、`NODE_OPTIONS`、网关令牌、模型密钥或 Host 的其他秘密。
+- **环境。** 只有几个基础变量（`USER`、`LANG`、`TMPDIR` 等）、代理设置、`PATH`（Host 的 Node 所在目录加上 Host 查找命令的目录，与 MCP 服务器相同，脚本因此能启动人装好的命令行工具）、`HOME`（服务的家）与声明的 `env`；没有 `LATCH_*`、`NODE_OPTIONS`、网关令牌、模型密钥或 Host 的其他秘密。
 - **端口。** 每个安装的每个服务一个回环端口，首次启动时选定并保存，之后每次启动都用它，保存的模型服务地址不会变。启动时端口被占用就停在 `port-in-use`，不重试；人在这台 Mac 上按「换端口」选一个新端口并保存（审计）。换了端口，提供的地址也变了：已保存的模型服务要在 设置 › 模型 里「更新地址」并重新填写密钥。Host 被强行结束（不是正常关闭）时服务进程可能留着，下次启动就是 `port-in-use`。
 - **家。** `<数据目录>/plugin-services/homes/` 下每个安装的每个服务一个 0700 目录，首次启动时创建，是工作目录与 `HOME`；更新、回退、再激活后不变，随插件资产删除。`--plugin` 的插件按 ID 保存，不传这个 `--plugin` 时保留。
 - **秘密。** `{secretFile:…}` 的文件 0600，在运行时目录下这次运行自己的 0700 目录里，进程结束即删除；服务自己读文件。

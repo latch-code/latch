@@ -42,6 +42,7 @@ createServer((req, res) => {
       tokenFile,
       tokenFileMode: statSync(tokenFile).mode & 0o777,
       env: Object.keys(process.env).toSorted(),
+      path: process.env.PATH,
     })
   if (req.headers.authorization !== `Bearer ${token}`) return send(res, 401, { error: { message: 'bad token' } })
   if (path === '/v1/models') return send(res, 200, { object: 'list', data: [{ id: 'fixture-model', object: 'model' }] })

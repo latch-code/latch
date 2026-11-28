@@ -1748,6 +1748,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (servicesPublished) refresh()
       },
       ...(options.pluginServiceTimings ? { timings: options.pluginServiceTimings } : {}),
+      directories: () => options.commandDirectories?.() ?? [],
     })
     startupCleanup.push(() => pluginServices.close())
     registry.extendContext(() => ({ [PLUGIN_SERVICE_HOST]: pluginServices }))
