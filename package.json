@@ -33,6 +33,8 @@
     "build:host": "tsx apps/host/scripts/build.ts",
     "build:web": "vite build apps/web",
     "build:presence": "tsx apps/host/scripts/build-presence.ts",
+    "build:plugin-sdk": "tsx apps/host/scripts/build-plugin-sdk.ts",
+    "build:plugin-cli": "tsx apps/host/scripts/build-plugin-cli.ts",
     "package:desktop": "tsx apps/host/scripts/package-desktop.ts",
     "typecheck": "tsc -b",
     "lint": "oxlint",

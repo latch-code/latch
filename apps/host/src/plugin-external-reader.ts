@@ -49,7 +49,7 @@ const catalogSchema = z.object({
   formatVersion: z.literal(1),
   plugins: z.array(z.record(z.string(), z.unknown())).min(1).max(64),
 })
-type CatalogEntry = z.infer<typeof sourceEntry> | z.infer<typeof bundleEntry>
+export type CatalogEntry = z.infer<typeof sourceEntry> | z.infer<typeof bundleEntry>
 type ManifestName = z.infer<typeof rootManifest>
 type Manifest = Omit<PluginPackageManifest, 'config'> & { config?: Record<string, unknown> }
 type CheckedBundle = ReturnType<typeof checkedPluginBundle>
@@ -94,7 +94,8 @@ function encodedJson(bytes: Buffer): unknown {
   return value
 }
 
-function parseCatalog(bytes: Buffer): CatalogEntry[] {
+/** A `latch.catalog.json` as every source reads it; `latch-plugin catalog` validates what it writes with this too. */
+export function parseCatalog(bytes: Buffer): CatalogEntry[] {
   const parsed = catalogSchema.safeParse(encodedJson(bytes))
   if (!parsed.success) throw invalidContent()
   const entries = parsed.data.plugins.map(item => {
@@ -125,6 +126,11 @@ function checkedManifest(value: unknown, name: ManifestName): Manifest {
   if (name === APP_MANIFEST && (manifest.formatVersion !== 2 || !manifest.apps?.length || manifest.host.length || manifest.panels.length))
     throw invalidContent()
   return manifest
+}
+
+/** An exported `.latch-plugin.json`'s bytes, checked as 「导入文件…」 and a catalog bundle entry check them. */
+export function checkedBundleBytes(bytes: Buffer): CheckedBundle {
+  return checkedSourceBundle(encodedJson(bytes))
 }
 
 function checkedSourceBundle(value: unknown): CheckedBundle {
@@ -328,6 +334,11 @@ export async function readExternalPlugin(
     return readCatalogEntry(files, entry)
   }
   if (path !== '') throw noPackage()
+  return readPluginRoot(files)
+}
+
+/** The single package at the root of a file tree without a catalog: its declaration and the files it names. */
+export async function readPluginRoot(files: ExternalPluginFiles): Promise<CheckedBundle> {
   const loaded = await rootDeclaration(files)
   if (loaded.packed) return loaded.packed
   const paths = new Set(declaredFiles(loaded.manifest))

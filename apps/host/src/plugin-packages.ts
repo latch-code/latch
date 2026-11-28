@@ -2,7 +2,7 @@ import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
-import { AppError, type HarnessPlugin, type PluginContext } from '@latch/sdk'
+import { AppError, type HarnessPlugin, type HostModule } from '@latch/sdk'
 import { isUiPanelDocument, type UiPanelDocument } from '@latch/protocol'
 import { appPluginNameSchema, appRequiresSchema, appsSchema } from './app-capabilities.ts'
 
@@ -66,10 +66,6 @@ export const pluginManifestSchema = z.discriminatedUnion('formatVersion', [
     apps: appsSchema.optional(),
   }),
 ])
-
-interface HostModule {
-  activate(context: PluginContext, config: Readonly<Record<string, unknown>>): void | Promise<void>
-}
 
 function hostModule(value: unknown): value is HostModule {
   return typeof value === 'object' && value !== null && 'activate' in value && typeof value.activate === 'function'

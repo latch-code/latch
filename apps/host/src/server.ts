@@ -1086,6 +1086,11 @@ export interface StartedHost {
   security: { devices: DeviceStore; enrollments: EnrollmentService; presence: PresenceService; audit: AuditLog; policy: PolicyStore }
   /** The session lifecycle events route modules listen to, for tests. */
   lifecycle: LifecycleListeners
+  /**
+   * Swaps a plugin given in `plugins` for a new generation of it (`--plugin-watch`): its Harnesses are taken down and
+   * brought back as an apply does, and clients refresh. A failure leaves the running generation.
+   */
+  reloadPlugin(plugin: HarnessPlugin): Promise<void>
   close(): Promise<void>
 }
 
@@ -14771,6 +14776,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       config,
       security: { devices, enrollments, presence, audit, policy },
       lifecycle: lifecycleListeners,
+      async reloadPlugin(plugin) {
+        if (closing || !options.plugins?.some(candidate => candidate.id === plugin.id))
+          throw new AppError(409, 'plugin-reload-refused', '只能重新加载启动参数给出的插件。')
+        try {
+          await unmountPlugin(plugin.id)
+        } catch (cause) {
+          await mountPlugin(plugin.id)
+          throw cause
+        }
+        try {
+          await registry.replace(plugin, undefined, { preserveEnabled: true })
+        } finally {
+          await mountPlugin(plugin.id)
+          refresh()
+        }
+      },
       close() {
         return (shutdown ??= (async () => {
           closing = true

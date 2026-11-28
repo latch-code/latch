@@ -236,12 +236,13 @@ pnpm desktop -- --tailnet \
 | `--tls-port <端口>` | `LATCH_TLS_PORT` | `4318` |
 | `--native-host <IP>`、`--native-port <端口>` | — | 自动选择；指定地址后端口默认 `4319` |
 | `--plugin <目录或模块>`（可重复） | — | 不加载 |
+| `--plugin-watch` | — | 关；需要 `--plugin` 目录，打包的应用拒绝 |
 | `--harness <id>`、`--provider <id>` | — | 默认 Harness 与模型服务 |
 | `--demo` | — | 关 |
 | — | `LATCH_BASE_URL`、`LATCH_MODEL`、`LATCH_API_KEY` | 见「模型服务」 |
 
 - 同时运行多个 Host 时，为每个 Host 使用不同的 `--data-dir` 与 `--port`。
-- `--plugin` 加载含 `latch-plugin.json` 的插件包目录或单个模块（如 `./examples/release-review`、`./examples/text-statistics.mjs`）。该参数只读取本机文件。Host 模块具有 Host 权限，请先核实代码来源。编写方式见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md)。
+- `--plugin` 加载含 `latch-plugin.json` 的插件包目录或单个模块（如 `./examples/release-review`、`./examples/text-statistics.mjs`）。该参数只读取本机文件。Host 模块具有 Host 权限，请先核实代码来源。编写方式见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md)。`--plugin-watch` 在插件包目录改动后重新检查并加载，失败时保留正在运行的版本（[插件工程](PLUGIN-DEVELOPMENT.md#插件工程)）。
 - 用环境变量配置的 Host（模型、HTTPS、端口、路径）在意外退出后不会被桌面端自动重启，因为桌面端没有这些变量。
 
 ## 命令行 `pnpm latch`
