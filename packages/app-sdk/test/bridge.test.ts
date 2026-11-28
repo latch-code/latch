@@ -6,9 +6,9 @@ import { isAppFrameMessage, isAppShellMessage } from '@latch/protocol'
 import { AppBridgeError, createBridge } from '../src/bridge.ts'
 import { defineApp, isAppDefinition } from '../src/index.ts'
 import { createAppUi, type AppPrimitives } from '../src/ui.tsx'
-import { removeSockets } from '../src/runtime.tsx'
+import { removeSockets, reportHeight } from '../src/runtime.tsx'
 
-const INFO: AppHostInfo = { sdk: '1.0.0', appProtocol: 1, theme: 'light', offline: false, canRun: true, harnesses: [] }
+const INFO: AppHostInfo = { sdk: '1.0.0', appProtocol: 1, theme: 'light', offline: false, canRun: true, harnesses: [], local: true }
 
 function client() {
   const posted: AppFrameMessage[] = []
@@ -191,5 +191,62 @@ describe('the runtime', () => {
     expect(Object.keys(scope).sort()).toEqual(['Navigator', 'fetch', 'navigator'])
     expect((scope.navigator as unknown as { mediaDevices?: unknown }).mediaDevices).toBeUndefined()
     expect((scope.navigator as unknown as { connection?: unknown }).connection).toBeUndefined()
+  })
+
+  it('reports the page height as whole pixels, once a frame and only when it moved, within what the shell accepts', () => {
+    let observed: (() => void) | undefined
+    const frames: Array<() => void> = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          observed = callback
+        }
+        observe() {}
+        disconnect() {
+          observed = undefined
+        }
+      },
+    )
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => frames.push(run))
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    try {
+      let height = 180.2
+      const host = { getBoundingClientRect: () => ({ height }) } as unknown as HTMLElement
+      const sent: AppFrameMessage[] = []
+      const stop = reportHeight(host, message => sent.push(message))
+      // Several changes before the next frame are one message.
+      observed?.()
+      observed?.()
+      expect(frames).toHaveLength(1)
+      frames.shift()!()
+      height = 180.6
+      observed?.()
+      frames.shift()!()
+      height = 90_000
+      observed?.()
+      frames.shift()!()
+      expect(sent).toEqual([
+        { t: 'height', px: 181 },
+        { t: 'height', px: 20_000 },
+      ])
+      for (const message of sent) expect(isAppFrameMessage(message)).toBe(true)
+      stop()
+      expect(observed).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('the height message', () => {
+  it('takes only a finite height from 0 to 20000 and nothing else', () => {
+    expect(isAppFrameMessage({ t: 'height', px: 0 })).toBe(true)
+    expect(isAppFrameMessage({ t: 'height', px: 312.5 })).toBe(true)
+    expect(isAppFrameMessage({ t: 'height', px: 20_000 })).toBe(true)
+    for (const px of [-1, 20_001, Number.NaN, Number.POSITIVE_INFINITY, '200', null])
+      expect(isAppFrameMessage({ t: 'height', px })).toBe(false)
+    expect(isAppFrameMessage({ t: 'height' })).toBe(false)
+    expect(isAppFrameMessage({ t: 'height', px: 10, width: 10 })).toBe(false)
   })
 })

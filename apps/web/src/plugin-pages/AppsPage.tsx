@@ -516,6 +516,7 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
         ]),
   ]
   const info = hostInfo(theme, online, canRun, {
+    local: access.local,
     harnesses: (snapshot.catalog?.harnesses ?? []).map(harness => ({ id: harness.id, name: harness.capabilities.display.label })),
   })
   // Esc in the frame is the page's way back on a phone, and nothing else.

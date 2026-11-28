@@ -1,9 +1,10 @@
 import { chromium, type Browser, type BrowserContext, type Frame, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { createSocket } from 'node:dgram'
+import { createServer } from 'node:http'
 import { mkdir } from 'node:fs/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { AppSnapshot, PluginPackageBundle, PluginPackageDetail } from '@latch/protocol'
+import type { AppSnapshot, PluginPackageBundle, PluginPackageDetail, ProviderSettings } from '@latch/protocol'
 import type { TestDevice } from '@latch/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { openSection, openSettings } from './helpers/layout.ts'
@@ -416,12 +417,16 @@ function Page({ latch, ui }) {
   const ping = () => latch.plugin.call('ping', '你好').then(value => setResult(value.text), error => setResult(error.code + ':' + error.message))
   const refused = () => latch.plugin.call('other').then(() => setResult('reached'), error => setResult(error.code))
   const edit = () => latch.plugin.settings.edit('mode').then(value => setResult('saved:' + value.saved), error => setResult(error.code))
+  const info = latch.host.info()
   return h('div', null,
-    h('p', { id: 'count' }, fields),
-    h(ui.Button, { variant: 'primary', onClick: ping }, '调用方法'),
-    h(ui.Button, { onClick: refused }, '未声明的方法'),
-    h(ui.Button, { onClick: edit }, '编辑模式'),
-    h('p', { id: 'result' }, result),
+    h(ui.Group, { title: '网关' },
+      h(ui.Row, { title: '选项', description: info.local ? 'local' : 'remote' }, h('span', { id: 'count' }, fields)),
+      h(ui.Row, { title: '方法', description: h('span', { id: 'result' }, result) }, h(ui.Button, { variant: 'primary', onClick: ping }, '调用方法')),
+    ),
+    h(ui.Group, { title: '模式' },
+      h(ui.Row, { title: '当前模式' }, h(ui.Button, { onClick: edit }, '编辑模式')),
+      h(ui.Row, { title: '未声明' }, h(ui.Button, { onClick: refused }, '未声明的方法')),
+    ),
   )
 }
 export default defineApp({ page: Page })
@@ -491,6 +496,27 @@ export default defineApp({ page: Page })
       await expect.poll(() => frame.locator('#count').textContent(), { timeout: 30_000 }).toBe('mode')
       await expect.poll(() => surface.getAttribute('data-phase')).toBe('ready')
       expect(await surface.getAttribute('data-covered')).toBeNull()
+      // On a phone the page can be drawn while its level still slides in; a click into the frame waits for it to settle.
+      await expect
+        .poll(() =>
+          surface.evaluate(element => {
+            const level = element.closest('.settings-level')
+            return !level || getComputedStyle(level).transform === 'none'
+          }),
+        )
+        .toBe(true)
+      // A browser on the loopback is another device: the page knows it from the start.
+      await frame.getByText('remote', { exact: true }).waitFor()
+      // The frame is as tall as the short page, not the fixed 420 (360 on a phone) with empty space under it.
+      await expect.poll(() => surface.getAttribute('data-sized')).toBe('')
+      const content = await frame.locator('#app').evaluate(element => Math.ceil(element.getBoundingClientRect().height))
+      const framed = (await surface.locator('iframe.app-frame').boundingBox())!.height
+      expect(Math.abs(framed - Math.max(120, content))).toBeLessThanOrEqual(1)
+      expect(framed).toBeLessThan(phone ? 360 : 420)
+      expect(await frame.evaluate(() => document.scrollingElement!.scrollHeight <= innerHeight + 1)).toBe(true)
+      // Two groups in a row keep the shell's own space between them.
+      const [first, second] = await frame.locator('.ui-group').evaluateAll(groups => groups.map(group => group.getBoundingClientRect()))
+      expect(second!.top - first!.bottom).toBe(phone ? 20 : 24)
       await frame.getByRole('button', { name: '调用方法' }).click()
       await expect.poll(() => frame.locator('#result').textContent()).toBe(`pong:你好:${mode}`)
       await frame.getByRole('button', { name: '未声明的方法' }).click()
@@ -500,12 +526,20 @@ export default defineApp({ page: Page })
       const box = await surface.boundingBox()
       expect(box!.width).toBeLessThanOrEqual(viewport.width)
       await page.screenshot({ path: `${OUTPUT}/settings-page-${viewport.width}.png`, animations: 'disabled' })
+      if (!phone) {
+        await page.emulateMedia({ colorScheme: 'dark' })
+        await expect.poll(() => frame.evaluate(() => document.documentElement.dataset.theme)).toBe('dark')
+        await page.screenshot({ path: `${OUTPUT}/settings-page-${viewport.width}-dark.png`, animations: 'disabled' })
+        await page.emulateMedia({ colorScheme: 'light' })
+      }
       if (phone) continue
       // Latch's own editor for that one option, drawn by the shell over the page; the frame takes no input meanwhile.
       await frame.getByRole('button', { name: '编辑模式' }).click()
       const editor = page.getByRole('dialog', { name: '网关面板', exact: true })
       await editor.waitFor()
       await expect.poll(() => surface.locator('iframe.app-frame').getAttribute('inert')).not.toBeNull()
+      // The option is ready to type in: no extra step.
+      await expect.poll(() => editor.getByRole('textbox', { name: '模式' }).evaluate(input => input === document.activeElement)).toBe(true)
       await page.screenshot({ path: `${OUTPUT}/settings-page-editor.png`, animations: 'disabled' })
       await editor.getByRole('textbox', { name: '模式' }).fill('slow')
       await editor.getByRole('button', { name: '保存', exact: true }).click()
@@ -515,6 +549,91 @@ export default defineApp({ page: Page })
       await expect.poll(() => surface.locator('iframe.app-frame').getAttribute('inert')).toBeNull()
       await frame.getByRole('button', { name: '调用方法' }).click()
       await expect.poll(() => frame.locator('#result').textContent()).toBe('pong:你好:slow')
+    }
+  })
+
+  it('says 「需要 Key」 for a plugin’s own model service without its key, and lists none of its models', async () => {
+    // A model service on this computer: healthy, and every listing refused without the key.
+    const service = createServer((req, res) => {
+      res.setHeader('content-type', 'application/json')
+      if (req.url === '/health') return res.end('{"ok":true}')
+      res.statusCode = 401
+      res.end('{"error":{"message":"no key"}}')
+    })
+    await new Promise<void>(done => service.listen(0, '127.0.0.1', done))
+    try {
+      const port = (service.address() as { port: number }).port
+      const bundle = {
+        manifest: {
+          formatVersion: 1,
+          id: 'desk-runner',
+          name: '桌面运行器',
+          version: '1.0.0',
+          description: '这台电脑上的模型服务。',
+          settings: [
+            { key: 'port', title: '端口', type: 'number', default: port },
+            { key: 'token', title: 'Key', type: 'secret' },
+          ],
+          modelServices: [
+            {
+              id: 'chat',
+              name: '桌面模型',
+              kind: 'openai-compatible',
+              port: { setting: 'port' },
+              path: '/v1',
+              health: { path: '/health' },
+              key: { setting: 'token' },
+            },
+          ],
+        },
+        files: [],
+      } as unknown as PluginPackageBundle
+      const draft = (await owner.json<{ package: PluginPackageDetail }>('plugin-packages', { body: { requestId: randomUUID(), bundle } }))
+        .package
+      expect(
+        (await owner.confirmed('plugin-packages/desk-runner/apply', { body: { requestId: randomUUID(), revision: draft.revision } }))
+          .status,
+      ).toBe(200)
+      const provider = (await owner.json<{ providers: ProviderSettings[] }>('providers')).providers.find(
+        item => item.offer?.pluginId === 'desk-runner',
+      )!
+      expect(provider.unusable).toEqual({ reason: 'key-missing' })
+      // 设置 › 模型 is 管理此 Host.
+      const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
+      contexts.push(context)
+      const page = await context.newPage()
+      const listings: string[] = []
+      page.on('request', request => {
+        if (request.url().includes(`/providers/${provider.id}/models`)) listings.push(request.url())
+      })
+      await enrollBrowser(page, host, { scopes: ['view', 'run', 'admin'] })
+      const settings = await openSettings(page)
+      await openSection(settings, '模型')
+      const row = settings.locator('.provider-row').filter({ hasText: '桌面模型' })
+      const status = row.locator('.service-status')
+      await expect.poll(() => status.textContent(), { timeout: 15_000 }).toBe('需要 Key')
+      expect(await status.getAttribute('data-tone')).toBe('warn')
+      await row.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: `${OUTPUT}/models-owned-key-missing-1440.png`, animations: 'disabled' })
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await page.screenshot({ path: `${OUTPUT}/models-owned-key-missing-1440-dark.png`, animations: 'disabled' })
+      await page.emulateMedia({ colorScheme: 'light' })
+      // Its own page asks for no listing either while it is held.
+      await row.click()
+      const fetch = settings.getByRole('button', { name: '获取模型', exact: true })
+      await fetch.waitFor()
+      expect(await fetch.isDisabled()).toBe(true)
+      expect(listings).toEqual([])
+      // The plugin's detail names what it includes in words, never its internal kinds.
+      await openSection(settings, '插件')
+      await settings.locator('.plugin-nav-row').filter({ hasText: '桌面运行器' }).click()
+      const includes = settings.locator('.settings-row').filter({ hasText: '包含' })
+      await expect.poll(() => includes.textContent()).toContain('模型服务 1')
+      expect(await includes.textContent()).not.toContain('model-service')
+      await includes.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: `${OUTPUT}/plugin-detail-includes-1440.png`, animations: 'disabled' })
+    } finally {
+      await new Promise(done => service.close(done))
     }
   })
 

@@ -17,6 +17,7 @@ const COPY = defineCopy(
     set: '已设置',
     unset: '未设置',
     replace: '更换',
+    fill: '填写',
     clear: '清除',
     cancel: '取消',
     onThisMac: '只能在这台 Mac 上修改',
@@ -30,6 +31,7 @@ const COPY = defineCopy(
     set: 'Set',
     unset: 'Not set',
     replace: 'Replace',
+    fill: 'Fill in',
     clear: 'Clear',
     cancel: 'Cancel',
     onThisMac: 'Change on this Mac only',
@@ -100,6 +102,8 @@ export function PluginSettingsGroup({
   const [saved, setSaved] = useState(false)
   const [auditMissing, setAuditMissing] = useState(false)
   const pending = useRef<{ key: string; requestId: string } | null>(null)
+  /** The editor a page opened (`only`) starts its secret in edit mode, once, after the first read. */
+  const primed = useRef(false)
 
   const load = useCallback(async () => {
     try {
@@ -114,8 +118,17 @@ export function PluginSettingsGroup({
     setDraft({})
     setEditing(new Set())
     pending.current = null
+    primed.current = false
     void load()
   }, [load])
+  useEffect(() => {
+    if (!view || only === undefined || primed.current) return
+    primed.current = true
+    const field = view.fields.find(item => item.key === only)
+    if (field?.type !== 'secret' || !local || disabled) return
+    setEditing(current => new Set([...current, only]))
+    setDraft(current => ({ ...current, [only]: '' }))
+  }, [view, only, local, disabled])
   // Saved elsewhere in this shell (the plugin's own page, its editor): read again, keeping what is being typed.
   useEffect(
     () =>
@@ -204,7 +217,7 @@ export function PluginSettingsGroup({
                           setEditing(current => new Set([...current, field.key]))
                           edit(field.key, '')
                         }}>
-                        {COPY.replace}
+                        {isSet ? COPY.replace : COPY.fill}
                       </Button>
                       {isSet && !field.required && (
                         <Button variant="ghost" disabled={locked(field)} onClick={() => edit(field.key, null)}>
@@ -221,6 +234,7 @@ export function PluginSettingsGroup({
               <TextField
                 label={label(field)}
                 type="password"
+                autoFocus={only !== undefined}
                 autoComplete="new-password"
                 value={typeof value === 'string' ? value : ''}
                 disabled={locked(field)}
@@ -245,6 +259,7 @@ export function PluginSettingsGroup({
               <label className="field">
                 <span>{label(field)}</span>
                 <select
+                  autoFocus={only !== undefined}
                   value={typeof value === 'string' ? value : ''}
                   disabled={locked(field)}
                   onChange={event => edit(field.key, event.target.value === '' ? null : event.target.value)}>
@@ -264,6 +279,7 @@ export function PluginSettingsGroup({
             <TextField
               label={label(field)}
               type={field.type === 'number' ? 'number' : 'text'}
+              autoFocus={only !== undefined}
               inputMode={field.type === 'number' ? 'decimal' : undefined}
               spellCheck={false}
               autoComplete="off"

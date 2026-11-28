@@ -5798,12 +5798,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const health = modelScheduler.health(record.id)
       const settings = providerSettings(record)
       const pluginName = settings.offer && registry.list().find(plugin => plugin.id === settings.offer!.pluginId)?.name
+      const unusable = ownedUnusable(record)
       return {
         ...settings,
         ...(settings.offer && pluginName ? { offer: { ...settings.offer, pluginName } } : {}),
         destination: recordDestination(record),
         ...(health ? { health } : {}),
+        ...(unusable ? { unusable } : {}),
       }
+    }
+
+    /**
+     * Why an owned service lists nothing now, as its row says it: 需要 Key, 未运行, or 地址变了 with where its port
+     * setting points (the one address 「更新地址」 may take). A service without models yet is not held: listing gets them.
+     */
+    function ownedUnusable(record: ProviderRecord): ProviderSettings['unusable'] {
+      if (!record.offer?.owned) return undefined
+      const reason = ownedReason(record, true)
+      if (reason !== 'key-missing' && reason !== 'offer-stopped' && reason !== 'offer-moved') return undefined
+      if (reason !== 'offer-moved') return { reason }
+      const item = wiredModel(record)
+      const baseURL = item?.address ? settingAddress(record.offer.pluginId, item.id) : undefined
+      return { reason, ...(baseURL ? { baseURL } : {}) }
     }
 
     function addedProvider(caller: DeviceCaller, requestId: string, inputHash?: string): ProviderRecord | undefined {

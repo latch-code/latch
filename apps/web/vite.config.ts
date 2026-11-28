@@ -167,7 +167,7 @@ export async function buildAppFrame(directory = resolve('dist/web/app-frame')): 
   const script = result.outputFiles[0]!.text.replace(/<\/script/giu, '<\\/script')
   const scriptHash = `sha256-${createHash('sha256').update(script).digest('base64')}`
   const page =
-    'html,body{margin:0;min-height:100%;background:var(--canvas);color:var(--ink);font-family:var(--font);font-size:var(--fs-ui);line-height:var(--lh-ui)}#app{box-sizing:border-box;max-width:960px;padding:var(--sp-16) var(--sp-24) var(--sp-32)}@media (max-width:600px){#app{padding:var(--sp-12) var(--sp-16) var(--sp-24)}}'
+    'html,body{margin:0;min-height:100%;background:var(--canvas);color:var(--ink);font-family:var(--font);font-size:var(--fs-ui);line-height:var(--lh-ui)}#app{box-sizing:border-box;max-width:960px;padding:var(--sp-16) var(--sp-24) var(--sp-32)}.ui-group+.ui-group{margin-top:var(--sp-24)}@media (max-width:600px){#app{padding:var(--sp-12) var(--sp-16) var(--sp-24)}.ui-group+.ui-group{margin-top:var(--sp-20)}}'
   await mkdir(directory, { recursive: true })
   await writeFile(
     resolve(directory, 'runtime.html'),

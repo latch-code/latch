@@ -359,6 +359,12 @@ export interface ProviderSettings {
   health?: ServiceHealth
   /** The plugin offer it was added from; `pluginName` while that plugin is installed. */
   offer?: ModelServiceOfferRef & { pluginName?: string }
+  /**
+   * Only for a plugin's own service (`offer.owned`): why the Host sends it nothing now, not even a model listing. Its key
+   * setting is empty, its plugin's service is not running, or its port setting moved (`baseURL`: where it points now,
+   * for 「更新地址」). Absent while it can be used.
+   */
+  unusable?: { reason: 'key-missing' | 'offer-stopped' | 'offer-moved'; baseURL?: string }
 }
 
 export interface PluginInfo {

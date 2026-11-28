@@ -280,7 +280,7 @@ sources:
 - `tasks.list/subscribe` 给清单的 `preview.tasks` 或固定样例；`tasks.lookup` 为 `not-found`。
 - `tasks.start/continue`、`nav.openSession`、`nav.openLink` 与 `plugin.*` 回答 `preview`；只有 `plugin.settings.get` 回答草稿声明的字段与默认值，没有保存的值。草稿从不碰真的 Host 模块、选项或服务。
 - 存储只在这个桥的内存里，关掉预览就没了；`diag.report` 什么都不发，运行时错误不上报。
-- `host.info()` 带 `preview: true`，`canRun` 为假，没有 Harness。
+- `host.info()` 带 `preview: true`，`canRun` 与 `local` 为假，没有 Harness。
 - 能力照常按清单核对。
 
 **开发中。** `POST /plugin-packages/:id/dev` `{ requestId, dev }` 记下开启它的设备。来源会话每轮结束（`runSettled`）后 Host 再读 `latch-app/`，修订变了就导入并构建，身份是开启它的设备：
@@ -335,11 +335,11 @@ sandbox allow-scripts; default-src 'none'; script-src 'sha256-<runtime>' blob:; 
 | `view.getState/setState` | 无 | 只收 JSON 值，≤ 64 KiB，只在这个标签页的内存里，按页面保存；重新加载与新版本带过去 |
 | `nav.openSession(id)` | 无 | 只限这台设备列出的会话。壳层盖着框、父页面没有刚发生的用户手势、或会话等你处理（审批或提问）时回答 `forbidden`：等你处理的会话只从列表打开 |
 | `diag.report(message)` | 无 | `POST /apps/:pluginId/diagnostics`，来源 `bridge` |
-| `host.info()` | 无 | SDK 版本、主题、是否离线、能否开始会话、这台设备看得到的 Harness（只有 `{ id, name }`，不含命令、路径与设置） |
+| `host.info()` | 无 | SDK 版本、主题、是否离线、能否开始会话、这台设备看得到的 Harness（只有 `{ id, name }`，不含命令、路径与设置）、是否这台电脑（`local`：只有它能重启服务、打开登录、填秘密与路径，页面据此一开始就停用这些按钮） |
 | `plugin.call(name, input)` | `plugin.methods` 列出 `name` | `POST …/methods/:name`；声明里 `name` 的类型是 `AppPluginMethodName`，`latch-plugin types` 填了 `AppPluginMethods` 时只收列出的名字，否则任何字符串 |
 | `plugin.settings.get()` | `plugin.settings` | `GET …/settings` |
 | `plugin.settings.set(values, baseRevision)` | `plugin.settings: write` | `PUT …/settings`，`requestId` 由 SDK 生成 |
-| `plugin.settings.edit(key)` | `plugin.settings: write` | 壳层打开 Latch 自己的编辑框（只这一项），关闭后回答 `{ saved }`；秘密与路径只在这台电脑，值不进框；要有刚发生的手势、框没被盖住 |
+| `plugin.settings.edit(key)` | `plugin.settings: write` | 壳层打开 Latch 自己的编辑框（只这一项，打开即在编辑、输入框有焦点），关闭后回答 `{ saved }`；秘密与路径只在这台电脑，值不进框；要有刚发生的手势、框没被盖住 |
 | `plugin.status()` | `plugin.settings` | `GET …/status` |
 | `plugin.services.restart(id)` | `plugin.settings: write` | `POST …/services/:id/restart`，只在这台电脑 |
 | `plugin.login(target)` | `plugin.settings: write` | `POST …/login`，只在这台电脑，要有刚发生的手势 |
@@ -356,7 +356,7 @@ sandbox allow-scripts; default-src 'none'; script-src 'sha256-<runtime>' blob:; 
 ## 壳层
 
 - **入口。** 有未停用的页面时才出现「应用」入口，路由 `apps/<pluginId>/<appId>`；停用后入口、框、端口与订阅立刻消失。页面打开时会话栏不卸载，会话、草稿与阅读位置不变。
-- **设置页面。** `placement: "settings"` 的页面不列在「应用」里，显示在「设置 › 插件」这个插件详情的顶部：固定高度，页面在框里滚动，通用的「选项」「服务」组在它下面照旧。设置对话框是它的焦点边界；别的对话框、安全界面或 Toast 盖上来时框设 `inert`。手机浏览器宽度同样可用。
+- **设置页面。** `placement: "settings"` 的页面不列在「应用」里，显示在「设置 › 插件」这个插件详情的顶部：运行时画好后与内容变化时发 `{ t: 'height', px }`（`#app` 的高度，0–20000），框随它变高变矮，限在 120–1200 px 之间，更高时页面在框里滚动；没报高度的页面保持固定高度。通用的「选项」「服务」组在它下面照旧。设置对话框是它的焦点边界；别的对话框、安全界面或 Toast 盖上来时框设 `inert`。手机浏览器宽度同样可用。
 - **页头是壳层的。** 标题、插件名称与版本、重新加载与诊断在框外；这台 Mac 的管理设备另有停用与回退，回退先打开插件修订审阅。
 - **安全界面在框外。** 壳层有 `[data-secure]` 界面、打开的对话框或 Toast 时，框设 `inert`（`secureCover.ts`）。设置内的预览由包住它的设置对话框管理焦点；真正盖到预览上的其他对话框、安全界面或 Toast 仍会设 `inert`。`ui` 原语没有 `secure` 变体，也没有对话框、面板、菜单或 Toast。
 - **回到会话时重新待命。** 会话从页面下面回到眼前（页面的 `nav.openSession`、切回 Code、标签页重新显示）时，审批与提问卡重新经过 320 ms 的待命，双击的第二下落不到「允许」上。

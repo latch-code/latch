@@ -81,6 +81,8 @@ declare module '@latch/app-sdk' {
     canRun: boolean
     /** The Harnesses this device sees: ID and display name. */
     harnesses: Array<{ id: string; name: string }>
+    /** This device is the computer that runs Latch: only here can a page restart a service, open a login or have a secret or path filled in. False in a preview. */
+    local: boolean
     /** The page runs in a draft's preview: nothing it does reaches Latch. */
     preview?: true
   }

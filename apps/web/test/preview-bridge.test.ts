@@ -5,7 +5,16 @@ import { appPhase, diagnosticLine, handBackText, phaseMarks } from '../src/setti
 import { joinDraft, handDraft, takeHandedDraft } from '../src/core/draftHandoff.ts'
 import { fallbackVersion } from '../src/plugin-pages/model.ts'
 
-const INFO = { sdk: '1.0.0', appProtocol: 1, theme: 'light' as const, offline: false, canRun: false, harnesses: [], preview: true as const }
+const INFO = {
+  sdk: '1.0.0',
+  appProtocol: 1,
+  theme: 'light' as const,
+  offline: false,
+  canRun: false,
+  harnesses: [],
+  local: false,
+  preview: true as const,
+}
 
 function bridge(capabilities = { 'tasks.read': true as const, 'tasks.start': { projects: 'any' as const }, storage: ['plugin' as const] }) {
   const sent: AppShellMessage[] = []

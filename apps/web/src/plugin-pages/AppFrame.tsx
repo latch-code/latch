@@ -82,6 +82,8 @@ interface FrameProps {
   onShortcut: (init: KeyboardEventInit) => void
   /** Esc pressed in the frame. */
   onEscape: () => void
+  /** The page's own height, as it reports it; only a settings page sizes its frame to it. */
+  onHeight?: (px: number) => void
   /**
    * A draft's preview: the bundle from `moduleUrl` (the build route), a bridge that never calls the Host, and no
    * diagnostics sent anywhere.
@@ -110,6 +112,7 @@ export function AppFrame({
   onOpenSession,
   onShortcut,
   onEscape,
+  onHeight,
   preview,
   local = false,
   terminals = false,
@@ -127,13 +130,28 @@ export function AppFrame({
     onOpenSession,
     onShortcut,
     onEscape,
+    onHeight,
     migration,
     covered,
     preview,
     local,
     terminals,
   })
-  latest.current = { snapshot, online, info, onOutcome, onOpenSession, onShortcut, onEscape, migration, covered, preview, local, terminals }
+  latest.current = {
+    snapshot,
+    online,
+    info,
+    onOutcome,
+    onOpenSession,
+    onShortcut,
+    onEscape,
+    onHeight,
+    migration,
+    covered,
+    preview,
+    local,
+    terminals,
+  }
   const nonce = useMemo(() => crypto.randomUUID().replaceAll('-', ''), [page.revision, page.bundleHash, migration])
   // A preview keeps its view state apart from the applied page's.
   const key = (preview ? 'preview:' : '') + appRef(page)
@@ -292,6 +310,9 @@ export function AppFrame({
             else if (!rendered) finish({ kind: 'failed', source: 'runtime', message: message.message })
             else if (latest.current.online && !previewing) reportDiagnostic(page, 'runtime', message.message)
             return
+          case 'height':
+            if (!lease) latest.current.onHeight?.(message.px)
+            return
           case 'migrated':
             if (lease) finish({ kind: 'migrated', documents: message.documents })
             return
@@ -334,7 +355,7 @@ export function AppFrame({
   )
   useEffect(() => {
     bridge.current?.hostChanged()
-  }, [info.theme, info.offline, info.canRun, JSON.stringify(info.harnesses), info.preview])
+  }, [info.theme, info.offline, info.canRun, info.local, JSON.stringify(info.harnesses), info.preview])
 
   // A frame that goes away answers an editor still open: nothing was saved for it.
   useEffect(
@@ -381,13 +402,13 @@ export function AppFrame({
 
 /**
  * The host facts a page may read: the SDK, the theme, whether this shell is offline, whether this device may run, the
- * Harnesses it sees (ID and name, nothing else) and whether this is a draft's preview.
+ * Harnesses it sees (ID and name, nothing else), whether it is this computer and whether this is a draft's preview.
  */
 export function hostInfo(
   theme: 'light' | 'dark',
   online: boolean,
   canRun: boolean,
-  options: { harnesses?: ReadonlyArray<{ id: string; name: string }>; preview?: boolean } = {},
+  options: { harnesses?: ReadonlyArray<{ id: string; name: string }>; local?: boolean; preview?: boolean } = {},
 ): AppHostInfo {
   const harnesses = (options.harnesses ?? []).slice(0, 64).map(harness => ({ id: String(harness.id), name: String(harness.name) }))
   return {
@@ -397,6 +418,8 @@ export function hostInfo(
     offline: !online,
     canRun,
     harnesses,
+    // A preview never reaches the Host, so nothing in it acts on this computer.
+    local: options.local === true && !options.preview,
     ...(options.preview ? { preview: true as const } : {}),
   }
 }
