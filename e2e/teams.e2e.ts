@@ -839,14 +839,14 @@ describe('a team of sessions, in the page', () => {
     await poll(() => card(team.id).locator('.team-round').innerText()).toBe('第 2 轮')
     const results = page.locator(`.team-results[data-message-id="${second.returnedMessageId}"]`)
     await results.waitFor()
-    expect(await results.locator('.team-results-title').innerText()).toBe('成员的结果 · 第 2 轮')
+    await poll(() => results.locator('.team-results-title').innerText()).toBe('成员的结果 · 第 2 轮')
     await results.getByRole('button', { name: /核对接口/u }).click()
     await results.locator('.team-result-body').getByText('再核对一遍边界', { exact: false }).waitFor()
     // The first round's card still opens to that round's reply.
     const firstResults = page.locator(
       `.team-results[data-message-id="${team.returnedMessageId ?? (await snapshot()).teams!.find(row => row.id === team.id)!.rounds![0]!.returnedMessageId}"]`,
     )
-    expect(await firstResults.locator('.team-results-title').innerText()).toBe('成员的结果 · 第 1 轮')
+    await poll(() => firstResults.locator('.team-results-title').innerText()).toBe('成员的结果 · 第 1 轮')
     await shots('round-2', '拆分登录重构', async view => {
       const shown = view.locator(`.team-results[data-message-id="${second.returnedMessageId}"]`)
       await shown.waitFor()
