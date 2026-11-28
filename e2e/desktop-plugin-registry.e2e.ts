@@ -1761,12 +1761,21 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await reachable(checklistRow.getByRole('button', { name: '检查更新', exact: true }))
       expect(await checklistRow.locator('.plugin-market-icon').count()).toBe(0)
       await capture('npm-downloaded-1440-dark')
+      const desktopDepth = await page.evaluate(() => (history.state as { latchLayer?: number } | null)?.latchLayer ?? 0)
       await resize(390, 560)
       const npmResults = npmPanel.getByRole('region', { name: '添加插件结果', exact: true })
       await scrollBelowControls(npmResults, [sources, name])
       expect(await npmResults.evaluate(element => element.clientHeight)).toBeGreaterThan(140)
       await capture('npm-scrolled-390-dark')
       await resize(1440, 960)
+      // The phone layer gives back its history entry after React switches layouts; that history.go aborts a reload that
+      // is already on its way.
+      await page.waitForFunction(
+        depth =>
+          document.querySelector('.app-shell[data-viewport="desktop"]') !== null
+          && ((history.state as { latchLayer?: number } | null)?.latchLayer ?? 0) === depth,
+        desktopDepth,
+      )
       await page.reload()
       await page.locator('.app-shell[data-connection="connected"]').waitFor()
       await market.waitFor()
