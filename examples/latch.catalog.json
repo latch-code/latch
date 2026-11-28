@@ -28,7 +28,7 @@
       "id": "release-review",
       "folder": "release-review",
       "manifest": "latch-plugin.json",
-      "files": ["host.mjs", "panel.mjs", "SKILL.md"],
+      "files": ["lib/host.mjs", "lib/panel.mjs", "SKILL.md"],
       "facets": ["panel", "tool", "skill"],
       "zh": {
         "name": "发布清单面板",
@@ -74,7 +74,7 @@
       "id": "context-insights",
       "folder": "context-insights",
       "manifest": "latch-plugin.json",
-      "files": ["panel.mjs"],
+      "files": ["lib/panel.mjs"],
       "facets": ["panel"],
       "zh": {
         "name": "上下文",

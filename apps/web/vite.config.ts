@@ -190,7 +190,7 @@ function newBuildId(now = new Date()): string {
 export default defineConfig(async ({ command }): Promise<UserConfig> => {
   const build = command === 'build' ? newBuildId() : ''
   const packages = catalogPackages()
-  const contextPanel = packages['context-insights']?.files.find(file => file.path === 'panel.mjs')
+  const contextPanel = packages['context-insights']?.files.find(file => file.path === 'lib/panel.mjs')
   return {
     define: {
       __LATCH_BUILD__: JSON.stringify(build),

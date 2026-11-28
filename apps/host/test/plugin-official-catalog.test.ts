@@ -72,7 +72,7 @@ it.each(['raw corruption', 'revoked permission'])('retains the complete last goo
   let permitted = true
   const fetch: FetchLike = async (url, init) => {
     const response = await github.fetch(url, init)
-    if (!rejectReading || !url.endsWith('/plugins/context-insights/panel.mjs')) return response
+    if (!rejectReading || !url.endsWith('/plugins/context-insights/lib/panel.mjs')) return response
     if (failure === 'revoked permission') permitted = false
     else {
       const bytes = new Uint8Array(await response.arrayBuffer())

@@ -24,8 +24,11 @@ const treeDocument = z.object({
 })
 const githubInput = /^https:\/\/github\.com\/([a-z\d-]{1,39})\/([a-z\d_.-]{1,100})(?:\/tree\/([a-z\d_/.-]{1,180}))?\/?$/iu
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build'])
-const PAGE_FILE = /\.(?:tsx?|js|css|png|webp)$/u
-const PAGE_DIR = 'src'
+/** A page package's sources: every file of these kinds under `src/`, whichever source the package is read from. */
+export const PAGE_FILE: RegExp = /\.(?:tsx?|js|css|png|webp)$/u
+export const PAGE_DIR = 'src'
+/** How many entries a walk of a page package's `src/` may visit. */
+export const PAGE_ENTRIES = 1024
 
 export interface ExternalReaderOptions {
   fetch: FetchLike
@@ -389,7 +392,7 @@ export async function localPluginFiles(directory: string, options: ExternalReade
         })
         for await (const entry of handle) {
           options.check?.()
-          if (++visited > 1024) throw externalLimit()
+          if (++visited > PAGE_ENTRIES) throw externalLimit()
           const file = `${prefix}/${entry.name}`
           if (!safeSourcePath(file)) continue
           if (entry.isSymbolicLink()) throw prohibitedPath()

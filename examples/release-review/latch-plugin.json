@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "id": "release-review",
   "name": "发布清单面板",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "把发布清单、检查技能和报告工具放进同一个会话工作流。",
-  "host": ["./host.mjs"],
+  "host": ["./lib/host.mjs"],
   "config": {
     "checks": ["测试通过并附上结果", "兼容性与迁移已核对", "已准备回退步骤"]
   },
@@ -22,7 +22,7 @@
       "title": "发布清单",
       "description": "整理发布条件，再交给当前会话核对。",
       "harnessIds": ["standard"],
-      "entry": "./panel.mjs"
+      "entry": "./lib/panel.mjs"
     }
   ]
 }

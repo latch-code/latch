@@ -3,5 +3,6 @@
 // would never match; plugins throw a plain Error.
 export type * from './bridge.ts'
 export type * from './harness.ts'
+export type * from './panels.ts'
 export type * from './plugins.ts'
 export * from './define.ts'

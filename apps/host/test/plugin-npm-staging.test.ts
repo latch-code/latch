@@ -52,7 +52,7 @@ describe('the staged plugin packages', { timeout: 120_000 }, () => {
     expect(await readdir(cli.directory)).toEqual(['LICENSE', 'README.md', 'latch-plugin.mjs', 'package.json'])
   })
 
-  it('type-checks a plugin written against the SDK installed from its tarball outside the workspace', async () => {
+  it('type-checks a plugin and its session panels written against the SDK installed from its tarball outside the workspace', async () => {
     const consumer = await scratch()
     await writeFile(join(consumer, 'package.json'), JSON.stringify({ name: 'sample', private: true, type: 'module' }))
     await npm(['install', sdk.tarball], consumer)
@@ -121,6 +121,69 @@ export const single = definePlugin({
 
 // @ts-expect-error the published SDK leaves AppError out
 export type Missing = sdk.AppError
+`,
+    )
+    await writeFile(
+      join(consumer, 'src/panel.ts'),
+      `import type { ContextPanelProps, PanelNode, SessionPanelProps, UiPanelBlock, UiPanelDocument } from '${PLUGIN_SDK_PACKAGE}'
+
+type List = Extract<UiPanelBlock, { type: 'list' }>
+export const document: UiPanelDocument = { blocks: [{ type: 'list', items: ['tests pass'] }, { type: 'facts', items: [{ label: 'a', value: 'b' }] }] }
+
+export default function Checklist({ react, ui, session, canCompose, compose, readData }: SessionPanelProps): PanelNode {
+  const { createElement: h, useEffect, useState } = react
+  const [items, setItems] = useState<string[] | null>(null)
+  const [done, setDone] = useState<number[]>([])
+  useEffect(() => {
+    const controller = new AbortController()
+    void readData('criteria', controller.signal).then(({ panel }) => {
+      const list = panel.blocks.find((block): block is List => block.type === 'list')
+      setItems(list ? list.items : [])
+    })
+    return () => controller.abort()
+  }, [session.id])
+  if (!items) return h(ui.Loading, { label: 'Loading' })
+  return h(
+    'div',
+    { className: 'plugin-panel-content' },
+    h(ui.StatusPill, null, done.length + '/' + items.length),
+    ...items.map((item, index) =>
+      h(ui.Checkbox, {
+        key: index,
+        label: item,
+        checked: done.includes(index),
+        onChange: event => {
+          const checked = event.currentTarget.checked
+          setDone(previous => (checked ? [...previous, index] : previous.filter(value => value !== index)))
+        },
+      }),
+    ),
+    h(ui.TextAreaField, { label: 'Notes', rows: 4, onChange: event => compose(event.currentTarget.value) }),
+    h(ui.Button, { variant: 'primary', disabled: !canCompose, onClick: () => compose(session.title) }, 'Send'),
+    // @ts-expect-error a button variant the workbench does not have
+    h(ui.Button, { variant: 'fancy' }, 'x'),
+    // @ts-expect-error a session panel has no charts
+    h(ui.Meter, { value: 1, max: 2, label: 'x' }),
+  )
+}
+
+export function Context({ react, ui, locale, context, revealTurn }: ContextPanelProps): PanelNode {
+  const h = react.createElement
+  const latest = context.windows.at(-1)
+  return h(
+    react.Fragment,
+    null,
+    context.window?.used !== undefined && context.window.size
+      ? h(ui.Meter, { value: context.window.used, max: context.window.size, label: locale === 'en' ? 'Used' : '已用' })
+      : null,
+    h(ui.LineChart, {
+      label: 'Tokens',
+      points: context.windows.map(row => ({ key: String(row.turn.number), label: String(row.turn.number), value: row.window?.used })),
+      format: value => String(value),
+    }),
+    latest && h(ui.Button, { variant: 'ghost', onClick: () => revealTurn(latest.turn.ref) }, String(context.tools.total)),
+  )
+}
 `,
     )
     const checked = await run(process.execPath, [TSC, '-p', consumer]).then(

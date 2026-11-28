@@ -4,7 +4,19 @@ export type { FileChange } from './files.ts'
 export type { FileMention } from './file-refs.ts'
 export type { AttachmentRef } from './attachments.ts'
 
-export type { SkillInfo, UiPanelInfo, UiPanelBlock, UiPanelDocument } from './ui.ts'
+export type {
+  ContextPanelEvent,
+  ContextPanelStep,
+  ContextPanelToolContribution,
+  ContextPanelToolCount,
+  ContextPanelTurn,
+  SessionContext,
+  SkillInfo,
+  UiPanelInfo,
+  UiPanelBlock,
+  UiPanelDocument,
+} from './ui.ts'
+export type * from './plugin-panels.ts'
 export type { BundledWorkspacePage, HostFeatures, SearchHit, SearchResults, SessionBatchResult } from './features.ts'
 export type { AgentQuestion, QuestionAnswer, QuestionSubmission, QuestionReceipt, QuestionResult } from './questions.ts'
 

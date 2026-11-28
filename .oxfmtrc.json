@@ -20,6 +20,9 @@
     // keep them as generated so the next run does not fail the check.
     "apps/site/src/pics.json",
     "apps/site/src/hero.json",
-    "apps/site/public/"
+    "apps/site/public/",
+    // The official plugins' modules as the plugin-market repository builds and ships them: their bytes are the
+    // reviewed revision (apps/host/test/plugin-bundle-hashes.test.ts).
+    "examples/*/lib/"
   ]
 }

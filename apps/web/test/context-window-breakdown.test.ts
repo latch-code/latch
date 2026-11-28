@@ -39,7 +39,7 @@ function context(used: number, size?: number, composition = breakdown) {
 
 type RenderPanel = (value: SessionContext) => React.ReactElement | Promise<React.ReactElement>
 async function marketplacePanel(value: SessionContext, revealTurn: (ref: string) => void = () => {}) {
-  const modulePath = '../../../examples/context-insights/panel.mjs'
+  const modulePath = '../../../examples/context-insights/lib/panel.mjs'
   const { default: Panel }: { default: React.ComponentType<ui.ContextPluginPanelProps<SessionContext>> } = await import(modulePath)
   return React.createElement(Panel, { react: React, ui, locale: 'zh-CN', context: value, revealTurn, revealTool() {} })
 }

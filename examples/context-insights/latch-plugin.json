@@ -2,14 +2,14 @@
   "formatVersion": 1,
   "id": "context-insights",
   "name": "上下文",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "查看上下文窗口用了多少、还剩多少，找出用量增长的轮次，了解各工具的调用次数。",
   "panels": [
     {
       "id": "insights",
       "title": "上下文",
       "description": "比较窗口用量与请求组成，定位到对应的对话轮次或工具输出。",
-      "entry": "./panel.mjs",
+      "entry": "./lib/panel.mjs",
       "context": true
     }
   ]
