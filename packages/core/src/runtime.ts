@@ -1203,7 +1203,6 @@ class HarnessRuntime implements Bridge {
             history: [],
             leadContext: { content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) },
             ...(input.workProposals ? { workProposals: true as const } : {}),
-            ...(input.workProposals && input.teamMember ? { teamMember: true as const } : {}),
             ...(startMode !== undefined && startMode !== BUILTIN_DEFAULT_MODE ? { permissionMode: startMode } : {}),
             revision: 1,
           }
@@ -1257,7 +1256,6 @@ class HarnessRuntime implements Bridge {
           history: [{ role: 'user', content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) }],
           ...(skillContext(run.lease) ? { skillContext: skillContext(run.lease) } : {}),
           ...(input.workProposals ? { workProposals: true as const } : {}),
-          ...(input.workProposals && input.teamMember ? { teamMember: true as const } : {}),
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
           ...(startMode !== undefined && startMode !== BUILTIN_DEFAULT_MODE ? { permissionMode: startMode } : {}),
           revision: 1,
@@ -1339,7 +1337,8 @@ class HarnessRuntime implements Bridge {
           recorded,
           foldersOf(task.summary, recorded),
           agentContext,
-          { workProposals: task.workProposals === true, teamMember: task.teamMember === true },
+          // Past its first run the Host alone says whether it is a member of a team at work.
+          { workProposals: task.workProposals === true, teamMember: false },
           options,
         )
         let context: string
@@ -1514,8 +1513,8 @@ class HarnessRuntime implements Bridge {
     folders: ProjectFolder[],
     agentContext?: AgentExecutionContext,
     /**
-     * The session was created with `workProposals`: its runs offer the board's proposal tools; with `teamMember` too, a
-     * member's team tools from its first run on.
+     * The session was created with `workProposals`: its runs offer the board's proposal tools; `teamMember`, its first
+     * run only: a member's team tools before the Host has the session on record.
      */
     channel: { workProposals: boolean; teamMember: boolean } = { workProposals: false, teamMember: false },
     options: Pick<

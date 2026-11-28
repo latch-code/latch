@@ -434,7 +434,8 @@ export function teamMemberBrief(
   team: Pick<TeamRecord, 'members' | 'goal'>,
   memberIndex: number,
   harnessName: (harnessId: string) => string,
-  options: { ownTree?: boolean } = {},
+  /** `notes`: its Harness gives its agent `team_note` and `team_contract`, so the brief says when to use them. */
+  options: { ownTree?: boolean; notes?: boolean } = {},
 ): string {
   const member = team.members[memberIndex]
   if (!member) return ''
@@ -471,7 +472,11 @@ export function teamMemberBrief(
             `${named(waitedBy.map(one => one.itemId)).join('')}要等你做完，并从你的分支开始：结束前把改动提交到你的分支（git commit），不要留下未提交的文件。`,
           ]
         : []),
-      '对外接口变了、定了会约束其他成员的做法、或卡在别人身上时，用 team_note 写一条说明；用 team_contract 看团队现在的样子和其他成员写下的说明。',
+      ...(options.notes
+        ? [
+            '对外接口变了、定了会约束其他成员的做法、或卡在别人身上时，用 team_note 写一条说明；用 team_contract 看团队现在的样子和其他成员写下的说明。',
+          ]
+        : []),
       '结束时用几行写明：改了哪些文件、对外接口有没有变化（新的函数签名、导出、配置项）、还有什么没做完。',
     ].join('\n')
   const steps: Array<[number, number, number]> = [

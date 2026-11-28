@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { AppError } from '@latch/sdk'
-import { TEAM_CONTINUE_PROMPT, TEAM_LIMITS, type TaskSummary, type TeamMemberState } from '@latch/protocol'
+import { canPropose, TEAM_CONTINUE_PROMPT, TEAM_LIMITS, type TaskSummary, type TeamMemberState } from '@latch/protocol'
 import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
 import { errorText, jsonBody, KIB } from '../http-util.ts'
 import {
@@ -1097,7 +1097,7 @@ export function createTeamOps(env: TeamOpsEnv) {
                   added,
                   added.members.findIndex(one => one.itemId === itemId),
                   deps.harnessName,
-                  { ownTree },
+                  { ownTree, notes: harness !== undefined && canPropose(harness) },
                 ),
                 teamMember: true,
               },

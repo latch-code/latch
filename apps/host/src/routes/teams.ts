@@ -1125,7 +1125,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
               ...(leadPrivate() ? { privateFrom: `team:${leadId}` } : {}),
               outsideStart,
               // Its first turn only, beside its own prompt: the team it is part of and what each member owns.
-              turnGuide: teamMemberBrief(team, index, deps.harnessName, { ownTree }),
+              turnGuide: teamMemberBrief(team, index, deps.harnessName, { ownTree, notes: harness !== undefined && canPropose(harness) }),
               teamMember: true,
             },
           )

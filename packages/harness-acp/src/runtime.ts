@@ -7508,7 +7508,8 @@ export class AgentRuntime implements Bridge {
       await this.clearRounds(taskId)
       // A member's first start comes before the Host has it on record: its tools are listed from the start all the same,
       // and its view of the team follows as soon as the Host has it (`teamChanged`).
-      const member = this.options.teamMember?.(taskId) ?? (task.acp.teamMember ? { contract: TEAM_STARTING } : undefined)
+      // Only its very first start, before the agent has a session: later the Host alone says whether it is a member.
+      const member = this.options.teamMember?.(taskId) ?? (task.acp.teamMember && !current ? { contract: TEAM_STARTING } : undefined)
       await writeTeamRoster(skillsDirectory(this.options.dataDir, taskId), this.options.teamRoster?.(taskId), member).catch(
         (error: unknown) =>
           this.limits.log(`${this.agent.name} 会话 ${taskId} 的团队名单没有写入：${clip(this.redact(message(error)), 200)}`),
