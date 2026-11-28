@@ -1,7 +1,6 @@
 import {
   TEAM_LIMITS,
   TEAM_RETURN_HEADING,
-  WORK_ITEM_LIMITS,
   type FileMention,
   type HarnessInfo,
   type Message,
@@ -14,7 +13,6 @@ import {
   type TeamTaskInput,
 } from '@latch/protocol'
 import type { StatusTone } from '@latch/ui'
-import { CODEX_TEAM_REQUEST } from './copy.ts'
 import type { MemberPick } from './memberModel.ts'
 
 /** A team whose results have neither gone back nor been kept: its session starts no other meanwhile. */
@@ -54,24 +52,6 @@ export interface TeamRow {
 
 /** How the person splits work: asking the lead agent to propose a split, or writing/editing the member list directly. */
 export type TeamSplitWay = 'agent' | 'manual'
-
-/** How a manual list is worked: a session per row, each on its own Harness; or Codex's own subagents, in this session. */
-export type TeamMode = 'sessions' | 'codex'
-
-/**
- * The one message that asks Codex to split the rows among its own subagents: its request, then each row numbered, the
- * lines after a row's first indented under it. `tooLong` when it would not fit one message.
- */
-export function codexTeamMessage(rows: readonly Pick<TeamRow, 'text'>[]): { text: string; tooLong: boolean } | undefined {
-  const tasks = rows.map(row => row.text.trim()).filter(Boolean)
-  if (!tasks.length) return undefined
-  const list = tasks.map((task, index) => {
-    const [first = '', ...rest] = task.split('\n')
-    return [`${index + 1}. ${first.trim()}`, ...rest.map(line => (line.trim() ? `   ${line.trimEnd()}` : ''))].join('\n')
-  })
-  const text = `${CODEX_TEAM_REQUEST}\n\n${list.join('\n')}`
-  return { text, tooLong: text.length > WORK_ITEM_LIMITS.promptChars }
-}
 
 /**
  * The Harness a new row starts with: this session's for the first row, then one no row uses yet, then the least used.

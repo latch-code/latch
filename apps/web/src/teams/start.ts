@@ -3,7 +3,7 @@ import type { TeamAnswer, TeamCreateAnswer, TeamCreateInput, TeamStartInput, Tea
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
 import { storageGet, storageSet } from '../preferences.ts'
-import type { TeamMode, TeamRow, TeamSplitWay } from './model.ts'
+import type { TeamRow, TeamSplitWay } from './model.ts'
 
 /**
  * What a person wrote for a session's or start page's team and has not started, and a start whose answer never came.
@@ -15,8 +15,6 @@ const acceptances = new Map<string, string>()
 const splitWays = new Map<string, TeamSplitWay>()
 const unanswered = new Map<string, TeamStartInput>()
 const unansweredCreates = new Map<string, TeamCreateInput>()
-/** The way the person last split a session's work, while that session offers more than one. */
-const modes = new Map<string, TeamMode>()
 const KEPT = 64
 
 function keep<T>(store: Map<string, T>, key: string, value: T | undefined): void {
@@ -59,7 +57,7 @@ export function useTeamAcceptanceDraft(key: string, initial = ''): [string, (val
   return [value, write]
 }
 
-/** Whether the person chose `让带队 Agent 拆` (`agent`) or `我来分` (`manual`) on this surface. */
+/** Whether the person chose 「带队起草」 (`agent`) or 「自己写」 (`manual`) on this surface. */
 export function useTeamSplitWay(key: string, fallback: TeamSplitWay = 'manual'): [TeamSplitWay, (way: TeamSplitWay) => void] {
   const [way, setWay] = useState<TeamSplitWay>(() => splitWays.get(key) ?? fallback)
   const write = useCallback(
@@ -95,19 +93,6 @@ export function useRememberedLeadHarness(deviceId: string): [string | undefined,
     [deviceId],
   )
   return [harnessId, choose]
-}
-
-/** How the list of a session is worked; `sessions` until the person picks otherwise in this page. */
-export function useTeamMode(key: string): [TeamMode, (mode: TeamMode) => void] {
-  const [mode, setMode] = useState<TeamMode>(() => modes.get(key) ?? 'sessions')
-  const write = useCallback(
-    (next: TeamMode) => {
-      keep(modes, key, next)
-      setMode(next)
-    },
-    [key],
-  )
-  return [mode, write]
 }
 
 export type TeamStartState =

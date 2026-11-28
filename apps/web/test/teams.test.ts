@@ -3,7 +3,6 @@ import {
   LADDER_MODE,
   TEAM_LIMITS,
   TEAM_RETURN_HEADING,
-  WORK_ITEM_LIMITS,
   type HarnessInfo,
   type HostCatalog,
   type Message,
@@ -22,7 +21,6 @@ import { applyMemberTier, memberChoice, memberModel, memberStart, withPick } fro
 import {
   acceptanceTooLong,
   canStartTeam,
-  codexTeamMessage,
   endMark,
   memberPlace,
   nextHarness,
@@ -119,7 +117,7 @@ describe('the list a person writes', () => {
   })
 })
 
-it('groups native delegation by its marked parent request, even when old messages have the same text and name', () => {
+it('lists only Latch sessions as team members; a delegation the Harness made, marked turn or not, is a subagent', () => {
   const request: Message = { id: 'old', role: 'user', text: CODEX_TEAM_REQUEST }
   const worker = (id: string, userMessageId: string, steps: Message[] = []): Message => ({
     id,
@@ -139,8 +137,8 @@ it('groups native delegation by its marked parent request, even when old message
     ],
     [],
   )
-  expect(members.map(row => row.id)).toEqual(['a', 'b', 'direct'])
-  expect(children.map(row => row.id)).toEqual(['autonomous', 'nested', 'unlinked'])
+  expect(members.map(row => row.id)).toEqual(['a', 'b'])
+  expect(children.map(row => row.id)).toEqual(['autonomous', 'direct', 'nested', 'unlinked'])
   expect(children.find(row => row.id === 'nested')).toMatchObject({ parent: 'Scout' })
 })
 
@@ -378,21 +376,5 @@ describe('what each row of the list starts on', () => {
       { title: '一', prompt: '一', harnessId: 'pi', ownModel: true },
       { title: '二', prompt: '二', harnessId: 'standard' },
     ])
-  })
-})
-
-describe("the message that hands the list to Codex's own subagents", () => {
-  it('is the request, then each written row numbered, its later lines under it', () => {
-    expect(codexTeamMessage([row(' 查前端 \n看登录表单。\n\n再看重试'), row('  '), row('查后端')])).toEqual({
-      text: `${CODEX_TEAM_REQUEST}\n\n1. 查前端\n   看登录表单。\n\n   再看重试\n2. 查后端`,
-      tooLong: false,
-    })
-    expect(codexTeamMessage([row(''), row(' \n ')])).toBeUndefined()
-  })
-
-  it('says when it would not fit one message', () => {
-    const long = Array.from({ length: 5 }, () => row('长'.repeat(TEAM_LIMITS.promptChars)))
-    expect(codexTeamMessage(long)?.tooLong).toBe(true)
-    expect(codexTeamMessage(long)!.text.length).toBeGreaterThan(WORK_ITEM_LIMITS.promptChars)
   })
 })

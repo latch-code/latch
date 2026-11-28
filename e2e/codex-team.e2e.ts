@@ -9,7 +9,6 @@ import { FAKE_CODEX_APP_SERVER } from '@latch/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { noHorizontalOverflow, openPanelTab, openSession, reachable, settleShell } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
-import { promptValue } from './helpers/prompt.ts'
 
 it('delegates from the same Codex chat, opens the actual member approval and restores member results after a reload', async () => {
   const root = await mkdtemp(join(tmpdir(), 'latch-codex-team-ui-'))
@@ -75,31 +74,17 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     const stop = page.getByRole('button', { name: '停止', exact: true }).filter({ visible: true })
     const cancelResponse = () =>
       page.waitForResponse(response => response.url().endsWith(`/${path}/cancel`) && response.request().method() === 'POST')
-    const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-    await input.fill('先留着')
-    // The one entry opens the list of tasks; Codex's own subagents are a way of working it, sent as one message.
-    await entry.click()
-    const panel = page.getByRole('dialog', { name: '团队分工', exact: true })
-    await panel.getByRole('radio', { name: 'Codex 子 Agent', exact: true }).click()
-    await panel.getByRole('textbox', { name: '第 1 项', exact: true }).fill('核对移动端和审批回执')
-    expect((await read()).messages.filter(message => message.role === 'user')).toHaveLength(1)
-    await panel.getByRole('button', { name: '开始', exact: true }).click()
-    await panel.waitFor({ state: 'hidden' })
-    await expect.poll(async () => (await read()).messages.filter(message => message.role === 'user').length).toBe(2)
-    expect((await read()).messages.filter(message => message.role === 'user').at(-1)!.text).toMatch(
-      /^请启动 Codex 的子 Agent[\s\S]*\n1\. 核对移动端和审批回执$/u,
-    )
-    // The input keeps what it held.
-    expect(await promptValue(input)).toBe('先留着')
-    await input.fill('')
+    // Codex's own subagents are asked for in the conversation; the team panel only starts Latch sessions.
+    await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'team 核对移动端和审批回执', requestId: randomUUID() } })
     await expect.poll(async () => (await read()).summary.status).toBe('waiting-approval')
-    // Only an explicit delegation is counted under team members.
+    // What Codex spawns itself is listed under subagents; team members are Latch sessions only. Later delegations reuse
+    // the names, and the newest come first: these rows are the oldest of each name.
     await openOverview()
-    const cedar = row(team, 'Cedar')
-    const maple = row(team, 'Maple')
+    const cedar = row(autonomous, 'Cedar').last()
+    const maple = row(autonomous, 'Maple').last()
     await maple.getByText('等你处理', { exact: true }).waitFor()
-    expect(await team.getByRole('listitem').count()).toBe(2)
-    expect(await autonomous.count()).toBe(0)
+    expect(await autonomous.getByRole('listitem').count()).toBe(2)
+    expect(await team.count()).toBe(0)
     await page.setViewportSize({ width: 390, height: 844 })
     await page.emulateMedia({ colorScheme: 'dark' })
     await settleShell(page)
@@ -136,8 +121,8 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     await expect.poll(async () => (await read()).approvals.length).toBe(3)
     const ordered = (await read()).approvals
     expect(ordered.map(item => item.subagent)).toEqual(['Cedar', 'Maple', 'Pine'])
-    await row(autonomous, 'Maple').getByRole('button', { name: /Maple/u }).click()
-    await row(autonomous, 'Maple').getByRole('button', { name: '查看此成员的审批', exact: true }).click()
+    await row(autonomous, 'Maple').first().getByRole('button', { name: /Maple/u }).click()
+    await row(autonomous, 'Maple').first().getByRole('button', { name: '查看此成员的审批', exact: true }).click()
     await expect.poll(() => card.getAttribute('data-approval-id')).toBe(ordered[1]!.id)
     const reject = (id: string) =>
       owner.json(`approvals/${id}`, {

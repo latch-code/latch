@@ -573,7 +573,7 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 
 ### 清空上下文
 
-Host 向 Codex 直连 Driver 提交显式团队分工时会带 `PromptOptions.teamRequest: true`。该选项参与请求去重并随用户消息保存，供界面识别这一轮的分工来源。
+`PromptOptions.teamRequest: true` 只来自较早从团队面板发给 Codex 的轮次的重试：该选项参与请求去重并随用户消息保存。
 
 `PromptOptions.freshContext: true` 要求这一轮在新的上下文里开始：Harness 看不到之前的消息，消息留在记录里，这一轮的用户消息带 `freshContext`。
 

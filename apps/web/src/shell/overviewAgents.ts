@@ -23,7 +23,7 @@ const priority = (row: OverviewAgent) => {
 }
 const inReadingOrder = (a: OverviewAgent, b: OverviewAgent) => priority(a) - priority(b) || b.at.localeCompare(a.at)
 
-/** A native delegation proves parentage. Only the originating user message proves it came from the team entry. */
+/** Team members are this session's Latch teams; everything a Harness spawns itself is a subagent, nested by parentage. */
 export function overviewAgents(
   sessionId: string,
   teams: readonly TeamSummary[] | undefined,
@@ -44,8 +44,8 @@ export function overviewAgents(
       const agent = message.subagent
       if (!agent) continue
       const request = agent.team?.userMessageId ? requests.get(agent.team.userMessageId) : undefined
-      const group = parent === undefined && request?.teamRequest ? members : children
-      group.push({
+      // Team members are Latch's own sessions; whatever a Harness spawns itself is a subagent, marked turn or not.
+      children.push({
         kind: 'subagent',
         id: message.id,
         at: message.createdAt ?? '',
