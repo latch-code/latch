@@ -241,15 +241,18 @@ export function PluginSettingsGroup({
                 hint={hint(field)}
                 onChange={event => edit(field.key, event.target.value)}
               />
-              <Button
-                variant="ghost"
-                disabled={busy}
-                onClick={() => {
-                  setEditing(current => new Set([...current].filter(key => key !== field.key)))
-                  setDraft(({ [field.key]: _dropped, ...rest }) => rest)
-                }}>
-                {COPY.cancel}
-              </Button>
+              {/* In the editor a page opens for one field, closing the dialog is the way back. */}
+              {only === undefined && (
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    setEditing(current => new Set([...current].filter(key => key !== field.key)))
+                    setDraft(({ [field.key]: _dropped, ...rest }) => rest)
+                  }}>
+                  {COPY.cancel}
+                </Button>
+              )}
             </div>
           )
         }
