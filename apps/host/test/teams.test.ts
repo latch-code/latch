@@ -61,6 +61,14 @@ async function fixture(directories?: { dataDir: string; workspaceRoot: string },
   return { t, owner, root }
 }
 
+/**
+ * A fixture model's cue in the latest user message. The results that go back to the lead quote what each member was
+ * asked, so a cue inside them is not one for the lead.
+ */
+const asks = (last: unknown, cue: string) => {
+  const text = JSON.stringify(last)
+  return text.includes(cue) && !text.includes(TEAM_RETURN_HEADING)
+}
 const detailOf = (device: TestDevice, sessionId: string) => device.json<TaskDetail>(`tasks/${sessionId}`)
 const snapshotOf = (device: TestDevice) => device.json<AppSnapshot>('snapshot')
 const errorOf = async (response: Response) => ({ status: response.status, error: ((await response.json()) as { error: string }).error })
@@ -195,8 +203,8 @@ describe('a team started by a person', () => {
       ])
       const returns = await returnsIn(owner, lead)
       expect(returns).toHaveLength(1)
-      expect(returns[0]).toContain('【查前端】（Alpha）：已完成\nallowed')
-      expect(returns[0]).toContain('【查后端】（Beta）：已完成\nallowed')
+      expect(returns[0]).toContain('【查前端】（Alpha）：已完成\n交给它的要求：permission\nallowed')
+      expect(returns[0]).toContain('【查后端】（Beta）：已完成\n交给它的要求：permission\nallowed')
       expect(returns[0]!.endsWith(TEAM_RETURN_ASK)).toBe(true)
       const detail = await settled(owner, lead)
       expect(detail.messages.find(message => message.id === done.returnedMessageId)?.text).toBe(returns[0])
@@ -265,9 +273,9 @@ describe('a team started by a person', () => {
     ])
     const done = await teamIn(owner, team.id, 'returned')
     const [text] = await returnsIn(owner, lead)
-    expect(text).toContain('【读日志】（Beta）：已完成\necho: echo logs')
+    expect(text).toContain('【读日志】（Beta）：已完成\n交给它的要求：echo logs\necho: echo logs')
     // Named by the start of its edited title, as nobody gave it a name.
-    expect(text).toContain('【读配置】（Alpha）：已完成\necho: echo edited')
+    expect(text).toContain('【读配置】（Alpha）：已完成\n交给它的要求：echo edited\necho: echo edited')
     // The entry not named still waits for the person; the two started are ordinary 待办 that record the proposal.
     const snapshot = await snapshotOf(owner)
     expect(snapshot.workProposals?.find(row => row.id === proposal!.id)?.entries?.map(entry => entry.state)).toEqual([
@@ -297,8 +305,8 @@ describe('a team started by a person', () => {
     const done = await teamIn(owner, team.id, 'returned')
     expect(done.members.map(member => member.state)).toEqual(['failed', 'done', 'unstarted'])
     const [text] = await returnsIn(owner, lead)
-    expect(text).toContain('【会崩的】（Beta）：失败了\n这个成员没有正常结束')
-    expect(text).toContain('【好的】（Alpha）：已完成\necho: echo fine')
+    expect(text).toContain('【会崩的】（Beta）：失败了\n交给它的要求：crash\n这个成员没有正常结束')
+    expect(text).toContain('【好的】（Alpha）：已完成\n交给它的要求：echo fine\necho: echo fine')
     expect(text).toContain('【没有这个】（nope）：没有开始')
   })
 
@@ -533,7 +541,7 @@ describe('who reads a team, and as whom its results go back', () => {
     await allowAll(owner, [secret])
     await teamIn(owner, team.id, 'returned')
     const [text] = await returnsIn(owner, lead)
-    expect(text).toContain('【会变私有】（Beta）：已完成\n它的会话是私有的，结果没有带回')
+    expect(text).toContain('【会变私有】（Beta）：已完成\n交给它的要求：会变私有\n它的会话是私有的，结果没有带回')
     expect(text).not.toContain('allowed')
     expect(text).toContain('echo: echo open')
     const seen = (await snapshotOf(device)).teams?.find(row => row.id === team.id)
@@ -586,7 +594,7 @@ describe('who reads a team, and as whom its results go back', () => {
     expect(done.members.map(member => member.state)).toEqual(['done', 'unknown'])
     const returns = await returnsIn(again.owner, lead)
     expect(returns).toHaveLength(1)
-    expect(returns[0]).toContain('【做完的】（Beta）：已完成\necho: echo before')
+    expect(returns[0]).toContain('【做完的】（Beta）：已完成\n交给它的要求：echo before\necho: echo before')
     expect(returns[0]).toContain('【没做完的】（Alpha）：结束方式未知')
     await new Promise(resolve => setTimeout(resolve, 1_200))
     expect(await returnsIn(again.owner, lead)).toHaveLength(1)
@@ -713,7 +721,7 @@ describe('the words sent to the lead', () => {
       { members: [member('长的', 'x'.repeat(TEAM_LIMITS.resultChars - 3) + 'END', { resultCut: true })] },
       id => id,
     )
-    expect(cut).toContain(`【长的】（alpha）：已完成\n${TEAM_CUT_MARK}\nx`)
+    expect(cut).toContain(`【长的】（alpha）：已完成\n交给它的要求：长的\n${TEAM_CUT_MARK}\nx`)
     expect(cut).toContain('END\n\n' + TEAM_RETURN_ASK)
     const full = Array.from({ length: TEAM_LIMITS.members }, (_, index) =>
       member(`成员 ${index}`.padEnd(120, '题'), 'y'.repeat(TEAM_LIMITS.resultChars - 1) + 'Z'),
@@ -810,8 +818,8 @@ describe('later rounds on an existing team', () => {
     const second = await teamIn(owner, team.id, 'returned')
     const returns = await returnsIn(owner, lead)
     expect(returns).toHaveLength(2)
-    expect(returns[1]).toContain('【一】（Alpha）：已完成\necho: echo second one')
-    expect(returns[1]).toContain('【二】（Beta）：已完成\nallowed')
+    expect(returns[1]).toContain('【一】（Alpha）：已完成\n交给它的要求：echo second one\necho: echo second one')
+    expect(returns[1]).toContain('【二】（Beta）：已完成\n交给它的要求：permission\nallowed')
     expect(returns[1]).not.toContain('echo: echo one')
     expect(second.rounds?.map(row => row.returnedMessageId)).toEqual([first.returnedMessageId, second.returnedMessageId])
     expect(second.returnedMessageId).not.toBe(first.returnedMessageId)
@@ -825,7 +833,7 @@ describe('later rounds on an existing team', () => {
     expect(third.rounds?.at(-1)?.members.map(member => member.itemId)).toEqual([m2])
     await teamIn(owner, team.id, 'returned')
     const last = (await returnsIn(owner, lead)).at(-1)!
-    expect(last).toContain('【二】（Beta）：已完成\necho: echo third two')
+    expect(last).toContain('【二】（Beta）：已完成\n交给它的要求：echo third two\necho: echo third two')
     expect(last).not.toContain('【一】')
     expect((await audited(t, 'team.round.started')).map(entry => entry.detail)).toEqual([
       { teamId: team.id, round: 2, by: 'person', members: 2 },
@@ -925,7 +933,7 @@ describe('later rounds on an existing team', () => {
       const done = await teamIn(owner, team.id, 'returned')
       expect(done.rounds?.at(-1)).toMatchObject({ round: 2, by: 'agent', members: [{ itemId: team.members[0]!.itemId, state: 'done' }] })
       const back = (await returnsIn(owner, lead)).at(-1)!
-      expect(back).toContain(`【一】（Latch 内置）：已完成\n${DEMO_SAID}`)
+      expect(back).toContain(`【一】（Latch 内置）：已完成\n交给它的要求：请再写一句问候\n${DEMO_SAID}`)
       expect(back).not.toContain('【二】')
       // The member got it as outside content: what it proposes from now on is external.
       const member = done.members[0]!.sessionId!
@@ -995,7 +1003,7 @@ describe('later rounds on an existing team', () => {
             const last = messages.at(-1)
             if (last?.role === 'tool' && last.toolCallId === dispatchId) dispatchAnswer = last.content
             // A member asked to propose: whether it is marked external says how its turn was sent.
-            if (last?.role === 'user' && JSON.stringify(last).includes('propose now') && tools.some(tool => tool.name === 'propose_todo')) {
+            if (last?.role === 'user' && asks(last, 'propose now') && tools.some(tool => tool.name === 'propose_todo')) {
               yield {
                 type: 'tool-call',
                 call: { id: `call-${randomUUID()}`, name: 'propose_todo', arguments: { title: '后续', prompt: '把结论写进文档。' } },
@@ -1003,7 +1011,7 @@ describe('later rounds on an existing team', () => {
               yield { type: 'finish', reason: 'tool-calls' }
               return
             }
-            if (last?.role === 'user' && JSON.stringify(last).includes('dispatch it')) {
+            if (last?.role === 'user' && asks(last, 'dispatch it')) {
               yield {
                 type: 'tool-call',
                 call: {
@@ -1049,7 +1057,7 @@ describe('later rounds on an existing team', () => {
     // The agent's words reach the member as outside content: what it proposes from them is external.
     await vi.waitFor(async () => expect(await proposals()).toHaveLength(2), WAIT)
     expect((await proposals()).filter(row => row.external)).toHaveLength(1)
-    expect((await returnsIn(owner, lead)).at(-1)).toContain('【一】（Latch 内置）：已完成\nok')
+    expect((await returnsIn(owner, lead)).at(-1)).toContain('【一】（Latch 内置）：已完成\n交给它的要求：propose now\nok')
   })
 })
 
@@ -1073,11 +1081,7 @@ describe('start page POST /teams, acceptance, diff stats, permissions, and mid-f
               const text = JSON.stringify(messages)
               seenPrompts.push(text)
               const last = messages.at(-1)
-              if (
-                last?.role === 'user'
-                && JSON.stringify(last).includes('write README')
-                && tools.some(tool => tool.name === 'write_file')
-              ) {
+              if (last?.role === 'user' && asks(last, 'write README') && tools.some(tool => tool.name === 'write_file')) {
                 yield {
                   type: 'tool-call',
                   call: {
@@ -1359,11 +1363,7 @@ describe('start page POST /teams, acceptance, diff stats, permissions, and mid-f
             async *stream({ messages, tools }) {
               const last = messages.at(-1)
               if (last?.role === 'tool' && last.toolCallId === dispatchCallId) dispatchResult = last.content
-              if (
-                last?.role === 'user'
-                && JSON.stringify(last).includes('dispatch round 2')
-                && tools.some(tool => tool.name === 'send_to_members')
-              ) {
+              if (last?.role === 'user' && asks(last, 'dispatch round 2') && tools.some(tool => tool.name === 'send_to_members')) {
                 yield {
                   type: 'tool-call',
                   call: {
@@ -1375,7 +1375,7 @@ describe('start page POST /teams, acceptance, diff stats, permissions, and mid-f
                 yield { type: 'finish', reason: 'tool-calls' }
                 return
               }
-              if (last?.role === 'user' && JSON.stringify(last).includes('run risky') && tools.some(tool => tool.name === 'risky_op')) {
+              if (last?.role === 'user' && asks(last, 'run risky') && tools.some(tool => tool.name === 'risky_op')) {
                 yield { type: 'tool-call', call: { id: `call-${randomUUID()}`, name: 'risky_op', arguments: {} } }
                 yield { type: 'finish', reason: 'tool-calls' }
                 return
@@ -1468,7 +1468,7 @@ describe('what each member is told it owns, and what it touched outside that', (
       new Set(),
       [record('A', '前端'), record('B', '后端')],
     )
-    expect(text).toContain('【前端】（alpha）：已完成\n负责：web\n越界改动：host/b.ts（属于「后端」）\nok')
+    expect(text).toContain('【前端】（alpha）：已完成\n负责：web\n交给它的要求：前端的任务\n越界改动：host/b.ts（属于「后端」）\nok')
     const full = Array.from({ length: TEAM_LIMITS.members }, (_, index) =>
       record(String.fromCharCode(65 + index), `成员${index}`, {
         result: 'y'.repeat(TEAM_LIMITS.resultChars),
@@ -1530,11 +1530,7 @@ describe('what each member is told it owns, and what it touched outside that', (
                   .join('\n'),
                 user: last?.role === 'user' ? JSON.stringify(last.content) : '',
               })
-              if (
-                last?.role === 'user'
-                && JSON.stringify(last).includes('write README')
-                && tools.some(tool => tool.name === 'write_file')
-              ) {
+              if (last?.role === 'user' && asks(last, 'write README') && tools.some(tool => tool.name === 'write_file')) {
                 yield {
                   type: 'tool-call',
                   call: { id: `call-${randomUUID()}`, name: 'write_file', arguments: { path: 'README.md', content: '# studio\nmore\n' } },
@@ -1615,7 +1611,7 @@ describe('what each member is told it owns, and what it touched outside that', (
           model: 'fixture',
           async *stream({ messages, tools }) {
             const last = messages.at(-1)
-            if (last?.role === 'user' && JSON.stringify(last).includes('split it') && tools.some(tool => tool.name === 'propose_todos')) {
+            if (last?.role === 'user' && asks(last, 'split it') && tools.some(tool => tool.name === 'propose_todos')) {
               yield {
                 type: 'tool-call',
                 call: {
