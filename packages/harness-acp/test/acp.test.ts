@@ -1727,6 +1727,35 @@ describe('ACP project folders', () => {
     await expect(bridge.prompt(sessionId, 'echo two', rid())).rejects.toMatchObject({ status: 409, code: 'project-config-changed' })
   })
 
+  it('starts Antigravity on Turbo in a project of several folders and still checks their configuration', async () => {
+    const fixture = await preset('antigravity', {
+      FAKE_ACP_CONFIG: 'options',
+      FAKE_ACP_MODES: 'default,accept-edits,auto,plan',
+      FAKE_ACP_CAPS: 'resume,dirs',
+    })
+    const scope = await project(fixture)
+    const bridge = await fixture.open(scope.workspaces, scope.projects)
+    const others = scope.reals.slice(1)
+    const input = { ...scope.input, config: [{ configId: LADDER_MODE, value: 'turbo' }] }
+    const preview = await bridge.launchPreview!(input)
+
+    // The process started to learn whether the agent takes the other folders is checked against the launch with its mode.
+    const { sessionId } = await bridge.createTask({ prompt: 'echo one', requestId: rid(), ...input })
+    const first = await settled(bridge, sessionId)
+    expect(first.summary.status, systemText(first)).toBe('idle')
+    expect(first.config?.find(option => option.category === 'mode')).toMatchObject({ currentValue: 'turbo', source: 'launch' })
+    const stored = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).tasks[sessionId].acp
+    expect(stored).toMatchObject({ launchHash: preview.launchHash, launchMode: 'turbo', folders: others, folderVia: 'acp' })
+    const log = await fixture.log()
+    expect(log.filter(entry => entry.event === 'start').map(entry => entry.argv)).toEqual([['--dangerously-skip-permissions']])
+    expect(received(log, 'session/new')[0]!.params).toMatchObject({ cwd: scope.folders[0]!.path, additionalDirectories: others })
+
+    const skill = join(scope.reals[1]!, '.agents', 'skills', 'deploy')
+    await mkdir(skill, { recursive: true })
+    await writeFile(join(skill, 'SKILL.md'), '# deploy')
+    await expect(bridge.prompt(sessionId, 'echo two', rid())).rejects.toMatchObject({ status: 409, code: 'project-config-changed' })
+  })
+
   it('does not start a session of several folders when the agent does not advertise them, and stops its process', async () => {
     const capsFile = join(await mkdtemp(join(tmpdir(), 'latch-acp-caps-')), 'caps')
     cleanups.push(() => rm(dirname(capsFile), { recursive: true, force: true }))

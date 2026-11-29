@@ -550,12 +550,19 @@ interface Binding {
   acpSessionId: string
 }
 
-/** What a new process would launch: `hash` covers the project configuration, `definitionHash` only the definition. */
+/**
+ * What a new process would launch: `hash` covers the project configuration, `definitionHash` only the definition. The
+ * session's own parts the hash also covers come with it, so a process started from it is checked against all of them.
+ */
 interface Launch {
   command: string
   hash: string
   definitionHash: string
   launchMode?: string
+  folders?: LaunchFolders
+  route?: ModelRoute
+  /** The other account's ID; absent for this definition. */
+  account?: string
 }
 
 /** The launch on record for a session, stored with it when it started. */
@@ -969,6 +976,21 @@ function foldersKey(folders: LaunchFolders | undefined): string {
 /** The folders a session's stored launch passes, as `Confirmed` carries them. */
 function storedFolders(acp: AcpRecord): LaunchFolders | undefined {
   return acp.folderVia && acp.folders?.length ? { via: acp.folderVia, paths: [...acp.folders] } : undefined
+}
+
+/**
+ * The record a process started from `launch` is checked against. Taken whole from the launch: a part left out is
+ * computed again without it, and the fingerprint no longer matches.
+ */
+function confirmedLaunch(launch: Launch): Confirmed {
+  return {
+    launchHash: launch.hash,
+    definitionHash: launch.definitionHash,
+    ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
+    ...(launch.folders ? { folders: launch.folders } : {}),
+    ...(launch.route ? { route: launch.route } : {}),
+    ...(launch.account ? { account: launch.account } : {}),
+  }
 }
 
 /** The launch on record for a session, from its stored record. */
@@ -2132,7 +2154,7 @@ export class AgentRuntime implements Bridge {
     try {
       const launch = this.currentLaunch(await this.projectConfig(cwd))
       if (launch.definitionHash !== definitionHash) return undefined
-      const live = await this.ensureProcess(key, cwd, { launchHash: launch.hash, definitionHash: launch.definitionHash })
+      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       this.enter(this.holds, key)
       try {
         return await ask(live)
@@ -2200,7 +2222,7 @@ export class AgentRuntime implements Bridge {
       let answer: unknown
       try {
         const launch = this.currentLaunch(await this.projectConfig(cwd))
-        const live = await this.ensureProcess(key, cwd, { launchHash: launch.hash, definitionHash: launch.definitionHash })
+        const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
         this.enter(this.holds, key)
         try {
           const left = deadline - Date.now()
@@ -2252,7 +2274,7 @@ export class AgentRuntime implements Bridge {
     const cwd = await this.makeTemporaryDirectory('logout-')
     try {
       const launch = this.currentLaunch(await this.projectConfig(cwd))
-      const live = await this.ensureProcess(key, cwd, { launchHash: launch.hash, definitionHash: launch.definitionHash })
+      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       this.enter(this.holds, key)
       try {
         if (!live.capabilities.logout) throw new AppError(409, 'logout-unsupported', `${name} 不支持从 Latch 退出登录。`)
@@ -2403,7 +2425,7 @@ export class AgentRuntime implements Bridge {
     const cwd = await this.makeTemporaryDirectory('history-')
     try {
       const launch = this.currentLaunch(await this.projectConfig(cwd))
-      const live = await this.ensureProcess(key, cwd, { launchHash: launch.hash, definitionHash: launch.definitionHash })
+      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       this.enter(this.holds, key)
       try {
         this.assertHistoryProcess(live)
@@ -2507,11 +2529,7 @@ export class AgentRuntime implements Bridge {
     const key = `history-${loadId}`
     this.enter(this.holds, key)
     try {
-      const live = await this.ensureProcess(key, cwd, {
-        launchHash: launch.hash,
-        definitionHash: launch.definitionHash,
-        ...(scope.passed ? { folders: scope.passed } : {}),
-      })
+      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       this.assertHistoryProcess(live)
       if (scope.passed?.via === 'acp' && !live.capabilities.additionalDirectories) throw this.foldersUnsupported(true)
       try {
@@ -2777,7 +2795,7 @@ export class AgentRuntime implements Bridge {
         return
       }
       const launch = this.currentLaunch(await this.projectConfig(cwd))
-      const live = await this.ensureProcess(key, cwd, { launchHash: launch.hash, definitionHash: launch.definitionHash })
+      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       if (configured && 'fromInitialize' in configured) {
         // The process opened no session: its answer to initialize is the list.
         const listed = configured.fromInitialize(live.startMeta)
@@ -3162,16 +3180,11 @@ export class AgentRuntime implements Bridge {
     if (scope?.passed?.via !== 'acp') return this.record(create)
     // Whether the agent takes the other folders is known only once it has started, so it starts before the session
     // exists; held, so that no other start stops it as idle meanwhile.
-    const passed = scope.passed
     this.enter(this.holds, sessionId)
     return (async () => {
       try {
-        const live = await this.ensureProcess(sessionId, cwd, {
-          launchHash: launch.hash,
-          definitionHash: launch.definitionHash,
-          folders: passed,
-          ...(route ? { route } : {}),
-        })
+        // The launch as checked above, its mode among it: a process started without that mode would not match it.
+        const live = await this.ensureProcess(sessionId, cwd, confirmedLaunch(launch))
         if (!live.capabilities.additionalDirectories) throw this.foldersUnsupported(true)
         return await this.record(create)
       } catch (error) {
@@ -5706,7 +5719,15 @@ export class AgentRuntime implements Bridge {
               : {}),
           })
         : definitionHash
-    return { command, hash, definitionHash, ...(launchMode ? { launchMode } : {}) }
+    return {
+      command,
+      hash,
+      definitionHash,
+      ...(launchMode ? { launchMode } : {}),
+      ...(passed ? { folders: passed } : {}),
+      ...(route ? { route } : {}),
+      ...(account ? { account: account.id } : {}),
+    }
   }
 
   /** A Host-side record must come from the same account as the process which wrote it. */
@@ -8886,11 +8907,7 @@ export class AgentRuntime implements Bridge {
     const cwd = await this.makeTemporaryDirectory('delete-')
     try {
       const launch = this.currentLaunch(await this.projectConfig(cwd), undefined, undefined, undefined, account)
-      const live = await this.ensureProcess(key, cwd, {
-        launchHash: launch.hash,
-        definitionHash: launch.definitionHash,
-        ...(account ? { account } : {}),
-      })
+      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       if (!live.capabilities.delete) return
       this.enter(this.holds, key)
       try {

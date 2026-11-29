@@ -309,9 +309,10 @@ OpenCode 2.x 的核对依据是它的源码与按源码手写的回放（`replay
 - 解析出的命令路径、参数、定义的变量；
 - 预设（profile 版本、`inheritEnv` 的名字、`programEnv` 找到的路径）；Qwen Code 自己更新后实际运行的版本（`selfUpdates`，见「CLI 自己的存储」），它在运行安装的那个版本时不计入；
 - 计入的项目配置、交给 Agent 的其他文件夹；
-- 经 Latch 使用的模型服务：服务 ID、源、协议、交法与变量名，不含凭据。
+- 经 Latch 使用的模型服务：服务 ID、源、协议、交法与变量名，不含凭据；
+- 进程级的启动档位（如 Antigravity 的「不再询问」）与会话的执行账号。
 
-不含项目配置、文件夹与模型服务的部分另记为 `definitionHash`。两者保存在 `acp.launchHash` 与 `acp.definitionHash`。
+不含项目配置、文件夹、模型服务、启动档位与执行账号的部分另记为 `definitionHash`。两者保存在 `acp.launchHash` 与 `acp.definitionHash`。启动进程时按启动指纹的全部各项核对，包括为核对其他文件夹在会话创建前启动的进程。
 
 - 审计：`task.l3.start-requested` 记 `launchHash`，`task.l3.started` 再记 `definitionHash`；接收 Latch MCP 服务器的 Harness 另记 `mcpSetHash`（见 [MCP.md](MCP.md)）。
 - 指纹不含任何变量的值：`launchHash` 会发给客户端，代理地址可能带密码。代理与 CA 的名字固定，不进指纹，换代理不影响已有会话。
