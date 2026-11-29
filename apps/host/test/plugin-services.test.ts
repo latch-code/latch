@@ -495,10 +495,25 @@ const tokenService = (patch: Record<string, unknown> = {}) => ({
 })
 const TOKEN = /^lst1\.[A-Za-z0-9_-]{43}$/u
 
-/** Every file under a directory, as text. */
+/**
+ * Every file under a directory, as text. The Host writes by temporary file and rename while the test reads, so a file
+ * gone between listing and reading sends the walk round again, to read what it was renamed to.
+ */
 async function filesUnder(directory: string): Promise<string[]> {
-  const entries = await readdir(directory, { withFileTypes: true, recursive: true })
-  return Promise.all(entries.filter(entry => entry.isFile()).map(entry => readFile(join(entry.parentPath, entry.name), 'utf8')))
+  for (let attempt = 1; ; attempt++) {
+    const entries = await readdir(directory, { withFileTypes: true, recursive: true })
+    const texts = await Promise.all(
+      entries
+        .filter(entry => entry.isFile())
+        .map(entry =>
+          readFile(join(entry.parentPath, entry.name), 'utf8').catch((error: unknown) => {
+            if (attempt < 5 && error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+            throw error
+          }),
+        ),
+    )
+    if (!texts.includes(undefined)) return texts.filter(text => text !== undefined)
+  }
 }
 
 describe('a service with its own token', () => {
