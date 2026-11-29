@@ -93,7 +93,7 @@ const COPY = defineCopy(
     browseMarketplace: 'Browse Plugin Marketplace',
     modelService: 'Model services',
     modelAdapter: 'Model adapters',
-    hostedService: 'Hosted services',
+    hostedService: 'Managed services',
     harnessDriver: 'Harness drivers',
     harnessOffer: 'Harnesses',
     ui: 'Panels',
