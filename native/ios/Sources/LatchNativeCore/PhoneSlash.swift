@@ -99,8 +99,25 @@ public enum PhoneSlashActionResult: Sendable {
     case text, open(PhoneSlashAction, argument: String), unavailable(String)
 }
 
+public enum PhoneDraftCatalogueRead: Equatable, Sendable {
+    case automatic, requested
+}
+
 /** Stateless matching and editable completion. There is no network, storage or send operation here. */
 public enum PhoneSlash {
+    /** Missing command reports on a saved Harness can be read with the same policy as its model list. */
+    public static func draftCatalogueRead(_ harness: NativeJSON, context: PhoneSlashContext,
+            commandCacheMiss: Bool, automaticAllowed: Bool = true, menuOpen: @autoclosure () -> Bool) -> PhoneDraftCatalogueRead? {
+        let read = harness["catalogueRead"]
+        guard context.bodyOpen, context.canRun, !context.pending, harness["status"].string == "ready",
+              harness["offer"] == .null, read != .null, read["last"]["ok"] != .bool(false) else { return nil }
+        let automatic = automaticAllowed && read["when"].string == "select"
+        if automatic, harness["catalogue"] == .null, read["last"] == .null { return .automatic }
+        guard !context.firstTurn, context.supportsCommands, commandCacheMiss, harness["commandCatalogue"]["checked"] != .bool(true) else { return nil }
+        if automatic { return .automatic }
+        return menuOpen() ? .requested : nil
+    }
+
     private static func equal(_ a: String?, _ b: String?) -> Bool {
         guard let a, let b else { return false }; return a.utf8.elementsEqual(b.utf8)
     }

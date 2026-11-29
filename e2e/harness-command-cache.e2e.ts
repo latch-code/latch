@@ -11,6 +11,81 @@ import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, phoneStartScreen } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
+it('warms a legacy Harness’s own commands before the first slash menu and never sends it a prompt', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-legacy-command-warmup-'))
+  const options = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+  let host: TestHost | undefined
+  let browser: Browser | undefined
+  try {
+    host = await startTestHost(options)
+    const owner = await host.enroll({ listener: 'unix' })
+    const log = join(root, 'agent.jsonl')
+    await owner.confirmedJson('agents', {
+      body: {
+        id: 'legacy-agent',
+        name: '旧目录 Agent',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: {
+          FAKE_ACP_LOG: log,
+          FAKE_ACP_CONFIG: 'options',
+          FAKE_ACP_SETUP_COMMANDS: '1',
+          FAKE_ACP_COMMANDS: JSON.stringify([{ name: 'warm-command', description: '自身命令' }]),
+        },
+      },
+    })
+    await owner.json('preferences', {
+      method: 'PUT',
+      body: { defaults: { harnessId: 'legacy-agent', workspaceId: 'default', mode: 'agent', pinned: true } },
+    })
+    expect(await owner.json('agents/legacy-agent/catalogue', { method: 'POST', body: { auto: false } })).toMatchObject({ ran: true })
+    await host.close()
+    host = undefined
+    const file = join(options.dataDir, 'harnesses', 'legacy-agent', 'acp.json')
+    const saved = JSON.parse(await readFile(file, 'utf8')) as { ownCommands?: unknown; catalogue?: unknown }
+    expect(saved.catalogue).toBeDefined()
+    expect(saved.ownCommands).toBeDefined()
+    delete saved.ownCommands
+    await writeFile(file, JSON.stringify(saved))
+
+    host = await startTestHost(options)
+    browser = await chromium.launch(browserLaunchOptions())
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    const attempts: boolean[] = []
+    await page.route('**/link/api/agents/legacy-agent/catalogue', async route => {
+      attempts.push(route.request().postDataJSON().auto)
+      await route.continue()
+    })
+    const ready = page.waitForResponse(
+      async response =>
+        response.ok()
+        && new URL(response.url()).pathname === '/link/api/agents/legacy-agent/commands'
+        && (await response.json()).catalogue?.source === 'harness',
+    )
+    void ready.catch(() => {})
+    await enrollBrowser(page, host)
+    await ready
+    expect(attempts).toEqual([true])
+    const input = page.getByRole('textbox', { name: '新会话消息', exact: true })
+    expect(await promptValue(input)).toBe('')
+    await input.fill('/')
+    const menu = page.getByRole('listbox', { name: '命令与提示模板', exact: true })
+    await menu.getByRole('option', { name: /warm-command/u }).waitFor()
+    expect(await input.evaluate(element => element === document.activeElement)).toBe(true)
+    expect(attempts).toEqual([true])
+    const events = (await readFile(log, 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { event: string; method?: string })
+    expect(events.filter(event => event.event === 'start')).toHaveLength(2)
+    expect(events.some(event => event.method === 'session/prompt')).toBe(false)
+  } finally {
+    await browser?.close()
+    await host?.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('offers previous-session commands in a normal new draft after recovery without starting a CLI or sending the selection', async () => {
   const root = await mkdtemp(join(tmpdir(), 'latch-command-cache-ui-'))
   let host: TestHost | undefined

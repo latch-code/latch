@@ -645,6 +645,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       staleInsertionRefused: true,
       runningFirstTurn: true,
       closedPendingReadOnly: true,
+      draftCataloguePrefetch: true,
     })
   })
   it('completes native file mentions at the caret and sends only intact, byte-exact file markers', async () => {

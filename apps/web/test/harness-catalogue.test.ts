@@ -147,6 +147,52 @@ describe('a visible draft prefetching its Harness by itself', () => {
     expect(api).toHaveBeenCalledWith('agents/unchecked-agent/catalogue', { method: 'POST', body: { auto: false } })
     vi.mocked(api).mockClear()
   })
+
+  it('prefetches missing commands on an older model catalogue and shares the attempt with the slash menu', async () => {
+    const target = {
+      ...harness({ when: 'select', modes: true, last: { ok: true, at: 'before' } }),
+      id: 'legacy-commands',
+      capabilities: { permission: { enforcement: 'agent' } },
+      catalogue: { options: [], perModel: [], reportedAt: 'before', source: 'session' },
+      commandCatalogue: { generation: 'one' },
+    } as unknown as HarnessInfo
+    const remote = { ...access, local: false, admin: false }
+    const onDone = vi.fn()
+    vi.mocked(api).mockClear()
+    prefetchOnDraft(target, remote, onDone)
+    expect(api).not.toHaveBeenCalled()
+    let finish!: (value: { ran: boolean }) => void
+    vi.mocked(api).mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    prefetchOnDraft(target, remote, onDone, true)
+    readOnSlash(target, remote, onDone)
+    expect(api).toHaveBeenCalledExactlyOnceWith('agents/legacy-commands/catalogue', { method: 'POST', body: { auto: true } })
+    finish({ ran: true })
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    readOnSlash(target, remote, onDone)
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows opening slash to request a read after automatic launch was refused', async () => {
+    const target = {
+      ...harness({ when: 'select', modes: true, last: { ok: true, at: 'before' } }),
+      id: 'legacy-unconfirmed',
+      capabilities: { permission: { enforcement: 'agent' } },
+      catalogue: { options: [], perModel: [], reportedAt: 'before', source: 'session' },
+      commandCatalogue: { generation: 'one' },
+    } as unknown as HarnessInfo
+    const remote = { ...access, local: false, admin: false }
+    const onDone = vi.fn()
+    vi.mocked(api).mockClear().mockResolvedValueOnce({ ran: false }).mockResolvedValueOnce({ ran: true })
+    prefetchOnDraft(target, remote, onDone, true)
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    prefetchOnDraft(target, remote, onDone, true)
+    readOnSlash(target, remote, onDone)
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(api).mock.calls).toEqual([
+      ['agents/legacy-unconfirmed/catalogue', { method: 'POST', body: { auto: true } }],
+      ['agents/legacy-unconfirmed/catalogue', { method: 'POST', body: { auto: false } }],
+    ])
+  })
 })
 
 it('reads a model again after the Host replaces the catalogue for a changed definition', async () => {

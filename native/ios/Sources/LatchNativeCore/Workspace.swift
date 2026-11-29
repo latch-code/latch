@@ -1405,8 +1405,9 @@ public actor NativeWorkspace {
         try lease.requireValid()
         return try NativeJSON.decode(response.body)
     }
-    /** A read for one bound Harness. The resulting models arrive in the Host's catalog. */
-    public func refreshHarnessModels(_ harnessId: String, automatic: Bool, selectedModel: String? = nil) async throws {
+    /** A read for one bound Harness. Returns whether it ran. The result arrives in the Host's catalog. */
+    @discardableResult
+    public func refreshHarnessModels(_ harnessId: String, automatic: Bool, selectedModel: String? = nil) async throws -> Bool {
         guard LinkBytes.matches(harnessId, "[A-Za-z0-9_-]{1,64}") else { throw NativeFailure.invalidRecord }
         let (connection, current) = try transport()
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
@@ -1418,6 +1419,8 @@ public actor NativeWorkspace {
         guard epoch == current else { throw NativeFailure.unavailable }
         guard response.status == 200 else { throw await responseFailure(response, lease: lease) }
         try lease.requireValid()
+        guard case let .bool(ran) = try NativeJSON.decode(response.body)["ran"] else { throw NativeFailure.invalidRecord }
+        return ran
     }
 
     /** Draft slash commands for one Harness: a cached project session report or the Harness's own list. */

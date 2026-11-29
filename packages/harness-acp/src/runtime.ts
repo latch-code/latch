@@ -1786,9 +1786,9 @@ export class AgentRuntime implements Bridge {
 
   /**
    * Reads what a new session would offer without running a turn, and keeps it as the catalogue. Never on a timer: a
-   * draft's selection asks with `auto`, which reads only a `select` harness that nothing is known of for this definition,
-   * once, and only one it may launch now; a person asks without it, which replaces the list. A failure is kept as the last
-   * read, so a selection does not try again.
+   * draft's selection asks with `auto`, which reads a `select` harness missing its catalogue or a first check for
+   * its own commands, only if it may launch now; a person asks without it to replace the list. The last read keeps
+   * failures, so a selection does not try again.
    */
   readCatalogue(options: { auto: boolean; model?: string; before?: () => Promise<void> }): Promise<{ ran: boolean }> {
     if (this.reading) {
@@ -1806,7 +1806,9 @@ export class AgentRuntime implements Bridge {
       this.assertOpen()
       if (options.auto) {
         const read = this.catalogueRead()
-        if (read?.when !== 'select' || read.last || this.catalogue()) return { ran: false }
+        if (read?.when !== 'select' || read.last?.ok === false) return { ran: false }
+        const missingCommands = this.selection.profile?.wire !== 'cursor' && this.commandCatalogueState()?.checked !== true
+        if (!missingCommands && (read.last || this.catalogue())) return { ran: false }
         // A selection never runs a definition this Mac has not confirmed, or one whose command now names another
         // program; a person who asks is told why.
         try {

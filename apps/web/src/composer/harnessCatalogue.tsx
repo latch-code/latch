@@ -132,6 +132,10 @@ export function readHarnessCatalogue(harness: HarnessInfo, auto: boolean, model?
       body: { auto, ...(model !== undefined ? { model } : {}) },
     })
     if (model !== undefined && answer.ran) noteModelRead(modelReadKey(harness, model), 'read')
+    if (model === undefined && answer.ran) {
+      askOnce('select', harness)
+      askOnce('slash', harness)
+    }
     return answer.catalogueRead
   }
   const request = read()
@@ -216,8 +220,15 @@ export function prefetchOnDraft(
   harness: HarnessInfo | undefined,
   access: Pick<DeviceAccess, 'scopes'>,
   onDone?: () => void | Promise<void>,
+  commandsMissing = false,
 ): void {
-  if (readsOnSelect(harness, access) && askOnce('select', harness)) readOnSelect(harness, onDone)
+  const readCommands =
+    commandsMissing
+    && harness?.commandCatalogue !== undefined
+    && harness.catalogueRead?.when === 'select'
+    && !harness.offer
+    && slashCatalogueTarget(harness, access)
+  if ((readCommands || readsOnSelect(harness, access)) && askOnce('select', harness)) readOnSelect(harness, onDone)
 }
 
 /** Opening a draft's slash menu reads the Harness's own commands, once per Host observation. */
@@ -236,7 +247,7 @@ export function readOnSlash(
 /** Opening a draft's slash menu asks for the Harness's own commands once when no cached or definition-level report exists yet. */
 export function slashCatalogueTarget(
   harness: HarnessInfo | undefined,
-  access: Pick<DeviceAccess, 'scopes' | 'local' | 'admin'>,
+  access: Pick<DeviceAccess, 'scopes'> & Partial<Pick<DeviceAccess, 'local' | 'admin'>>,
 ): harness is HarnessInfo {
   const read = harness?.catalogueRead
   if (!harness || !access.scopes.has('run') || harness.status !== 'ready' || read?.running || waiting.has(harness.id)) return false

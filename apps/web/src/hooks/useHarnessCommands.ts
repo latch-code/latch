@@ -11,6 +11,36 @@ interface DraftCommands {
   worktree?: boolean
 }
 
+interface CommandRead {
+  controller: AbortController
+  result: Promise<HarnessCommandCatalogue | null>
+  readers: number
+}
+
+const pendingReads = new Map<string, CommandRead>()
+
+function readCommands(key: string, path: string, body: string): CommandRead {
+  const pending = pendingReads.get(key)
+  if (pending) return pending
+  const controller = new AbortController()
+  const read = {
+    controller,
+    readers: 0,
+    result: api<{ catalogue: HarnessCommandCatalogue | null }>(path, {
+      method: 'POST',
+      body: JSON.parse(body),
+      signal: controller.signal,
+    })
+      .then(reply => reply.catalogue)
+      .catch(() => null)
+      .finally(() => {
+        if (pendingReads.get(key) === read) pendingReads.delete(key)
+      }),
+  }
+  pendingReads.set(key, read)
+  return read
+}
+
 /** Draft command suggestions live only in memory, scoped to this Host, device authority and exact draft selection. */
 export function useHarnessCommandsState(
   input: DraftCommands | undefined,
@@ -31,26 +61,30 @@ export function useHarnessCommandsState(
   useEffect(() => {
     setResult(undefined)
     if (!path || !body || !key) return
-    let pending: AbortController | undefined
+    let pending: CommandRead | undefined
+    const release = () => {
+      const request = pending
+      if (!request) return
+      pending = undefined
+      request.readers--
+      if (request.readers === 0 && pendingReads.get(key) === request) {
+        pendingReads.delete(key)
+        request.controller.abort()
+      }
+    }
     const read = () => {
-      if (document.hidden) return
-      pending?.abort()
-      const controller = new AbortController()
-      pending = controller
-      void api<{ catalogue: HarnessCommandCatalogue | null }>(path, {
-        method: 'POST',
-        body: JSON.parse(body),
-        signal: controller.signal,
+      if (document.hidden || pending) return
+      const request = readCommands(key, path, body)
+      request.readers++
+      pending = request
+      void request.result.then(catalogue => {
+        if (pending !== request) return
+        release()
+        setResult({ key, catalogue })
       })
-        .then(reply => {
-          if (!controller.signal.aborted) setResult({ key, catalogue: reply.catalogue })
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) setResult({ key, catalogue: null })
-        })
     }
     const visibility = () => {
-      if (document.hidden) pending?.abort()
+      if (document.hidden) release()
       else read()
     }
     read()
@@ -58,7 +92,7 @@ export function useHarnessCommandsState(
     const timer = window.setInterval(read, 30_000)
     document.addEventListener('visibilitychange', visibility)
     return () => {
-      pending?.abort()
+      release()
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', visibility)
     }

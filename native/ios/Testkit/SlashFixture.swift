@@ -100,8 +100,29 @@ func phoneSlashFixture(_ input: Data) throws -> [String: Any] {
     context.bodyOpen = false
     guard PhoneSlash.menu("/", commands: commands, templates: templates, context: context) == nil,
           case .unavailable = PhoneSlash.action("/model", context: context) else { throw NativeFailure.invalidRecord }
+    var start = PhoneSlashContext(bodyOpen: true, canRun: true)
+    var harness: [String: NativeJSON] = [
+        "status": .string("ready"), "catalogue": .object([:]), "commandCatalogue": .object(["generation": .string("one")]),
+        "catalogueRead": .object(["when": .string("select"), "last": .object(["ok": .bool(true)])])
+    ]
+    guard PhoneSlash.draftCatalogueRead(.object(harness), context: start, commandCacheMiss: false, menuOpen: false) == nil,
+          PhoneSlash.draftCatalogueRead(.object(harness), context: start, commandCacheMiss: true, menuOpen: false) == .automatic,
+          PhoneSlash.draftCatalogueRead(.object(harness), context: start, commandCacheMiss: true, automaticAllowed: false, menuOpen: true) == .requested,
+          PhoneSlash.draftCatalogueRead(.object(harness), context: start, commandCacheMiss: true, automaticAllowed: false, menuOpen: false) == nil
+    else { throw NativeFailure.invalidRecord }
+    start.firstTurn = true
+    guard PhoneSlash.draftCatalogueRead(.object(harness), context: start, commandCacheMiss: true, menuOpen: true) == nil else { throw NativeFailure.invalidRecord }
+    start.firstTurn = false; start.bodyOpen = false
+    guard PhoneSlash.draftCatalogueRead(.object(harness), context: start, commandCacheMiss: true, menuOpen: true) == nil else { throw NativeFailure.invalidRecord }
+    start.bodyOpen = true
+    harness["catalogueRead"] = .object(["when": .string("request")])
+    guard PhoneSlash.draftCatalogueRead(.object(harness), context: start, commandCacheMiss: true, menuOpen: false) == nil,
+          PhoneSlash.draftCatalogueRead(.object(harness), context: start, commandCacheMiss: true, menuOpen: true) == .requested
+    else { throw NativeFailure.invalidRecord }
+    harness["commandCatalogue"] = .object(["generation": .string("one"), "checked": .bool(true)])
+    guard PhoneSlash.draftCatalogueRead(.object(harness), context: start, commandCacheMiss: true, menuOpen: true) == nil else { throw NativeFailure.invalidRecord }
     return ["initials": vectors["initials"].array.map { PhoneSlash.pinyinInitials($0["name"].string ?? "") },
         "cases": cases, "tokens": tokens, "actions": actions, "all200Reachable": true,
         "reservedNames": true, "scopeFiltering": true, "editableInsertion": true, "utf16Selection": true,
-        "staleInsertionRefused": true, "runningFirstTurn": true, "closedPendingReadOnly": true]
+        "staleInsertionRefused": true, "runningFirstTurn": true, "closedPendingReadOnly": true, "draftCataloguePrefetch": true]
 }

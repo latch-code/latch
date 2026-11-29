@@ -30,22 +30,28 @@ struct NewSessionSheet: View {
     @State private var openedHost: UUID?
     @State private var openedContent: UUID?
     @State private var delivered = false
-    @State private var draftCatalogue: NativeJSON?
-    @State private var draftCommandsLoaded = false
-    @State private var readingDraftCommands = false
-    @State private var askedCommandCatalogue: Set<String> = []
+    @State private var draftCommandResult: (key: String, catalogue: NativeJSON?)?
+    @State private var readingDraftCatalogue: String?
     @State private var askedDraftCatalogue: Set<String> = []
+    @State private var declinedDraftCatalogue: Set<String> = []
     @State private var askedThinkingModels: Set<String> = []
     private var draftKey: String { fork.map { "fork-" + $0.id } ?? PhoneModel.newSessionTray }
+    private var bodyOpen: Bool { model.connected && model.hasContentWindow && model.verifiedUntil.map { $0 > Date() } == true }
+    private var draftCatalogue: NativeJSON? {
+        guard draftCommandResult?.key == draftCommandsKey else { return nil }
+        return draftCommandResult?.catalogue
+    }
     private var draftCommands: [NativeJSON]? {
         guard fork == nil, let draftCatalogue, case let .array(items) = draftCatalogue["commands"] else { return nil }
         return items
     }
     private var slashContext: PhoneSlashContext {
-        var value = PhoneSlashContext(bodyOpen: model.connected && model.verifiedUntil.map { $0 > Date() } == true, canRun: model.canRun, harness: harness)
+        var value = PhoneSlashContext(bodyOpen: bodyOpen, canRun: model.canRun, harness: harness)
         value.pending = starting || model.busy || !model.pending.isEmpty; value.firstTurn = fork != nil
         value.commandSource = fork == nil ? draftCatalogue?["source"].string : nil
-        value.readingCommands = fork == nil && draftCommands == nil && (readingDraftCommands || harness["catalogueRead"]["running"].bool)
+        let cacheLoading = !draftCommandsKey.isEmpty && draftCommandResult?.key != draftCommandsKey
+        let catalogueLoading = readingDraftCatalogue?.hasPrefix(draftCatalogueScope) == true || harness["catalogueRead"]["running"].bool
+        value.readingCommands = fork == nil && draftCommands == nil && (cacheLoading || catalogueLoading)
         value.harnessId = choice.harnessId; value.projectId = choice.workspaceId
         if canPickModel { value.actions.insert(.model) }
         value.actionReasons[.new] = "已经在新会话里"
@@ -60,21 +66,38 @@ struct NewSessionSheet: View {
     private var slashMenu: PhoneSlashMenu? { slashSpace < 44 ? nil : slash.menu(prompt, commands: draftCommands, context: slashContext, focused: focused) }
     private var slashRead: SlashReadKey { SlashReadKey(model: model, enabled: focused && slashContext.bodyOpen, retry: slash.retry) }
     private var draftCommandsKey: String {
-        guard fork == nil, focused, slashContext.bodyOpen, let id = choice.harnessId,
+        guard fork == nil, bodyOpen, choice.harnessId != nil,
               harness["status"].string == "ready", harness["commandCatalogue"] != .null else { return "" }
         let fields = PhoneStart.commandCatalogueFields(catalog, choice: choice)
-        let encoded = (try? NativeJSON.object(fields).encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        let cat = (try? harness["commandCatalogue"].encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        return "\(model.generation)|\(model.privateSnapshot.epoch)|\(id)|\(cat)|\(encoded)"
+        let project = choice.workspaceId ?? "default"
+        let snapshot = model.snapshot
+        let reports = snapshot["tasks"].array.compactMap { task -> String? in
+            guard task["harnessId"].string == choice.harnessId, (task["workspaceId"].string ?? "default") == project,
+                  let id = task["id"].string else { return nil }
+            return "\(id)|\(task["commandsVersion"].string ?? "")"
+        }.sorted()
+        let inputs: NativeJSON = .array([.object(fields), harness["commandCatalogue"], snapshot["device"]["dataScope"],
+            snapshot["device"]["scopes"], .array(reports.map(NativeJSON.string))])
+        let encoded = (try? inputs.encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        return "\(draftCatalogueScope)\(encoded)"
     }
-    private var draftCataloguePrefetchKey: String {
-        guard model.canRun, model.hasContentWindow, let id = choice.harnessId,
-              harness["status"].string == "ready", harness["offer"] == .null,
-              harness["catalogueRead"]["when"].string == "select", !harness["catalogueRead"]["running"].bool,
-              harness["catalogue"] == .null, harness["catalogueRead"]["last"] == .null else { return "" }
+    private var draftCatalogueScope: String {
+        "\(model.generation)|\(model.privateSnapshot.epoch)|\(choice.harnessId ?? "")|"
+    }
+    private var draftCatalogueRead: (observation: String, kind: PhoneDraftCatalogueRead)? {
+        guard choice.harnessId != nil else { return nil }
+        let cacheKey = draftCommandsKey
+        let cacheMiss = !cacheKey.isEmpty && draftCommandResult?.key == cacheKey && draftCommandResult?.catalogue == nil
         let generation = harness["commandCatalogue"]["generation"].string ?? ""
-        return "\(model.generation)|\(id)|\(generation)"
+        let list = harness["catalogue"]["reportedAt"].string ?? ""
+        let last = harness["catalogueRead"]["last"]["at"].string ?? ""
+        let observation = "\(draftCatalogueScope)\(generation)|\(list)|\(last)"
+        if harness["catalogueRead"]["running"].bool, readingDraftCatalogue?.hasPrefix(observation + "|") != true { return nil }
+        guard let kind = PhoneSlash.draftCatalogueRead(harness, context: slashContext, commandCacheMiss: cacheMiss,
+                automaticAllowed: !declinedDraftCatalogue.contains(observation), menuOpen: slashMenu != nil) else { return nil }
+        return (observation, kind)
     }
+    private var draftCatalogueReadKey: String? { draftCatalogueRead.map { "\($0.observation)|\($0.kind == .automatic)" } }
     private var unreadThinkingPrefetchKey: String {
         let native = !PhoneStart.usesServices(harness) && choice.model == nil && plan?.forwarded == nil
         guard native, model.canRun, model.hasContentWindow, let id = choice.harnessId,
@@ -83,16 +106,6 @@ struct NewSessionSheet: View {
               let value = PhoneStart.unreadThinkingModel(harness, model: nativeModel) else { return "" }
         let reportedAt = harness["catalogue"]["reportedAt"].string ?? ""
         return "\(model.generation)|\(id)|\(reportedAt)|\(value)"
-    }
-    private var slashCatalogueKey: String {
-        guard fork == nil, slashMenu != nil, draftCommandsLoaded, draftCommands == nil,
-              model.canRun, model.hasContentWindow, let id = choice.harnessId,
-              harness["status"].string == "ready", harness["offer"] == .null, slashContext.supportsCommands,
-              harness["commandCatalogue"]["checked"] != .bool(true),
-              harness["catalogueRead"] != .null, !harness["catalogueRead"]["running"].bool,
-              harness["catalogueRead"]["last"]["ok"] != .bool(false) else { return "" }
-        let generation = harness["commandCatalogue"]["generation"].string ?? ""
-        return "\(model.generation)|\(id)|\(generation)"
     }
     private var slashReason: String? { if case let .unavailable(reason) = PhoneSlash.action(prompt, context: slashContext) { reason } else { nil } }
     private let attachKey = PhoneModel.newSessionTray
@@ -224,41 +237,38 @@ struct NewSessionSheet: View {
         }
         .onChange(of: prompt) { _, value in slash.changed(value) }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
-            slash.clear(); draftCatalogue = nil; draftCommandsLoaded = false
-            askedCommandCatalogue = []; askedDraftCatalogue = []; askedThinkingModels = []
+            slash.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
+            askedDraftCatalogue = []; declinedDraftCatalogue = []; askedThinkingModels = []
             if !model.hasContentWindow || model.generation != openedHost { modelPicker = false }
         }
         .onChange(of: mentions.context) { _, _ in mentionState.clear() }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
-        .task(id: draftCataloguePrefetchKey) {
-            let key = draftCataloguePrefetchKey
-            guard !key.isEmpty, !askedDraftCatalogue.contains(key), let id = choice.harnessId else { return }
+        .task(id: draftCatalogueReadKey) {
+            guard let (observation, kind) = draftCatalogueRead, let key = draftCatalogueReadKey,
+                  !askedDraftCatalogue.contains(key), let id = choice.harnessId,
+                  !harness["catalogueRead"]["running"].bool else { return }
             askedDraftCatalogue.insert(key)
-            try? await model.refreshHarnessModels(id, automatic: true)
+            readingDraftCatalogue = key
+            defer { if readingDraftCatalogue == key { readingDraftCatalogue = nil } }
+            if (try? await model.refreshHarnessModels(id, automatic: kind == .automatic)) == false,
+               kind == .automatic, !Task.isCancelled { declinedDraftCatalogue.insert(observation) }
         }
         .task(id: unreadThinkingPrefetchKey) {
             let key = unreadThinkingPrefetchKey
             guard !key.isEmpty, !askedThinkingModels.contains(key), let id = choice.harnessId,
                   let value = PhoneStart.unreadThinkingModel(harness, model: nativeModel) else { return }
             askedThinkingModels.insert(key)
-            try? await model.refreshHarnessModels(id, automatic: true, selectedModel: value)
+            _ = try? await model.refreshHarnessModels(id, automatic: true, selectedModel: value)
         }
         .task(id: draftCommandsKey) {
             let key = draftCommandsKey
-            draftCatalogue = nil; draftCommandsLoaded = false
+            guard !Task.isCancelled else { return }
+            draftCommandResult = nil
             guard !key.isEmpty, let id = choice.harnessId else { return }
             let fields = PhoneStart.commandCatalogueFields(catalog, choice: choice)
             let loaded = await model.readHarnessCommands(id, fields: fields)
             guard !Task.isCancelled, draftCommandsKey == key else { return }
-            draftCatalogue = loaded; draftCommandsLoaded = true
-        }
-        .task(id: slashCatalogueKey) {
-            let key = slashCatalogueKey
-            guard !key.isEmpty, !askedCommandCatalogue.contains(key), let id = choice.harnessId else { return }
-            askedCommandCatalogue.insert(key)
-            readingDraftCommands = true
-            defer { readingDraftCommands = false }
-            try? await model.refreshHarnessModels(id, automatic: false)
+            draftCommandResult = (key, loaded)
         }
         // The sheet goes once the cover has; the session opens once both have (InboxView's onDismiss).
         .fullScreenCover(item: $importing, onDismiss: { if model.openAfterDismiss != nil { dismiss() } }) { scope in
@@ -272,7 +282,7 @@ struct NewSessionSheet: View {
         // Closing the sheet lets go of what was attached here; the Host's drafts go too.
         // Only a real dismiss lets go: not while starting or opening the window for it, an unconfirmed start, or 接入已有会话 over it.
         .onDisappear {
-            slash.clear(); mentionState.clear(); draftCatalogue = nil; draftCommandsLoaded = false; readingDraftCommands = false
+            slash.clear(); mentionState.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
             if !delivered, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
                model.verifiedUntil.map({ $0 > Date() }) == true { model.holdDraft(prompt, for: draftKey) }
             if PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: starting, verifying: model.verifying, covered: importing != nil) {

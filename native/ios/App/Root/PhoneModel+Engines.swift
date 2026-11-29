@@ -2,19 +2,21 @@ import LatchNativeCore
 
 /** A session's engine by the catalog. */
 extension PhoneModel {
-    func refreshHarnessModels(_ id: String, automatic: Bool, selectedModel: String? = nil) async throws {
+    @discardableResult
+    func refreshHarnessModels(_ id: String, automatic: Bool, selectedModel: String? = nil) async throws -> Bool {
         #if LATCH_SCREENS
-        if staged { return }
+        if staged { return false }
         #endif
         let host = generation
         guard canRun else { throw NativeFailure.forbidden }
         if !automatic && !hasContentWindow { try await ensureVerified(whileCurrent: { !Task.isCancelled }) }
         guard host == generation, let workspace, let transport = installedTransport, transport.valid,
               let lease = bodyLease, lease.valid, !Task.isCancelled else { throw NativeFailure.unavailable }
-        try await workspace.refreshHarnessModels(id, automatic: automatic, selectedModel: selectedModel)
+        let ran = try await workspace.refreshHarnessModels(id, automatic: automatic, selectedModel: selectedModel)
         guard host == generation, installedTransport === transport, bodyLease?.sameWindow(as: lease) == true,
               !Task.isCancelled else { throw CancellationError() }
         _ = await refresh(includeSelectedBody: false)
+        return ran
     }
     func readHarnessCommands(_ id: String, fields: [String: NativeJSON]) async -> NativeJSON? {
         #if LATCH_SCREENS

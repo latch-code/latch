@@ -265,16 +265,15 @@ export function takeFailureStep(step: Exclude<FailureStep, 'reseed'>, openSettin
 /** The draft's real start choices, for the home's input. */
 function useDraftHarnessCommands(shell: ShellState, enabled: boolean) {
   const { catalog, chosenHarness, choice, access, submission } = shell
-  const cacheEnabled =
+  const queryEnabled =
     enabled
     && !!chosenHarness
-    && (!!chosenHarness.commandCatalogue || !!chosenHarness.offer)
+    && !!chosenHarness.commandCatalogue
     && chosenHarness.status === 'ready'
     && access.scopes.has('view')
     && shell.connection === 'connected'
     && submission.pending === null
     && submission.fork === null
-  const queryEnabled = cacheEnabled && !!chosenHarness?.commandCatalogue
   const service = queryEnabled ? servicePick(catalog, chosenHarness, choice.config) : undefined
   const model = service ?? choice.model
   const picks = queryEnabled
@@ -401,12 +400,13 @@ export function SessionComposer({
     cancelling,
     choose,
   } = shell
-  const draftCommandsEnabled = selectedId === null && (!home || shell.route.start === true)
-  const draftPrefetchEnabled = visible && draftCommandsEnabled && !newChoicesLocked && shell.connection === 'connected'
-  useEffect(() => {
-    if (draftPrefetchEnabled) prefetchOnDraft(chosenHarness, access, refresh)
-  }, [draftPrefetchEnabled, chosenHarness, access, refresh])
+  const draftCommandsEnabled = visible && selectedId === null && (!home || shell.route.start === true)
+  const draftPrefetchEnabled = draftCommandsEnabled && !newChoicesLocked && shell.connection === 'connected'
   const { catalogue: cachedCommands, loading: commandsLoading } = useDraftHarnessCommands(shell, draftCommandsEnabled)
+  const commandsMissing = !commandsLoading && cachedCommands === undefined && submission.pending === null && submission.fork === null
+  useEffect(() => {
+    if (draftPrefetchEnabled) prefetchOnDraft(chosenHarness, access, refresh, commandsMissing)
+  }, [draftPrefetchEnabled, chosenHarness, access, refresh, commandsMissing])
   const commandHarness = selectedId === null ? chosenHarness : harnessInfo
   const manageEngines = owner ? () => openSettings('engines') : undefined
   // A refusal the new session's own block already says (a Harness found too old once sent) is said there once.
@@ -905,11 +905,11 @@ export function SessionComposer({
   const skills = selectedId === null ? cachedCommands?.skills : current?.skills
   const firstTurn = !!seedService || (!!summary?.agent && !current?.messages.some(message => message.role === 'user'))
   const source = cachedCommands?.source ?? (commands === undefined && (selectedId === null || firstTurn) ? 'before-session' : 'session')
-  const readingDraftCommands = selectedId === null && !firstTurn && commands === undefined && draftReading
+  const readingDraftCommands = selectedId === null && !firstTurn && commands === undefined && (commandsLoading || draftReading)
   const requestDraftCommands =
-    draftCommandsEnabled && !firstTurn && !newChoicesLocked && submission.fork === null
+    draftPrefetchEnabled && !firstTurn
       ? () => {
-          if (!commandsLoading && commands === undefined) readOnSlash(chosenHarness, access, refresh)
+          if (commandsMissing) readOnSlash(chosenHarness, access, refresh)
         }
       : undefined
   const actions = composerActions(shell, 'slash', sendSideQuestion)
