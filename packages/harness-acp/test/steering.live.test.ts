@@ -288,6 +288,11 @@ async function activateDriver(plugin: HarnessPlugin): Promise<HarnessDriver> {
     registerClientPanel: () => {},
     registerSkill: () => {},
     registerTransport: () => {},
+    registerModelService: () => {},
+    registerHarnessOffer: () => {},
+    registerMethod: () => {},
+    findCommand: () => undefined,
+    settings: { get: () => undefined, secret: () => undefined },
     registerUiPanel: () => {},
     onDispose: dispose => {
       disposers.push(dispose)
