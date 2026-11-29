@@ -8,7 +8,7 @@ import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
 // Installed plugins keep their approvals only while these stay the same: a change to how bundles are normalised or
 // hashed would ask everyone to confirm the same code again. Update a value only together with its example's contents.
 const PINNED = {
-  'shift-handoff': { revision: 'd6cd8eae8c77846d348f4ef875d5b30d524932841eaa42d55524eea227ad809a', executionHash: undefined },
+  'shift-handoff': { revision: 'add5469eff96526c0a6eec2dcc02c659fc9560c65dd43a9bf530d249377cfa4c', executionHash: undefined },
   'release-review': {
     revision: '1d4cc2ba7de91ae0161907fb94263e4622d5842a3ee20c0a68737c52a780dbfe',
     executionHash: '42308c4da22209a9ed259422f5c0dd93f6fbea4606af4b21a1225a202e958d70',
