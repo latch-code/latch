@@ -1,4 +1,4 @@
-import { builtinMode, modeScopes } from '@latch/protocol'
+import { builtinMode, modeScopes } from '@latch-code/protocol'
 import type {
   DeviceScope,
   HarnessInfo,
@@ -8,7 +8,7 @@ import type {
   SessionConfigOption,
   SessionPermission,
   TaskMode,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { modeRows, type DeviceAccess, type ModeRow } from '../core/permissions.ts'
 import { MODE_COPY, type Brief } from '../core/securityCopy.ts'
 

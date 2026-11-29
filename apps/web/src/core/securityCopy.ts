@@ -11,7 +11,7 @@ import {
   type ApprovalRiskReason,
   type DeviceScope,
   type PresenceAction,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { currentLocale, defineCopy, formatList, plural } from './i18n.ts'
 
 /**
@@ -293,7 +293,7 @@ const RISK_REASON_COPY = defineCopy<Readonly<Record<ApprovalRiskReason, string>>
 
 /**
  * The high-risk pill: 高风险 with the Host's reason (「高风险 · Latch 程序目录内」), or alone when there is none or the code
- * is not one this page knows. The words come from @latch/protocol, the same the system sheet uses.
+ * is not one this page knows. The words come from @latch-code/protocol, the same the system sheet uses.
  */
 export function highRiskLabel(reason: unknown): string {
   return typeof reason === 'string' && Object.hasOwn(RISK_REASON_TEXT, reason)
@@ -301,7 +301,7 @@ export function highRiskLabel(reason: unknown): string {
     : APPROVAL_COPY.highRisk
 }
 
-/** A risky request's reason on its own line; the words come from @latch/protocol, the same the system sheet uses. */
+/** A risky request's reason on its own line; the words come from @latch-code/protocol, the same the system sheet uses. */
 export function RISK_CLAUSE(reason: unknown): string {
   return typeof reason === 'string' && Object.hasOwn(RISK_REASON_TEXT, reason)
     ? RISK_REASON_COPY[reason as ApprovalRiskReason]

@@ -1,5 +1,5 @@
-import type { GitDeliveryState, GitPrState, WorkbenchDelivery, WorkbenchDeliveryEntry, WorkbenchRepository } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { GitDeliveryState, GitPrState, WorkbenchDelivery, WorkbenchDeliveryEntry, WorkbenchRepository } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { isOrdinaryWorkbenchFolder } from './workbench-git-eligibility.ts'
 
 interface Source {

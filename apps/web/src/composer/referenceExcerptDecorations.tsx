@@ -14,8 +14,8 @@ import {
   SquareTerminal,
   Workflow,
 } from 'lucide-react'
-import { Icon } from '@latch/ui'
-import { escapeSecurityText } from '@latch/protocol'
+import { Icon } from '@latch-code/ui'
+import { escapeSecurityText } from '@latch-code/protocol'
 import { currentLocale } from '../core/i18n.ts'
 import { referenceIcon } from '../fileReference.ts'
 import { readReferenceExcerpts, type Heading } from './referenceExcerpts.ts'

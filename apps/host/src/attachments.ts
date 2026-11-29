@@ -11,9 +11,9 @@ import {
   isAttachmentRef,
   type AttachmentFileMime,
   type AttachmentRef,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, redactSecrets, syncDirectory, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, redactSecrets, syncDirectory, writeFileAtomic } from '@latch-code/core/node-kit'
 import { fileFormat } from './files/metadata.ts'
 import { hasSecretContent, isSecretPath } from './files/secrets.ts'
 export const ATTACHMENT_TTL = 60 * 60_000

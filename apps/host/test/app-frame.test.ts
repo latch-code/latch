@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot, PluginPackageBundle, PluginPackageDetail } from '@latch/protocol'
-import type { TestDevice } from '@latch/testkit'
+import type { AppSnapshot, PluginPackageBundle, PluginPackageDetail } from '@latch-code/protocol'
+import type { TestDevice } from '@latch-code/testkit'
 import { appFrameCsp, readAppFrame } from '../src/app-frame.ts'
 import { startTestHost } from './helpers/host.ts'
 
@@ -25,7 +25,7 @@ async function uiFixture() {
   return { root, html, hash }
 }
 
-const MODULE = 'export default globalThis.__latchModules["@latch/app-sdk"].defineApp({ page: () => null })\n'
+const MODULE = 'export default globalThis.__latchModules["@latch-code/app-sdk"].defineApp({ page: () => null })\n'
 function pageBundle(entry: string, content: string): PluginPackageBundle {
   return {
     manifest: {

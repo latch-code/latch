@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isAppShellMessage, type AppCapabilities, type AppShellMessage, type AppSnapshot, type AppSummary } from '@latch/protocol'
+import { isAppShellMessage, type AppCapabilities, type AppShellMessage, type AppSnapshot, type AppSummary } from '@latch-code/protocol'
 import { ApiError } from '../src/core/api.ts'
 import { hostInfo } from '../src/plugin-pages/AppFrame.tsx'
 import { capabilityAllows, linkAllowed, listedApps, settingsPage } from '../src/plugin-pages/model.ts'

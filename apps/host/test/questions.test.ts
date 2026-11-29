@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
+import type { TaskDetail } from '@latch-code/protocol'
 import { Questions } from '../src/questions.ts'
 
 const roots: string[] = []

@@ -15,8 +15,8 @@ import {
   SIMULATOR_STREAM_LIMITS,
   isLocalListener,
   type SimulatorLogEvents,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { authFailure } from '../access.ts'
 import { json, jsonBody, optionalJsonBody, safeDecode } from '../http-util.ts'
 import {

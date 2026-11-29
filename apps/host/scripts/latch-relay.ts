@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
-import { EDGE_RELAY_AVAILABLE, isRelayLocation, RELAY_LOCATIONS } from '@latch/link-wire'
-import { chooseRelayFile, RELAY_NAME, RelayFilesError } from '@latch/link-client/relay-files'
-import type { NativeRelayTest } from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { EDGE_RELAY_AVAILABLE, isRelayLocation, RELAY_LOCATIONS } from '@latch-code/link-wire'
+import { chooseRelayFile, RELAY_NAME, RelayFilesError } from '@latch-code/link-client/relay-files'
+import type { NativeRelayTest } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { AuditLog, type AuditActor } from '../src/audit.ts'
 import {
   bookRelays,

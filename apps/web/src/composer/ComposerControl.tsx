@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ValuePicker as Picker, type ValuePickerProps } from '@latch/ui'
+import { ValuePicker as Picker, type ValuePickerProps } from '@latch-code/ui'
 
 type ControlName = 'harness' | 'model' | 'thinking' | 'permission'
 /** The part of the input's one entry a request opens it on: the models or the levels. */

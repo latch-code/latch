@@ -8,7 +8,7 @@ import type {
   HarnessInfo,
   HostCatalog,
   ModelRef,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -30,7 +30,7 @@ import {
   WarningGlyph,
   ChevronRightGlyph,
   type IconComponent,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { ModelPicker, ProjectPicker } from '../components/Pickers.tsx'
 import { harnessName } from '../composerChoice.ts'
@@ -45,7 +45,7 @@ import { usesHostModels } from './model.ts'
 import { BeforeActing } from './parts.tsx'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
-import type { HelperAbility } from '@latch/protocol'
+import type { HelperAbility } from '@latch-code/protocol'
 
 const COPY = defineCopy(
   {

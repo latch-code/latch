@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AppSnapshot, HarnessInfo, HostCatalog } from '@latch/protocol'
+import type { AppSnapshot, HarnessInfo, HostCatalog } from '@latch-code/protocol'
 import { draftConfig, servicePick, writeChoice } from '../src/composerChoice.ts'
 import { readPending, submissionRequest, writePending, type PendingSubmission } from '../src/core/api.ts'
 import { useSubmission } from '../src/hooks/useSubmission.ts'

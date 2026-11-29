@@ -10,8 +10,8 @@ import {
   type PromptTemplate,
   type SessionCommand,
   type SessionSkill,
-} from '@latch/protocol'
-import { Button, ChevronRightGlyph, CloseGlyph, Collapse, ICON_STROKE, IconButton, Menu, PlusGlyph, ValuePicker } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, ChevronRightGlyph, CloseGlyph, Collapse, ICON_STROKE, IconButton, Menu, PlusGlyph, ValuePicker } from '@latch-code/ui'
 import { ComposerPermission } from '../composer/ComposerPermission.tsx'
 import { readOnSelect, readsOnPermission } from '../composer/harnessCatalogue.tsx'
 import { DraftModelControl } from '../composer/ModelPanel.tsx'

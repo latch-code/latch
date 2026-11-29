@@ -1,7 +1,7 @@
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { TerminalSummary } from '@latch/protocol'
+import type { TerminalSummary } from '@latch-code/protocol'
 import { atPrompt, FILL_MAX_CHARS, fillCommand, fillRefusal, fillTab, isShellLanguage, pasteData } from '../src/panel/terminal/fill.ts'
 import { DETACHED, TerminalFills } from '../src/panel/terminal/fills.ts'
 import { TerminalLink, type TerminalSink } from '../src/panel/terminal/link.ts'

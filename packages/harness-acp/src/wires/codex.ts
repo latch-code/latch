@@ -14,9 +14,9 @@ import {
   type HarnessMcpServer,
   type HarnessMcpState,
   type SessionSkill,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { isAbsolute } from 'node:path'
-import { redactKnownSecrets } from '@latch/core/node-kit'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import {
   CODEX_EFFORT_ID,
   CODEX_MODEL_ID,

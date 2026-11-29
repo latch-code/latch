@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { WORK_ITEM_LIMITS, type WorkItem, type WorkItemSummary } from '@latch/protocol'
-import { Button, InlineNotice, Loading, Modal, ModalHeader, TextAreaField, TextField } from '@latch/ui'
+import { WORK_ITEM_LIMITS, type WorkItem, type WorkItemSummary } from '@latch-code/protocol'
+import { Button, InlineNotice, Loading, Modal, ModalHeader, TextAreaField, TextField } from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import type { ItemWrites } from './itemWrites.ts'

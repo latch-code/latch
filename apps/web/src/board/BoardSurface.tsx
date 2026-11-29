@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { CARD_NOTE_CHARS, escapeSecurityText, type TaskSummary, type WorkItemSummary } from '@latch/protocol'
+import { CARD_NOTE_CHARS, escapeSecurityText, type TaskSummary, type WorkItemSummary } from '@latch-code/protocol'
 import {
   Button,
   EditGlyph,
@@ -10,7 +10,7 @@ import {
   PromptDialog,
   SegmentedControl,
   TrashGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { ListTodo, StickyNote, Store } from 'lucide-react'
 import { SHELL_COPY } from '../shell/copy.ts'
 import type { SendingMessage } from '../core/sendingMessage.ts'

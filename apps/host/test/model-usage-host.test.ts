@@ -16,11 +16,11 @@ import type {
   TaskDetail,
   UsageSummary,
   WorkspaceInfo,
-} from '@latch/protocol'
-import { AppError, type ModelProvider } from '@latch/sdk'
-import { sha256Hex } from '@latch/core/node-kit'
-import { createAcpAgentPlugin } from '@latch/harness-acp'
-import { FAKE_ACP_AGENT, startFakeModels, type FakeModels, type FakeReply, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { AppError, type ModelProvider } from '@latch-code/sdk'
+import { sha256Hex } from '@latch-code/core/node-kit'
+import { createAcpAgentPlugin } from '@latch-code/harness-acp'
+import { FAKE_ACP_AGENT, startFakeModels, type FakeModels, type FakeReply, type TestDevice } from '@latch-code/testkit'
 import { HarnessHub } from '../src/hub.ts'
 import { ModelSpendStore } from '../src/model-budgets.ts'
 import { UsageLedger } from '../src/model-usage.ts'
@@ -30,8 +30,8 @@ const budgetWrites = vi.hoisted(() => ({
   before: undefined as ((path: string) => Promise<void>) | undefined,
   after: undefined as ((path: string) => void) | undefined,
 }))
-vi.mock('@latch/core/node-kit', async original => {
-  const actual = await original<typeof import('@latch/core/node-kit')>()
+vi.mock('@latch-code/core/node-kit', async original => {
+  const actual = await original<typeof import('@latch-code/core/node-kit')>()
   return {
     ...actual,
     async writeFileAtomic(path: string, data: string, options?: Parameters<typeof actual.writeFileAtomic>[2]) {

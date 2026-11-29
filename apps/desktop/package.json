@@ -1,13 +1,13 @@
 {
-  "name": "@latch/desktop",
+  "name": "@latch-code/desktop",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Latch desktop shell: the Electron main process and preload, which find the Host through host.json and host.sock, show its page and keep the device key and credential",
   "license": "MIT",
   "devDependencies": {
-    "@latch/host": "workspace:*",
-    "@latch/testkit": "workspace:*",
+    "@latch-code/host": "workspace:*",
+    "@latch-code/testkit": "workspace:*",
     "electron": "catalog:",
     "happy-dom": "catalog:"
   },

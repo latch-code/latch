@@ -1,4 +1,4 @@
-import type { HarnessPlugin, ToolDefinition } from '@latch/sdk'
+import type { HarnessPlugin, ToolDefinition } from '@latch-code/sdk'
 
 interface QuestionsBackend {
   ask(args: unknown, context: { sessionId: string; callId: string; signal: AbortSignal }): Promise<{ text: string }>

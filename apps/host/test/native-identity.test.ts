@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { expect, it } from 'vitest'
-import { createTransportCertificate, renewDeviceCertificate } from '@latch/link-client'
+import { createTransportCertificate, renewDeviceCertificate } from '@latch-code/link-client'
 import { validateNativeIdentity } from '../src/native-identity.ts'
 
 it('requires the registered certificate key and a distinct verification key without echoing invalid input', () => {

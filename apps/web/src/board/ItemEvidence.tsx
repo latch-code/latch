@@ -1,5 +1,5 @@
-import type { TaskSummary, WorkbenchDeliveryEntry } from '@latch/protocol'
-import { Button, DiffGlyph, StatusWord, type StatusTone } from '@latch/ui'
+import type { TaskSummary, WorkbenchDeliveryEntry } from '@latch-code/protocol'
+import { Button, DiffGlyph, StatusWord, type StatusTone } from '@latch-code/ui'
 import { GitPullRequest } from 'lucide-react'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { deliveryChecks } from '../shell/useWorkbenchEvidence.ts'

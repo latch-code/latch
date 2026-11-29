@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { textMatches } from '../src/textSearch.ts'
-import type { Message } from '@latch/protocol'
+import type { Message } from '@latch-code/protocol'
 import { lazyOutputMatches } from '../src/components/transcriptFind.ts'
 describe('message find offsets', () => {
   it('uses case-insensitive literal text, non-overlapping UTF-16 offsets, Chinese and bounded results', () => {

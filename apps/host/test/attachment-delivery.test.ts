@@ -3,9 +3,9 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AttachmentCapabilities, AttachmentRef, TaskDetail } from '@latch/protocol'
-import type { HarnessPlugin, ModelMessage } from '@latch/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+import type { AttachmentCapabilities, AttachmentRef, TaskDetail } from '@latch-code/protocol'
+import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []

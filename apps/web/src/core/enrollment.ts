@@ -6,7 +6,7 @@ import {
   type EnrollmentInfo,
   type EnrollmentInvitationOffer,
   type EnrollmentView,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, errorMessage } from './api.ts'
 import {
   base64urlDecode,

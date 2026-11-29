@@ -1,9 +1,9 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AgentProbeResult, AgentRecord } from '@latch/protocol'
-import { AppError, type LaunchPreview } from '@latch/sdk'
-import { sha256Hex } from '@latch/core/node-kit'
-import { agentProbePreview, probeAgent } from '@latch/harness-acp'
+import type { AgentProbeResult, AgentRecord } from '@latch-code/protocol'
+import { AppError, type LaunchPreview } from '@latch-code/sdk'
+import { sha256Hex } from '@latch-code/core/node-kit'
+import { agentProbePreview, probeAgent } from '@latch-code/harness-acp'
 
 export interface ProbeAttempt {
   readonly agent: AgentRecord

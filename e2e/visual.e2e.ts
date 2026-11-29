@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { build, preview } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { AgentPresetSettings, AgentSettings, AppSnapshot, Approval, TaskDetail, TaskStatus, TurnChanges } from '@latch/protocol'
-import { AppError, type HarnessPlugin, type ModelDelta, type ToolDefinition } from '@latch/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
-import { latchEnv } from '@latch/host/env'
+import type { AgentPresetSettings, AgentSettings, AppSnapshot, Approval, TaskDetail, TaskStatus, TurnChanges } from '@latch-code/protocol'
+import { AppError, type HarnessPlugin, type ModelDelta, type ToolDefinition } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, nameNextEnrollment } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {
@@ -451,7 +451,7 @@ async function presetsAsMissing(target: Page): Promise<void> {
 // ---- The gallery of primitives --------------------------------------------------------------------------------
 
 /**
- * Builds the test-only gallery of @latch/ui (packages/ui/test/gallery) into a temporary directory with Vite and serves
+ * Builds the test-only gallery of @latch-code/ui (packages/ui/test/gallery) into a temporary directory with Vite and serves
  * it on 127.0.0.1 at a free port. It is never part of dist/web.
  */
 async function serveGallery(): Promise<{ url: string; close: () => Promise<void> }> {
@@ -2078,7 +2078,7 @@ describe('visual capture of the real product', () => {
       try {
         const target = await context.newPage()
         await target.goto(gallery.url)
-        const main = target.getByRole('main', { name: '@latch/ui' })
+        const main = target.getByRole('main', { name: '@latch-code/ui' })
         await main.waitFor()
         await forceGalleryStates(target)
         // Samples that open as they mount (a disclosure, the reason under a row of tiles) have finished moving.

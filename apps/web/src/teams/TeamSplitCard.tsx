@@ -5,8 +5,8 @@ import {
   type WorkProposal,
   type WorkProposalAnswer,
   type WorkProposalEntryEdit,
-} from '@latch/protocol'
-import { Button, InlineNotice, Loading } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, InlineNotice, Loading } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import type { ProposalWrites, TodoProposal } from '../board/proposals.ts'
 import { ExternalMark } from '../board/WorkBoardProposalCard.tsx'

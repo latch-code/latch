@@ -3,9 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AppSnapshot, CustomAgentList, TaskDetail, WorkProposalSummary } from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+import type { AppSnapshot, CustomAgentList, TaskDetail, WorkProposalSummary } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

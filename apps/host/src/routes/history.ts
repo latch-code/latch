@@ -1,5 +1,5 @@
-import type { HostFeatures } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { HostFeatures } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import type { HistoryImports } from '../history-import.ts'
 import { json, jsonBody, KIB } from '../http-util.ts'
 import type { RouteContext, RouteModule } from './registry.ts'

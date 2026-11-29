@@ -9,7 +9,7 @@ import {
   type BuiltinMode,
   type RiskLevel,
   type SessionConfigOption,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 
 /** The config option that holds a built-in session's level, as the Host's config route and receipts name it. */
 export const MODE_CONFIG_ID = 'mode'

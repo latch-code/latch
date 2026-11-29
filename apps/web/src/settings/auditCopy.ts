@@ -1,4 +1,4 @@
-import { AUDIT_KIND_LABELS, type AuditEntry, type AuditKind } from '@latch/protocol'
+import { AUDIT_KIND_LABELS, type AuditEntry, type AuditKind } from '@latch-code/protocol'
 import { currentLocale, defineCopy } from '../core/i18n.ts'
 
 export const auditKindLabel = defineCopy<Readonly<Record<AuditKind, string>>>(AUDIT_KIND_LABELS, {

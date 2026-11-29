@@ -9,7 +9,7 @@ import {
   relayAuthorityInput,
   relayDirectoryInput,
   type NativeDirectorySource,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { nodeCrypto } from '../src/crypto.ts'
 import { RelayDirectoryCache, type DirectoryStorage } from '../src/relay-directory.ts'
 

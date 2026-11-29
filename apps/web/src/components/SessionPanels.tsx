@@ -2,7 +2,7 @@ import { FilePreview } from '../preview/FilePreview.tsx'
 import { FileHistoryPreview } from '../preview/FileHistoryPreview.tsx'
 import { fileHistories, recordedFileHistory } from '../preview/fileHistory.ts'
 import type { FileTab } from '../preview/useFileTabs.ts'
-import type { FileContext, FileMetadata, FileMention } from '@latch/protocol'
+import type { FileContext, FileMetadata, FileMention } from '@latch-code/protocol'
 import { FileTree } from '../preview/FileTree.tsx'
 import { fileContextKey } from '../preview/fileContext.ts'
 import type { FileQuote } from '../preview/quote.ts'
@@ -16,9 +16,9 @@ import {
   type UiPanelBlock,
   type UiPanelDocument,
   type UiPanelInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { Maximize2, Minimize2 } from 'lucide-react'
-import { Button, IconButton, InlineNotice, Loading, PanelTabs, type PanelTab } from '@latch/ui'
+import { Button, IconButton, InlineNotice, Loading, PanelTabs, type PanelTab } from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from './VisibleText.tsx'

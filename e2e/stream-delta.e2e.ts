@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { describe, expect, it } from 'vitest'
-import type { HarnessPlugin } from '@latch/sdk'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { openSession } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'

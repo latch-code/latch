@@ -3,9 +3,9 @@ import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { TaskSummary } from '@latch/protocol'
-import { setKnownSecrets } from '@latch/core/node-kit'
-import type { Bridge, HarnessDriver } from '@latch/sdk'
+import type { TaskSummary } from '@latch-code/protocol'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
+import type { Bridge, HarnessDriver } from '@latch-code/sdk'
 import { BranchReader, readGitBranch } from '../src/branch-reader.ts'
 import { HarnessHub } from '../src/hub.ts'
 vi.mock('node:child_process', { spy: true })

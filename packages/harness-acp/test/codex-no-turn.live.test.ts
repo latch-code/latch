@@ -11,7 +11,7 @@ import { afterEach, expect, it } from 'vitest'
 import { codexProfile } from '../src/profiles/codex.ts'
 import { CodexWire } from '../src/wires/codex.ts'
 import { MCP_STATUS_METHOD } from '../src/protocol.ts'
-import { startFakeModels } from '@latch/testkit'
+import { startFakeModels } from '@latch-code/testkit'
 
 const binary = process.env.LATCH_CODEX_GATEWAY_BINARY
 const cleanups: Array<() => Promise<void>> = []

@@ -8,7 +8,7 @@ import {
   type TaskDetail,
   type TeamSummary,
   type TurnChanges,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { TeamResults } from '../teams/TeamResults.tsx'
 import { returnOf } from '../teams/model.ts'
 import {
@@ -63,7 +63,7 @@ import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
-import { Button, Collapse, ICON_STROKE, StatusWord, useLivePrevious, ChevronRightGlyph, CloseGlyph, writeClipboard } from '@latch/ui'
+import { Button, Collapse, ICON_STROKE, StatusWord, useLivePrevious, ChevronRightGlyph, CloseGlyph, writeClipboard } from '@latch-code/ui'
 import { ThinkingLine } from './SessionStatus.tsx'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 

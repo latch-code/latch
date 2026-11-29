@@ -18,7 +18,7 @@ import {
   type McpServerView,
   type McpServersResponse,
   type McpStdioServerView,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Badge,
   Button,
@@ -40,7 +40,7 @@ import {
   WarningGlyph,
   Icon,
   type StatusTone,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, ApiError, errorMessage, inlineError, newRequestId } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { deviceAccess } from '../core/permissions.ts'

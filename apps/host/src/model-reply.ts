@@ -1,7 +1,7 @@
 // What the gateway reads of a service's reply while it passes the reply on: the model the service says answered and the
 // tokens it reports. Only those fields are kept; the reply's text never is. A streamed reply is read one line at a time
 // and only the events that carry them are held, so a long reply is never held whole.
-import type { ModelWire, TokenUsage } from '@latch/protocol'
+import type { ModelWire, TokenUsage } from '@latch-code/protocol'
 import { AnthropicUsage } from './plugins/providers/anthropic-wire.ts'
 import { chatUsage } from './plugins/providers/chat-wire.ts'
 import { responsesUsage } from './plugins/providers/responses-wire.ts'

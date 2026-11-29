@@ -1,5 +1,5 @@
 {
-  "name": "@latch/core",
+  "name": "@latch-code/core",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -13,8 +13,8 @@
     "./run-end": "./src/run-end.ts"
   },
   "dependencies": {
-    "@latch/protocol": "workspace:*",
-    "@latch/sdk": "workspace:*",
+    "@latch-code/protocol": "workspace:*",
+    "@latch-code/sdk": "workspace:*",
     "cordis": "catalog:",
     "zod": "catalog:"
   },

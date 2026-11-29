@@ -18,9 +18,9 @@ import {
   type Device,
   type DeviceScope,
   type InvitationView,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex, redactSecrets } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex, redactSecrets } from '@latch-code/core/node-kit'
 import { AuditLog, readLatestAuditRecord, verifyAuditFile, type AuditActor } from '../src/audit.ts'
 import { RELAY_USAGE, RelayCliError, runRelayCommand } from './latch-relay.ts'
 import { createOfflineTicket } from '../src/auth.ts'

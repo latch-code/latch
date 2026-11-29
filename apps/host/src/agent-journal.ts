@@ -2,8 +2,8 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { writeFileAtomic, type AtomicWriteFs } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { writeFileAtomic, type AtomicWriteFs } from '@latch-code/core/node-kit'
 
 interface JournalOptions {
   /** Below the data directory, created private; absent: the data directory itself. */

@@ -1,5 +1,5 @@
 {
-  "name": "@latch/app-sdk",
+  "name": "@latch-code/app-sdk",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
     "env": "browser"
   },
   "dependencies": {
-    "@latch/protocol": "workspace:*",
+    "@latch-code/protocol": "workspace:*",
     "react": "catalog:",
     "react-dom": "catalog:"
   },

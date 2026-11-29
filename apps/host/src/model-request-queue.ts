@@ -1,4 +1,4 @@
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 
 interface WaitingRequest {
   bytes: number

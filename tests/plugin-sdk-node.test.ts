@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { findCommand, runCommand, serveHealth, startLoopbackRelay } from '@latch/sdk/node'
+import { findCommand, runCommand, serveHealth, startLoopbackRelay } from '@latch-code/sdk/node'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {

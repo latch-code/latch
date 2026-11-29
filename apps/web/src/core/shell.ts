@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { ComputerSummary } from '@latch/protocol'
+import type { ComputerSummary } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
 
 const COPY = defineCopy(
@@ -248,8 +248,8 @@ export interface ShellUpdates {
   onShow(callback: () => void): () => void
 }
 
-export type { ComputerState } from '@latch/protocol'
-/** A computer as the desktop app's pages see it (`ComputerSummary` in @latch/protocol). */
+export type { ComputerState } from '@latch-code/protocol'
+/** A computer as the desktop app's pages see it (`ComputerSummary` in @latch-code/protocol). */
 export type ComputerView = ComputerSummary
 
 export interface ComputersView {

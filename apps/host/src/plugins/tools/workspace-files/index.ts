@@ -3,8 +3,8 @@ import { mkdir, readdir, realpath, lstat, open, rename, unlink, stat } from 'nod
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
-import type { FileDiff } from '@latch/protocol'
-import type { HarnessPlugin, SessionFolder } from '@latch/sdk'
+import type { FileDiff } from '@latch-code/protocol'
+import type { HarnessPlugin, SessionFolder } from '@latch-code/sdk'
 
 const pathInput = z.object({ path: z.string().min(1).max(1024), folder: z.string().min(1).max(64).optional() }).strict()
 const writeInput = pathInput.extend({ content: z.string().max(65536) })

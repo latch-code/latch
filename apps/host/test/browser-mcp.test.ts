@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { CustomAgent, TaskDetail } from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+import type { CustomAgent, TaskDetail } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []

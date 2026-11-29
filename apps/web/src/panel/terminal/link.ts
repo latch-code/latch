@@ -1,4 +1,4 @@
-import type { TerminalStreamEvents, TerminalSummary, TerminalTarget } from '@latch/protocol'
+import type { TerminalStreamEvents, TerminalSummary, TerminalTarget } from '@latch-code/protocol'
 import { ApiError, MessageError, api } from '../../core/api.ts'
 import { backoffDelay, EventStreamParser } from '../../core/eventStream.ts'
 import { fromBase64, inputChunks, PARSE_HIGH_WATER, streamPath, terminalPath, toBase64 } from './model.ts'

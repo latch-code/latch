@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useState, type ReactNode } from 'react'
 import { AudioLines, FileArchive, FileCode, FileSpreadsheet, FileText, Film, Image as ImageGlyph, Play } from 'lucide-react'
-import { Icon, FileGlyph, type IconComponent } from '@latch/ui'
-import type { AttachmentRef } from '@latch/protocol'
+import { Icon, FileGlyph, type IconComponent } from '@latch-code/ui'
+import type { AttachmentRef } from '@latch-code/protocol'
 import { VisibleText } from './VisibleText.tsx'
 
 /** What a tile shows: the media itself where a browser can draw it, else a typed tile with the file's extension. */

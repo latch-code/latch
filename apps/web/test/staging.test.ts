@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { ChangeHunk, ChangeLine, GitDeliveryState } from '@latch/protocol'
+import type { ChangeHunk, ChangeLine, GitDeliveryState } from '@latch-code/protocol'
 import {
   changedLines,
   commitRow,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AppSnapshot, TaskSummary } from '@latch/protocol'
+import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { checkSettle, openedSettle, unknownChecked } from '../src/core/attend.ts'
 import { sessionSource } from '../src/sessionSource.ts'
 import { knownTags } from '../src/components/SessionTagsDialog.tsx'

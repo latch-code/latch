@@ -13,7 +13,7 @@ import type {
   UsageSeries,
   UsageSource,
   UsageOutcome,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type { UsageLine } from './model-usage.ts'
 import type { TurnLine } from './turn-usage.ts'
 

@@ -1,4 +1,4 @@
-import { RunFileTracking, recordFileOutputs } from '@latch/core/file-tracking'
+import { RunFileTracking, recordFileOutputs } from '@latch-code/core/file-tracking'
 import {
   CONTEXT_EVENT_LIMIT,
   CONTEXT_WINDOW_HISTORY_LIMIT,
@@ -18,7 +18,7 @@ import {
   boundSessionSkills,
   type FileMention,
   simulatorInputOptions,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { checkedAttachments, promptBlocks } from './attachments.ts'
 import {
   clearTakenProposals,
@@ -36,7 +36,7 @@ import {
 } from './skills-server.ts'
 import { browserServer } from './browser-server.ts'
 import { mcpBridgeServer } from './mcp-bridge.ts'
-import type { AttachmentRef, ModelCapabilities, QuestionResult } from '@latch/protocol'
+import type { AttachmentRef, ModelCapabilities, QuestionResult } from '@latch-code/protocol'
 import {
   CURSOR_DECLINE_REPLY,
   CURSOR_QUESTION_METHOD,
@@ -89,7 +89,7 @@ import type {
   ToolDecision,
   UnknownResult,
   UnrecognizedRequests,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   AppError,
   type HarnessHostOptions,
@@ -120,7 +120,7 @@ import {
   type SetConfigOptions,
   type SteerOptions,
   type SteerOutcome,
-} from '@latch/sdk'
+} from '@latch-code/sdk'
 import {
   canonicalJson,
   isoTime,
@@ -130,8 +130,8 @@ import {
   RunClock,
   sha256Hex,
   writeFileAtomic,
-} from '@latch/core/node-kit'
-import { errorCodeOf, interruptedNote, runEndRecord } from '@latch/core/run-end'
+} from '@latch-code/core/node-kit'
+import { errorCodeOf, interruptedNote, runEndRecord } from '@latch-code/core/run-end'
 import {
   catalogueReadOf,
   declaredThinking,

@@ -4,8 +4,8 @@ import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { McpHttpServerView, McpServersResponse } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { McpHttpServerView, McpServersResponse } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import {
   FAKE_ACP_AGENT,
   startFakeMcpHttp,
@@ -15,10 +15,10 @@ import {
   type FakeOAuth,
   type FakeOAuthOptions,
   type TestDevice,
-} from '@latch/testkit'
+} from '@latch-code/testkit'
 import { createEgressFetch } from '../src/egress.ts'
 import { McpRemoteSession } from '../src/mcp-remote.ts'
-import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch/core/node-kit'
+import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { httpSpecHash, isConfirmed, McpStore, oauthAddress, oauthToken, oauthWidens } from '../src/mcp.ts'
 import { CALLBACK_TEXT, McpOAuth, metadataAddresses } from '../src/mcp-oauth.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'

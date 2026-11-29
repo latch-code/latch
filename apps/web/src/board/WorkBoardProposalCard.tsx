@@ -1,6 +1,6 @@
 import { memo } from 'react'
-import { escapeSecurityText } from '@latch/protocol'
-import { Button, Hint, Icon, StatusWord, Tooltip } from '@latch/ui'
+import { escapeSecurityText } from '@latch-code/protocol'
+import { Button, Hint, Icon, StatusWord, Tooltip } from '@latch-code/ui'
 import { Lightbulb } from 'lucide-react'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { hostNow } from '../core/hostClock.ts'

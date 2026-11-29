@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { AttachmentRef, Message } from '@latch/protocol'
+import type { AttachmentRef, Message } from '@latch-code/protocol'
 import { GeneratedImage } from '../src/components/GeneratedImage.tsx'
 
 const row = (extra: Partial<Message> = {}): Message => ({

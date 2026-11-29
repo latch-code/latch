@@ -11,7 +11,7 @@ import {
   type DirectoryCheckpoint,
   type NativeDirectorySource,
   type SignedRelayDirectory,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { nodeCrypto } from './crypto.ts'
 
 const binary = z

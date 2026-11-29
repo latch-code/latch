@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { locateProgram, runPresetProgram } from './login.ts'
 import { selectProfile } from './permission.ts'
 import type { AgentRecord } from './types.ts'

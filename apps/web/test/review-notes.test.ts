@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ChangeHunk, ReviewNote } from '@latch/protocol'
+import type { ChangeHunk, ReviewNote } from '@latch-code/protocol'
 import type { DiffLine } from '../src/diff.ts'
 import { reviewOf } from '../src/panel/changes/model.ts'
 import {

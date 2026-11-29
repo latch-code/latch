@@ -103,8 +103,8 @@ Provider 负责模型协议转换；Tool 执行一种操作；HarnessDriver 提�
 
 - 每个 workspace 项目都在表中、位于表中的目录，声明的运行环境与表一致；表中的项目都在 workspace 中。
 - 对 workspace 包的依赖都在表允许的范围内，写成 `workspace:*`，且被依赖的包能在该环境运行（浏览器与同构项目不能依赖 Node 项目）。devDependencies 只由测试与工具加载，可以是 Node 项目。
-- `@latch/` 下的名称只能是 workspace 项目；仓库根不能被依赖。
-- 标为只供测试的项目（`@latch/testkit`、`@latch/e2e`）只能写在 devDependencies。
+- `@latch-code/` 下的名称只能是 workspace 项目；仓库根不能被依赖。
+- 标为只供测试的项目（`@latch-code/testkit`、`@latch-code/e2e`）只能写在 devDependencies。
 - iOS 的 `LatchScreens` 专用代码只出现在 `native/ios/Screens/` 或 `native/ios/App/` 的 `#if LATCH_SCREENS` 中，不进共享核心。
 
 `.oxlintrc.json` 的 `no-restricted-imports` 与 `import/no-cycle` 守住导入边界，违反时 `pnpm lint` 失败：
@@ -112,16 +112,16 @@ Provider 负责模型协议转换；Tool 执行一种操作；HarnessDriver 提�
 - workspace 项目只经包名与 `exports` 导入，不经相对路径进入 `apps/`、`packages/` 或 `e2e/`。
 - 只有 `packages/core/src/registry.ts` 与它的契约测试 `tests/registry.test.ts` 导入 `cordis`；升级 Cordis 只改注册表，以契约测试为闸门。
 - `packages/core/src/node-kit/` 只导入 `node:` 内置模块与本目录的文件。
-- `apps/web/src/core/` 只导入本目录的文件、`react` 与 `@latch/protocol`。
-- 只有测试导入 `@latch/testkit` 与测试目录中的文件。
-- 内置插件目录（`apps/host/src/plugins/<种类>/<id>/`）只导入 `@latch/sdk`、`@latch/protocol`、已安装的包、本目录与种类目录下的共用文件；Standard 是唯一可用 `@latch/core` 的插件目录。
+- `apps/web/src/core/` 只导入本目录的文件、`react` 与 `@latch-code/protocol`。
+- 只有测试导入 `@latch-code/testkit` 与测试目录中的文件。
+- 内置插件目录（`apps/host/src/plugins/<种类>/<id>/`）只导入 `@latch-code/sdk`、`@latch-code/protocol`、已安装的包、本目录与种类目录下的共用文件；Standard 是唯一可用 `@latch-code/core` 的插件目录。
 
 其他规则：
 
 - **knip。** 未声明与无法解析的导入是错误；第二遍以 `--strict` 只用每个项目自己的 `dependencies` 检查生产代码，因为 Node 会沿目录向上找到根 `node_modules` 中未声明的包。knip 只静态读取 `apps/web/vite.config.ts`，不执行它（执行时会读取默认数据目录）。
-- **包入口。** 包只经 `package.json` 的 `exports` 导入，入口都指向 TypeScript 源码。`@latch/protocol/types`、`@latch/sdk/plugins` 与 `@latch/sdk/harness` 是只含类型的入口；兼容入口与 SDK 的类型文件不经包的入口 `index.ts`，因为外部项目没有开启 `allowImportingTsExtensions` 时不能检查 `export *` 再导出的 `.ts` 文件。
+- **包入口。** 包只经 `package.json` 的 `exports` 导入，入口都指向 TypeScript 源码。`@latch-code/protocol/types`、`@latch-code/sdk/plugins` 与 `@latch-code/sdk/harness` 是只含类型的入口；兼容入口与 SDK 的类型文件不经包的入口 `index.ts`，因为外部项目没有开启 `allowImportingTsExtensions` 时不能检查 `export *` 再导出的 `.ts` 文件。
 - **Host 构建。** `apps/host/scripts/host-bundle.ts` 把 workspace 包打进 bundle，根 `package.json` 声明的已安装依赖保持为外部导入，所以 workspace 项目运行时用到的已安装依赖也由根项目声明。入口引到测试代码时构建失败（见 [TESTING.md](TESTING.md#构建产物检查)）。
-- **只剥离类型加载的模块。** Vite 把 `vite.config.ts` 引到的 workspace 包与 `@latch/host/paths`、`host-state`、`env` 留给 Node 只剥离类型后加载，所以这些代码开启 `erasableSyntaxOnly`：不用 enum、namespace 与构造函数参数属性。
+- **只剥离类型加载的模块。** Vite 把 `vite.config.ts` 引到的 workspace 包与 `@latch-code/host/paths`、`host-state`、`env` 留给 Node 只剥离类型后加载，所以这些代码开启 `erasableSyntaxOnly`：不用 enum、namespace 与构造函数参数属性。
 - **程序目录。** `latchCodeRoot()` 从模块所在目录向上找根包的 `package.json`（名称见「兼容标识」），越过各项目自己的 `package.json`。
 - **目录组件。** `latch-files` 构建到临时文件，签名并自检通过后才原子替换旧产物；自检失败保留旧版本。
 - **家组件。** `latch-home` 只为 Agent 的家做三件事：计数、写成 zip（不压缩）与按预期计数永久删除；同样构建到临时文件、临时签名（`dev.latch.home`）、自检通过才替换。自检在临时目录里打包、在删除途中把一个子目录换成指向外部的链接，确认外部文件仍在。它不在本机确认组件的固定身份里，构建它不影响 `latch-presence`。删除的规则见「我的 Agent 与定时」。
@@ -1162,10 +1162,11 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 
 ## 兼容标识
 
-为兼容已有数据，改名必须附带迁移。根包与它的 Vitest 项目名为 `latch`，浏览器存储键的前缀为 `latch.`；它们的旧名 `harness-link` 与 `harness-link.` 仍被识别：
+为兼容已有数据，改名必须附带迁移。根包与它的 Vitest 项目名为 `latch`，浏览器存储键的前缀为 `latch.`，页面 SDK 为 `@latch-code/app-sdk`；它们的旧名 `harness-link`、`harness-link.` 与 `@latch/app-sdk` 仍被识别：
 
 - **程序目录。** `findCodeRoot` 认根包名 `latch`，也认旧名 `harness-link`，程序目录保护照常生效。
 - **插件 SDK。** 入口写作 `latch/plugin-sdk` 与 `latch/harness-sdk`；以旧目录名 `harness-link` 安装本包的插件写 `harness-link/…`，同样可以编译（`tests/plugin-sdk.test.ts`）。
+- **页面 SDK。** npm scope 改为 `@latch-code` 之前写的页面与构建的产物导入 `@latch/app-sdk`。Host 的页面构建接受这个旧名，类型检查给它同样的声明（含页面自己的扩充），框里的运行时用两个名字放同一个对象（`APP_SDK_MODULES`，`apps/host/test/app-build.test.ts`、`e2e/app-pages.e2e.ts`）。
 - **浏览器存储。** `apps/web/src/core/storageKeys.ts` 的 `readStorage` 在新键没有值、旧键有值时，把值复制到新键并删除旧键；新键已有值时以新键为准，旧键不动。Host 尚未确认的提交保留原 `requestId`。
 
 以下名称保持不变：`/link/` 路径前缀（已配对的手机与书签使用它）、数据目录布局（含 `.runtime`）、模型服务 ID `openai-compatible`。Cookie `harness_link` 只用于识别需要重新确认的浏览器。Cordis 固定在 `4.0.0-rc.12`，升级前需回归插件生命周期。

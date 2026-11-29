@@ -11,10 +11,10 @@ import {
   type McpComputerCheck,
   type McpServerView,
   type TaskDetail,
-} from '@latch/protocol'
-import { createAcpAgentPlugin } from '@latch/harness-acp'
-import type { HarnessDriver, HarnessPlugin } from '@latch/sdk'
-import { FAKE_ACP_AGENT, writeFakeCuaDriver, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { createAcpAgentPlugin } from '@latch-code/harness-acp'
+import type { HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, writeFakeCuaDriver, type TestDevice } from '@latch-code/testkit'
 import { widens, type McpStdioState } from '../src/mcp.ts'
 import {
   checkComputerDriver,
@@ -30,7 +30,7 @@ import {
   COMPUTER_REFUSAL_TEXT,
   COMPUTER_TOOLS_OFF,
 } from '../src/mcp-computer.ts'
-import { COMPUTER_TOOL_GROUPS } from '@latch/protocol'
+import { COMPUTER_TOOL_GROUPS } from '@latch-code/protocol'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []

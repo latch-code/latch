@@ -2,7 +2,7 @@
 // package the Host runs with its own Node. Apart from the manager so `latch-plugin check` bundles only this with the
 // manifest schema.
 import { z } from 'zod'
-import { isReservedAgentEnvName, PROVIDER_KINDS, type PluginServiceDeclaration, type PluginSettingField } from '@latch/protocol'
+import { isReservedAgentEnvName, PROVIDER_KINDS, type PluginServiceDeclaration, type PluginSettingField } from '@latch-code/protocol'
 
 /** Every service's offers together: one package registers at most this many model service offers through them. */
 const MAX_SERVICES = 8

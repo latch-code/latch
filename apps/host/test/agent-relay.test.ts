@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import type { TaskSummary } from '@latch/protocol'
+import type { TaskSummary } from '@latch-code/protocol'
 import { RELAY_LIMIT, RelayChain, type RelayOptions } from '../src/agent-relay.ts'
 
 type Summary = Pick<TaskSummary, 'status' | 'runId' | 'runOutcome'>

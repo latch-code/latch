@@ -7,8 +7,8 @@ import {
   type HandoffSummary,
   type HarnessInfo,
   type ScheduleResult,
-} from '@latch/protocol'
-import { testHarness } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { testHarness } from '@latch-code/testkit'
 import { AgentPlans } from '../src/agent-plans.ts'
 import { agentDigest, DIGEST_EXTERNAL, DIGEST_HEADING, DIGEST_LIMITS } from '../src/agent-digest.ts'
 import { firstTurnBrief, GENERAL_FACTS, generalFacts, MATERIAL_MEMORIES, privateInstructions } from '../src/custom-agents.ts'

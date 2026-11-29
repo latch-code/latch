@@ -1,5 +1,5 @@
 /*
- * The page's shared pieces that are not primitives of @latch/ui yet: the brand mark, the progress bar, form fields and
+ * The page's shared pieces that are not primitives of @latch-code/ui yet: the brand mark, the progress bar, form fields and
  * the value-picker chip. They sit in the ui layer next to the primitives.
  */
 

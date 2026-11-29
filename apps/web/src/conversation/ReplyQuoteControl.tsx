@@ -1,5 +1,5 @@
 import { createContext, useEffect, useRef, useState } from 'react'
-import { Button } from '@latch/ui'
+import { Button } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { quoteAtSelection, replyTextAt, type ReplyQuote } from './replyQuote.ts'
 

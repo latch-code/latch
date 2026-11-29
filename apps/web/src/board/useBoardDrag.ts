@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
-import { EASING, MOTION, motionAllowed } from '@latch/ui'
+import { EASING, MOTION, motionAllowed } from '@latch-code/ui'
 import { BOARD_GROUPS, type BoardColumnGroup } from './model.ts'
 import type { DropAction } from './drag.ts'
 

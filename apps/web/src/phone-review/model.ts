@@ -1,6 +1,6 @@
 // The phone's way from the session list to a turn's changes and back: which rows offer 「复核 N 处改动」, the taps that pick
 // lines, and the one action the page's bottom bar holds.
-import type { ChangedFile, ReviewNoteCounts, TaskSummary, TurnChanges } from '@latch/protocol'
+import type { ChangedFile, ReviewNoteCounts, TaskSummary, TurnChanges } from '@latch-code/protocol'
 import { contentHidden, fileId } from '../panel/changes/model.ts'
 import type { DiffLine } from '../diff.ts'
 import { numberOn, selectLine, sideOf, type LineSelection } from '../panel/changes/notes.ts'

@@ -5,7 +5,7 @@ import {
   type ProviderKind,
   type ProviderPreset,
   type ProviderSettings,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, ApiTimeoutError, errorMessage } from './api.ts'
 import { confirmationStore, withConfirmation, type ConfirmationPresenter } from './confirmations.ts'
 import { computerName, PROVIDER_COPY, safeTarget } from './securityCopy.ts'

@@ -1,5 +1,5 @@
 import { z, type ZodType } from 'zod'
-import { SIMULATOR_BUTTONS, SIMULATOR_KEYS, SIMULATOR_PRIVACY_ACTIONS, SIMULATOR_PRIVACY_SERVICES } from '@latch/protocol'
+import { SIMULATOR_BUTTONS, SIMULATOR_KEYS, SIMULATOR_PRIVACY_ACTIONS, SIMULATOR_PRIVACY_SERVICES } from '@latch-code/protocol'
 import { hex64, opaqueId } from './fields.ts'
 
 const udid = z.string().regex(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/u)

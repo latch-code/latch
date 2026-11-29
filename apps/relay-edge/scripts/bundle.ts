@@ -22,7 +22,7 @@ export async function buildEdgeBundle(out: string): Promise<void> {
     logLevel: 'silent',
   })
   for (const input of Object.keys(result.metafile.inputs)) {
-    if (/(?:^|\/)(?:tests?|e2e)\/|packages\/testkit|@latch\/testkit/u.test(input)) throw new Error('Edge bundle includes test code')
+    if (/(?:^|\/)(?:tests?|e2e)\/|packages\/testkit|@latch-code\/testkit/u.test(input)) throw new Error('Edge bundle includes test code')
     if (/^node:|node_modules/u.test(input)) throw new Error(`Edge bundle must not include ${input}`)
   }
   await mkdir(out, { recursive: true })

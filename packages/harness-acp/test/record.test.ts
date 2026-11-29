@@ -4,8 +4,8 @@ import { homedir, tmpdir } from 'node:os'
 import net from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { redactSecrets } from '@latch/core/node-kit'
-import { FAKE_ACP_AGENT, recordHarness, type RecordInput } from '@latch/testkit'
+import { redactSecrets } from '@latch-code/core/node-kit'
+import { FAKE_ACP_AGENT, recordHarness, type RecordInput } from '@latch-code/testkit'
 import { createAcpAgentPlugin, forgetCommandLookups, setCommandSearch } from '../src/index.ts'
 import { activate, openBridge, replayTranscript } from './helpers/replay.ts'
 
@@ -99,7 +99,7 @@ describe.runIf(sandboxed)('recording a harness', () => {
   it("keeps the agent off the network and away from the person's keychain files, and refuses without that", async () => {
     const probe = join(tmpdir(), `latch-record-probe-${process.pid}.mjs`)
     cleanups.push(() => rm(probe, { force: true }))
-    const { sandboxProfile } = await import('@latch/testkit')
+    const { sandboxProfile } = await import('@latch-code/testkit')
     const home = await realpath(await mkdtemp(join(tmpdir(), 'latch-record-home-')))
     cleanups.push(() => rm(home, { recursive: true, force: true }))
     await mkdir(join(home, 'Library/Keychains'), { recursive: true })

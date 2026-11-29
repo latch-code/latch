@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { escapeSecurityText, type PluginPackageBundle, type PluginPackageSummary } from '@latch/protocol'
-import { Button, InlineNotice, ValuePicker } from '@latch/ui'
+import { escapeSecurityText, type PluginPackageBundle, type PluginPackageSummary } from '@latch-code/protocol'
+import { Button, InlineNotice, ValuePicker } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { handDraft } from '../core/draftHandoff.ts'
 import { HighlightedCode } from '../preview/HighlightedCode.tsx'

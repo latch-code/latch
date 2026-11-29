@@ -1,6 +1,6 @@
-import { AppError } from '@latch/sdk'
-import type { GatewayLoss } from '@latch/protocol'
-export type { GatewayLoss } from '@latch/protocol'
+import { AppError } from '@latch-code/sdk'
+import type { GatewayLoss } from '@latch-code/protocol'
+export type { GatewayLoss } from '@latch-code/protocol'
 
 /** Gateway-only content. Standard's model history is deliberately not used as a translation format. */
 export type Content = { type: 'text'; text: string } | { type: 'image'; url: string; detail?: string }

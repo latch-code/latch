@@ -43,7 +43,7 @@ const GUIDE_CSP = `default-src 'none'; script-src 'sha256-${SCRIPT_HASH}'; style
 const escapeHtml = text => String(text).replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`)
 
 /**
- * The page. Colours and type are @latch/ui's (--pop, --ink, --muted, --sunken, --accent, --switch-off, --sh-pop);
+ * The page. Colours and type are @latch-code/ui's (--pop, --ink, --muted, --sunken, --accent, --switch-off, --sh-pop);
  * light and dark follow the system appearance (nativeTheme), which Chromium reports as prefers-color-scheme.
  * @param {{ icon?: string }} input  `icon` is a `data:image/png;base64,` URL of the application icon; anything else is
  * left out.

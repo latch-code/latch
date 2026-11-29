@@ -11,8 +11,8 @@ import {
   type TeamStartInput,
   type TeamSummary,
   type TeamTaskInput,
-} from '@latch/protocol'
-import type { StatusTone } from '@latch/ui'
+} from '@latch-code/protocol'
+import type { StatusTone } from '@latch-code/ui'
 import type { MemberPick } from './memberModel.ts'
 
 /** A team whose results have neither gone back nor been kept: its session starts no other meanwhile. */

@@ -17,9 +17,9 @@ import type {
   HistorySources,
   Message,
   TaskDetail,
-} from '@latch/protocol'
-import { AppError, type Bridge, type ExternalSessionLoad, type ProjectFolder } from '@latch/sdk'
-import { canonicalJson, redactKnownSecrets, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError, type Bridge, type ExternalSessionLoad, type ProjectFolder } from '@latch-code/sdk'
+import { canonicalJson, redactKnownSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { forkSeed } from './forks.ts'
 import type { HarnessHub } from './hub.ts'
 import type { ImportedMeta } from './session-meta.ts'

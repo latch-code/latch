@@ -10,9 +10,9 @@ import type {
   PluginNpmRelease,
   PluginNpmStage,
   PluginPackageBundle,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic, type AtomicWriteFs } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { checkedPluginBundle } from './plugin-package-bundle.ts'
 import { appCapabilitiesSchema, capabilitySet, withinApproved, type AppSet } from './app-capabilities.ts'

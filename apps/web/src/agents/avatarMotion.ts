@@ -1,4 +1,4 @@
-import { captureStill, motionAllowed, watchMotion } from '@latch/ui'
+import { captureStill, motionAllowed, watchMotion } from '@latch-code/ui'
 import type { AvatarState, AvatarTier } from './avatarFace.ts'
 
 /**

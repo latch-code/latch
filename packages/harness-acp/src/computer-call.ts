@@ -1,5 +1,5 @@
 /**
- * 「操控这台 Mac」: how the `latch-mcp` bridge reads a call's shape (`ComputerCallShape` in `@latch/protocol`) for the
+ * 「操控这台 Mac」: how the `latch-mcp` bridge reads a call's shape (`ComputerCallShape` in `@latch-code/protocol`) for the
  * Host to check. This guards against an agent's mistakes, not against the agent; see docs/MCP.md (逐次核对).
  *
  * The reader is plain JavaScript, so that the bridge (one script given to `node -e`) and the tests run the same text.

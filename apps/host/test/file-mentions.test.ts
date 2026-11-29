@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { TaskDetail, WorkspaceInfo } from '@latch/protocol'
-import type { HarnessPlugin, ModelMessage } from '@latch/sdk'
+import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { checkedFileMentions, searchProjectFiles } from '../src/file-mentions.ts'
 const cleanups: Array<() => Promise<void>> = []

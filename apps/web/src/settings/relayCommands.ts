@@ -1,4 +1,4 @@
-import { isRelayEndpoint, isRelayLocation, type RelayLocation } from '@latch/protocol'
+import { isRelayEndpoint, isRelayLocation, type RelayLocation } from '@latch-code/protocol'
 
 /**
  * The commands the 添加转发服务 steps show and type into a Latch terminal, in one place. Both Cloudflare Workers and a

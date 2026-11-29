@@ -9,7 +9,7 @@ import {
   type SimulatorInputOwner,
   type SimulatorKey,
   type SimulatorLiveDescription,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { defineCopy } from '../../core/i18n.ts'
 
 const COPY = defineCopy(

@@ -1,5 +1,5 @@
-import type { HostCatalog } from '@latch/protocol'
-import { Button } from '@latch/ui'
+import type { HostCatalog } from '@latch-code/protocol'
+import { Button } from '@latch-code/ui'
 import { DraftModelControl, DraftThinkingControl, SessionModelControl, SessionThinkingControl } from '../composer/ModelPanel.tsx'
 import { ConfigFeedback } from '../composer/ThinkingControl.tsx'
 import { PermissionChip } from '../composer/PermissionChip.tsx'

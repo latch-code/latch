@@ -4,9 +4,9 @@ import { isIP } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { HarnessPlugin } from '@latch/sdk'
-import { redactKnownSecrets } from '@latch/core/node-kit'
-import { loadLoginShell, personCommandDirectories, personPathDirectories, resolveCommand } from '@latch/harness-acp'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { loadLoginShell, personCommandDirectories, personPathDirectories, resolveCommand } from '@latch-code/harness-acp'
 import { detectPresetCommands, LATCH_VERSION, startServer, type TlsListenerOptions } from '../src/server.ts'
 import {
   acquireDataDirLock,

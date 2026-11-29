@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { isLoopbackHost, type AttentionItem, type AttentionKind, type ComputerSession, type ComputerSummary } from '@latch/protocol'
+import { isLoopbackHost, type AttentionItem, type AttentionKind, type ComputerSession, type ComputerSummary } from '@latch-code/protocol'
 import { shellComputers, type ComputersView } from './shell.ts'
 import { currentLocale, defineCopy, formatNumber } from './i18n.ts'
 
@@ -54,7 +54,7 @@ const COPY = defineCopy(
   },
 )
 
-/** A state colour for the status words: the tones of `StatusWord` in @latch/ui. */
+/** A state colour for the status words: the tones of `StatusWord` in @latch-code/ui. */
 type Tone = 'neutral' | 'waiting' | 'running' | 'failed' | 'done' | 'warn'
 
 /** A clock time, 10:42, or empty for a time that does not parse. */

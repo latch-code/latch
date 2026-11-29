@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { PluginProvidesView } from '@latch/protocol'
+import type { PluginProvidesView } from '@latch-code/protocol'
 import { setLocale } from '../src/core/i18n.ts'
 import { PluginProvidesGroup } from '../src/settings/PluginProvidesGroup.tsx'
 

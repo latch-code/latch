@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { WorkspaceInfo } from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
-import { createRuntime } from '@latch/core'
+import type { WorkspaceInfo } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { createRuntime } from '@latch-code/core'
 import { HostConfig } from '../src/config.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

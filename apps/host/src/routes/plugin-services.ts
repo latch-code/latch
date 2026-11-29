@@ -2,9 +2,9 @@
 // Host see their state, the port only on this computer; their output only with a data scope of all. Restarting and
 // choosing another port happen only on this computer (host.sock). A request ID answers a retry without acting twice.
 import { z } from 'zod'
-import { isLocalListener } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { isLocalListener } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { json, jsonBody, safeDecode } from '../http-util.ts'
 import type { PluginServices } from '../plugin-services.ts'
 import { CONFIG_BODY_LIMIT, type DeviceCaller, type RouteContext, type RouteModule } from './registry.ts'

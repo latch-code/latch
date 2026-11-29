@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
-import type { DataExportState, TaskDetail, TaskSummary } from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
+import type { DataExportState, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { DataExports, type ExportSources } from '../src/data-export.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

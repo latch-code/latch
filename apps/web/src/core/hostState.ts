@@ -1,4 +1,4 @@
-import { HOST_STATE_REASONS, type HostStateEvent, type HostStateReason } from '@latch/protocol'
+import { HOST_STATE_REASONS, type HostStateEvent, type HostStateReason } from '@latch-code/protocol'
 import { ApiError } from './api.ts'
 import { currentLocale, defineCopy } from './i18n.ts'
 

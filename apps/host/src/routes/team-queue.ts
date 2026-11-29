@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { AppError } from '@latch/sdk'
-import { canPropose } from '@latch/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canPropose } from '@latch-code/protocol'
 import { errorText } from '../http-util.ts'
 import {
   membersAtWork,

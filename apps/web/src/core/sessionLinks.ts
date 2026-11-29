@@ -1,4 +1,4 @@
-import type { AppSnapshot } from '@latch/protocol'
+import type { AppSnapshot } from '@latch-code/protocol'
 import { useSyncExternalStore } from 'react'
 
 /**

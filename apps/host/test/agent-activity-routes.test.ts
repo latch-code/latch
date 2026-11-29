@@ -14,8 +14,8 @@ import type {
   MemoryProposalList,
   ScheduleResultList,
   TaskDetail,
-} from '@latch/protocol'
-import { AppError, type HarnessPlugin } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import { saveFromProposal } from '../src/routes/automations.ts'
 import type { Automations } from '../src/automations.ts'
 import type { AgentActor } from '../src/custom-agents.ts'

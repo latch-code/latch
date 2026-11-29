@@ -1,4 +1,4 @@
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { invalidReply, object } from './ir.ts'
 
 /** How services say a request does not fit the model's context window. */

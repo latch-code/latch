@@ -253,7 +253,7 @@ sources:
 
 - 两个子进程：`node --disable-sigusr1 --max-old-space-size=512 --input-type=module -e <固定脚本>` 跑 esbuild，以及 TypeScript 的原生 `tsc`。
 - 环境只有 `GOMEMLIMIT=512MiB`，没有 Latch 的任何变量与秘密。工作目录是新建的 0700 临时文件夹，构建后删除。每个工具在自己的进程组里，60 秒后整组被杀掉（结果 `timeout`）。
-- esbuild 的输入只在内存里，草稿的文件经 stdin 交给子进程。Host 的解析插件只允许草稿内的相对导入（`.tsx`、`.ts`、`/index.tsx`、`/index.ts`、`.css`、`.png`、`.webp`）与 `react`、`react/jsx-runtime`、`@latch/app-sdk`，后三个解析成 `globalThis.__latchModules[...]`；其他导入是诊断。
+- esbuild 的输入只在内存里，草稿的文件经 stdin 交给子进程。Host 的解析插件只允许草稿内的相对导入（`.tsx`、`.ts`、`/index.tsx`、`/index.ts`、`.css`、`.png`、`.webp`）与 `react`、`react/jsx-runtime`、`@latch-code/app-sdk` 及其旧名 `@latch/app-sdk`，这些解析成 `globalThis.__latchModules[...]`；其他导入是诊断。
 - CSS 变成往 `<head>` 加 `<style>` 的模块，图片变成 `data:` 地址。草稿的 `package.json`、`tsconfig`、构建配置与插件从不被读。
 - 类型检查用 Host 生成的 `tsconfig.json`（`strict`、`noEmit`、`noResolve`、`types: []`、`typeRoots: []`），并逐个列出全部文件：草稿的 `.ts`/`.tsx`、Host 的 SDK 声明、`@types/react` 与 `csstype`。草稿用 `import`、`typeof import()` 或 `/// <reference>` 指向别处时，编译器也不读那个文件。
 
@@ -291,7 +291,7 @@ sources:
 
 ## 页面框
 
-页面框是一个固定的引导页，里面只有一个内联脚本：React、设计系统的令牌与原语、`@latch/app-sdk` 的桥与运行时。`pnpm build:web` 把它构建进 `app-frame/`；脚本的哈希写在 `runtime.json` 里，Host 与桌面端读文件时再算一次，不一致就不提供（404 `app-frame-unavailable`）。
+页面框是一个固定的引导页，里面只有一个内联脚本：React、设计系统的令牌与原语、`@latch-code/app-sdk` 的桥与运行时。`pnpm build:web` 把它构建进 `app-frame/`；脚本的哈希写在 `runtime.json` 里，Host 与桌面端读文件时再算一次，不一致就不提供（404 `app-frame-unavailable`）。
 
 | 谁提供 | 地址 |
 | --- | --- |
@@ -316,13 +316,13 @@ sandbox allow-scripts; default-src 'none'; script-src 'sha256-<runtime>' blob:; 
 1. 父页面用一个随机 nonce 打开框（地址片段 `#nonce=`），同时带自己的凭据取模块：`GET /link/api/app-modules/:pluginId/:appId/:bundleHash.js`（`view`，照常核对修订、启用与批准；`no-store`）。只认当前修订与它之前应用的那个修订的哈希，更早的 404 `app-module-not-found`。
 2. 模块以 `application/octet-stream` 与 `nosniff` 返回，`sec-fetch-dest` 不是 `empty` 时 403 `app-module-refused`，所以它从不作为脚本、框或页面在壳层的来源上运行。
 3. 框只说一次 `{ type: 'ready', protocol: 1, nonce }`。父页面核对 `event.source` 是自己的框、`origin` 是 `'null'`、nonce 一致，然后发 `init`，把一个 MessagePort 与模块字节一起转交。之后只走这个端口，窗口消息一概不理。
-4. 运行时核对字节的 SHA-256 等于 `bundleHash`，从 Blob 地址导入；默认导出必须来自 `defineApp`。模块里的 `react`、`react/jsx-runtime` 与 `@latch/app-sdk` 是运行时放在 `globalThis.__latchModules` 的冻结对象。
+4. 运行时核对字节的 SHA-256 等于 `bundleHash`，从 Blob 地址导入；默认导出必须来自 `defineApp`。模块里的 `react`、`react/jsx-runtime` 与 `@latch-code/app-sdk` 是运行时放在 `globalThis.__latchModules` 的冻结对象；旧名 `@latch/app-sdk` 指向同一个对象（[兼容标识](ARCHITECTURE.md#兼容标识)）。
 
 **打开失败。** 15 秒内没有 `ready` 与画好的页面、页面发来无法识别的消息、框离开引导页（第二次 `load`）或页面在画好前出错，都算一次失败：父页面销毁框，记诊断（`handshake` 或 `runtime`）。连续 3 次失败只显示错误卡；中间画好过也照样计数，页面不能画好又失败地无限重载。只有「重新加载」或新版本从零开始。
 
 ## 桥
 
-`@latch/app-sdk` 给页面 `{ latch, ui }`（`APP_PROTOCOL` 为 1）。消息与校验在 `@latch/protocol` 的 `app-bridge.ts`，两边都严格核对字段。
+`@latch-code/app-sdk` 给页面 `{ latch, ui }`（`APP_PROTOCOL` 为 1）。消息与校验在 `@latch-code/protocol` 的 `app-bridge.ts`，两边都严格核对字段。
 
 | 页面调用 | 能力 | 父页面怎么做 |
 | --- | --- | --- |

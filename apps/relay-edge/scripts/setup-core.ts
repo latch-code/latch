@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { copyFile, lstat, open, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import { makePrivateDirectory, ownedDirectory } from '@latch/link-client/private-directory'
+import { makePrivateDirectory, ownedDirectory } from '@latch-code/link-client/private-directory'
 import {
   legacyDeployDir,
   prepareRelayDeployDir,
@@ -10,8 +10,8 @@ import {
   RELAY_NAME,
   RELAYS_DISPLAY,
   RelayFilesError,
-} from '@latch/link-client/relay-files'
-import { isRelayLocation, type RelayLocation } from '@latch/link-wire'
+} from '@latch-code/link-client/relay-files'
+import { isRelayLocation, type RelayLocation } from '@latch-code/link-wire'
 
 /**
  * One relay node on the person's own Cloudflare account, end to end: deploy the work Worker and the node, generate the

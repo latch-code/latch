@@ -1,11 +1,11 @@
 import { createPublicKey, verify as nodeVerify, webcrypto } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isSecurityErrorCode, looksSecret } from '@latch/protocol'
-import type { Approval, AppSnapshot, ConfirmationTicket, CurrentDevice, DeviceScope, HostCatalog, HostView } from '@latch/protocol'
-import { sha256Hex } from '@latch/core/node-kit'
-import { SECURITY_VECTORS_FILE, testHarness } from '@latch/testkit'
-import { hashDisplay as hostHashDisplay } from '@latch/host/crypto'
+import { isSecurityErrorCode, looksSecret } from '@latch-code/protocol'
+import type { Approval, AppSnapshot, ConfirmationTicket, CurrentDevice, DeviceScope, HostCatalog, HostView } from '@latch-code/protocol'
+import { sha256Hex } from '@latch-code/core/node-kit'
+import { SECURITY_VECTORS_FILE, testHarness } from '@latch-code/testkit'
+import { hashDisplay as hostHashDisplay } from '@latch-code/host/crypto'
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import { choiceKind, DecisionRequests, rejectionNoteFor, retryApprovalOption, settledOutcome } from '../src/core/approvalDecision.ts'
 import { cancelAnswer, CancelRequests } from '../src/core/cancelRequest.ts'
@@ -551,7 +551,7 @@ describe('error copy', () => {
   })
 
   it('never renders a Host reason that holds a credential shape, since error bodies are not redacted', () => {
-    // One sample of each shape the repository defines (`@latch/protocol` secrets, as the Host's log redaction uses).
+    // One sample of each shape the repository defines (`@latch-code/protocol` secrets, as the Host's log redaction uses).
     const credential = `ldc1.dev_${'A'.repeat(22)}.${'b'.repeat(43)}`
     const samples = [
       `lmg1.${'g-'.repeat(21)}x`,

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { HarnessInfo, TaskDetail, TeamSummary } from '@latch/protocol'
+import type { HarnessInfo, TaskDetail, TeamSummary } from '@latch-code/protocol'
 import { TeamGraph } from './TeamGraph.tsx'
 import { teamTurnKey } from './model.ts'
 

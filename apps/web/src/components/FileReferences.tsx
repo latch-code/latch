@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, us
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { resolvedFolder } from '../preview/treeFiles.ts'
 import { api } from '../core/api.ts'
-import type { FileMention, Message } from '@latch/protocol'
+import type { FileMention, Message } from '@latch-code/protocol'
 import { shellFiles, type FileKnownResult } from '../core/shell.ts'
 import { argumentView } from '../format.ts'
 import { toolKind } from '../icons.tsx'

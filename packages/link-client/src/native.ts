@@ -16,7 +16,7 @@ import {
   uint,
   verifyKnock,
   type KnockBinding,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { nodeCrypto } from './crypto.ts'
 import { createDeviceTrustAnchor } from './certificate.ts'
 import { acceptNativeTls, type NativeTlsConnection } from './native-helper.ts'

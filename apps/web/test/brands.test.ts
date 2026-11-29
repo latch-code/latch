@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { AGENT_PRESETS, PROVIDER_PRESETS } from '@latch/protocol'
+import { AGENT_PRESETS, PROVIDER_PRESETS } from '@latch-code/protocol'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { GLYPHS, HARNESS_MARKS, PROVIDER_MARKS, harnessArt, presetOf, providerArt } from '../src/brands.ts'

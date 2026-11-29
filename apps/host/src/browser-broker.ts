@@ -6,7 +6,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import type { ServerResponse } from 'node:http'
-import { sha256Hex } from '@latch/core/node-kit'
+import { sha256Hex } from '@latch-code/core/node-kit'
 
 export const BROWSER_TOOLS = [
   'browser_tabs',

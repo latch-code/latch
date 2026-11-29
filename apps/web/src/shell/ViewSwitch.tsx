@@ -1,6 +1,6 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { MessagesSquare, SquareKanban } from 'lucide-react'
-import { Count, Icon, SegmentedControl, useLivePrevious } from '@latch/ui'
+import { Count, Icon, SegmentedControl, useLivePrevious } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { currentShell } from '../core/shell.ts'
 import { switchWorkView, VIEW_NAMES, type WorkView } from '../preferences.ts'

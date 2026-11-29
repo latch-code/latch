@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
-import { createTransportCertificate } from '@latch/link-client'
+import { createTransportCertificate } from '@latch-code/link-client'
 
 const run = promisify(execFile),
   directories: string[] = []

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 /**
- * `pnpm --filter @latch/site measure [url…]`: lab measurement without dependencies. Drives a local Chrome (CHROME, or
+ * `pnpm --filter @latch-code/site measure [url…]`: lab measurement without dependencies. Drives a local Chrome (CHROME, or
  * the default macOS install) over the DevTools protocol with the throttling Lighthouse uses for its mobile run (150 ms
  * RTT, 1.6 Mbps down, 4x CPU) and for desktop (40 ms, 10 Mbps, no CPU slowdown), and reports LCP, FCP, CLS, TBT, TTFB
  * and what was transferred. Serve dist/ first (`preview`). Chrome runs headless on a throwaway profile.

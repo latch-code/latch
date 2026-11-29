@@ -6,7 +6,7 @@
 // marked at all, is never shown. The route lets only a device
 // that may read everything (`admin` and data scope `all`) ask, so no record tells a narrower device about a private
 // session or another device.
-import { AUDIT_KINDS, type AuditEntry, type AuditKind, type AuditPage, type AuditRef } from '@latch/protocol'
+import { AUDIT_KINDS, type AuditEntry, type AuditKind, type AuditPage, type AuditRef } from '@latch-code/protocol'
 import type { AuditLog, AuditRecord } from './audit.ts'
 import { AUDIT_FIELDS, type AuditFieldView } from './audit-fields.ts'
 import { AUDIT_LABELS } from './audit-labels.ts'

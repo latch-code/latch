@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import type { PluginCatalogUpdateStatus, PluginPackageSummary } from '@latch/protocol'
-import { Button, EmptyState } from '@latch/ui'
+import type { PluginCatalogUpdateStatus, PluginPackageSummary } from '@latch-code/protocol'
+import { Button, EmptyState } from '@latch-code/ui'
 import type { CatalogEntry } from '../../../../examples/marketplace/bundles.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'

@@ -4,9 +4,9 @@
 // row by row, bound to the confirmation by its hash and persisted with the applied snapshot; the Host derives the
 // records' confirmed addresses, egress and keys from it, so nothing about them is written to the policy.
 import { z } from 'zod'
-import { PROVIDER_KINDS, PROVIDER_WIRES, WIRE_NAMES, type PluginPackageManifest, type ProviderKind } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { PROVIDER_KINDS, PROVIDER_WIRES, WIRE_NAMES, type PluginPackageManifest, type ProviderKind } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { validPort } from './plugin-model-services-schema.ts'
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u)

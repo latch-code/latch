@@ -18,8 +18,8 @@ import type {
   PluginServiceView,
   PluginSettingsView,
   ProviderSettings,
-} from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { pluginManifestSchema } from '../src/plugin-packages.ts'
 import { assertSamePlan, planWiring } from '../src/plugin-wiring.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'

@@ -1,4 +1,4 @@
-import { isProviderKind, type ProviderKind, type ProviderSettings } from '@latch/protocol'
+import { isProviderKind, type ProviderKind, type ProviderSettings } from '@latch-code/protocol'
 
 export const providerKindLabels: Record<ProviderKind, string> = {
   'openai-compatible': 'Chat Completions',

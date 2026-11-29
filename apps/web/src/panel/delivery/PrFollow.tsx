@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { GitPrFollow, PrFollowRestriction } from '@latch/protocol'
-import { Button, WaitingGlyph } from '@latch/ui'
+import type { GitPrFollow, PrFollowRestriction } from '@latch-code/protocol'
+import { Button, WaitingGlyph } from '@latch-code/ui'
 import { api, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import { defineCopy } from '../../core/i18n.ts'
 

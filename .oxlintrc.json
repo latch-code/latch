@@ -15,8 +15,8 @@
     "import/no-cycle": "error",
     "typescript/no-misused-promises": "warn",
     "typescript/switch-exhaustiveness-check": "warn",
-    // Import boundaries fail `pnpm lint`. Cordis is reached only through @latch/core's PluginRegistry, so a Cordis
-    // upgrade touches one file; an override below exempts that file and its contract test. Test code (@latch/testkit
+    // Import boundaries fail `pnpm lint`. Cordis is reached only through @latch-code/core's PluginRegistry, so a Cordis
+    // upgrade touches one file; an override below exempts that file and its contract test. Test code (@latch-code/testkit
     // and files under tests/ or a project's test/) is imported only from tests, which another override allows. The
     // end-to-end tests (e2e/) are a workspace project without exports: no other project imports their files.
     "no-restricted-imports": [
@@ -25,11 +25,11 @@
         "paths": [
           {
             "name": "cordis",
-            "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+            "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
           },
           {
-            "name": "@latch/testkit",
-            "message": "@latch/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
+            "name": "@latch-code/testkit",
+            "message": "@latch-code/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
           }
         ],
         "patterns": [
@@ -39,11 +39,11 @@
           },
           {
             "regex": "^cordis/",
-            "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+            "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
           },
           {
-            "regex": "^@latch/testkit/",
-            "message": "@latch/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
+            "regex": "^@latch-code/testkit/",
+            "message": "@latch-code/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
           },
           {
             "regex": "^\\.\\.?/(?:.*/)?tests?/",
@@ -170,7 +170,7 @@
       }
     },
     {
-      // Plugin directories (apps/host/src/plugins/<kind>/<id>/) use only @latch/sdk, @latch/protocol, installed
+      // Plugin directories (apps/host/src/plugins/<kind>/<id>/) use only @latch-code/sdk, @latch-code/protocol, installed
       // packages, their own files and code their kind shares (a file directly in the kind directory, such as
       // providers/http.ts). They never import the Host, another plugin directory, the core runtime or a harness driver:
       // what they need from the Host reaches them through PluginContext and their options.
@@ -182,11 +182,11 @@
             "paths": [
               {
                 "name": "cordis",
-                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
               },
               {
-                "name": "@latch/testkit",
-                "message": "@latch/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
+                "name": "@latch-code/testkit",
+                "message": "@latch-code/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
               }
             ],
             "patterns": [
@@ -196,19 +196,19 @@
               },
               {
                 "regex": "^cordis/",
-                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
               },
               {
-                "regex": "^@latch/testkit/",
-                "message": "@latch/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
+                "regex": "^@latch-code/testkit/",
+                "message": "@latch-code/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
               },
               {
                 "regex": "^\\.\\.?/(?:.*/)?tests?/",
                 "message": "tests/ 与各项目 test/ 中的文件只供测试使用，只有测试导入它们。"
               },
               {
-                "regex": "^@latch/(?:core|host|harness-acp)(?:/|$)",
-                "message": "插件目录只依赖 @latch/sdk 与 @latch/protocol；Host 经 PluginContext 与插件参数提供其余能力。"
+                "regex": "^@latch-code/(?:core|host|harness-acp)(?:/|$)",
+                "message": "插件目录只依赖 @latch-code/sdk 与 @latch-code/protocol；Host 经 PluginContext 与插件参数提供其余能力。"
               },
               {
                 "regex": "^\\.\\./(?:\\.\\./|[^/]+/)",
@@ -230,11 +230,11 @@
             "paths": [
               {
                 "name": "cordis",
-                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
               },
               {
-                "name": "@latch/testkit",
-                "message": "@latch/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
+                "name": "@latch-code/testkit",
+                "message": "@latch-code/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
               }
             ],
             "patterns": [
@@ -244,19 +244,19 @@
               },
               {
                 "regex": "^cordis/",
-                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
               },
               {
-                "regex": "^@latch/testkit/",
-                "message": "@latch/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
+                "regex": "^@latch-code/testkit/",
+                "message": "@latch-code/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
               },
               {
                 "regex": "^\\.\\.?/(?:.*/)?tests?/",
                 "message": "tests/ 与各项目 test/ 中的文件只供测试使用，只有测试导入它们。"
               },
               {
-                "regex": "^@latch/(?:core|host|harness-acp)(?:/|$)",
-                "message": "插件目录只依赖 @latch/sdk 与 @latch/protocol；Host 经 PluginContext 与插件参数提供其余能力。"
+                "regex": "^@latch-code/(?:core|host|harness-acp)(?:/|$)",
+                "message": "插件目录只依赖 @latch-code/sdk 与 @latch-code/protocol；Host 经 PluginContext 与插件参数提供其余能力。"
               },
               {
                 "regex": "^\\.(?:\\./|/[^/]+/)",
@@ -268,7 +268,7 @@
       }
     },
     {
-      // The Standard harness wraps the core runtime as a driver, so it alone among the plugins uses @latch/core.
+      // The Standard harness wraps the core runtime as a driver, so it alone among the plugins uses @latch-code/core.
       "files": ["apps/host/src/plugins/standard/**"],
       "rules": {
         "no-restricted-imports": [
@@ -277,11 +277,11 @@
             "paths": [
               {
                 "name": "cordis",
-                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
               },
               {
-                "name": "@latch/testkit",
-                "message": "@latch/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
+                "name": "@latch-code/testkit",
+                "message": "@latch-code/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
               }
             ],
             "patterns": [
@@ -291,15 +291,15 @@
               },
               {
                 "regex": "^cordis/",
-                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
               },
               {
-                "regex": "^@latch/testkit/",
-                "message": "@latch/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
+                "regex": "^@latch-code/testkit/",
+                "message": "@latch-code/testkit 只供测试使用，只有测试（tests/、e2e/ 与各项目的 test/）导入它。"
               },
               {
-                "regex": "^@latch/(?:host|harness-acp)(?:/|$)",
-                "message": "Standard 插件目录只依赖 @latch/core、@latch/sdk 与 @latch/protocol。"
+                "regex": "^@latch-code/(?:host|harness-acp)(?:/|$)",
+                "message": "Standard 插件目录只依赖 @latch-code/core、@latch-code/sdk 与 @latch-code/protocol。"
               },
               {
                 "regex": "^\\.\\./",
@@ -311,7 +311,7 @@
       }
     },
     {
-      // Tests, the only importers of @latch/testkit and of each other: the root's tests/, the end-to-end tests and each
+      // Tests, the only importers of @latch-code/testkit and of each other: the root's tests/, the end-to-end tests and each
       // project's test/.
       "files": ["tests/**", "e2e/**", "apps/*/test/**", "packages/*/test/**"],
       "rules": {
@@ -321,7 +321,7 @@
             "paths": [
               {
                 "name": "cordis",
-                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
               }
             ],
             "patterns": [
@@ -331,7 +331,7 @@
               },
               {
                 "regex": "^cordis/",
-                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch/core 的 PluginRegistry 使用插件。"
+                "message": "只有 packages/core/src/registry.ts 导入 cordis，其他代码经 @latch-code/core 的 PluginRegistry 使用插件。"
               }
             ]
           }
@@ -358,7 +358,7 @@
     },
     {
       // The web client's core (apps/web/src/core/) has no layout: it talks to the Host and keeps the client's copy of
-      // Host state, so it imports only its own files, React and @latch/protocol, never a component, an icon library or
+      // Host state, so it imports only its own files, React and @latch-code/protocol, never a component, an icon library or
       // the rest of the page. Same `group` syntax as node-kit below.
       "files": ["apps/web/src/core/**"],
       "rules": {
@@ -367,8 +367,8 @@
           {
             "patterns": [
               {
-                "group": ["*", "!react", "!@latch/protocol", "!@latch/protocol/*", "!./*", "!./**/*"],
-                "message": "apps/web/src/core 只导入本目录的文件、react 与 @latch/protocol，不依赖布局组件。"
+                "group": ["*", "!react", "!@latch-code/protocol", "!@latch-code/protocol/*", "!./*", "!./**/*"],
+                "message": "apps/web/src/core 只导入本目录的文件、react 与 @latch-code/protocol，不依赖布局组件。"
               }
             ]
           }
@@ -377,7 +377,7 @@
     },
     {
       // node-kit uses only Node's built-in modules and its own files: Node loads it with type stripping alone (from
-      // apps/web/vite.config.ts), and importing @latch/core/node-kit must not load the registry, Cordis or another
+      // apps/web/vite.config.ts), and importing @latch-code/core/node-kit must not load the registry, Cordis or another
       // package. `group` takes .gitignore syntax: `*` matches every specifier, the `!` entries let `node:` modules
       // (with or without a subpath) and paths below node-kit through.
       "files": ["packages/core/src/node-kit/**"],

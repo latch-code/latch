@@ -4,9 +4,9 @@ import {
   ByteTransportStream,
   checkedTransportDescriptor,
   transportDescriptorHash,
-} from '@latch/link-client'
+} from '@latch-code/link-client'
 import type { Duplex } from 'node:stream'
-import type { KnockBinding } from '@latch/link-wire'
+import type { KnockBinding } from '@latch-code/link-wire'
 import type {
   TransportDescriptor,
   TransportLease,
@@ -14,8 +14,8 @@ import type {
   TransportDriver,
   TransportListener,
   TransportConnection,
-} from '@latch/sdk'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/sdk'
+import { AppError } from '@latch-code/sdk'
 
 export function carrierBinding(descriptor: TransportDescriptor): KnockBinding {
   const checked = checkedTransportDescriptor(descriptor)

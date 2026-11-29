@@ -4,8 +4,8 @@ import { createSocket } from 'node:dgram'
 import { createServer } from 'node:http'
 import { mkdir } from 'node:fs/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { AppSnapshot, PluginPackageBundle, PluginPackageDetail, ProviderSettings } from '@latch/protocol'
-import type { TestDevice } from '@latch/testkit'
+import type { AppSnapshot, PluginPackageBundle, PluginPackageDetail, ProviderSettings } from '@latch-code/protocol'
+import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { openSection, openSettings } from './helpers/layout.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -20,7 +20,7 @@ const TITLE = '页面检查'
  */
 const PAGE = String.raw`
 const { createElement: h, useEffect, useState } = globalThis.__latchModules.react
-const { defineApp } = globalThis.__latchModules['@latch/app-sdk']
+const { defineApp } = globalThis.__latchModules['@latch-code/app-sdk']
 const attempt = async (name, run) => {
   try {
     const value = await run()
@@ -354,6 +354,7 @@ describe('plugin pages in their opaque frame', () => {
       } as PluginPackageBundle['manifest'],
       files: [{ path: 'page.js', content }],
     })
+    // Takes the SDK by its name from before @latch-code, as bundles built then do; the frame still provides it.
     const later = String.raw`
 const { createElement: h, useEffect, useState } = globalThis.__latchModules.react
 const { defineApp } = globalThis.__latchModules['@latch/app-sdk']
@@ -409,7 +410,7 @@ export default defineApp({ page: Page, migrate: (from, docs) => docs.map(doc => 
   it('shows a plugin’s settings page in 设置 › 插件, not under 应用, and calls the plugin’s own Host method', async () => {
     const settingsPage = String.raw`
 const { createElement: h, useEffect, useState } = globalThis.__latchModules.react
-const { defineApp } = globalThis.__latchModules['@latch/app-sdk']
+const { defineApp } = globalThis.__latchModules['@latch-code/app-sdk']
 function Page({ latch, ui }) {
   const [fields, setFields] = useState('')
   const [result, setResult] = useState('')

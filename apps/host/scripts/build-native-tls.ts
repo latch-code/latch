@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { buildNativeTls } from '@latch/link-client/build-native-tls'
+import { buildNativeTls } from '@latch-code/link-client/build-native-tls'
 import { latchCodeRoot } from '../src/paths.ts'
 
 export function buildNativeTlsHelper(codeRoot = latchCodeRoot()): Promise<string | undefined> {

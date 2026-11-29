@@ -3,8 +3,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { AGENT_PRESETS, type AgentPreset, type ModelWire, type ProviderKind, type ProviderSettings, type TaskDetail } from '@latch/protocol'
-import { startFakeModels } from '@latch/testkit'
+import {
+  AGENT_PRESETS,
+  type AgentPreset,
+  type ModelWire,
+  type ProviderKind,
+  type ProviderSettings,
+  type TaskDetail,
+} from '@latch-code/protocol'
+import { startFakeModels } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 import { assertNoGatewayCredentials } from './helpers/gateway-evidence.ts'
 

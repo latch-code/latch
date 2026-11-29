@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { SearchResults } from '@latch/protocol'
+import type { SearchResults } from '@latch-code/protocol'
 import { api, errorMessage } from '../core/api.ts'
 
 export interface SessionSearchState extends SearchResults {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { escapeSecurityText, type ComputerSummary, type WorkPost, type WorkPostRemote } from '@latch/protocol'
-import { Button, StatusWord } from '@latch/ui'
+import { escapeSecurityText, type ComputerSummary, type WorkPost, type WorkPostRemote } from '@latch-code/protocol'
+import { Button, StatusWord } from '@latch-code/ui'
 import { computerState } from '../core/computers.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { describeFailure } from '../core/securityCopy.ts'

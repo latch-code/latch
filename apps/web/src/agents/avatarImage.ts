@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AGENT_AVATAR_IMAGE, imageDimensions } from '@latch/protocol'
+import { AGENT_AVATAR_IMAGE, imageDimensions } from '@latch-code/protocol'
 import { api } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 

@@ -1,5 +1,5 @@
 // The `harnesses` a plugin package declares in latch-plugin.json (docs/PLUGIN-DEVELOPMENT.md#提供-harness). The same
-// rules as `harnessOfferSchema` in @latch/core's registry, which checks each one again when it is registered; kept apart
+// rules as `harnessOfferSchema` in @latch-code/core's registry, which checks each one again when it is registered; kept apart
 // so `latch-plugin check` bundles only this with the manifest schema, not the registry.
 import { z } from 'zod'
 

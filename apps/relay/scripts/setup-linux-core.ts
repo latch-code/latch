@@ -5,8 +5,15 @@ import { isIP } from 'node:net'
 import { isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { isRelayEndpoint } from '@latch/link-wire'
-import { prepareRelaysDir, RELAY_NAME, RELAYS_DISPLAY, RelayFilesError, relayNames, relayFilePath } from '@latch/link-client/relay-files'
+import { isRelayEndpoint } from '@latch-code/link-wire'
+import {
+  prepareRelaysDir,
+  RELAY_NAME,
+  RELAYS_DISPLAY,
+  RelayFilesError,
+  relayNames,
+  relayFilePath,
+} from '@latch-code/link-client/relay-files'
 import { publicOrigin } from '../src/init-config.ts'
 import { readPrivate } from '../src/private-store.ts'
 import type { LinuxArch } from './bundle-linux.ts'

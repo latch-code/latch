@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink,
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { sha256Hex } from '@latch/core/node-kit'
+import { sha256Hex } from '@latch-code/core/node-kit'
 import { findGit } from '../src/changes/git.ts'
 import { legacyDefaultPaths } from '../src/legacy-defaults.ts'
 import { SessionMetaStore } from '../src/session-meta.ts'

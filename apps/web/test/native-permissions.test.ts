@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { startServer } from '@latch/host'
-import { FAKE_ACP_AGENT, startHostFixture } from '@latch/testkit'
-import type { AppSnapshot, HarnessInfo, HostCatalog, TaskDetail } from '@latch/protocol'
+import { startServer } from '@latch-code/host'
+import { FAKE_ACP_AGENT, startHostFixture } from '@latch-code/testkit'
+import type { AppSnapshot, HarnessInfo, HostCatalog, TaskDetail } from '@latch-code/protocol'
 import { draftPermission, permissionView } from '../src/composer/permission.ts'
 import { forkedChoice, forkSource } from '../src/forkChoice.ts'
 

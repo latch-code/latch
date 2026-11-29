@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, type RefObject } from 'react'
-import { captureStill, defineGlyph, motionAllowed } from '@latch/ui'
-import type { AgentAvatar as Avatar } from '@latch/protocol'
+import { captureStill, defineGlyph, motionAllowed } from '@latch-code/ui'
+import type { AgentAvatar as Avatar } from '@latch-code/protocol'
 import {
   avatarName,
   avatarTier,

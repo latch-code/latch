@@ -1,5 +1,5 @@
 {
-  "name": "@latch/sdk",
+  "name": "@latch-code/sdk",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
     "./node": "./src/node/index.ts"
   },
   "dependencies": {
-    "@latch/protocol": "workspace:*"
+    "@latch-code/protocol": "workspace:*"
   },
   "latch": {
     "env": "node"

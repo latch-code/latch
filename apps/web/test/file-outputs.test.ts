@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { FileChange } from '@latch/protocol'
+import type { FileChange } from '@latch-code/protocol'
 import { OutputNotes, ProducedFiles } from '../src/components/FileOutputs.tsx'
 import { OutputsOpenContext } from '../src/conversation/changesLink.ts'
 import { producedFiles, turnSummary } from '../src/conversation/turnChanges.ts'

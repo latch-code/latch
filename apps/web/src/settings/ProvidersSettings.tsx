@@ -12,7 +12,7 @@ import {
   type ProviderKind,
   type ProviderPreset,
   type ProviderSettings,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
 import { keepWhileAway } from '../core/blocking.ts'
 import {
@@ -62,7 +62,7 @@ import {
   LockGlyph,
   PlusGlyph,
   TrashGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { THINKING_SETS, thinkingSetText } from '../composer/modelReasoning.ts'
 import { ProviderTile } from '../components/BrandTile.tsx'
 import { HealthLine } from '../components/ServiceHealth.tsx'

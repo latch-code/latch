@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { NativeAddressBook } from '@latch/link-wire'
+import type { NativeAddressBook } from '@latch-code/link-wire'
 import { NativeAddressBookCache, signAddressBook, verifyAddressBook } from '../src/address-book.ts'
 
 afterEach(() => vi.useRealTimers())

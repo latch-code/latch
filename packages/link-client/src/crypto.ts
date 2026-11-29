@@ -1,5 +1,5 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, hkdfSync, randomBytes, sign, verify } from 'node:crypto'
-import type { LinkCrypto } from '@latch/link-wire'
+import type { LinkCrypto } from '@latch-code/link-wire'
 const prefix = Buffer.from('302e020100300506032b657004220420', 'hex')
 const privateKey = (seed: Uint8Array) => {
   if (seed.length !== 32) throw new RangeError('Expected Ed25519 seed')

@@ -11,9 +11,9 @@ import type {
   WorkItemStartAnswer,
   WorkProposalAnswer,
   WorkProposalSummary,
-} from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { deliveryText } from '../src/work-threads.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

@@ -17,7 +17,7 @@ import {
   type AppSummary,
   type AppTask,
   type AppTaskFilter,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type { ApiError, ApiOptions } from '../core/api.ts'
 import {
   appRef,

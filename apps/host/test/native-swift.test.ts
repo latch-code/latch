@@ -40,9 +40,9 @@ import {
   PADDING,
   PaddingClock,
   paddingBucket,
-} from '@latch/link-wire'
-import { nodeCrypto } from '@latch/link-client/crypto'
-import { FAKE_ACP_AGENT, fakeConversation, swiftFixturePath, testHarness, writeFakeHistory } from '@latch/testkit'
+} from '@latch-code/link-wire'
+import { nodeCrypto } from '@latch-code/link-client/crypto'
+import { FAKE_ACP_AGENT, fakeConversation, swiftFixturePath, testHarness, writeFakeHistory } from '@latch-code/testkit'
 import {
   AGENT_PRESETS,
   BUILTIN_HELPER_CARD,
@@ -54,7 +54,7 @@ import {
   type CustomAgent,
   type HarnessInfo,
   type HostCatalog,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 import { startNativeHost } from '../src/native.ts'
 import { NativeNetwork } from '../src/native-network.ts'

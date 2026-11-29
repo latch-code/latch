@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { testHarness } from '@latch/testkit'
+import { testHarness } from '@latch-code/testkit'
 import { emptyCommandList, harnessCommandSource, slashMatches, slashOptions } from '../src/composer/SlashCommands.tsx'
 import { latchActionOf } from '../src/composer/latchActions.ts'
 describe('advertised slash commands', () => {

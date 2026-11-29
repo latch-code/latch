@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isUiPanelDocument } from '@latch/protocol'
-import { PluginRegistry } from '@latch/core'
-import type { HarnessPlugin, UiPanelDefinition } from '@latch/sdk'
+import { isUiPanelDocument } from '@latch-code/protocol'
+import { PluginRegistry } from '@latch-code/core'
+import type { HarnessPlugin, UiPanelDefinition } from '@latch-code/sdk'
 
 const session = {
   id: 'task-panel',

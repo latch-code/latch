@@ -10,9 +10,9 @@ import {
   type ShortcutsDocument,
   type ShortcutsReceipt,
   type ShortcutsState,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic } from '@latch-code/core/node-kit'
 
 /*
  * 快捷键 (docs/CUSTOMIZATION.md#快捷键): each device's own key bindings, one document per device with a revision and

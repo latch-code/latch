@@ -2,8 +2,8 @@ import { constants, lstatSync, realpathSync, type BigIntStats } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
-import { readHarnessPluginReport, readSessionSkills, type HarnessPluginReport, type SessionSkill } from '@latch/protocol'
+import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
+import { readHarnessPluginReport, readSessionSkills, type HarnessPluginReport, type SessionSkill } from '@latch-code/protocol'
 
 const MAX_BYTES = 2 * 1024 * 1024
 const MAX_ENTRIES = 64

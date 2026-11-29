@@ -1,4 +1,4 @@
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 
 declare const __LATCH_EXECUTION_BUILD__: string | undefined
 /** Present only in a Host bundle whose build read the execution sources and pinned dependency manifest. */

@@ -7,7 +7,7 @@ import type {
   GitPullResult,
   GitPushResult,
   GitStageResult,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import { failureDetails, unknownAfter, writeEnd, type FailureDetails, type WriteEnd } from './model.ts'
 

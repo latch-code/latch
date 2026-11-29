@@ -1,6 +1,6 @@
 import type { MouseEvent } from 'react'
-import type { LocalNetworkAccess } from '@latch/protocol'
-import { ButtonLink, StatusWord, Tooltip } from '@latch/ui'
+import type { LocalNetworkAccess } from '@latch-code/protocol'
+import { ButtonLink, StatusWord, Tooltip } from '@latch-code/ui'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { currentShell } from '../core/shell.ts'
 

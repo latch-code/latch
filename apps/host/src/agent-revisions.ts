@@ -1,5 +1,5 @@
-import type { PluginPackageBundle } from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import type { PluginPackageBundle } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 
 /** Display metadata is excluded; skill instructions and every supplied source/config byte remain execution inputs. */
 export function agentPluginRevision(bundle: PluginPackageBundle): string {

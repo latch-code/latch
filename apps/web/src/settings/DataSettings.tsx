@@ -8,8 +8,19 @@ import {
   type DataExportState,
   type DataInventory,
   type LeftoverAgentFolder,
-} from '@latch/protocol'
-import { ActionMenu, Button, ConfirmDialog, Dialog, Hint, InlineNotice, SelectButton, Spinner, StatusWord, FilterPills } from '@latch/ui'
+} from '@latch-code/protocol'
+import {
+  ActionMenu,
+  Button,
+  ConfirmDialog,
+  Dialog,
+  Hint,
+  InlineNotice,
+  SelectButton,
+  Spinner,
+  StatusWord,
+  FilterPills,
+} from '@latch-code/ui'
 import { api, errorMessage, MessageError, newRequestId } from '../core/api.ts'
 import { folderNotice, useFolderExport } from '../agents/AgentDeleteDialog.tsx'
 import { shellFolders } from '../core/shell.ts'

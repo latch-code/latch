@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { Button } from '@latch/ui'
+import { Button } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy({ cancel: '取消' }, { cancel: 'Cancel' })

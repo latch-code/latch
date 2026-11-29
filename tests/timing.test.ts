@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ReasoningTimer, RunClock } from '@latch/core/node-kit'
+import { ReasoningTimer, RunClock } from '@latch-code/core/node-kit'
 
 describe('run timing shared by the drivers', () => {
   it('counts overlapping approval waits once and leaves them out of the working time', () => {

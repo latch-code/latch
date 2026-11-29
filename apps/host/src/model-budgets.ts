@@ -23,9 +23,9 @@ import {
   type TokenUsage,
   type TurnSpend,
   type UsageOutcome,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { agentKey, costOf, ledgerName, reportedTokens, serviceKey, type UsageLedger, type UsageLine } from './model-usage.ts'
 
 const price = z.number().min(0).max(MAX_MODEL_PRICE)

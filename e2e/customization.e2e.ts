@@ -13,10 +13,10 @@ import {
   type CustomizationView,
   type Device,
   type TaskDetail,
-} from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
-import type { TestDevice } from '@latch/testkit'
-import { latchEnv } from '@latch/host/env'
+} from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import type { TestDevice } from '@latch-code/testkit'
+import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {

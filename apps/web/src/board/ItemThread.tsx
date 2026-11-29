@@ -9,8 +9,8 @@ import {
   type WorkPostReply,
   type WorkPostReplyAnswer,
   type WorkThreadAnswer,
-} from '@latch/protocol'
-import { Button, CloseGlyph, Icon, IconButton, LaptopGlyph, SendGlyph, StatusWord, Suggest, Tooltip } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, CloseGlyph, Icon, IconButton, LaptopGlyph, SendGlyph, StatusWord, Suggest, Tooltip } from '@latch-code/ui'
 import { AtSign } from 'lucide-react'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { MarkTile } from '../components/BrandTile.tsx'

@@ -12,7 +12,7 @@ import {
   type DataInventory,
   type DataKind,
   type DataKindId,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { GENERATIONS_KEPT } from './app-data.ts'
 import { ATTACHMENT_TTL } from './attachments.ts'
 import { ATTACHMENT_UPLOAD_TTL } from './attachment-uploads.ts'

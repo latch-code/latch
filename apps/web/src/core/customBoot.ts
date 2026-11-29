@@ -5,7 +5,7 @@ import {
   type CustomizationDocument,
   type CustomizationState,
   type ResolvedAppearance,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 
 /*
  * The Host's customisation on this page, and the way out of it. This module does not need React to be alive: it is

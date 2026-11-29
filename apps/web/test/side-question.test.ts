@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Message, TaskDetail } from '@latch/protocol'
+import type { Message, TaskDetail } from '@latch-code/protocol'
 import { ApiError, NoAnswerError } from '../src/core/api.ts'
 import {
   askSideQuestion,

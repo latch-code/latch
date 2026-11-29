@@ -3,8 +3,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { TaskDetail } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { PromptQueues, type QueueActor, type QueueOptions } from '../src/prompt-queues.ts'
 
 const roots: string[] = []

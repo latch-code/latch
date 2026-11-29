@@ -2,7 +2,12 @@
 // services on this computer that Latch does not start, wired when the package is installed. Data only; apart from the
 // wiring so `latch-plugin check` bundles only this with the manifest schema.
 import { z } from 'zod'
-import { PROVIDER_KINDS, type PluginModelServiceDeclaration, type PluginServiceDeclaration, type PluginSettingField } from '@latch/protocol'
+import {
+  PROVIDER_KINDS,
+  type PluginModelServiceDeclaration,
+  type PluginServiceDeclaration,
+  type PluginSettingField,
+} from '@latch-code/protocol'
 
 /** A path as a loopback endpoint may carry it (model-service-offers.ts): `/`, then at most 255 of these, no `..` or query. */
 const path = z

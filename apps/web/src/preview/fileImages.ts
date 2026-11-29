@@ -1,4 +1,4 @@
-import { isFileMetadata, type FileContext } from '@latch/protocol'
+import { isFileMetadata, type FileContext } from '@latch-code/protocol'
 import { api, fileBytes } from '../core/api.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'
 

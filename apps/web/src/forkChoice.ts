@@ -1,4 +1,4 @@
-import type { HarnessInfo, HostCatalog, ModelRef, ModeTier, PermissionTier, SessionConfigOption, TaskDetail } from '@latch/protocol'
+import type { HarnessInfo, HostCatalog, ModelRef, ModeTier, PermissionTier, SessionConfigOption, TaskDetail } from '@latch-code/protocol'
 import { thinkingWord } from './composer/modelReasoning.ts'
 import { TIER_ORDER } from './composer/permission.ts'
 import {

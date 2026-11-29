@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { readsProjectFiles, type ProjectFolderBranches } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import { readsProjectFiles, type ProjectFolderBranches } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { BranchSwitcher, type BranchSwitcherOptions } from '../branch-switch.ts'
 import { json, jsonBody, safeDecode } from '../http-util.ts'
 import type { Caller, DeviceCaller, RouteContext, RouteModule } from './registry.ts'

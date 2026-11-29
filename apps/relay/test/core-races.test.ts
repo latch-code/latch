@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { nodeCrypto } from '@latch/link-client/crypto'
-import { issuePass, makeProof, registrationInput, UTC_DAY, type LinkCrypto, type RelayMessage } from '@latch/link-wire'
+import { nodeCrypto } from '@latch-code/link-client/crypto'
+import { issuePass, makeProof, registrationInput, UTC_DAY, type LinkCrypto, type RelayMessage } from '@latch-code/link-wire'
 import { RelayCore, type RelayCoreOptions, type RelayPeer } from '../src/core.ts'
 function peer(id: number, prefix = '192.0.2.0/24'): RelayPeer & { messages: RelayMessage[]; closed?: number } {
   return {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
-import { Icon, IconButton, Kbd, Menu, PlusGlyph } from '@latch/ui'
+import { Icon, IconButton, Kbd, Menu, PlusGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { PanelChoice, PanelKey } from './panelTabs.ts'

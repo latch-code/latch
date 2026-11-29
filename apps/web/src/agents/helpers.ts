@@ -8,7 +8,7 @@ import {
   type HelperCard,
   type HostCatalog,
   type TaskMode,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { builtinHarness, harnessName } from '../composerChoice.ts'
 import { currentLocale, defineCopy } from '../core/i18n.ts'
 import { MODE_COPY, type Brief } from '../core/securityCopy.ts'

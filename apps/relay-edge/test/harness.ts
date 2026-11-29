@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { webcrypto } from 'node:crypto'
-import { decodeMessage, encodeMessage, type RelayMessage } from '@latch/link-wire'
+import { decodeMessage, encodeMessage, type RelayMessage } from '@latch-code/link-wire'
 import { EdgeNode } from '../src/node.ts'
 import type {
   EdgeEnv,

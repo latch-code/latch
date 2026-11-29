@@ -1,4 +1,4 @@
-import type { NativePairingStatus } from '@latch/protocol'
+import type { NativePairingStatus } from '@latch-code/protocol'
 
 /** The QR changes without notice; the one before it stays valid until it expires, so a scan in progress still lands. */
 export const QR_REFRESH_MS = 60_000

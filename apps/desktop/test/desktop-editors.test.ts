@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
-import { EDITOR_REFUSED_TYPES as HOST_REFUSED } from '@latch/host/files/kinds'
+import { EDITOR_REFUSED_TYPES as HOST_REFUSED } from '@latch-code/host/files/kinds'
 
 const require = createRequire(import.meta.url)
 

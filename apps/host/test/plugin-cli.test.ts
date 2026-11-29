@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { PluginPackageBundle } from '@latch/protocol'
-import type { PluginContext, ToolDefinition } from '@latch/sdk'
+import type { PluginPackageBundle } from '@latch-code/protocol'
+import type { PluginContext, ToolDefinition } from '@latch-code/sdk'
 import { buildPages, hostBuildTools } from '../src/app-build.ts'
 import { runPluginCli } from '../src/plugin-cli/cli.ts'
 import { PLUGIN_CLI_PACKAGE, PLUGIN_NPM_VERSION, PLUGIN_SDK_PACKAGE } from '../src/plugin-cli/npm-packages.ts'
@@ -55,7 +55,7 @@ async function buildProject(directory: string): Promise<void> {
       {
         name: 'sdk-sources',
         setup(builder) {
-          builder.onResolve({ filter: /^@latch\/plugin-sdk(?:\/|$)/ }, args => ({ path: SDK_SOURCES[args.path] ?? args.path }))
+          builder.onResolve({ filter: /^@latch-code\/plugin-sdk(?:\/|$)/ }, args => ({ path: SDK_SOURCES[args.path] ?? args.path }))
         },
       },
     ],
@@ -369,7 +369,7 @@ describe('latch-plugin templates and types', () => {
     expect(stale.err).toContain('latch-plugin types')
     expect(await cli(project, 'types')).toMatchObject({ code: 0, out: `已写入 ${TYPES_FILE}` })
     const types = await readFile(join(project, TYPES_FILE), 'utf8')
-    expect(types).toContain("declare module '@latch/plugin-sdk' {")
+    expect(types).toContain("declare module '@latch-code/plugin-sdk' {")
     expect(types).toContain('    greeting: string\n')
     expect(types).toContain('    style: "short" | "full"\n')
     expect(types).toContain('    limit: number | undefined\n')

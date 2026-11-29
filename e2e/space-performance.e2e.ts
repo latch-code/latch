@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AppSnapshot, TaskDetail } from '@latch/protocol'
+import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { chromium, type Locator, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'

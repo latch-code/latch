@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { SearchField, IconButton, ChevronUpGlyph, ChevronDownGlyph, CloseGlyph } from '@latch/ui'
+import { SearchField, IconButton, ChevronUpGlyph, ChevronDownGlyph, CloseGlyph } from '@latch-code/ui'
 import { defineCopy } from '../../core/i18n.ts'
 import type { TerminalMatch } from './find.ts'
 

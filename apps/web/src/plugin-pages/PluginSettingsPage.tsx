@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AppSnapshot, AppSummary } from '@latch/protocol'
-import { Button, EmptyState, ErrorState, Loading } from '@latch/ui'
+import type { AppSnapshot, AppSummary } from '@latch-code/protocol'
+import { Button, EmptyState, ErrorState, Loading } from '@latch-code/ui'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useShellTheme } from '../hooks/useShellTheme.ts'

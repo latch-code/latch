@@ -16,9 +16,9 @@ import type {
   PluginPackageBundle,
   PluginPackageDetail,
   TaskDetail,
-} from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
-import { createAcpAgentPlugin } from '@latch/harness-acp'
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { createAcpAgentPlugin } from '@latch-code/harness-acp'
 import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
 import { driverRequestId } from '../src/routes/apps.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'

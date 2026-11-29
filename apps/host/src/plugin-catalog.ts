@@ -1,5 +1,5 @@
-import type { PluginCatalogUpdateStatus } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { PluginCatalogUpdateStatus } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { catalogPackages } from '../../../examples/marketplace/build.ts'
 import type { PluginAssetDescriptor } from './plugin-assets.ts'
 import { checkedPluginBundle } from './plugin-package-bundle.ts'

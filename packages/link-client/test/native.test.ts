@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { createServer as tlsServer, connect as tlsConnect, createSecureContext, checkServerIdentity } from 'node:tls'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { knock, Reader, type KnockBinding } from '@latch/link-wire'
+import { knock, Reader, type KnockBinding } from '@latch-code/link-wire'
 import {
   acceptNative,
   connectNative,

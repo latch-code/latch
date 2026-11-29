@@ -12,7 +12,7 @@ import {
   type WorkItemPatchInput,
   type WorkItemSummary,
   type WorkbenchDeliveryEntry,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Button,
   CheckGlyph,
@@ -31,7 +31,7 @@ import {
   TrashGlyph,
   UndoGlyph,
   type StatusTone,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { FolderGit2 } from 'lucide-react'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { knownTags, SessionTagsDialog } from '../components/SessionTagsDialog.tsx'

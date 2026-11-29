@@ -1,4 +1,4 @@
-import type { ModelWire } from '@latch/protocol'
+import type { ModelWire } from '@latch-code/protocol'
 import { z } from 'zod'
 import type { TurnTokens } from '../protocol.ts'
 import { bareVersion } from '../version-line.ts'

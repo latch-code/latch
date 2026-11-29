@@ -1,7 +1,7 @@
 // The Chat Completions protocol: address, headers, request body, stream decoding and the model listing. Pure: requests
 // go out through the caller's fetch, so the built-in plugin and the Host's service checks share one copy.
 import { z } from 'zod'
-import type { ModelDelta, ModelMessage, ToolCall, ToolDefinition } from '@latch/sdk'
+import type { ModelDelta, ModelMessage, ToolCall, ToolDefinition } from '@latch-code/sdk'
 import {
   MAX_TOOL_ARGUMENT_CHARS,
   MAX_TOOL_CALLS,

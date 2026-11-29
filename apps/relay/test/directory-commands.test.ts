@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { build } from 'esbuild'
-import { nodeCrypto, RelayDirectoryCache } from '@latch/link-client'
-import { decodeSignedRelayDirectory, unhex, verifyRelayDirectory } from '@latch/link-wire'
+import { nodeCrypto, RelayDirectoryCache } from '@latch-code/link-client'
+import { decodeSignedRelayDirectory, unhex, verifyRelayDirectory } from '@latch-code/link-wire'
 import { runDirectoryCommand } from '../src/directory-commands.ts'
 
 const folders: string[] = [],

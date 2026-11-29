@@ -15,7 +15,7 @@ import {
   LiveDot,
   StatusStrip,
   type StripFact,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { currentShell, type ComputersView } from '../core/shell.ts'
 import { ShellNewAgent, SpaceButtons, shellOverview, shellSpaces } from './SpaceNav.tsx'
 import { BrandMark } from '../components/ui.tsx'

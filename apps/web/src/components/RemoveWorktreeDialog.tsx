@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { WorktreeInventory, WorktreeRemoval } from '@latch/protocol'
-import { Button, Checkbox, Hint, InlineNotice, Modal, ModalHeader, Spinner, StatusWord } from '@latch/ui'
+import type { WorktreeInventory, WorktreeRemoval } from '@latch-code/protocol'
+import { Button, Checkbox, Hint, InlineNotice, Modal, ModalHeader, Spinner, StatusWord } from '@latch-code/ui'
 import { ApiError, api, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useViewport } from '../breakpoints.ts'

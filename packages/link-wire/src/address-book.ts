@@ -1,4 +1,4 @@
-import { isRelayEndpoint } from '@latch/protocol/relay-endpoint'
+import { isRelayEndpoint } from '@latch-code/protocol/relay-endpoint'
 import { ascii, concat, equal, field, fixed, hex, Reader, uint } from './bytes.ts'
 import { decodePass } from './pass.ts'
 import { decodeDirectorySource, encodeDirectorySource, type NativeDirectorySource } from './directory-source.ts'

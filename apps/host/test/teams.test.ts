@@ -15,9 +15,9 @@ import {
   type TeamSummary,
   type WorkProposalSummary,
   type WorkspaceInfo,
-} from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
-import { AppError, type HarnessPlugin } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import {
   distinctNames,
   modePickOf,

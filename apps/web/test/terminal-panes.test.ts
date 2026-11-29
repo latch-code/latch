@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { TerminalSummary } from '@latch/protocol'
+import type { TerminalSummary } from '@latch-code/protocol'
 import { fillTab } from '../src/panel/terminal/fill.ts'
 import { keepActive, type TerminalTab } from '../src/panel/terminal/model.ts'
 import {

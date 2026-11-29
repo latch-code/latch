@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { z } from 'zod'
 import { latchCodeRoot } from './paths.ts'
 

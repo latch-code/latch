@@ -1,4 +1,4 @@
-import type { PresenceAvailability, PresenceOutcome, PresencePreview } from '@latch/protocol'
+import type { PresenceAvailability, PresenceOutcome, PresencePreview } from '@latch-code/protocol'
 
 /** What the Host passes to a presence backend's `confirm`. */
 export interface TestPresenceRequest {
@@ -12,7 +12,7 @@ export interface TestPresenceRequest {
 
 /**
  * Test-only presence backend with the shape of the Host's `PresenceBackend`; type checking compares the two where tests
- * inject it (`startServer({ presence })`, `PresenceService`). Only tests import @latch/testkit.
+ * inject it (`startServer({ presence })`, `PresenceService`). Only tests import @latch-code/testkit.
  */
 export interface TestPresence {
   readonly kind: 'test'

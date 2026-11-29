@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { HarnessInfo } from '@latch/protocol'
+import type { HarnessInfo } from '@latch-code/protocol'
 import { api } from '../src/core/api.ts'
 import {
   panelCatalogueTarget,

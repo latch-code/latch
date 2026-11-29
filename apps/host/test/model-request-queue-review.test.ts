@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
-import { createRuntime } from '@latch/core'
-import type { HarnessPlugin } from '@latch/sdk'
-import { startFakeModels } from '@latch/testkit'
+import { createRuntime } from '@latch-code/core'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { startFakeModels } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

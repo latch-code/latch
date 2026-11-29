@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 
-import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentSummary, type TaskSummary } from '@latch/protocol'
+import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   ICON_STROKE,
@@ -15,7 +15,7 @@ import {
   TrashGlyph,
   RunningGlyph,
   WaitingGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'

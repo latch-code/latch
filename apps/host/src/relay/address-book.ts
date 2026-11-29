@@ -8,10 +8,10 @@ import {
   type NativeAddressBook,
   type NativeDirectorySource,
   type NativeLanAddress,
-} from '@latch/link-wire'
-import { nodeCrypto, signAddressBook } from '@latch/link-client'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/link-wire'
+import { nodeCrypto, signAddressBook } from '@latch-code/link-client'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { AppError } from '@latch-code/sdk'
 import type { HostIdentity } from '../identity.ts'
 import { bookRelays, profileFingerprint, RelayProfiles, secretBytes } from './profiles.ts'
 

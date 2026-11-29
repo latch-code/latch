@@ -15,7 +15,7 @@ import {
   type LinkCrypto,
   type RelayMessage,
   type RelayTransportProfile,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 
 /** The scrypt challenge's admission policy; the adapter owns the verifier and its bounded concurrency. */
 export interface RegistrationWorkPolicy {

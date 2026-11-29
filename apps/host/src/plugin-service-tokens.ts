@@ -3,7 +3,7 @@
 // the service's loopback port; same-user processes are trusted anyway. The Host sends it, in place of any saved key, only
 // on calls to a provider record that came from that service's offer, and only to the offer's current address.
 import { randomBytes } from 'node:crypto'
-import { isProviderKind } from '@latch/protocol'
+import { isProviderKind } from '@latch-code/protocol'
 import { anthropicHeaders } from './plugins/providers/anthropic-wire.ts'
 import { chatHeaders } from './plugins/providers/chat-wire.ts'
 

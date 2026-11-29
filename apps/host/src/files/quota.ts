@@ -1,4 +1,4 @@
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 
 /** Per-device parallelism and a remote byte budget, independent of the route request-rate bucket. */
 export class FileReadQuota {

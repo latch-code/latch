@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot, KeepWaitingResult, TaskDetail } from '@latch/protocol'
-import type { HarnessPlugin, ModelProvider } from '@latch/sdk'
+import type { AppSnapshot, KeepWaitingResult, TaskDetail } from '@latch-code/protocol'
+import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

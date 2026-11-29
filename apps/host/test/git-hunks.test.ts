@@ -5,8 +5,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { GitHunkDiff, GitLineRange } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { GitHunkDiff, GitLineRange } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { diffLines, splitText } from '../src/changes/diff.ts'
 import {
   LINE_LIMIT,

@@ -1,8 +1,8 @@
 // The OpenAI Responses protocol: address, request body, stream decoding and the model listing. Pure: requests go out
 // through the caller's fetch, so the built-in plugin and the Host's service checks share one copy.
 import { z } from 'zod'
-import type { TokenUsage } from '@latch/protocol'
-import type { ModelDelta, ModelMessage, ToolCall, ToolDefinition } from '@latch/sdk'
+import type { TokenUsage } from '@latch-code/protocol'
+import type { ModelDelta, ModelMessage, ToolCall, ToolDefinition } from '@latch-code/sdk'
 import { chatEndpoint, chatHeaders, listChatModels } from './chat-wire.ts'
 import {
   MAX_SIGNATURE_CHARS,

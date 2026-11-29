@@ -1,6 +1,6 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { useCallback, useMemo } from 'react'
-import { readsProjectFiles } from '@latch/protocol'
+import { readsProjectFiles } from '@latch-code/protocol'
 import {
   ChartNoAxesColumn,
   ClipboardCopy,
@@ -32,7 +32,7 @@ import {
   HarnessGlyph,
   ModelGlyph,
   ReasonGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { HARNESS_MARKS, presetOf } from '../brands.ts'
 import { harnessName } from '../composerChoice.ts'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'

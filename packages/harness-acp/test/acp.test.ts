@@ -1,5 +1,5 @@
-import type { FileTrackingInput, FileTrackingResult } from '@latch/sdk'
-import { AppError } from '@latch/sdk'
+import type { FileTrackingInput, FileTrackingResult } from '@latch-code/sdk'
+import { AppError } from '@latch-code/sdk'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -34,7 +34,7 @@ import {
   type DriverTaskDetail,
   type Message,
   type SessionConfigOption,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type {
   ConsultationGuardEvidence,
   HarnessHostOptions,
@@ -51,9 +51,9 @@ import type {
   ToolGateway,
   ToolGatewayCallContext,
   ProjectFolder,
-} from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
-import { FAKE_ACP_AGENT, FAKE_PI_AGENT, startFakeModels, type FakeModels } from '@latch/testkit'
+} from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { FAKE_ACP_AGENT, FAKE_PI_AGENT, startFakeModels, type FakeModels } from '@latch-code/testkit'
 import { AcpWire } from '../src/wires/acp.ts'
 import { CODEX_MCP_ARG_CHARS } from '../src/wires/codex.ts'
 import {

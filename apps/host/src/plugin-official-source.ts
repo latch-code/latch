@@ -1,4 +1,4 @@
-import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch/protocol'
+import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch-code/protocol'
 import { githubInvalid, githubRequest, safeSourcePath, type ExternalReaderOptions } from './plugin-external-files.ts'
 
 const repository = new URL(OFFICIAL_PLUGIN_CATALOG_REPOSITORY).pathname

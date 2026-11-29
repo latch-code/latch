@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { LatchPlugin, TransportDriver } from '@latch/sdk'
-import { PluginRegistry } from '@latch/core'
+import type { LatchPlugin, TransportDriver } from '@latch-code/sdk'
+import { PluginRegistry } from '@latch-code/core'
 
 const driver: TransportDriver = {
   id: 'test-message',

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Button, Hint, IconButton, Kbd, SearchField, StatusWord, UndoGlyph } from '@latch/ui'
-import { DEFAULT_SHORTCUTS, formatChord, parseChord, refusalText, shortcutRefusal, type ShortcutAction } from '@latch/protocol'
+import { Button, Hint, IconButton, Kbd, SearchField, StatusWord, UndoGlyph } from '@latch-code/ui'
+import { DEFAULT_SHORTCUTS, formatChord, parseChord, refusalText, shortcutRefusal, type ShortcutAction } from '@latch-code/protocol'
 import { currentShell } from '../core/shell.ts'
 import { clientKind, shortcutBindings, useShortcutBindings, type Bindings } from '../core/shortcutBindings.ts'
 import { capsText, isRebindable, shortcutCaps, shortcutRows } from '../workbenchShortcuts.ts'

@@ -12,8 +12,8 @@ import {
   type SimulatorInputOwner,
   type SimulatorInputReceipt,
   type SimulatorKey,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { z } from 'zod'
 import { HidStream, IdbCompanion, IdbUnavailable, waitForIdb, type IdbOptions } from './simulator-idb.ts'
 import { IDB_KEYS, asciiKeys, type HidEvent } from './simulator-idb-wire.ts'

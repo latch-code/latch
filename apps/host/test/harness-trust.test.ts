@@ -1,4 +1,4 @@
-import { BUILTIN_HARNESS_LABEL } from '@latch/protocol'
+import { BUILTIN_HARNESS_LABEL } from '@latch-code/protocol'
 import { describe, expect, it } from 'vitest'
 import { harnessFacts, trustOf, type HarnessKind } from '../src/harness-trust.ts'
 

@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { isFileMention, type FileMention } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import { isFileMention, type FileMention } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { ProtectedPaths, resolveRecorded, type FileRoot } from './files/resolve.ts'
 import { searchFiles } from './files/search.ts'
 export const fileMentionsSchema = z.array(z.custom<FileMention>(isFileMention)).max(32).optional()

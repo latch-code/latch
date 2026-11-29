@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isFileMetadata, type FileMetadata } from '@latch/protocol'
+import { isFileMetadata, type FileMetadata } from '@latch-code/protocol'
 import { MessageContent } from '../src/MessageContent.tsx'
 import { InlineMedia, inlineImageWidth } from '../src/components/InlineMedia.tsx'
 import { MessageAttachments } from '../src/components/MessageAttachments.tsx'

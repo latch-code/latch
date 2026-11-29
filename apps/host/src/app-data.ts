@@ -3,9 +3,9 @@ import { lstat, mkdir, open, readdir, rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { AppDataDocument, AppDataStatus, AppMigrationLease } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic, type AtomicWriteFs } from '@latch/core/node-kit'
+import type { AppDataDocument, AppDataStatus, AppMigrationLease } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic, type AtomicWriteFs } from '@latch-code/core/node-kit'
 
 export const APP_DATA_DIR = 'plugin-data'
 export const DOCUMENT_BYTES = 256 * 1024

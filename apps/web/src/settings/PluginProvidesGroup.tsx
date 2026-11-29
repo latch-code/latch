@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { PluginProvidedModel, PluginProvidesView } from '@latch/protocol'
-import { InlineNotice, StatusPill } from '@latch/ui'
+import type { PluginProvidedModel, PluginProvidesView } from '@latch-code/protocol'
+import { InlineNotice, StatusPill } from '@latch-code/ui'
 import { api, ApiError, errorMessage } from '../core/api.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'

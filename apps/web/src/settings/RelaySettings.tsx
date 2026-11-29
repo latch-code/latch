@@ -9,7 +9,7 @@ import {
   type NativeRelayProfile,
   type NativeRelayTest,
   type RelayLocation,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   ActionMenu,
   Button,
@@ -28,7 +28,7 @@ import {
   type IconComponent,
   type MenuTriggerProps,
   type StatusTone,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, ApiError, inlineError, isUncertain } from '../core/api.ts'
 import { useInlineConfirmation, withConfirmation } from '../core/confirmations.ts'
 import { CONFIRMATION_COPY } from '../core/securityCopy.ts'

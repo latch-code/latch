@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import type { AppSnapshot, TaskSummary } from '@latch/protocol'
+import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { readSpace, spaceKey, spaceOf, waitingCount, writeSpace, type Space } from '../sessions.ts'
 import type { MyAgentTarget, ShellEntry, ShellRoute } from './routes.ts'
 

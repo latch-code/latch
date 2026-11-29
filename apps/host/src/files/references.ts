@@ -1,5 +1,5 @@
 import { isAbsolute, normalize, relative, resolve, sep } from 'node:path'
-import { isFileMention, type TaskDetail } from '@latch/protocol'
+import { isFileMention, type TaskDetail } from '@latch-code/protocol'
 import { parseReference, type FileRoot, type ResolvedFile } from './resolve.ts'
 import { outsideKey } from './outside.ts'
 

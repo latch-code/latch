@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import type { AppSnapshot, TaskDetail } from '@latch/protocol'
+import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError, NoAnswerError, fromInput, readPending, writePending, type PendingSubmission } from '../src/core/api.ts'
 import {
   abandonSubmission,

@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import type { AppSnapshot, McpImportCandidate, McpImportFile, McpImportResponse, McpImportSkip } from '@latch/protocol'
-import { Button, Dialog, GlobeGlyph, InlineNotice, TerminalGlyph } from '@latch/ui'
+import type { AppSnapshot, McpImportCandidate, McpImportFile, McpImportResponse, McpImportSkip } from '@latch-code/protocol'
+import { Button, Dialog, GlobeGlyph, InlineNotice, TerminalGlyph } from '@latch-code/ui'
 import { api, inlineError } from '../core/api.ts'
 import { IconTile, Loading, MiddleEllipsis, ObjectRow, SettingsGroup, SettingsRow } from './common.tsx'
 import { defineCopy } from '../core/i18n.ts'

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ChangeScope, ReviewNote, ReviewNoteList, ReviewNoteSendResult, ReviewNoteSide } from '@latch/protocol'
+import type { ChangeScope, ReviewNote, ReviewNoteList, ReviewNoteSendResult, ReviewNoteSide } from '@latch-code/protocol'
 import { api, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import { CHANGE_WRITE_COPY } from './write.copy.ts'
 

@@ -3,8 +3,8 @@ import { chmod, mkdir, open, rm } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { writeFileAtomic } from '@latch/core/node-kit'
-import type { WorkCardProposal, WorkTodoProposal } from '@latch/sdk'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
+import type { WorkCardProposal, WorkTodoProposal } from '@latch-code/sdk'
 import {
   LIST_MEMBERS_GUIDE,
   PROPOSE_CARD_GUIDE,
@@ -18,7 +18,7 @@ import {
   type AgentSkillBody,
   type TeamMemberView,
   type TeamRoster,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 
 /** The file the proposal tools append to, one JSON line per proposal (per item of a group), in the session's private directory. */
 export const PROPOSALS_FILE = 'proposals.jsonl'

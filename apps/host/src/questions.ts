@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { AgentQuestion, QuestionReceipt, QuestionResult, TaskDetail } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+import type { AgentQuestion, QuestionReceipt, QuestionResult, TaskDetail } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/u)
 const id = z.string().min(1).max(256)

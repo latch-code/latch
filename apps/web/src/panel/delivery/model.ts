@@ -15,7 +15,7 @@ import type {
   GitReviewDecision,
   GitReviewState,
   GitRepoConfigKind,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { defineCopy, formatList, formatNumber, plural } from '../../core/i18n.ts'
 
 const COPY = defineCopy(

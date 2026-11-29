@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import {
   containsSecret,
   refusedBeforeAccepting,
@@ -15,8 +15,8 @@ import {
   type WorkPostAnswer,
   type WorkPostReplyAnswer,
   type WorkThreadAnswer,
-} from '@latch/protocol'
-import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { setPostAttention, type WorkItemPostAttention } from '../board.ts'
 import { mentionsConversationReference } from '../conversation-references.ts'
 import { remoteWorkReport, remoteWorkTarget, updateRemoteWorkPost, type RemoteWorkTarget } from '../remote-work-posts.ts'

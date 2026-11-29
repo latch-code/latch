@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import type { ComputerSummary, WorkPostRemote } from '@latch/protocol'
+import type { ComputerSummary, WorkPostRemote } from '@latch-code/protocol'
 import { RemoteWorkPostStatus } from '../src/board/RemoteWorkPost.tsx'
 import type { ShellComputers } from '../src/core/shell.ts'
 

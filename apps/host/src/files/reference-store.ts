@@ -1,9 +1,9 @@
 import { mkdir, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { TaskDetail } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+import type { TaskDetail } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { FOLDER_REFERENCE_LIMIT, OUTSIDE_REFERENCE_LIMIT, isOutsideKey, referenceInput, sessionReferences } from './references.ts'
 import type { FileRoot } from './resolve.ts'
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, CurrentDevice, HostView, TaskDetail } from '@latch/protocol'
+import type { AppSnapshot, CurrentDevice, HostView, TaskDetail } from '@latch-code/protocol'
 import { api, ApiTimeoutError } from '../src/core/api.ts'
 import { detailOwnsSummary, mergeTaskSnapshot, parseTaskState, ProjectionGuard } from '../src/core/projection.ts'
 

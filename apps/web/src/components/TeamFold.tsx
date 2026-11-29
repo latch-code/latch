@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { ChevronDownGlyph, Icon, Tooltip } from '@latch/ui'
+import { ChevronDownGlyph, Icon, Tooltip } from '@latch-code/ui'
 import { formatNumber, useLocale } from '../core/i18n.ts'
 import { readFolded, writeFolded } from '../sessions.ts'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'

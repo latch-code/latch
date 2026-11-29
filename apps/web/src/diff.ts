@@ -1,4 +1,4 @@
-import type { FileDiff } from '@latch/protocol'
+import type { FileDiff } from '@latch-code/protocol'
 
 /** Line-based unified diff for tool previews. Pure and bounded; no external dependency. */
 export type DiffLineKind = 'context' | 'add' | 'remove'

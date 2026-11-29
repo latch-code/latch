@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Monitor } from 'lucide-react'
-import { Hint, Icon, Loading, GlobeGlyph } from '@latch/ui'
+import { Hint, Icon, Loading, GlobeGlyph } from '@latch-code/ui'
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
 import { api, errorMessage } from '../../core/api.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'

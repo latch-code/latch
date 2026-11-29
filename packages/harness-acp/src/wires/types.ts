@@ -1,6 +1,6 @@
 import type { RpcId } from '../protocol.ts'
 import type { ExitInfo } from './process.ts'
-import type { ModelGatewayLease } from '@latch/sdk'
+import type { ModelGatewayLease } from '@latch-code/sdk'
 
 export type WireModelRoute = Pick<ModelGatewayLease, 'models' | 'modelCapabilities' | 'setThinking'> & {
   model: string

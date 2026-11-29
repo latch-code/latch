@@ -1,4 +1,4 @@
-import { Button, StatusWord } from '@latch/ui'
+import { Button, StatusWord } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Grid2X2 } from 'lucide-react'
-import { Button, IconButton, InlineNotice } from '@latch/ui'
-import type { FileMetadata } from '@latch/protocol'
+import { Button, IconButton, InlineNotice } from '@latch-code/ui'
+import type { FileMetadata } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(

@@ -2,7 +2,7 @@ import { UserText } from './MentionedText.tsx'
 import { MessageAttachments } from './MessageAttachments.tsx'
 import { createContext, Fragment, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { GitFork, RotateCcw } from 'lucide-react'
-import { splitChangeNote, type HarnessInfo, type Message } from '@latch/protocol'
+import { splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
 import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { ownTextStart, reasoningSections } from '../conversation.ts'
@@ -14,7 +14,7 @@ import { MarkTile } from './BrandTile.tsx'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { isolationBrief } from '../agents/helpers.ts'
 import { THOUGHT_WORDS } from '../agents/personWords.ts'
-import type { AgentAvatar as AgentAvatarValue } from '@latch/protocol'
+import type { AgentAvatar as AgentAvatarValue } from '@latch-code/protocol'
 import { VisibleText } from './VisibleText.tsx'
 import { MESSAGE_COPY as COPY } from './messageRow.copy.ts'
 import {
@@ -35,7 +35,7 @@ import {
   AlertGlyph,
   UndoGlyph,
   CloseGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 
 /** Times of the live reply's reasoning, which the Host reports on the detail while it streams. */
 export interface LiveReasoning {

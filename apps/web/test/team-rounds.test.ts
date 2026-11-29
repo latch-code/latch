@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TEAM_LIMITS, type Message, type TeamMember, type TeamSummary } from '@latch/protocol'
+import { TEAM_LIMITS, type Message, type TeamMember, type TeamSummary } from '@latch-code/protocol'
 import { promptMarks } from '../src/composer/prompt-tokens.ts'
 import { matchingMembers } from '../src/hooks/useFileMentions.tsx'
 import { TEAM_COPY } from '../src/teams/copy.ts'

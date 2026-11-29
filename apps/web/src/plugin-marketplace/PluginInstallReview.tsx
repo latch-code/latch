@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { PluginPackageDetail } from '@latch/protocol'
-import { Button, InlineNotice } from '@latch/ui'
+import type { PluginPackageDetail } from '@latch-code/protocol'
+import { Button, InlineNotice } from '@latch-code/ui'
 import { api, inlineError, type ApiOptions } from '../core/api.ts'
 import { ConfirmationError, withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'

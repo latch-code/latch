@@ -1,4 +1,4 @@
-import type { PluginSettingField } from '@latch/protocol'
+import type { PluginSettingField } from '@latch-code/protocol'
 import { PLUGIN_SDK_PACKAGE } from './npm-packages.ts'
 
 /** Where `latch-plugin types` writes, relative to the project. */
@@ -57,7 +57,7 @@ export function pluginTypes(manifest: TypedManifest): string {
     lines.push(
       '',
       // The ambient module that the SDK's `page` subpath declares, which a page references.
-      `declare module '@latch/app-sdk' {`,
+      `declare module '@latch-code/app-sdk' {`,
       '  interface AppPluginMethods {',
       ...methods.map(name => `    ${literal(name)}: true`),
       '  }',

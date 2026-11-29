@@ -15,7 +15,7 @@ import {
   type TaskMode,
   type TaskSummary,
   type WorkspaceInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type { DeviceAccess } from './core/permissions.ts'
 import { harnessName } from './core/harnessName.ts'
 import { defineCopy, formatNumber, plural } from './core/i18n.ts'

@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
-import type { ComputerCallShape } from '@latch/protocol'
+import type { ComputerCallShape } from '@latch-code/protocol'
 import { COMPUTER_SHAPE_SOURCE } from '../src/computer-call.ts'
 
 /** The reader as the bridge runs it: the same text, in a context of its own. */

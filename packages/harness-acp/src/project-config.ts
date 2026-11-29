@@ -7,7 +7,7 @@ import { constants, type Stats } from 'node:fs'
 import { lstat, open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import type { ProjectConfigManaged } from './profiles/index.ts'
 
 /** Per fingerprint, shared by all its folders: entries visited, bytes read, and levels below a configuration directory. */

@@ -33,11 +33,11 @@ import {
   verifyRelayDirectory,
   relayAuthorityInput,
   relayDirectoryInput,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { NativeAddressBookCache } from '../src/address-book.ts'
 import { nodeCrypto } from '../src/crypto.ts'
 import { verifyNativeRevocation } from '../src/revocation.ts'
-import { nativeRevocationInput } from '@latch/link-wire'
+import { nativeRevocationInput } from '@latch-code/link-wire'
 import {
   decodePairingQr,
   encodePairingQr,
@@ -50,7 +50,7 @@ import {
   nativeWindowSecret,
   parseIp,
   parsePairingPayload,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 
 it('matches offline authority and online directory signing bytes with the shared Swift vector', async () => {
   const { directory: v } = JSON.parse(await readFile(new URL('../../testkit/vectors/link-v1.json', import.meta.url), 'utf8')) as {

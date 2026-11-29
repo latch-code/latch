@@ -18,14 +18,14 @@ import {
   type ConfirmationTicket,
   type PluginPackageBundle,
   type TaskDetail,
-} from '@latch/protocol'
-import type { ModelMessage, ModelProvider } from '@latch/sdk'
-import { setKnownSecrets } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import type { ModelMessage, ModelProvider } from '@latch-code/sdk'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
 import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
 import { reviewPluginPackage } from '../src/plugin-package-review.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { officialCatalogFixture } from './helpers/official-catalog.ts'
-import type { TestDevice } from '@latch/testkit'
+import type { TestDevice } from '@latch-code/testkit'
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()

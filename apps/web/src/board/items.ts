@@ -1,4 +1,4 @@
-import type { AppSnapshot, BoardReason, Message, TaskDetail, TaskSummary, WorkItemPlace, WorkItemSummary } from '@latch/protocol'
+import type { AppSnapshot, BoardReason, Message, TaskDetail, TaskSummary, WorkItemPlace, WorkItemSummary } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { quotedExcerpt } from '../composer/quotedExcerpt.ts'
 import { GROUP_LABELS } from './model.ts'

@@ -11,10 +11,10 @@ import {
   type PluginPackageDetail,
   type PluginSettingField,
   type PluginSettingsView,
-} from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
-import { redactKnownSecrets } from '@latch/core/node-kit'
-import type { TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import type { TestDevice } from '@latch-code/testkit'
 import { pluginManifestSchema } from '../src/plugin-packages.ts'
 import { PluginSettingsStore } from '../src/plugin-settings.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'

@@ -22,7 +22,7 @@ import { constants } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { QuotaReport } from '@latch/harness-acp'
+import type { QuotaReport } from '@latch-code/harness-acp'
 import type { DshConfigVerdict } from './dsh-config.ts'
 import type { FetchLike } from './egress.ts'
 

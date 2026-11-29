@@ -2,8 +2,8 @@ import { constants, createHash, createHmac, randomBytes, X509Certificate } from 
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import { checkServerIdentity, connect as tlsConnect } from 'node:tls'
-import { equal, holder, issuePass, routeKey, UTC_DAY } from '@latch/link-wire'
-import { connectRelayTunnel, nodeCrypto, RelayClosed, RelayControl, type RelayEndpoint, type RelayTunnel } from '@latch/link-client'
+import { equal, holder, issuePass, routeKey, UTC_DAY } from '@latch-code/link-wire'
+import { connectRelayTunnel, nodeCrypto, RelayClosed, RelayControl, type RelayEndpoint, type RelayTunnel } from '@latch-code/link-client'
 
 export type AcceptedRelayProfile =
   | { relayId: string; url: string; spkiHash: string; registrationKey?: string | null }

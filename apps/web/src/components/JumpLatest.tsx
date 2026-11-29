@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { ArrowDown } from 'lucide-react'
-import { ICON_STROKE, MOTION, usePresence } from '@latch/ui'
+import { ICON_STROKE, MOTION, usePresence } from '@latch-code/ui'
 import { defineCopy, plural } from '../core/i18n.ts'
 
 const COPY = defineCopy(

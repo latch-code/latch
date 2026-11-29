@@ -5,7 +5,7 @@ import { isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import { parseIp } from '@latch/link-wire'
+import { parseIp } from '@latch-code/link-wire'
 
 const execute = promisify(execFile)
 const ip = z

@@ -1,5 +1,5 @@
-import type { TransportDescriptor, TransportDriver, TransportListener } from '@latch/sdk'
-import { checkedTransportDescriptor, encodeTransportDescriptor, messageByteTransport, type MessageCarrier } from '@latch/link-client'
+import type { TransportDescriptor, TransportDriver, TransportListener } from '@latch-code/sdk'
+import { checkedTransportDescriptor, encodeTransportDescriptor, messageByteTransport, type MessageCarrier } from '@latch-code/link-client'
 
 interface RoutedMessageConnection {
   carrier: MessageCarrier

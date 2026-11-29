@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Message, TaskDetail } from '@latch/protocol'
+import type { Message, TaskDetail } from '@latch-code/protocol'
 import { fileHistories, recordedFileHistory } from '../src/preview/fileHistory.ts'
 const summary: TaskDetail['summary'] = {
   harnessId: 'standard',

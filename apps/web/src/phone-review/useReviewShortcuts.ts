@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { readsProjectFiles, type AppSnapshot, type TaskSummary, type TurnChanges } from '@latch/protocol'
+import { readsProjectFiles, type AppSnapshot, type TaskSummary, type TurnChanges } from '@latch-code/protocol'
 import { api } from '../core/api.ts'
 import { reviewable, reviewShortcut, shortcutCandidates, type ReviewProgress } from './model.ts'
 

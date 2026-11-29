@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { GitPrBinding } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { installFakeGh, type FakeGh, type FakeGhState } from '@latch/testkit'
+import type { GitPrBinding } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { installFakeGh, type FakeGh, type FakeGhState } from '@latch-code/testkit'
 import { GitDelivery, type DeliveryAuditEvent, type DeliveryCaller } from '../src/git-delivery.ts'
 import {
   COMMENT_LIMIT,

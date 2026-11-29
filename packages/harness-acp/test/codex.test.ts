@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MAX_SESSION_SKILLS_BYTES, readSessionSkills, type DriverTaskDetail } from '@latch/protocol'
+import { MAX_SESSION_SKILLS_BYTES, readSessionSkills, type DriverTaskDetail } from '@latch-code/protocol'
 import type {
   Bridge,
   HarnessDriver,
@@ -16,8 +16,8 @@ import type {
   ModelGateway,
   ServiceDeclaration,
   ToolGateway,
-} from '@latch/sdk'
-import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, startFakeModels } from '@latch/testkit'
+} from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, startFakeModels } from '@latch-code/testkit'
 import {
   createAcpAgentPlugin,
   forgetCommandLookups,

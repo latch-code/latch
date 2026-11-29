@@ -1,8 +1,8 @@
 // What the Host does with a model request across a session's candidates, for the gateway and the built-in harness alike:
 // which service is tried first, how a failure is sorted before anything is decided, when the same service is tried again
 // and when the next one is, and what real requests say of each service's health. It never sends a request of its own.
-import { AppError } from '@latch/sdk'
-import type { ModelFailureClass, ServiceHealth } from '@latch/protocol'
+import { AppError } from '@latch-code/sdk'
+import type { ModelFailureClass, ServiceHealth } from '@latch-code/protocol'
 
 /** Time as the scheduler reads it, so a test can move it. */
 export interface SchedulerClock {

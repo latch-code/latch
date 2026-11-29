@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AgentRecord, AgentSettings, AppSnapshot, ProviderSettings, TaskDetail, WorkspaceInfo } from '@latch/protocol'
-import { createAcpAgentPlugin } from '@latch/harness-acp'
-import { FAKE_ACP_AGENT, startFakeModels } from '@latch/testkit'
+import type { AgentRecord, AgentSettings, AppSnapshot, ProviderSettings, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import { createAcpAgentPlugin } from '@latch-code/harness-acp'
+import { FAKE_ACP_AGENT, startFakeModels } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []

@@ -17,8 +17,8 @@ import {
   type QuotaState,
   type QuotaWindow,
   type QuotaWindowKind,
-} from '@latch/protocol'
-import { isoTime } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { isoTime } from '@latch-code/core/node-kit'
 
 /** The session update a wire that reads limits itself (Codex's app-server) sends: a `QuotaReport` beside `sessionUpdate`. */
 export const QUOTA_UPDATE = '_latch_quota'

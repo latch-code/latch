@@ -1,5 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
-import { Button, CopyButton, Hint, Icon, IconButton, Popover, RefreshGlyph, Spinner, useLayerClose, useLayerOpen } from '@latch/ui'
+import { Button, CopyButton, Hint, Icon, IconButton, Popover, RefreshGlyph, Spinner, useLayerClose, useLayerOpen } from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import {
   PAGE_BUILD,

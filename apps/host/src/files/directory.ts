@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { FileDirectoryEntry } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { FileDirectoryEntry } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { latchCodeRoot } from '../paths.ts'
 
 const entrySchema = z.strictObject({

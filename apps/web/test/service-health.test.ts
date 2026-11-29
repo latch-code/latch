@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Message } from '@latch/protocol'
+import type { Message } from '@latch-code/protocol'
 import { healthWords, menuHealth, nameWithHealth } from '../src/components/ServiceHealth.tsx'
 import { turnRoute, type Turn } from '../src/conversation.ts'
 import { activityWords } from '../src/sessions.ts'

@@ -10,8 +10,8 @@ import { mkdir, mkdtemp, open, realpath, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { APP_MODULE_BYTES, type PluginPackageBundle } from '@latch/protocol'
-import { redactKnownSecrets } from '@latch/core/node-kit'
+import { APP_MODULE_BYTES, APP_SDK_MODULES, type PluginPackageBundle } from '@latch-code/protocol'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { APP_SDK_DTS } from './app-sdk-types.ts'
 
 export const APP_BUILD_LIMITS = {
@@ -162,9 +162,9 @@ export function sandboxProfile({ folder, readable, executables, hidden = [] }: S
 
 /**
  * The bundling child, run as `node --input-type=module -e`. It reads the draft's files from stdin and answers on stdout.
- * Every import goes through the resolver below: relative paths inside the draft, and the three modules the frame's
- * runtime provides (`globalThis.__latchModules`). Nothing is read from disk: the draft lives in memory, in a namespace of
- * its own.
+ * Every import goes through the resolver below: relative paths inside the draft, and the modules the frame's runtime
+ * provides (`globalThis.__latchModules`: React's two and the SDK under either of its names). Nothing is read from disk:
+ * the draft lives in memory, in a namespace of its own.
  */
 const WORKER = String.raw`
 const chunks = []
@@ -172,7 +172,7 @@ for await (const chunk of process.stdin) chunks.push(chunk)
 const input = JSON.parse(Buffer.concat(chunks).toString('utf8'))
 const esbuild = await import(input.esbuild)
 const files = new Map(input.files.map(file => [file.path, file.content]))
-const RUNTIME = new Set(['react', 'react/jsx-runtime', '@latch/app-sdk'])
+const RUNTIME = new Set(['react', 'react/jsx-runtime', ...${JSON.stringify(APP_SDK_MODULES)}])
 const EXTENSIONS = ['', '.tsx', '.ts', '/index.tsx', '/index.ts']
 const normalize = (from, request) => {
   const parts = from ? from.split('/').slice(0, -1) : []
@@ -208,7 +208,7 @@ const resolver = {
           }
         return { errors: [{ text: '找不到草稿里的 ' + args.path }] }
       }
-      return { errors: [{ text: '不允许导入 ' + args.path + '：只能导入草稿里的相对路径、react、react/jsx-runtime 与 @latch/app-sdk' }] }
+      return { errors: [{ text: '不允许导入 ' + args.path + '：只能导入草稿里的相对路径、react、react/jsx-runtime 与 @latch-code/app-sdk' }] }
     })
     build.onLoad({ filter: /.*/, namespace: 'latch-runtime' }, args => ({
       contents: 'module.exports = globalThis.__latchModules[' + JSON.stringify(args.path) + ']',

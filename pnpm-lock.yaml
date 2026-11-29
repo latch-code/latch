@@ -175,13 +175,13 @@ importers:
       '@cursor/sdk':
         specifier: 'catalog:'
         version: 1.3.1(zod@4.4.3)
-      '@latch/core':
+      '@latch-code/core':
         specifier: workspace:*
         version: link:packages/core
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:packages/protocol
-      '@latch/sdk':
+      '@latch-code/sdk':
         specifier: workspace:*
         version: link:packages/sdk
       cordis:
@@ -197,7 +197,7 @@ importers:
         specifier: 'catalog:'
         version: 4.4.3
     devDependencies:
-      '@latch/host':
+      '@latch-code/host':
         specifier: workspace:*
         version: link:apps/host
       '@types/node':
@@ -254,10 +254,10 @@ importers:
 
   apps/desktop:
     devDependencies:
-      '@latch/host':
+      '@latch-code/host':
         specifier: workspace:*
         version: link:../host
-      '@latch/testkit':
+      '@latch-code/testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
       electron:
@@ -269,22 +269,22 @@ importers:
 
   apps/host:
     dependencies:
-      '@latch/core':
+      '@latch-code/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@latch/harness-acp':
+      '@latch-code/harness-acp':
         specifier: workspace:*
         version: link:../../packages/harness-acp
-      '@latch/link-client':
+      '@latch-code/link-client':
         specifier: workspace:*
         version: link:../../packages/link-client
-      '@latch/link-wire':
+      '@latch-code/link-wire':
         specifier: workspace:*
         version: link:../../packages/link-wire
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
-      '@latch/sdk':
+      '@latch-code/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
       '@types/react':
@@ -306,7 +306,7 @@ importers:
         specifier: 'catalog:'
         version: 4.4.3
     devDependencies:
-      '@latch/testkit':
+      '@latch-code/testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
       electron:
@@ -315,13 +315,13 @@ importers:
 
   apps/relay:
     dependencies:
-      '@latch/link-client':
+      '@latch-code/link-client':
         specifier: workspace:*
         version: link:../../packages/link-client
-      '@latch/link-wire':
+      '@latch-code/link-wire':
         specifier: workspace:*
         version: link:../../packages/link-wire
-      '@latch/relay-core':
+      '@latch-code/relay-core':
         specifier: workspace:*
         version: link:../../packages/relay-core
       zod:
@@ -334,17 +334,17 @@ importers:
 
   apps/relay-edge:
     dependencies:
-      '@latch/link-wire':
+      '@latch-code/link-wire':
         specifier: workspace:*
         version: link:../../packages/link-wire
-      '@latch/relay-core':
+      '@latch-code/relay-core':
         specifier: workspace:*
         version: link:../../packages/relay-core
     devDependencies:
-      '@latch/link-client':
+      '@latch-code/link-client':
         specifier: workspace:*
         version: link:../../packages/link-client
-      '@latch/relay':
+      '@latch-code/relay':
         specifier: workspace:*
         version: link:../relay
 
@@ -371,13 +371,13 @@ importers:
       '@codemirror/view':
         specifier: 'catalog:'
         version: 6.43.15
-      '@latch/app-sdk':
+      '@latch-code/app-sdk':
         specifier: workspace:*
         version: link:../../packages/app-sdk
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
-      '@latch/ui':
+      '@latch-code/ui':
         specifier: workspace:*
         version: link:../../packages/ui
       '@shikijs/core':
@@ -441,13 +441,13 @@ importers:
         specifier: 'catalog:'
         version: 6.0.0
     devDependencies:
-      '@latch/core':
+      '@latch-code/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@latch/host':
+      '@latch-code/host':
         specifier: workspace:*
         version: link:../host
-      '@latch/testkit':
+      '@latch-code/testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
       '@types/qrcode':
@@ -471,28 +471,28 @@ importers:
 
   e2e:
     devDependencies:
-      '@latch/host':
+      '@latch-code/host':
         specifier: workspace:*
         version: link:../apps/host
-      '@latch/link-client':
+      '@latch-code/link-client':
         specifier: workspace:*
         version: link:../packages/link-client
-      '@latch/link-wire':
+      '@latch-code/link-wire':
         specifier: workspace:*
         version: link:../packages/link-wire
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:../packages/protocol
-      '@latch/relay':
+      '@latch-code/relay':
         specifier: workspace:*
         version: link:../apps/relay
-      '@latch/relay-edge':
+      '@latch-code/relay-edge':
         specifier: workspace:*
         version: link:../apps/relay-edge
-      '@latch/sdk':
+      '@latch-code/sdk':
         specifier: workspace:*
         version: link:../packages/sdk
-      '@latch/testkit':
+      '@latch-code/testkit':
         specifier: workspace:*
         version: link:../packages/testkit
       '@playwright/test':
@@ -507,7 +507,7 @@ importers:
 
   packages/app-sdk:
     dependencies:
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:../protocol
       react:
@@ -526,10 +526,10 @@ importers:
 
   packages/core:
     dependencies:
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:../protocol
-      '@latch/sdk':
+      '@latch-code/sdk':
         specifier: workspace:*
         version: link:../sdk
       cordis:
@@ -547,26 +547,26 @@ importers:
       '@cursor/sdk':
         specifier: 'catalog:'
         version: 1.3.1(zod@4.4.3)
-      '@latch/core':
+      '@latch-code/core':
         specifier: workspace:*
         version: link:../core
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:../protocol
-      '@latch/sdk':
+      '@latch-code/sdk':
         specifier: workspace:*
         version: link:../sdk
       zod:
         specifier: 'catalog:'
         version: 4.4.3
     devDependencies:
-      '@latch/testkit':
+      '@latch-code/testkit':
         specifier: workspace:*
         version: link:../testkit
 
   packages/link-client:
     dependencies:
-      '@latch/link-wire':
+      '@latch-code/link-wire':
         specifier: workspace:*
         version: link:../link-wire
       zod:
@@ -575,7 +575,7 @@ importers:
 
   packages/link-wire:
     dependencies:
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:../protocol
 
@@ -583,19 +583,19 @@ importers:
 
   packages/relay-core:
     dependencies:
-      '@latch/link-wire':
+      '@latch-code/link-wire':
         specifier: workspace:*
         version: link:../link-wire
 
   packages/sdk:
     dependencies:
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:../protocol
 
   packages/testkit:
     dependencies:
-      '@latch/protocol':
+      '@latch-code/protocol':
         specifier: workspace:*
         version: link:../protocol
       undici:

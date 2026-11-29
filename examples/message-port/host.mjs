@@ -1,6 +1,6 @@
 import { MessageChannel } from 'node:worker_threads'
 import { randomBytes } from 'node:crypto'
-import { createMessageTransportDriver } from '@latch/host/transports'
+import { createMessageTransportDriver } from '@latch-code/host/transports'
 
 export const descriptor = Object.freeze({
   version: 1,

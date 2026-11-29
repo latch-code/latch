@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { writeFileAtomic } from '@latch/core/node-kit'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 
 export const DSH_MODES = ['read-only', 'workspace-write', 'danger-full-access'] as const

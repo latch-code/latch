@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sep } from 'node:path'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 
 export const KIB = 1024
 

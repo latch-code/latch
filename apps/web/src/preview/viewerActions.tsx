@@ -1,5 +1,5 @@
 import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { MenuItem } from '@latch/ui'
+import type { MenuItem } from '@latch-code/ui'
 
 /** A renderer's source toggle, drawn as one button in the viewer's row. */
 export interface ViewerSource {

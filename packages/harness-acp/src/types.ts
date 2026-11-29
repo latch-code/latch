@@ -1,6 +1,6 @@
-export type { AgentRecord } from '@latch/protocol'
+export type { AgentRecord } from '@latch-code/protocol'
 import { claudeStoreAvailable } from './claude-store.ts'
-import type { TokenUsage } from '@latch/protocol'
+import type { TokenUsage } from '@latch-code/protocol'
 import type { QuotaReport } from './quota.ts'
 
 /** Timing and size limits and the diagnostics sink. The defaults suit production; tests shorten them. */

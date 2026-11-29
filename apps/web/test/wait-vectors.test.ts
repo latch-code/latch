@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, it } from 'vitest'
-import type { Approval, TaskSummary } from '@latch/protocol'
+import type { Approval, TaskSummary } from '@latch-code/protocol'
 import { waitingCount, waitsOnYou } from '../src/sessions.ts'
 
 interface Vector {

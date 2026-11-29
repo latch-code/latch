@@ -1,7 +1,7 @@
 // Files likely to hold a secret. Kept apart from the write-protection list (risk.ts): this one decides what Latch will
 // not hand to another program or show, not what an agent may write. A match by name or by content counts.
-import { containsSecret } from '@latch/core/node-kit'
-import { isSecretPathName } from '@latch/protocol'
+import { containsSecret } from '@latch-code/core/node-kit'
+import { isSecretPathName } from '@latch-code/protocol'
 import { matchesFamily } from './sniff.ts'
 
 /**

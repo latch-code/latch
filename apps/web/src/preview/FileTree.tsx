@@ -1,6 +1,12 @@
 import { useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { Link2, MessageSquareQuote, TextSearch } from 'lucide-react'
-import { isFileDirectoryListing, type FileChange, type FileContext, type FileDirectoryListing, type FileMention } from '@latch/protocol'
+import {
+  isFileDirectoryListing,
+  type FileChange,
+  type FileContext,
+  type FileDirectoryListing,
+  type FileMention,
+} from '@latch-code/protocol'
 import {
   Button,
   Icon,
@@ -22,7 +28,7 @@ import {
   FolderOpenGlyph,
   RefreshGlyph,
   SearchGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { fileRefusalText } from '../core/securityCopy.ts'
 import { currentShell, revealLabel, shellFiles } from '../core/shell.ts'

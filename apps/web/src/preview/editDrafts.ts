@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { FileMetadata } from '@latch/protocol'
+import type { FileMetadata } from '@latch-code/protocol'
 
 /** A save sent and not answered: a retry sends exactly this. */
 export interface EditSent {

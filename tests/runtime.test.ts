@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import type { ModelRef, RiskLevel } from '@latch/protocol'
+import type { ModelRef, RiskLevel } from '@latch-code/protocol'
 import {
   AppError,
   type ModelMessage,
@@ -14,9 +14,9 @@ import {
   type Bridge,
   type FileTrackingInput,
   type FileTrackingResult,
-} from '@latch/sdk'
-import { APPROVAL_OPTIONS, HIGH_RISK_APPROVAL_OPTIONS, createRuntime, createSnapshotStore, type RuntimeState } from '@latch/core'
-import { standardHarnessDriver } from '@latch/host/plugins/standard'
+} from '@latch-code/sdk'
+import { APPROVAL_OPTIONS, HIGH_RISK_APPROVAL_OPTIONS, createRuntime, createSnapshotStore, type RuntimeState } from '@latch-code/core'
+import { standardHarnessDriver } from '@latch-code/host/plugins/standard'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {

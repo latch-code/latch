@@ -1,6 +1,6 @@
-import { BUILTIN_DEFAULT_MODE, BUILTIN_HARNESS_LABEL, BUILTIN_MODES, BUILTIN_MODE_TIERS } from '@latch/protocol'
-import type { HarnessDriver } from '@latch/sdk'
-import { createRuntime } from '@latch/core'
+import { BUILTIN_DEFAULT_MODE, BUILTIN_HARNESS_LABEL, BUILTIN_MODES, BUILTIN_MODE_TIERS } from '@latch-code/protocol'
+import type { HarnessDriver } from '@latch-code/sdk'
+import { createRuntime } from '@latch-code/core'
 
 /** The bundled independent loop; external drivers may supply an entirely different Bridge. */
 export const standardHarnessDriver: HarnessDriver = {

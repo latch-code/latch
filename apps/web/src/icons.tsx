@@ -1,7 +1,7 @@
 import { ArrowLeftRight, FilePen, FileSearch, Wrench } from 'lucide-react'
-import { ReasonGlyph, GlobeGlyph, SearchGlyph, TerminalGlyph, TrashGlyph, CloseGlyph } from '@latch/ui'
-import type { Message, ToolKind } from '@latch/protocol'
-import type { IconComponent } from '@latch/ui'
+import { ReasonGlyph, GlobeGlyph, SearchGlyph, TerminalGlyph, TrashGlyph, CloseGlyph } from '@latch-code/ui'
+import type { Message, ToolKind } from '@latch-code/protocol'
+import type { IconComponent } from '@latch-code/ui'
 
 export const toolKindIcons: Record<ToolKind, IconComponent> = {
   read: FileSearch,

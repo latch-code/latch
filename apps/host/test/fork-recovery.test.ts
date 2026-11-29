@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { TaskDetail, WorkspaceInfo } from '@latch/protocol'
+import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 let host: TestHost | undefined

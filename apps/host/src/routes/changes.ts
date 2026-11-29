@@ -13,8 +13,8 @@ import {
   type OutputsCleanupResult,
   type RewindPreview,
   readsProjectFiles,
-} from '@latch/protocol'
-import { AppError, type ProjectFolder } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import { ChangesEngine, type BeforeWrite, type ChangesSession } from '../changes/engine.ts'
 import { cleanupOutputs, listSessionOutputs, previewOutputsCleanup } from '../changes/outputs.ts'
 import type { FileEditHooks } from '../files/index.ts'

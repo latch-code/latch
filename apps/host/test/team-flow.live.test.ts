@@ -5,7 +5,7 @@ import { devNull } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { TEAM_RETURN_HEADING, type TaskDetail, type TeamAnswer, type WorkspaceInfo } from '@latch/protocol'
+import { TEAM_RETURN_HEADING, type TaskDetail, type TeamAnswer, type WorkspaceInfo } from '@latch-code/protocol'
 import { liveHarnesses, replies, startRealHarnessHost, systemNotes, type RealHarnessHost } from './helpers/real-harnesses.ts'
 
 /**

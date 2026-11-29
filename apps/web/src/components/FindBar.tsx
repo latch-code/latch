@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 
-import { IconButton, SearchField, ChevronDownGlyph, ChevronUpGlyph, CloseGlyph } from '@latch/ui'
-import type { Message } from '@latch/protocol'
+import { IconButton, SearchField, ChevronDownGlyph, ChevronUpGlyph, CloseGlyph } from '@latch-code/ui'
+import type { Message } from '@latch-code/protocol'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { textMatches } from '../textSearch.ts'
 import { overlayDismissed } from '../escapeGrace.ts'

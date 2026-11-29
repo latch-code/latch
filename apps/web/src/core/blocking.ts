@@ -1,4 +1,4 @@
-import { escapeSecurityText, type ApiFailure, type AppSnapshot, type BlockingTask, type PresenceAction } from '@latch/protocol'
+import { escapeSecurityText, type ApiFailure, type AppSnapshot, type BlockingTask, type PresenceAction } from '@latch-code/protocol'
 import { api } from './api.ts'
 import { BLOCKED_ACTION_TEXT, CONFIRMATION_COPY, type NamedSession } from './securityCopy.ts'
 

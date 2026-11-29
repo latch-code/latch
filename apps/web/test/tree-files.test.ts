@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { FileContext, FileMetadata } from '@latch/protocol'
+import type { FileContext, FileMetadata } from '@latch-code/protocol'
 import { api } from '../src/core/api.ts'
 import { readTreeFile, treeChanges, treeFullPath, treeKey, treeLocation, viewOfFolder } from '../src/preview/treeFiles.ts'
 

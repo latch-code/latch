@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { BoardGroup } from '@latch/protocol'
+import type { BoardGroup } from '@latch-code/protocol'
 
 /**
  * What the shell asks of the board from outside it: show one group (the start screen's counts) or open 新建 (⌘N on the

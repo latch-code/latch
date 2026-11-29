@@ -1,4 +1,4 @@
-import type { AppSnapshot, HarnessInfo, HistoryList, HistoryRow, HostCatalog, TaskSummary } from '@latch/protocol'
+import type { AppSnapshot, HarnessInfo, HistoryList, HistoryRow, HostCatalog, TaskSummary } from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError, errorMessage, isUncertain } from '../core/api.ts'
 import { harnessName } from '../composerChoice.ts'
 import { defineCopy } from '../core/i18n.ts'

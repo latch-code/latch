@@ -1,4 +1,4 @@
-import { GENERAL_AGENT_ID, type AppSnapshot, type TaskSummary } from '@latch/protocol'
+import { GENERAL_AGENT_ID, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
 import { sourceCrumb } from './handoffs/model.ts'
 import { defineCopy } from './core/i18n.ts'
 

@@ -1,4 +1,4 @@
-import type { AppSnapshot, EnrollmentInfo } from '@latch/protocol'
+import type { AppSnapshot, EnrollmentInfo } from '@latch-code/protocol'
 import { api as defaultApi, ApiError, ClientError, type ApiOptions } from './api.ts'
 import { loadDeviceKey, renewSigningText, signText, type DeviceKeyRecord } from './deviceKey.ts'
 import { ENROLLMENT_REASON_TEXT, type EnrollmentReason } from './securityCopy.ts'

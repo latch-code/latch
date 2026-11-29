@@ -2,10 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { RiskLevel } from '@latch/protocol'
-import type { Bridge, MemoryProposalInput, MemoryRecallInput, MemoryRecallResult, ModelProvider } from '@latch/sdk'
-import { createRuntime, PROPOSE_MEMORY_TOOL, RECALL_MEMORY_TOOL } from '@latch/core'
-import { RECALL_LIMITS, recallMemories, recallTerms } from '@latch/core/node-kit'
+import type { RiskLevel } from '@latch-code/protocol'
+import type { Bridge, MemoryProposalInput, MemoryRecallInput, MemoryRecallResult, ModelProvider } from '@latch-code/sdk'
+import { createRuntime, PROPOSE_MEMORY_TOOL, RECALL_MEMORY_TOOL } from '@latch-code/core'
+import { RECALL_LIMITS, recallMemories, recallTerms } from '@latch-code/core/node-kit'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {

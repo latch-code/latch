@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { SessionSkill } from '@latch/protocol'
+import type { SessionSkill } from '@latch-code/protocol'
 import { promptChips, promptMarks, type PromptCatalogue } from '../src/composer/prompt-tokens.ts'
 
 const codex: PromptCatalogue = {

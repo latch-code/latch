@@ -8,7 +8,7 @@ import type {
   CustomAgentSummary,
   HarnessInfo,
   HostCatalog,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -30,7 +30,7 @@ import {
   EditGlyph,
   PlusGlyph,
   TrashGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { ProjectPicker } from '../components/Pickers.tsx'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'

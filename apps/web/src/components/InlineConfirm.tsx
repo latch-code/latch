@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import type { BlockingTask, ConfirmationTicket } from '@latch/protocol'
-import { Button, Collapse, InlineNotice, MOTION, StatusWord } from '@latch/ui'
+import type { BlockingTask, ConfirmationTicket } from '@latch-code/protocol'
+import { Button, Collapse, InlineNotice, MOTION, StatusWord } from '@latch-code/ui'
 import {
   useInlineConfirmation,
   type Blocked,

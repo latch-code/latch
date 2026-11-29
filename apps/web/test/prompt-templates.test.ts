@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { PromptTemplate } from '@latch/protocol'
+import type { PromptTemplate } from '@latch-code/protocol'
 import { scopedTemplates } from '../src/hooks/usePromptTemplates.ts'
 describe('prompt template scopes', () => {
   it('offers global templates and only the current project and agent templates', () => {

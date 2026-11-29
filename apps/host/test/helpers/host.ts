@@ -1,7 +1,7 @@
 // For the Host's own tests; tests outside the Host use e2e/helpers/host.ts and apps/desktop/test/helpers/host.ts,
-// the same binding through @latch/host.
+// the same binding through @latch-code/host.
 import { resolve } from 'node:path'
-import { startHostFixture, type HostFixture, type TestPresence } from '@latch/testkit'
+import { startHostFixture, type HostFixture, type TestPresence } from '@latch-code/testkit'
 import { startServer, type ServerOptions, type StartedHost, type TlsListenerOptions } from '../../src/server.ts'
 
 export interface TestHostOptions extends Omit<Partial<ServerOptions>, 'tls'> {

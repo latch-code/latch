@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { HarnessCommandCatalogue, ModelRef, TaskMode } from '@latch/protocol'
+import type { HarnessCommandCatalogue, ModelRef, TaskMode } from '@latch-code/protocol'
 import { api } from '../core/api.ts'
 
 interface DraftCommands {

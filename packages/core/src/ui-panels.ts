@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { isUiPanelDocument, type UiPanelDocument } from '@latch/protocol'
-import { AppError, type ClientPanelDefinition, type UiPanelContext, type UiPanelDefinition } from '@latch/sdk'
+import { isUiPanelDocument, type UiPanelDocument } from '@latch-code/protocol'
+import { AppError, type ClientPanelDefinition, type UiPanelContext, type UiPanelDefinition } from '@latch-code/sdk'
 
 const metadataSchema = z
   .object({

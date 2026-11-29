@@ -7,7 +7,7 @@ import {
   type ProjectGlyph,
   type WorkspaceFolder,
   type WorkspaceInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Badge,
   Button,
@@ -23,7 +23,7 @@ import {
   Tooltip,
   UI_COPY,
   type MenuTriggerProps,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { useViewport } from '../breakpoints.ts'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'

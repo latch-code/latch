@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, it } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
+import type { TaskDetail } from '@latch-code/protocol'
 import { ProjectionGuard, type ProjectionTicket } from '../src/core/projection.ts'
 import { TaskStreamProjection } from '../src/core/taskStream.ts'
 

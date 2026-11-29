@@ -14,9 +14,9 @@ import type {
   WorkPostAnswer,
   WorkPostReplyAnswer,
   WorkThreadAnswer,
-} from '@latch/protocol'
-import { AppError, type HarnessPlugin } from '@latch/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { AppError, type HarnessPlugin } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { deliveryText, replyTo, workPostTurn, WorkThreadStore } from '../src/work-threads.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

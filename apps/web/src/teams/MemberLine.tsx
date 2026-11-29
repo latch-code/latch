@@ -1,4 +1,4 @@
-import type { HarnessInfo, TaskSummary, TeamSummary } from '@latch/protocol'
+import type { HarnessInfo, TaskSummary, TeamSummary } from '@latch-code/protocol'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useLocale } from '../core/i18n.ts'

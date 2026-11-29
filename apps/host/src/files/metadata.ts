@@ -1,5 +1,5 @@
-import type { FileKind } from '@latch/protocol'
-import { sha256Hex } from '@latch/core/node-kit'
+import type { FileKind } from '@latch-code/protocol'
+import { sha256Hex } from '@latch-code/core/node-kit'
 import type { ResolvedFile } from './resolve.ts'
 import { looksLikeText, matchesFamily } from './sniff.ts'
 

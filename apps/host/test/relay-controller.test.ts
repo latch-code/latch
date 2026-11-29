@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { hex, routeId, routeKey, UTC_DAY } from '@latch/link-wire'
-import { nodeCrypto, RelayControl, type RelayDialLease } from '@latch/link-client'
+import { hex, routeId, routeKey, UTC_DAY } from '@latch-code/link-wire'
+import { nodeCrypto, RelayControl, type RelayDialLease } from '@latch-code/link-client'
 import { HostRelayController, type RelayControllerOptions } from '../src/relay/controller.ts'
 import type { RelayProfile } from '../src/relay/profiles.ts'
 

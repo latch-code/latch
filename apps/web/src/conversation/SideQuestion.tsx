@@ -1,6 +1,6 @@
 import { quotedExcerpt } from '../composer/quotedExcerpt.ts'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { HarnessInfo, HostCatalog, Message, TaskDetail, TaskSummary } from '@latch/protocol'
+import type { HarnessInfo, HostCatalog, Message, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   ChevronLeftGlyph,
@@ -12,7 +12,7 @@ import {
   MessageGlyph,
   StatusWord,
   useStreamingLayer,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { MessageContent } from '../MessageContent.tsx'

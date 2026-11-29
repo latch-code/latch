@@ -3,12 +3,12 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { splitChangeNote, type ChangeList, type FileEditResult, type FileMetadata, type TurnChanges } from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+import { splitChangeNote, type ChangeList, type FileEditResult, type FileMetadata, type TurnChanges } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { AuditLog } from '../src/audit.ts'
 import { mixedLineEndings, shapeContent, textShape } from '../src/files/edit.ts'
 import { editProtection } from '../src/files/index.ts'
-import type { Device } from '@latch/protocol'
+import type { Device } from '@latch-code/protocol'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const hosts: TestHost[] = []

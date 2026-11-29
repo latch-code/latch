@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
-import { Icon, type IconComponent, CodeGlyph, PluginsGlyph, SettingsGlyph } from '@latch/ui'
+import { Icon, type IconComponent, CodeGlyph, PluginsGlyph, SettingsGlyph } from '@latch-code/ui'
 import { waitingCount } from '../sessions.ts'
 import type { ShellEntry } from './routes.ts'
 import type { ShellState } from './useShellLayout.tsx'

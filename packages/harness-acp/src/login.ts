@@ -1,9 +1,9 @@
 /** Whether a harness is logged in, and how a person logs in: its own commands, run in its own environment. */
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { AGENT_PRESETS, isReservedAgentEnvName, type AgentRecord, type HarnessLogin } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { redactSecrets } from '@latch/core/node-kit'
+import { AGENT_PRESETS, isReservedAgentEnvName, type AgentRecord, type HarnessLogin } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { redactSecrets } from '@latch-code/core/node-kit'
 import { authFacts, CURSOR_SDK_SIGN_IN, type TerminalLogin } from './auth.ts'
 import { redactor, resolveCommand } from './command.ts'
 import { accountEnvironment, agentEnvironment } from './environment.ts'

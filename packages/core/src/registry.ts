@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Context, type Fiber } from 'cordis'
-import { APP_METHOD_NAME, PROVIDER_KINDS, type PluginInfo, type SkillInfo, type UiPanelInfo } from '@latch/protocol'
+import { APP_METHOD_NAME, PROVIDER_KINDS, type PluginInfo, type SkillInfo, type UiPanelInfo } from '@latch-code/protocol'
 import {
   AppError,
   type PluginMethodContext,
@@ -23,7 +23,7 @@ import {
   type SkillDefinition,
   type TransportDriver,
   type TransportLease,
-} from '@latch/sdk'
+} from '@latch-code/sdk'
 import { z } from 'zod'
 import { checkedClientPanel, checkedUiPanel, renderUiPanel } from './ui-panels.ts'
 import { sha256Hex } from './node-kit/digest.ts'
@@ -779,7 +779,7 @@ export class PluginRegistry implements RuntimeRegistry {
   transports(): Array<{
     id: string
     profile: TransportDriver['profile']
-    descriptors: ReadonlyArray<import('@latch/sdk').TransportDescriptor>
+    descriptors: ReadonlyArray<import('@latch-code/sdk').TransportDescriptor>
   }> {
     return [...this.entries.values()]
       .filter(entry => entry.enabled)

@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { escapeSecurityText, type TaskSummary, type WorkItemSummary } from '@latch/protocol'
-import { ChevronDownGlyph, ChevronRightGlyph, FilterPills, Icon, IconButton, MoreGlyph, StatusWord } from '@latch/ui'
+import { escapeSecurityText, type TaskSummary, type WorkItemSummary } from '@latch-code/protocol'
+import { ChevronDownGlyph, ChevronRightGlyph, FilterPills, Icon, IconButton, MoreGlyph, StatusWord } from '@latch-code/ui'
 import { Lightbulb, ListTodo } from 'lucide-react'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { Menu, rowOf, type MenuSection } from '../components/overlays.tsx'

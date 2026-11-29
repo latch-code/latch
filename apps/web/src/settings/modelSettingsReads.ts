@@ -1,4 +1,4 @@
-import type { AppSnapshot, ModelSpend } from '@latch/protocol'
+import type { AppSnapshot, ModelSpend } from '@latch-code/protocol'
 import { ApiError } from '../core/api.ts'
 import { hostView, type DeviceAccess } from '../core/permissions.ts'
 import type { ProvidersResponse } from '../core/providerSetup.ts'

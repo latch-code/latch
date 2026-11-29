@@ -3,7 +3,7 @@ import { access, lstat, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { GitDelivery } from '../src/git-delivery.ts'
 import { SessionMetaStore } from '../src/session-meta.ts'
 import { WorkbenchDeliveryReader } from '../src/workbench-delivery.ts'

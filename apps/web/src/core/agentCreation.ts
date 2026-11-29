@@ -1,4 +1,4 @@
-import { looksSecret, type CustomAgentCreate } from '@latch/protocol'
+import { looksSecret, type CustomAgentCreate } from '@latch-code/protocol'
 import { MessageError } from './api.ts'
 import { markStorageDevice, storageDeviceCurrent, storageDeviceKey } from './deviceStorageScope.ts'
 import { defineCopy } from './i18n.ts'

@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads'
-import { REGISTRATION_WORK, registrationWorkInput } from '@latch/link-wire'
+import { REGISTRATION_WORK, registrationWorkInput } from '@latch-code/link-wire'
 
 const LIMIT = 2
 let active = 0

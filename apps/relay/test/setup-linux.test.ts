@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createTransportCertificate } from '@latch/link-client'
+import { createTransportCertificate } from '@latch-code/link-client'
 import { readRelayTls } from '../src/config.ts'
 import { runLinuxAcceptance } from '../scripts/accept-linux.ts'
 import {

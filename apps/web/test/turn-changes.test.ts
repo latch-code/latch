@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ChangeList, ChangedFile, FileChange, Message, TurnChanges, UndoBlock } from '@latch/protocol'
+import type { ChangeList, ChangedFile, FileChange, Message, TurnChanges, UndoBlock } from '@latch-code/protocol'
 import {
   changedOutputs,
   firstOpenable,

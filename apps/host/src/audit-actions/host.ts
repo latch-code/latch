@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { APPEARANCE_FIELDS, EXPORT_KINDS } from '@latch/protocol'
+import { APPEARANCE_FIELDS, EXPORT_KINDS } from '@latch-code/protocol'
 import { AUDIT_FILE_TYPES } from '../files/kinds.ts'
 import { count, hex64, opaqueId, prefixed } from './fields.ts'
 

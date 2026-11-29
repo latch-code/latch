@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
-import { BOARD_TAG_CHARS, BOARD_TAG_LIMIT, normalizeBoardTags, type BoardTagProblem, type TaskSummary } from '@latch/protocol'
-import { Button, CloseGlyph, IconButton, InlineNotice, Modal, ModalHeader, PlusGlyph, TextField } from '@latch/ui'
+import { BOARD_TAG_CHARS, BOARD_TAG_LIMIT, normalizeBoardTags, type BoardTagProblem, type TaskSummary } from '@latch-code/protocol'
+import { Button, CloseGlyph, IconButton, InlineNotice, Modal, ModalHeader, PlusGlyph, TextField } from '@latch-code/ui'
 import { VisibleText } from './VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 

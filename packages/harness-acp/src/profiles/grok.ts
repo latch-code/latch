@@ -1,6 +1,6 @@
 import { lstat, readdir, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
-import type { ModelWire, SessionConfigOption } from '@latch/protocol'
+import type { ModelWire, SessionConfigOption } from '@latch-code/protocol'
 import { GROK_BILLING_METHOD, grokQuota } from '../quota.ts'
 import { z } from 'zod'
 import type { TurnTokens } from '../protocol.ts'

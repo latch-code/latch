@@ -140,7 +140,7 @@ function PermissionMenu<T extends string>({
 }
 
 /**
- * Every primitive of @latch/ui in every state, on one page, for the design review and the visual capture (surface
+ * Every primitive of @latch-code/ui in every state, on one page, for the design review and the visual capture (surface
  * ui-gallery). Hover, press and keyboard focus cannot be held on a static page, so the cells that show them carry
  * `data-force="<pseudo-class>"`: the capture forces that state on the cell's first element (or the one `data-force-at`
  * selects) through the browser's DevTools protocol, with the real stylesheet. Content is fixed and nothing depends on
@@ -2234,7 +2234,7 @@ function TopSuggestions() {
 
 export function Gallery() {
   return (
-    <main className="gallery" aria-label="@latch/ui">
+    <main className="gallery" aria-label="@latch-code/ui">
       <header className="gallery-header">
         <h1>Latch 界面原语</h1>
         <p>蓝色只给动作、焦点与勾选，琥珀只表示等你处理，红色只表示真实的失败与风险；状态是一个词，最多带一个图形。</p>

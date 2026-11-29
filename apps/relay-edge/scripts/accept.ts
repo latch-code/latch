@@ -2,8 +2,8 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { parseArgs } from 'node:util'
-import { isRelayEndpoint } from '@latch/link-wire'
-import { chooseRelayFile, RelayFilesError } from '@latch/link-client/relay-files'
+import { isRelayEndpoint } from '@latch-code/link-wire'
+import { chooseRelayFile, RelayFilesError } from '@latch-code/link-client/relay-files'
 import { runAcceptance, type AcceptanceItem } from './accept-core.ts'
 
 /**

@@ -1,6 +1,6 @@
 import { createECDH, createPrivateKey, createPublicKey, generateKeyPairSync, sign, webcrypto } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import {
   BASE32_VECTORS,
   CANONICAL_JSON_CASES,
@@ -16,7 +16,7 @@ import {
   foldersSigningText as testkitFoldersSigningText,
   renewSigningText,
   testDeviceKey,
-} from '@latch/testkit'
+} from '@latch-code/testkit'
 import { foldersSigningText } from '../src/auth.ts'
 import {
   BASE32_ALPHABET,

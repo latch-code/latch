@@ -2,7 +2,7 @@
 import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { FileContext } from '@latch/protocol'
+import type { FileContext } from '@latch-code/protocol'
 import { api, ApiError } from '../src/core/api.ts'
 import { useMentionFileSearch } from '../src/hooks/useMentionFileSearch.ts'
 

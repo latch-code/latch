@@ -3,7 +3,14 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceAccess } from '../src/core/permissions.ts'
 import { DEVICES_COPY, ENROLLMENT_COPY, NATIVE_LINK_COPY } from '../src/core/securityCopy.ts'
-import { AGENT_PRESETS, PROVIDER_PRESETS, type AgentPreset, type AgentSettings, type AppSnapshot, type HarnessInfo } from '@latch/protocol'
+import {
+  AGENT_PRESETS,
+  PROVIDER_PRESETS,
+  type AgentPreset,
+  type AgentSettings,
+  type AppSnapshot,
+  type HarnessInfo,
+} from '@latch-code/protocol'
 import { AboutSettings } from '../src/settings/AboutSettings.tsx'
 import { AccountGroupRow, AgentRow, engineGroups, missingText, settingsEngines } from '../src/settings/AgentsSettings.tsx'
 import { PresetGrid, protocolChoices, ProviderAddForm } from '../src/settings/ProvidersSettings.tsx'

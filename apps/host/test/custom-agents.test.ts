@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
-import { AGENT_BRACKETS, AGENT_HUES, GENERAL_AGENT_ID } from '@latch/protocol'
+import { AGENT_BRACKETS, AGENT_HUES, GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { avatarFor, CustomAgents, firstTurnBrief, privateInstructions, type AgentActor } from '../src/custom-agents.ts'
 
 const roots: string[] = []

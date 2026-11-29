@@ -3,15 +3,15 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import {
   escapeSecurityText,
   type WorktreeBase,
   type WorktreeBranchChoice,
   type WorktreeInventory,
   type WorktreeStart,
-} from '@latch/protocol'
-import { redactSecrets, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { redactSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 import { readGitLayout, type GitLayout } from './branch-reader.ts'
 import { GitError, GitReader, findGit } from './changes/git.ts'

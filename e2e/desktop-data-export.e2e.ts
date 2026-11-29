@@ -5,9 +5,9 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { desktopShellEnvironment } from '@latch/host/desktop-host'
-import { latchEnv } from '@latch/host/env'
-import { writeHostState } from '@latch/host/host-state'
+import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
+import { latchEnv } from '@latch-code/host/env'
+import { writeHostState } from '@latch-code/host/host-state'
 import { startTestHost } from './helpers/host.ts'
 import { openSection, openSettings } from './helpers/layout.ts'
 

@@ -1,4 +1,4 @@
-import type { KeepWaitingResult, RunLive } from '@latch/protocol'
+import type { KeepWaitingResult, RunLive } from '@latch-code/protocol'
 
 /** How long an activity may stay quiet before the Host says so. A long test is legitimately quiet; a model rarely is. */
 export const SILENCE_THRESHOLDS = { model: 2 * 60_000, command: 10 * 60_000 }

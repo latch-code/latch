@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import type { CancelReceipt, TaskDetail, TaskSummary } from '@latch/protocol'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+import type { CancelReceipt, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []

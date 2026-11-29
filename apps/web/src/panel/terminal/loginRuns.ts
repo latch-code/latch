@@ -5,7 +5,7 @@ import {
   type HostFeatures,
   type TerminalListResponse,
   type TerminalSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, MessageError, type ApiOptions } from '../../core/api.ts'
 import { defineCopy } from '../../core/i18n.ts'
 

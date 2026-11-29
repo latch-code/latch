@@ -1,5 +1,5 @@
-// What the engine hands its caller while it writes; the routes' answers are in @latch/protocol.
-import type { FileMention } from '@latch/protocol'
+// What the engine hands its caller while it writes; the routes' answers are in @latch-code/protocol.
+import type { FileMention } from '@latch-code/protocol'
 
 /** What a discard covers: a turn's files (撤销此文件), or uncommitted changes (撤销全部改动…, or 撤销此文件 there). */
 export type DiscardTarget = { scope: 'turn'; turnId: string; files: FileMention[] } | { scope: 'uncommitted'; files?: FileMention[] }

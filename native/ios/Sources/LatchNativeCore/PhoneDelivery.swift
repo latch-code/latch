@@ -17,7 +17,7 @@ public struct NativeHostRefusal: Error, Equatable, Sendable {
     }
     /**
      * 5xx answers that say, for certain, that the Host accepted nothing: it refused before recording the request. The same
-     * list as `NOT_ACCEPTED_5XX` in @latch/protocol (docs/STREAMING.md「确定的拒绝」); any other 5xx is result unknown.
+     * list as `NOT_ACCEPTED_5XX` in @latch-code/protocol (docs/STREAMING.md「确定的拒绝」); any other 5xx is result unknown.
      */
     public static let notAccepted5xx: Set<String> = [
         "audit-unavailable", "presence-unavailable", "agent-busy", "agent-start-failed", "agent-refused", "agent-paused",

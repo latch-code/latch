@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { Button, IconButton, InlineNotice } from '@latch/ui'
+import { Button, IconButton, InlineNotice } from '@latch-code/ui'
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 import { currentShell } from '../core/shell.ts'
 import { FileSandbox } from './FileSandbox.tsx'

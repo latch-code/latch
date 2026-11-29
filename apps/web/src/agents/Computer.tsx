@@ -1,7 +1,7 @@
 import { Laptop, Play } from 'lucide-react'
 
-import type { AgentComputer, AgentNotifications, CustomAgentSummary } from '@latch/protocol'
-import { AlertGlyph, Button, Hint, Icon, Loading, StatusWord, SwitchRow } from '@latch/ui'
+import type { AgentComputer, AgentNotifications, CustomAgentSummary } from '@latch-code/protocol'
+import { AlertGlyph, Button, Hint, Icon, Loading, StatusWord, SwitchRow } from '@latch-code/ui'
 import { WriteNotice } from './AgentForm.tsx'
 import { ALL_NOTIFICATIONS, computerView, NOTIFICATION_KINDS, notificationLabel, notificationsPatch } from './computer.ts'
 import type { AgentRead } from './useAgentData.ts'

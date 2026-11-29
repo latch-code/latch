@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
-import { followSystemTheme } from '@latch/ui'
+import { followSystemTheme } from '@latch-code/ui'
 import { applyAppearance, applyTheme, usePreferences } from './preferences.ts'
 import { customization } from './core/customBoot.ts'
 import { CustomizationActionsContext, CustomizationWrites, useCustomizationActions, useCustomizationStatus } from './core/customization.ts'

@@ -17,8 +17,8 @@ import {
   Switch,
   TextAreaField,
   TextField,
-} from '@latch/ui'
-import { startRuntime } from '@latch/app-sdk/runtime'
+} from '@latch-code/ui'
+import { startRuntime } from '@latch-code/app-sdk/runtime'
 
 startRuntime({
   Badge,

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import {
   LADDER_MODE,
   LISTENER_CLASSES,
@@ -18,8 +18,8 @@ import {
   type TeamMemberState,
   type TeamRound,
   type TeamSummary,
-} from '@latch/protocol'
-import { canonicalJson, redactSecrets, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { canonicalJson, redactSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { HARNESS_ID, modelRefSchema, ownsSchema } from './work-items.ts'
 
 const TEAMS_FILE = join('work', 'teams.json')

@@ -7,7 +7,7 @@ import {
   type WorkItemSummary,
   type WorkPost,
   type WorkPostTarget,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { WorkItemSessionTarget } from './itemPage.ts'

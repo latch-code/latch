@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { PluginSettingField, PluginSettingValue, PluginSettingsView } from '@latch/protocol'
-import { Button, InlineNotice, SwitchRow, TextField } from '@latch/ui'
+import type { PluginSettingField, PluginSettingValue, PluginSettingsView } from '@latch-code/protocol'
+import { Button, InlineNotice, SwitchRow, TextField } from '@latch-code/ui'
 import { api, ApiError, auditFailed, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { NOTICE_COPY } from '../core/securityCopy.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'

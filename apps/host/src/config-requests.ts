@@ -1,5 +1,5 @@
-import { AppError, type ConfigReading, type ConfigRefusal } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { AppError, type ConfigReading, type ConfigRefusal } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import type { ConfigRecord, SessionReceipts } from './session-meta.ts'
 
 type State = ConfigRecord['state']

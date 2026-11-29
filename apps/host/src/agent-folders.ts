@@ -24,9 +24,9 @@ import type {
   AgentFolderView,
   AgentHomeOutcome,
   LeftoverAgentFolder,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { canonicalPath, isInsidePath, latchCodeRoot } from './paths.ts'
 import type { LocatedHome, RecordedHome, SessionFolders } from './session-folders.ts'
 

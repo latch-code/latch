@@ -1,4 +1,4 @@
-import type { HarnessInfo, MemoryOrigin, MemoryProposal, Message } from '@latch/protocol'
+import type { HarnessInfo, MemoryOrigin, MemoryProposal, Message } from '@latch-code/protocol'
 import type { WriteState } from './useAgentWrites.ts'
 import { defineCopy } from '../core/i18n.ts'
 

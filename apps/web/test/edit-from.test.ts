@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { Message } from '@latch/protocol'
+import type { Message } from '@latch-code/protocol'
 import { MessageRow, TurnEditLocked } from '../src/components/MessageRow.tsx'
 import { editDraft } from '../src/conversation/EditFrom.tsx'
 

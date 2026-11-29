@@ -5,8 +5,8 @@ import {
   type PresenceAction,
   type PresenceReasonForm,
   type PresenceSubject,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { policyDiff, type Policy } from './policy.ts'
 
 /**

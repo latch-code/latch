@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from 'cordis'
-import type { HarnessPlugin } from '@latch/sdk'
-import { PluginRegistry } from '@latch/core'
-import { standardHarnessDriver } from '@latch/host/plugins/standard'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { PluginRegistry } from '@latch-code/core'
+import { standardHarnessDriver } from '@latch-code/host/plugins/standard'
 
 function plugin(dispose = vi.fn()): HarnessPlugin {
   return {

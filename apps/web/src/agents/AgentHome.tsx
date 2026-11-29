@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import type { AgentHome as Home } from '@latch/protocol'
-import { Button, Hint, InlineNotice, FolderOpenGlyph } from '@latch/ui'
+import type { AgentHome as Home } from '@latch-code/protocol'
+import { Button, Hint, InlineNotice, FolderOpenGlyph } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { currentShell, revealLabel, shellFolders } from '../core/shell.ts'
 import { errorMessage } from '../core/api.ts'

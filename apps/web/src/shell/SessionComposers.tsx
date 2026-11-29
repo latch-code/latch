@@ -2,8 +2,19 @@ import { SHELL_COPY } from './copy.ts'
 import { useEffect, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
-import { NOT_ACCEPTED_5XX, type ModelRef, type QueuedPromptContent, type SessionConfigOption, type TaskSummary } from '@latch/protocol'
-import { Button, Collapse, Hint, Icon, InlineNotice, FolderGlyph, HistoryGlyph, ShieldAlertGlyph, Drawer, ValuePicker } from '@latch/ui'
+import { NOT_ACCEPTED_5XX, type ModelRef, type QueuedPromptContent, type SessionConfigOption, type TaskSummary } from '@latch-code/protocol'
+import {
+  Button,
+  Collapse,
+  Hint,
+  Icon,
+  InlineNotice,
+  FolderGlyph,
+  HistoryGlyph,
+  ShieldAlertGlyph,
+  Drawer,
+  ValuePicker,
+} from '@latch-code/ui'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import {
   draftConfig,
@@ -259,7 +270,7 @@ export function takeFailureStep(step: Exclude<FailureStep, 'reseed'>, openSettin
 
 /**
  * One of the composer's four controls, named for what a key that opens it looks for: the trigger is the button inside.
- * The pickers come from `@latch/ui` and draw their own trigger, so the name sits on this wrapper.
+ * The pickers come from `@latch-code/ui` and draw their own trigger, so the name sits on this wrapper.
  */
 
 /** The draft's real start choices, for the home's input. */

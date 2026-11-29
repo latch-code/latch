@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { HarnessLogin, TaskDetail } from '@latch/protocol'
-import { Button, ICON_STROKE, Icon, AlertGlyph, CircleCheckGlyph, WarningGlyph } from '@latch/ui'
+import type { HarnessLogin, TaskDetail } from '@latch-code/protocol'
+import { Button, ICON_STROKE, Icon, AlertGlyph, CircleCheckGlyph, WarningGlyph } from '@latch-code/ui'
 import { phaseText, runEndLine, runStatus, type LivePhaseOptions, type RunMessageFacts, type RunStatus } from '../conversation.ts'
 import { ApiError, isUncertain } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'

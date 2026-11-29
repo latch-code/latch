@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { TerminalSummary } from '@latch/protocol'
+import type { TerminalSummary } from '@latch-code/protocol'
 import { terminalExcerpts } from '../src/composer/terminalExcerpt.ts'
 import { TerminalLink, type TerminalSink } from '../src/panel/terminal/link.ts'
 import {

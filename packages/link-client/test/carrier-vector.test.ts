@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, it } from 'vitest'
-import { bindingBytes, hex, unhex, knock, serverBinding, verifyKnock } from '@latch/link-wire'
+import { bindingBytes, hex, unhex, knock, serverBinding, verifyKnock } from '@latch-code/link-wire'
 import { nodeCrypto } from '../src/crypto.ts'
 import { encodeTransportDescriptor, transportDescriptorHash } from '../src/transport-descriptor.ts'
 

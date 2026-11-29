@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { MAX_HARNESS_PLUGINS, readHarnessPluginReport } from '@latch/protocol'
+import { MAX_HARNESS_PLUGINS, readHarnessPluginReport } from '@latch-code/protocol'
 import { piPlugins } from '../src/wires/pi-plugins.ts'
 
 const noSecrets = (text: string) => text

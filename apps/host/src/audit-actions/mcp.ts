@@ -1,5 +1,5 @@
 import { z, type ZodType } from 'zod'
-import { COMPUTER_REFUSALS } from '@latch/protocol'
+import { COMPUTER_REFUSALS } from '@latch-code/protocol'
 import { count, hex64, opaqueId, prefixed } from './fields.ts'
 
 const serverId = prefixed('mcp')

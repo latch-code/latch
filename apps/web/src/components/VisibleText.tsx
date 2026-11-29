@@ -1,4 +1,4 @@
-import { escapeSecurityText } from '@latch/protocol'
+import { escapeSecurityText } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 
 const VISIBLE_TEXT_COPY = defineCopy(

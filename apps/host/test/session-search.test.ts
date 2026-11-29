@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Message, TaskDetail, TaskSummary } from '@latch/protocol'
+import type { Message, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { SessionSearch } from '../src/search.ts'
 const summary = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary => ({
   harnessId: 'standard',

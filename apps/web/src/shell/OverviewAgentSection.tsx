@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import type { HarnessInfo } from '@latch/protocol'
-import { Button, ChevronRightGlyph, Count, Icon, StatusWord } from '@latch/ui'
+import type { HarnessInfo } from '@latch-code/protocol'
+import { Button, ChevronRightGlyph, Count, Icon, StatusWord } from '@latch-code/ui'
 import { MessageContent } from '../MessageContent.tsx'
 import { SUBAGENT_STATUS } from '../components/SubagentRow.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'

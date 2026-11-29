@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileAudio, FileImage, FileVideo, Presentation, Sheet } from 'lucide-react'
-import type { FileChange } from '@latch/protocol'
+import type { FileChange } from '@latch-code/protocol'
 import {
   Button,
   ChevronDownGlyph,
@@ -13,7 +13,7 @@ import {
   PageGlyph,
   GlobeGlyph,
   WarningGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { resolveFileImage } from '../preview/fileImages.ts'
 import { OutputsOpenContext } from '../conversation/changesLink.ts'

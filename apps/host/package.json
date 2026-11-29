@@ -1,5 +1,5 @@
 {
-  "name": "@latch/host",
+  "name": "@latch-code/host",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -25,21 +25,21 @@
     "./simulator-live": "./src/simulator-live.ts"
   },
   "dependencies": {
-    "@latch/core": "workspace:*",
-    "@latch/harness-acp": "workspace:*",
-    "@latch/protocol": "workspace:*",
-    "@latch/sdk": "workspace:*",
+    "@latch-code/core": "workspace:*",
+    "@latch-code/harness-acp": "workspace:*",
+    "@latch-code/protocol": "workspace:*",
+    "@latch-code/sdk": "workspace:*",
     "@types/react": "catalog:",
     "esbuild": "catalog:",
     "qrcode": "catalog:",
     "typescript": "catalog:",
     "undici": "catalog:",
     "zod": "catalog:",
-    "@latch/link-wire": "workspace:*",
-    "@latch/link-client": "workspace:*"
+    "@latch-code/link-wire": "workspace:*",
+    "@latch-code/link-client": "workspace:*"
   },
   "devDependencies": {
-    "@latch/testkit": "workspace:*",
+    "@latch-code/testkit": "workspace:*",
     "electron": "catalog:"
   },
   "latch": {

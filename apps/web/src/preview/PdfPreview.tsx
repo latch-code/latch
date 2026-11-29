@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowLeft, ArrowRight } from 'lucide-react'
-import { Button, IconButton, InlineNotice, SearchField, TextField } from '@latch/ui'
+import { Button, IconButton, InlineNotice, SearchField, TextField } from '@latch-code/ui'
 import { getDocument, PDFDataRangeTransport, PDFWorker, TextLayer, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url'
 import { trustedScriptUrl } from './runtime.ts'

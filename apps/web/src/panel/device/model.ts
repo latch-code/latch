@@ -7,7 +7,7 @@ import {
   type SimulatorInputOwner,
   type SimulatorOrientationView,
   type SimulatorRecordingView,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { defineCopy } from '../../core/i18n.ts'
 
 const COPY = defineCopy(

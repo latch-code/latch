@@ -1,7 +1,7 @@
 import { ArrowRightLeft, FilePlus2, FileText, Globe, ListTree, PencilLine, Search, SquareTerminal, Trash2, Wrench } from 'lucide-react'
-import type { ToolKind } from '@latch/protocol'
+import type { ToolKind } from '@latch-code/protocol'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
-import { Icon, ReasonGlyph, type IconComponent } from '@latch/ui'
+import { Icon, ReasonGlyph, type IconComponent } from '@latch-code/ui'
 
 /** What a work row did, as its glyph and tint say it: one per kind, a sub-agent, a thought, a group of steps. */
 export type RowKind = ToolKind | 'new' | 'agent' | 'steps'

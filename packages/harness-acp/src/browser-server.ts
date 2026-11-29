@@ -1,4 +1,4 @@
-import type { ToolGatewayLease } from '@latch/sdk'
+import type { ToolGatewayLease } from '@latch-code/sdk'
 
 /** What the agent is told at `initialize`: the few rules the browser tools need. */
 export const BROWSER_INSTRUCTIONS = [

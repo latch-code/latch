@@ -1,4 +1,4 @@
-import type { LocalService, TerminalSummary, TerminalTarget, TerminalText } from '@latch/protocol'
+import type { LocalService, TerminalSummary, TerminalTarget, TerminalText } from '@latch-code/protocol'
 import { defineCopy, formatNumber } from '../../core/i18n.ts'
 
 const COPY = defineCopy(

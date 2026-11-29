@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { isFileMention, type FileContext } from '@latch/protocol'
+import { isFileMention, type FileContext } from '@latch-code/protocol'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { fileContextBody, fileContextKey, fileRoute } from '../preview/fileContext.ts'
 import { defineCopy } from '../core/i18n.ts'

@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import type { Message } from '@latch/protocol'
+import type { Message } from '@latch-code/protocol'
 import { ContextToolActivity } from '../src/panel/ContextToolActivity.tsx'
 import { ContextWindowHistory } from '../src/panel/ContextWindowHistory.tsx'
 import { projectSessionContext } from '../src/panel/sessionContext.ts'

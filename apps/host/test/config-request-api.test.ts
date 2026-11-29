@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
-import { AppError } from '@latch/sdk'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
-import type { AppSnapshot, TaskDetail } from '@latch/protocol'
+import { AppError } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []

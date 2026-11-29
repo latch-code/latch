@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { FileContext, FileMetadata } from '@latch/protocol'
+import type { FileContext, FileMetadata } from '@latch-code/protocol'
 import { storageGet, storageSet } from '../preferences.ts'
 import { contextOf, fileContextKey, targetIn, type PreviewTarget } from './fileContext.ts'
 import type { FileTreeView } from './treeFiles.ts'

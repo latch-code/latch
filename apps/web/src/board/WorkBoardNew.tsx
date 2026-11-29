@@ -9,8 +9,8 @@ import {
   type WorkItemAnswer,
   type WorkItemCreateInput,
   type WorkItemSummary,
-} from '@latch/protocol'
-import { CloseGlyph, Dialog, Icon, SegmentedControl, Switch } from '@latch/ui'
+} from '@latch-code/protocol'
+import { CloseGlyph, Dialog, Icon, SegmentedControl, Switch } from '@latch-code/ui'
 import { api, newRequestId, type PendingSubmission } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { SendingMessage } from '../core/sendingMessage.ts'

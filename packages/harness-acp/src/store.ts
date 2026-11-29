@@ -16,8 +16,8 @@ import {
   readSessionSkills,
   type AttachmentRef,
   type SessionSkill,
-} from '@latch/protocol'
-import type { ModelRoute } from '@latch/sdk'
+} from '@latch-code/protocol'
+import type { ModelRoute } from '@latch-code/sdk'
 import type {
   AgentBrief,
   AgentNote,
@@ -31,10 +31,10 @@ import type {
   HarnessQuota,
   TokenUsage,
   UsageReport,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { writeFileAtomic } from '@latch/core/node-kit'
-import { ERROR_CODE, runEndSchema } from '@latch/core/run-end'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { ERROR_CODE, runEndSchema } from '@latch-code/core/run-end'
 import type { ConfigSource } from './mapping.ts'
 import { MAX_STEPS } from './subagents.ts'
 import { harnessQuota } from './quota.ts'

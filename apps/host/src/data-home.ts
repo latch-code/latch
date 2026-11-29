@@ -1,8 +1,8 @@
 import { lstat, readFile, readdir, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { makePrivateDirectory, ownedDirectory } from '@latch/link-client/private-directory'
-import { AppError } from '@latch/sdk'
+import { makePrivateDirectory, ownedDirectory } from '@latch-code/link-client/private-directory'
+import { AppError } from '@latch-code/sdk'
 import { acquireDataDirLock, processAlive, readHostState, readRecordedPid, verifyHostState } from './host-state.ts'
 import { defaultDataDir, legacyDataDir } from './paths.ts'
 

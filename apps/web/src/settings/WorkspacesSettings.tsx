@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
 import { FolderPlus } from 'lucide-react'
-import { escapeSecurityText, type AppSnapshot, type WorkspaceInfo } from '@latch/protocol'
+import { escapeSecurityText, type AppSnapshot, type WorkspaceInfo } from '@latch-code/protocol'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { computerName, describeFailure, SETUP_COPY } from '../core/securityCopy.ts'
@@ -21,7 +21,7 @@ import {
   FolderOpenGlyph,
   EditGlyph,
   TrashGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { FoldRows, IconTile, Loading, MiddleEllipsis, moreButton, NoteLine, ObjectRow, SettingsGroup, SettingsRow } from './common.tsx'
 import { ProjectEditor } from './ProjectEditor.tsx'
 import { useCloneProject } from './CloneProject.tsx'

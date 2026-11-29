@@ -4,8 +4,8 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, redactSecrets, sha256Hex } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, redactSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import {
   GitDelivery,
   RepositoryHolds,
@@ -500,7 +500,7 @@ describe('git delivery', () => {
       const preHead = f.git('rev-parse', 'HEAD')
       const tree = f.git('write-tree')
       const store = await SessionMetaStore.open(f.dataDir)
-      const { sha256Hex, canonicalJson } = await import('@latch/core/node-kit')
+      const { sha256Hex, canonicalJson } = await import('@latch-code/core/node-kit')
       const pending = (requestId: string, message: string) =>
         store.recordGit('session-1', {
           kind: 'git',
@@ -679,7 +679,7 @@ describe('git delivery', () => {
     f.gitIn(other, 'push', '-q', 'origin', 'main')
     f.git('fetch', '-q', 'origin')
     const store = await SessionMetaStore.open(f.dataDir)
-    const { sha256Hex, canonicalJson } = await import('@latch/core/node-kit')
+    const { sha256Hex, canonicalJson } = await import('@latch-code/core/node-kit')
     await store.recordGit('session-1', {
       kind: 'git',
       operation: 'push',
@@ -714,7 +714,7 @@ describe('git delivery', () => {
       f.git('push', '-q', '-u', 'origin', 'main')
       const other = join(f.root, 'other')
       f.gitIn(f.root, 'clone', '-q', remote, other)
-      const { sha256Hex, canonicalJson } = await import('@latch/core/node-kit')
+      const { sha256Hex, canonicalJson } = await import('@latch-code/core/node-kit')
       const pendingPush = async (requestId: string, localSha: string) => {
         const store = await SessionMetaStore.open(f.dataDir)
         await store.recordGit('session-1', {

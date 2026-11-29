@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { AgentActivityItem, MemoryProposal, ScheduleResult } from '@latch/protocol'
+import type { AgentActivityItem, MemoryProposal, ScheduleResult } from '@latch-code/protocol'
 import {
   activityTarget,
   activityWords,

@@ -9,8 +9,8 @@ import {
   type AgentPreset,
   type HarnessCapabilities,
   type HarnessInfo,
-} from '@latch/protocol'
-import { AppError, type HarnessDriver, type HarnessPlugin } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError, type HarnessDriver, type HarnessPlugin } from '@latch-code/sdk'
 import { catalogueReadOf } from './catalogue.ts'
 import { AgentRuntime, CLIENT_VERSION } from './runtime.ts'
 import { commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'

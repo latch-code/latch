@@ -10,7 +10,7 @@ import {
   type SessionConfigOption,
   type SessionPermission,
   type TaskSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { APPROVAL_COPY, highRiskLabel, type Brief } from './securityCopy.ts'
 import type { LatchShell } from './shell.ts'
 import { defineCopy } from './i18n.ts'

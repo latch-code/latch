@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { CustomAgent, HarnessInfo, ModelRef } from '@latch/protocol'
-import { testHarness } from '@latch/testkit'
+import type { CustomAgent, HarnessInfo, ModelRef } from '@latch-code/protocol'
+import { testHarness } from '@latch-code/testkit'
 import { AgentPlans } from '../src/agent-plans.ts'
 
 const PROJECT: ModelRef = { providerId: 'project-service', model: 'project-model' }

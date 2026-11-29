@@ -1,8 +1,8 @@
 import { createRoot } from 'react-dom/client'
-import { AGENT_PRESETS } from '@latch/protocol'
+import { AGENT_PRESETS } from '@latch-code/protocol'
 import { MarkTile } from '../src/components/BrandTile.tsx'
-import '@latch/ui/tokens.css'
-import '@latch/ui/ui.css'
+import '@latch-code/ui/tokens.css'
+import '@latch-code/ui/ui.css'
 import '../src/styles/ui.css'
 
 const marks = [{ id: 'latch', name: 'Latch' }, ...AGENT_PRESETS]

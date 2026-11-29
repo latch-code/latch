@@ -1,4 +1,4 @@
-import { looksSecret } from '@latch/protocol'
+import { looksSecret } from '@latch-code/protocol'
 import { markStorageDevice, storageDeviceCurrent } from './deviceStorageScope.ts'
 
 interface RecentCommand {

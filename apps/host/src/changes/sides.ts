@@ -24,7 +24,7 @@ import {
 } from './diff.ts'
 import type { ObjectStore } from './objects.ts'
 import type { Change, FileState } from './records.ts'
-import type { ChangedFile, ChangeHunk } from '@latch/protocol'
+import type { ChangedFile, ChangeHunk } from '@latch-code/protocol'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 

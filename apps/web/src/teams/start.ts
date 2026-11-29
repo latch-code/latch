@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { TeamAnswer, TeamCreateAnswer, TeamCreateInput, TeamStartInput, TeamSummary } from '@latch/protocol'
+import type { TeamAnswer, TeamCreateAnswer, TeamCreateInput, TeamStartInput, TeamSummary } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
 import { storageGet, storageSet } from '../preferences.ts'

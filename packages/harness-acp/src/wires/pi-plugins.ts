@@ -1,5 +1,5 @@
 import { posix, win32 } from 'node:path'
-import { isHarnessPluginName, MAX_HARNESS_PLUGINS, type HarnessPluginReport } from '@latch/protocol'
+import { isHarnessPluginName, MAX_HARNESS_PLUGINS, type HarnessPluginReport } from '@latch-code/protocol'
 import { isRecord } from './process.ts'
 
 function localPath(value: unknown, paths: typeof posix): value is string {

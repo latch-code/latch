@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { AgentPreset, McpServerView, TaskDetail } from '@latch/protocol'
+import type { AgentPreset, McpServerView, TaskDetail } from '@latch-code/protocol'
 import { COMPUTER_KNOWN_TOOLS, COMPUTER_TOOLS_OFF, type ComputerGuideMode } from '../src/mcp-computer.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

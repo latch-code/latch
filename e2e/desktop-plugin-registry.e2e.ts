@@ -14,11 +14,11 @@ import {
   type PluginPackageBundle,
   type PluginPackageDetail,
   type TaskDetail,
-} from '@latch/protocol'
-import { desktopShellEnvironment } from '@latch/host/desktop-host'
-import { latchEnv } from '@latch/host/env'
-import { writeHostState } from '@latch/host/host-state'
-import { FAKE_ACP_AGENT, officialGithubResponse, serveGitHttp, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
+import { latchEnv } from '@latch-code/host/env'
+import { writeHostState } from '@latch-code/host/host-state'
+import { FAKE_ACP_AGENT, officialGithubResponse, serveGitHttp, type TestDevice } from '@latch-code/testkit'
 import { describe, expect, it, vi } from 'vitest'
 import { jumpToLargestResult, openContextPanel, reviewPlugin, reviewSession, selectFourthRequest } from './helpers/context.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'

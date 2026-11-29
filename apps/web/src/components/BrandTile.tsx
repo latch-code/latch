@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import type { HarnessInfo, ProviderSummary } from '@latch/protocol'
-import { Tile, type IconComponent, type TileSize, type TileState } from '@latch/ui'
+import type { HarnessInfo, ProviderSummary } from '@latch-code/protocol'
+import { Tile, type IconComponent, type TileSize, type TileState } from '@latch-code/ui'
 import { harnessArt, modelArt, providerArt, type BrandArt } from '../brands.ts'
 import { BrandMark } from './ui.tsx'
 

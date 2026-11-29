@@ -11,8 +11,8 @@ import {
   type DiscardPreview,
   type TaskDetail,
   type TurnChanges,
-} from '@latch/protocol'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const SLOW = { timeout: 30_000 }

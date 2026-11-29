@@ -1,4 +1,4 @@
-import { CONTEXT_WINDOW_CATEGORY_IDS, type ContextWindowBreakdown, type ContextWindowCategory } from '@latch/protocol'
+import { CONTEXT_WINDOW_CATEGORY_IDS, type ContextWindowBreakdown, type ContextWindowCategory } from '@latch-code/protocol'
 import { z } from 'zod'
 
 const tokenCount = z.number().int().nonnegative()

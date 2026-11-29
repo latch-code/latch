@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { AGENT_FILE_BYTES, type AgentExportPreview, type AgentFile, type AgentImportPreview, type AgentMemory } from '@latch/protocol'
+import { AGENT_FILE_BYTES, type AgentExportPreview, type AgentFile, type AgentImportPreview, type AgentMemory } from '@latch-code/protocol'
 import { AgentExport, AgentImport, ExportPreview, ImportPreview } from '../src/agents/AgentTransfer.tsx'
 import { MemoryTab } from '../src/agents/Memory.tsx'
 import { exportFileName, readAgentFileText } from '../src/agents/transfer.ts'

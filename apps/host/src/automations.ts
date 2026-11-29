@@ -20,10 +20,10 @@ import type {
   ScheduleResultOutcome,
   TaskDetail,
   TaskMode,
-} from '@latch/protocol'
-import { GENERAL_AGENT_ID, MODEL_EFFORT } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex, type AtomicWriteFs } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { GENERAL_AGENT_ID, MODEL_EFFORT } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
 import type { AuditLog } from './audit.ts'
 import { CUSTOM_AGENT_ID, type AgentActor } from './custom-agents.ts'

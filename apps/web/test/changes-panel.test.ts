@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ChangedFile, ChangeList, TurnChanges } from '@latch/protocol'
+import type { ChangedFile, ChangeList, TurnChanges } from '@latch-code/protocol'
 import {
   baseLabel,
   canUndoFile,

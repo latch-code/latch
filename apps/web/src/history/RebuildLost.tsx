@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 
-import type { HistoryImportResult, HostCatalog, TaskSummary } from '@latch/protocol'
-import { Button, Icon, Modal, ModalHeader, HistoryGlyph } from '@latch/ui'
+import type { HistoryImportResult, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import { Button, Icon, Modal, ModalHeader, HistoryGlyph } from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { TargetChoice } from './HistoryImport.tsx'

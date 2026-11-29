@@ -315,7 +315,7 @@ describe('terminal text for 加入对话', () => {
 
     it('stays false for ordinary output', () => {
       const ordinary = [
-        '$ pnpm test --project @latch/host',
+        '$ pnpm test --project @latch-code/host',
         'task-management-system risk-free',
         'da39a3ee5e6b4b0d3255bfef95601890afd80709',
         '123e4567-e89b-12d3-a456-426614174000',

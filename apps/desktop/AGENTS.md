@@ -1,4 +1,4 @@
-# @latch/desktop
+# @latch-code/desktop
 
 | 路径 | 职责 |
 | --- | --- |
@@ -6,7 +6,7 @@
 | `src/proxy.cjs`、`credentials.cjs`、`host.cjs`、`preload.cjs` | host.sock 转发并附凭据；设备密钥；host.json 核对；`latchShell` |
 | `src/folders.cjs`、`files.cjs`、`editors.cjs`、`lifecycle.cjs` | 目录面板；`latchShell.files`、`editors`；Host 重启、防睡、登录项与睡眠报告 |
 
-electron-main：CommonJS，禁 TS；只依赖 `@latch/protocol`。
+electron-main：CommonJS，禁 TS；只依赖 `@latch-code/protocol`。
 
 - 应用页无网络与凭据。顶层 `latch:`，固定文档用无凭据的 `latch-frame:`。仅本来源顶层可 `clipboard-sanitized-write`（`h-` 页需 5 秒内真实手势）；`execCommand` 复制不经权限。
 - 每个 webContents 加载前禁用非代理 WebRTC UDP；应用 session 用实际监听的回环黑洞代理并关隐式回环绕过。HTML 脚本开关只由有此二限的壳声明。

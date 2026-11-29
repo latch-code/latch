@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Approval, DriverTaskDetail } from '@latch/protocol'
+import type { Approval, DriverTaskDetail } from '@latch-code/protocol'
 
 /** The replay agent; run it as `process.execPath` with this argument and `replayEnv`. */
 export const REPLAY_AGENT: string = fileURLToPath(new URL('../fixtures/replay-agent.mjs', import.meta.url))

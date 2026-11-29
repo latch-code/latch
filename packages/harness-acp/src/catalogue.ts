@@ -1,5 +1,5 @@
 /** What an agent offered at the start of its sessions, kept per definition so a draft can choose before it starts one. */
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import {
   LADDER_MODE,
   type CatalogueRead,
@@ -8,7 +8,7 @@ import {
   type ModelWire,
   type ServiceModelOptions,
   type SessionConfigOption,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { clip } from './mapping.ts'
 import type { HarnessProfile } from './profiles/index.ts'
 import type { AcpCatalogue, AcpServiceOptions, StartChoice } from './store.ts'

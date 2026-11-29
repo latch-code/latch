@@ -8,7 +8,7 @@ import {
   type ShortcutsDocument,
   type ShortcutsReceipt,
   type ShortcutsState,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, MessageError, newRequestId } from './api.ts'
 import { currentShell } from './shell.ts'
 import { defineCopy } from './i18n.ts'

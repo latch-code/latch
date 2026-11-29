@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { TERMINALS_PER_SESSION } from '@latch/protocol'
+import { TERMINALS_PER_SESSION } from '@latch-code/protocol'
 import { atPrompt, fillTab, pasteData } from './fill.ts'
 import { terminalFills, useFillAsk, type FillAsk } from './fills.ts'
 import type { TerminalTab } from './model.ts'

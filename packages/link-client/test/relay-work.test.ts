@@ -1,6 +1,6 @@
 import { scryptSync } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { encodeMessage, registrationWorkInput, routeId, workDigestMeetsBits, type RelayMessage } from '@latch/link-wire'
+import { encodeMessage, registrationWorkInput, routeId, workDigestMeetsBits, type RelayMessage } from '@latch-code/link-wire'
 import { RelayControl } from '../src/relay-control.ts'
 import { nodeCrypto } from '../src/crypto.ts'
 import * as registrationWork from '../src/registration-work.ts'

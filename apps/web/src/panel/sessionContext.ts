@@ -12,7 +12,7 @@ import {
   type RequestContextToolContribution,
   type SessionContext,
   type TaskDetail,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { countContextTools } from './contextToolStats.ts'
 
 // Provider, MCP, plugin and ACP names can contain private data even when they look like identifiers.

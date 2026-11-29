@@ -1,4 +1,4 @@
-import type { HostView } from '@latch/protocol'
+import type { HostView } from '@latch-code/protocol'
 import type { DeviceAccess } from './permissions.ts'
 
 export interface ProviderAbilities {

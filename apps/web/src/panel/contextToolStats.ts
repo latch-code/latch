@@ -1,4 +1,4 @@
-import type { ContextPanelToolCount, Message, SessionContext } from '@latch/protocol'
+import type { ContextPanelToolCount, Message, SessionContext } from '@latch-code/protocol'
 import { shownToolState, toolDuration } from '../conversation.ts'
 
 export function countContextTools(messages: readonly Message[], nameOf: (message: Message) => string): SessionContext['tools'] {

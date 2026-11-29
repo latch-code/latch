@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process'
 import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import type {
   GitAbortResult,
   GitCheckLog,
@@ -33,8 +33,8 @@ import type {
   GitPrState,
   GitPushResult,
   GitStageResult,
-} from '@latch/protocol'
-import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import type { RESULT_CODES } from './audit-actions/git.ts'
 import { readGitLayout, type GitLayout } from './branch-reader.ts'
 import { BranchListError, listBranches, listableBranch } from './branch-list.ts'

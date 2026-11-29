@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { escapeSecurityText } from '@latch/protocol'
-import { Button, InlineNotice, Modal, ModalHeader } from '@latch/ui'
+import { escapeSecurityText } from '@latch-code/protocol'
+import { Button, InlineNotice, Modal, ModalHeader } from '@latch-code/ui'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { defineCopy } from '../core/i18n.ts'
 

@@ -1,4 +1,4 @@
-import { PLUGIN_MARKETPLACE_PAGE, type CurrentDevice, type HostCatalog } from '@latch/protocol'
+import { PLUGIN_MARKETPLACE_PAGE, type CurrentDevice, type HostCatalog } from '@latch-code/protocol'
 
 export type MarketplaceTab = 'bundled' | 'installed' | 'add'
 

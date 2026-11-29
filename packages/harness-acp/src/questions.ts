@@ -4,7 +4,7 @@
  * here is untrusted and parsed tolerantly; a shape Latch cannot show is not asked.
  */
 import { z } from 'zod'
-import type { AgentQuestion, QuestionResult } from '@latch/protocol'
+import type { AgentQuestion, QuestionResult } from '@latch-code/protocol'
 
 export const ELICITATION_METHOD = 'elicitation/create'
 export const CURSOR_QUESTION_METHOD = 'cursor/ask_question'

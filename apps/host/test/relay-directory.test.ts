@@ -3,14 +3,14 @@ import { chmod, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { nodeCrypto, verifyAddressBook } from '@latch/link-client'
+import { nodeCrypto, verifyAddressBook } from '@latch-code/link-client'
 import {
   encodeRelayAuthority,
   encodeRelayDirectory,
   encodeSignedRelayDirectory,
   relayAuthorityInput,
   relayDirectoryInput,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { RelayProfiles } from '../src/relay/profiles.ts'
 import { HostRelayDirectory } from '../src/relay/directory.ts'
 import { HostAddressBooks } from '../src/relay/address-book.ts'
@@ -19,8 +19,8 @@ import type { FetchLike } from '../src/egress.ts'
 import { startTestHost } from './helpers/host.ts'
 
 const failedStorage = vi.hoisted(() => ({ beforeCommit: false }))
-vi.mock('@latch/core/node-kit', async original => {
-  const actual = await original<typeof import('@latch/core/node-kit')>()
+vi.mock('@latch-code/core/node-kit', async original => {
+  const actual = await original<typeof import('@latch-code/core/node-kit')>()
   return {
     ...actual,
     async writeFileAtomic(path: string, data: string, options?: Parameters<typeof actual.writeFileAtomic>[2]) {

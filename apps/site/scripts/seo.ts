@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkSeo } from './seo-check.ts'
 
-/** `pnpm --filter @latch/site check:seo [dist directory]`: the SEO and link checks over a built site; exits 1 on any problem. */
+/** `pnpm --filter @latch-code/site check:seo [dist directory]`: the SEO and link checks over a built site; exits 1 on any problem. */
 const dist = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL('../dist', import.meta.url))
 const { pages, problems } = checkSeo(dist)
 for (const page of pages)

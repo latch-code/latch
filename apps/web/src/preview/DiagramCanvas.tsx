@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Button } from '@latch/ui'
+import { Button } from '@latch-code/ui'
 import { fitScale, type Room } from '../components/pictureViewer.ts'
 import { defineCopy } from '../core/i18n.ts'
 

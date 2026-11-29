@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS, KEY_CODES, MENU_RESERVED, SYSTEM_RESERVED } from '@latch/protocol'
+import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS, KEY_CODES, MENU_RESERVED, SYSTEM_RESERVED } from '@latch-code/protocol'
 
 const require = createRequire(import.meta.url)
 type Accelerators = { code: string | null; agents: string | null; pastePlainTextConflict?: true }

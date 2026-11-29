@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { latchCodeRoot } from '../src/paths.ts'
 import { desktopLaunchOptions, ensureDesktopHost } from './desktop-host.ts'
 import { readCodeBuild } from '../src/ui-build.ts'
-import { redactKnownSecrets } from '@latch/core/node-kit'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 
 // A fixed package entry, called by Electron through the native system-Node launcher.
 try {

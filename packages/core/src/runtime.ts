@@ -33,7 +33,7 @@ import {
   TEAM_NOTE_GUIDE,
   TEAM_NOTE_TOOL,
   WORK_PROPOSAL_LIMITS,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type {
   AttachmentRef,
   Approval,
@@ -55,7 +55,7 @@ import type {
   ToolDecision,
   ToolDetail,
   UnknownResult,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   AppError,
   type FileTrackingInput,
@@ -90,7 +90,7 @@ import {
   type WorkTodoProposal,
   type HarnessTurnRecord,
   type HarnessHostOptions,
-} from '@latch/sdk'
+} from '@latch-code/sdk'
 import { errorCodeOf, HOST_STOPPED, interruptedNote, runEndRecord } from './run-end.ts'
 import { isoTime, ReasoningTimer, RunClock } from './node-kit/timing.ts'
 import { redactKnownSecrets } from './node-kit/redact.ts'

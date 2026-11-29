@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { HarnessInfo } from '@latch/protocol'
+import type { HarnessInfo } from '@latch-code/protocol'
 import { bypassesComputer } from '../src/conversation/computerBypass.ts'
 import { computerHarnesses, computerToolSections, computerVersion, defaultsNote } from '../src/settings/computerTools.ts'
 

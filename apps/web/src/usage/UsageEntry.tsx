@@ -1,6 +1,6 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { ChartNoAxesColumn } from 'lucide-react'
-import { IconButton } from '@latch/ui'
+import { IconButton } from '@latch-code/ui'
 import { currentShell } from '../core/shell.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { openUsage, useUsageRequest } from './surface.ts'

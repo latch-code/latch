@@ -9,7 +9,7 @@ import type { MenuSection } from '../components/overlays.tsx'
 import { AttachmentButton, AttachmentDrafts, pasteAttachments, dropAttachments } from './AttachmentDrafts.tsx'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AtSign, ListPlus, Slash } from 'lucide-react'
-import type { PromptTemplate, SessionCommand, SessionSkill } from '@latch/protocol'
+import type { PromptTemplate, SessionCommand, SessionSkill } from '@latch-code/protocol'
 import type { PendingSubmission } from '../core/api.ts'
 import type { FollowUpDefault, SendKey } from '../preferences.ts'
 import { clientKind, useShortcutBindings } from '../core/shortcutBindings.ts'
@@ -40,7 +40,7 @@ import {
   Kbd,
   Menu,
   type MenuTriggerProps,
-} from '@latch/ui'
+} from '@latch-code/ui'
 
 const COPY = defineCopy(
   {

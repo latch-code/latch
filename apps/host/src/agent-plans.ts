@@ -11,10 +11,10 @@ import type {
   PluginInfo,
   SkillInfo,
   TaskSummary,
-} from '@latch/protocol'
-import { canPropose, GENERAL_AGENT_ID } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { canPropose, GENERAL_AGENT_ID } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { agentContext, assertAgentWorksHere, generalFacts, type AgentSessionSelection, type CustomAgents } from './custom-agents.ts'
 import type { AutomationPlan } from './automations.ts'
 
@@ -290,4 +290,4 @@ export class AgentPlans {
   }
 }
 
-export { canPropose } from '@latch/protocol'
+export { canPropose } from '@latch-code/protocol'

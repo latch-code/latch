@@ -6,7 +6,7 @@ import {
   type TaskSummary,
   type WorkbenchDelivery,
   type WorkbenchDeliveryEntry,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, errorMessage } from '../core/api.ts'
 import { describeFailure } from '../core/securityCopy.ts'
 import { spaceOf } from '../sessions.ts'
@@ -38,7 +38,7 @@ const COPY = defineCopy(
   },
 )
 
-export type { WorkbenchDeliveryEntry } from '@latch/protocol'
+export type { WorkbenchDeliveryEntry } from '@latch-code/protocol'
 const EMPTY_ENTRIES: ReadonlyMap<string, WorkbenchDeliveryEntry> = new Map()
 
 export interface DeliveryRead {

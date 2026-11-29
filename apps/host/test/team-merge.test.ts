@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { TEAM_LIMITS, TEAM_RETURN_CHECK, type TaskSummary } from '@latch/protocol'
+import { TEAM_LIMITS, TEAM_RETURN_CHECK, type TaskSummary } from '@latch-code/protocol'
 import { createTeamMerge, MERGE_WAIT_MS, mergeFor, mergeFresh } from '../src/routes/team-merge.ts'
 import { STUCK_QUIET_MS, stuckOf, teamReturnText, teamSummary, type TeamMemberRecord, type TeamRecord } from '../src/teams.ts'
 import type { BranchConflicts } from '../src/worktrees.ts'

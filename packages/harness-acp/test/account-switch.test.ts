@@ -5,9 +5,9 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { DriverTaskDetail } from '@latch/protocol'
-import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin, HarnessTurnRecord } from '@latch/sdk'
-import { FAKE_CODEX_APP_SERVER } from '@latch/testkit'
+import type { DriverTaskDetail } from '@latch-code/protocol'
+import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin, HarnessTurnRecord } from '@latch-code/sdk'
+import { FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import {
   createAcpAgentPlugin,
   forgetCommandLookups,

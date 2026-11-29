@@ -26,7 +26,7 @@ import {
   Modal,
   Toast,
   type MenuItem,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { pictureBlob, pngBlob } from '../preview/fileImages.ts'
 import {

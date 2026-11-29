@@ -17,7 +17,7 @@ import {
   MoreGlyph,
   InfoGlyph,
   LockGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import type { Brief } from '../core/securityCopy.ts'
 import { SETTINGS_COPY } from './settings.copy.ts'
 

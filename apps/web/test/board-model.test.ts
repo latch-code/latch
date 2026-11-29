@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Approval, AppSnapshot, BoardPlace, TaskSummary, WorkItemPlace, WorkItemSummary, WorkspaceInfo } from '@latch/protocol'
+import type { Approval, AppSnapshot, BoardPlace, TaskSummary, WorkItemPlace, WorkItemSummary, WorkspaceInfo } from '@latch-code/protocol'
 import {
   boardColumns,
   filterOptions,

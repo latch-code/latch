@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { TaskSummary } from '@latch/protocol'
+import type { TaskSummary } from '@latch-code/protocol'
 import { textMatches, type TextMatch } from '../textSearch.ts'
 import { defineCopy } from '../core/i18n.ts'
 

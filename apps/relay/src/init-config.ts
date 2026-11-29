@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { isAbsolute } from 'node:path'
-import { isRelayEndpoint } from '@latch/link-wire'
+import { isRelayEndpoint } from '@latch-code/link-wire'
 import type { AcmeConfig } from './acme.ts'
 
 export type PublicInit =

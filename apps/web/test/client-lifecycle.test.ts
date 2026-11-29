@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HostStateEvent } from '@latch/protocol'
+import type { HostStateEvent } from '@latch-code/protocol'
 import { ApiError } from '../src/core/api.ts'
 import { connectEventStream } from '../src/core/eventStream.ts'
 import {

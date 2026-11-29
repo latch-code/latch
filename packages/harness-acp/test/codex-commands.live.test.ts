@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { startFakeModels } from '@latch/testkit'
+import { startFakeModels } from '@latch-code/testkit'
 import { CodexWire } from '../src/wires/codex.ts'
 
 const binary = process.env.LATCH_CODEX_GATEWAY_BINARY

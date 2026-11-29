@@ -1,4 +1,4 @@
-import type { HarnessPlugin, ToolDefinition, ToolResult } from '@latch/sdk'
+import type { HarnessPlugin, ToolDefinition, ToolResult } from '@latch-code/sdk'
 import { BrowserLabels } from './labels.ts'
 
 /** The tools' names, as the Host's broker and classifier know them. */

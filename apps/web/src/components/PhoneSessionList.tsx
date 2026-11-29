@@ -3,7 +3,7 @@ import { originTitle } from '../plugin-pages/model.ts'
 import { ProjectGroupHeading, type ProjectNavigationActions } from './ProjectNavigation.tsx'
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { FolderGit2, Store } from 'lucide-react'
-import { escapeSecurityText, type AppSnapshot, type TaskSummary } from '@latch/protocol'
+import { escapeSecurityText, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
 import { deviceAccess } from '../core/permissions.ts'
 import { useLocale } from '../core/i18n.ts'
 import { computerName } from '../core/securityCopy.ts'
@@ -47,7 +47,7 @@ import {
   PinGlyph,
   PlusGlyph,
   NewSessionGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 
 /** How long a finger rests on a row before its menu opens, and how far it may wander meanwhile. */
 const HOLD_MS = 500

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 
 import { promptInputOf } from './PromptEditor.tsx'
-import type { Approval, ApprovalOption, FileDiff, Message } from '@latch/protocol'
+import type { Approval, ApprovalOption, FileDiff, Message } from '@latch-code/protocol'
 import {
   Button,
   ChevronLeftGlyph,
@@ -21,7 +21,7 @@ import {
   type MenuTriggerProps,
   WaitingGlyph,
   WarningGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { ClipboardList } from 'lucide-react'
 import remarkGfm from 'remark-gfm'
 import { useViewport } from '../breakpoints.ts'

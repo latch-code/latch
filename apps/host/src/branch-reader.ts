@@ -1,8 +1,8 @@
 import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { escapeSecurityText, type TaskSummary } from '@latch/protocol'
-import { redactKnownSecrets } from '@latch/core/node-kit'
+import { escapeSecurityText, type TaskSummary } from '@latch-code/protocol'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 const same = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino

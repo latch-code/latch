@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { scryptSync } from 'node:crypto'
 import { expect, it } from 'vitest'
-import { unhex, registrationWorkInput, REGISTRATION_WORK, workDigestMeetsBits } from '@latch/link-wire'
+import { unhex, registrationWorkInput, REGISTRATION_WORK, workDigestMeetsBits } from '@latch-code/link-wire'
 import { solveRegistrationWork } from '../src/registration-work.ts'
 async function fixture() {
   const vectors = JSON.parse(await readFile(new URL('../../testkit/vectors/link-v1.json', import.meta.url), 'utf8')) as {

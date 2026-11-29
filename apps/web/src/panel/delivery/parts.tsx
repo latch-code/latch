@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Hint, ICON_STROKE, type IconComponent } from '@latch/ui'
+import { Hint, ICON_STROKE, type IconComponent } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 
 /**

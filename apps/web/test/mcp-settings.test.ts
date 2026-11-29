@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { isUnpinnedRunner, type AppSnapshot, type HarnessInfo, type McpHttpServerView, type McpServerView } from '@latch/protocol'
+import { isUnpinnedRunner, type AppSnapshot, type HarnessInfo, type McpHttpServerView, type McpServerView } from '@latch-code/protocol'
 import { agentServers, harnessNote } from '../src/agents/McpSection.tsx'
 import { detailsLeftOut } from '../src/components/InlineConfirm.tsx'
 import { MCP_LOGIN_FAILURE_TEXT, McpStatusWord, computerWord, mcpStatus, remoteUrl, scopeText } from '../src/settings/McpSettings.tsx'

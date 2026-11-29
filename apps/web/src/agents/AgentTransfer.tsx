@@ -6,8 +6,8 @@ import {
   type AgentImportPreview,
   type AgentImportResult,
   type CustomAgent,
-} from '@latch/protocol'
-import { Button, DownloadGlyph, Hint, InlineNotice, Loading, StatusWord } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, DownloadGlyph, Hint, InlineNotice, Loading, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { api, ApiError } from '../core/api.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'

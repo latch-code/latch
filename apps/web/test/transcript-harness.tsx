@@ -1,6 +1,6 @@
 import { useState, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { TaskDetail } from '@latch/protocol'
+import type { TaskDetail } from '@latch-code/protocol'
 import { FindBar } from '../src/components/FindBar.tsx'
 import { ConversationRail } from '../src/components/ConversationRail.tsx'
 import { isLive, liveMessageId } from '../src/conversation.ts'

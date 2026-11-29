@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
-import { noteLinesLabel, type ReviewNote } from '@latch/protocol'
-import { Button, Hint, IconButton, StatusWord, CheckGlyph, AlertGlyph, MessageGlyph, CloseGlyph } from '@latch/ui'
+import { noteLinesLabel, type ReviewNote } from '@latch-code/protocol'
+import { Button, Hint, IconButton, StatusWord, CheckGlyph, AlertGlyph, MessageGlyph, CloseGlyph } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { NOTE_STATUS_LABEL } from './notes.ts'
 import type { ReviewNoteActions } from './useReviewNotes.ts'

@@ -8,8 +8,8 @@
 // and any other absolute path as a placeholder. Never prompts, transcripts, file contents,
 // memories, device names or anything from auth/ or providers.json: the bundle is built from an explicit list of fields.
 import { arch, platform, release } from 'node:os'
-import { redactKnownSecrets } from '@latch/core/node-kit'
-import { AGENT_PRESETS, type HarnessInfo, type ListenerClass, type PluginInfo } from '@latch/protocol'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { AGENT_PRESETS, type HarnessInfo, type ListenerClass, type PluginInfo } from '@latch-code/protocol'
 import type { Policy } from './policy.ts'
 
 /** Events kept for the bundle, and failures kept apart so a busy run does not push them out. */

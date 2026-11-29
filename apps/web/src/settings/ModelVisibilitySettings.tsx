@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import type { HostCatalog } from '@latch/protocol'
-import { SearchField, SwitchRow } from '@latch/ui'
+import type { HostCatalog } from '@latch-code/protocol'
+import { SearchField, SwitchRow } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { ProviderTile } from '../components/BrandTile.tsx'
 import { fuzzyModelMatch, hideModel, modelKey, useModelPreferences } from '../modelPreferences.ts'

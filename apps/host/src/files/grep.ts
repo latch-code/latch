@@ -4,8 +4,8 @@
 // matches the query as literal text. The query is never a pattern, an option or a program argument, and nothing of it
 // or of the results is logged or audited.
 import { realpath, stat } from 'node:fs/promises'
-import { containsSecret } from '@latch/core/node-kit'
-import { AppError } from '@latch/sdk'
+import { containsSecret } from '@latch-code/core/node-kit'
+import { AppError } from '@latch-code/sdk'
 import { openContent } from './read.ts'
 import { resolveRecorded, type FileRoot, type ProtectedPaths, type ResolvedFile, type ResolveOptions } from './resolve.ts'
 import { freshBudget, walk, type Unchecked } from './search.ts'

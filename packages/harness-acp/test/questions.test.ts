@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import type { QuestionResult } from '@latch/protocol'
+import type { QuestionResult } from '@latch-code/protocol'
 import { cursorAsk, elicitationAsk } from '../src/questions.ts'
 
 const result = (answers: QuestionResult['answers']): QuestionResult => ({ kind: 'latch.question-result', requestId: 'r', answers })

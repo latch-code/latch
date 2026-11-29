@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { expect, it, vi } from 'vitest'
-import type { AppSnapshot, TaskDetail } from '@latch/protocol'
+import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 
 const binary = process.env.LATCH_CODEX_QUOTA_BINARY

@@ -3,9 +3,9 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentRecord, AgentSettings, HarnessInfo } from '@latch/protocol'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
-import { createAcpAgentPlugin, forgetCommandLookups } from '@latch/harness-acp'
+import type { AgentRecord, AgentSettings, HarnessInfo } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { createAcpAgentPlugin, forgetCommandLookups } from '@latch-code/harness-acp'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { resolveAccountDirectory } from '../src/harness-account.ts'
 

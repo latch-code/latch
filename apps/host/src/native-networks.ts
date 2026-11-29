@@ -2,9 +2,9 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
-import { parseIp, subnetBytes } from '@latch/link-wire'
+import { AppError } from '@latch-code/sdk'
+import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
+import { parseIp, subnetBytes } from '@latch-code/link-wire'
 import type { NativeNetworkInterface } from './native-network-backend.ts'
 
 const schema = z.strictObject({ version: z.literal(1), hashes: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).max(32) })

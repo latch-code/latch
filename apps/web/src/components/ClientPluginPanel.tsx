@@ -13,8 +13,8 @@ import {
   StatusPill,
   TextAreaField,
   TextField,
-} from '@latch/ui'
-import type { ContextPanelProps, SessionPanelProps, TaskDetail, TaskSummary, UiPanelInfo } from '@latch/protocol'
+} from '@latch-code/ui'
+import type { ContextPanelProps, SessionPanelProps, TaskDetail, TaskSummary, UiPanelInfo } from '@latch-code/protocol'
 import { api, MessageError } from '../core/api.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useSessionContext } from '../panel/sessionContext.ts'
@@ -40,7 +40,7 @@ const COPY = defineCopy(
 
 const ui = { Button, Checkbox, TextField, TextAreaField, InlineNotice, StatusPill, Loading }
 const contextUi = { ...ui, IconButton, BarChart, LineChart, ShareBar, Meter }
-// The author types that @latch/plugin-sdk ships: rendering through them checks that the real React instance and controls
+// The author types that @latch-code/plugin-sdk ships: rendering through them checks that the real React instance and controls
 // still fit what authors were promised.
 type ContextProps = ContextPanelProps
 type Panel = (props: SessionPanelProps | ContextProps) => ReactNode

@@ -9,8 +9,8 @@ import {
   type TeamNote,
   type TeamState,
   type TeamSummary,
-} from '@latch/protocol'
-import { Button, IconButton, Menu, MoreGlyph, PlusGlyph, StatusWord, Tooltip } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, IconButton, Menu, MoreGlyph, PlusGlyph, StatusWord, Tooltip } from '@latch-code/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { ApprovalDrawer, type ApprovalDrawerProps, type ApprovalStatus } from '../composer/ApprovalDrawer.tsx'

@@ -3,7 +3,7 @@
  * the same option IDs and values, so a draft's pick applies to the session that follows.
  */
 import { z } from 'zod'
-import { escapeSecurityText, type HarnessMcpServer, type SessionConfigOption } from '@latch/protocol'
+import { escapeSecurityText, type HarnessMcpServer, type SessionConfigOption } from '@latch-code/protocol'
 import { AcpWire } from './wires/acp.ts'
 import { codexHooks, type CodexHooks } from './wires/codex-hooks.ts'
 import { clip } from './mapping.ts'

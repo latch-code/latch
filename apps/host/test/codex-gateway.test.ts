@@ -3,8 +3,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { ownChoice, serviceChoice, type HarnessInfo, type ProviderSettings, type TaskDetail } from '@latch/protocol'
-import { FAKE_CODEX_APP_SERVER, startFakeModels } from '@latch/testkit'
+import { ownChoice, serviceChoice, type HarnessInfo, type ProviderSettings, type TaskDetail } from '@latch-code/protocol'
+import { FAKE_CODEX_APP_SERVER, startFakeModels } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 it.each(['openai-responses', 'openai-compatible'] as const)(

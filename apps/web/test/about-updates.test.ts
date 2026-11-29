@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot } from '@latch/protocol'
+import type { AppSnapshot } from '@latch-code/protocol'
 import type { UpdateView } from '../src/core/shell.ts'
 import { AboutSettings, UpdateArea, type UpdateActions } from '../src/settings/AboutSettings.tsx'
 

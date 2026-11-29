@@ -6,7 +6,7 @@ export {
   ActionMenu as Menu,
   ActionSheet,
   type ActionMenuSection as MenuSection,
-} from '@latch/ui'
+} from '@latch-code/ui'
 
 /** Only a scroll of a container holding the trigger moves a menu's anchor. */
 export function scrollMovesAnchor(target: EventTarget | null, anchor: Node | null): boolean {

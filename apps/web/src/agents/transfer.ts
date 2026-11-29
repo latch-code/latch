@@ -1,4 +1,4 @@
-import { AGENT_FILE_BYTES, type AgentFileMemory } from '@latch/protocol'
+import { AGENT_FILE_BYTES, type AgentFileMemory } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(

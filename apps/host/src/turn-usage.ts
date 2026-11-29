@@ -6,8 +6,8 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { COST_CURRENCIES } from '@latch/protocol'
-import type { HarnessTurnRecord } from '@latch/sdk'
+import { COST_CURRENCIES } from '@latch-code/protocol'
+import type { HarnessTurnRecord } from '@latch-code/sdk'
 import { appendLine, closeLastLine, DAY_MS, monthOf, pruneMonths, readMonths } from './usage-log.ts'
 import { ledgerName, MAX_REPORTED_COST, reportedTokens } from './model-usage.ts'
 

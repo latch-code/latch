@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { SLASH_MATCH_VECTORS_FILE } from '@latch/testkit'
+import { SLASH_MATCH_VECTORS_FILE } from '@latch-code/testkit'
 import { matchSlash, pinyinInitials, slashToken } from '../src/composer/slash-match.ts'
 import { latchActionOf } from '../src/composer/latchActions.ts'
 

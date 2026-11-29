@@ -1,4 +1,4 @@
-import type { ContextPanelToolCount, SessionContext } from '@latch/protocol'
+import type { ContextPanelToolCount, SessionContext } from '@latch-code/protocol'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { formatDuration } from '../format.ts'
 

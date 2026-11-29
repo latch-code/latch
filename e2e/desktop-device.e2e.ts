@@ -8,13 +8,20 @@ import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { writeHostState } from '@latch/host/host-state'
-import { desktopShellEnvironment } from '@latch/host/desktop-host'
-import { latchEnv } from '@latch/host/env'
-import { attachSimulatorHelper } from '@latch/host/simulator-live'
-import { spawnSimctl, xcrunDevicectl, xcrunSimctl, type SimctlChild, type SimctlRunner, type SimctlSpawner } from '@latch/host/simulators'
-import type { McpServerView } from '@latch/protocol'
-import { FAKE_ACP_AGENT, fakeIdbCompanion, fakeSimulatorLive } from '@latch/testkit'
+import { writeHostState } from '@latch-code/host/host-state'
+import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
+import { latchEnv } from '@latch-code/host/env'
+import { attachSimulatorHelper } from '@latch-code/host/simulator-live'
+import {
+  spawnSimctl,
+  xcrunDevicectl,
+  xcrunSimctl,
+  type SimctlChild,
+  type SimctlRunner,
+  type SimctlSpawner,
+} from '@latch-code/host/simulators'
+import type { McpServerView } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, fakeIdbCompanion, fakeSimulatorLive } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { closeSettings, noHorizontalOverflow, openSection, openSession, openSettings } from './helpers/layout.ts'

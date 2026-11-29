@@ -5,8 +5,8 @@ import {
   type PluginPackageFindingKind,
   type PluginPackageReview,
   type PluginPackageReviewSource,
-} from '@latch/protocol'
-import { canonicalJson, containsSecret, maskKnownSecrets, redactKnownSecrets } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { canonicalJson, containsSecret, maskKnownSecrets, redactKnownSecrets } from '@latch-code/core/node-kit'
 import { capabilitySet, withinApproved } from './app-capabilities.ts'
 import { diffLines, splitText, toHunks } from './changes/diff.ts'
 import type { PluginAssetRecord } from './plugin-assets.ts'

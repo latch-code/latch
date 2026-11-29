@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { MessageSquareQuote, TextQuote } from 'lucide-react'
-import { readsProjectFiles, type Handoff, type HandoffCreate, type HandoffList, type HostCatalog, type Message } from '@latch/protocol'
+import { readsProjectFiles, type Handoff, type HandoffCreate, type HandoffList, type HostCatalog, type Message } from '@latch-code/protocol'
 import {
   Button,
   Hint,
@@ -19,7 +19,7 @@ import {
   PlusGlyph,
   CloseGlyph,
   ChevronRightGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, newRequestId } from '../core/api.ts'
 import { DraftHarnessControl } from '../composer/ModelControl.tsx'
 import { FolderControl, HEAD_START } from '../composer/FolderControl.tsx'

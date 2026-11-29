@@ -4,9 +4,9 @@
 // the tab list the phone shows.
 import type { IncomingMessage } from 'node:http'
 import { z } from 'zod'
-import type { TaskDetail } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import type { TaskDetail } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { localOnly } from '../access.ts'
 import type { BrowserBroker } from '../browser-broker.ts'
 import { KIB, json, jsonBody, safeDecode } from '../http-util.ts'

@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { ChangeList, ChangeReceipt, Message, TurnChanges } from '@latch/protocol'
-import { Button, Collapse, Hint, ICON_STROKE, WarningGlyph, UndoGlyph } from '@latch/ui'
+import type { ChangeList, ChangeReceipt, Message, TurnChanges } from '@latch-code/protocol'
+import { Button, Collapse, Hint, ICON_STROKE, WarningGlyph, UndoGlyph } from '@latch-code/ui'
 import { FileListToggle, OutputNotes, ProducedFiles } from '../components/FileOutputs.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { Turn } from '../conversation.ts'

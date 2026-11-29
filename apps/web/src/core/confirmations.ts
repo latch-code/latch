@@ -1,5 +1,5 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react'
-import type { BlockingTask, ConfirmationTicket, PresenceAction } from '@latch/protocol'
+import type { BlockingTask, ConfirmationTicket, PresenceAction } from '@latch-code/protocol'
 import { api as defaultApi, ApiError, ClientError, type ApiOptions } from './api.ts'
 import { blockedDetail } from './blocking.ts'
 import { CONFIRMATION_RESULT_TEXT, describeFailure } from './securityCopy.ts'

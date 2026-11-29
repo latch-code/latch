@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { TextCursorInput } from 'lucide-react'
-import type { CatalogueRead, HarnessInfo } from '@latch/protocol'
+import type { CatalogueRead, HarnessInfo } from '@latch-code/protocol'
 import {
   Button,
   Tooltip,
@@ -14,7 +14,7 @@ import {
   ChevronLeftGlyph,
   RefreshGlyph,
   CloseGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, errorMessage, inlineError } from '../core/api.ts'
 import { saveOfferedPreset } from '../core/offeredHarness.ts'
 import type { DeviceAccess } from '../core/permissions.ts'

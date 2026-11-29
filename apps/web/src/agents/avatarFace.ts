@@ -1,4 +1,4 @@
-import type { AgentAvatar, AgentBracket, AgentEyes, AgentHue } from '@latch/protocol'
+import type { AgentAvatar, AgentBracket, AgentEyes, AgentHue } from '@latch-code/protocol'
 import { defineCopy, listText } from '../core/i18n.ts'
 
 /**

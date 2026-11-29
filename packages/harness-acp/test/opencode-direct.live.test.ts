@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { startFakeModels } from '@latch/testkit'
+import { startFakeModels } from '@latch-code/testkit'
 import { execFileSync } from 'node:child_process'
 import { clientCapabilities, PERMISSION_FACTS, RELEASE_CLAIM } from '../src/protocol.ts'
 import { opencodeProfile } from '../src/profiles/opencode.ts'

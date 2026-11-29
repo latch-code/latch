@@ -23,17 +23,17 @@ import {
   type ListenerClass,
   type NativePairingStatus,
   widensDataScope,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { sha256Hex, syncDirectory, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { sha256Hex, syncDirectory, writeFileAtomic } from '@latch-code/core/node-kit'
 import { isSocketTransport } from './access.ts'
 import type { AuditActor, AuditLog, StepupMethod } from './audit.ts'
 import { constantTimeEqualHex, deviceFingerprint, parseP256Spki, randomCode, randomId, randomNonce, verifyP256 } from './crypto.ts'
 import { enrollmentSubject, paramsHash, type PresenceService } from './presence.ts'
 import { validateNativeIdentity, type NativeIdentityInput, type NativeRegistrationIdentity } from './native-identity.ts'
 import type { NativePairingProof } from './native-network.ts'
-import { nativeKnockSecret } from '@latch/link-wire'
-import { nodeCrypto } from '@latch/link-client/crypto'
+import { nativeKnockSecret } from '@latch-code/link-wire'
+import { nodeCrypto } from '@latch-code/link-client/crypto'
 
 export const CREDENTIAL_LIFETIME = 30 * 24 * 60 * 60_000
 export const RENEW_INTERVAL = 24 * 60 * 60_000

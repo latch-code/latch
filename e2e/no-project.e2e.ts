@@ -1,6 +1,6 @@
 import { chromium } from '@playwright/test'
 import { describe, expect, it } from 'vitest'
-import type { TaskDetail, TaskSummary } from '@latch/protocol'
+import type { TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { permissionWords, noHorizontalOverflow, phoneStartScreen } from './helpers/layout.ts'

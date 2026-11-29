@@ -10,9 +10,9 @@ import {
   type ReviewNoteCounts,
   type ReviewNoteList,
   type ReviewNoteSendResult,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 
 const MAX_RECEIPTS = 512
 const MAX_SENDS = 32

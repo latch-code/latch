@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { startRelay } from '@latch/relay'
-import { connectRelayTunnel, createTransportCertificate, nodeCrypto, openNativeHttp } from '@latch/link-client'
+import { startRelay } from '@latch-code/relay'
+import { connectRelayTunnel, createTransportCertificate, nodeCrypto, openNativeHttp } from '@latch-code/link-client'
 import {
   decodePass,
   encodeRelayAuthority,
@@ -13,8 +13,8 @@ import {
   relayAuthorityInput,
   relayDirectoryInput,
   routeId,
-} from '@latch/link-wire'
-import type { NativeLinkInfo } from '@latch/protocol'
+} from '@latch-code/link-wire'
+import type { NativeLinkInfo } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 
 const dials = vi.hoisted(() => [] as string[])

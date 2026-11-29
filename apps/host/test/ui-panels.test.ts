@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, CustomAgentList, TaskDetail, UiPanelDocument } from '@latch/protocol'
-import type { UiPanelDefinition } from '@latch/sdk'
+import type { AppSnapshot, CustomAgentList, TaskDetail, UiPanelDocument } from '@latch-code/protocol'
+import type { UiPanelDefinition } from '@latch-code/sdk'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

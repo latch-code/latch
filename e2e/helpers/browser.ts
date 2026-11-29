@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
-import type { DataScope, Device, DeviceScope } from '@latch/protocol'
-import { latchEnv } from '@latch/host/env'
+import type { DataScope, Device, DeviceScope } from '@latch-code/protocol'
+import { latchEnv } from '@latch-code/host/env'
 import type { TestHost } from './host.ts'
 
 /** What the command line's invitation for a browser on this computer allows. */

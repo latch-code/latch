@@ -1,9 +1,9 @@
 import { rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { AgentMissedRun, HostComputerState } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import type { AtomicWriteFs } from '@latch/core/node-kit'
+import type { AgentMissedRun, HostComputerState } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import type { AtomicWriteFs } from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
 
 /** Sleeps and stops kept, each newest last: enough to say why a recent scheduled time was missed. */

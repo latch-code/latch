@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { prepareRelaysDir, relayFilePath } from '@latch/link-client/relay-files'
+import { prepareRelaysDir, relayFilePath } from '@latch-code/link-client/relay-files'
 import { listRelayFiles } from '../src/relay/relay-files.ts'
 import { saveRelayFile } from '../src/relay/save-relay-file.ts'
 

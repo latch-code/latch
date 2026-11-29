@@ -1,5 +1,5 @@
 import { createElement } from 'react'
-import { testHarness } from '@latch/testkit'
+import { testHarness } from '@latch-code/testkit'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -12,7 +12,7 @@ import {
   type HostCatalog,
   type ModelWire,
   type TaskSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { readPending, submissionRequest, writePending, type PendingSubmission } from '../src/core/api.ts'
 import { workspaceSections } from '../src/components/Pickers.tsx'
 import { workspaceOptions } from '../src/components/pickerOptions.tsx'

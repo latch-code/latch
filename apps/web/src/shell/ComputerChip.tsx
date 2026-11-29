@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Icon, LaptopGlyph, Tooltip } from '@latch/ui'
+import { Button, Icon, LaptopGlyph, Tooltip } from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 

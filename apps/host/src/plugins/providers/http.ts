@@ -1,7 +1,7 @@
 // HTTP plumbing shared by the built-in model protocols (openai-compatible/, anthropic/) and the Host's model
 // service checks. Not a plugin: plugin directories may import this file, never each other.
 import { z } from 'zod'
-import type { ModelDelta, ModelMessage, ToolDefinition } from '@latch/sdk'
+import type { ModelDelta, ModelMessage, ToolDefinition } from '@latch-code/sdk'
 
 /**
  * The Host's outbound `fetch`. Declared here rather than imported, because plugins never import

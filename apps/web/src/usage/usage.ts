@@ -10,8 +10,8 @@ import {
   type UsagePeriod,
   type UsagePoint,
   type UsageSource,
-} from '@latch/protocol'
-import type { BarColumn, LinePoint } from '@latch/ui'
+} from '@latch-code/protocol'
+import type { BarColumn, LinePoint } from '@latch-code/ui'
 import { harnessName } from '../composerChoice.ts'
 import { exactTokens } from '../format.ts'
 import { notReported, pricedNote } from '../settings/modelSpend.ts'

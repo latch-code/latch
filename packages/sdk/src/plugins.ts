@@ -12,9 +12,9 @@ import type {
   TurnSpend,
   UiPanelDocument,
   UiPanelInfo,
-} from '@latch/protocol/types'
+} from '@latch-code/protocol/types'
 
-export type { PluginInfo, PluginSettingField, PluginSettingType, PluginSettingValue } from '@latch/protocol/types'
+export type { PluginInfo, PluginSettingField, PluginSettingType, PluginSettingValue } from '@latch-code/protocol/types'
 
 export interface ToolCall {
   id: string
@@ -242,7 +242,7 @@ export interface PluginContext {
 }
 /**
  * The plugin's declared settings by key, for a typed `context.settings`: `latch-plugin types` writes
- * `src/latch-plugin.d.ts`, which augments this (`declare module '@latch/plugin-sdk'`) with each non-secret field's value
+ * `src/latch-plugin.d.ts`, which augments this (`declare module '@latch-code/plugin-sdk'`) with each non-secret field's value
  * type, and `LatchPluginSecretsMap` with each secret field. While both are empty, any key is accepted.
  */
 export interface LatchPluginSettingsMap {}

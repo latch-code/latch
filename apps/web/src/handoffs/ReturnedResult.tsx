@@ -1,6 +1,6 @@
 import { TextQuote } from 'lucide-react'
-import type { Handoff } from '@latch/protocol'
-import { Button, ICON_STROKE, EnterGlyph, FileGlyph, LockGlyph, MessageGlyph } from '@latch/ui'
+import type { Handoff } from '@latch-code/protocol'
+import { Button, ICON_STROKE, EnterGlyph, FileGlyph, LockGlyph, MessageGlyph } from '@latch-code/ui'
 import { MessageContent } from '../MessageContent.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { evidenceRow } from './model.ts'

@@ -8,7 +8,7 @@ import {
   type GitStageLinesResult,
   type GitStagingView,
   type TaskSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import { lineRefusal, retryEnds, selectionOf, STALE_CODES, type LinePick } from './staging.ts'
 

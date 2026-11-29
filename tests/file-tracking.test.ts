@@ -1,7 +1,7 @@
-import { RunFileTracking, recordFileOutputs } from '@latch/core/file-tracking'
+import { RunFileTracking, recordFileOutputs } from '@latch-code/core/file-tracking'
 import { describe, expect, it, vi } from 'vitest'
-import { type FileTrackingInput, type FileTrackingResult } from '@latch/sdk'
-import type { Message } from '@latch/protocol'
+import { type FileTrackingInput, type FileTrackingResult } from '@latch-code/sdk'
+import type { Message } from '@latch-code/protocol'
 const output = (path: string): FileTrackingResult => ({ files: [{ root: 'main', path, change: 'modified' }] })
 function deferred<T>() {
   let resolve!: (value: T) => void

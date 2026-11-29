@@ -1,4 +1,4 @@
-import { containsSecret, gitPluginRepositoryAddress } from '@latch/protocol'
+import { containsSecret, gitPluginRepositoryAddress } from '@latch-code/protocol'
 
 export type PluginAddInput = { kind: 'npm'; name: string; version?: string } | { kind: 'external'; input: string }
 

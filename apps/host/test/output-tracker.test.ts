@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { FileTrackingInput, FileTrackingResult } from '@latch/sdk'
+import type { FileTrackingInput, FileTrackingResult } from '@latch-code/sdk'
 import { createFileTrackingService } from '../src/files/output-tracker.ts'
 import { cleanupOutputs, listSessionOutputs, previewOutputsCleanup } from '../src/changes/outputs.ts'
 import { sessionReferences } from '../src/files/references.ts'

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { requestPrivateAdmin } from '../src/admin.ts'
-import { createTransportCertificate } from '@latch/link-client'
+import { createTransportCertificate } from '@latch-code/link-client'
 import { buildTestGateway } from './build-gateway.ts'
 const run = promisify(execFile),
   roots: string[] = [],

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { dshProjectKey, readDshTurnUsage } from '../src/cli-usage.ts'
 import { startTestHost } from './helpers/host.ts'
 

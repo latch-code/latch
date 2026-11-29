@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import type { BoardAttendInput, WorkItemPatchInput, WorkItemStartAnswer, WorkItemSummary } from '@latch/protocol'
+import type { BoardAttendInput, WorkItemPatchInput, WorkItemStartAnswer, WorkItemSummary } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'

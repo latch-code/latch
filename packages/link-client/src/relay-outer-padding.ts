@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { encodeFrame, encodeMessage, OUTER_PADDING } from '@latch/link-wire'
+import { encodeFrame, encodeMessage, OUTER_PADDING } from '@latch-code/link-wire'
 
 interface PendingFrame {
   bytes: Uint8Array

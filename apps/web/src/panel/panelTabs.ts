@@ -10,8 +10,8 @@ import {
   PluginsGlyph,
   TerminalGlyph,
   type IconComponent,
-} from '@latch/ui'
-import type { UiPanelInfo } from '@latch/protocol'
+} from '@latch-code/ui'
+import type { UiPanelInfo } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { storageGet, storageSet } from '../preferences.ts'
 

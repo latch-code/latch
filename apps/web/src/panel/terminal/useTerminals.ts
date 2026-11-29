@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { TerminalSize, TerminalSummary, TerminalTarget, TerminalText } from '@latch/protocol'
+import type { TerminalSize, TerminalSummary, TerminalTarget, TerminalText } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain } from '../../core/api.ts'
 import { ATTACH_LAST_LINES, keepActive, nameTabs, opensFirstTerminal, terminalPath, type TerminalTab } from './model.ts'
 

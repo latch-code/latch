@@ -8,8 +8,8 @@ import {
   UTC_DAY,
   type LinkCrypto,
   type RelayMessage,
-} from '@latch/link-wire'
-import { RelayCore, type RegistrationWorkInput, type RegistrationWorkResult, type RelayPeer } from '@latch/relay-core'
+} from '@latch-code/link-wire'
+import { RelayCore, type RegistrationWorkInput, type RegistrationWorkResult, type RelayPeer } from '@latch-code/relay-core'
 import { webLinkCrypto } from './crypto.ts'
 import type { EdgeEnv, EdgePlatform, EdgeRequest, EdgeResponse, EdgeState, EdgeWebSocket } from './platform.ts'
 import { encodeWorkRequest } from './scrypt.ts'

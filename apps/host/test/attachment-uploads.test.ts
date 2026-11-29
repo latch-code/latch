@@ -3,11 +3,11 @@ import { mkdtemp, readdir, readFile, rm, stat, truncate } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
-import type { AttachmentRef, AttachmentUploadView } from '@latch/protocol'
-import { AppError, type HarnessPlugin } from '@latch/sdk'
-import { createRuntime } from '@latch/core'
-import { writeFileAtomic } from '@latch/core/node-kit'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import type { AttachmentRef, AttachmentUploadView } from '@latch-code/protocol'
+import { AppError, type HarnessPlugin } from '@latch-code/sdk'
+import { createRuntime } from '@latch-code/core'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { AttachmentStore, ATTACHMENT_DEVICE_BYTES } from '../src/attachments.ts'
 import {
   AttachmentUploads,

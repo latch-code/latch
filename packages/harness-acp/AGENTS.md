@@ -1,8 +1,8 @@
-# @latch/harness-acp
+# @latch-code/harness-acp
 
 `createAcpAgentPlugin` 注册 Driver。`src/runtime.ts` 管会话、启动指纹与权限，`wires/` 管进程，`protocol.ts` 定义 ACP v1，`profiles/` 管权限预设。预设见 `protocol/src/agent-presets.ts`。
 
-环境 node；依赖 `@latch/protocol`、`@latch/sdk`、`@latch/core`（只用 `./node-kit`、`./file-tracking` 与 `./run-end`）、`zod`；`@cursor/sdk` 只在运行器进程。仅 Host 经 `src/index.ts` 依赖本包。
+环境 node；依赖 `@latch-code/{protocol,sdk,core}`（core 只用 `./node-kit`、`./file-tracking` 与 `./run-end`）、`zod`；`@cursor/sdk` 只在运行器进程。仅 Host 经 `src/index.ts` 依赖本包。
 
 不变量：
 
@@ -24,7 +24,7 @@
 - 测试只用假 Agent、回放与假 SDK，不提示真实 Agent。
 - Cursor SDK 只用运行器环境的密钥登录（`test/cursor-sdk.test.ts`）。
 
-`pnpm test --project @latch/harness-acp`、`e2e/permissions-ui.e2e.ts`。先读[文档](../../docs/HARNESSES.md)。
+`pnpm test --project @latch-code/harness-acp`、`e2e/permissions-ui.e2e.ts`。先读[文档](../../docs/HARNESSES.md)。
 
 - 撤回未确认不重发。附件按协商发内容或路径；追加附件须有 `_meta.steering.attachments` 或 `promptSteer`。Agent 图片存 Host 私有目录，只传引用，不向消息、快照或 stderr 写字节。
 - 文件产物只表示运行时间窗口中的观察；旧运行晚到的结算只更新原消息。范围与预算见 ARCHITECTURE。

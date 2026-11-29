@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { HarnessInfo, McpImportCandidate } from '@latch/protocol'
+import type { HarnessInfo, McpImportCandidate } from '@latch-code/protocol'
 import { EXTENSION_COPY } from '../src/settings/extensions.ts'
 import { HarnessMcpGroup, harnessMcpWord } from '../src/settings/HarnessMcp.tsx'
 import { candidateLine, importedForm } from '../src/settings/McpImport.tsx'

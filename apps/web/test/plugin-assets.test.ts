@@ -9,7 +9,7 @@ import {
   type PluginCatalogStage,
   type PluginNpmStage,
   type PluginPackageSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { setLocale } from '../src/core/i18n.ts'
 import { setAuthHooks } from '../src/core/api.ts'
 import {

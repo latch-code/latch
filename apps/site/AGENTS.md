@@ -1,4 +1,4 @@
-# @latch/site
+# @latch-code/site
 
 Latch 官网：Astro 静态站。英文 `/`、`/download/`，中文 `/zh/`、`/zh/download/`；插件目录在 `/plugins/`、`/zh/plugins/`，与工作台共享 `examples/latch.catalog.json` 的条目。构建时生成 `/plugins/latch.catalog.json`、兼容的 `/plugins/catalog.json` 和按字节摘要命名的包。另有 404、`robots.txt` 与 `sitemap.xml`。不用 workspace 包，也不被其他项目导入。
 

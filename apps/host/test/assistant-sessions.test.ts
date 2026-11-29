@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import type { AppSnapshot, TaskDetail } from '@latch/protocol'
-import type { TestDevice } from '@latch/testkit'
+import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import type { TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []

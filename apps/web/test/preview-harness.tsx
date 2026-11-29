@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { FileMetadata } from '@latch/protocol'
+import type { FileMetadata } from '@latch-code/protocol'
 import { validMathDom } from '../src/preview/math.ts'
 import { MessageContent } from '../src/MessageContent.tsx'
 import { DocumentPreview } from '../src/preview/DocumentPreview.tsx'

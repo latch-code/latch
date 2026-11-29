@@ -6,8 +6,8 @@ import {
   type SessionCommand,
   type SessionSkill,
   type TaskSummary,
-} from '@latch/protocol'
-import { Button, InlineNotice, Popover, SegmentedControl, Tooltip, useLayerClose } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, InlineNotice, Popover, SegmentedControl, Tooltip, useLayerClose } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'

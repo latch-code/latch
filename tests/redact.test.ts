@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { containsSecret, CREDENTIALS, PATTERNS, redactSecrets } from '@latch/core/node-kit'
-import { containsSecret as pageContainsSecret, CREDENTIAL_CARRIERS, CREDENTIAL_KEYS, LATCH_CREDENTIALS, looksSecret } from '@latch/protocol'
+import { containsSecret, CREDENTIALS, PATTERNS, redactSecrets } from '@latch-code/core/node-kit'
+import {
+  containsSecret as pageContainsSecret,
+  CREDENTIAL_CARRIERS,
+  CREDENTIAL_KEYS,
+  LATCH_CREDENTIALS,
+  looksSecret,
+} from '@latch-code/protocol'
 
 const credential = `ldc1.dev_${'A'.repeat(22)}.${'b'.repeat(43)}`
 // Assembled at run time, so the source never holds a key-shaped line.
@@ -66,7 +72,7 @@ describe('redactSecrets', () => {
     'http://h-abc.localhost:4317/link/',
     'http://[::1]:4317/link/',
     'https://example.com:8443/@scope/pkg',
-    'https://www.npmjs.com/package/@latch/sdk',
+    'https://www.npmjs.com/package/@latch-code/sdk',
     'https://medium.com/@someone/post',
     'https://example.com/a?mail=me@example.com',
     'https://example.com#me@example.com',
@@ -78,7 +84,7 @@ describe('redactSecrets', () => {
     'ftp://anonymous@ftp.example/pub',
     'postgres://me@db.example:5432/app',
     'mailto:me@example.com',
-    'npm:@latch/sdk@1.2.3',
+    'npm:@latch-code/sdk@1.2.3',
     'time 12:30 me@example.com',
   ])('leaves the ordinary %s alone', text => {
     expect(redactSecrets(text)).toBe(text)

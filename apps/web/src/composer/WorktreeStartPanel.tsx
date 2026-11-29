@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
-import type { GitReviewHead, WorktreeBase, WorktreeStart } from '@latch/protocol'
-import { Button, Hint, Icon, IconButton, SearchField, SegmentedControl, Spinner, CheckGlyph, ChevronLeftGlyph } from '@latch/ui'
+import type { GitReviewHead, WorktreeBase, WorktreeStart } from '@latch-code/protocol'
+import { Button, Hint, Icon, IconButton, SearchField, SegmentedControl, Spinner, CheckGlyph, ChevronLeftGlyph } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { api, errorMessage, newRequestId } from '../core/api.ts'
 import type { BaseState } from './FolderControl.tsx'

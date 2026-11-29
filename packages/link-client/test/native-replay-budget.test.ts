@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { knock } from '@latch/link-wire'
+import { knock } from '@latch-code/link-wire'
 import { acceptNative, createTransportCertificate, nodeCrypto, type NativeHostOptions } from '../src/index.ts'
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {

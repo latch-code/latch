@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, IconButton, SearchField, TextField, useCopy, CloseGlyph } from '@latch/ui'
+import { Button, IconButton, SearchField, TextField, useCopy, CloseGlyph } from '@latch-code/ui'
 
 import { SyntaxLine, useHighlightedTokens } from './HighlightedCode.tsx'
 import { languageForPath } from './highlight-protocol.ts'

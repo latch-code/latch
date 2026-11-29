@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { Approval } from '@latch/protocol'
+import type { Approval } from '@latch-code/protocol'
 import { ApprovalDrawer } from '../src/composer/ApprovalDrawer.tsx'
 import { Composer } from '../src/composer/Composer.tsx'
 import { holdEarlierDraft } from '../src/composer/useEarlierDraft.ts'

@@ -21,7 +21,7 @@ import { pathToFileURL } from 'node:url'
 import type { DatabaseSync } from 'node:sqlite'
 import { pipeline } from 'node:stream/promises'
 import { createZstdDecompress } from 'node:zlib'
-import type { TokenUsage } from '@latch/protocol'
+import type { TokenUsage } from '@latch-code/protocol'
 import { dshProjectKey, ownDirectory } from './cli-usage.ts'
 import type { DshConfigVerdict } from './dsh-config.ts'
 

@@ -11,7 +11,7 @@ import {
   type McpServerView,
   type PluginInfo,
   type PromptTemplate,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 
 /**

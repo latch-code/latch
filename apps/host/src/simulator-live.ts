@@ -8,8 +8,8 @@ import {
   type SimulatorInputOwner,
   type SimulatorLiveDescription,
   type SimulatorLiveEnd,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { SimulatorHelper, type SimulatorStreamEvent, type StreamSettings } from './simulator-helper.ts'
 
 /** What the live picture needs of a helper: the real wrapper in production, a stand-in in tests. */

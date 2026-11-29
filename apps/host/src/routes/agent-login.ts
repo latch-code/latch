@@ -22,9 +22,9 @@ import {
   type HarnessLoginCheck,
   type HarnessLoginStatus,
   type HarnessLoginTerminalResponse,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { checkLogin, loginCheckAddsDate, loginTerminalScript } from '@latch/harness-acp'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { checkLogin, loginCheckAddsDate, loginTerminalScript } from '@latch-code/harness-acp'
 import { json, jsonBody, safeDecode } from '../http-util.ts'
 import type { TerminalService } from '../terminal/service.ts'
 import { CONFIG_BODY_LIMIT, type Caller, type DeviceCaller, type RouteContext, type RouteModule } from './registry.ts'

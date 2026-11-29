@@ -1,6 +1,12 @@
 import { useState } from 'react'
-import { Button, chartColour, LineChart, type LinePoint } from '@latch/ui'
-import type { ContextPanelEvent, ContextWindowBreakdown, ContextWindowCategory, ContextWindowSource, SessionContext } from '@latch/protocol'
+import { Button, chartColour, LineChart, type LinePoint } from '@latch-code/ui'
+import type {
+  ContextPanelEvent,
+  ContextWindowBreakdown,
+  ContextWindowCategory,
+  ContextWindowSource,
+  SessionContext,
+} from '@latch-code/protocol'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { dateTime, formatDuration, formatTokens } from '../format.ts'
 

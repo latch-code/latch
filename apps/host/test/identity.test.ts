@@ -3,8 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, s
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { sha256Hex } from '@latch/core/node-kit'
-import { HOST_PROOF_SIGNING_VECTOR, P256_VECTOR } from '@latch/testkit'
+import { sha256Hex } from '@latch-code/core/node-kit'
+import { HOST_PROOF_SIGNING_VECTOR, P256_VECTOR } from '@latch-code/testkit'
 import { base32 } from '../src/crypto.ts'
 import { certificateProofText, hostIdFromSpki, loadOrCreateHostIdentity } from '../src/identity.ts'
 

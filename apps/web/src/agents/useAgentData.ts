@@ -8,9 +8,9 @@ import type {
   GeneralAgentDetail,
   MemoryProposalList,
   ScheduleResultList,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { resultsVersion } from './activity.ts'
-import { GENERAL_AGENT_ID } from '@latch/protocol'
+import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { api, ApiError, errorMessage } from '../core/api.ts'
 import { lockedRead, readsAgents } from './model.ts'
 

@@ -2,9 +2,9 @@
 // reads Git's metadata files only (branch-list.ts). The switch is the restricted Git (changes/git.ts) with no hook,
 // filter, fsmonitor, submodule or transport, and it is refused instead of neutralised whenever the repository's
 // configuration would have your Git run something here: any filter driver, or hooks the repository sets for itself.
-import { AppError } from '@latch/sdk'
-import type { BranchListing, BranchSwitchConfigKind, BranchSwitchResult } from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import type { BranchListing, BranchSwitchConfigKind, BranchSwitchResult } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import type { SWITCH_CODES } from './audit-actions/git.ts'
 import { readGitLayout, type GitLayout } from './branch-reader.ts'
 import { BranchListError, branchesElsewhere, listBranches } from './branch-list.ts'

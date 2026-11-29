@@ -1,4 +1,4 @@
-import type { AppSnapshot, TaskDetail, TaskStateEvent } from '@latch/protocol'
+import type { AppSnapshot, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
 
 export interface ProjectionTicket {
   generation: number

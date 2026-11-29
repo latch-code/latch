@@ -1,5 +1,5 @@
 import { stripAnsi } from '../conversation/ansi.ts'
-import type { Message } from '@latch/protocol'
+import type { Message } from '@latch-code/protocol'
 import { shownToolOutput } from '../conversation.ts'
 import { textMatches } from '../textSearch.ts'
 import { escapeHiddenCharacters } from './VisibleText.tsx'

@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { FAKE_MCP_STDIO } from '@latch/testkit'
+import { FAKE_MCP_STDIO } from '@latch-code/testkit'
 import { mcpBridgeServer } from '../src/mcp-bridge.ts'
 
 const cleanups: Array<() => Promise<unknown> | unknown> = []

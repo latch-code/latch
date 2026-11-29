@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AgentFolderExport, AgentFolderResult, AgentFolderView, AgentHome } from '@latch/protocol'
-import { Button, Dialog, Hint, InlineNotice, Spinner } from '@latch/ui'
+import type { AgentFolderExport, AgentFolderResult, AgentFolderView, AgentHome } from '@latch-code/protocol'
+import { Button, Dialog, Hint, InlineNotice, Spinner } from '@latch-code/ui'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { shellFolders, type AgentFolderStart } from '../core/shell.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'

@@ -2,7 +2,7 @@
 // accepts. Apart from the store so `latch-plugin check` bundles only this with the manifest schema.
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
-import type { PluginSettingField, PluginSettingType, PluginSettingValue } from '@latch/protocol'
+import type { PluginSettingField, PluginSettingType, PluginSettingValue } from '@latch-code/protocol'
 
 const TEXT_BYTES = 4096
 const PATH_BYTES = 1024

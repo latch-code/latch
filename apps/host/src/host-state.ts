@@ -8,8 +8,8 @@ import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { writeFileAtomic } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { cliStopCommand } from './distribution.ts'
 
 /** `<data>/host.json`: how local tools find a running Host. It holds no credential. */

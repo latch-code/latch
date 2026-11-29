@@ -2,7 +2,7 @@
 import { act, createElement, useEffect, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import type { AppSnapshot, TaskSummary } from '@latch/protocol'
+import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { ComputerChip } from '../src/components/Computers.tsx'
 import { useOpenedMark } from '../src/core/attend.ts'
 import type { ComputerResult, ComputersView, LatchShell } from '../src/core/shell.ts'

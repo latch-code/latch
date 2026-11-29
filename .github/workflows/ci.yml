@@ -102,7 +102,7 @@ jobs:
       - name: Check that no test code is in the build
         run: |
           status=0
-          grep -rnE 'createTestPresence|startHostFixture|latch-test\.localhost|(tests?|e2e)/(helpers|fixtures)|packages/testkit|@latch/testkit' dist/ || status=$?
+          grep -rnE 'createTestPresence|startHostFixture|latch-test\.localhost|(tests?|e2e)/(helpers|fixtures)|packages/testkit|@latch-code/testkit' dist/ || status=$?
           if [ "$status" -ne 1 ]; then
             echo "::error::dist/ contains test code, or grep failed (status $status)"
             exit 1

@@ -19,7 +19,7 @@ import {
   verifyEdgeChallenge,
   verifyProof,
   type NativeAddressBook,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 
 const vectors = JSON.parse(await readFile(new URL('../../testkit/vectors/link-v1.json', import.meta.url), 'utf8')) as Record<
   string,

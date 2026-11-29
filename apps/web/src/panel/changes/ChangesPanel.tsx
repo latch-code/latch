@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FolderTree, Redo2, WrapText } from 'lucide-react'
-import type { ChangedFile, ChangeList, Message, NotRestoredFile, ReviewNote, TaskSummary, TurnChanges } from '@latch/protocol'
+import type { ChangedFile, ChangeList, Message, NotRestoredFile, ReviewNote, TaskSummary, TurnChanges } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -24,7 +24,7 @@ import {
   WarningGlyph,
   UndoGlyph,
   writeClipboard,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { BranchName } from '../../components/MiddleEllipsis.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { errorMessage, MessageError } from '../../core/api.ts'
@@ -76,7 +76,7 @@ import { TURN_CHANGES_COPY } from '../../conversation/turnChanges.copy.ts'
 import { GitHistoryView, type HistoryMode } from './GitHistoryView.tsx'
 import { StagingFeedback, StagingView } from './StagingView.tsx'
 import { useStaging, type useStagingWrites } from './useStaging.ts'
-import type { GitStagingView } from '@latch/protocol'
+import type { GitStagingView } from '@latch-code/protocol'
 import { rowOf } from '../../components/overlays.tsx'
 import { defineCopy, formatNumber, listText, plural } from '../../core/i18n.ts'
 

@@ -1,4 +1,4 @@
-import { hex } from '@latch/link-wire'
+import { hex } from '@latch-code/link-wire'
 import type { EdgeSql } from './platform.ts'
 
 /** DENY tags per route and pass day, in the object's SQLite storage; the relay core bounds their number. */

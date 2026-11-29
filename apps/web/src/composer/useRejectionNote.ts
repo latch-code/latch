@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Approval } from '@latch/protocol'
+import type { Approval } from '@latch-code/protocol'
 import { rejectionNoteFor } from '../core/approvalDecision.ts'
 import { APPROVAL_COPY } from '../core/securityCopy.ts'
 

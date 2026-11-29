@@ -1,5 +1,5 @@
-import type { ModeGlyph, ModeTier, ModelCapabilities, ModelWire, QuotaUnsupportedReason, SessionConfigOption } from '@latch/protocol'
-import type { ModelRoute } from '@latch/sdk'
+import type { ModeGlyph, ModeTier, ModelCapabilities, ModelWire, QuotaUnsupportedReason, SessionConfigOption } from '@latch-code/protocol'
+import type { ModelRoute } from '@latch-code/sdk'
 import type { QuotaReport } from '../quota.ts'
 import type { TurnTokens } from '../protocol.ts'
 import type { ReleaseLookup } from '../update-command.ts'

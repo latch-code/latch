@@ -2,9 +2,9 @@
 import { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AGENT_PRESETS } from '@latch/protocol'
-import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin } from '@latch/sdk'
-import { playScenario, readReplayStatus, readTranscript, REPLAY_AGENT, replayEnv } from '@latch/testkit'
+import { AGENT_PRESETS } from '@latch-code/protocol'
+import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
+import { playScenario, readReplayStatus, readTranscript, REPLAY_AGENT, replayEnv } from '@latch-code/testkit'
 import { createAcpAgentPlugin, setCommandSearch, type AcpAgentOptions, type AgentRecord } from '../../src/index.ts'
 
 type Cleanups = Array<() => Promise<void> | void>

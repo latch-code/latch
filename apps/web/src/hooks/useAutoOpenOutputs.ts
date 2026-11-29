@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { FileOpenTarget, TaskDetail } from '@latch/protocol'
+import type { FileOpenTarget, TaskDetail } from '@latch-code/protocol'
 import { usePreferences } from '../preferences.ts'
 import { AutoOpenOutputs } from '../preview/autoOpenOutputs.ts'
 /** The host supplies a non-focusing action and the space a document would have beside the conversation. */

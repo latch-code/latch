@@ -1,4 +1,4 @@
-import type { AppSnapshot, PluginInfo, PluginPackageBundle, PluginPackageManifest, PluginPackageSummary } from '@latch/protocol'
+import type { AppSnapshot, PluginInfo, PluginPackageBundle, PluginPackageManifest, PluginPackageSummary } from '@latch-code/protocol'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { PLUGIN_REACH_COPY } from '../core/securityCopy.ts'
 import { MessageError } from '../core/api.ts'

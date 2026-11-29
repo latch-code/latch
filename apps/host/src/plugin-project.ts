@@ -1,6 +1,6 @@
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { externalLimit, PAGE_DIR, PAGE_ENTRIES, PAGE_FILE, safeSourcePath, type ExternalPluginFiles } from './plugin-external-files.ts'
 import { readPluginRoot } from './plugin-external-reader.ts'
 

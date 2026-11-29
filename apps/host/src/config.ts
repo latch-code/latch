@@ -20,9 +20,9 @@ import {
   type ProjectGlyph,
   type StoredProviderKind,
   type TaskMode,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { setKnownSecrets, syncDirectory } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { setKnownSecrets, syncDirectory } from '@latch-code/core/node-kit'
 import { excludeFromBackup } from './backup.ts'
 
 export interface ProviderRecord {

@@ -11,7 +11,7 @@ import {
   type ModelPrices,
   type ModelUsageRow,
   type TurnSpend,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { formatTokens } from '../format.ts'
 import { currentLocale, defineCopy, formatNumber } from '../core/i18n.ts'
 

@@ -12,9 +12,9 @@ import {
   type OutputsCleanupSkipped,
   type SessionOutputFile,
   type SessionOutputsList,
-} from '@latch/protocol'
-import { AppError, type ProjectFolder } from '@latch/sdk'
-import { canonicalJson } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError, type ProjectFolder } from '@latch-code/sdk'
+import { canonicalJson } from '@latch-code/core/node-kit'
 import { openRootGitIgnore } from '../files/git-ignore-scope.ts'
 import { isIgnoredPath } from '../files/ignore.ts'
 import type { FileRoot, ManagedHomeAccess } from '../files/resolve.ts'

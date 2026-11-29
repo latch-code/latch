@@ -1,6 +1,6 @@
 import { basename } from 'node:path'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { availableId, folderIdFor, type WorkspaceFolderRecord, type WorkspaceRecord } from './config.ts'
 import { checkFolderCandidate, checkProjectFolders, isAgentSafePath, type FolderCheckOptions, type FolderGuardContext } from './paths.ts'
 

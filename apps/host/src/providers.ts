@@ -6,8 +6,8 @@ import {
   type ProviderKind,
   type ProviderSettings,
   type ProviderSummary,
-} from '@latch/protocol'
-import type { HarnessPlugin, ModelProvider } from '@latch/sdk'
+} from '@latch-code/protocol'
+import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
 import { createAnthropicPlugin } from './plugins/providers/anthropic/index.ts'
 import { anthropicWire } from './plugins/providers/anthropic-wire.ts'
 import { chatWire } from './plugins/providers/chat-wire.ts'

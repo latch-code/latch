@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, TaskSummary } from '@latch/protocol'
+import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { AgentsGlyph } from '../src/agents/AgentAvatar.tsx'
 import { BRACKET_PATHS } from '../src/agents/avatarFace.ts'
 import {

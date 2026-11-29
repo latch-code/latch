@@ -38,8 +38,8 @@ import {
   type TaskSummary,
   MEMORY_UNDO_DAYS,
   outsideMemory,
-} from '@latch/protocol'
-import { AppError, type MemoryRecallResult, type RecalledMemory } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError, type MemoryRecallResult, type RecalledMemory } from '@latch-code/sdk'
 import {
   canonicalJson,
   containsSecret,
@@ -48,13 +48,13 @@ import {
   redactSecrets,
   sha256Hex,
   type AtomicWriteFs,
-} from '@latch/core/node-kit'
+} from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { scheduleSchema } from './schedule.ts'
 import { HELPER_HOME_NAME, homeBelongsTo } from './session-folders.ts'
 
-export { CUSTOM_AGENT_ID } from '@latch/protocol'
+export { CUSTOM_AGENT_ID } from '@latch-code/protocol'
 const MAX_AGENTS = 64
 const MAX_MEMORIES = 128
 /** Per owner. Past it the oldest dismissed go first, then the oldest saved; pending ones are never dropped. */

@@ -4,8 +4,15 @@ import { open, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isLocalListener, LISTENER_CLASSES, type BlockingTask, type Device, type DeviceScope, type ListenerClass } from '@latch/protocol'
-import { sha256Hex } from '@latch/core/node-kit'
+import {
+  isLocalListener,
+  LISTENER_CLASSES,
+  type BlockingTask,
+  type Device,
+  type DeviceScope,
+  type ListenerClass,
+} from '@latch-code/protocol'
+import { sha256Hex } from '@latch-code/core/node-kit'
 import {
   P256_VECTOR,
   enrollSigningText,
@@ -14,7 +21,7 @@ import {
   type TestDeviceKey,
   createTestPresence,
   type TestPresence,
-} from '@latch/testkit'
+} from '@latch-code/testkit'
 import { AuditLog, verifyAuditFile, type AuditFs } from '../src/audit.ts'
 import { enrollmentSubject, presenceReason } from '../src/presence-reason.ts'
 import {

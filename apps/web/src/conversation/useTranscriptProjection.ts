@@ -1,5 +1,5 @@
 import { useMemo, useRef } from 'react'
-import type { Message, TaskDetail } from '@latch/protocol'
+import type { Message, TaskDetail } from '@latch-code/protocol'
 import { projectTurns, sameData, type TranscriptProjection } from '../conversation.ts'
 import { useLocale, type Locale } from '../core/i18n.ts'
 

@@ -1,6 +1,6 @@
 import { Circle, CircleDot } from 'lucide-react'
-import type { PlanEntry } from '@latch/protocol'
-import { ICON_STROKE, StatusGlyph, CircleCheckGlyph } from '@latch/ui'
+import type { PlanEntry } from '@latch-code/protocol'
+import { ICON_STROKE, StatusGlyph, CircleCheckGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(

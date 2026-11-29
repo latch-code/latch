@@ -3,7 +3,7 @@ import { act, createElement, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EditorView } from '@codemirror/view'
-import type { FileMention, SessionSkill } from '@latch/protocol'
+import type { FileMention, SessionSkill } from '@latch-code/protocol'
 import { PromptEditor, promptInputOf, type PromptEditorProps, type PromptInput } from '../src/composer/PromptEditor.tsx'
 import type { PromptCatalogue } from '../src/composer/prompt-tokens.ts'
 

@@ -8,9 +8,9 @@ import {
   type TeamMember,
   type TeamMemberDelivery,
   type TeamSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { CornerDownRight } from 'lucide-react'
-import { Button, Icon, IconButton, InlineNotice, Menu, MoreGlyph, SegmentedControl, SendGlyph, Switch, Tooltip } from '@latch/ui'
+import { Button, Icon, IconButton, InlineNotice, Menu, MoreGlyph, SegmentedControl, SendGlyph, Switch, Tooltip } from '@latch-code/ui'
 import { PromptEditor, type PromptInput } from '../composer/PromptEditor.tsx'
 import { readChoice } from '../composerChoice.ts'
 import { api, errorMessage } from '../core/api.ts'

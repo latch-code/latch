@@ -17,7 +17,7 @@ import {
   type AppSnapshot,
   type ShortcutsReceipt,
   type ShortcutsState,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { ShortcutsStore } from '../src/shortcuts.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

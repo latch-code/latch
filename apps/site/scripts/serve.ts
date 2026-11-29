@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 
 /**
- * `pnpm --filter @latch/site preview [port]`: serves dist/ on 127.0.0.1 the way a CDN would for measurement: gzip for
+ * `pnpm --filter @latch-code/site preview [port]`: serves dist/ on 127.0.0.1 the way a CDN would for measurement: gzip for
  * text, long caching for hashed assets, 404.html for missing paths. Port 0 picks a free one; the line it prints names
  * the port it bound.
  */

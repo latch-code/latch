@@ -3,9 +3,9 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { ExtensionsResponse, TaskDetail, WorkspaceInfo } from '@latch/protocol'
-import type { Bridge } from '@latch/sdk'
-import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, FAKE_PI_AGENT } from '@latch/testkit'
+import type { ExtensionsResponse, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { Bridge } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, FAKE_PI_AGENT } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

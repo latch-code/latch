@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import { Columns2, MessageSquarePlus, PanelBottom, PanelRight, RotateCcw, Rows2, SquareActivity } from 'lucide-react'
-import { TERMINALS_PER_SESSION, type TerminalSize, type TerminalSummary, type TerminalTarget } from '@latch/protocol'
+import { TERMINALS_PER_SESSION, type TerminalSize, type TerminalSummary, type TerminalTarget } from '@latch-code/protocol'
 import {
   Button,
   AlertGlyph,
@@ -27,7 +27,7 @@ import {
   GlobeGlyph,
   PlusGlyph,
   TerminalGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { errorMessage, MessageError } from '../../core/api.ts'
 import { readStorage } from '../../core/storageKeys.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'

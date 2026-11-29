@@ -6,8 +6,8 @@ import {
   type PromptTemplate,
   type SessionCommand,
   type SessionSkill,
-} from '@latch/protocol'
-import { Button, Collapse, ICON_STROKE, InlineNotice, SegmentedControl, SendGlyph, Spinner, Swap, Tooltip } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, Collapse, ICON_STROKE, InlineNotice, SegmentedControl, SendGlyph, Spinner, Swap, Tooltip } from '@latch-code/ui'
 import { AttachmentButton, AttachmentDrafts, dropAttachments, pasteAttachments } from '../composer/AttachmentDrafts.tsx'
 import { ComposerControl } from '../composer/ComposerControl.tsx'
 import { ComposerPermission } from '../composer/ComposerPermission.tsx'

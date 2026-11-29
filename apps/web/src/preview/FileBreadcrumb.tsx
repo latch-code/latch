@@ -1,7 +1,7 @@
 import { Fragment, useRef, useState } from 'react'
 
-import { escapeSecurityText, isFileDirectoryListing, type FileContext, type FileDirectoryListing } from '@latch/protocol'
-import { Icon, Menu, MenuFooterNote, CheckGlyph, ChevronRightGlyph, InfoGlyph } from '@latch/ui'
+import { escapeSecurityText, isFileDirectoryListing, type FileContext, type FileDirectoryListing } from '@latch-code/protocol'
+import { Icon, Menu, MenuFooterNote, CheckGlyph, ChevronRightGlyph, InfoGlyph } from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import { defineCopy, plural } from '../core/i18n.ts'
 import { referenceIcon, referenceText } from '../fileReference.ts'

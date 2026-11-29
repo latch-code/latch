@@ -1,4 +1,4 @@
-import { CODEX_TEAM_REQUEST, TEAM_LIMITS, type TeamMemberState, type TeamSummary } from '@latch/protocol'
+import { CODEX_TEAM_REQUEST, TEAM_LIMITS, type TeamMemberState, type TeamSummary } from '@latch-code/protocol'
 import { APPROVAL_COPY } from '../core/securityCopy.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import type { EndMark } from './model.ts'

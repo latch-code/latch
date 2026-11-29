@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { directoryMirror, type NativeDirectorySource } from '@latch/link-wire'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { directoryMirror, type NativeDirectorySource } from '@latch-code/link-wire'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/u)
 export const directoryCheckpoint = z.strictObject({ generation: z.int().positive(), hash: digest })

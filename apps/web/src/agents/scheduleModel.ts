@@ -10,7 +10,7 @@ import type {
   HostCatalog,
   Message,
   TaskSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { worksIn } from './model.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy } from '../core/i18n.ts'

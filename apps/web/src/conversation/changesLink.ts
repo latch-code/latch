@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo } from 'react'
-import type { FileDiff } from '@latch/protocol'
+import type { FileDiff } from '@latch-code/protocol'
 import { FileSession } from '../components/FileChip.tsx'
 import { FileOpenContext } from '../preview/fileContext.ts'
 

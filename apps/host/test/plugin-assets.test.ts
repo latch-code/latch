@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createPluginPackageTemplate, type PluginCatalogStage, type PluginNpmStage, type PluginPackageBundle } from '@latch/protocol'
-import { PluginRegistry } from '@latch/core'
-import { AppError, type HarnessPlugin } from '@latch/sdk'
+import { createPluginPackageTemplate, type PluginCatalogStage, type PluginNpmStage, type PluginPackageBundle } from '@latch-code/protocol'
+import { PluginRegistry } from '@latch-code/core'
+import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import {
   PluginAssets,
   describePluginAsset,

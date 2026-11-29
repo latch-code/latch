@@ -10,7 +10,7 @@ import {
   type AppStorageDocument,
   type AppTask,
   type PluginSettingField,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { capabilityAllows, taskFilter } from './model.ts'
 import type { ParentBridge } from './parentBridge.ts'
 

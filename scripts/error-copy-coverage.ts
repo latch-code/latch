@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { isSecurityErrorCode } from '@latch/protocol'
+import { isSecurityErrorCode } from '@latch-code/protocol'
 import { parseAst } from 'vite'
 
 /** Where the Host's `AppError` codes are thrown. */

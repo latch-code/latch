@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createAcpStore, emptyAcpState } from '../src/store.ts'
 import { describe, expect, it } from 'vitest'
 import { promptBlocks, checkedAttachments } from '../src/attachments.ts'
-import type { AttachmentRef } from '@latch/protocol'
+import type { AttachmentRef } from '@latch-code/protocol'
 const ref: AttachmentRef = {
   id: 'abcdefghijklmnopqrstuv',
   name: 'note.txt',

@@ -3,7 +3,7 @@ import { isPersonalChat } from '../agents/chat.ts'
 import { ProjectGroupHeading, ShelfHead, type ProjectNavigationActions } from './ProjectNavigation.tsx'
 import { Fragment, memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { Coffee, FolderGit2 } from 'lucide-react'
-import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch/protocol'
+import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
 import { HARNESS_MARKS, harnessArt, presetOf } from '../brands.ts'
 import { harnessName, sessionHarness } from '../composerChoice.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
@@ -50,7 +50,7 @@ import {
   PinGlyph,
   PlusGlyph,
   UnpinGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { originTitle } from '../plugin-pages/model.ts'
 import { connectionTrouble, NavFoot, NavTop, NewSessionRow, type SpacesProps } from '../shell/SpaceNav.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { BranchListing } from '@latch/protocol'
+import type { BranchListing } from '@latch-code/protocol'
 import { branchRows, choosable, enterChoice, matches, withCurrentBranch } from '../src/composer/branchList.ts'
 
 const listing: BranchListing = {

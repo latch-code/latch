@@ -11,7 +11,7 @@ export interface Motion {
   easing: string
 }
 
-/** The motion tokens of @latch/ui, as the page resolves them: each duration, its exit (70%) and each easing. */
+/** The motion tokens of @latch-code/ui, as the page resolves them: each duration, its exit (70%) and each easing. */
 export interface Tokens {
   micro: string
   enter: string

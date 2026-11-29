@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { MemoryProposal } from '@latch/protocol'
+import type { MemoryProposal } from '@latch-code/protocol'
 import { ProposalRow } from '../src/agents/ProposalRow.tsx'
 import { effectWords, originWords, placeProposals, proposalRowState } from '../src/agents/proposals.ts'
 import type { AgentWrite, AgentWrites, WriteState } from '../src/agents/useAgentWrites.ts'

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, realpath, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { AppSnapshot, Device, TaskDetail, WorkspaceInfo } from '@latch/protocol'
+import type { AppSnapshot, Device, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {

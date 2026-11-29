@@ -7,7 +7,7 @@ import {
   type TaskDeltaEvent,
   type TaskStateEvent,
   type TaskStreamStamp,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 
 interface Baseline {
   stateSeq: number

@@ -8,7 +8,7 @@ import {
   type ModelRef,
   type ProviderPreset,
   type AppSnapshot,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, inlineError } from '../core/api.ts'
 import { computerName, SETUP_COPY } from '../core/securityCopy.ts'
 import { withConfirmation } from '../core/confirmations.ts'
@@ -39,7 +39,7 @@ import {
   LockGlyph,
   RefreshGlyph,
   ShieldAlertGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { MarkTile, ProviderTile } from './BrandTile.tsx'
 import { TerminalFillButton } from './TerminalFillButton.tsx'
 import { defineCopy } from '../core/i18n.ts'

@@ -1,6 +1,6 @@
-import { testHarness } from '@latch/testkit'
+import { testHarness } from '@latch-code/testkit'
 import { describe, expect, it } from 'vitest'
-import type { AppSnapshot, HostCatalog, TaskSummary } from '@latch/protocol'
+import type { AppSnapshot, HostCatalog, TaskSummary } from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import {
   historyEntry,

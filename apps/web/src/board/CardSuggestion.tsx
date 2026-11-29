@@ -1,5 +1,5 @@
-import { escapeSecurityText } from '@latch/protocol'
-import { Button, Icon } from '@latch/ui'
+import { escapeSecurityText } from '@latch-code/protocol'
+import { Button, Icon } from '@latch-code/ui'
 import { Lightbulb } from 'lucide-react'
 import { defineCopy } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'

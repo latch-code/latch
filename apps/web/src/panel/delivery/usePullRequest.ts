@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { GitCheckLog, GitPrResult, GitPrState } from '@latch/protocol'
+import type { GitCheckLog, GitPrResult, GitPrState } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import { unknownAfter, writeEnd, type WriteEnd } from './model.ts'
 

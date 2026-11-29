@@ -4,8 +4,8 @@ import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { setKnownSecrets } from '@latch/core/node-kit'
-import { serveGitHttp } from '@latch/testkit'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
+import { serveGitHttp } from '@latch-code/testkit'
 import type { FetchLike } from '../src/egress.ts'
 import {
   findExternalPluginSource,

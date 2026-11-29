@@ -2,8 +2,8 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LISTENER_CLASSES, TERMINALS_PER_SESSION } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import { LISTENER_CLASSES, TERMINALS_PER_SESSION } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import type { HelperEvent, LaunchTerminal, TerminalLaunch, TerminalProcess, TerminalSignal } from '../src/terminal/helper.ts'
 import {
   SCROLLBACK_BYTES,

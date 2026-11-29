@@ -1,7 +1,7 @@
 // The built-in model service plugin, shared by every protocol: configuration checks, model and thinking selection,
 // the request through the caller's fetch and the protocol's stream decoder.
-import type { ModelCapabilities } from '@latch/protocol'
-import type { HarnessPlugin, ModelDelta, ModelProvider } from '@latch/sdk'
+import type { ModelCapabilities } from '@latch-code/protocol'
+import type { HarnessPlugin, ModelDelta, ModelProvider } from '@latch-code/sdk'
 import {
   ProviderError,
   modelList,

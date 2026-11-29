@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { InlineNotice, Loading } from '@latch/ui'
+import { InlineNotice, Loading } from '@latch-code/ui'
 import { currentShell, shellFrameUrl } from '../core/shell.ts'
 import { isFrameCommand, isFrameEvent, type FrameInput } from './types.ts'
 import { currentLocale, defineCopy, useLocale } from '../core/i18n.ts'

@@ -62,7 +62,7 @@ import {
   type AgentNote,
   type AutomationConfig,
   type ModelChoice,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { readPreviewFrame, WORKER_CSP } from './preview-frames.ts'
 import { readAppFrame } from './app-frame.ts'
 import { readUiBuild } from './ui-build.ts'
@@ -82,8 +82,8 @@ import { checkedFileMentions, fileMentionsSchema } from './file-mentions.ts'
 import { AttachmentStore, ATTACHMENT_FILE_LIMIT, ATTACHMENT_IMAGE_LIMIT } from './attachments.ts'
 import { createAttachmentRoutes, assertAttachmentCapability } from './attachment-routes.ts'
 import { AttachmentUploads } from './attachment-uploads.ts'
-import type { AttachmentSelection, AttachmentCapabilities, AttachmentRef } from '@latch/protocol'
-import type { LatchWorktree, WorktreeBase, WorktreeInventory, WorktreeRemoval } from '@latch/protocol'
+import type { AttachmentSelection, AttachmentCapabilities, AttachmentRef } from '@latch-code/protocol'
+import type { LatchWorktree, WorktreeBase, WorktreeInventory, WorktreeRemoval } from '@latch-code/protocol'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
@@ -163,7 +163,7 @@ import {
   type WorkspaceInfo,
   type ListenerClass,
   type TokenUsage,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   type PromptOptions,
   AppError,
@@ -189,9 +189,9 @@ import {
   type ToolDefinition,
   type HarnessPlugin,
   type SessionFolder,
-} from '@latch/sdk'
-import { MODE_CONFIG_ID, PluginRegistry, modeChange, type RegisteredHarnessOffer } from '@latch/core'
-import { canonicalJson, sha256Hex, redactKnownSecrets, syncDirectory } from '@latch/core/node-kit'
+} from '@latch-code/sdk'
+import { MODE_CONFIG_ID, PluginRegistry, modeChange, type RegisteredHarnessOffer } from '@latch-code/core'
+import { canonicalJson, sha256Hex, redactKnownSecrets, syncDirectory } from '@latch-code/core/node-kit'
 import {
   assertCommandVersion,
   createAcpAgentPlugin,
@@ -219,14 +219,14 @@ import {
   isRetiredAdapterDefinition,
   type AccountBindings,
   type CliStoreAccess,
-} from '@latch/harness-acp'
+} from '@latch-code/harness-acp'
 import { AuditLog, type AuditActor, type StepupMethod } from './audit.ts'
 import { excludeFromBackup } from './backup.ts'
 import { PRIVATE_ENTRIES, isPrivateEntry } from './data-entries.ts'
 import { DeviceStore, EnrollmentService, type ConnectionContext } from './auth.ts'
 import { readGitBranch } from './branch-reader.ts'
 import { hashDisplay } from './crypto.ts'
-import { discoveryEpochInput } from '@latch/link-wire'
+import { discoveryEpochInput } from '@latch-code/link-wire'
 import type { NativeOpening } from './native.ts'
 import type { OfficialRelay } from './relay/official.ts'
 import type { NativeNetworkBackend } from './native-network-backend.ts'
@@ -250,8 +250,8 @@ import { UsageLedger } from './model-usage.ts'
 import { TurnLog, turnLine } from './turn-usage.ts'
 import { createModelUsageRoutes } from './model-usage-routes.ts'
 import { scheduledProvider, scheduledRequest, type ProviderCandidate } from './scheduled-provider.ts'
-import { readHarnessPluginReport, readSessionSkills, type SessionSkill } from '@latch/protocol'
-import type { ExtensionsResponse, HarnessExtensionReport } from '@latch/protocol'
+import { readHarnessPluginReport, readSessionSkills, type SessionSkill } from '@latch-code/protocol'
+import type { ExtensionsResponse, HarnessExtensionReport } from '@latch-code/protocol'
 import {
   DENY_READ_HOME_PATHS,
   CLI_FILE_HOMES,
@@ -430,7 +430,7 @@ import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './compute
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
 import { allApproval, allTaskContent, filesApproval, filesTaskContent, workApproval, workTaskContent } from './task-content.ts'
-import { SESSION_PROMPT_CHARS, TASK_DELTA_HEADER, TASK_DELTA_PROTOCOL } from '@latch/protocol'
+import { SESSION_PROMPT_CHARS, TASK_DELTA_HEADER, TASK_DELTA_PROTOCOL } from '@latch-code/protocol'
 import { DiagnosticLog, diagnosticsBundle, type DiagnosticCategory } from './diagnostics.ts'
 import {
   checkProvider,
@@ -459,7 +459,7 @@ import type {
   PluginProvidedHarness,
   PluginProvidedModel,
   PluginProvidesView,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { PromptTemplateStore } from './prompt-templates.ts'
 import { CustomizationStore } from './customization.ts'
 import { ShortcutsStore } from './shortcuts.ts'

@@ -13,7 +13,7 @@ const PINNED = {
     revision: '1d4cc2ba7de91ae0161907fb94263e4622d5842a3ee20c0a68737c52a780dbfe',
     executionHash: '42308c4da22209a9ed259422f5c0dd93f6fbea4606af4b21a1225a202e958d70',
   },
-  'release-check': { revision: 'c6ede096af39fad487e0f208c97f8dfff7e37dacf2f106c78f0a8d37e812e18b', executionHash: undefined },
+  'release-check': { revision: '69eb998cfca8531f7be41488c6472c061a12e6c824337c3410a85668179b9b54', executionHash: undefined },
   'context-insights': {
     revision: 'bcce4ce80765d646f1e4642d6285b7d7c564f430cdfa1ae153702f33172a84b6',
     executionHash: 'd5993634b1b335955376cfc58adc9980f4307ab9719a94b032051e8efbcfe61b',

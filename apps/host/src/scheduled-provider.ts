@@ -2,8 +2,8 @@
 // and limits as a harness that reaches a service through the gateway, without the loopback port. A service's provider is
 // wrapped once; the wrapped one tries the run's candidates in order until one starts to answer.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { AppError, type ModelDelta, type ModelProvider } from '@latch/sdk'
-import type { ModelFailureClass, TokenUsage, UsageOutcome } from '@latch/protocol'
+import { AppError, type ModelDelta, type ModelProvider } from '@latch-code/sdk'
+import type { ModelFailureClass, TokenUsage, UsageOutcome } from '@latch-code/protocol'
 import type { ModelMeter } from './model-budgets.ts'
 import { classifyStatus, type AttemptFailure, type AttemptTimer, type DispatchResult, type ModelScheduler } from './model-scheduler.ts'
 import { ProviderError } from './plugins/providers/http.ts'

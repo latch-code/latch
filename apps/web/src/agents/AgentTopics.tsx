@@ -1,5 +1,5 @@
-import type { TaskSummary } from '@latch/protocol'
-import { ArchiveGlyph, Button, ChevronLeftGlyph, EmptyState, IconButton, MoreGlyph, StatusWord } from '@latch/ui'
+import type { TaskSummary } from '@latch-code/protocol'
+import { ArchiveGlyph, Button, ChevronLeftGlyph, EmptyState, IconButton, MoreGlyph, StatusWord } from '@latch-code/ui'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { Menu } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'

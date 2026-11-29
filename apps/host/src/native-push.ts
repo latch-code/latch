@@ -1,10 +1,10 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { escapeSecurityText } from '@latch/protocol'
-import type { Approval, DeviceScope, ToolKind } from '@latch/protocol'
-import { redactKnownSecrets, writeFileAtomic } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { escapeSecurityText } from '@latch-code/protocol'
+import type { Approval, DeviceScope, ToolKind } from '@latch-code/protocol'
+import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
 import {
   appleSender,
   approvalAgent,

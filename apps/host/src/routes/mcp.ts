@@ -18,9 +18,9 @@ import {
   type McpImportCandidate,
   type McpImportFile,
   type McpServerView,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import type { StepupMethod } from '../audit.ts'
 import { json, jsonBody, safeDecode } from '../http-util.ts'
 import {

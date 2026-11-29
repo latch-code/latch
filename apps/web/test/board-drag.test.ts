@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { TaskSummary, WorkItemSummary } from '@latch/protocol'
+import type { TaskSummary, WorkItemSummary } from '@latch-code/protocol'
 import { dropAction, dropTargets, type DropFacts } from '../src/board/drag.ts'
 import type { BoardCard } from '../src/board/model.ts'
 

@@ -4,8 +4,8 @@
 import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { escapeSecurityText, type BranchChoice, type BranchListing } from '@latch/protocol'
-import { redactSecrets } from '@latch/core/node-kit'
+import { escapeSecurityText, type BranchChoice, type BranchListing } from '@latch-code/protocol'
+import { redactSecrets } from '@latch-code/core/node-kit'
 import type { GitLayout } from './branch-reader.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0

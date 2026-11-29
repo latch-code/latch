@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { TaskSummary } from '@latch/protocol'
+import type { TaskSummary } from '@latch-code/protocol'
 import { findClearance, matchPlacement } from '../src/components/transcriptFind.ts'
 import {
   fileFolder,

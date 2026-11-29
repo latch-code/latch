@@ -3,8 +3,8 @@
  * it logs out on request, and which kind of credential it uses now. None of it is a credential, and an account's email
  * or organization is never read.
  */
-import { escapeSecurityText, isReservedAgentEnvName, type AgentRecord } from '@latch/protocol'
-import { redactSecrets, sha256Hex } from '@latch/core/node-kit'
+import { escapeSecurityText, isReservedAgentEnvName, type AgentRecord } from '@latch-code/protocol'
+import { redactSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { authStatusUpdate, type initializeResult } from './protocol.ts'
 import type { LoginStatus } from './profiles/index.ts'
 import type { z } from 'zod'

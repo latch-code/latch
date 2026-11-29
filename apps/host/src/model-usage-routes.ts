@@ -17,9 +17,9 @@ import {
   type TaskSummary,
   type UsagePeriod,
   type UsageSummary,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { json, jsonBody } from './http-util.ts'
 import { budgetSchema, pricesSchema, type ModelSpendStore, type createModelMeter } from './model-budgets.ts'

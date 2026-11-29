@@ -1,4 +1,4 @@
-# @latch/link-client
+# @latch-code/link-client
 
 Node 原生链路、平台密码适配器、WebSocket 与 HTTP/2。只通过包名导入 link-wire。
 

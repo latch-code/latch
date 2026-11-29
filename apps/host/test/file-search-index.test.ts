@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, opendir, realpath, rename, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { FileSearchIndex, hungFileOperations, searchFiles, trackHung } from '../src/files/search.ts'
 import { ProtectedPaths } from '../src/files/resolve.ts'
 

@@ -1,5 +1,5 @@
-import type { SessionContext } from '@latch/protocol'
-import { Loading } from '@latch/ui'
+import type { SessionContext } from '@latch-code/protocol'
+import { Loading } from '@latch-code/ui'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { dateTime } from '../format.ts'
 import { RequestContextHistory } from './RequestContextHistory.tsx'

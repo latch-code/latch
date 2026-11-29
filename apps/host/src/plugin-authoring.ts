@@ -1,8 +1,8 @@
 // Offline material for an explicit 创造模式 session. These references never become part of an imported draft.
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createPluginPackageTemplate } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import { createPluginPackageTemplate } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import catalog from '../../../examples/latch.catalog.json' with { type: 'json' }
 import { APP_GUIDE, APP_SDK_DTS, appSkeleton } from './app-sdk-types.ts'
 
@@ -39,7 +39,7 @@ description: 在 Latch 创造模式里，把会话中的工作方法、工具或
 `
 
 const PAGE = `import { useState } from 'react'
-import { defineApp, type PageProps } from '@latch/app-sdk'
+import { defineApp, type PageProps } from '@latch-code/app-sdk'
 
 function Page({ ui }: PageProps) {
   const [done, setDone] = useState(false)

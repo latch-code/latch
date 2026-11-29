@@ -13,8 +13,8 @@ import {
   type CustomAgent,
   type CustomAgentDetail,
   type CustomAgentList,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { reencodeAvatar, sniffImage } from '../src/avatar-image.ts'
 import { CustomAgents } from '../src/custom-agents.ts'
 import { createAgentRoutes } from '../src/routes/agents.ts'
