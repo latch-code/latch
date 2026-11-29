@@ -38,10 +38,21 @@ describe('keyGlyphs and the tooltip words', () => {
         <button type="button">面板</button>
       </Tooltip>,
     )
-    await screen.getByRole('button', { name: '面板' }).hover()
-    expect(screen.container.querySelector('[role="tooltip"]')?.matches(':popover-open')).toBe(false)
-    await expect.poll(() => screen.container.querySelector('[role="tooltip"]')?.matches(':popover-open')).toBe(true)
-    expect(screen.container.querySelector('[role="tooltip"]')?.textContent).toBe('侧边面板(⌘B)')
+    const tooltip = () => screen.container.querySelector('[role="tooltip"]')
+    // A tooltip hidden moments ago would make this one appear at once.
+    await new Promise(resolve => setTimeout(resolve, 350))
+    // Fake timers, so a hover that takes longer than the wait on a busy machine does not open it early.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await screen.getByRole('button', { name: '面板' }).hover()
+      await vi.advanceTimersByTimeAsync(399)
+      expect(tooltip()?.matches(':popover-open')).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+    } finally {
+      vi.useRealTimers()
+    }
+    await expect.poll(() => tooltip()?.matches(':popover-open')).toBe(true)
+    expect(tooltip()?.textContent).toBe('侧边面板(⌘B)')
   })
 })
 
