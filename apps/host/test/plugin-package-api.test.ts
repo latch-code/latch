@@ -20,6 +20,9 @@ import {
   type TaskDetail,
 } from '@latch/protocol'
 import type { ModelMessage, ModelProvider } from '@latch/sdk'
+import { setKnownSecrets } from '@latch/core/node-kit'
+import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
+import { reviewPluginPackage } from '../src/plugin-package-review.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { officialCatalogFixture } from './helpers/official-catalog.ts'
 import type { TestDevice } from '@latch/testkit'
@@ -230,8 +233,19 @@ it('projects actual contents and permission changes while rejecting stale review
       revision: first.revision,
       version: first.version,
       manifestChanged: true,
+      manifestDiff: { kind: 'text' },
       changedExecution: false,
-      changedFiles: [{ path: 'SKILL.md', change: 'modified' }],
+      changedFiles: [
+        {
+          path: 'SKILL.md',
+          change: 'modified',
+          diff: {
+            kind: 'text',
+            finalNewline: 'removed',
+            hunks: [{ lines: expect.arrayContaining([{ kind: 'add', text: 'Edited guidance.', newLine: 4 }]) }],
+          },
+        },
+      ],
     },
   })
   expect((await activate(second.revision, null)).status).toBe(409)
@@ -266,6 +280,105 @@ it('projects actual contents and permission changes while rejecting stale review
     ).status,
   ).toBe(200)
   expect(host.host.registry.list().find(item => item.id === id)?.enabled).toBe(true)
+})
+
+it('keeps omitted files in the change list and hides secrets from the previously applied snapshot', () => {
+  const secret = 'test-history-credential-one'
+  const bundle = createPluginPackageTemplate('skill', 'review-history')
+  bundle.files.push(
+    { path: 'obsolete.txt', content: 'old text\n' },
+    { path: 'empty.txt', content: '' },
+    { path: 'secret.txt', content: `prefix\n${secret}\n` },
+    { path: 'token.txt', content: `sk-${'a'.repeat(24)}` },
+    { path: '.env', content: 'UNREGISTERED_KEY=plain-contents\n' },
+    { path: 'picture.webp', content: 'aW1hZ2U=' },
+    { path: 'raw.txt', content: '\0unsupported' },
+    { path: 'endings.txt', content: 'same line\r\n' },
+    { path: 'lengthy.txt', content: 'a'.repeat(65_537) },
+  )
+  bundle.manifest.description = `Might contain ${secret}`
+  const before = checkedPluginBundle(bundle)
+  bundle.manifest.version = '2.0.0'
+  bundle.manifest.description = 'Updated'
+  bundle.files = [bundle.files[0]!, { path: 'new.txt', content: 'new text\n' }, { path: 'endings.txt', content: 'same line\n' }]
+  const after = checkedPluginBundle(bundle)
+  setKnownSecrets('plugin-review-test', [secret])
+  try {
+    const review = reviewPluginPackage(
+      after,
+      { kind: 'local' },
+      { appliedBundle: before.bundle, appliedRevision: before.revision, trusted: [] },
+    )
+    expect(review.comparison?.manifestDiff).toEqual({ kind: 'withheld' })
+    expect(JSON.stringify(review)).not.toContain(secret)
+    expect(JSON.stringify(review)).not.toContain('UNREGISTERED_KEY')
+    const files = new Map(review.comparison?.changedFiles.map(file => [file.path, file]))
+    expect(files.get('new.txt')).toMatchObject({
+      change: 'added',
+      diff: { kind: 'text', hunks: [{ lines: [{ kind: 'add', text: 'new text', newLine: 1 }] }] },
+    })
+    expect(files.get('obsolete.txt')).toMatchObject({
+      change: 'removed',
+      diff: { kind: 'text', hunks: [{ lines: [{ kind: 'remove', text: 'old text', oldLine: 1 }] }] },
+    })
+    expect(files.get('endings.txt')).toMatchObject({
+      change: 'modified',
+      diff: {
+        kind: 'text',
+        hunks: [
+          {
+            lines: [
+              { kind: 'remove', text: 'same line\r' },
+              { kind: 'add', text: 'same line' },
+            ],
+          },
+        ],
+      },
+    })
+    expect(files.has('SKILL.md')).toBe(false)
+    for (const [path, kind] of [
+      ['.env', 'withheld'],
+      ['secret.txt', 'withheld'],
+      ['token.txt', 'withheld'],
+      ['picture.webp', 'binary'],
+      ['raw.txt', 'binary'],
+      ['lengthy.txt', 'file-limit'],
+      ['empty.txt', 'empty'],
+    ])
+      expect(files.get(path!)).toMatchObject({ change: 'removed', diff: { kind } })
+  } finally {
+    setKnownSecrets('plugin-review-test', [])
+  }
+})
+
+it('compares new, narrowed and removed page access from the packages and bounds the whole review', () => {
+  const bundle = createPluginPackageTemplate('skill', 'review-limits')
+  bundle.manifest.formatVersion = 2
+  bundle.manifest.apps = [
+    { id: 'main', title: 'Main', entry: 'main.js', dataVersion: 1, capabilities: { 'plugin.settings': 'write' } },
+    { id: 'other', title: 'Other', entry: 'main.js', dataVersion: 1, capabilities: { 'tasks.read': true } },
+  ]
+  bundle.files.push({ path: 'main.js', content: 'export default null\n' })
+  for (let index = 0; index < 4; index++) bundle.files.push({ path: `large-${index}.txt`, content: 'a'.repeat(28_000) })
+  const before = checkedPluginBundle(bundle)
+  bundle.manifest.apps.pop()
+  bundle.manifest.apps[0]!.capabilities = { 'plugin.settings': 'read', 'tasks.read': true }
+  bundle.files.filter(file => file.path.startsWith('large-')).forEach(file => (file.content = 'b'.repeat(28_000)))
+  const review = reviewPluginPackage(
+    checkedPluginBundle(bundle),
+    { kind: 'local' },
+    {
+      appliedBundle: before.bundle,
+      appliedRevision: before.revision,
+      trusted: [],
+    },
+  )
+  expect(review.comparison?.removedPageCapabilities).toEqual([
+    { id: 'main', title: 'Main', capabilities: { 'plugin.settings': 'write' } },
+    { id: 'other', title: 'Other', capabilities: { 'tasks.read': true } },
+  ])
+  expect(review.pages[0]?.addedSinceApplied).toEqual({ 'tasks.read': true })
+  expect(review.comparison?.changedFiles.map(file => file.diff?.kind)).toEqual(['text', 'text', 'text', 'review-limit'])
 })
 
 it('rejects a review from a removed installation even when its replacement has identical revisions', async () => {

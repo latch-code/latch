@@ -214,6 +214,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'mcp.oauth.revoked': ['mcp', '退出 MCP 登录'],
   // 插件
   'plugin.package.changed': ['plugins', '修改插件'],
+  'plugin.source.read': ['plugins', '确认读取 Git 仓库'],
   'plugin.package.build': ['plugins', '构建插件'],
   'plugin.package.app-trust': ['plugins', '信任插件页面'],
   'plugin.settings.changed': ['plugins', '修改插件设置'],

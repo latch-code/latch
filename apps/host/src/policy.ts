@@ -6,10 +6,10 @@ import { z } from 'zod'
 import { AppError } from '@latch/sdk'
 import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
 import type { AuditActor, AuditLog, StepupMethod } from './audit.ts'
+import { INITIAL_NPM_REGISTRY_REVISION } from '@latch/protocol'
 import { npmRegistrySchema } from './npm-source.ts'
 
 const FILE = 'policy.json'
-const INITIAL_NPM_REGISTRY_REVISION = '0'.repeat(64)
 
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u
 
@@ -84,7 +84,7 @@ export const policySchema = z.strictObject({
     .max(256)
     .refine(list => new Set(list).size === list.length, '已确认的模型服务地址不能重复')
     .optional(),
-  /** One confirmed credential-free npm registry. Absent is equivalent to disabled. */
+  /** One confirmed credential-free npm registry, or an explicit opt-out. */
   pluginNpmRegistry: npmRegistrySchema.optional(),
   keyBackend: z.literal('file'),
   /** Scheduled runs enforce this ceiling, idle limit and approval TTL; no automatic approvals. */

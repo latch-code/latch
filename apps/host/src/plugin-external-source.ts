@@ -1,5 +1,6 @@
 import { isAbsolute, normalize } from 'node:path'
 import type { PluginCatalogUpdateStatus, PluginExternalRelease, PluginExternalStage } from '@latch/protocol'
+import { GIT_PLUGIN_OID, gitPluginRepositoryAddress } from '@latch/protocol'
 import { redactKnownSecrets } from '@latch/core/node-kit'
 import { AppError } from '@latch/sdk'
 import { z } from 'zod'
@@ -7,6 +8,14 @@ import { compareReleaseVersions, releaseVersionSchema } from './npm-source.ts'
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/u)
 const safeText = (value: string) => !/[\p{Cc}\p{Cf}]/u.test(value) && redactKnownSecrets(value) === value
+
+export function parseGitRepository(input: string): string | undefined {
+  const address = gitPluginRepositoryAddress(input)
+  if (!address || !safeText(address.decoded) || !safeText(address.encoded)) return undefined
+  const url = URL.parse(address.encoded)
+  if (!url || url.hostname.endsWith('.')) return undefined
+  return url.href
+}
 const localPath = z
   .string()
   .max(4096)
@@ -28,6 +37,12 @@ const sourceSchema = z.discriminatedUnion('kind', [
       .refine(safeText),
     ref: z.string().min(1).max(256).refine(safeText),
     commit: z.string().regex(/^[a-f0-9]{40}$/u),
+  }),
+  z.strictObject({
+    kind: z.literal('git'),
+    repository: z.string().refine(value => parseGitRepository(value) === value),
+    ref: z.string().min(1).max(256).refine(safeText),
+    commit: z.string().regex(GIT_PLUGIN_OID),
   }),
   z.strictObject({ kind: z.literal('local-folder'), directory: localPath }),
   z.strictObject({ kind: z.literal('local-bundle'), file: localPath }),
@@ -52,7 +67,13 @@ export const externalStagePayload = ({ token, revision, update }: PluginExternal
 export function externalSourceIdentity({ source, pluginId }: Pick<PluginExternalRelease, 'source' | 'pluginId'>): string {
   switch (source.kind) {
     case 'github':
-      return JSON.stringify([source.kind, source.repository, source.ref, pluginId])
+      return JSON.stringify(['git', source.repository, source.ref, pluginId])
+    case 'git': {
+      const repository = /^https:\/\/github\.com\/[^/]+\/[^/]+$/iu.test(source.repository)
+        ? source.repository.toLowerCase().replace(/\.git$/u, '')
+        : source.repository
+      return JSON.stringify(['git', repository, source.ref, pluginId])
+    }
     case 'local-folder':
       return JSON.stringify([source.kind, source.directory, pluginId])
     default:

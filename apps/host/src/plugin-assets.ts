@@ -365,6 +365,11 @@ export class PluginAssets {
     this.certain()
     return this.state.packages.map(describePluginAsset)
   }
+  descriptor(id: string): PluginAssetDescriptor | undefined {
+    this.certain()
+    const record = this.state.packages.find(item => item.id === id)
+    return record ? describePluginAsset(record) : undefined
+  }
   officialContextPanelHash(): string | undefined {
     if (this.pending) return undefined
     const record = this.state.packages.find(item => item.id === 'context-insights')

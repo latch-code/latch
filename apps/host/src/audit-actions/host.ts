@@ -41,6 +41,7 @@ const fileAction = z.strictObject({ ...fileContext, pathHash: hex64, type: z.enu
 
 /** The Host itself: startup, settings, policy and local confirmation, model services, projects, files and plugins. */
 export const HOST_ACTIONS = {
+  'plugin.source.read': z.strictObject({ repositoryHash: hex64 }),
   /**
    * The Host's customisation changed: the new revision, the one before it, the document's hash and which fields of 外观
    * it sets. Written before the change is saved; a reset goes ahead without it.

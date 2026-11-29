@@ -1,6 +1,14 @@
-import type { AppCapabilities, PluginPackageFindingKind, PluginPackageReview, PluginPackageReviewSource } from '@latch/protocol'
+import {
+  isSecretPathName,
+  type AppCapabilities,
+  type PluginPackageFileDiff,
+  type PluginPackageFindingKind,
+  type PluginPackageReview,
+  type PluginPackageReviewSource,
+} from '@latch/protocol'
 import { canonicalJson, containsSecret, maskKnownSecrets, redactKnownSecrets } from '@latch/core/node-kit'
 import { capabilitySet, withinApproved } from './app-capabilities.ts'
+import { diffLines, splitText, toHunks } from './changes/diff.ts'
 import type { PluginAssetRecord } from './plugin-assets.ts'
 import { checkedPluginBundle } from './plugin-package-bundle.ts'
 import { externalSourceIdentity } from './plugin-external-source.ts'
@@ -158,16 +166,26 @@ export function reviewPluginPackage(
   const old = installed?.appliedBundle && installed.appliedRevision !== revision ? checkedPluginBundle(installed.appliedBundle) : undefined
   const oldSource = old && installed ? pluginReviewSource(installed, old.revision) : undefined
   const set = capabilitySet(manifest)
+  const removedPageCapabilities = (old?.bundle.manifest.apps ?? []).flatMap(page => {
+    const remaining = Object.hasOwn(set, page.id) ? set[page.id] : undefined
+    const capabilities = newCapabilities(page.capabilities, remaining)
+    if (!Object.keys(capabilities).length) return []
+    const projects = capabilities['tasks.start']?.projects
+    if (Array.isArray(projects)) capabilities['tasks.start'] = { projects: projects.map(redactKnownSecrets) }
+    if (capabilities['plugin.methods']) capabilities['plugin.methods'] = capabilities['plugin.methods'].map(redactKnownSecrets)
+    if (capabilities.links) capabilities.links = capabilities.links.map(redactKnownSecrets)
+    return [{ id: redactKnownSecrets(page.id), title: redactKnownSecrets(page.title), capabilities }]
+  })
   const diff = old
     ? {
         revision: old.revision,
         version: old.bundle.manifest.version,
         ...(oldSource ? { source: oldSource } : {}),
         changedSource: oldSource !== undefined && sourceIdentity(oldSource) !== sourceIdentity(source),
-        manifestChanged: canonicalJson(manifest) !== canonicalJson(old.bundle.manifest),
-        changedFiles: changedFiles(old.bundle.files, files),
+        ...compareFiles(old.bundle, bundle),
         changedExecution: old.executionHash !== executionHash,
         expandedPageCapabilities: !withinApproved(set, running),
+        ...(removedPageCapabilities.length ? { removedPageCapabilities } : {}),
       }
     : undefined
   return {
@@ -197,16 +215,72 @@ function sourceIdentity(source: PluginPackageReviewSource): string {
   return source.kind
 }
 
-function changedFiles(
-  before: Checked['bundle']['files'],
-  after: Checked['bundle']['files'],
-): NonNullable<PluginPackageReview['comparison']>['changedFiles'] {
-  const old = new Map(before.map(file => [file.path, file.content]))
-  const current = new Map(after.map(file => [file.path, file.content]))
-  const changes: NonNullable<PluginPackageReview['comparison']>['changedFiles'] = []
-  for (const path of [...new Set([...old.keys(), ...current.keys()])].toSorted()) {
-    if (old.get(path) === current.get(path)) continue
-    changes.push({ path: redactKnownSecrets(path), change: !old.has(path) ? 'added' : !current.has(path) ? 'removed' : 'modified' })
+const FILE_BYTES = 64 * 1024
+const FILE_LINES = 1000
+const REVIEW_BYTES = 192 * 1024
+const REVIEW_LINES = 3000
+const REVIEW_RESPONSE_BYTES = 240 * 1024
+const binaryText = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\p{Cs}/u
+const binaryImagePath = /\.(?:png|webp)$/iu
+
+function compareFiles(before: Checked['bundle'], after: Checked['bundle']) {
+  let bytesLeft = REVIEW_BYTES,
+    linesLeft = REVIEW_LINES,
+    responseLeft = REVIEW_RESPONSE_BYTES
+  function compareText(path: string, previous: string | undefined, next: string | undefined): PluginPackageFileDiff {
+    if (isSecretPathName(path) || /\.key$/iu.test(path) || redactKnownSecrets(path) !== path) return { kind: 'withheld' }
+    // Page image assets are stored as base64 strings in the package, so their contents alone look like text.
+    if (binaryImagePath.test(path)) return { kind: 'binary' }
+    const a = previous ?? '',
+      b = next ?? ''
+    const bytes = Buffer.byteLength(a) + Buffer.byteLength(b)
+    if (bytes > FILE_BYTES) return { kind: 'file-limit' }
+    if (bytes > bytesLeft) return { kind: 'review-limit' }
+    bytesLeft -= bytes
+    if (binaryText.test(a) || binaryText.test(b)) return { kind: 'binary' }
+    // Check each complete side before splitting; a credential can cross a line boundary or occur in shared context.
+    if (redactKnownSecrets(a) !== a || redactKnownSecrets(b) !== b) return { kind: 'withheld' }
+    const old = splitText(a),
+      current = splitText(b)
+    const lines = old.lines.length + current.lines.length
+    if (!lines) return { kind: 'empty' }
+    if (lines > FILE_LINES) return { kind: 'file-limit' }
+    if (lines > linesLeft) return { kind: 'review-limit' }
+    linesLeft -= lines
+    const hunks = toHunks(diffLines(old, current))
+    // Keep carriage returns visible as escapes in the review, including when only the line endings changed.
+    for (const { lines } of hunks)
+      for (const line of lines) line.text = line.oldLine !== undefined ? old.lines[line.oldLine - 1]! : current.lines[line.newLine! - 1]!
+    const diff: PluginPackageFileDiff = {
+      kind: 'text',
+      hunks,
+      ...(previous !== undefined && next !== undefined && previous.endsWith('\n') !== next.endsWith('\n')
+        ? { finalNewline: next.endsWith('\n') ? 'added' : 'removed' }
+        : {}),
+    }
+    const response = Buffer.byteLength(JSON.stringify(diff))
+    if (response > responseLeft) return { kind: 'review-limit' }
+    responseLeft -= response
+    return diff
   }
-  return changes
+
+  const oldManifest = canonicalJson(before.manifest),
+    currentManifest = canonicalJson(after.manifest)
+  const manifestChanged = oldManifest !== currentManifest
+  const pretty = (json: string) => JSON.stringify(JSON.parse(json), null, 2) + '\n'
+  const manifestDiff = manifestChanged ? compareText('latch-plugin.json', pretty(oldManifest), pretty(currentManifest)) : undefined
+  const old = new Map(before.files.map(file => [file.path, file.content]))
+  const current = new Map(after.files.map(file => [file.path, file.content]))
+  const changedFiles: NonNullable<PluginPackageReview['comparison']>['changedFiles'] = []
+  for (const path of [...new Set([...old.keys(), ...current.keys()])].toSorted()) {
+    const previous = old.get(path),
+      next = current.get(path)
+    if (previous === next) continue
+    changedFiles.push({
+      path: redactKnownSecrets(path),
+      change: previous === undefined ? 'added' : next === undefined ? 'removed' : 'modified',
+      diff: compareText(path, previous, next),
+    })
+  }
+  return { manifestChanged, ...(manifestDiff ? { manifestDiff } : {}), changedFiles }
 }

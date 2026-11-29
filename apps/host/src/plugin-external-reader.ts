@@ -6,12 +6,11 @@ import { matchesFamily } from './files/sniff.ts'
 import { releaseVersionSchema } from './npm-source.ts'
 import {
   externalLimit,
-  githubPluginFiles,
+  invalidSource,
   invalidContent,
   localBundleBytes,
   localPluginFiles,
   parseGithubSource,
-  resolveGithubCommit,
   resolveLocalSource,
   safeSourcePath,
   sourceJson,
@@ -20,6 +19,8 @@ import {
 } from './plugin-external-files.ts'
 import { checkedPluginBundle, containsPluginSourceSecret, PLUGIN_PACKAGE_BYTES } from './plugin-package-bundle.ts'
 import { pluginManifestSchema } from './plugin-packages.ts'
+import { parseGitRepository } from './plugin-external-source.ts'
+import { gitPluginFiles, resolveGitCommit } from './plugin-git-source.ts'
 
 const CATALOG = 'latch.catalog.json'
 const APP_MANIFEST = 'latch-app.json'
@@ -241,14 +242,20 @@ function declaredFiles(manifest: Manifest): string[] {
 }
 
 async function sourceFiles(source: Exclude<PluginExternalSource, { kind: 'local-bundle' }>, options: ExternalReaderOptions) {
-  return source.kind === 'github' ? githubPluginFiles(source, options) : localPluginFiles(source.directory, options)
+  switch (source.kind) {
+    case 'github':
+    case 'git':
+      return gitPluginFiles(source, options)
+    case 'local-folder':
+      return localPluginFiles(source.directory, options)
+  }
 }
 
 export async function refreshExternalPluginSource(
   source: PluginExternalSource,
   options: ExternalReaderOptions,
 ): Promise<PluginExternalSource> {
-  if (source.kind === 'github') return { ...source, commit: await resolveGithubCommit(source, options) }
+  if (source.kind === 'github' || source.kind === 'git') return { ...source, commit: await resolveGitCommit(source, options) }
   const path = source.kind === 'local-folder' ? source.directory : source.file
   const current = await resolveLocalSource(path, options)
   if (current.kind !== source.kind) throw noPackage()
@@ -258,12 +265,18 @@ export async function refreshExternalPluginSource(
 export async function findExternalPluginSource(
   input: string,
   options: ExternalReaderOptions,
+  authorizeGit?: (repository: string, ref: string) => Promise<void>,
 ): Promise<{ source: PluginExternalSource; packages: PluginExternalEntry[] }> {
   const text = input.trim()
-  const github = parseGithubSource(text)
-  const source: PluginExternalSource = github
-    ? { kind: 'github', ...github, commit: await resolveGithubCommit(github, options) }
-    : await resolveLocalSource(text, options)
+  const github = /^https:\/\/github\.com\/[^/]+\/[^/]+\/tree\//iu.test(text) ? parseGithubSource(text) : undefined
+  const repository = github?.repository ?? parseGitRepository(text)
+  let source: PluginExternalSource
+  if (repository) {
+    const ref = github?.ref ?? 'HEAD'
+    if (!authorizeGit) throw invalidSource()
+    await authorizeGit(repository, ref)
+    source = { kind: 'git', repository, ref, commit: await resolveGitCommit({ repository, ref }, options) }
+  } else source = await resolveLocalSource(text, options)
   return { source, packages: await listExternalPlugins(source, options) }
 }
 
@@ -273,26 +286,30 @@ export async function listExternalPlugins(source: PluginExternalSource, options:
     return [entryFor(loaded.bundle.manifest, '')]
   }
   const files = await sourceFiles(source, options)
-  const catalog = await files.read(CATALOG, MAX_CATALOG)
-  if (!catalog) return [entryFor((await rootDeclaration(files)).manifest, '')]
-  const packages: PluginExternalEntry[] = []
-  let budget = PLUGIN_PACKAGE_BYTES * 2
-  for (const entry of parseCatalog(catalog)) {
-    if ('bundle' in entry) {
-      packages.push({
-        path: entry.bundle,
-        id: entry.id,
-        name: entry.name ?? entry.id,
-        version: entry.version,
-        description: entry.description ?? '',
-      })
-    } else {
-      const loaded = await catalogDeclaration(files, entry, budget)
-      budget -= loaded.bytes
-      packages.push(entryFor(loaded.manifest, entry.folder))
+  try {
+    const catalog = await files.read(CATALOG, MAX_CATALOG)
+    if (!catalog) return [entryFor((await rootDeclaration(files)).manifest, '')]
+    const packages: PluginExternalEntry[] = []
+    let budget = PLUGIN_PACKAGE_BYTES * 2
+    for (const entry of parseCatalog(catalog)) {
+      if ('bundle' in entry) {
+        packages.push({
+          path: entry.bundle,
+          id: entry.id,
+          name: entry.name ?? entry.id,
+          version: entry.version,
+          description: entry.description ?? '',
+        })
+      } else {
+        const loaded = await catalogDeclaration(files, entry, budget)
+        budget -= loaded.bytes
+        packages.push(entryFor(loaded.manifest, entry.folder))
+      }
     }
+    return packages
+  } finally {
+    await files.close?.()
   }
-  return packages
 }
 
 async function readCatalogEntry(files: ReadableFiles, entry: CatalogEntry): Promise<CheckedBundle> {
@@ -328,14 +345,18 @@ export async function readExternalPlugin(
     return checkedSourceBundle(encodedJson(await localBundleBytes(source.file, PLUGIN_PACKAGE_BYTES, options)))
   }
   const files = await sourceFiles(source, options)
-  const catalog = await files.read(CATALOG, MAX_CATALOG)
-  if (catalog) {
-    const entry = parseCatalog(catalog).find(candidate => packagePath(candidate) === path)
-    if (!entry) throw noPackage()
-    return readCatalogEntry(files, entry)
+  try {
+    const catalog = await files.read(CATALOG, MAX_CATALOG)
+    if (catalog) {
+      const entry = parseCatalog(catalog).find(candidate => packagePath(candidate) === path)
+      if (!entry) throw noPackage()
+      return await readCatalogEntry(files, entry)
+    }
+    if (path !== '') throw noPackage()
+    return await readPluginRoot(files)
+  } finally {
+    await files.close?.()
   }
-  if (path !== '') throw noPackage()
-  return readPluginRoot(files)
 }
 
 /** The single package at the root of a file tree without a catalog: its declaration and the files it names. */

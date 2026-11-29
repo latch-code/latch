@@ -1,16 +1,17 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch/protocol'
-import type { AppCapabilities, PluginExternalSource, PluginPackageReview } from '@latch/protocol'
-import { Button, CheckGlyph, Dialog, Icon, InlineNotice } from '@latch/ui'
+import { GIT_PLUGIN_OID, OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch/protocol'
+import type { AppCapabilities, ChangeHunk, PluginExternalSource, PluginPackageReview } from '@latch/protocol'
+import { Button, CheckGlyph, Collapse, Dialog, FoldHeader, Icon, InlineNotice } from '@latch/ui'
+import { DiffHunks } from '../components/DiffView.tsx'
 import { BlockedLine, ConfirmationContent } from '../components/InlineConfirm.tsx'
 import { activeFullAccess } from '../core/blocking.ts'
 import { useInlineConfirmation, type Blocked } from '../core/confirmations.ts'
 import { useSessionLinks } from '../core/sessionLinks.ts'
 import { CONFIRMATION_COPY } from '../core/securityCopy.ts'
 import { pluginChangeCopy } from './pluginAssets.ts'
-import { VisibleText } from '../components/VisibleText.tsx'
+import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { api, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
-import { defineCopy, formatNumber, listText } from '../core/i18n.ts'
+import { defineCopy, formatNumber, listText, plural } from '../core/i18n.ts'
 import { Loading, SettingsGroup, SettingsRow } from './common.tsx'
 
 const COPY = defineCopy(
@@ -31,6 +32,7 @@ const COPY = defineCopy(
     creator: '创作会话',
     local: '本地创建或导入',
     github: 'GitHub 仓库',
+    git: 'Git 仓库',
     folder: '这台 Mac 上的文件夹',
     bundle: '这台 Mac 上的插件包',
     modified: (version: string) => `在 ${version} 版基础上的本地修改`,
@@ -57,6 +59,7 @@ const COPY = defineCopy(
     scopes: { plugin: '插件', project: '项目', session: '会话' },
     noCapabilities: '未声明工作台能力',
     added: '较已安装版本新增或放宽',
+    removed: '较已安装版本移除或收窄',
     unapproved: '需要在这台 Mac 确认的能力',
     skills: '技能指令',
     skillsRisk: 'Agent 选用技能时会按其中的文字指令工作。',
@@ -66,7 +69,6 @@ const COPY = defineCopy(
     changes: '与已安装版本的差异',
     changedFiles: (count: number) => `${formatNumber(count)} 个文件有变化`,
     changedExecution: '可信执行内容已变化',
-    manifestChanged: '插件声明有改动',
     previousSource: '已安装版本的来源',
     expanded: '应用页面能力新增或放宽',
     noExpanded: '应用页面能力未扩大',
@@ -95,6 +97,16 @@ const COPY = defineCopy(
       'looks-like-secret': '文件可能含有密钥或令牌',
     },
     fileChange: { added: '新增', modified: '修改', removed: '删除' },
+    diffLabel: (path: string) => `${path} 的行级差异`,
+    unavailableDiff: '无法查看行级差异',
+    diffStatus: {
+      empty: '空文件',
+      binary: '二进制或无法读取为文本',
+      withheld: '文件可能含有秘密，已隐藏内容',
+      'file-limit': '文件超过行级审阅上限',
+      'review-limit': '本次审阅已达行级差异总量上限',
+    },
+    finalNewline: { added: '已添加文件末尾换行', removed: '已移除文件末尾换行' },
     adoptsData: '应用会接管之前删除的同标识插件保留的数据。',
   },
   {
@@ -114,6 +126,7 @@ const COPY = defineCopy(
     creator: 'Creator chat',
     local: 'Created or imported locally',
     github: 'GitHub repository',
+    git: 'Git repository',
     folder: 'Folder on this Mac',
     bundle: 'Plugin bundle on this Mac',
     modified: (version: string) => `Locally edited from version ${version}`,
@@ -140,6 +153,7 @@ const COPY = defineCopy(
     scopes: { plugin: 'plugin', project: 'project', session: 'session' },
     noCapabilities: 'No declared workbench capabilities',
     added: 'Added or expanded from the installed version',
+    removed: 'Removed or narrowed from the installed version',
     unapproved: 'Capabilities requiring confirmation on this Mac',
     skills: 'Skill instructions',
     skillsRisk: 'Agents use these written instructions when the skill is selected.',
@@ -147,9 +161,8 @@ const COPY = defineCopy(
     dataPanelsInfo: 'Display static content in a session.',
     covered: 'These findings use the manifest and limited source checks. Review the source and files before deciding.',
     changes: 'Changes from the installed version',
-    changedFiles: (count: number) => `${formatNumber(count)} files changed`,
+    changedFiles: (count: number) => plural(count, { one: '{n} file changed', other: '{n} files changed' }),
     changedExecution: 'Trusted executable contents changed',
-    manifestChanged: 'The plugin manifest changed',
     previousSource: 'Source of the installed version',
     expanded: 'App page capabilities were added or expanded',
     noExpanded: 'App page capabilities did not expand',
@@ -178,6 +191,16 @@ const COPY = defineCopy(
       'looks-like-secret': 'Files may contain keys or tokens',
     },
     fileChange: { added: 'Added', modified: 'Edited', removed: 'Removed' },
+    diffLabel: (path: string) => `Line changes to ${path}`,
+    unavailableDiff: 'Line changes unavailable',
+    diffStatus: {
+      empty: 'Empty file',
+      binary: 'Binary or unreadable as text',
+      withheld: 'File may contain secrets. Text hidden.',
+      'file-limit': 'File exceeds the line review limit',
+      'review-limit': 'This review has reached its line diff limit',
+    },
+    finalNewline: { added: 'Final newline added', removed: 'Final newline removed' },
     adoptsData: 'Applying this version will take over data retained by a deleted plugin with the same ID.',
   },
 )
@@ -245,9 +268,11 @@ function externalSourceLines(source: PluginExternalSource, path?: string): strin
   const location =
     source.kind === 'github'
       ? [COPY.github, source.repository, source.ref + ' · ' + source.commit]
-      : source.kind === 'local-folder'
-        ? [COPY.folder, source.directory]
-        : [COPY.bundle, source.file]
+      : source.kind === 'git'
+        ? [COPY.git, source.repository, source.ref + ' · ' + source.commit]
+        : source.kind === 'local-folder'
+          ? [COPY.folder, source.directory]
+          : [COPY.bundle, source.file]
   return path ? [...location, path] : location
 }
 
@@ -301,6 +326,13 @@ function validSource(value: unknown): boolean {
       switch (origin.kind) {
         case 'github':
           return typeof origin.repository === 'string' && typeof origin.ref === 'string' && typeof origin.commit === 'string'
+        case 'git':
+          return (
+            typeof origin.repository === 'string'
+            && typeof origin.ref === 'string'
+            && typeof origin.commit === 'string'
+            && GIT_PLUGIN_OID.test(origin.commit)
+          )
         case 'local-folder':
           return typeof origin.directory === 'string'
         case 'local-bundle':
@@ -312,6 +344,32 @@ function validSource(value: unknown): boolean {
     default:
       return false
   }
+}
+
+function validFileDiff(value: unknown): boolean {
+  if (!record(value)) return false
+  if (value.kind !== 'text') return typeof value.kind === 'string' && Object.hasOwn(COPY.diffStatus, value.kind)
+  const number = (item: unknown) => typeof item === 'number' && Number.isSafeInteger(item) && item >= 0
+  return (
+    (value.finalNewline === undefined || value.finalNewline === 'added' || value.finalNewline === 'removed')
+    && Array.isArray(value.hunks)
+    && value.hunks.length > 0
+    && value.hunks.every(
+      hunk =>
+        record(hunk)
+        && [hunk.oldStart, hunk.oldLines, hunk.newStart, hunk.newLines].every(number)
+        && Array.isArray(hunk.lines)
+        && hunk.lines.length > 0
+        && hunk.lines.every(
+          line =>
+            record(line)
+            && typeof line.text === 'string'
+            && (line.kind === 'add' || line.kind === 'remove' || line.kind === 'context')
+            && (line.oldLine === undefined || number(line.oldLine))
+            && (line.newLine === undefined || number(line.newLine)),
+        ),
+    )
+  )
 }
 
 export function isPluginPackageReview(value: unknown, revision?: string): value is PluginPackageReview {
@@ -336,12 +394,19 @@ export function isPluginPackageReview(value: unknown, revision?: string): value 
       || typeof comparison.manifestChanged !== 'boolean'
       || typeof comparison.changedSource !== 'boolean'
       || (comparison.source !== undefined && !validSource(comparison.source))
+      || (comparison.manifestDiff !== undefined && (!comparison.manifestChanged || !validFileDiff(comparison.manifestDiff)))
+      || (comparison.removedPageCapabilities !== undefined
+        && (!Array.isArray(comparison.removedPageCapabilities)
+          || !comparison.removedPageCapabilities.every(
+            page => record(page) && typeof page.id === 'string' && typeof page.title === 'string' && validCapabilities(page.capabilities),
+          )))
       || !Array.isArray(comparison.changedFiles)
       || !comparison.changedFiles.every(
         item =>
           record(item)
           && typeof item.path === 'string'
-          && (item.change === 'added' || item.change === 'modified' || item.change === 'removed'),
+          && (item.change === 'added' || item.change === 'modified' || item.change === 'removed')
+          && (item.diff === undefined || validFileDiff(item.diff)),
       ))
   )
     return false
@@ -393,6 +458,129 @@ const declarationFindings = new Set([
   'opens-links',
 ])
 
+type Comparison = NonNullable<PluginPackageReview['comparison']>
+
+function lineCounts(hunks: ChangeHunk[]): { added: number; removed: number } {
+  let added = 0
+  let removed = 0
+  for (const hunk of hunks)
+    for (const line of hunk.lines) {
+      if (line.kind === 'add') added++
+      else if (line.kind === 'remove') removed++
+    }
+  return { added, removed }
+}
+
+/** One changed file, laid out like a turn's changed-files row: the folder quietly, the name, then how it changed. */
+function PluginFileChange({ file }: { file: Comparison['changedFiles'][number] }) {
+  const [open, setOpen] = useState(false)
+  const { change, path, diff } = file
+  const cut = path.lastIndexOf('/')
+  const name = (
+    <span className="plugin-diff-path">
+      {cut >= 0 && (
+        <span className="plugin-diff-folder">
+          <VisibleText text={path.slice(0, cut + 1)} />
+        </span>
+      )}
+      <VisibleText text={path.slice(cut + 1)} />
+    </span>
+  )
+  // An edit is what a changed file usually is, so only an added or removed file says so on screen.
+  const kind =
+    change === 'modified' ? (
+      <span className="sr-only">{COPY.fileChange.modified}</span>
+    ) : (
+      <span className="plugin-diff-change">{COPY.fileChange[change]}</span>
+    )
+  if (diff?.kind !== 'text')
+    return (
+      <div className="plugin-diff-file">
+        <div className="plugin-diff-row plugin-diff-static">
+          <span className="plugin-diff-slot" aria-hidden="true" />
+          <span className="plugin-diff-name">{name}</span>
+          <span className="plugin-diff-meta">{kind}</span>
+        </div>
+        <div className="plugin-diff-status">{diff ? COPY.diffStatus[diff.kind] : COPY.unavailableDiff}</div>
+      </div>
+    )
+  const { added, removed } = lineCounts(diff.hunks)
+  return (
+    <div className="plugin-diff-file">
+      <FoldHeader
+        className="plugin-diff-row"
+        open={open}
+        onOpenChange={setOpen}
+        meta={
+          <>
+            {kind}
+            <span className="diff-stat">
+              <span className={added ? 'diff-stat-add' : 'diff-stat-zero'}>+{formatNumber(added)}</span>
+              <span className={removed ? 'diff-stat-remove' : 'diff-stat-zero'}>−{formatNumber(removed)}</span>
+            </span>
+          </>
+        }>
+        {name}
+      </FoldHeader>
+      <Collapse open={open} lazy>
+        <div
+          className="diff-body plugin-diff-body"
+          role="region"
+          tabIndex={0}
+          dir="ltr"
+          aria-label={COPY.diffLabel(escapeHiddenCharacters(path))}>
+          <DiffHunks hunks={diff.hunks} />
+          {diff.finalNewline && <div className="diff-note">{COPY.finalNewline[diff.finalNewline]}</div>}
+        </div>
+      </Collapse>
+    </div>
+  )
+}
+
+function PluginComparison({ comparison, pages }: { comparison: Comparison; pages: PluginPackageReview['pages'] }) {
+  const files: Comparison['changedFiles'] = comparison.manifestChanged
+    ? [
+        { path: 'latch-plugin.json', change: 'modified', ...(comparison.manifestDiff ? { diff: comparison.manifestDiff } : {}) },
+        ...comparison.changedFiles,
+      ]
+    : comparison.changedFiles
+  return (
+    <SettingsGroup title={COPY.changes}>
+      <SettingsRow
+        title={comparison.expandedPageCapabilities ? COPY.expanded : COPY.noExpanded}
+        description={comparison.changedExecution ? COPY.changedExecution : undefined}
+      />
+      {pages.map(page =>
+        page.addedSinceApplied ? (
+          <SettingsRow
+            key={`added:${page.id}`}
+            title={<VisibleText text={`${page.title} · ${COPY.added}`} />}
+            description={<Listing items={capabilityLines(page.addedSinceApplied)} />}
+          />
+        ) : null,
+      )}
+      {comparison.removedPageCapabilities?.map((page, index) => (
+        <SettingsRow
+          key={`removed:${page.id}:${index}`}
+          title={<VisibleText text={`${page.title} · ${COPY.removed}`} />}
+          description={<Listing items={capabilityLines(page.capabilities)} />}
+        />
+      ))}
+      {comparison.changedSource && comparison.source && (
+        <SettingsRow title={COPY.previousSource} description={<PluginSourceText source={comparison.source} />} />
+      )}
+      {files.length > 0 && (
+        <div className="plugin-diff-files">
+          <h4>{COPY.changedFiles(files.length)}</h4>
+          {files.map((file, index) => (
+            <PluginFileChange key={`${file.path}:${index}`} file={file} />
+          ))}
+        </div>
+      )}
+    </SettingsGroup>
+  )
+}
+
 export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview; extra?: ReactNode }) {
   if (!isPluginPackageReview(review)) return <PluginReviewUnavailable />
   const comparison = review.comparison
@@ -407,6 +595,7 @@ export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview
       </SettingsGroup>
       {review.hostModules.length > 0 && <InlineNotice tone="warn">{COPY.hostWarning}</InlineNotice>}
       {review.panels.length > 0 && <InlineNotice tone="warn">{COPY.panelWarning}</InlineNotice>}
+      {comparison && <PluginComparison key={`${comparison.revision}:${review.revision}`} comparison={comparison} pages={review.pages} />}
       <SettingsGroup title={COPY.risk}>
         {review.hostModules.length > 0 && (
           <SettingsRow title={COPY.host} description={<Listing items={[COPY.hostRisk, ...review.hostModules]} />} />
@@ -427,7 +616,6 @@ export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview
         )}
         {review.pages.map(page => {
           const capabilities = capabilityLines(page.capabilities)
-          const added = page.addedSinceApplied ? capabilityLines(page.addedSinceApplied) : []
           const unapproved = comparison && page.addedCapabilities ? capabilityLines(page.addedCapabilities) : []
           return (
             <SettingsRow
@@ -438,7 +626,6 @@ export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview
                   items={[
                     COPY.pageScope,
                     ...(capabilities.length ? capabilities : [COPY.noCapabilities]),
-                    ...added.map(item => COPY.added + ' · ' + item),
                     ...unapproved.map(item => COPY.unapproved + ' · ' + item),
                   ]}
                 />
@@ -460,30 +647,6 @@ export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview
         )}
       </SettingsGroup>
       {review.adoptsData && <InlineNotice tone="warn">{COPY.adoptsData}</InlineNotice>}
-      {comparison && (
-        <SettingsGroup title={COPY.changes}>
-          <SettingsRow
-            title={comparison.expandedPageCapabilities ? COPY.expanded : COPY.noExpanded}
-            description={
-              <Listing
-                items={[
-                  ...(comparison.changedExecution ? [COPY.changedExecution] : []),
-                  ...(comparison.manifestChanged ? [COPY.manifestChanged] : []),
-                ]}
-              />
-            }
-          />
-          {comparison.changedSource && comparison.source && (
-            <SettingsRow title={COPY.previousSource} description={<PluginSourceText source={comparison.source} />} />
-          )}
-          {comparison.changedFiles.length > 0 && (
-            <details className="plugin-asset-details">
-              <summary>{COPY.changedFiles(comparison.changedFiles.length)}</summary>
-              <Listing items={comparison.changedFiles.map(file => COPY.fileChange[file.change] + ' · ' + file.path)} />
-            </details>
-          )}
-        </SettingsGroup>
-      )}
       {findings.length > 0 && (
         <SettingsGroup title={COPY.findings}>
           {findings.map(finding => (

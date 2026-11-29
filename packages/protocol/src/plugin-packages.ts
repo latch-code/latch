@@ -1,5 +1,7 @@
 import type { AppCapabilities, AppManifestEntry } from './apps.ts'
+import type { ChangeHunk } from './changes.ts'
 import type { ProviderKind } from './settings.ts'
+import { looksSecret } from './secrets.ts'
 import type { UiPanelDocument } from './ui.ts'
 
 /** A Host-owned reminder delivered only in a session explicitly started for plugin creation. */
@@ -181,9 +183,27 @@ export interface PluginNpmRelease {
   integrity: string
 }
 
+export const NPM_OFFICIAL_PLUGIN_REGISTRY = 'https://registry.npmjs.org/'
+export const INITIAL_NPM_REGISTRY_REVISION = '0'.repeat(64)
+
 export interface PluginNpmRegistrySettings {
   registry: string | null
   revision: string
+}
+
+export function pluginNpmRegistryDisabled(settings: PluginNpmRegistrySettings | undefined): boolean {
+  return settings?.registry === null && settings.revision !== INITIAL_NPM_REGISTRY_REVISION
+}
+
+export function pluginNpmRegistryAvailable(settings: PluginNpmRegistrySettings | undefined, address: string): boolean {
+  return (
+    settings !== undefined
+    && (address === settings.registry || (address === NPM_OFFICIAL_PLUGIN_REGISTRY && !pluginNpmRegistryDisabled(settings)))
+  )
+}
+
+export function defaultPluginNpmRegistry(settings: PluginNpmRegistrySettings): string | null {
+  return settings.registry ?? (pluginNpmRegistryDisabled(settings) ? null : NPM_OFFICIAL_PLUGIN_REGISTRY)
 }
 
 export interface PluginNpmRegistryUpdate {
@@ -240,8 +260,33 @@ export interface PluginCatalogStage {
   update?: { installId: string; baseRevision: string }
 }
 
+export const GIT_PLUGIN_OID = /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
+
+/** Validates each repository path segment after one UTF-8 decoding pass, preserving escapes for the HTTP request. */
+export function gitPluginRepositoryAddress(value: string): { encoded: string; decoded: string } | undefined {
+  if (value.length > 512) return undefined
+  const match = /^(https:\/\/[A-Za-z0-9.[\]:-]+)\/([^?#]+)$/iu.exec(value)
+  if (!match) return undefined
+  const [, origin, rawPath] = match
+  const path = rawPath.replace(/\/$/u, '')
+  let segments: string[]
+  try {
+    segments = path.split('/').map(segment => decodeURIComponent(segment))
+  } catch {
+    return undefined
+  }
+  const forbidden = /[%/?#\\\s\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]/u
+  if (segments.some(segment => !segment || segment === '.' || segment === '..' || forbidden.test(segment.replaceAll(' ', ''))))
+    return undefined
+  const decoded = `${origin}/${segments.join('/')}`
+  if (looksSecret(decoded)) return undefined
+  const encoded = `${origin}/${encodeURI(path).replace(/%25(?=[\da-f]{2})/giu, '%')}`
+  return encoded.length <= 512 ? { encoded, decoded } : undefined
+}
+
 export type PluginExternalSource =
   | { kind: 'github'; repository: string; ref: string; commit: string }
+  | { kind: 'git'; repository: string; ref: string; commit: string }
   | { kind: 'local-folder'; directory: string }
   | { kind: 'local-bundle'; file: string }
 
@@ -315,6 +360,11 @@ export type PluginPackageFindingKind =
   | 'changes-plugin-settings'
   | 'opens-links'
 
+/** Line differences from the applied and candidate snapshots, or the reason the text is unavailable. */
+export type PluginPackageFileDiff =
+  | { kind: 'text'; hunks: ChangeHunk[]; finalNewline?: 'added' | 'removed' }
+  | { kind: 'empty' | 'binary' | 'withheld' | 'file-limit' | 'review-limit' }
+
 /** A Host review of one canonical snapshot. Source observations are textual indicators of possible behavior. */
 export interface PluginPackageReview {
   revision: string
@@ -343,9 +393,11 @@ export interface PluginPackageReview {
     source?: PluginPackageReviewSource
     changedSource: boolean
     manifestChanged: boolean
-    changedFiles: Array<{ path: string; change: 'added' | 'modified' | 'removed' }>
+    manifestDiff?: PluginPackageFileDiff
+    changedFiles: Array<{ path: string; change: 'added' | 'modified' | 'removed'; diff?: PluginPackageFileDiff }>
     changedExecution: boolean
     expandedPageCapabilities: boolean
+    removedPageCapabilities?: Array<{ id: string; title: string; capabilities: AppCapabilities }>
   }
   adoptsData?: true
   confirmationRequired: boolean

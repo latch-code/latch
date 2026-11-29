@@ -6,7 +6,7 @@ import { handDraft } from '../core/draftHandoff.ts'
 import { HighlightedCode } from '../preview/HighlightedCode.tsx'
 import { languageForPath } from '../preview/highlight-protocol.ts'
 import { defineCopy } from '../core/i18n.ts'
-import { SettingsGroup } from './common.tsx'
+import { SettingsFold, SettingsGroup } from './common.tsx'
 import { pendingPluginChange } from './pluginAssets.ts'
 
 const COPY = defineCopy(
@@ -77,20 +77,12 @@ export function PluginFileViewer({ bundle }: { bundle: PluginPackageBundle }) {
 }
 
 export function PluginFileDisclosure({ bundle }: { bundle: PluginPackageBundle }) {
-  const [viewed, setViewed] = useState(false)
   return (
-    <details
-      className="plugin-asset-details"
-      onToggle={event => {
-        if (event.currentTarget.open) setViewed(true)
-      }}>
-      <summary>{COPY.files}</summary>
-      {viewed && (
-        <div className="settings-form">
-          <PluginFileViewer bundle={bundle} />
-        </div>
-      )}
-    </details>
+    <SettingsFold label={COPY.files} lazy>
+      <div className="settings-form">
+        <PluginFileViewer bundle={bundle} />
+      </div>
+    </SettingsFold>
   )
 }
 

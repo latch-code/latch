@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { setKnownSecrets } from '@latch/core/node-kit'
 import {
   createPluginPackageTemplate,
+  NPM_OFFICIAL_PLUGIN_REGISTRY,
   type PluginNpmPreview,
   type PluginNpmRegistrySettings,
   type PluginNpmStage,
@@ -77,7 +78,7 @@ async function registryChange(owner: TestDevice, address: string | null) {
 async function configure(owner: TestDevice, address: string | null) {
   return owner.confirmedJson<PluginNpmRegistrySettings>(registryRoute, await registryChange(owner, address))
 }
-async function preview(owner: TestDevice, input: { name: string; pluginId?: string; version?: string } = { name }) {
+async function preview(owner: TestDevice, input: { name: string; pluginId?: string; version?: string; registry?: string } = { name }) {
   return owner.json<PluginNpmPreview>(`${route}/preview`, { body: input })
 }
 function stageInput(candidate: PluginNpmPreview, updating = false): PluginNpmStage {
@@ -111,6 +112,51 @@ function deferred() {
   return { promise, resolve }
 }
 
+it('uses the official source by default, stops reads on explicit opt-out and preserves completed requests after a switch', async () => {
+  const official = NPM_OFFICIAL_PLUGIN_REGISTRY
+  const archive = archiveOf('1.0.0')
+  const fetch = vi.fn(async (text: string) => {
+    const source = text.startsWith(official) ? official : registry
+    return text.endsWith('.tgz')
+      ? new Response(Uint8Array.from(archive))
+      : Response.json({ name, version: '1.0.0', dist: distribution(source, '1.0.0', archive) })
+  })
+  const host = await startTestHost({ pluginRegistryFetch: fetch })
+  cleanups.push(() => host.close())
+  const owner = await host.enroll({ listener: 'unix' })
+  const approvals = host.presence.requests.length
+  const downloaded = await preview(owner)
+  expect(downloaded.release.registry).toBe(official)
+  expect(host.presence.requests).toHaveLength(approvals)
+  expect(fetch.mock.calls[0]?.[0]).toBe(`${official}@latch-fixture%2fchecklist/latest`)
+  const request = stageInput(downloaded)
+  const saved = await stage(owner, request)
+  expect(saved.npm?.registry).toBe(official)
+
+  const previous = await owner.json<PluginNpmRegistrySettings>(registryRoute)
+  const disabled = await configure(owner, null)
+  expect(disabled.registry).toBeNull()
+  expect(disabled.revision).not.toBe(previous.revision)
+  fetch.mockClear()
+  for (const selector of [{ name }, { name, registry: official }])
+    await error(await owner.request(`${route}/preview`, { body: selector }), 409, 'plugin-npm-registry-unconfigured')
+  await error(await owner.request(`${route}/stage`, { body: { ...request, requestId: randomUUID() } }), 409, 'plugin-npm-registry-changed')
+  expect(await stage(owner, request)).toEqual(saved)
+  expect(fetch).not.toHaveBeenCalled()
+
+  await configure(owner, registry)
+  expect((await preview(owner)).release.registry).toBe(registry)
+  expect((await preview(owner, { name, registry: official, pluginId: id })).release.registry).toBe(official)
+  fetch.mockClear()
+  await error(
+    await owner.request(`${route}/preview`, { body: { name, registry: 'https://unapproved.example.test/' } }),
+    409,
+    'plugin-npm-registry-changed',
+  )
+  expect(await stage(owner, request)).toEqual(saved)
+  expect(fetch).not.toHaveBeenCalled()
+})
+
 it('binds authorized npm downloads to the host source and stages executable updates for normal review', async () => {
   const secondSource = 'https://other-registry.example.test/npm/'
   let latest = '1.0.0'
@@ -133,6 +179,7 @@ it('binds authorized npm downloads to the host source and stages executable upda
   const owner = await host.enroll({ listener: 'unix' })
   const browser = await host.enroll({ listener: 'loopback-tcp' })
   expect(await owner.json(registryRoute)).toMatchObject({ registry: null })
+  await configure(owner, null)
   await error(await owner.request(`${route}/preview`, { body: { name } }), 409, 'plugin-npm-registry-unconfigured')
   expect((await browser.request(`${route}/preview`, { body: { name } })).status).toBe(403)
   expect((await browser.request(`${route}/stage`, { body: {} })).status).toBe(403)

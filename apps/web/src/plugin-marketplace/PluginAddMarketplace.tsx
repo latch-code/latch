@@ -1,8 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import {
   containsSecret,
+  NPM_OFFICIAL_PLUGIN_REGISTRY,
+  pluginNpmRegistryAvailable as registryAvailable,
+  pluginNpmRegistryDisabled as registryDisabled,
   type PluginNpmPreview,
   type PluginNpmStage,
+  type PluginNpmRegistrySettings,
   type PluginPackageDetail,
   type PluginPackageSummary,
 } from '@latch/protocol'
@@ -10,10 +14,10 @@ import { Button, ConfirmDialog, InlineNotice, TextField } from '@latch/ui'
 import { ArrowLeft } from 'lucide-react'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
+import { api, ApiError, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
-import { Loading, SettingsGroup, SettingsRow } from '../settings/common.tsx'
+import { Loading, SettingsFold, SettingsGroup, SettingsRow } from '../settings/common.tsx'
 import { isPluginPackageReview, PluginRiskFacts, PluginSourceText } from '../settings/PluginMutationReview.tsx'
 import { downloadPluginBundle, pendingPluginChange } from '../settings/pluginAssets.ts'
 import { PluginExternalMarketplace, usePluginExternalMarketplace } from './PluginExternalMarketplace.tsx'
@@ -33,24 +37,24 @@ import {
 
 const COPY = defineCopy(
   {
-    source: 'npm 源',
     sourceLoading: '正在读取 npm 源…',
-    noSource: '尚未配置 npm 源',
+    noSource: 'npm 源已停用。可在配置中重新启用。',
     find: '从外部来源添加插件',
-    input: 'npm 包名、GitHub 地址或文件夹路径',
+    input: 'npm 包名、Git 仓库地址或文件夹路径',
     npmInput: 'npm 包名',
-    findHint: '例如 @team/plugin@1.2.3、https://github.com/team/plugins 或 ~/Projects/plugins。',
+    findHint: '例如 @team/plugin@1.2.3、https://git.example.com/team/plugins.git 或 ~/Projects/plugins。',
     npmFindHint: '例如 @team/plugin@1.2.3。省略版本时查找最新稳定版。',
-    inputInvalid: '输入 npm 包名、GitHub 仓库地址，或这台 Mac 上的绝对路径。',
+    inputInvalid: '输入 npm 包名、Git 仓库的 HTTPS 地址，或这台 Mac 上的绝对路径。',
     inputNpmInvalid: '输入 npm 包名，可在包名后加确切版本。',
     npmUnavailable: '当前工作台无法从 npm 添加插件。',
     configure: '配置 npm 源',
     registry: 'npm 源地址',
+    optionalRegistry: 'npm 源地址（可选）',
+    optionalRegistryHint: '留空使用 npm 官方源。新地址在这台 Mac 上确认后会保存，下次查找时自动填入。',
     registryHint: '填写 npm 源的 HTTPS 地址，可以包含镜像的路径前缀。保存新地址时需要在这台 Mac 上确认。',
     invalidRegistry: '使用不带用户名、密码、查询参数或片段的 HTTPS 地址。',
     official: '使用 npm 官方源',
     mirror: '使用 npmmirror 镜像',
-    custom: '填写自定义地址',
     save: '保存来源',
     disable: '停用来源',
     cancel: '取消',
@@ -61,7 +65,7 @@ const COPY = defineCopy(
     switchRegistry: '切换 npm 源',
     loading: '正在读取插件版本…',
     downloaded: '已下载的 npm 插件',
-    external: '从 GitHub 或文件夹添加的插件',
+    external: '从 Git 仓库或文件夹添加的插件',
     downloadedVersion: (version: string) => `已下载 v${version}`,
     installedVersion: (version: string) => `已安装 v${version}`,
     draftVersion: (version: string) => `待确认 v${version}`,
@@ -93,24 +97,24 @@ const COPY = defineCopy(
     retrySame: '重试同一请求',
   },
   {
-    source: 'npm registry',
     sourceLoading: 'Reading npm registry…',
-    noSource: 'No npm registry configured',
+    noSource: 'The npm registry is disabled. You can re-enable it in the registry settings.',
     find: 'Add from an external source',
-    input: 'npm package name, GitHub URL, or folder path',
+    input: 'npm package name, Git repository URL, or folder path',
     npmInput: 'npm package name',
-    findHint: 'For example, @team/plugin@1.2.3, https://github.com/team/plugins, or ~/Projects/plugins.',
+    findHint: 'For example, @team/plugin@1.2.3, https://git.example.com/team/plugins.git, or ~/Projects/plugins.',
     npmFindHint: 'For example, @team/plugin@1.2.3. Omit the version for the latest stable release.',
-    inputInvalid: 'Enter an npm package name, a GitHub repository URL, or an absolute path on this Mac.',
+    inputInvalid: 'Enter an npm package name, a Git repository HTTPS URL, or an absolute path on this Mac.',
     inputNpmInvalid: 'Enter an npm package name. You can append an exact version.',
     npmUnavailable: 'This workbench can’t add plugins from npm.',
     configure: 'Configure npm registry',
     registry: 'npm registry URL',
+    optionalRegistry: 'npm registry URL (optional)',
+    optionalRegistryHint: 'Leave blank to use the official npm registry. Confirm a new address on this Mac to save it for future searches.',
     registryHint: 'Enter the registry’s HTTPS URL, including its path prefix if needed. Confirm a new address on this Mac.',
     invalidRegistry: 'Use an HTTPS URL without a username, password, query or fragment.',
     official: 'Use official npm registry',
     mirror: 'Use npmmirror',
-    custom: 'Enter a custom address',
     save: 'Save registry',
     disable: 'Disable registry',
     cancel: 'Cancel',
@@ -121,7 +125,7 @@ const COPY = defineCopy(
     switchRegistry: 'Switch npm registry',
     loading: 'Reading plugin release…',
     downloaded: 'Downloaded npm plugins',
-    external: 'Plugins added from GitHub or a local folder',
+    external: 'Plugins added from Git repositories or local folders',
     downloadedVersion: (version: string) => `Downloaded v${version}`,
     installedVersion: (version: string) => `Installed v${version}`,
     draftVersion: (version: string) => `Pending v${version}`,
@@ -156,6 +160,7 @@ const COPY = defineCopy(
 
 interface Lookup {
   name: string
+  registry: string
   version?: string
   pluginId?: string
 }
@@ -165,13 +170,8 @@ interface RegistryChange {
   baseRevision: string
   requestId: string
 }
-interface RegistryState {
-  registry: string | null
-  revision: string
-}
-
 const ROUTE = 'plugin-packages/npm'
-const OFFICIAL = 'https://registry.npmjs.org/'
+const OFFICIAL = NPM_OFFICIAL_PLUGIN_REGISTRY
 const MIRROR = 'https://registry.npmmirror.com/'
 
 function registryAddress(input: string): string | undefined {
@@ -264,7 +264,7 @@ export function usePluginAddMarketplace({
   const sourceKey = `${storageKey}:source`
   const stageKey = `${storageKey}:stage`
   const writeSignal = useMarketWriteScope(storageKey, editable && connected)
-  const [registryState, setRegistryState] = useState<RegistryState>()
+  const [registryState, setRegistryState] = useState<PluginNpmRegistrySettings>()
   const registry = registryState?.registry
   const [registryError, setRegistryError] = useState('')
   const [sourceRetry, setSourceRetry] = useState(0)
@@ -275,6 +275,9 @@ export function usePluginAddMarketplace({
   const [sourceBusy, setSourceBusy] = useState(false)
   const [sourceFailure, setSourceFailure] = useState('')
   const [searchText, setSearchText] = useState('')
+  const [searchRegistry, setSearchRegistry] = useState<string>()
+  const registryInput = searchRegistry ?? (registry && registry !== OFFICIAL ? registry : '')
+  const wantedRegistry = registryInput.trim() ? registryAddress(registryInput.trim()) : OFFICIAL
   const needle = pluginAddInput(searchText)
   const [preview, setPreview] = useState<{ value: PluginNpmPreview; lookup: Lookup } | null>(null)
   const [lastLookup, setLastLookup] = useState<Lookup | null>(null)
@@ -291,6 +294,7 @@ export function usePluginAddMarketplace({
   const heading = useRef<HTMLHeadingElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const registryTrigger = useRef('configure')
+  const afterRegistry = useRef<Lookup>(undefined)
   const list = active ? (installedView ? 'installed' : 'add') : null
   const currentList = useRef(list)
   useLayoutEffect(() => {
@@ -324,6 +328,7 @@ export function usePluginAddMarketplace({
     setStageError('')
     setReplacement(null)
     setConfiguring(false)
+    afterRegistry.current = undefined
     lastView.current = 'browse'
   })
   useEffect(() => {
@@ -357,11 +362,11 @@ export function usePluginAddMarketplace({
     if (!active || !editable || !needsRegistry || !connected) return
     const abort = new AbortController()
     setRegistryError('')
-    void api<RegistryState>(`${ROUTE}/registry`, { signal: abort.signal }).then(
+    void api<PluginNpmRegistrySettings>(`${ROUTE}/registry`, { signal: abort.signal }).then(
       result => {
         if (!abort.signal.aborted) {
           setRegistryState(result)
-          setPreview(current => (current?.value.release.registry === result.registry ? current : null))
+          setPreview(current => (current && registryAvailable(result, current.value.release.registry) ? current : null))
         }
       },
       cause => {
@@ -384,7 +389,7 @@ export function usePluginAddMarketplace({
     try {
       const result = await withConfirmation(
         confirmation =>
-          request<RegistryState>(`${ROUTE}/registry`, {
+          request<PluginNpmRegistrySettings>(`${ROUTE}/registry`, {
             method: 'PUT',
             body: change,
             ...(confirmation ? { confirmation } : {}),
@@ -396,9 +401,13 @@ export function usePluginAddMarketplace({
         setRegistryState(result)
         setConfiguring(false)
         setSourcePending(null)
+        setSearchRegistry(undefined)
         setPreview(null)
         setLookupError('')
         setStageError('')
+        const queued = afterRegistry.current
+        afterRegistry.current = undefined
+        if (queued?.registry === result.registry && list && currentList.current === list) void lookup(queued)
       }
     } catch (cause) {
       const uncertain = signal.aborted || receiptUnsettled(cause, sourcePending?.requestId === change.requestId)
@@ -446,7 +455,10 @@ export function usePluginAddMarketplace({
         }
       }
     } catch (cause) {
-      if (!abort.signal.aborted) setLookupError(inlineError(cause))
+      if (!abort.signal.aborted) {
+        setLookupError(inlineError(cause))
+        if (cause instanceof ApiError && cause.code === 'plugin-npm-registry-changed') setSourceRetry(current => current + 1)
+      }
     } finally {
       if (!abort.signal.aborted) setLoading(false)
     }
@@ -485,7 +497,10 @@ export function usePluginAddMarketplace({
       if (!uncertain) forgetReceipt(stageKey, input.requestId)
       if (mounted.current) {
         setStagePending(uncertain ? input : null)
-        if (!signal.aborted) setStageError(inlineError(cause))
+        if (!signal.aborted) {
+          setStageError(inlineError(cause))
+          if (cause instanceof ApiError && cause.code === 'plugin-npm-registry-changed') setSourceRetry(current => current + 1)
+        }
       }
     } finally {
       if (mounted.current) setStageBusy(false)
@@ -519,7 +534,7 @@ export function usePluginAddMarketplace({
   }
 
   if (!editable) return { sourceBusy: false, browsing: true, controls: null, content: null, updateAction: () => null }
-  const download = preview && review && release && release.registry === registry && (!installed || newerRelease) && (
+  const download = preview && review && release && registryAvailable(registryState, release.registry) && (!installed || newerRelease) && (
     <Button
       variant={installed?.modified ? 'outline' : 'primary'}
       loading={stageBusy}
@@ -549,21 +564,30 @@ export function usePluginAddMarketplace({
 
   const browsing = !preview && !configuring && !external.found && !external.preview
   const askRegistry = (value: string, trigger = 'configure') => {
+    afterRegistry.current = undefined
     registryTrigger.current = trigger
     setAddress(value)
     setSourceFailure('')
     setConfiguring(true)
   }
+  const findNpm = (input: Lookup, trigger = 'find') => {
+    if (registryAvailable(registryState, input.registry)) void lookup(input)
+    else {
+      askRegistry(input.registry, trigger)
+      afterRegistry.current = input
+      changeRegistry(input.registry)
+    }
+  }
   const updateAction = (record: PluginPackageSummary, disabled = false) => {
     if (record.npm && npmEnabled) {
       const { name, registry: origin } = record.npm
-      const current = registry === origin
-      const switchRegistry = installedView && registry !== undefined && !current
+      const current = registryAvailable(registryState, origin)
+      const switchRegistry = registryState !== undefined && !current
       return (
         <Button
           id={controlId + '-update-' + record.id}
           disabled={disabled || locked || (!current && !switchRegistry)}
-          onClick={() => (switchRegistry ? askRegistry(origin, 'update-' + record.id) : void lookup({ name, pluginId: record.id }))}>
+          onClick={() => findNpm({ name, registry: origin, pluginId: record.id }, 'update-' + record.id)}>
           {switchRegistry ? COPY.switchRegistry : COPY.checkUpdate}
         </Button>
       )
@@ -595,7 +619,10 @@ export function usePluginAddMarketplace({
       </Button>
     )
   }
-  const canFind = needle?.kind === 'npm' ? npmEnabled && !!registry : needle?.kind === 'external' && externalEnabled
+  const canFind =
+    needle?.kind === 'npm'
+      ? npmEnabled && !!registryState && !!wantedRegistry && (!registryDisabled(registryState) || wantedRegistry !== OFFICIAL)
+      : needle?.kind === 'external' && externalEnabled
   const controls = !installedView && browsing && (
     <div className="plugin-market-npm-content plugin-market-npm-controls" inert={!connected || undefined}>
       <h2 className="sr-only" ref={heading} tabIndex={-1}>
@@ -603,6 +630,7 @@ export function usePluginAddMarketplace({
       </h2>
       <form
         className="plugin-market-npm-form"
+        data-registry={needle?.kind === 'npm' && npmEnabled ? '' : undefined}
         onSubmit={event => {
           event.preventDefault()
           if (locked || !canFind || !needle) return
@@ -612,7 +640,7 @@ export function usePluginAddMarketplace({
             external.lookup({ input: needle.input })
           } else {
             const { name, version } = needle
-            void lookup({ name, ...(version ? { version } : {}) })
+            if (wantedRegistry) findNpm({ name, registry: wantedRegistry, ...(version ? { version } : {}) })
           }
         }}>
         <TextField
@@ -632,6 +660,22 @@ export function usePluginAddMarketplace({
           }}
           disabled={locked}
         />
+        {needle?.kind === 'npm' && npmEnabled && (
+          <TextField
+            type="url"
+            label={COPY.optionalRegistry}
+            placeholder={OFFICIAL}
+            hint={COPY.optionalRegistryHint}
+            value={registryInput}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={locked}
+            onChange={event => {
+              setSearchRegistry(event.target.value)
+              setLookupError('')
+            }}
+          />
+        )}
         <div className="plugin-market-actions">
           <Button id={controlId + '-find'} type="submit" variant="primary" disabled={!canFind || locked}>
             {COPY.lookup}
@@ -642,6 +686,7 @@ export function usePluginAddMarketplace({
         <p className="plugin-market-note">{externalEnabled ? COPY.inputInvalid : COPY.inputNpmInvalid}</p>
       )}
       {needle?.kind === 'npm' && !npmEnabled && <p className="plugin-market-note">{COPY.npmUnavailable}</p>}
+      {needle?.kind === 'npm' && npmEnabled && !wantedRegistry && <p className="plugin-market-note">{COPY.invalidRegistry}</p>}
       {needle?.kind === 'npm'
         && npmEnabled
         && (registryError ? (
@@ -651,33 +696,12 @@ export function usePluginAddMarketplace({
         ) : registry === undefined ? (
           <Loading label={COPY.sourceLoading} />
         ) : (
-          <SettingsGroup>
-            <SettingsRow
-              className="marketplace-fact"
-              title={COPY.source}
-              description={registry ?? COPY.noSource}
-              trailing={
-                <div className="marketplace-row-actions">
-                  <select
-                    aria-label={COPY.source}
-                    value={registry ?? ''}
-                    disabled={locked}
-                    onChange={event => askRegistry(event.target.value === 'custom' ? '' : event.target.value)}>
-                    <option value="" disabled>
-                      {COPY.noSource}
-                    </option>
-                    <option value={OFFICIAL}>{COPY.official}</option>
-                    <option value={MIRROR}>{COPY.mirror}</option>
-                    {registry && registry !== OFFICIAL && registry !== MIRROR && <option value={registry}>{registry}</option>}
-                    <option value="custom">{COPY.custom}</option>
-                  </select>
-                  <Button id={controlId + '-configure'} disabled={locked} onClick={() => askRegistry(registry ?? '')}>
-                    {COPY.configure}
-                  </Button>
-                </div>
-              }
-            />
-          </SettingsGroup>
+          <div className="plugin-asset-actions">
+            {registryDisabled(registryState) && <p className="plugin-market-note">{COPY.noSource}</p>}
+            <Button variant="ghost" id={controlId + '-configure'} disabled={locked} onClick={() => askRegistry(registry ?? '')}>
+              {COPY.configure}
+            </Button>
+          </div>
         ))}
     </div>
   )
@@ -718,10 +742,15 @@ export function usePluginAddMarketplace({
             disabled={sourceBusy || sourcePending !== null}
           />
           <div className="plugin-asset-actions">
-            <Button disabled={sourceBusy || sourcePending !== null} onClick={() => setConfiguring(false)}>
+            <Button
+              disabled={sourceBusy || sourcePending !== null}
+              onClick={() => {
+                setConfiguring(false)
+                afterRegistry.current = undefined
+              }}>
               {COPY.cancel}
             </Button>
-            {registry && (
+            {!registryDisabled(registryState) && registryState && (
               <Button disabled={sourceBusy || sourcePending !== null} onClick={() => changeRegistry(null)}>
                 {COPY.disable}
               </Button>
@@ -775,9 +804,7 @@ export function usePluginAddMarketplace({
           )}
           {loading && <Loading label={COPY.loading} />}
           {lookupError && (
-            <InlineNotice
-              tone="error"
-              action={lastLookup && registry && <Button onClick={() => void lookup(lastLookup)}>{COPY.retry}</Button>}>
+            <InlineNotice tone="error" action={lastLookup && <Button onClick={() => findNpm(lastLookup)}>{COPY.retry}</Button>}>
               {lookupError}
             </InlineNotice>
           )}
@@ -841,19 +868,18 @@ export function usePluginAddMarketplace({
                   </Button>
                 )}
               </div>
-              <details className="plugin-asset-details">
-                <summary>{COPY.details}</summary>
+              <SettingsFold label={COPY.details}>
                 <SettingsGroup>
                   <SettingsRow title={COPY.identity} description={manifest.id} />
                   <SettingsRow title={COPY.digest} description={release.integrity} />
                 </SettingsGroup>
-              </details>
+              </SettingsFold>
             </>
           )}
           {stageError && (
             <InlineNotice
               tone="error"
-              action={!stagePending && lastLookup && registry && <Button onClick={() => void lookup(lastLookup)}>{COPY.retry}</Button>}>
+              action={!stagePending && lastLookup && <Button onClick={() => findNpm(lastLookup)}>{COPY.retry}</Button>}>
               {stageError}
             </InlineNotice>
           )}
@@ -872,10 +898,10 @@ export function usePluginAddMarketplace({
             <SettingsGroup title={COPY.downloaded}>
               {npmRecords.map(record => {
                 const origin = record.npm!
-                const current = registry === origin.registry
+                const current = registryAvailable(registryState, origin.registry)
                 const checked = checkedUpdates[record.id]
                 const available =
-                  current && checked?.registry === registry && checked.revision === record.revision ? checked.version : undefined
+                  current && checked?.registry === origin.registry && checked.revision === record.revision ? checked.version : undefined
                 const applied = record.appliedVersion ?? (record.revision === record.appliedRevision ? record.version : undefined)
                 const draft = record.revision !== record.appliedRevision ? record.version : undefined
                 const status = !record.appliedRevision
@@ -961,5 +987,5 @@ export function usePluginAddMarketplace({
       )}
     </div>
   )
-  return { sourceBusy, browsing, controls, content, updateAction }
+  return { sourceBusy: sourceBusy || external.loading, browsing, controls, content, updateAction }
 }

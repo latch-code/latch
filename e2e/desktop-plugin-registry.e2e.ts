@@ -18,7 +18,7 @@ import {
 import { desktopShellEnvironment } from '@latch/host/desktop-host'
 import { latchEnv } from '@latch/host/env'
 import { writeHostState } from '@latch/host/host-state'
-import { FAKE_ACP_AGENT, officialGithubResponse, type TestDevice } from '@latch/testkit'
+import { FAKE_ACP_AGENT, officialGithubResponse, serveGitHttp, type TestDevice } from '@latch/testkit'
 import { describe, expect, it, vi } from 'vitest'
 import { jumpToLargestResult, openContextPanel, reviewPlugin, reviewSession, selectFourthRequest } from './helpers/context.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -113,37 +113,6 @@ async function launchDesktop(host: Awaited<ReturnType<typeof startTestHost>>): P
       Object.entries(desktopShellEnvironment(process.env)).filter((entry): entry is [string, string] => entry[1] !== undefined),
     ),
   })
-}
-
-/** Commit-pinned GitHub API and raw file responses for the public repositories served by the fixture. */
-function githubRepositoryResponse(url: URL, repo: string, commit: string, tree: string, files: Map<string, string>): Response {
-  const prefix = `/repos/${repo}`
-  const ref = { sha: commit, commit: { tree: { sha: tree } } }
-  if (url.origin === 'https://api.github.com') {
-    if (url.pathname === prefix + '/commits') return Response.json([ref])
-    if (url.pathname === prefix + '/commits/main') return Response.json(ref)
-    if (url.pathname === prefix + '/git/commits/' + commit) return Response.json({ sha: commit, tree: { sha: tree } })
-    if (url.pathname === prefix + '/git/trees/' + tree) {
-      const directories = new Set<string>()
-      const blobs = [...files].map(([path, content]) => {
-        const parts = path.split('/')
-        for (let depth = 1; depth < parts.length; depth++) directories.add(parts.slice(0, depth).join('/'))
-        const size = Buffer.byteLength(content)
-        return { path, size, mode: '100644', type: 'blob', sha: createHash('sha1').update(`blob ${size}\0${content}`).digest('hex') }
-      })
-      return Response.json({
-        sha: tree,
-        truncated: false,
-        tree: [...Array.from(directories, path => ({ path, type: 'tree', mode: '040000', sha: tree })), ...blobs],
-      })
-    }
-  }
-  const rawPrefix = `/${repo}/${commit}/`
-  if (url.origin === 'https://raw.githubusercontent.com' && url.pathname.startsWith(rawPrefix)) {
-    const content = files.get(url.pathname.slice(rawPrefix.length))
-    if (content !== undefined) return new Response(content)
-  }
-  return new Response(null, { status: 404 })
 }
 
 async function npmRelease(root: string, version: string, instructions: string, plugin = HANDOFF) {
@@ -395,12 +364,11 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     }
   })
 
-  it('adds from GitHub and a local catalog without npm and recovers an update receipt through settings', async () => {
-    const repository = 'https://github.com/example/guide-plugins'
-    const githubId = 'team-review'
-    const githubTitle = '团队审阅指南'
-    const commit = 'ab'.repeat(20)
-    const tree = 'cd'.repeat(20)
+  it('finds packages on npm, a plain Git server and disk and recovers an update receipt through settings', async () => {
+    const repository = 'https://code.example.test/dept/team%20tools/guide.git'
+    const gitId = 'team-review'
+    const gitTitle = '团队审阅指南'
+    let gitDirectory = ''
     const sourceFiles = new Map<string, string>()
     const published = (id: string, name: string) => {
       const bundle = createPluginPackageTemplate('tool', id, name)
@@ -411,25 +379,50 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       sourceFiles.set(path, content)
       return { id, name, version, sha256, bundle: path }
     }
-    const githubOtherTitle = '团队交接指南'
-    const githubPackages = [published(githubId, githubTitle), published('team-handoff', githubOtherTitle)]
-    sourceFiles.set('latch.catalog.json', JSON.stringify({ formatVersion: 1, plugins: githubPackages }))
+    const otherGitTitle = '团队交接指南'
+    const gitPackages = [published(gitId, gitTitle), published('team-handoff', otherGitTitle)]
+    sourceFiles.set('latch.catalog.json', JSON.stringify({ formatVersion: 1, plugins: gitPackages }))
     const sourceRequests: string[] = []
+    const officialRegistry = 'https://registry.npmjs.org/'
+    let officialPackage: Awaited<ReturnType<typeof npmRelease>>
     const host = await startTestHost({
       hostName: '工作电脑',
       sessionFolders: true,
       pluginRegistryFetch: async (input, request) => {
-        expect(request).toMatchObject({ method: 'GET', redirect: 'manual', credentials: 'omit' })
+        expect(request).toMatchObject({ redirect: 'manual', credentials: 'omit' })
         expect(new Headers(request.headers).has('authorization')).toBe(false)
         const url = new URL(input)
-        if (!url.pathname.includes('/example/guide-plugins/')) return new Response(null, { status: 404 })
-        sourceRequests.push(url.pathname)
-        return githubRepositoryResponse(url, 'example/guide-plugins', commit, tree, sourceFiles)
+        if (url.href.startsWith(repository + '/')) {
+          sourceRequests.push(url.href)
+          return serveGitHttp(gitDirectory, url, request)
+        }
+        if (url.origin === new URL(officialRegistry).origin) {
+          const { metadata, bytes } = officialPackage
+          const tarball = metadata.dist.tarball.replace(REGISTRY, officialRegistry)
+          if (url.href === tarball) return new Response(new Uint8Array(bytes))
+          if (url.href === LATEST.replace(REGISTRY, officialRegistry))
+            return Response.json({ ...metadata, dist: { ...metadata.dist, tarball } })
+        }
+        return new Response(null, { status: 404 })
       },
     })
     let application: ElectronApplication | undefined
     try {
       await mkdir(OUTPUT, { recursive: true })
+      officialPackage = await npmRelease(host.root, '1.0.0', '交接记录。')
+      gitDirectory = join(host.root, 'served.git')
+      await mkdir(gitDirectory)
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+          cwd: gitDirectory,
+          env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+          encoding: 'utf8',
+        })
+      git('init', '--quiet', '--initial-branch=main')
+      for (const [path, content] of sourceFiles) await writeFile(join(gitDirectory, path), content)
+      git('add', '.')
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', 'Publish plugins')
+      const commit = git('rev-parse', 'HEAD').trim()
       const directory = join(await realpath(host.root), 'local-catalog')
       const id = 'local-notes'
       const anotherId = 'local-checklist'
@@ -478,33 +471,42 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await add.click()
       const market = page.locator('.marketplace-workspace')
       const panel = market.getByRole('tabpanel', { name: '添加插件', exact: true })
-      const input = panel.getByRole('textbox', { name: 'npm 包名、GitHub 地址或文件夹路径', exact: true })
+      const input = panel.getByRole('textbox', { name: 'npm 包名、Git 仓库地址或文件夹路径', exact: true })
       const find = panel.getByRole('button', { name: '查找', exact: true })
-      const registry = panel.getByRole('combobox', { name: 'npm 源', exact: true })
+      const registry = panel.getByLabel('npm 源地址（可选）', { exact: true })
       const back = page.getByRole('button', { name: '返回', exact: true })
       await reachable(input)
       await expect.poll(() => back.count()).toBe(1)
       await capture('add-from-settings-1440-light')
       await input.fill(NAME)
       await registry.waitFor()
-      expect(await registry.inputValue()).toBe('')
-      expect(await find.isDisabled()).toBe(true)
+      const priorApprovals = host.presence.requests.length
+      await find.click()
+      await panel.getByRole('heading', { name: TITLE, exact: true }).waitFor()
+      await panel.getByText(officialRegistry, { exact: false }).first().waitFor()
+      expect(host.presence.requests).toHaveLength(priorApprovals)
+      await panel.getByRole('button', { name: '返回查找', exact: true }).click()
 
       await input.fill(repository)
       await registry.waitFor({ state: 'hidden' })
+      host.presence.mode = 'manual'
       await find.click()
-      const githubEntry = panel.getByRole('button', { name: '预览版本 ' + githubTitle, exact: true })
-      await githubEntry.waitFor()
-      await panel.getByRole('button', { name: '预览版本 ' + githubOtherTitle, exact: true }).waitFor()
-      expect(sourceRequests.some(path => path.endsWith('.latch-plugin.json'))).toBe(false)
-      await capture('github-results-1440-light')
-      await githubEntry.click()
-      await panel.getByRole('heading', { name: githubTitle, exact: true }).waitFor()
-      await panel.getByText('GitHub 仓库', { exact: true }).waitFor()
+      await expect.poll(() => host.presence.requests.length).toBe(priorApprovals + 1)
+      expect(sourceRequests).toHaveLength(0)
+      host.presence.approveNext()
+      host.presence.mode = 'approve'
+      const gitEntry = panel.getByRole('button', { name: '预览版本 ' + gitTitle, exact: true })
+      await gitEntry.waitFor()
+      await panel.getByRole('button', { name: '预览版本 ' + otherGitTitle, exact: true }).waitFor()
+      expect(sourceRequests).toContain(repository + '/info/refs?service=git-upload-pack')
+      await capture('git-results-1440-light')
+      await gitEntry.click()
+      await panel.getByRole('heading', { name: gitTitle, exact: true }).waitFor()
+      await panel.getByText(repository, { exact: false }).first().waitFor()
       await panel.getByText('工作台代码', { exact: true }).waitFor()
-      expect(sourceRequests.some(path => path.endsWith('/' + githubPackages[0]!.bundle))).toBe(true)
-      await capture('github-preview-1440-light')
-      expect((await owner.request(`plugin-packages/${githubId}`)).status).toBe(404)
+      expect(sourceRequests).toContain(repository + '/git-upload-pack')
+      await capture('git-preview-1440-light')
+      expect((await owner.request(`plugin-packages/${gitId}`)).status).toBe(404)
       const approvals = host.presence.requests.length
       await panel.getByRole('button', { name: '审阅并安装', exact: true }).click()
       const pluginContent = page.locator('dialog.plugin-market-dialog[open]')
@@ -513,20 +515,20 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await pluginContent.waitFor({ state: 'hidden' })
       }
       await pluginContent.getByRole('button', { name: '确认安装', exact: true }).waitFor()
-      const githubPackage = (await owner.json<{ package: PluginPackageDetail }>(`plugin-packages/${githubId}`)).package
-      expect(githubPackage).toMatchObject({
+      const gitPackage = (await owner.json<{ package: PluginPackageDetail }>(`plugin-packages/${gitId}`)).package
+      expect(gitPackage).toMatchObject({
         state: 'draft',
         enabled: false,
         trusted: false,
-        external: { source: { kind: 'github', repository, commit } },
+        external: { source: { kind: 'git', repository, commit } },
       })
-      expect(githubPackage.appliedRevision).toBeUndefined()
-      expect(host.host.registry.list().some(plugin => plugin.id === githubId)).toBe(false)
+      expect(gitPackage.appliedRevision).toBeUndefined()
+      expect(host.host.registry.list().some(plugin => plugin.id === gitId)).toBe(false)
       expect(host.presence.requests).toHaveLength(approvals)
       await cancelReview()
-      await expect.poll(() => githubEntry.evaluate(button => button === document.activeElement)).toBe(true)
+      await expect.poll(() => gitEntry.evaluate(button => button === document.activeElement)).toBe(true)
       await panel.getByRole('button', { name: '返回查找', exact: true }).click()
-      const afterGithub = sourceRequests.length
+      const afterGit = sourceRequests.length
 
       await input.fill(directory)
       await registry.waitFor({ state: 'hidden' })
@@ -561,7 +563,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await expect.poll(record).toMatchObject({ enabled: false, state: 'draft', external: { version: '1.0.0' } })
       expect((await record()).appliedRevision).toBeUndefined()
       expect(host.host.registry.list().some(plugin => plugin.id === id)).toBe(false)
-      expect(sourceRequests).toHaveLength(afterGithub)
+      expect(sourceRequests).toHaveLength(afterGit)
 
       await panel.getByRole('button', { name: '返回查找', exact: true }).click()
       await writePackage(id, title, '2.0.0')
@@ -628,13 +630,33 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       const installed = market.getByRole('tabpanel', { name: installedTabName })
       const installedLocal = installed.getByRole('listitem').filter({ hasText: title })
       await installedLocal.getByText('已安装 v2.0.0', { exact: true }).waitFor()
-      expect(await installed.getByText(githubTitle, { exact: true }).count()).toBe(0)
+      expect(await installed.getByText(gitTitle, { exact: true }).count()).toBe(0)
       await writePackage(id, title, '2.1.0')
+      const updatedInstruction = '交接前请核对尚未完成的事项。'
+      await writeFile(join(directory, id, 'SKILL.md'), '# 工作方法\n\n' + updatedInstruction + '\n')
       const lookup = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/plugin-packages/external/find'))
       await installedLocal.getByRole('button', { name: '检查更新', exact: true }).click()
       expect((await lookup).postDataJSON()).toEqual({ pluginId: id })
       await installed.getByRole('button', { name: '审阅更新', exact: true }).click()
       await pluginContent.getByRole('button', { name: '确认更新', exact: true }).waitFor()
+      const skillDiff = pluginContent.locator('.plugin-diff-file').filter({ has: page.getByRole('button', { name: /SKILL\.md/ }) })
+      const fileToggle = skillDiff.getByRole('button', { name: /SKILL\.md/ })
+      expect(await fileToggle.getAttribute('aria-expanded')).toBe('false')
+      await fileToggle.focus()
+      await page.keyboard.press('Enter')
+      await skillDiff.locator('.diff-remove').filter({ hasText: '先理解用户的目标和约束' }).waitFor()
+      const addedLine = skillDiff.locator('.diff-add').filter({ hasText: updatedInstruction })
+      for (const [width, theme] of [
+        [390, 'dark'],
+        [820, 'dark'],
+        [1440, 'light'],
+      ] as const) {
+        await resize(width, theme)
+        await addedLine.scrollIntoViewIfNeeded()
+        await noHorizontalOverflow(page, pluginContent)
+        await capture(`plugin-update-diff-${width}-${theme}`)
+      }
+      expect((await record()).appliedVersion).toBe('2.0.0')
       await cancelReview()
       await installedLocal.getByRole('button', { name: '审阅更新', exact: true }).waitFor()
       expect(await record()).toMatchObject({ version: '2.1.0', appliedVersion: '2.0.0' })
@@ -678,7 +700,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(await market.getByRole('tablist', { name: '插件来源', exact: true }).count()).toBe(0)
       const addResults = market.getByRole('region', { name: '添加插件结果', exact: true })
       await addResults.getByText(title, { exact: true }).waitFor()
-      await addResults.getByText(githubTitle, { exact: true }).waitFor()
+      await addResults.getByText(gitTitle, { exact: true }).waitFor()
       await expect.poll(() => back.count()).toBe(1)
       await capture('market-disabled-add-1440-light')
       await back.click()
@@ -794,7 +816,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await detail.getByText('代码在哪里运行', { exact: true }).waitFor()
       await detail.getByText('运行权限与风险', { exact: true }).waitFor()
       const disclosure = detail.getByText('文件与源码', { exact: true })
-      expect(await disclosure.evaluate(element => element.closest('details')?.open)).toBe(false)
+      expect(await disclosure.evaluate(element => element.closest('button')?.getAttribute('aria-expanded'))).toBe('false')
       await disclosure.click()
       const files = detail.getByRole('button', { name: /^审阅文件/u })
       const sourceView = detail.locator('.creator-plugin-source')
@@ -1327,10 +1349,11 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         gallery.locator('.market-feature').evaluateAll(elements => elements.map(element => getComputedStyle(element).backgroundColor))
       await capture('bundled-1440-light')
       expect(await gallery.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)).toBe(4)
-      expect(await gallery.getByText('v1.0.0', { exact: true }).count()).toBe(1)
-      expect(await gallery.getByText('v1.0.1', { exact: true }).count()).toBe(1)
-      expect(await gallery.getByText('v1.0.2', { exact: true }).count()).toBe(1)
-      await gallery.getByText(`v${CONTEXT_VERSION}`, { exact: true }).waitFor()
+      for (const pluginId of ['shift-handoff', 'release-check', 'release-review', CONTEXT_ID]) {
+        const { bundle } = await owner.json<PluginCatalogPreview>('plugin-packages/catalog/preview', { body: { pluginId } })
+        const card = gallery.getByRole('listitem').filter({ has: page.getByRole('button', { name: bundle.manifest.name, exact: true }) })
+        await card.getByText(`v${bundle.manifest.version}`, { exact: true }).waitFor()
+      }
       expect(await gallery.getByText(/随附 v/u).count()).toBe(0)
       await bundledArtwork(gallery)
       const lightColors = await coverColors()
@@ -1491,7 +1514,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
 
       await open.click()
       await npm.click()
-      const name = market.getByRole('textbox', { name: 'npm 包名、GitHub 地址或文件夹路径', exact: true })
+      const name = market.getByRole('textbox', { name: 'npm 包名、Git 仓库地址或文件夹路径', exact: true })
       await name.fill(NAME)
       const configure = npmPanel.getByRole('button', { name: '配置 npm 源', exact: true })
       await configure.waitFor()
@@ -1506,12 +1529,12 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       }
       await resize(1440, 960)
       await page.emulateMedia({ colorScheme: 'light' })
-      await configure.click()
-      await market.getByRole('textbox', { name: 'npm 源地址', exact: true }).fill(REGISTRY.slice(0, -1))
+      const sourceAddress = npmPanel.getByLabel('npm 源地址（可选）', { exact: true })
+      await sourceAddress.fill(REGISTRY.slice(0, -1))
       await page.screenshot({ path: `${OUTPUT}/npm-source-1440-light.png`, animations: 'disabled', scale: 'css' })
       const approvals = host.presence.requests.length
       host.presence.mode = 'manual'
-      await market.getByRole('button', { name: '保存来源', exact: true }).click()
+      await market.getByRole('button', { name: '查找', exact: true }).click()
       await expect.poll(() => host.presence.requests.length).toBe(approvals + 1)
       expect(host.presence.requests.at(-1)?.preview.action).toBe('policy.change')
       expect(await bundled.isDisabled()).toBe(true)
@@ -1523,9 +1546,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(requests).toEqual([])
       host.presence.approveNext()
       host.presence.mode = 'approve'
-      await expect.poll(() => npmPanel.getByRole('combobox', { name: 'npm 源', exact: true }).inputValue()).toBe(REGISTRY)
-      await name.fill(NAME)
-      await market.getByRole('button', { name: '查找', exact: true }).click()
+      await expect.poll(() => owner.json('plugin-packages/npm/registry')).toMatchObject({ registry: REGISTRY })
       await market.getByText('1.0.0', { exact: true }).waitFor()
       const download = market.getByRole('button', { name: '审阅并安装', exact: true })
       await reachable(download)
@@ -1581,7 +1602,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/plugin-packages/npm/preview'),
       )
       await market.getByRole('button', { name: '检查更新', exact: true }).click()
-      expect((await checking).postDataJSON()).toEqual({ name: NAME, pluginId: ID })
+      expect((await checking).postDataJSON()).toEqual({ name: NAME, pluginId: ID, registry: REGISTRY })
       const versions = market.getByText('1.0.0 → 2.0.0', { exact: true })
       await versions.waitFor()
       const downloadUpdate = market.getByRole('button', { name: '审阅更新', exact: true })

@@ -208,6 +208,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'mcp.oauth.refresh-failed': 'MCP sign-in renewal failed',
   'mcp.oauth.revoked': 'Signed out of MCP',
   'plugin.package.changed': 'Changed plugin',
+  'plugin.source.read': 'Confirmed Git repository lookup',
   'plugin.package.build': 'Built plugin',
   'plugin.package.app-trust': 'Trusted plugin page',
   'plugin.settings.changed': 'Changed plugin settings',

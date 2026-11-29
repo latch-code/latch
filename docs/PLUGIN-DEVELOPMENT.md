@@ -124,13 +124,13 @@ sources:
 
 ### 从 npm 仓库下载
 
-在这台 Mac 的桌面端从侧栏打开「插件市场」，选择「添加插件」。管理员可在本机确认一个 HTTPS 地址，可包含仓库路径前缀。允许匿名读取的 npm 公共仓库和镜像可以作为来源。Host 不读取 `.npmrc`，不接受带登录信息、查询参数或片段的地址。私网地址还需要现有的出站白名单；元数据地址始终拒绝。npm 源未配置时不发请求。
+在这台 Mac 的桌面端从侧栏打开「插件市场」，选择「添加插件」。npm 源地址留空时使用官方源。自定义源填写 HTTPS 地址，可以包含仓库路径前缀；在这台 Mac 上确认后，下次查找会自动填入该地址。允许匿名读取的 npm 公共仓库和镜像可以作为来源。Host 不读取 `.npmrc`，不接受带登录信息、查询参数或片段的地址。私网地址还需要现有的出站白名单；元数据地址始终拒绝。明确停用 npm 来源后，须先重新启用才能查找。
 
-输入 npm 包名（也可用 `@scope/name`），可在包名后加确切版本，例如 `@scope/name@1.2.3`。先预览，再下载指定版本的草稿。不填版本时读取仓库的 `latest` 标签，若该标签指向预发布版，Host 会提示输入准确版本。每次更新按 SemVer 比较，须高于已下载和已应用的版本，只能从这项资产记录的原仓库与原 npm 包名下载。换源后要先选回原仓库；新版本必须保留原插件 ID。下载、预览和读回回执都不启动插件，不安装 npm 依赖，不运行 npm 的包脚本。
+输入 npm 包名（也可用 `@scope/name`），可在包名后加确切版本，例如 `@scope/name@1.2.3`。先预览，再下载指定版本的草稿。不填版本时读取仓库的 `latest` 标签，若该标签指向预发布版，Host 会提示输入准确版本。每次更新按 SemVer 比较，须高于已下载和已应用的版本，只能从这项资产记录的原仓库与原 npm 包名下载。检查更新仍使用原仓库。若该自定义源已被替换，需要在这台 Mac 上重新确认。新版本必须保留原插件 ID。下载、预览和读回回执都不启动插件，不安装 npm 依赖，不运行 npm 的包脚本。
 
 下载仅更新草稿。已应用版本继续运行。若当前草稿有本机改动，普通下载会保留它；可先导出，再明确选择替换这份草稿。下载后自动打开该修订的审阅窗，可检查文件和能力。含页面的包先构建和预览，再确认安装或更新。请求超时复用同一个请求号。已写入或待结算的请求可凭原请求拿回结果，即使仓库后来停用也不会重新下载。
 
-Host 只访问已确认地址下的包版本元数据和 `.tgz`，拒绝重定向。`https://registry.npmmirror.com/` 有一条固定分发路径例外：仓库返回的该包版本压缩包可以跳转一次至 `https://cdn.npmmirror.com` 上同一包名、版本和文件名；本机确认会列出这两个地址。下载前后校验来源、版本、压缩包 SHA-512 SRI、包内身份和资产修订。SHA-512 用来核对下载内容，代码与能力仍经原有的本机审阅。压缩和解压各限 9 MiB，最多 256 个普通文件或目录条目；链接和扩展 tar 条目被拒绝，Host 只在内存里读取指定文件。预览与暂存都拒绝疑似凭据文件、常见密钥格式及 Host 已登记的秘密值。
+Host 只访问选定来源下的包版本元数据和 `.tgz`，拒绝重定向。`https://registry.npmmirror.com/` 有一条固定分发路径例外：仓库返回的该包版本压缩包可以跳转一次至 `https://cdn.npmmirror.com` 上同一包名、版本和文件名；本机确认会列出这两个地址。下载前后校验来源、版本、压缩包 SHA-512 SRI、包内身份和资产修订。SHA-512 用来核对下载内容，代码与能力仍经原有的本机审阅。压缩和解压各限 9 MiB，最多 256 个普通文件或目录条目；链接和扩展 tar 条目被拒绝，Host 只在内存里读取指定文件。预览与暂存都拒绝疑似凭据文件、常见密钥格式及 Host 已登记的秘密值。
 
 **打包。** 将桌面端导出的 `.latch-plugin.json` 原样保存为 `latch-plugin.json`。其根对象是 `{ manifest, files }`。同目录加一个 `package.json`，`name` 写 npm 包名，`version` 必须等于 `manifest.version`。插件 ID 继续写在资产声明里，并在每一版保留。
 
@@ -144,9 +144,9 @@ Host 只访问已确认地址下的包版本元数据和 `.tgz`，拒绝重定�
 
 用 `npm pack --ignore-scripts` 本地核对 tarball 里包含 `package/package.json` 与 `package/latch-plugin.json`。发布由作者使用自己有权限的 npm 客户端和仓库完成，例如 `npm publish --ignore-scripts --registry=https://registry.example.com/npm/`，预发布时另加 `--tag next`。接收方选同一仓库和 npm 包名，下载前先审阅指定版本。registry 必须提供匿名读取且有 `dist.integrity` 的 SHA-512 摘要。
 
-### 从 GitHub 或本机添加插件
+### 从 Git 仓库或本机添加插件
 
-从本机桌面端的插件市场或插件设置打开「添加插件」，可以输入 GitHub 仓库的 HTTPS 地址、这台 Mac 的绝对路径或以 `~/` 开头的路径。通过「添加插件」输入 GitHub 地址时，默认取仓库的默认分支，也接受带 `/tree/<分支或标签>` 的仓库地址。Host 经出站策略调用 `api.github.com` 的公开 REST 接口查提交与文件树，从 `raw.githubusercontent.com` 读取固定提交的文件并核对 Git 对象摘要。此入口匿名访问，拒绝重定向。私有仓库可从人在本机已经检出的目录添加。
+从桌面的「添加插件」输入可匿名读取的 HTTPS Git 仓库地址、这台 Mac 的绝对路径或以 `~/` 开头的路径。仓库可以在 GitHub、GitLab 或自行搭建的 Git 服务上。确认输入的地址后，Host 用 Git 的 smart HTTP 协议读取默认分支，只取固定提交中的文件。暂存时重新核对同一提交及审阅过的内容。更新已保存的插件时复用它的仓库和 ref。GitHub 旧的 `/tree/<分支或标签>` 地址仍可用。读取仓库遵守 Host 的出站策略，不传登录凭据，不跟随重定向。Host 用临时裸仓库浅取一个提交，不检出文件、不加载用户的 Git 配置。单次 Git 读取最多 25 秒，传输最多 16 MiB，Git 对象展开后合计最多 64 MiB。需要登录或超过读取限额时，可以直接选择已经在本机检出的目录。
 
 目录根有 `latch.catalog.json` 时，可以在列表逐个选择并审阅插件。清单用 `formatVersion: 1` 和至多 64 条 `plugins`，每项的 `id` 必须和插件声明一致。同一清单可混用源码目录和导出件：
 
@@ -167,7 +167,7 @@ Host 只访问已确认地址下的包版本元数据和 `.tgz`，拒绝重定�
 
 源码条目的 `manifest` 可以是 `latch-plugin.json` 或用于隔离页面的 `latch-app.json`。相对路径在所属包内解析，`files` 明确列出一起交付的文件。没有目录清单时，支持根目录的单包 `latch-plugin.json` 或 `latch-app.json`，也可直接选择本机导出的 `.latch-plugin.json`。读取受大小、数量、文件类型、路径和秘密检查约束，拒绝受保护目录、符号链接和硬链接。
 
-外部来源在审阅里显示 GitHub 仓库、提交和包路径，或本机来源。暂存只保存审阅过的草稿，应用仍经现有的权限审阅与本机确认。检查更新时，Host 使用原 GitHub 仓库和 ref、本机目录或原导出文件，并核对插件 ID、安装身份和草稿基版。目录可以在新版本重命名文件，插件 ID 必须保留。新版 SemVer 须高于已下载和已应用的版本，已有本机改动的草稿会保留。
+外部来源在审阅里显示 Git 仓库、提交和包路径，或本机来源。暂存只保存审阅过的草稿，应用仍经现有的权限审阅与本机确认。检查更新时，Host 使用原 Git 仓库和 ref、本机目录或原导出文件，并核对插件 ID、安装身份和草稿基版。目录可以在新版本重命名文件，插件 ID 必须保留。新版 SemVer 须高于已下载和已应用的版本，已有本机改动的草稿会保留。
 
 ## 加载插件
 
@@ -263,9 +263,9 @@ Host 声明可选能力 `catalog.features.pluginPackages`。资产是 `{ manifes
 | `POST /plugin-packages/catalog/preview` | 凭 `{ pluginId }` 读当前已核对的官方包或随附副本、审阅及现有草稿的版本状态 |
 | `POST /plugin-packages/catalog/stage` | 凭 `{ requestId, pluginId, revision, update? }` 暂存精确发行内容；同源更新还核对 `update: { installId, baseRevision }` |
 | `GET` / `PUT /plugin-packages/npm/registry` | 读取 `{ registry, revision }` 或凭 `{ registry, baseRegistry, baseRevision, requestId }` 更新。`null` 停用，新增或换源经 `policy.change` 确认；每次切换写入新修订，选回旧地址也不接受过期的请求 |
-| `POST /plugin-packages/npm/preview` | `{ name, version?, pluginId? }` 返回精确来源 `release`、`revision`、资产内容、审阅和已有安装信息，省略 `version` 使用 `latest` |
+| `POST /plugin-packages/npm/preview` | `{ name, version?, pluginId?, registry? }` 返回精确来源 `release`、`revision`、资产内容、审阅和已有安装信息，省略 `version` 使用 `latest` |
 | `POST /plugin-packages/npm/stage` | `{ requestId, release, revision, update? }` 下载预览内容为草稿。更新须有 `update: { pluginId, installId, baseRevision, replaceLocalDraft? }`，明确替换本机草稿才送 `replaceLocalDraft: true` |
-| `POST /plugin-packages/external/find` | 凭 `{ input }` 查找 GitHub 或本机来源中的插件；凭 `{ pluginId }` 检查已有资产的原来源 |
+| `POST /plugin-packages/external/find` | 凭 `{ input }` 查找 Git 仓库或本机来源中的插件；凭 `{ pluginId }` 检查已有资产的原来源 |
 | `POST /plugin-packages/external/preview` | 凭查找所得 `{ token, path }` 读取所选包，返回草稿修订、源文件、审阅、版本状态与暂存用的 `token` |
 | `POST /plugin-packages/external/stage` | 凭 `{ requestId, token, revision, update? }` 暂存精确审阅内容。更新须带 `update: { installId, baseRevision }`；重试原请求会等待进行中的暂存或读回保存结果 |
 
@@ -283,7 +283,7 @@ Host 声明可选能力 `catalog.features.pluginPackages`。资产是 `{ manifes
 
 **审阅与信任。**
 
-- 审阅根据 Host 校验的清单和源码显示来源、修订、技能、静态面板、可执行入口、隔离页面当前已批准和新申请的能力。更新与回退还显示和已应用版本相比改变的文件、清单、执行摘要及来源。接管同标识旧插件留下的数据需要单独在确认里说明。
+- 审阅根据 Host 校验的清单和源码显示来源、修订、技能、静态面板、可执行入口、隔离页面当前已批准和新申请的能力。更新与回退以当前已应用的快照为基准，比较候选版本的声明、文件、执行摘要及来源。展开改动可查看文本增删行；二进制文件、疑似含有秘密的内容和超出比较限额的改动只显示状态与原因。接管同标识旧插件留下的数据需要单独在确认里说明。
 - Host 模块可以读写本机文件、访问进程数据、启动程序或联网。React 面板与当前工作台同权，能读取页面数据或以当前设备身份调用工作台。审阅始终显示这两种代码的执行范围，已有执行摘要批准也一样。文本扫描能指出可能的文件访问、进程启动、联网、密钥和工具注册等线索。动态路径、依赖或运行时行为可能无法从文本判断，未发现线索不能证明插件安全。
 - 没有可执行摘要的包（只有技能与数据面板）首装与编辑都不需要系统确认，除非它要接新的模型服务或 Harness（见「安装时接好」）。页面也没有可执行摘要，它的信任绑定能力集合，另行确认（[APP-PAGES.md](APP-PAGES.md#信任)）。
 - Host 模块、React 面板源码或执行配置改变时，`plugin.package.apply` 经 `PresenceService` 确认一次，绑定完整草稿与执行摘要；已批准的摘要跨重启复用。名称、说明、技能正文与静态数据不产生新的批准。

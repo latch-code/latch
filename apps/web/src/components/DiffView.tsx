@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 
-import type { FileDiff } from '@latch/protocol'
+import type { ChangeHunk, FileDiff } from '@latch/protocol'
 import {
   compactLines,
   diffLines,
@@ -217,14 +217,13 @@ function SplitHunk({ lines, tools, titled = true }: { lines: DiffLine[]; tools: 
   ))
 }
 
-function UnifiedRows({ lines, tools }: { lines: DiffLine[]; tools: RowTools }) {
-  const { marks, gutter, annotation, diff } = tools
+function UnifiedRows({ lines, tools }: { lines: DiffLine[]; tools?: RowTools }) {
   return lines.map((line, row) => (
     <Fragment key={row}>
       <div
         className={`diff-line diff-${line.kind}`}
-        data-mark={tools.lineMark?.(line)}
-        style={tools.indent ? indentOf(line.text) : undefined}>
+        data-mark={tools?.lineMark?.(line)}
+        style={tools?.indent ? indentOf(line.text) : undefined}>
         <span className="diff-ln diff-ln-old" aria-hidden="true">
           {line.oldLine ?? ''}
         </span>
@@ -234,19 +233,33 @@ function UnifiedRows({ lines, tools }: { lines: DiffLine[]; tools: RowTools }) {
         <span className="diff-ln diff-ln-one" aria-hidden="true">
           {line.newLine ?? line.oldLine ?? ''}
         </span>
-        {gutter && <span className="diff-gutter">{gutter(line, diff)}</span>}
+        {tools?.gutter && <span className="diff-gutter">{tools.gutter(line, tools.diff)}</span>}
         <span className="diff-sign" aria-hidden="true">
           {line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}
         </span>
         <span className="diff-text">
           {line.kind === 'add' && <span className="sr-only">{COPY.added}</span>}
           {line.kind === 'remove' && <span className="sr-only">{COPY.removed}</span>}
-          {line.text ? <LineText text={line.text} tokens={lineTokens(line, tools)} ranges={marks?.get(line)} /> : ' '}
+          {line.text ? <LineText text={line.text} tokens={tools && lineTokens(line, tools)} ranges={tools?.marks?.get(line)} /> : ' '}
         </span>
       </div>
-      {annotation?.(line, diff) && <div className="diff-annotation">{annotation(line, diff)}</div>}
+      {tools?.annotation?.(line, tools.diff) && <div className="diff-annotation">{tools.annotation(line, tools.diff)}</div>}
     </Fragment>
   ))
+}
+
+/** Unified hunks supplied by the Host, without the rest of either file. */
+export function DiffHunks({ hunks }: { hunks: ChangeHunk[] }) {
+  return (
+    <div className="diff-table">
+      {hunks.map(hunk => (
+        <div className="diff-hunk" key={`${hunk.oldStart}:${hunk.newStart}`}>
+          <div className="diff-hunk-header">{`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`}</div>
+          <UnifiedRows lines={hunk.lines} />
+        </div>
+      ))}
+    </div>
+  )
 }
 
 /** A new file or a deleted one is the file itself: one side would be empty, so it is never split or flooded. */

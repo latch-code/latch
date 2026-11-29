@@ -66,6 +66,34 @@ describe('plugin mutation review', () => {
     expect(html).toContain('data-secure=""')
   })
 
+  it('shows file and permission changes before expanding any line diff', () => {
+    const comparison: NonNullable<PluginPackageReview['comparison']> = {
+      ...review.comparison!,
+      changedFiles: [
+        {
+          path: 'host.mjs',
+          change: 'modified',
+          diff: {
+            kind: 'text',
+            hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ kind: 'add', text: 'sample new line', newLine: 1 }] }],
+          },
+        },
+        { path: 'picture.webp', change: 'removed', diff: { kind: 'binary' } },
+      ],
+      removedPageCapabilities: [{ id: 'prior', title: '旧页面', capabilities: { storage: ['plugin'] } }],
+    }
+    const html = renderToStaticMarkup(createElement(PluginRiskFacts, { review: { ...review, comparison } }))
+    expect(html).toContain('3 个文件有变化')
+    expect(html).toMatch(/<button[^>]*class="ui-fold-header plugin-diff-row"[^>]*aria-expanded="false"/)
+    expect(html).toContain('host.mjs')
+    expect(html).toContain('+1')
+    expect(html).toContain('picture.webp')
+    expect(html).toContain('二进制或无法读取为文本')
+    expect(html).toContain('旧页面 · 较已安装版本移除或收窄')
+    expect(html).not.toContain('sample new line')
+    expect(isPluginPackageReview({ ...review, comparison: { ...comparison, manifestDiff: { kind: 'text', hunks: [] } } })).toBe(false)
+  })
+
   it.each([
     { operation: 'apply', route: 'apply', fields: { revision } },
     { operation: 'rollback', route: 'rollback', fields: { revision } },

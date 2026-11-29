@@ -762,6 +762,10 @@
   gap: var(--sp-8) var(--sp-12);
 }
 
+.plugin-market-npm-form[data-registry] > :first-child {
+  grid-column: 1 / -1;
+}
+
 .plugin-market-registry-form {
   padding: var(--sp-20);
   border: 1px solid var(--line-strong);
@@ -771,16 +775,6 @@
 .plugin-market-npm-form .plugin-market-actions {
   align-self: start;
   padding-block-start: var(--sp-24);
-}
-
-.plugin-market-npm-controls select {
-  width: min(100%, 200px);
-  padding: var(--sp-6) var(--sp-8);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-8);
-  background: var(--card);
-  color: var(--ink);
-  font: inherit;
 }
 
 .plugin-market-npm-preview {

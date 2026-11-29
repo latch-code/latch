@@ -448,11 +448,12 @@ it('keeps the installation review open through Mac confirmation, refusal and a l
   // The draft's files are readable while the Host's review is still on its way, and Apply waits for it.
   expect(dialog().open).toBe(true)
   expect(dialog().getAttribute('data-secure')).toBe('')
-  const files = dialog().querySelector<HTMLDetailsElement>('details.plugin-asset-details')!
-  expect(files.open).toBe(false)
+  const files = buttons(dialog(), '文件与源码')[0]!.closest<HTMLElement>('.settings-disclosure')!
+  const filesToggle = files.querySelector<HTMLButtonElement>('.ui-fold-header')!
+  expect(filesToggle.getAttribute('aria-expanded')).toBe('false')
   expect(files.querySelector('pre')).toBeNull()
-  await act(async () => files.querySelector('summary')!.click())
-  expect(files.open).toBe(true)
+  await act(async () => filesToggle.click())
+  expect(filesToggle.getAttribute('aria-expanded')).toBe('true')
   expect(files.querySelector('.creator-plugin-source')?.textContent).toBe(bundle.files[0]!.content)
   expect(dialog().textContent).toContain('在哪里运行')
   const apply = () => buttons(dialog(), '确认安装')[0]!

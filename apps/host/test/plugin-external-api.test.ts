@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +12,7 @@ import {
   type PluginPackageBundle,
   type PluginPackageDetail,
 } from '@latch/protocol'
-import type { TestDevice } from '@latch/testkit'
+import { serveGitHttp, type TestDevice } from '@latch/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanup: Array<() => Promise<void>> = []
@@ -40,7 +41,7 @@ const writeBundle = (file: string, version: string, description?: string) =>
   writeFile(file, JSON.stringify(bundle(version, description)), { mode: 0o600 })
 
 async function preview(device: TestDevice, selector: { input: string } | { pluginId: string }) {
-  const found = await device.json<PluginExternalFind>(`${routes}/find`, { body: selector })
+  const found = await device.confirmedJson<PluginExternalFind>(`${routes}/find`, { body: selector })
   expect(found.packages).toMatchObject([{ id: pluginId }])
   return device.json<PluginExternalPreview>(`${routes}/preview`, { body: { token: found.token, path: found.packages[0].path } })
 }
@@ -102,13 +103,8 @@ it('restricts external reads to the full local admin and binds staged bytes and 
 })
 
 it('joins the same in-flight stage after its preview expires and rejects a different payload', async () => {
-  const repository = 'example/ext-plugins'
-  const commit = '1'.repeat(40)
-  const tree = '2'.repeat(40)
-  const path = 'latch-plugin.json'
-  const content = JSON.stringify(bundle('1.0.0'))
-  const size = Buffer.byteLength(content)
-  const sha = createHash('sha1').update(`blob ${size}\0${content}`).digest('hex')
+  const repository = 'https://git.example.test/ext-plugins.git'
+  let directory = ''
   let startStageRead = () => {}
   const stageReadStarted = new Promise<void>(resolve => {
     startStageRead = resolve
@@ -119,23 +115,33 @@ it('joins the same in-flight stage after its preview expires and rejects a diffe
   })
   let pauseDownload = false
   let stageDownloads = 0
-  const { owner } = await fixture({
-    async pluginRegistryFetch(input) {
+  const { owner, root, host } = await fixture({
+    async pluginRegistryFetch(input, init) {
       const url = new URL(input)
-      if (url.pathname === `/repos/${repository}/commits`) return Response.json([{ sha: commit, commit: { tree: { sha: tree } } }])
-      if (url.pathname === `/repos/${repository}/git/commits/${commit}`) return Response.json({ sha: commit, tree: { sha: tree } })
-      if (url.pathname === `/repos/${repository}/git/trees/${tree}`)
-        return Response.json({ sha: tree, truncated: false, tree: [{ path, size, sha, mode: '100644', type: 'blob' }] })
-      if (url.pathname !== `/${repository}/${commit}/${path}`) return new Response(null, { status: 404 })
-      if (pauseDownload) {
+      expect(url.href.startsWith(repository + '/')).toBe(true)
+      if (pauseDownload && init.method === 'POST' && (await new Response(init.body).text()).includes('command=fetch')) {
         stageDownloads++
         startStageRead()
         await stageReadReleased
       }
-      return new Response(content)
+      return serveGitHttp(directory, url, init)
     },
   })
-  const viewed = await preview(owner, { input: `https://github.com/${repository}` })
+  directory = join(root, 'served')
+  await mkdir(directory)
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], {
+      cwd: directory,
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    })
+  git('init', '-b', 'main')
+  await writeBundle(join(directory, 'latch-plugin.json'), '1.0.0')
+  git('add', 'latch-plugin.json')
+  git('-c', 'user.name=Latch Test', '-c', 'user.email=latch@example.test', 'commit', '-m', 'first')
+  const approvals = host.presence.requests.length
+  const viewed = await preview(owner, { input: repository })
+  expect(viewed.source).toMatchObject({ kind: 'git', repository, ref: 'HEAD' })
+  expect(host.presence.requests).toHaveLength(approvals + 1)
   const request = stageInput(viewed)
   const clock = vi.spyOn(performance, 'now')
   pauseDownload = true
@@ -166,6 +172,15 @@ it('joins the same in-flight stage after its preview expires and rejects a diffe
     clock.mockRestore()
     await Promise.allSettled([first, retry])
   }
+  pauseDownload = false
+  await writeBundle(join(directory, 'latch-plugin.json'), '1.1.0')
+  git('add', 'latch-plugin.json')
+  git('-c', 'user.name=Latch Test', '-c', 'user.email=latch@example.test', 'commit', '-m', 'update')
+  const update = await preview(owner, { pluginId })
+  expect(update).toMatchObject({ source: { kind: 'git', repository, ref: 'HEAD' }, updateAvailable: true })
+  expect(update.source).not.toEqual(viewed.source)
+  expect(host.presence.requests).toHaveLength(approvals + 1)
+  expect((await stage(owner, stageInput(update))).package.external).toMatchObject({ source: update.source, version: '1.1.0' })
 })
 
 function apply(owner: TestDevice, record: PluginPackageDetail) {

@@ -54,13 +54,26 @@ it('routes the shared input by its source while preserving exact npm versions an
   for (const input of [
     'https://github.com/team/plugins.git',
     'https://github.com/team/plugins/tree/release/v1',
+    'https://github.com.invalid/team/plugins',
+    'https://git.example.test:8443/a+b/Plugins',
+    'https://git.example.test/Plugins.git',
+    'https://dev.azure.com/org/My%20Project/_git/repo',
+    'https://git.example.test/研发/插件.git',
     '~/My Plugins',
     '/tmp/plugins',
   ])
     expect(pluginAddInput(input)).toEqual({ kind: 'external', input })
   for (const input of [
-    'https://github.com.invalid/team/plugins',
     'https://github.com/team/plugins?token=secret',
+    'https://user@git.example.test/Plugins',
+    'https://git.example.test/source/../Plugins',
+    'https://git.example.test/source/%2e%2E/Plugins',
+    'https://git.example.test/Name%2fOther',
+    'https://git.example.test/Name%5COther',
+    'https://git.example.test/Name%252fOther',
+    'https://git.example.test/Name%E2%80%8B',
+    `https://git.example.test/%73k-${'x'.repeat(24)}`,
+    'http://git.example.test/Plugins',
     './plugins',
     '@studio/notes@latest',
   ])

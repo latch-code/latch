@@ -284,6 +284,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     typeChecked: 'show',
   },
   'plugin.package.changed': { operation: 'show', before: 'short', after: 'short' },
+  'plugin.source.read': { repositoryHash: 'short' },
   'plugin.settings.changed': { pluginId: 'short', set: 'show', cleared: 'show', secret: 'show', path: 'show' },
   'plugin.service.started': { pluginId: 'short', serviceId: 'short', port: 'show', restarts: 'show' },
   'plugin.service.stopped': { pluginId: 'short', serviceId: 'short' },

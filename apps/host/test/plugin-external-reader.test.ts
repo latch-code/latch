@@ -1,15 +1,19 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { EgressDenied, type FetchLike } from '../src/egress.ts'
+import { setKnownSecrets } from '@latch/core/node-kit'
+import { serveGitHttp } from '@latch/testkit'
+import type { FetchLike } from '../src/egress.ts'
 import {
   findExternalPluginSource,
   listExternalPlugins,
   readExternalPlugin,
   refreshExternalPluginSource,
 } from '../src/plugin-external-reader.ts'
+import { externalSourceIdentity, parseGitRepository } from '../src/plugin-external-source.ts'
 
 const manifest = {
   formatVersion: 1,
@@ -181,152 +185,85 @@ describe('local plugin sources', () => {
   })
 })
 
-const repo = 'test-owner/plugin-repo'
-const repositoryUrl = `https://github.com/${repo}`
-const firstCommit = 'a'.repeat(40)
-const secondCommit = 'b'.repeat(40)
-const firstTree = 'c'.repeat(40)
-const secondTree = 'd'.repeat(40)
+const repositoryUrl = 'https://github.com/test-owner/plugin-repo'
 
-function github() {
-  const state = { commit: firstCommit, brokenHash: false, mode: '100644', truncated: false }
-  const versions = new Map([
-    [firstCommit, firstTree],
-    [secondCommit, secondTree],
+it('reads saved GitHub sources and new GitHub shortcuts through the same standard Git transport', async () => {
+  const { directory, options } = await local()
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], {
+      cwd: directory,
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    })
+      .toString('utf8')
+      .trim()
+  git('init', '-b', 'main')
+  await write(directory, 'latch-plugin.json', JSON.stringify(manifest))
+  await write(directory, 'SKILL.md', 'Original file.')
+  git('add', 'latch-plugin.json', 'SKILL.md')
+  git('-c', 'user.name=Latch Test', '-c', 'user.email=latch@example.test', 'commit', '-m', 'first')
+  const first = git('rev-parse', 'HEAD')
+  git('branch', 'feature/new', first)
+  const legacy = { kind: 'github', repository: repositoryUrl, ref: 'HEAD', commit: first } as const
+  const fetch = vi.fn<FetchLike>((input, init) => {
+    expect(input.startsWith(repositoryUrl + '/')).toBe(true)
+    expect(init).toMatchObject({ redirect: 'manual', credentials: 'omit' })
+    expect(new Headers(init.headers).has('authorization')).toBe(false)
+    return serveGitHttp(directory, new URL(input), init)
+  })
+  const http = { ...options, fetch }
+  const authorize = vi.fn(async () => {})
+  const branch = await findExternalPluginSource(`${repositoryUrl}/tree/feature/new`, http, authorize)
+  expect(branch.source).toEqual({ kind: 'git', repository: repositoryUrl, ref: 'feature/new', commit: first })
+  expect(authorize).toHaveBeenCalledWith(repositoryUrl, 'feature/new')
+  expect(branch.packages[0]?.version).toBe('1.0.0')
+  const pinned = await findExternalPluginSource(`${repositoryUrl}/tree/${first}`, http, authorize)
+  expect(pinned.source).toMatchObject({ ref: first, commit: first })
+
+  await write(directory, 'latch-plugin.json', JSON.stringify({ ...manifest, version: '2.0.0' }))
+  await write(directory, 'SKILL.md', 'Updated file.')
+  git('add', 'latch-plugin.json', 'SKILL.md')
+  git('-c', 'user.name=Latch Test', '-c', 'user.email=latch@example.test', 'commit', '-m', 'second')
+  expect((await readExternalPlugin(legacy, '', http)).bundle.files[0]?.content).toBe('Original file.')
+  const refreshed = await refreshExternalPluginSource(legacy, http)
+  expect(refreshed).toEqual({ ...legacy, commit: git('rev-parse', 'HEAD') })
+  expect((await listExternalPlugins(refreshed, http))[0]?.version).toBe('2.0.0')
+})
+
+it('keeps the selected HTTPS Git path and matches the same historical GitHub source identity', () => {
+  expect(parseGitRepository('HTTPS://GIT.example.test:8443/Team/Plugin.git/')).toBe('https://git.example.test:8443/Team/Plugin.git')
+  expect(parseGitRepository('https://git.example.test/Plugin')).toBe('https://git.example.test/Plugin')
+  for (const url of [
+    'http://git.example.test/Plugin',
+    'https://git.example.test/a/../Plugin',
+    'https://git.example.test:443/Plugin?skip=1',
+    'https://git.example.test/Plug%2Fin',
+    'https://git.example.test/Plugin#secret',
+    'https://user@git.example.test/Plugin',
   ])
-  const source = (tree: string) =>
-    new Map([
-      ['latch-plugin.json', JSON.stringify({ ...manifest, version: tree === firstTree ? '1.0.0' : '2.0.0' })],
-      ['SKILL.md', tree === firstTree ? 'Original file.' : 'Updated file!'],
-    ])
-  const fetch = vi.fn<FetchLike>(async input => {
-    const url = new URL(input)
-    const path = url.pathname
-    const prefix = `/repos/${repo}`
-    if (url.hostname === 'api.github.com') {
-      const head = { sha: state.commit, commit: { tree: { sha: versions.get(state.commit) } } }
-      if (path === `${prefix}/commits`) return Response.json([head])
-      if (path === `${prefix}/commits/feature%2Fnew`) return Response.json(head)
-      if (path.startsWith(`${prefix}/git/commits/`)) {
-        const sha = path.split('/').at(-1)!
-        return Response.json({ sha, tree: { sha: versions.get(sha) } })
-      }
-      if (path.startsWith(`${prefix}/git/trees/`)) {
-        const sha = path.split('/').at(-1)!
-        const tree = [...source(sha)].map(([filename, content]) => {
-          const size = Buffer.byteLength(content)
-          const mode = filename === 'SKILL.md' ? state.mode : '100644'
-          return {
-            path: filename,
-            size,
-            mode,
-            type: mode === '160000' ? 'commit' : 'blob',
-            sha: createHash('sha1').update(`blob ${size}\0${content}`).digest('hex'),
-          }
-        })
-        return Response.json({ sha, tree, truncated: state.truncated })
-      }
-    }
-    if (url.hostname === 'raw.githubusercontent.com') {
-      const [commit, filename] = path.slice(repo.length + 2).split('/')
-      const tree = versions.get(commit)
-      const body = tree === undefined ? undefined : source(tree).get(filename)
-      if (body) return new Response(state.brokenHash && filename === 'SKILL.md' ? 'Mismatch file!' : body)
-    }
-    return new Response(null, { status: 404 })
-  })
-  return { state, fetch, options: { fetch, dataDir: '/unused' } }
-}
+    expect(parseGitRepository(url)).toBeUndefined()
+  const legacy = { kind: 'github', repository: repositoryUrl, ref: 'HEAD', commit: 'a'.repeat(40) } as const
+  const first = { source: legacy, pluginId: manifest.id }
+  const same = {
+    source: { ...legacy, kind: 'git', repository: 'https://github.com/Test-Owner/Plugin-Repo.git' } as const,
+    pluginId: manifest.id,
+  }
+  expect(externalSourceIdentity(same)).toBe(externalSourceIdentity(first))
+  expect(externalSourceIdentity({ ...same, source: { ...same.source, ref: 'main' } })).not.toBe(externalSourceIdentity(first))
+})
 
-describe('GitHub plugin sources', () => {
-  it('reads through the policy fetch, stays on the discovered commit, and resolves a new head only to check updates', async () => {
-    const { state, fetch, options } = github()
-    const found = await findExternalPluginSource('https://github.com/Test-Owner/Plugin-Repo.git', options)
-    expect(found.source).toEqual({ kind: 'github', repository: repositoryUrl, ref: 'HEAD', commit: firstCommit })
-    expect(found.packages[0]?.version).toBe('1.0.0')
-    expect(fetch.mock.calls.some(([url]) => url.endsWith('/SKILL.md'))).toBe(false)
-    state.commit = secondCommit
-    expect((await readExternalPlugin(found.source, '', options)).bundle.files[0]?.content).toBe('Original file.')
-    const refreshed = await refreshExternalPluginSource(found.source, options)
-    expect(refreshed).toMatchObject({ commit: secondCommit })
-    expect((await listExternalPlugins(refreshed, options))[0]?.version).toBe('2.0.0')
-    for (const [url, request] of fetch.mock.calls) {
-      expect(new URL(url).hostname).toMatch(/^(?:api\.github\.com|raw\.githubusercontent\.com)$/u)
-      expect(request).toMatchObject({ method: 'GET', redirect: 'manual', credentials: 'omit' })
-      expect(new Headers(request.headers).has('authorization')).toBe(false)
-    }
-  })
-
-  it('supports an explicit branch with slashes and accepts a full commit as a fixed ref', async () => {
-    const { fetch, options } = github()
-    const branch = await findExternalPluginSource(`${repositoryUrl}/tree/feature/new`, options)
-    expect(branch.source).toMatchObject({ ref: 'feature/new', commit: firstCommit })
-    fetch.mockClear()
-    const fixed = await findExternalPluginSource(`${repositoryUrl}/tree/${firstCommit}`, options)
-    expect(fixed.source).toMatchObject({ ref: firstCommit, commit: firstCommit })
-    expect(fetch.mock.calls[0]?.[0]).toContain(`/git/commits/${firstCommit}`)
-  })
-
-  it('rejects links, submodules, incomplete trees and bytes inconsistent with the commit', async () => {
-    const { state, fetch, options } = github()
-    const { source } = await findExternalPluginSource(repositoryUrl, options)
-    for (const mode of ['120000', '160000']) {
-      state.mode = mode
-      fetch.mockClear()
-      await expect(readExternalPlugin(source, '', options)).rejects.toMatchObject({ code: 'plugin-external-path' })
-      expect(fetch.mock.calls.some(([url]) => url.endsWith('/SKILL.md'))).toBe(false)
-    }
-    state.mode = '100644'
-    state.brokenHash = true
-    await expect(readExternalPlugin(source, '', options)).rejects.toMatchObject({ code: 'plugin-external-github-invalid' })
-    state.truncated = true
-    await expect(listExternalPlugins(source, options)).rejects.toMatchObject({ code: 'plugin-external-github-invalid' })
-  })
-
-  it('does not follow redirects, use credentials or mask a policy rejection', async () => {
-    const { options } = github()
-    const fetch = vi.fn<FetchLike>(async () => new Response(null, { status: 302, headers: { location: 'https://example.test/catalog' } }))
-    await expect(findExternalPluginSource(repositoryUrl, { ...options, fetch })).rejects.toMatchObject({
-      code: 'plugin-external-github-invalid',
-    })
-    for (const address of [
-      'http://github.com/a/b',
-      'https://github.com.evil.test/a/b',
-      'https://github.com/a/b?download=1',
-      'https://github.com/a/b/tree/../main',
-    ]) {
-      await expect(findExternalPluginSource(address, { ...options, fetch })).rejects.toMatchObject({
-        code: 'plugin-external-source-invalid',
-      })
-    }
-    expect(fetch).toHaveBeenCalledTimes(1)
-    await expect(
-      findExternalPluginSource(repositoryUrl, { ...options, fetch: async () => new Response(null, { status: 404 }) }),
-    ).rejects.toMatchObject({
-      code: 'plugin-external-github-unavailable',
-    })
-    await expect(
-      findExternalPluginSource(repositoryUrl, {
-        ...options,
-        fetch: () => Promise.reject(new EgressDenied('api.github.com', 'private', 'Refused')),
-      }),
-    ).rejects.toMatchObject({ code: 'egress-denied' })
-  })
-
-  it('distinguishes a GitHub outage, an unreadable repository and rate limiting', async () => {
-    const { options } = github()
-    for (const [status, remaining, code] of [
-      [503, '19', 'plugin-external-github-unreachable'],
-      [403, '19', 'plugin-external-github-unavailable'],
-      [403, '0', 'plugin-external-github-rate-limit'],
-    ] as const) {
-      const headers = { 'x-ratelimit-remaining': remaining }
-      await expect(
-        findExternalPluginSource(repositoryUrl, {
-          ...options,
-          fetch: async () => new Response(null, { status, headers }),
-        }),
-      ).rejects.toMatchObject({ code })
-    }
-  })
+it('preserves encoded repository paths and checks decoded text before accepting them', () => {
+  const project = 'https://dev.azure.com/org/My%20Project/_git/repo'
+  expect(parseGitRepository(project)).toBe(project)
+  expect(parseGitRepository('https://git.example.test/研发/中文.git')).toBe(
+    'https://git.example.test/%E7%A0%94%E5%8F%91/%E4%B8%AD%E6%96%87.git',
+  )
+  for (const path of ['Name%5cfile', 'Name%252fOther', '%2E%2e/project', 'Name%E2%80%8B', 'Name%C0%AF', 'Name%00', 'Name%23fragment'])
+    expect(parseGitRepository(`https://git.example.test/${path}`)).toBeUndefined()
+  const secret = 'private test value'
+  setKnownSecrets('external-git-test', [secret])
+  try {
+    expect(parseGitRepository('https://git.example.test/%70rivate%20test%20value')).toBeUndefined()
+  } finally {
+    setKnownSecrets('external-git-test', [])
+  }
 })

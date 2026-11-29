@@ -352,9 +352,17 @@ it('cancels a download-list lookup when opening Installed and lets the same plug
     npm: { name: '@example/plugin', registry, version: '1.0.0', revision: 'a'.repeat(64), integrity: 'sha512-' + 'A'.repeat(86) + '==' },
   }
   const reads: { request: RequestInit; finish: (response: Response) => void }[] = []
+  const writes: unknown[] = []
+  let settings = { registry, revision: 'b'.repeat(64) }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
-    if (url.endsWith('/registry')) return Promise.resolve(Response.json({ registry, revision: 'b'.repeat(64) }))
+    if (url.endsWith('/registry')) {
+      if (init.method === 'PUT') {
+        writes.push(JSON.parse(String(init.body)))
+        settings = { registry, revision: 'd'.repeat(64) }
+      }
+      return Promise.resolve(Response.json(settings))
+    }
     return new Promise<Response>(finish => {
       reads.push({ request: init, finish })
     })
@@ -388,9 +396,16 @@ it('cancels a download-list lookup when opening Installed and lets the same plug
     await act(async () => reads[0].finish(Response.json({ error: 'old-preview' }, { status: 400 })))
     expect(element.querySelector('[role="alert"]')).toBeNull()
     await act(async () => check().click())
-    expect(JSON.parse(String(reads[1].request.body))).toEqual({ name: '@example/plugin', pluginId: record.id })
-    await act(async () => reads[1].finish(Response.json({ error: 'new-preview' }, { status: 400 })))
+    expect(JSON.parse(String(reads[1].request.body))).toEqual({ name: '@example/plugin', pluginId: record.id, registry })
+    const otherRegistry = 'https://other.example.test/'
+    settings = { registry: otherRegistry, revision: 'c'.repeat(64) }
+    await act(async () => reads[1].finish(Response.json({ error: 'plugin-npm-registry-changed' }, { status: 409 })))
     expect(element.textContent).toContain('重试')
+    const switchSource = [...element.querySelectorAll('button')].find(button => button.textContent === '切换 npm 源')!
+    await act(async () => switchSource.click())
+    expect(writes).toEqual([{ registry, baseRegistry: otherRegistry, baseRevision: 'c'.repeat(64), requestId: expect.any(String) }])
+    expect(JSON.parse(String(reads[2].request.body))).toEqual({ name: '@example/plugin', pluginId: record.id, registry })
+    await act(async () => reads[2].finish(Response.json({ error: 'last-preview' }, { status: 400 })))
   } finally {
     act(() => root.unmount())
     vi.unstubAllGlobals()

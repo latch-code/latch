@@ -47,8 +47,8 @@ describe('drafts delivered by a creator chat', () => {
     expect(page).not.toContain('inspectOnly')
     expect(page).not.toContain('creator-plugin-source')
     expect(page).toContain('审阅安装')
-    expect(page.indexOf('审阅安装')).toBeLessThan(page.indexOf('<details'))
-    expect(page).toMatch(/<details[^>]*><summary>文件与源码/u)
+    expect(page.indexOf('审阅安装')).toBeLessThan(page.indexOf('文件与源码'))
+    expect(page).toMatch(/<button[^>]*aria-expanded="false"[^>]*>(?:(?!<\/button>).)*文件与源码/u)
     expect(page).toContain('返回创作会话')
   })
   it('offers to install a saved external package even when it has no creator chat', () => {

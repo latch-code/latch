@@ -221,7 +221,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         // A page draft is reviewed in the dialog; its build and sample preview run in plugin settings.
         const buildInSettings = pageDialog.getByRole('button', { name: '在插件设置中构建', exact: true })
         await buildInSettings.waitFor()
-        const filesDisclosure = pageDialog.locator('summary', { hasText: '文件与源码' })
+        const filesDisclosure = pageDialog.getByRole('button', { name: '文件与源码', exact: true })
         const fileSource = pageDialog.locator('.creator-plugin-source')
         expect(await fileSource.isVisible()).toBe(false)
         await filesDisclosure.click()

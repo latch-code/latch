@@ -8,8 +8,10 @@ import type {
 } from '@latch/protocol'
 import { Button, InlineNotice } from '@latch/ui'
 import { ArrowLeft } from 'lucide-react'
+import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { api, inlineError, MessageError, newRequestId } from '../core/api.ts'
+import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { Loading, SettingsGroup, SettingsRow } from '../settings/common.tsx'
 import { isPluginPackageReview, PluginExternalSourceText, PluginRiskFacts } from '../settings/PluginMutationReview.tsx'
@@ -182,7 +184,17 @@ export function usePluginExternalMarketplace({
     setFound(null)
     setPreview(null)
     void read(async signal => {
-      const value = await api<PluginExternalFind>(ROUTE + '/find', { method: 'POST', body: input, signal, timeoutMs: 45_000 })
+      const value = await withConfirmation(
+        confirmation =>
+          api<PluginExternalFind>(ROUTE + '/find', {
+            method: 'POST',
+            body: input,
+            signal,
+            timeoutMs: 45_000,
+            ...(confirmation ? { confirmation } : {}),
+          }),
+        { signal },
+      )
       signal.throwIfAborted()
       const entries = value?.packages
       if (!token(value?.token) || !Array.isArray(entries) || entries.length === 0) throw new MessageError(COPY.invalid)
@@ -295,6 +307,7 @@ export function PluginExternalMarketplace({
   const canStage = preview && (!installed || preview.updateAvailable === true)
   return (
     <>
+      <InlineConfirm active={loading} rank={2} />
       {loading && <Loading label={COPY.loading} />}
       {error && (
         <InlineNotice

@@ -143,6 +143,7 @@ import {
   type ModelRef,
   type PermissionLevel,
   type PluginInfo,
+  INITIAL_NPM_REGISTRY_REVISION,
   type PresenceAction,
   type ProviderDestination,
   type ProviderKind,
@@ -1089,7 +1090,7 @@ export interface ServerOptions {
    * asked and nothing is read. `fetch` and `claudeDir` replace the outbound fetch and Claude's directory, for tests only.
    */
   harnessUpdates?: { home: string; fetch?: FetchLike; claudeDir?: string }
-  /** Tests only: replaces the transport for npm registries and public GitHub plugin sources. */
+  /** Tests only: replaces the transport for npm registries and public Git plugin sources. */
   pluginRegistryFetch?: FetchLike
   /**
    * The home directory whose DeepSeek Harness session logs the Host may read for the token counts of turns it ran
@@ -8802,7 +8803,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     const pluginPackageRoutes = createPluginPackageRoutes<Caller>({
       assets: pluginAssets,
-      external: { fetch: options.pluginRegistryFetch ?? egressFetch, dataDir, home, protectedPaths: guardedPaths },
+      external: {
+        fetch: options.pluginRegistryFetch ?? egressFetch,
+        dataDir,
+        home,
+        protectedPaths: guardedPaths,
+        async authorizeGit(req, caller, actor, repository, ref) {
+          const repositoryHash = sha256Hex(repository)
+          const target = new URL(repository)
+          const stepup = await confirm(
+            req,
+            caller,
+            'policy.change',
+            { purpose: 'plugin-source.read', repositoryHash, ref },
+            { form: 'origin.confirm', slots: { target: target.host } },
+            [
+              { label: '插件 Git 仓库', value: repository },
+              { label: 'Git 引用', value: ref },
+            ],
+            [],
+            `${target.hostname}:${target.port || '443'}`,
+          )
+          await serial(caller, 'admin', async () => {
+            actor.authorize()
+            await audited({ action: 'plugin.source.read', actor: actor.actor, stepup, detail: { repositoryHash } })
+          })
+        },
+      },
       npm: {
         fetch: options.pluginRegistryFetch ?? egressFetch,
         settings: () => policy.pluginNpmRegistry,
@@ -8814,7 +8841,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const current = policy.pluginNpmRegistry
             if (current.revision === revision) return false
             if (current.revision !== baseRevision || current.registry !== baseRegistry) throw npmRegistryChanged()
-            return current.registry !== registry
+            return current.registry !== registry || (registry === null && current.revision === INITIAL_NPM_REGISTRY_REVISION)
           }
           if (!expected()) return { audited: true }
           const baseHash = policy.hash()

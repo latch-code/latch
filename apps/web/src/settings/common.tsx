@@ -1,8 +1,10 @@
-import { useId, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 
 import { usePresence } from '../hooks/useListMotion.ts'
 import {
   Button,
+  Collapse,
+  FoldHeader,
   Hint,
   Icon,
   IconButton,
@@ -273,6 +275,25 @@ export function FoldRows<T>({
           <div className="settings-fold-inner">{children(item)}</div>
         </div>
       ))}
+    </div>
+  )
+}
+
+/**
+ * A closed-by-default part of a card or form (a plugin's files, its ID): the design system's chevron fold instead of the
+ * browser's disclosure triangle. With `lazy` the body is first rendered when it first opens.
+ */
+export function SettingsFold({ label, lazy = false, children }: { label: ReactNode; lazy?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const body = useId()
+  return (
+    <div className="settings-disclosure">
+      <FoldHeader open={open} onOpenChange={setOpen} aria-controls={body}>
+        {label}
+      </FoldHeader>
+      <Collapse open={open} id={body} lazy={lazy}>
+        {children}
+      </Collapse>
     </div>
   )
 }

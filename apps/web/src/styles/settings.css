@@ -1423,17 +1423,17 @@
     display: block;
   }
 }
-.plugin-asset-details {
-  color: var(--ink-2);
-  font-size: var(--fs-ui);
-  line-height: var(--lh-ui);
+/* A closed part of a card or form (SettingsFold): a 36px chevron row, 44px on phones; the body sits under it. */
+.settings-disclosure {
+  min-width: 0;
 }
-.plugin-asset-details summary {
-  cursor: pointer;
+.settings-disclosure > .ui-fold-header {
+  min-height: 36px;
   padding-block: var(--sp-8);
+  border-radius: var(--r-6);
 }
-.plugin-asset-details p {
-  margin-block: var(--sp-12) 0;
+.settings-disclosure > .ui-collapse > .ui-collapse-inner > :first-child {
+  margin-block-start: var(--sp-4);
 }
 @media (max-width: 767.98px) {
   .plugin-file-editor {
@@ -2085,6 +2085,103 @@
 .plugin-risk-facts .settings-row-description {
   overflow: visible;
   white-space: normal;
+}
+.plugin-diff-files {
+  min-width: 0;
+  padding-block: var(--sp-12);
+  border-top: 1px solid var(--line);
+}
+.plugin-diff-files h4 {
+  padding-inline: var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+}
+.plugin-diff-files h4 + .plugin-diff-file {
+  margin-block-start: var(--sp-4);
+}
+.plugin-diff-file + .plugin-diff-file {
+  border-top: 1px solid var(--line);
+}
+/*
+ * The chevron, or an empty slot of its width, keeps every path on one left edge; a long path wraps under its first
+ * line. Rows sit 6px in so the focus ring clears the path and the line counts; the heading above takes the same inset.
+ */
+.plugin-diff-row {
+  align-items: flex-start;
+  gap: var(--sp-6);
+  min-height: 36px;
+  padding: var(--sp-8) var(--sp-6);
+  border-radius: var(--r-6);
+}
+.plugin-diff-row > .ui-fold-chevron,
+.plugin-diff-slot {
+  flex-shrink: 0;
+  width: 12px;
+  margin-block-start: calc((var(--lh-mono) - 12px) / 2);
+}
+.plugin-diff-row > .ui-fold-label,
+.plugin-diff-name {
+  flex: 1;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+}
+.plugin-diff-static {
+  display: flex;
+}
+.plugin-diff-path {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+  line-height: var(--lh-mono);
+  overflow-wrap: anywhere;
+}
+.plugin-diff-folder {
+  color: var(--muted);
+}
+.plugin-diff-row > .ui-fold-meta,
+.plugin-diff-meta {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--sp-8);
+  min-height: var(--lh-mono);
+}
+.plugin-diff-change {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.plugin-diff-row .diff-stat {
+  margin-left: 0;
+}
+.plugin-diff-status {
+  margin-block: calc(-1 * var(--sp-6)) var(--sp-8);
+  padding-inline-start: calc(var(--sp-6) + 12px + var(--sp-6));
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.plugin-diff-body {
+  margin-block-end: var(--sp-8);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--canvas);
+}
+.plugin-diff-body .diff-table {
+  min-width: 0;
+}
+.plugin-diff-body .diff-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+@media (max-width: 767.98px) {
+  button.plugin-diff-row,
+  .settings-disclosure > .ui-fold-header {
+    min-height: 44px;
+    padding-block: var(--sp-12);
+  }
 }
 /* Where code runs: the part's name, then where it runs in a few words with the sentence behind ⓘ. */
 .plugin-reach .settings-row-title {

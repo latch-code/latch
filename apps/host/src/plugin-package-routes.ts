@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
+import { defaultPluginNpmRegistry, pluginNpmRegistryAvailable } from '@latch/protocol'
 import type {
   AppManifestEntry,
   PluginBuild,
@@ -120,7 +121,13 @@ export const pagesNeedBuild = (bundle: PluginPackageBundle) => (bundle.manifest.
 
 interface Options<Caller> {
   assets: PluginAssets
-  external: { fetch: FetchLike; dataDir: string; home: string; protectedPaths: readonly string[] }
+  external: {
+    fetch: FetchLike
+    dataDir: string
+    home: string
+    protectedPaths: readonly string[]
+    authorizeGit(req: IncomingMessage, caller: Caller, actor: PluginAssetActor, repository: string, ref: string): Promise<void>
+  }
   npm: {
     fetch: FetchLike
     settings(): PluginNpmRegistrySettings
@@ -562,7 +569,12 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
           if (pages !== undefined) options.pagesChanged?.(pages)
           json(res, body, status)
         }
-        if (await handleExternal(req, res, actor, path, method, reply)) return true
+        if (
+          await handleExternal(req, res, actor, path, method, reply, (repository, ref) =>
+            options.external.authorizeGit(req, caller, actor, repository, ref),
+          )
+        )
+          return true
         if (method === 'POST' && path === '/link/api/plugin-packages/review') {
           const { bundle } = z.strictObject({ bundle: z.unknown() }).parse(await jsonBody(req, PLUGIN_PACKAGE_BYTES + 65536))
           const result = await review(checkedPluginBundle(bundle), { kind: 'local' })
@@ -656,13 +668,15 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             return () => {
               actor.authorize()
               const current = npm.settings()
-              if (current.registry !== address || current.revision !== revision) throw npmRegistryChanged()
+              if (!pluginNpmRegistryAvailable(current, address) || current.revision !== revision) throw npmRegistryChanged()
             }
           }
           if (suffix === 'preview') {
             const input = npmPreviewSchema.parse(await jsonBody(req))
-            const { registry: address } = npm.settings()
-            if (!address) throw new AppError(409, 'plugin-npm-registry-unconfigured', '请先在这台电脑上配置 npm 仓库。')
+            const settings = npm.settings()
+            const address = input.registry ?? defaultPluginNpmRegistry(settings)
+            if (!address || (settings.registry === null && !pluginNpmRegistryAvailable(settings, address)))
+              throw new AppError(409, 'plugin-npm-registry-unconfigured', '请先在这台电脑上启用 npm 仓库。')
             const source = { registry: address, name: input.name }
             if (input.pluginId) requireNpmOrigin(assets.get(input.pluginId), source)
             const check = guard(address)

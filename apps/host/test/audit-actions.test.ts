@@ -100,6 +100,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   },
   'customization.applied': { revision: 2, previous: 1, hash: hex, source: 'apply', fields: ['accentHue', 'radius'] },
   'plugin.package.changed': { operation: 'apply', before: hex, after: hex },
+  'plugin.source.read': { repositoryHash: hex },
   'plugin.package.build': { revision: hex, result: 'ok', bundleHashes: [hex], bytes: 1200, diagnostics: 0, typeChecked: true },
   'plugin.package.app-trust': { operation: 'apply', trust: 'confirmed', revision: hex, capabilitiesHash: hex },
   'plugin.settings.changed': { pluginId: 'weekly-notes', set: 2, cleared: 1, secret: true, path: false },

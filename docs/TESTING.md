@@ -129,7 +129,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 
 `e2e/app-build.e2e.ts` 验证只读电脑与 Android 浏览器的工作区市场、关键词和贡献类型筛选、在对话框里查看详情后关闭以及未发送草稿保留。用 iPhone 与桌面模式的 iPad 浏览器身份检查导航、输入框、设置和市场深链接均不提供入口，仍可接续会话。`e2e/desktop-plugin-registry.e2e.ts` 从桌面侧栏打开完整市场页，验证左栏可继续操作，停用和重新启用工作区插件可撤回和恢复入口，再经测试确认设置带路径的 HTTPS npm 源，下载并应用草稿，然后用已安装条目检查更新。测试在临时目录生成版本归档，经 `ServerOptions.pluginRegistryFetch` 提供 npm 元数据和归档。更新草稿保存后模拟回执丢失，重载页面并原样重试，请求沿用原编号和 Host 的回执。测试也检查窄窗预览的版本与下载按钮，以及本地草稿有改动时的导出入口和替换确认。下载和重试期间旧版继续运行，收到 Host 的更新回执后才显示完成。精选插件、npm 和文件夹来源保存后自动进入确认窗，用例检查默认收起的源码、展开后的语法着色与 Host 的修订审阅；`apps/web/test/plugin-market-dialog.test.ts` 检查对话框在 Host 审阅返回前不发应用请求、应用请求与设置里的相同，只读设备没有安装操作。
 
-官方更新用例先应用随附的「上下文」，模拟 GitHub 首次限流，再从已安装卡片和详情手动检查。注入的响应覆盖公开 Git 分支查询、固定提交归档与 raw 文件，检查请求只访问这三个来源且不带凭据。用例核对卡片开关与 Host 的启停状态、纯草稿不会列入、新版先暂存后应用，并在不同窗口宽度检查更新按钮可达。任意 GitHub 仓库的添加与更新另用 REST 响应验证。
+官方更新用例先应用随附的「上下文」，模拟 GitHub 首次限流，再从已安装卡片和详情手动检查。注入的响应覆盖公开 Git 分支查询、固定提交归档与 raw 文件，检查请求只访问这三个来源且不带凭据。用例核对卡片开关与 Host 的启停状态、纯草稿不会列入、新版先暂存后应用，并在不同窗口宽度检查更新按钮可达。外部 Git 来源另用临时仓库和 Git 自带的 HTTP 服务验证。用例核对确认前没有请求、查找访问的是输入地址、暂存记录绑定实际提交。更新技能时用键盘展开文件，核对旧版删除行与新版增加行，三种宽度的截图在 `test-results/plugin-registry/plugin-update-diff-*.png`。
 
 同一组桌面用例还会安装并应用随附的「上下文」，用假 ACP 的单轮窗口报告和测试工具记录核对已用比例、剩余容量、各工具的调用占比与回合跳转。手机、平板和桌面宽度的深浅色插件截图保存在 `test-results/plugin-registry/context-window-installed-*.png`。
 
@@ -362,7 +362,7 @@ Live 模式只在 `LatchScreens`（仅模拟器）中编译，用进程内存里
 
 浏览器 e2e 的辅助在 `e2e/helpers/`：`browser.ts`（登记与连接）、`layout.ts`（控件可达、弹层在窗口内、横向溢出、按 Host ID 打开会话）、`visual.ts`（截图与比较）、`security.ts`（注入样式后安全界面不变）。
 
-testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`、`FAKE_MCP_STDIO`（假进程的路径）、`startFakeModels`、`startFakeMcpHttp`、`startFakeOAuth`、`installFakeGh`（不连 GitHub）、`writeFakeHistory`、`documentFixtures`。
+testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`、`FAKE_MCP_STDIO`（假进程的路径）、`startFakeModels`、`startFakeMcpHttp`、`startFakeOAuth`、`installFakeGh`（不连 GitHub）、`serveGitHttp`（用 `git http-backend` 把临时仓库作为只读 Git smart HTTP 回答注入的 fetch，不开端口）、`writeFakeHistory`、`documentFixtures`。
 
 ### `startTestHost()`
 

@@ -25,7 +25,7 @@ import { withConfirmation } from '../core/confirmations.ts'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { PLUGIN_REACH_COPY } from '../core/securityCopy.ts'
 import { languageForPath } from '../preview/highlight-protocol.ts'
-import { IconTile, NoteLine, SettingsGroup, SettingsRow } from './common.tsx'
+import { IconTile, NoteLine, SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
 import { PluginSourceField } from './PluginSourceField.tsx'
 import {
   pluginEnabledBody,
@@ -609,8 +609,7 @@ export function usePluginAssets({
                   </Button>
                 </div>
               )}
-              <details className="plugin-asset-details">
-                <summary>{COPY.idAndExecution}</summary>
+              <SettingsFold label={COPY.idAndExecution}>
                 <TextField
                   label={COPY.pluginId}
                   value={editor.bundle.manifest.id}
@@ -619,7 +618,7 @@ export function usePluginAssets({
                   onChange={event => editBundle({ ...editor.bundle, manifest: { ...editor.bundle.manifest, id: event.target.value } })}
                 />
                 {executable && <NoteLine icon={LockGlyph} brief={{ label: COPY.codeConfirmation }} />}
-              </details>
+              </SettingsFold>
             </fieldset>
             {error && <InlineNotice tone="error">{error}</InlineNotice>}
             {pending && !busy && (

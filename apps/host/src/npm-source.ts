@@ -52,7 +52,12 @@ const integrity = z.string().regex(/^sha512-[A-Za-z0-9+/]{85}[AQgw]==$/u)
 const requestId = z.string().min(8).max(128)
 
 export const npmReleaseSchema = z.strictObject({ registry, name, version: releaseVersionSchema, integrity })
-export const npmPreviewSchema = z.strictObject({ name, version: releaseVersionSchema.optional(), pluginId: id.optional() })
+export const npmPreviewSchema = z.strictObject({
+  name,
+  version: releaseVersionSchema.optional(),
+  pluginId: id.optional(),
+  registry: registry.optional(),
+})
 export const npmStageSchema = z.strictObject({
   requestId,
   release: npmReleaseSchema,

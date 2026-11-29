@@ -3,7 +3,6 @@ import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
-import { z } from 'zod'
 import { redactKnownSecrets } from '@latch/core/node-kit'
 import { isSecretPathName } from '@latch/protocol'
 import { AppError } from '@latch/sdk'
@@ -11,17 +10,6 @@ import { EgressDenied, type FetchLike } from './egress-denied.ts'
 import { ProtectedPaths } from './files/resolve.ts'
 import { isInsidePath } from './paths.ts'
 
-const API = 'https://api.github.com/repos/'
-const RAW = 'https://raw.githubusercontent.com/'
-const SHA = z.string().regex(/^[a-f0-9]{40}$/u)
-const commitDocument = z.object({ sha: SHA, commit: z.object({ tree: z.object({ sha: SHA }) }) })
-const treeDocument = z.object({
-  sha: SHA,
-  truncated: z.literal(false),
-  tree: z
-    .array(z.object({ path: z.string(), type: z.string(), mode: z.string(), sha: SHA, size: z.int().nonnegative().optional() }))
-    .max(20_000),
-})
 const githubInput = /^https:\/\/github\.com\/([a-z\d-]{1,39})\/([a-z\d_.-]{1,100})(?:\/tree\/([a-z\d_/.-]{1,180}))?\/?$/iu
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build'])
 /** A page package's sources: every file of these kinds under `src/`, whichever source the package is read from. */
@@ -42,10 +30,11 @@ export interface ExternalReaderOptions {
 export interface ExternalPluginFiles {
   read(path: string, limit: number): Promise<Buffer | undefined>
   pageFiles(): Promise<string[]>
+  close?(): Promise<void>
 }
 
-const invalidSource = () =>
-  new AppError(400, 'plugin-external-source-invalid', '请输入 GitHub 仓库的 HTTPS 地址，或在这台 Mac 上选择插件文件夹或插件文件。')
+export const invalidSource = () =>
+  new AppError(400, 'plugin-external-source-invalid', '请输入 Git 仓库的 HTTPS 地址，或在这台 Mac 上选择插件文件夹或插件文件。')
 export const invalidContent = () => new AppError(400, 'plugin-external-content-invalid', '来源里的 Latch 目录清单、插件声明或文件无效。')
 export const externalLimit = () => new AppError(413, 'plugin-external-limit', '来源里的目录或插件超过了可读取的大小或数量。')
 const prohibitedPath = () => new AppError(403, 'plugin-external-path', '来源中有受保护的路径或链接。请选择正常的插件目录和文件。')
@@ -145,84 +134,8 @@ export function githubRequest(options: ExternalReaderOptions) {
   }
 }
 
-type GithubRequest = ReturnType<typeof githubRequest>
-function githubRepository(repository: string): string {
-  const parsed = parseGithubSource(repository)
-  if (parsed?.repository !== repository) throw invalidSource()
-  return repository.slice('https://github.com/'.length)
-}
-
-export async function resolveGithubCommit(source: { repository: string; ref: string }, options: ExternalReaderOptions): Promise<string> {
-  const repo = githubRepository(source.repository)
-  const fixed = SHA.safeParse(source.ref)
-  if (fixed.success) return fixed.data
-  const get = githubRequest(options)
-  // The commits collection omits sha to use the repository's current default branch.
-  const url = `${API}${repo}/commits${source.ref === 'HEAD' ? '' : `/${encodeURIComponent(source.ref)}`}?per_page=1`
-  const result = sourceJson(await get(url, 512 * 1024), githubInvalid)
-  const document = commitDocument.safeParse(source.ref === 'HEAD' && Array.isArray(result) ? result[0] : result)
-  if (!document.success) throw githubInvalid()
-  return document.data.sha
-}
-
-async function githubTree(repo: string, commit: string, get: GithubRequest) {
-  if (!SHA.safeParse(commit).success) throw invalidSource()
-  const data = sourceJson(await get(`${API}${repo}/git/commits/${commit}`, 128 * 1024), githubInvalid)
-  const pinned = z.object({ sha: SHA, tree: z.object({ sha: SHA }) }).safeParse(data)
-  if (!pinned.success || pinned.data.sha !== commit) throw githubInvalid()
-  const tree = pinned.data.tree.sha
-  const result = treeDocument.safeParse(
-    sourceJson(await get(`${API}${repo}/git/trees/${tree}?recursive=1`, 5 * 1024 * 1024), githubInvalid),
-  )
-  if (!result.success || result.data.sha !== tree) throw githubInvalid()
-  const entries = new Map(result.data.tree.map(entry => [entry.path, entry]))
-  if (entries.size !== result.data.tree.length) throw githubInvalid()
-  return entries
-}
-
 export function gitBlobId(bytes: Buffer): string {
   return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
-}
-
-export async function githubPluginFiles(
-  source: { repository: string; commit: string },
-  options: ExternalReaderOptions,
-): Promise<ExternalPluginFiles> {
-  const repo = githubRepository(source.repository)
-  const get = githubRequest(options)
-  const entries = await githubTree(repo, source.commit, get)
-  return {
-    async read(path, limit) {
-      if (!safeSourcePath(path)) throw prohibitedPath()
-      const pathParts = path.split('/')
-      for (let count = 1; count < pathParts.length; count++) {
-        const parent = entries.get(pathParts.slice(0, count).join('/'))
-        if (!parent) return undefined
-        if (parent.type !== 'tree' || parent.mode !== '040000') throw prohibitedPath()
-      }
-      const file = entries.get(path)
-      if (!file) return undefined
-      if (file.type !== 'blob' || (file.mode !== '100644' && file.mode !== '100755') || file.size === undefined) throw prohibitedPath()
-      if (file.size > limit) throw externalLimit()
-      const bytes = await get(
-        `${RAW}${repo}/${source.commit}/${pathParts.map(encodeURIComponent).join('/')}`,
-        file.size,
-        'application/octet-stream',
-      )
-      const hash = gitBlobId(bytes)
-      if (bytes.length !== file.size || hash !== file.sha) throw githubInvalid()
-      return bytes
-    },
-    async pageFiles() {
-      const paths: string[] = []
-      for (const entry of entries.values()) {
-        if (entry.path !== PAGE_DIR && !entry.path.startsWith(`${PAGE_DIR}/`)) continue
-        if (entry.mode === '120000' || entry.mode === '160000') throw prohibitedPath()
-        if (safeSourcePath(entry.path) && PAGE_FILE.test(entry.path) && entry.type === 'blob') paths.push(entry.path)
-      }
-      return paths
-    },
-  }
 }
 
 type LocalStat = Awaited<ReturnType<typeof regularStat>>

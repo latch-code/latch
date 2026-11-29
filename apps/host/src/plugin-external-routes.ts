@@ -32,9 +32,17 @@ import { findExternalPluginSource, listExternalPlugins, readExternalPlugin, refr
 
 type ReadOptions = Omit<Parameters<typeof findExternalPluginSource>[1], 'check'>
 type Checked = Awaited<ReturnType<typeof readExternalPlugin>>
+type ForInstall = { id: string; installId: string; baseRevision: string; sourceIdentity: string }
 type Issued =
-  | { kind: 'find'; result: Omit<PluginExternalFind, 'token'>; forInstall?: { id: string; installId: string; baseRevision: string } }
-  | { kind: 'preview'; release: PluginExternalRelease; id: string; revision: string; update: PluginExternalStage['update'] }
+  | { kind: 'find'; result: Omit<PluginExternalFind, 'token'>; forInstall?: ForInstall }
+  | {
+      kind: 'preview'
+      release: PluginExternalRelease
+      id: string
+      revision: string
+      update: PluginExternalStage['update']
+      forInstall?: ForInstall
+    }
 
 interface Options {
   assets: PluginAssets
@@ -71,6 +79,18 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
     if (!choice || choice.expires <= performance.now() || choice.device !== actor.actor.deviceId) return undefined
     return choice.issued
   }
+  const checkSource = (actor: PluginAssetActor, selected?: ForInstall) => () => {
+    actor.authorize()
+    if (!selected) return
+    const record = assets.descriptor(selected.id)
+    if (
+      !record?.external
+      || installIdOf(record) !== selected.installId
+      || record.revision !== selected.baseRevision
+      || externalSourceIdentity(record.external) !== selected.sourceIdentity
+    )
+      throw changed()
+  }
 
   async function stageOnce(actor: PluginAssetActor, stage: PluginExternalStage): Promise<PluginAssetMutation> {
     const replay = () => assets.replayExternal(stage, actor)
@@ -84,12 +104,14 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
       || stage.update?.baseRevision !== target.update?.baseRevision
     )
       throw changed()
-    const candidate = await readExternalPlugin(target.release.source, target.release.path, { ...reader, check: () => actor.authorize() })
+    const check = checkSource(actor, target.forInstall)
+    check()
+    const candidate = await readExternalPlugin(target.release.source, target.release.path, { ...reader, check })
     if (candidate.revision !== target.revision || candidate.bundle.manifest.id !== target.id) throw changed()
     return serial(actor, async () => {
       const completed = await replay()
       if (completed) return completed
-      actor.authorize()
+      check()
       namespace(target.id)
       return assets.stageExternal(stage, target.release, candidate, actor)
     })
@@ -115,6 +137,7 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
     routePath: string,
     method: string,
     reply: (result: PluginAssetMutation, status: number) => Promise<void>,
+    authorizeGit: (repository: string, ref: string) => Promise<void>,
   ): Promise<boolean> {
     const route = /^\/link\/api\/plugin-packages\/external\/(find|preview|stage)$/u.exec(routePath)
     if (!route) return false
@@ -126,17 +149,19 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
       const selector = externalFindSchema.parse(input)
       let result: Omit<PluginExternalFind, 'token'>
       let forInstall: Extract<Issued, { kind: 'find' }>['forInstall']
-      if ('input' in selector) result = await findExternalPluginSource(selector.input, read)
+      if ('input' in selector) result = await findExternalPluginSource(selector.input, read, authorizeGit)
       else {
         const record = assets.get(selector.pluginId)
         const origin = record.external
         if (!origin) throw externalUpdateError('different-source')
-        const source = await refreshExternalPluginSource(origin.source, read)
-        if (externalSourceIdentity({ source, pluginId: record.id }) !== externalSourceIdentity(origin))
-          throw externalUpdateError('different-source')
-        const packages = (await listExternalPlugins(source, read)).filter(entry => entry.id === record.id)
+        const sourceIdentity = externalSourceIdentity(origin)
+        forInstall = { id: record.id, installId: installIdOf(record), baseRevision: record.revision, sourceIdentity }
+        const bound = { ...read, check: checkSource(actor, forInstall) }
+        const source = await refreshExternalPluginSource(origin.source, bound)
+        if (externalSourceIdentity({ source, pluginId: record.id }) !== sourceIdentity) throw externalUpdateError('different-source')
+        const packages = (await listExternalPlugins(source, bound)).filter(entry => entry.id === record.id)
         if (!packages.length) throw externalUpdateError('different-source')
-        forInstall = { id: record.id, installId: installIdOf(record), baseRevision: record.revision }
+        bound.check()
         result = { source, packages }
       }
       actor.authorize()
@@ -151,7 +176,9 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
       const { source, packages } = choice.result
       const entry = packages.find(candidate => candidate.path === path)
       if (!entry) throw new AppError(404, 'plugin-external-entry-not-found', '这个来源中没有选中的插件。')
-      const checked = await readExternalPlugin(source, path, read)
+      const check = checkSource(actor, choice.forInstall)
+      check()
+      const checked = await readExternalPlugin(source, path, { ...read, check })
       const { bundle, revision } = checked
       const { id, version } = bundle.manifest
       if (id !== entry.id || version !== entry.version) throw changed()
@@ -172,8 +199,15 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
       const viewed = await review(checked, { kind: 'external', ...release }, record)
       const status = record ? externalUpdate(origin, describePluginAsset(record)) : undefined
       const update = record ? { installId: installIdOf(record), baseRevision: record.revision } : undefined
-      actor.authorize()
-      const stageToken = issue(actor, { kind: 'preview', release, id, revision, update })
+      check()
+      const stageToken = issue(actor, {
+        kind: 'preview',
+        release,
+        id,
+        revision,
+        update,
+        ...(choice.forInstall ? { forInstall: choice.forInstall } : {}),
+      })
       json(res, {
         token: stageToken,
         source,
