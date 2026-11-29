@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
-import { SIMULATOR_STREAM, type SimulatorInputEvent, type SimulatorInputOwner, type SimulatorLiveDescription } from '@latch/protocol'
+import { SIMULATOR_STREAM, type SimulatorInputEvent, type SimulatorInputOwner, type SimulatorLiveDescription } from '@latch-code/protocol'
 import {
   LiveReader,
   chooseCodec,

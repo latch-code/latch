@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Message } from '@latch/protocol'
+import type { Message } from '@latch-code/protocol'
 import { collapseCompactions, projectTurns } from '../src/conversation.ts'
 
 const user = (id: string, text = '回复 ok'): Message => ({ id, role: 'user', text })

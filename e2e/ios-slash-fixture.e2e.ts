@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
-import type { TaskDetail } from '@latch/protocol'
-import { escapeSecurityText } from '@latch/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import type { TaskDetail } from '@latch-code/protocol'
+import { escapeSecurityText } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 import { iosSlashEnvironment, prepareIosSlash } from './helpers/iosSlash.ts'
 

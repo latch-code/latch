@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { startFakeModels } from '@latch/testkit'
+import { startFakeModels } from '@latch-code/testkit'
 
 it.each([false, true])('lets a Responses client resolve its own deferred tool before a namespaced call (stream=%s)', async stream => {
   const upstream = await startFakeModels({

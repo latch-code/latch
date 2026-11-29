@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ChangedFile, ReviewNoteCounts, TaskSummary, TurnChanges } from '@latch/protocol'
+import type { ChangedFile, ReviewNoteCounts, TaskSummary, TurnChanges } from '@latch-code/protocol'
 import type { DiffLine } from '../src/diff.ts'
 import {
   footAction,

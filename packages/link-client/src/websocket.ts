@@ -14,7 +14,7 @@ import {
   type RelayMessage,
   type RelayTransportProfile,
   type RelayWireVersion,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { RelayOuterPadding } from './relay-outer-padding.ts'
 
 export class RelayClosed extends Error {

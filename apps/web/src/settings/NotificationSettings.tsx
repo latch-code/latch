@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { InlineNotice, SwitchRow } from '@latch/ui'
+import { InlineNotice, SwitchRow } from '@latch-code/ui'
 import { currentShell, type NotificationPreferences } from '../core/shell.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { SettingsGroup } from './common.tsx'

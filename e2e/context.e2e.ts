@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, ContextWindowBreakdown, CustomAgent, TaskDetail } from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+import type { AppSnapshot, ContextWindowBreakdown, CustomAgent, TaskDetail } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import {
   FOLLOW_UP,

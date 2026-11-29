@@ -1,6 +1,6 @@
-import type { ModelServiceOfferState } from '@latch/protocol'
-import type { ModelServiceOffer } from '@latch/sdk'
-import type { RegisteredModelService } from '@latch/core'
+import type { ModelServiceOfferState } from '@latch-code/protocol'
+import type { ModelServiceOffer } from '@latch-code/sdk'
+import type { RegisteredModelService } from '@latch-code/core'
 
 /** What an offer's `endpoint` said the last time it was read. `baseURL` only while running. */
 export interface OfferReading {

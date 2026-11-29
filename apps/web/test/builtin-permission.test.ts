@@ -6,7 +6,7 @@ import {
   type DeviceScope,
   type HarnessInfo,
   type SessionConfigOption,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { draftPermission, permissionView } from '../src/composer/permission.ts'
 import { startConfig, withLadderMode } from '../src/composerChoice.ts'
 

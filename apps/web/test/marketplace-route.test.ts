@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PLUGIN_MARKETPLACE_PAGE } from '@latch/protocol'
+import { PLUGIN_MARKETPLACE_PAGE } from '@latch-code/protocol'
 import { isMarketplaceLink, marketplaceAvailable, marketplaceUrl } from '../src/plugin-marketplace/route.ts'
 import { pluginAddInput } from '../src/plugin-marketplace/pluginAddInput.ts'
 

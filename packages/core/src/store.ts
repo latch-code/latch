@@ -17,8 +17,8 @@ import {
   type DriverTaskSummary,
   type RequestContext,
   type RequestContextStep,
-} from '@latch/protocol'
-import { AppError, type ModelMessage, type ToolCall } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError, type ModelMessage, type ToolCall } from '@latch-code/sdk'
 import { writeFileAtomic } from './node-kit/atomic.ts'
 import { ERROR_CODE, runEndSchema } from './run-end.ts'
 

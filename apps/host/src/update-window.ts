@@ -2,8 +2,8 @@ import { constants } from 'node:fs'
 import { open, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { writeFileAtomic } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
 
 /**
  * The version of the Host's API as the desktop app talks to it (`host-info.protocol`). The desktop app compares it with

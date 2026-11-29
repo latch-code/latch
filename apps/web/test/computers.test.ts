@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ComputerSummary } from '@latch/protocol'
+import type { ComputerSummary } from '@latch-code/protocol'
 import {
   computerState,
   connectionTransport,

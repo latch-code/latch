@@ -1,6 +1,6 @@
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { externalLimit, gitBlobId, safeSourcePath, type ExternalPluginFiles, type ExternalReaderOptions } from './plugin-external-files.ts'
 import { readOfficialRaw } from './plugin-official-source.ts'
 import { PLUGIN_PACKAGE_BYTES } from './plugin-package-bundle.ts'

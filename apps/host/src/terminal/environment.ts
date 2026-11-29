@@ -5,7 +5,7 @@ import { constants } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { basename, isAbsolute } from 'node:path'
-import { RESERVED_ENV_PREFIXES } from '@latch/protocol'
+import { RESERVED_ENV_PREFIXES } from '@latch-code/protocol'
 
 /** Where a login shell's PATH starts on macOS; /etc/zprofile (path_helper) and the user's profile add the rest. */
 export const LOGIN_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'

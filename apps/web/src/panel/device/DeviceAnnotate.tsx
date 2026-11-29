@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { ArrowUpRight, PenLine, Square, Undo2 } from 'lucide-react'
-import { Button, IconButton, SegmentedControl } from '@latch/ui'
+import { Button, IconButton, SegmentedControl } from '@latch-code/ui'
 import {
   ANNOTATED_LIMIT,
   annotatedName,

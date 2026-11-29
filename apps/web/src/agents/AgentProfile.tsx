@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentList } from '@latch/protocol'
+import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentList } from '@latch-code/protocol'
 import {
   Button,
   EmptyState,
@@ -15,7 +15,7 @@ import {
   CloseGlyph,
   EditGlyph,
   PlusGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { defineCopy, listText } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'

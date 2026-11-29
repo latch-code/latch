@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { Hint, InlineNotice, StatusWord } from '@latch/ui'
+import { Hint, InlineNotice, StatusWord } from '@latch-code/ui'
 import { PermissionNote } from '../src/agents/parts.tsx'
 
 /*

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AGENT_PRESETS, type AppSnapshot, type TaskSummary } from '@latch/protocol'
+import { AGENT_PRESETS, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
 
 import {
   Button,
@@ -15,7 +15,7 @@ import {
   ShieldGlyph,
   TerminalGlyph,
   WarningGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { currentShell, type UpdateView } from '../core/shell.ts'
 import { defineCopy, formatNumber, listText, plural, useLocale } from '../core/i18n.ts'
 import { harnessPresetCopy } from '../core/harnessPresetCopy.ts'

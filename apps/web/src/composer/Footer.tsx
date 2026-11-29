@@ -1,5 +1,5 @@
-import type { SessionConfigOption } from '@latch/protocol'
-import { IconButton, Popover, ValuePicker, MoreGlyph } from '@latch/ui'
+import type { SessionConfigOption } from '@latch-code/protocol'
+import { IconButton, Popover, ValuePicker, MoreGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { agentConfigValues } from './modelReasoning.ts'

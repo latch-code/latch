@@ -1,4 +1,4 @@
-import { SESSION_PROMPT_CHARS } from '@latch/protocol'
+import { SESSION_PROMPT_CHARS } from '@latch-code/protocol'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 
 const COPY = defineCopy(

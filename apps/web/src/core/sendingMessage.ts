@@ -1,4 +1,4 @@
-import { looksSecret, splitChangeNote, type AppSnapshot, type TaskDetail, type WorkItemStartAnswer } from '@latch/protocol'
+import { looksSecret, splitChangeNote, type AppSnapshot, type TaskDetail, type WorkItemStartAnswer } from '@latch-code/protocol'
 import { errorMessage, inlineError, isUncertain, readPending, writePending, type PendingSubmission } from './api.ts'
 import { CONNECTION_COPY } from './hostState.ts'
 

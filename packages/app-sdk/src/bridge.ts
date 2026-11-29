@@ -14,7 +14,7 @@ import {
   type AppStorageDocument,
   type AppTask,
   type AppTaskFilter,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 
 /**
  * A refused or failed bridge call: one of the fixed codes, never the Host's own words. Only `failed`, from the plugin's

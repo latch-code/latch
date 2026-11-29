@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
-import type { AppSnapshot, HarnessInfo, UsageSummary } from '@latch/protocol'
-import { Button, Modal, ModalHeader, SegmentedControl, Spinner } from '@latch/ui'
+import type { AppSnapshot, HarnessInfo, UsageSummary } from '@latch-code/protocol'
+import { Button, Modal, ModalHeader, SegmentedControl, Spinner } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { api } from '../core/api.ts'

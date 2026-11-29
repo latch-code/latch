@@ -1,4 +1,4 @@
-import { sha256Hex } from '@latch/core/node-kit'
+import { sha256Hex } from '@latch-code/core/node-kit'
 
 declare const __LATCH_PRESENCE_TEAM__: string | null
 

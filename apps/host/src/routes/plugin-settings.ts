@@ -6,9 +6,9 @@
 // unknown outcome is answered without saving twice.
 import type { ServerResponse } from 'node:http'
 import { z } from 'zod'
-import type { PluginSettingField, PluginSettingsView } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { redactKnownSecrets } from '@latch/core/node-kit'
+import type { PluginSettingField, PluginSettingsView } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { json, jsonBody, safeDecode } from '../http-util.ts'
 import type { PluginSettingsStore } from '../plugin-settings.ts'
 import { pluginSettingsSchema } from '../plugin-settings-schema.ts'

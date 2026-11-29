@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HistoryImportResult, HistoryList, HistoryPreview, HistorySources, TaskDetail, TaskSummary } from '@latch/protocol'
+import type { HistoryImportResult, HistoryList, HistoryPreview, HistorySources, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import {
   FAKE_ACP_AGENT,
   FAKE_HISTORY_SECRETS,
@@ -11,7 +11,7 @@ import {
   fakeLongConversation,
   writeFakeHistory,
   type TestDevice,
-} from '@latch/testkit'
+} from '@latch-code/testkit'
 import { AuditLog } from '../src/audit.ts'
 import { PREVIEW_BYTES, PREVIEW_MESSAGE_BYTES, previewMessages, textSeed } from '../src/history-import.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'

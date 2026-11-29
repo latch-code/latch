@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 
-import { isAcceptableDeviceName, readsProjectFiles, type Device } from '@latch/protocol'
-import { Button, Hint, Icon, InlineNotice, SwitchRow, EyeGlyph, LockGlyph } from '@latch/ui'
+import { isAcceptableDeviceName, readsProjectFiles, type Device } from '@latch-code/protocol'
+import { Button, Hint, Icon, InlineNotice, SwitchRow, EyeGlyph, LockGlyph } from '@latch-code/ui'
 import { InlineConfirm } from '../../components/InlineConfirm.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { api, errorMessage, inlineError } from '../../core/api.ts'

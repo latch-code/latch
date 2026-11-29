@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
+import type { TaskDetail } from '@latch-code/protocol'
 import { startRealHarnessHost, systemNotes, type RealHarnessHost } from './helpers/real-harnesses.ts'
 
 /**

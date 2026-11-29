@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, it } from 'vitest'
-import { ascii, bindingBytes, hex, knock, routeId, serverBinding, unhex, verifyKnock } from '@latch/link-wire'
+import { ascii, bindingBytes, hex, knock, routeId, serverBinding, unhex, verifyKnock } from '@latch-code/link-wire'
 import { nodeCrypto } from '../src/crypto.ts'
 
 it('authenticates the exact outer-padding profile with the shared Node/Swift vector', async () => {

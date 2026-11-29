@@ -5,9 +5,9 @@ import { FLOW_E2E, testProjects, verificationPlan, type TestProject } from '../s
 
 const PROJECTS: TestProject[] = [
   { name: 'latch', dir: 'tests' },
-  { name: '@latch/host', dir: 'apps/host/test' },
-  { name: '@latch/web', dir: 'apps/web/test' },
-  { name: '@latch/desktop', dir: 'apps/desktop/test' },
+  { name: '@latch-code/host', dir: 'apps/host/test' },
+  { name: '@latch-code/web', dir: 'apps/web/test' },
+  { name: '@latch-code/desktop', dir: 'apps/desktop/test' },
 ]
 const E2E = [
   'board.e2e.ts',
@@ -43,12 +43,12 @@ describe('verification plan', () => {
   })
 
   it('captures every surface again for the design system and its gallery, but not for the other design system tests', () => {
-    const projects = [...PROJECTS, { name: '@latch/ui', dir: 'packages/ui/test' }]
+    const projects = [...PROJECTS, { name: '@latch-code/ui', dir: 'packages/ui/test' }]
     const plan = (path: string) => verificationPlan(changed(path), projects, { e2e: E2E }).run.map(item => item.command)
     expect(plan('packages/ui/test/gallery/Gallery.tsx')).toEqual([
       'pnpm check:quick',
       'pnpm knip',
-      'pnpm test --project @latch/ui --project @latch/ui-touch',
+      'pnpm test --project @latch-code/ui --project @latch-code/ui-touch',
       'pnpm build',
       expect.stringMatching(/^grep -rnE .* dist\/$/u),
       `${E2E_RUN} e2e/design.e2e.ts e2e/visual.e2e.ts`,
@@ -58,18 +58,18 @@ describe('verification plan', () => {
     expect(plan('packages/ui/test/button.test.tsx')).toEqual([
       'pnpm check:quick',
       'pnpm knip',
-      'pnpm test --project @latch/ui',
+      'pnpm test --project @latch-code/ui',
       'pnpm docs:affected -- --base HEAD',
     ])
   })
 
   it('runs only the website test for the website, with a look at its pages for a page change', () => {
-    const projects = [...PROJECTS, { name: '@latch/site', dir: 'apps/site/test' }]
+    const projects = [...PROJECTS, { name: '@latch-code/site', dir: 'apps/site/test' }]
     const plan = (path: string) => verificationPlan(changed(path), projects, { e2e: E2E })
     expect(plan('apps/site/scripts/seo-check.ts').run.map(item => item.command)).toEqual([
       'pnpm check:quick',
       'pnpm knip',
-      'pnpm test --project @latch/site',
+      'pnpm test --project @latch-code/site',
       'pnpm docs:affected -- --base HEAD',
     ])
     const page = plan('apps/site/src/components/Home.astro')
@@ -77,7 +77,7 @@ describe('verification plan', () => {
     expect(page.run.map(item => item.command)).toEqual([
       'pnpm check:quick',
       'pnpm knip',
-      'pnpm test --project @latch/site',
+      'pnpm test --project @latch-code/site',
       expect.stringContaining('深色模式'),
       'pnpm docs:affected -- --base HEAD',
     ])
@@ -87,7 +87,7 @@ describe('verification plan', () => {
     expect(commands(['apps/web/test/client-diff.test.ts', 'tests/redact.test.ts'])).toEqual([
       'pnpm check:quick',
       'pnpm knip',
-      'pnpm test --project @latch/web --project latch',
+      'pnpm test --project @latch-code/web --project latch',
       'pnpm docs:affected -- --base HEAD',
     ])
   })
@@ -97,7 +97,7 @@ describe('verification plan', () => {
     expect(plan.run.map(item => item.command)).toEqual([
       'pnpm check:quick',
       'pnpm knip',
-      'pnpm test --project @latch/host',
+      'pnpm test --project @latch-code/host',
       COPY,
       'pnpm build',
       expect.stringMatching(/^grep -rnE .* dist\/$/u),
@@ -111,7 +111,7 @@ describe('verification plan', () => {
     expect(commands(['apps/web/src/components/ToolCard.tsx'])).toEqual([
       'pnpm check:quick',
       'pnpm knip',
-      'pnpm test --project @latch/web',
+      'pnpm test --project @latch-code/web',
       COPY,
       expect.stringContaining('深色模式'),
       'pnpm docs:affected -- --base HEAD',
@@ -128,7 +128,7 @@ describe('verification plan', () => {
     expect(commands(['packages/core/src/registry.ts'])).toEqual([
       'pnpm check:quick',
       'pnpm knip',
-      'pnpm test --project @latch/harness-acp --project @latch/host --project latch',
+      'pnpm test --project @latch-code/harness-acp --project @latch-code/host --project latch',
       'pnpm docs:affected -- --base HEAD',
     ])
   })
@@ -166,7 +166,7 @@ describe('verification plan', () => {
     expect(commands(['packages/ui/src/tokens.css'])).toEqual([
       'pnpm check:quick',
       'pnpm knip',
-      'pnpm test --project @latch/ui --project @latch/ui-touch --project @latch/web',
+      'pnpm test --project @latch-code/ui --project @latch-code/ui-touch --project @latch-code/web',
       COPY,
       'pnpm build',
       expect.stringMatching(/^grep -rnE .* dist\/$/u),
@@ -198,7 +198,7 @@ describe('verification plan', () => {
     expect(encoding.some(command => command.includes('apps/host/test/crypto.test.ts'))).toBe(true)
     expect(encoding.some(command => command.startsWith('pnpm build:presence'))).toBe(false)
     expect(commands(['native/macos/LatchPresence.swift']).some(command => command.startsWith('pnpm build:presence'))).toBe(true)
-    expect(commands(['apps/host/test/native-swift.test.ts'])).toContain('pnpm test --project @latch/host-swift')
+    expect(commands(['apps/host/test/native-swift.test.ts'])).toContain('pnpm test --project @latch-code/host-swift')
     expect(commands(['mystery/file.txt']).some(command => command.includes('apps/host/test/crypto.test.ts'))).toBe(false)
   })
 
@@ -213,14 +213,16 @@ describe('verification plan', () => {
       test: {
         projects: [
           { extends: true, test: { name: 'root', include: ['tests/**/*.test.ts'] } },
-          { test: { name: '@latch/x', include: ['apps/x/test/unit/*.test.ts', 'apps/x/test/one.test.ts'] } },
+          { test: { name: '@latch-code/x', include: ['apps/x/test/unit/*.test.ts', 'apps/x/test/one.test.ts'] } },
           { test: { include: ['nameless/**'] } },
           'packages/*',
           {
             test: {
-              name: '@latch/y',
+              name: '@latch-code/y',
               include: ['packages/y/test/**/*.test.tsx'],
-              browser: { instances: [{ name: '@latch/y' }, { name: '@latch/y-touch', include: ['packages/y/test/touch.test.tsx'] }] },
+              browser: {
+                instances: [{ name: '@latch-code/y' }, { name: '@latch-code/y-touch', include: ['packages/y/test/touch.test.tsx'] }],
+              },
             },
           },
         ],
@@ -228,11 +230,11 @@ describe('verification plan', () => {
     }
     expect(testProjects(config)).toEqual([
       { name: 'root', dir: 'tests' },
-      { name: '@latch/x', dir: 'apps/x/test/unit' },
-      { name: '@latch/x', dir: 'apps/x/test' },
+      { name: '@latch-code/x', dir: 'apps/x/test/unit' },
+      { name: '@latch-code/x', dir: 'apps/x/test' },
       // A browser project's instances run as projects of their own names.
-      { name: '@latch/y', dir: 'packages/y/test' },
-      { name: '@latch/y-touch', dir: 'packages/y/test' },
+      { name: '@latch-code/y', dir: 'packages/y/test' },
+      { name: '@latch-code/y-touch', dir: 'packages/y/test' },
     ])
     expect(testProjects(undefined)).toEqual([])
   })

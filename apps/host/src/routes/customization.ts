@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import type { CustomizationReceipt, CustomizationState, HostFeatures } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { CustomizationReceipt, CustomizationState, HostFeatures } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import type { CustomizationChange, CustomizationStore } from '../customization.ts'
 import { json, jsonBody } from '../http-util.ts'
 import { CONFIG_BODY_LIMIT, type Caller, type CallerRequest, type RouteContext, type RouteModule } from './registry.ts'

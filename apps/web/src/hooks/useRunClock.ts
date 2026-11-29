@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { TaskSummary } from '@latch/protocol'
+import type { TaskSummary } from '@latch-code/protocol'
 import { isActive } from '../format.ts'
 
 /**

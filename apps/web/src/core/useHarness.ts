@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { publishAppData, publishAppUpdated } from './appEvents.ts'
-import type { AppSnapshot, ChangeEvent, TaskDetail } from '@latch/protocol'
+import type { AppSnapshot, ChangeEvent, TaskDetail } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, setAuthHooks } from './api.ts'
 import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'

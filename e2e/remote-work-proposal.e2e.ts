@@ -11,8 +11,8 @@ import type {
   WorkItemAnswer,
   WorkProposalAnswer,
   WorkThreadAnswer,
-} from '@latch/protocol'
-import type { HarnessPlugin, ToolCall } from '@latch/sdk'
+} from '@latch-code/protocol'
+import type { HarnessPlugin, ToolCall } from '@latch-code/sdk'
 import { startTestHost } from './helpers/host.ts'
 
 const LIST_AGENTS = 'list_personal_agents'

@@ -5,8 +5,8 @@ import {
   type RequestContextBytes,
   type RequestContextStep,
   type RequestContextToolContribution,
-} from '@latch/protocol'
-import type { ModelMessage, ToolDefinition } from '@latch/sdk'
+} from '@latch-code/protocol'
+import type { ModelMessage, ToolDefinition } from '@latch-code/sdk'
 import type { StoredHistory } from './store.ts'
 
 function keepLargest(items: RequestContextToolContribution[], result: RequestContextToolContribution): void {

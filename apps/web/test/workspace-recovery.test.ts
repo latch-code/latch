@@ -1,8 +1,8 @@
 import { createElement } from 'react'
-import { testHarness } from '@latch/testkit'
+import { testHarness } from '@latch-code/testkit'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { TaskDetail, WorkspaceInfo } from '@latch/protocol'
+import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import { WorkspaceRecovery } from '../src/composer/WorkspaceRecovery.tsx'
 import { recoveryMessage, recoveryWorkspaces, workspaceRecovery, type WorkspaceRecoveryInput } from '../src/composer/workspaceRecovery.ts'
 

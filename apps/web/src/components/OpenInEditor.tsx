@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { Button, ChoiceList, Dialog } from '@latch/ui'
+import { Button, ChoiceList, Dialog } from '@latch-code/ui'
 import { shellEditors, type EditorList, type FileActionResult } from '../core/shell.ts'
 import { defineCopy } from '../core/i18n.ts'
 

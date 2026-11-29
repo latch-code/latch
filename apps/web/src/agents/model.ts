@@ -13,7 +13,7 @@ import {
   type TaskMode,
   type TaskSummary,
   type WorktreeStart,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError, ClientError, isUncertain, type PendingSubmission } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { findProvider, servicePick, withServicePick, type ComposerChoice } from '../composerChoice.ts'

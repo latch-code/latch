@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
-import type { AttachmentRef, Message } from '@latch/protocol'
-import { Backdrop, CloseGlyph, ICON_STROKE, MOTION, Shimmer, usePresence } from '@latch/ui'
+import type { AttachmentRef, Message } from '@latch-code/protocol'
+import { Backdrop, CloseGlyph, ICON_STROKE, MOTION, Shimmer, usePresence } from '@latch-code/ui'
 import { toolDuration } from '../conversation.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { defineCopy } from '../core/i18n.ts'

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import type { PluginServiceError, PluginServiceLogs, PluginServiceState, PluginServiceView } from '@latch/protocol'
-import { Button, Collapse, FoldHeader, InlineNotice, StatusPill } from '@latch/ui'
+import type { PluginServiceError, PluginServiceLogs, PluginServiceState, PluginServiceView } from '@latch-code/protocol'
+import { Button, Collapse, FoldHeader, InlineNotice, StatusPill } from '@latch-code/ui'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'

@@ -1,6 +1,6 @@
 // What the Host leaves out when it watches or records a session's folders: tool state, dependencies and build output,
 // and files whose name says they may hold a secret. The output tracker and the change snapshots share these rules.
-import { redactSecrets } from '@latch/core/node-kit'
+import { redactSecrets } from '@latch-code/core/node-kit'
 import { isSecretPath } from './secrets.ts'
 
 export const IGNORED_NAMES: ReadonlySet<string> = new Set([

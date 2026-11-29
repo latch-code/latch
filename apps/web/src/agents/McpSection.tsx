@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { HarnessInfo, McpServerView, McpServersResponse } from '@latch/protocol'
-import { Hint, InlineNotice, Switch } from '@latch/ui'
+import type { HarnessInfo, McpServerView, McpServersResponse } from '@latch-code/protocol'
+import { Hint, InlineNotice, Switch } from '@latch-code/ui'
 import { api, inlineError, newRequestId } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { McpStatusWord } from '../settings/McpSettings.tsx'

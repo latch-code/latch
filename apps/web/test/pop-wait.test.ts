@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MOTION } from '@latch/ui'
+import { MOTION } from '@latch-code/ui'
 import { popWait } from '../src/shell/popWait.ts'
 
 afterEach(() => {

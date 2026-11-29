@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { createPluginPackageTemplate, type PluginPackageSummary } from '@latch/protocol'
+import { createPluginPackageTemplate, type PluginPackageSummary } from '@latch-code/protocol'
 import { creatorDrafts } from '../src/plugin-pages/AppDraftEntry.tsx'
 import { CreatorPluginReview, PluginFileViewer } from '../src/settings/CreatorPluginReview.tsx'
 

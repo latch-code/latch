@@ -50,9 +50,9 @@ pnpm typecheck                               # tsc -b
 pnpm lint                                    # oxlint；导入边界、循环导入与运行环境的全局变量是错误，其余只报告
 pnpm fmt:check                               # oxfmt 检查；pnpm fmt 写入，不处理 Markdown 与 packages/testkit/vectors/
 pnpm test                                    # 各项目的单元与集成用例，默认用例超时 15 秒
-pnpm test --project @latch/host              # 只运行一个项目，名称见「测试位置」
+pnpm test --project @latch-code/host              # 只运行一个项目，名称见「测试位置」
 pnpm build                                   # host、web、relay，macOS 上另有确认组件；e2e 使用 dist/web
-pnpm --filter @latch/e2e exec playwright install chromium   # 或用 LATCH_BROWSER_PATH 指定已安装的 Chrome
+pnpm --filter @latch-code/e2e exec playwright install chromium   # 或用 LATCH_BROWSER_PATH 指定已安装的 Chrome
 pnpm test:e2e                                # e2e/ 中的 *.e2e.ts，文件依次运行，用例与钩子超时 120 秒
 pnpm check:boundaries                        # workspace 项目的运行环境与可用的 workspace 包
 pnpm knip                                    # 未声明或无法解析的导入即失败，其余发现只报告
@@ -80,27 +80,27 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 
 | project | 目录 | 说明 |
 | --- | --- | --- |
-| `latch` | `tests/` | `@latch/core`、`@latch/sdk`、根包的再导出与仓库脚本 |
-| `@latch/host` | `apps/host/test/` | Host、内置插件与 Host 脚本 |
-| `@latch/host-swift` | `apps/host/test/native-swift.test.ts` | Swift 原生核心与 Host 的互操作；全局 setup 先编译 Swift 夹具，其他 Host 运行不触发 |
-| `@latch/web` | `apps/web/test/` | 组件渲染为字符串，不启动浏览器；要 DOM 的（输入框编辑器）在文件头写 `// @vitest-environment happy-dom` |
-| `@latch/desktop` | `apps/desktop/test/` | CommonJS 模块经 `createRequire` 加载，不启动 Electron |
-| `@latch/harness-acp` | `packages/harness-acp/test/` | ACP Driver |
-| `@latch/app-sdk` | `packages/app-sdk/test/` | 插件页面的桥 |
-| `@latch/ui` | `packages/ui/test/` | 在真实浏览器中运行，见下 |
-| `@latch/ui-touch` | `packages/ui/test/` 中模拟触屏的文件 | 同上，另一个浏览器，见下 |
-| `@latch/site` | `apps/site/test/` | 官网：真实 Astro 构建到临时目录，检查 SEO 与链接；`apps/site/` 的改动只运行它 |
-| `@latch/link-wire`、`@latch/link-client`、`@latch/relay` | `packages/link-wire/test/`、`packages/link-client/test/`、`apps/relay/test/` | 原生连接；共用 `packages/testkit/vectors/link-v1.json`，只连本地端口 0 |
+| `latch` | `tests/` | `@latch-code/core`、`@latch-code/sdk`、根包的再导出与仓库脚本 |
+| `@latch-code/host` | `apps/host/test/` | Host、内置插件与 Host 脚本 |
+| `@latch-code/host-swift` | `apps/host/test/native-swift.test.ts` | Swift 原生核心与 Host 的互操作；全局 setup 先编译 Swift 夹具，其他 Host 运行不触发 |
+| `@latch-code/web` | `apps/web/test/` | 组件渲染为字符串，不启动浏览器；要 DOM 的（输入框编辑器）在文件头写 `// @vitest-environment happy-dom` |
+| `@latch-code/desktop` | `apps/desktop/test/` | CommonJS 模块经 `createRequire` 加载，不启动 Electron |
+| `@latch-code/harness-acp` | `packages/harness-acp/test/` | ACP Driver |
+| `@latch-code/app-sdk` | `packages/app-sdk/test/` | 插件页面的桥 |
+| `@latch-code/ui` | `packages/ui/test/` | 在真实浏览器中运行，见下 |
+| `@latch-code/ui-touch` | `packages/ui/test/` 中模拟触屏的文件 | 同上，另一个浏览器，见下 |
+| `@latch-code/site` | `apps/site/test/` | 官网：真实 Astro 构建到临时目录，检查 SEO 与链接；`apps/site/` 的改动只运行它 |
+| `@latch-code/link-wire`、`@latch-code/link-client`、`@latch-code/relay` | `packages/link-wire/test/`、`packages/link-client/test/`、`apps/relay/test/` | 原生连接；共用 `packages/testkit/vectors/link-v1.json`，只连本地端口 0 |
 
-`@latch/host`、`@latch/host-swift`、`@latch/link-client` 与 `@latch/relay` 的全局 setup 从本地源码构建原生 TLS 组件。
+`@latch-code/host`、`@latch-code/host-swift`、`@latch-code/link-client` 与 `@latch-code/relay` 的全局 setup 从本地源码构建原生 TLS 组件。
 
-全部 e2e 在 `e2e/`（`@latch/e2e`），由 `e2e/vitest.config.ts` 运行，同样以仓库根为工作目录。
+全部 e2e 在 `e2e/`（`@latch-code/e2e`），由 `e2e/vitest.config.ts` 运行，同样以仓库根为工作目录。
 
 ### 组件测试（浏览器模式）
 
-`@latch/ui` 的用例用 Vitest 浏览器模式在无头浏览器中运行：`LATCH_BROWSER_PATH` 指定的 Chrome，否则是 Playwright 安装的 Chromium。它们属于 `pnpm test`，所以 `pnpm test` 与 pre-push 钩子需要其中之一。
+`@latch-code/ui` 的用例用 Vitest 浏览器模式在无头浏览器中运行：`LATCH_BROWSER_PATH` 指定的 Chrome，否则是 Playwright 安装的 Chromium。它们属于 `pnpm test`，所以 `pnpm test` 与 pre-push 钩子需要其中之一。
 
-模拟触屏的文件（`vitest.config.ts` 的 `TOUCH_FILES`）在单独的浏览器 `@latch/ui-touch` 里运行，`onTouchScreen` 在别处直接报错：关掉触屏模拟后，页面回到这台机器自己的指点设备，没有指点设备的无头 Chrome（Linux CI）从此不再匹配 `(hover: hover)`，同一浏览器里之后的悬停用例都会失败。两个一起跑用 `--project '@latch/ui*'`。
+模拟触屏的文件（`vitest.config.ts` 的 `TOUCH_FILES`）在单独的浏览器 `@latch-code/ui-touch` 里运行，`onTouchScreen` 在别处直接报错：关掉触屏模拟后，页面回到这台机器自己的指点设备，没有指点设备的无头 Chrome（Linux CI）从此不再匹配 `(hover: hover)`，同一浏览器里之后的悬停用例都会失败。两个一起跑用 `--project '@latch-code/ui*'`。
 
 - 组件用 `vitest-browser-react` 的 `render` 渲染，交互用 `vitest/browser` 的 `userEvent`，断言用会等待的 `expect.element(定位器)`。
 - Playwright 不点击 `aria-disabled` 的控件；要验证它拦下点击时用 `test/helpers.ts` 的 `press`。
@@ -350,15 +350,15 @@ Live 模式只在 `LatchScreens`（仅模拟器）中编译，用进程内存里
 
 ## 测试辅助
 
-测试辅助在 `packages/testkit`（`@latch/testkit`，只供测试，见[构建产物检查](#构建产物检查)）。它不导入 Host：Host 夹具经参数拿到启动函数。
+测试辅助在 `packages/testkit`（`@latch-code/testkit`，只供测试，见[构建产物检查](#构建产物检查)）。它不导入 Host：Host 夹具经参数拿到启动函数。
 
 `startTestHost` 的绑定 `host.ts` 有三份，除导入方式外相同，改一份时同步另两份：
 
 | 文件 | 使用者 | 导入 `startServer` |
 | --- | --- | --- |
 | `apps/host/test/helpers/host.ts` | Host 自己的用例 | 相对路径 |
-| `e2e/helpers/host.ts` | e2e | `@latch/host` |
-| `apps/desktop/test/helpers/host.ts` | 桌面端壳的用例 | `@latch/host` |
+| `e2e/helpers/host.ts` | e2e | `@latch-code/host` |
+| `apps/desktop/test/helpers/host.ts` | 桌面端壳的用例 | `@latch-code/host` |
 
 浏览器 e2e 的辅助在 `e2e/helpers/`：`browser.ts`（登记与连接）、`layout.ts`（控件可达、弹层在窗口内、横向溢出、按 Host ID 打开会话）、`visual.ts`（截图与比较）、`security.ts`（注入样式后安全界面不变）。
 
@@ -413,7 +413,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 | 文件 | 校验者 |
 | --- | --- |
 | `security-v1.json` | Host、浏览器、桌面端主进程与 macOS 确认组件的 `--self-test`（要求见根 `AGENTS.md`「共享安全编码」） |
-| `link-v1.json` | `@latch/link-wire`、`@latch/link-client`、`@latch/relay` |
+| `link-v1.json` | `@latch-code/link-wire`、`@latch-code/link-client`、`@latch-code/relay` |
 | `task-delta-v1.json`、`slash-match-v1.json` | TypeScript 与 Swift 核心（`native-swift.test.ts`） |
 | `shell-unwrap-v1.json` | 命令外壳还原 |
 | `board-v1.json` | 正在等你的判定：Host 的 `waitKindOf`（`board.test.ts`）、网页的 `waitsOnYou`（`wait-vectors.test.ts`）、桌面端的 `attentionOf`（`notifications.test.ts`）；网页的等你处理计数读 Host 的组，向量只核对其中的审批 |
@@ -506,7 +506,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 - **先构建。** e2e 在同一个 Vitest 进程内用 `startTestHost` 启动 Host，页面来自 `dist/web`（或 `LATCH_E2E_UI_DIR`）；改客户端后先 `pnpm build`，否则测的是旧页面。
 - `e2e/host-state.e2e.ts` 在临时目录替换两版页面，检查旧窗口的设置模块返回 404 后可手动载入新版，并恢复普通文字草稿。`e2e/settings-loading.e2e.ts` 验证同版网络恢复及组件渲染出错后的就地重试。
 - `e2e/page-recovery.e2e.ts` 用生产构建复现入口资源丢失、React 根异常与 PDF 模块请求失败，检查手动重载、配对及草稿恢复，并验证 PDF 可在原预览内重试。
-- **浏览器。** 默认用 `playwright install chromium` 装的 Chromium，设置 `LATCH_BROWSER_PATH` 时用该路径的 Chrome，都无头运行。WebKit 用例（`webkit.e2e.ts`、`preview-security-webkit.e2e.ts`，以及 `slash.e2e.ts` 等的 WebKit 分支）需要 `pnpm --filter @latch/e2e exec playwright install webkit`。
+- **浏览器。** 默认用 `playwright install chromium` 装的 Chromium，设置 `LATCH_BROWSER_PATH` 时用该路径的 Chrome，都无头运行。WebKit 用例（`webkit.e2e.ts`、`preview-security-webkit.e2e.ts`，以及 `slash.e2e.ts` 等的 WebKit 分支）需要 `pnpm --filter @latch-code/e2e exec playwright install webkit`。
 - **设备。** 每台设备是独立的 BrowserContext，用 `enrollBrowser` 经真实连接页登记。手机经 HTTPS 与邀请的登记只在 `enrollment.e2e.ts`。需要本机桌面端或另一台设备时，用 `testHost.enroll({ listener: 'unix' })` 等 API 设备直接驱动 Host。
 - **走正常入口。** 用例经页面的真实控件到达状态：按 Host ID 打开会话用 `helpers/layout.ts` 的 `openSession`，不用 CSS 隐藏、直接调用内部函数或手填 DTO 代替。
 - **输入框。** 消息输入框是 CodeMirror，`getByRole('textbox')` 是它的 `.cm-content`：`fill`、`press` 照用，但块显示名字，元素的文字不是草稿，`inputValue` 也不可用；草稿与光标只经 `e2e/helpers/prompt.ts` 的 `promptValue`、`promptSelection`、`setPromptSelection` 读写。
@@ -522,7 +522,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 
 `e2e/visual.e2e.ts` 是 `pnpm test:e2e` 的一部分：把真实产品驱动到浏览器能到达的每个状态，在手机 390×844、平板 768×1024（都模拟触控）与桌面 1440×900 下以 `deviceScaleFactor` 1 截浅色与深色，并截原语总览页（`ui-gallery-<分组>`）。截取哪些状态以该文件为准。
 
-技能 `latch-ui-check` 调用 `pnpm ui:check`：依次运行 `check:quick`、`@latch/ui` 与 `@latch/web` 的用例、构建，以及 `design.e2e.ts` 与 `visual.e2e.ts`。`--plan` 只列命令，`--boards`、`--baseline`、`--strict` 对应下面三个变量。
+技能 `latch-ui-check` 调用 `pnpm ui:check`：依次运行 `check:quick`、`@latch-code/ui` 与 `@latch-code/web` 的用例、构建，以及 `design.e2e.ts` 与 `visual.e2e.ts`。`--plan` 只列命令，`--boards`、`--baseline`、`--strict` 对应下面三个变量。
 
 **输出。** `test-results/visual/<状态>--<视口>--<主题>.png` 与 `index.json`（每张图的状态、视口、主题、说明、尺寸与参考图 `board`）。参考图由 `LATCH_VISUAL_BOARDS=<json 文件>` 给出，格式为 `{ "<状态>": { "<视口>": "<文件名，{theme} 换成主题>" } }`。
 
@@ -595,16 +595,16 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 
 ## 构建产物检查
 
-测试代码是 `@latch/testkit`（`packages/testkit/`）、`tests/`、`e2e/` 与各项目 `test/` 中的文件，只有测试导入它们：
+测试代码是 `@latch-code/testkit`（`packages/testkit/`）、`tests/`、`e2e/` 与各项目 `test/` 中的文件，只有测试导入它们：
 
-- `pnpm check:boundaries`：`@latch/testkit` 在 `PROJECTS` 中标为只供测试，任何项目只能把它写在 devDependencies。
-- `pnpm lint`：测试目录以外导入 `@latch/testkit`，或经相对路径导入 `tests/`、`test/`、`e2e/` 中的文件即失败。这条规则不检查 `require()`，所以桌面端的 CommonJS 源码另用 `grep -rnE "testkit|tests?/|e2e/|createTestPresence" apps/desktop/src` 检查，必须没有输出。
+- `pnpm check:boundaries`：`@latch-code/testkit` 在 `PROJECTS` 中标为只供测试，任何项目只能把它写在 devDependencies。
+- `pnpm lint`：测试目录以外导入 `@latch-code/testkit`，或经相对路径导入 `tests/`、`test/`、`e2e/` 中的文件即失败。这条规则不检查 `require()`，所以桌面端的 CommonJS 源码另用 `grep -rnE "testkit|tests?/|e2e/|createTestPresence" apps/desktop/src` 检查，必须没有输出。
 - Host 构建：`apps/host/scripts/host-bundle.ts` 的 esbuild 插件在入口引到上述任何文件时让构建失败（按解析后的真实路径判断）。
 
 `pnpm build` 之后运行：
 
 ```sh
-grep -rnE 'createTestPresence|startHostFixture|latch-test\.localhost|(tests?|e2e)/(helpers|fixtures)|packages/testkit|@latch/testkit' dist/
+grep -rnE 'createTestPresence|startHostFixture|latch-test\.localhost|(tests?|e2e)/(helpers|fixtures)|packages/testkit|@latch-code/testkit' dist/
 ```
 
 必须没有输出（grep 以状态 1 结束）。页面产物经过压缩，名称可能被改写，所以也匹配测试证书的主机名这类会原样保留的字符串。

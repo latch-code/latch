@@ -1,4 +1,4 @@
-import type { SessionConfigOption } from '@latch/protocol'
+import type { SessionConfigOption } from '@latch-code/protocol'
 import { ApiError, isUncertain, newRequestId } from './api.ts'
 import { defineCopy } from './i18n.ts'
 

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react'
-import { ICON_STROKE, IconButton, TerminalGlyph, Tooltip } from '@latch/ui'
+import { ICON_STROKE, IconButton, TerminalGlyph, Tooltip } from '@latch-code/ui'
 import { fillRefusal } from '../panel/terminal/fill.ts'
 import { DetachedPlace, terminalFills, useFillPlace } from '../panel/terminal/fills.ts'
 import { defineCopy } from '../core/i18n.ts'

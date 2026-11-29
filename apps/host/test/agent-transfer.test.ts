@@ -14,9 +14,9 @@ import {
   type CustomAgent,
   type CustomAgentDetail,
   type CustomAgentList,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { AGENT_ACTIONS as AUDIT_ACTIONS } from '../src/audit-actions/agents.ts'
 import { parseAgentFile } from '../src/custom-agents.ts'
 import { createAgentRoutes } from '../src/routes/agents.ts'

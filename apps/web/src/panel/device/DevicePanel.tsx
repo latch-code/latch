@@ -21,7 +21,7 @@ import {
   Square,
   Sun,
 } from 'lucide-react'
-import { Button, Icon, IconButton, Menu, Spinner, StatusWord } from '@latch/ui'
+import { Button, Icon, IconButton, Menu, Spinner, StatusWord } from '@latch-code/ui'
 import type {
   SimulatorAppView,
   SimulatorControlView,
@@ -29,7 +29,7 @@ import type {
   SimulatorInputOwner,
   SimulatorPrivacyAction,
   SimulatorPrivacyService,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
 import { ApiError, api, errorMessage } from '../../core/api.ts'
 import { currentShell } from '../../core/shell.ts'

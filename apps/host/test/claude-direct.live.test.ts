@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { AgentPreset, CancelReceipt, TaskDetail } from '@latch/protocol'
+import type { AgentPreset, CancelReceipt, TaskDetail } from '@latch-code/protocol'
 import { detectPresetCommands } from '../src/server.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

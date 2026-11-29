@@ -1,4 +1,4 @@
-import type { Message, TaskDetail, TaskSummary, TokenUsage } from '@latch/protocol'
+import type { Message, TaskDetail, TaskSummary, TokenUsage } from '@latch-code/protocol'
 import { contextTotals, type ContextTotals } from './sessionTotals.ts'
 
 /** From this share of the window on, the context ring turns amber. */

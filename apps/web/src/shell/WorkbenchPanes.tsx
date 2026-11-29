@@ -1,4 +1,4 @@
-import { IconButton, PanelLeftGlyph, PanelRightGlyph, TerminalGlyph } from '@latch/ui'
+import { IconButton, PanelLeftGlyph, PanelRightGlyph, TerminalGlyph } from '@latch-code/ui'
 import { currentShell } from '../core/shell.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy } from '../core/i18n.ts'

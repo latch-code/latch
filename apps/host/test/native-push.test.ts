@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { approvalPresentation, NativePush, pushChange, type PendingPush } from '../src/native-push.ts'
 import { appleSender, applePayload, type AppleMessage, type AppleSend } from '../src/apple-push.ts'
-import type { DeviceScope, FileDiff } from '@latch/protocol'
+import type { DeviceScope, FileDiff } from '@latch-code/protocol'
 
 const instances: NativePush[] = []
 

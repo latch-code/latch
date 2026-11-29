@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import type { HostFeatures } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { HostFeatures } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import type { ShortcutsChange, ShortcutsStore } from '../shortcuts.ts'
 import { json, jsonBody } from '../http-util.ts'
 import { CONFIG_BODY_LIMIT, type RouteContext, type RouteModule } from './registry.ts'

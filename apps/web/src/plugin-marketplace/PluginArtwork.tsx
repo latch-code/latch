@@ -1,4 +1,4 @@
-import { Icon, type IconSize } from '@latch/ui'
+import { Icon, type IconSize } from '@latch-code/ui'
 import {
   Asterisk,
   Blocks,

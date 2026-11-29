@@ -3,17 +3,17 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { Device, HostFeatures, NativePairingStatus } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { sha256Hex } from '@latch/core/node-kit'
+import type { Device, HostFeatures, NativePairingStatus } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { sha256Hex } from '@latch-code/core/node-kit'
 import {
   nativeRecoverySecret,
   nativeRevocationInput,
   nativeVerificationText,
   nativeWindowSecret,
   type NativeLanAddress,
-} from '@latch/link-wire'
-import { nodeCrypto } from '@latch/link-client'
+} from '@latch-code/link-wire'
+import { nodeCrypto } from '@latch-code/link-client'
 import { authFailure } from '../access.ts'
 import { parseP256Spki, randomNonce, verifyP256 } from '../crypto.ts'
 import { createRelayEgress, type LookupFunction } from '../egress.ts'

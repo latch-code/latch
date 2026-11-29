@@ -15,7 +15,7 @@ Latch 只调用用户本机已经装好的 Agent：启动它的命令，可以�
 
 | 位置 | 内容 |
 | --- | --- |
-| `packages/harness-acp/`（`@latch/harness-acp`，只有 Host 依赖） | 驱动：`src/runtime.ts` 是会话、指纹、模式、审批与取消的唯一实现，`src/wires/` 是与进程交谈的线 |
+| `packages/harness-acp/`（`@latch-code/harness-acp`，只有 Host 依赖） | 驱动：`src/runtime.ts` 是会话、指纹、模式、审批与取消的唯一实现，`src/wires/` 是与进程交谈的线 |
 | `packages/protocol/src/agent-presets.ts` | 浏览器可见的预设：命令、参数、许可证、安装与登录命令 |
 | `packages/harness-acp/src/profiles/` | 只在 Host 上使用的每个预设的 `HarnessProfile`（字段说明在 `profiles/types.ts`） |
 
@@ -1379,7 +1379,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 
 ## 测试
 
-命令、假 Agent（`fake-acp-agent.mjs`、`fake-codex-app-server.mjs`、`fake-pi-agent.mjs`）、回放与需要显式开启的真实程序用例见 [TESTING.md](TESTING.md)。本包运行 `pnpm test --project @latch/harness-acp`。
+命令、假 Agent（`fake-acp-agent.mjs`、`fake-codex-app-server.mjs`、`fake-pi-agent.mjs`）、回放与需要显式开启的真实程序用例见 [TESTING.md](TESTING.md)。本包运行 `pnpm test --project @latch-code/harness-acp`。
 
 - 默认测试不启动真实 Agent；预设的权限配置经 `presetId` 套用到假 Agent 上测试。
 - 假 Agent 的网关模式（`FAKE_ACP_GATEWAY`）与回放是照各程序的源码与文档写的，不是真实程序的录制：它们不证明真实 CLI 的行为。

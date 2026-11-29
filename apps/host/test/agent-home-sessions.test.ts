@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSnapshotStore, type RuntimeState, type StoredTask } from '@latch/core'
+import { createSnapshotStore, type RuntimeState, type StoredTask } from '@latch-code/core'
 import { afterEach, expect, test } from 'vitest'
 import { withGeneralHomeSessions } from '../src/agent-home-sessions.ts'
 import { SessionMetaStore } from '../src/session-meta.ts'

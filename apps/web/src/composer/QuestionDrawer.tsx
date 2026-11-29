@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { AgentQuestion, QuestionAnswer, QuestionReceipt, QuestionResult, QuestionSubmission } from '@latch/protocol'
-import { Badge, Button, ChevronRightGlyph, Drawer, EditGlyph, Icon, InlineNotice, Kbd, MessageGlyph } from '@latch/ui'
+import type { AgentQuestion, QuestionAnswer, QuestionReceipt, QuestionResult, QuestionSubmission } from '@latch-code/protocol'
+import { Badge, Button, ChevronRightGlyph, Drawer, EditGlyph, Icon, InlineNotice, Kbd, MessageGlyph } from '@latch-code/ui'
 import { api, ApiError, inlineError, MessageError } from '../core/api.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { cardTakesKeys, useArmed } from './useArmed.ts'

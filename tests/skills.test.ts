@@ -2,8 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createRuntime, createSnapshotStore, PluginRegistry } from '@latch/core'
-import type { HarnessPlugin, ModelMessage, SkillDefinition } from '@latch/sdk'
+import { createRuntime, createSnapshotStore, PluginRegistry } from '@latch-code/core'
+import type { HarnessPlugin, ModelMessage, SkillDefinition } from '@latch-code/sdk'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {

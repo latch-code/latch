@@ -7,7 +7,7 @@ import {
   type WorkItemPlace,
   type TaskSummary,
   type WorkbenchDeliveryEntry,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type { WorkbenchDeliveryReader } from './workbench-delivery.ts'
 
 /** The Host's markers on one settlement: a failed run was opened, the results nobody could vouch for were checked. */

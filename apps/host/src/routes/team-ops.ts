@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { canPropose, TEAM_CONTINUE_PROMPT, TEAM_LIMITS, type TaskSummary, type TeamMemberState } from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { canPropose, TEAM_CONTINUE_PROMPT, TEAM_LIMITS, type TaskSummary, type TeamMemberState } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { errorText, jsonBody, KIB } from '../http-util.ts'
 import {
   checkedAfter,

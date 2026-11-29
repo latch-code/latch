@@ -1,5 +1,5 @@
 import { expect } from 'vitest'
-import type { TestDevice } from '@latch/testkit'
+import type { TestDevice } from '@latch-code/testkit'
 
 /** The device tools stay available while the desktop's browser-provider stream is open. */
 export async function openSimulatorProvider(desktop: TestDevice) {

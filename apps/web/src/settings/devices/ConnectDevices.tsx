@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AppWindow, Link, QrCode } from 'lucide-react'
-import { Button, Icon, InlineNotice, LaptopGlyph, LockGlyph, PhoneGlyph } from '@latch/ui'
+import { Button, Icon, InlineNotice, LaptopGlyph, LockGlyph, PhoneGlyph } from '@latch-code/ui'
 import { describeFailure, DEVICES_COPY as COPY } from '../../core/securityCopy.ts'
 import type { LatchShell } from '../../core/shell.ts'
 import { IconTile, NoteLine, SettingsGroup, SettingsRow } from '../common.tsx'

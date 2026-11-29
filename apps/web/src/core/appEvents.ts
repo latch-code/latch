@@ -1,4 +1,4 @@
-import type { AppDataEvent, AppUpdatedEvent } from '@latch/protocol'
+import type { AppDataEvent, AppUpdatedEvent } from '@latch-code/protocol'
 
 type Listener = (event: Pick<AppDataEvent, 'pluginId' | 'scope' | 'key' | 'version'>) => void
 const listeners = new Set<Listener>()

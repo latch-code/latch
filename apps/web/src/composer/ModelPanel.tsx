@@ -9,7 +9,7 @@ import {
   type ModelRef,
   type SessionConfigOption,
   type TaskSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   MenuFooterLink,
   MenuFooterNote,
@@ -26,7 +26,7 @@ import {
   type BoardLevels,
   type BoardSource,
   type PickerGroup,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { currentShell } from '../core/shell.ts'
 import { harnessAccountAlias } from '../core/harnessName.ts'
 import type { DeviceAccess } from '../core/permissions.ts'

@@ -1,9 +1,9 @@
 /** Permission rules for ACP agents: profile selection, definition checks, launch fingerprint, modes and options. */
 import { realpathSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
-import { AGENT_PRESETS, isReservedAgentEnvName, isRetiredAgentPreset, runsPresetFallback, type AgentPreset } from '@latch/protocol'
-import { AppError, type ConfigChangeClass } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { AGENT_PRESETS, isReservedAgentEnvName, isRetiredAgentPreset, runsPresetFallback, type AgentPreset } from '@latch-code/protocol'
+import { AppError, type ConfigChangeClass } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { resolveCommand } from './command.ts'
 import { antigravityAdcProfile, antigravityFixedPermissions, antigravitySkipsPermissions } from './profiles/antigravity.ts'
 import {

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { PluginCatalogCheckResult, PluginCatalogPreview, PluginCatalogStage, PluginPackageSummary } from '@latch/protocol'
+import type { PluginCatalogCheckResult, PluginCatalogPreview, PluginCatalogStage, PluginPackageSummary } from '@latch-code/protocol'
 import { api, ApiError, ApiTimeoutError, inlineError, newRequestId, NoAnswerError } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { isPluginPackageReview } from '../settings/PluginMutationReview.tsx'

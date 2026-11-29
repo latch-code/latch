@@ -1,4 +1,4 @@
-# @latch/host
+# @latch-code/host
 
 | 路径 | 职责 |
 | --- | --- |
@@ -17,7 +17,7 @@
 - 审计前后复核附言的 `run` 与私有权限。
 - 出站经注入的 `fetch` 和策略，限预置、已确认（含插件接线）或固定的地址；密钥限绑定的源和路径，更新前与锁内复核所见目标（`test/providers.test.ts`）。
 - Standard 由 `classifyStandardCall` 分级；`requiresApproval` 不能降级，未列工具（含插件工具）、异常或未知值均按 R2（`test/risk.test.ts`）。
-- 插件目录只用 `@latch/sdk`、`@latch/protocol`、本目录与种类目录下的共用文件，不导入 Host 或其他插件目录；只有 `standard` 用 `@latch/core`（`.oxlintrc.json`）。
+- 插件目录只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与种类目录下的共用文件，不导入 Host 或其他插件目录；只有 `standard` 用 `@latch-code/core`（`.oxlintrc.json`）。
 - 数据面板调用与返回前核对会话当前读取权限（`test/ui-panels.test.ts`）。
 - `latchCodeRoot()` 固定；自动避开，显式可选，写入仍 R2。
 - 项目内变更与启动串行，跨项目及撤销收紧可并行。会话冻结目录；项目摘要复核当前成员与文件权限。

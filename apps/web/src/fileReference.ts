@@ -2,8 +2,8 @@
 // file reference (a relative path, ../, an absolute path, a file:// URI) becomes a path chip that never navigates the
 // page. Anything else is plain text.
 import { FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileVideo, Presentation } from 'lucide-react'
-import { FileGlyph, FolderGlyph, PageGlyph } from '@latch/ui'
-import type { IconComponent } from '@latch/ui'
+import { FileGlyph, FolderGlyph, PageGlyph } from '@latch-code/ui'
+import type { IconComponent } from '@latch-code/ui'
 
 export type LinkTarget =
   | { kind: 'web' }

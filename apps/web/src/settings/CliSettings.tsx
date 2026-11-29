@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Hint, InlineNotice, writeClipboard } from '@latch/ui'
+import { Button, Hint, InlineNotice, writeClipboard } from '@latch-code/ui'
 import { latchExecutableWord } from '../core/commands.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { describeFailure } from '../core/securityCopy.ts'

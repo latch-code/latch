@@ -1,4 +1,4 @@
-import type { HarnessInfo } from '@latch/protocol'
+import type { HarnessInfo } from '@latch-code/protocol'
 import { LATCH_COMMAND } from './commands.ts'
 import type { UpdateState } from './shell.ts'
 import { defineCopy, plural } from './i18n.ts'

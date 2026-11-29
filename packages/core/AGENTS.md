@@ -1,8 +1,8 @@
-# @latch/core
+# @latch-code/core
 
-Cordis 插件注册表（`src/registry.ts`）、Standard 执行循环（`src/runtime.ts`）、面板文档校验（`src/ui-panels.ts`）与原子快照存储（`src/store.ts`）；子路径 `@latch/core/node-kit` 放 Host 与 Harness 共用的 Node 工具：`canonicalJson`、`sha256Hex`、`writeFileAtomic`、`syncDirectory`、`redactSecrets`，以及运行计时 `RunClock` 与 `ReasoningTimer`。`./file-tracking` 供 Driver 共用运行文件观察生命周期。不负责 Host 的组合与 Harness 路由。
+Cordis 插件注册表（`src/registry.ts`）、Standard 执行循环（`src/runtime.ts`）、面板文档校验（`src/ui-panels.ts`）与原子快照存储（`src/store.ts`）；子路径 `@latch-code/core/node-kit` 放 Host 与 Harness 共用的 Node 工具：`canonicalJson`、`sha256Hex`、`writeFileAtomic`、`syncDirectory`、`redactSecrets`，以及运行计时 `RunClock` 与 `ReasoningTimer`。`./file-tracking` 供 Driver 共用运行文件观察生命周期。不负责 Host 的组合与 Harness 路由。
 
-运行环境 node；只用 `@latch/protocol`、`@latch/sdk`、`cordis` 与 `zod`。`tsconfig.core.json` 开启 `erasableSyntaxOnly`。
+运行环境 node；只用 `@latch-code/protocol`、`@latch-code/sdk`、`cordis` 与 `zod`。`tsconfig.core.json` 开启 `erasableSyntaxOnly`。
 
 不变量：
 

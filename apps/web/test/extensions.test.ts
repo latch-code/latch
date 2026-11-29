@@ -10,7 +10,7 @@ import {
   type McpServerView,
   type PluginInfo,
   type PromptTemplate,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { fillRefusal } from '../src/panel/terminal/fill.ts'
 import {
   EXTENSION_COPY,

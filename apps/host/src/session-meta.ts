@@ -1,7 +1,7 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import {
   BOARD_SETTLE_CHARS,
   BOARD_TAG_CHARS,
@@ -10,9 +10,9 @@ import {
   type BoardPriority,
   type GitPrBinding,
   type TaskSummary,
-} from '@latch/protocol'
-import { writeFileAtomic } from '@latch/core/node-kit'
-import { runEndSchema } from '@latch/core/run-end'
+} from '@latch-code/protocol'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { runEndSchema } from '@latch-code/core/run-end'
 import { HELPER_HOME_NAME, SESSION_FOLDER_NAME } from './session-folders.ts'
 import { PR_URL } from './git-pr.ts'
 import { BRANCH_NAME } from './worktrees.ts'

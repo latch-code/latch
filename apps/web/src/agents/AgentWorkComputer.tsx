@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { CustomAgentSummary } from '@latch/protocol'
-import { Button, InlineNotice, LaptopGlyph, MenuFooterLink, PlusGlyph, ValuePicker } from '@latch/ui'
+import type { CustomAgentSummary } from '@latch-code/protocol'
+import { Button, InlineNotice, LaptopGlyph, MenuFooterLink, PlusGlyph, ValuePicker } from '@latch-code/ui'
 import { useViewport } from '../breakpoints.ts'
 import { computerState, useComputers } from '../core/computers.ts'
 import { defineCopy } from '../core/i18n.ts'

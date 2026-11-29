@@ -1,6 +1,6 @@
 import { TimerOff } from 'lucide-react'
-import type { ToolDecision } from '@latch/protocol'
-import { Hint, Icon, type IconComponent, BlockedGlyph } from '@latch/ui'
+import type { ToolDecision } from '@latch-code/protocol'
+import { Hint, Icon, type IconComponent, BlockedGlyph } from '@latch-code/ui'
 import { decisionLine } from '../conversation.ts'
 import { useTicker } from '../core/hostClock.ts'
 import { DECISION_COPY } from '../core/securityCopy.ts'

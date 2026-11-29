@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 
 const manifest = z.strictObject({ file: z.literal('runtime.html'), scriptHash: z.string().regex(/^sha256-[A-Za-z0-9+/]{43}=$/u) })
 

@@ -1,5 +1,5 @@
 /**
- * The page bridge, `appProtocol: 1`: the messages between a plugin page's opaque frame (`@latch/app-sdk`) and the shell
+ * The page bridge, `appProtocol: 1`: the messages between a plugin page's opaque frame (`@latch-code/app-sdk`) and the shell
  * page that holds it. The frame never talks to the Host; the shell checks every call, asks the Host with its own
  * credentials and hands back only the whitelisted fields below. See docs/APP-PAGES.md.
  */
@@ -29,8 +29,13 @@ export const APP_SDK_VERSION = '1.1.0'
 export const APP_FRAME_HEIGHT_MAX = 20_000
 /** The longest message of a `failed` result. */
 export const APP_FAILURE_MESSAGE_CHARS = 500
-/** Where the runtime puts the modules a page bundle imports: `react`, `react/jsx-runtime` and `@latch/app-sdk`. */
+/** Where the runtime puts the modules a page bundle imports: `react`, `react/jsx-runtime` and the page SDK. */
 export const APP_RUNTIME_MODULES = '__latchModules'
+/**
+ * The names a page imports the SDK by: the current one, then the name before the scope moved to `@latch-code`, which
+ * pages written and bundles built before then still use. Both are the same module.
+ */
+export const APP_SDK_MODULES = ['@latch-code/app-sdk', '@latch/app-sdk'] as const
 export type AppErrorCode = (typeof APP_ERROR_CODES)[number]
 
 /** A session as a page sees it: no messages, paths, attachments or private context. */

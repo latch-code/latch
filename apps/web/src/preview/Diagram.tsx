@@ -16,7 +16,7 @@ import {
   UI_COPY,
   useCopy,
   type MenuItem,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { useShellTheme } from '../hooks/useShellTheme.ts'
 import { DiagramCanvas } from './DiagramCanvas.tsx'

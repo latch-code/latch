@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Dialog } from '@latch/ui'
+import { Dialog } from '@latch-code/ui'
 import { DETACHED, useFillAsk } from './fills.ts'
 import { TerminalPanel } from './TerminalPanel.tsx'
 import { defineCopy } from '../../core/i18n.ts'

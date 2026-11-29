@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { McpServersResponse, TaskDetail } from '@latch/protocol'
-import { FAKE_MCP_STDIO, type TestDevice } from '@latch/testkit'
+import type { McpServersResponse, TaskDetail } from '@latch-code/protocol'
+import { FAKE_MCP_STDIO, type TestDevice } from '@latch-code/testkit'
 import { expect } from 'vitest'
 
 /** Public fake-Agent input for the opt-in native GUI run, matching the browser Slash fixture. */

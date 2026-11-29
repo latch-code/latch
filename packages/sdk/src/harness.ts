@@ -16,7 +16,7 @@ import type {
   TeamRoster,
   TokenUsage,
   ToolKind,
-} from '@latch/protocol/types'
+} from '@latch-code/protocol/types'
 
 /** A call's class with the Host's reason for an R2 (`ApprovalRiskReason`). */
 export interface ToolRisk {

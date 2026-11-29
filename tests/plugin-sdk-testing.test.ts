@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { defineHostModule } from '@latch/sdk'
-import { createTestContext, TestCallError } from '@latch/sdk/testing'
+import { defineHostModule } from '@latch-code/sdk'
+import { createTestContext, TestCallError } from '@latch-code/sdk/testing'
 
 describe('createTestContext', () => {
   it('records every registration and hands the module its settings, secrets and config', async () => {

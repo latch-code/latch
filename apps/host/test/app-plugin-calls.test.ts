@@ -12,9 +12,9 @@ import type {
   AppPluginStatus,
   PluginPackageBundle,
   PluginPackageDetail,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import type { TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import type { TestDevice } from '@latch-code/testkit'
 import { appsSchema, capabilityLines, capabilitySummary, SUMMARY_SLOT, withinApproved } from '../src/app-capabilities.ts'
 import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
 import { pluginManifestSchema } from '../src/plugin-packages.ts'

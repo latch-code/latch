@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import type { GitHunkDiff, GitStagingView } from '@latch/protocol'
+import type { GitHunkDiff, GitStagingView } from '@latch-code/protocol'
 import {
   Button,
   Collapse,
@@ -13,7 +13,7 @@ import {
   FileGlyph,
   UnknownGlyph,
   WarningGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { DiffLines, type DiffViewFile } from '../../components/DiffView.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { errorMessage } from '../../core/api.ts'

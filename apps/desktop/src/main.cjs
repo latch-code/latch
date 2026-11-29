@@ -286,7 +286,7 @@ function createWindow({ width = 1250, height = 850, preload = true, partition, s
     minWidth: Math.min(width, DESKTOP_MIN_WIDTH),
     minHeight: Math.min(height, 560),
     title: 'Latch',
-    // The window's own colour (--sidebar in @latch/ui), so the window shows no flash before the first paint.
+    // The window's own colour (--sidebar in @latch-code/ui), so the window shows no flash before the first paint.
     backgroundColor: workbenchBackground(),
     show,
     paintWhenInitiallyHidden: show,

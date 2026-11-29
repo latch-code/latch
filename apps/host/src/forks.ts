@@ -1,5 +1,5 @@
-import type { Message, Subagent, TaskDetail, TaskSummary } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { Message, Subagent, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 
 /** What the record a fork or a move to another Harness carries keeps, in UTF-16 code units. The page estimates with these. */
 export const FORK_LIMITS = {

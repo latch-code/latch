@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { ModelFailureClass } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { ModelFailureClass } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { ModelScheduler, SCHEDULE, classifyStatus, retryAfterMs, type AttemptResult, type SchedulerClock } from '../src/model-scheduler.ts'
 import { manualClock } from './helpers/manual-clock.ts'
 

@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, TaskSummary, WorkItem, WorkItemSummary } from '@latch/protocol'
+import type { AppSnapshot, TaskSummary, WorkItem, WorkItemSummary } from '@latch-code/protocol'
 import { ItemPrompt } from '../src/board/ItemPage.tsx'
 import { bringReply, itemOfSession, joinableSessions, lastReply, openItems } from '../src/board/items.ts'
 import { readPending, submissionRequest, writePending, type PendingSubmission } from '../src/core/api.ts'

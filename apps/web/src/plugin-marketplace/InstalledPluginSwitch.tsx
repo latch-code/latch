@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { PluginInfo, PluginPackageSummary } from '@latch/protocol'
-import { Button, InlineNotice, Switch } from '@latch/ui'
+import type { PluginInfo, PluginPackageSummary } from '@latch-code/protocol'
+import { Button, InlineNotice, Switch } from '@latch-code/ui'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { api, inlineError, type ApiOptions } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'

@@ -1,9 +1,9 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { PromptTemplate } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+import type { PromptTemplate } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 export const templateSchema = z.strictObject({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
   name: z.string().trim().min(1).max(80),

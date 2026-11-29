@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { AppSnapshot, BudgetProgress, ModelUsageRow } from '@latch/protocol'
+import type { AppSnapshot, BudgetProgress, ModelUsageRow } from '@latch-code/protocol'
 import { TurnFooter } from '../src/components/TurnFooter.tsx'
 import { BudgetProgressLine } from '../src/settings/ModelSpend.tsx'
 import { setLocale } from '../src/core/i18n.ts'

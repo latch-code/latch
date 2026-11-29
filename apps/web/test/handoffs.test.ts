@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import type { Handoff, HandoffSummary, Message, TaskSummary } from '@latch/protocol'
+import type { Handoff, HandoffSummary, Message, TaskSummary } from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import { setLocale } from '../src/core/i18n.ts'
 import {

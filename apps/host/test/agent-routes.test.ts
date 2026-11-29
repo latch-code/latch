@@ -16,10 +16,10 @@ import type {
   GeneralAgentDetail,
   TaskDetail,
   WorkspaceInfo,
-} from '@latch/protocol'
-import type { HarnessPlugin, ModelMessage } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+} from '@latch-code/protocol'
+import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { queryHostInfo } from '../src/host-state.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

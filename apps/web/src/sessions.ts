@@ -8,7 +8,7 @@ import {
   type TeamSummary,
   type WorkItemSummary,
   type WorkspaceInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { runClock, runElapsed } from './conversation.ts'
 import { parseTime } from './core/hostClock.ts'
 import { basename } from './format.ts'

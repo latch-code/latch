@@ -1,4 +1,4 @@
-import type { HarnessInfo, TaskSummary } from '@latch/protocol'
+import type { HarnessInfo, TaskSummary } from '@latch-code/protocol'
 import { defineCopy } from './core/i18n.ts'
 
 /**

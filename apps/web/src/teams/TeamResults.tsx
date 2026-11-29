@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'react'
-import type { Message, TaskDetail, TeamMember, TeamSummary } from '@latch/protocol'
-import { Button, ChevronRightGlyph, Collapse, ICON_STROKE, Loading } from '@latch/ui'
+import type { Message, TaskDetail, TeamMember, TeamSummary } from '@latch-code/protocol'
+import { Button, ChevronRightGlyph, Collapse, ICON_STROKE, Loading } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { api, errorMessage } from '../core/api.ts'

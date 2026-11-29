@@ -1,4 +1,4 @@
-import type { QuotaState } from '@latch/protocol'
+import type { QuotaState } from '@latch-code/protocol'
 import { usedWords, type LimitView } from './limits.ts'
 
 /**

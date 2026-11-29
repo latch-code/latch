@@ -4,7 +4,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { AGENT_PRESETS, harnessAccountDirectories } from '@latch/protocol'
+import { AGENT_PRESETS, harnessAccountDirectories } from '@latch-code/protocol'
 import { AccountDialog } from '../src/settings/AgentsSettings.tsx'
 
 let container: HTMLDivElement

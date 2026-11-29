@@ -17,9 +17,9 @@ import {
   type ListenerClass,
   type PresenceSubject,
   widensDataScope,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { sha256Hex } from '@latch-code/core/node-kit'
 import {
   CLEARED_LEGACY_COOKIE,
   authFailure,

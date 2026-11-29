@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { LaptopGlyph, ValuePicker } from '@latch/ui'
+import { LaptopGlyph, ValuePicker } from '@latch-code/ui'
 import { computerState, startComputers, useComputers } from '../core/computers.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { computerLabel, describeFailure } from '../core/securityCopy.ts'

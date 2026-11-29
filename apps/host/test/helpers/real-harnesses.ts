@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, vi } from 'vitest'
-import type { AgentPreset, ProviderKind, ProviderSettings, TaskDetail } from '@latch/protocol'
+import type { AgentPreset, ProviderKind, ProviderSettings, TaskDetail } from '@latch-code/protocol'
 import { startTestHost, type TestHost } from './host.ts'
 import { startRecordingUpstream, type RecordingUpstream, type UpstreamReply, type UpstreamRequest } from './recording-upstream.ts'
 

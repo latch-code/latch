@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Message, TaskDetail, TaskSummary } from '@latch/protocol'
+import type { Message, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { sessionVitals } from '../src/composer/vitals.ts'
 
 const user = (id: string, extra: Partial<Message> = {}): Message => ({ id, role: 'user', text: '回复 ok', ...extra })

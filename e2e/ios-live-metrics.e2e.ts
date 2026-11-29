@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 import { iosLiveMetrics, seedIosStream } from './helpers/iosLiveMetrics.ts'
 

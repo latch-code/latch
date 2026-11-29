@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import type { GitPrComment, GitPrState } from '@latch/protocol'
+import type { GitPrComment, GitPrState } from '@latch-code/protocol'
 import type { StoredPrFollow } from '../src/session-meta.ts'
 import { advancePrFollow, observedPr, followPrompt } from '../src/pr-follow.ts'
 

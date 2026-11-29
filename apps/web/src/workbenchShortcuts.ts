@@ -6,7 +6,7 @@ import {
   shortcutRefusal,
   type ShortcutAction,
   type ShortcutChord,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { clientKind, shortcutBindings } from './core/shortcutBindings.ts'
 import { defineCopy } from './core/i18n.ts'
 import type { FollowUpDefault, SendKey } from './preferences.ts'

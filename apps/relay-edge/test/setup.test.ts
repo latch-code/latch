@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { nodeCrypto } from '@latch/link-client/crypto'
+import { nodeCrypto } from '@latch-code/link-client/crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { runSetup, SetupError, setupPaths, type SetupDeps } from '../scripts/setup-core.ts'

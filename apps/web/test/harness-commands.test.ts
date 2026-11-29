@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import type { HarnessCommandCatalogue } from '@latch/protocol'
+import type { HarnessCommandCatalogue } from '@latch-code/protocol'
 import { api } from '../src/core/api.ts'
 import { useHarnessCommandsState } from '../src/hooks/useHarnessCommands.ts'
 

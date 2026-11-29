@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { AGENT_BRACKETS, AGENT_EYES, type AgentAvatar as Avatar, type AgentFace } from '@latch/protocol'
+import { AGENT_BRACKETS, AGENT_EYES, type AgentAvatar as Avatar, type AgentFace } from '@latch-code/protocol'
 import { AgentAvatar } from '../src/agents/AgentAvatar.tsx'
 import { BRACKET_PATHS, type AvatarState } from '../src/agents/avatarFace.ts'
 import {

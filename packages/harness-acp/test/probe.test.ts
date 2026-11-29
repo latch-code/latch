@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentRecord } from '@latch/protocol'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+import type { AgentRecord } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { agentProbePreview, probeAgent } from '../src/probe.ts'
 const roots: string[] = []
 const cleanups: Array<() => Promise<void>> = []

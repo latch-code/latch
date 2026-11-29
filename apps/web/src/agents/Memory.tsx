@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { outsideMemory, type AgentMemory, type AgentMemoryChange, type CustomAgentSummary, type MemoryProposal } from '@latch/protocol'
+import { outsideMemory, type AgentMemory, type AgentMemoryChange, type CustomAgentSummary, type MemoryProposal } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -14,7 +14,7 @@ import {
   PlusGlyph,
   TrashGlyph,
   UndoGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { relativeTime } from '../format.ts'
 import { TakesEffect, WriteNotice } from './AgentForm.tsx'

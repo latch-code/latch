@@ -10,7 +10,7 @@ import { runInNewContext } from 'node:vm'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { HOST_PROOF_SIGNING_VECTOR, makeTestTls } from '@latch/testkit'
+import { HOST_PROOF_SIGNING_VECTOR, makeTestTls } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const require = createRequire(import.meta.url)

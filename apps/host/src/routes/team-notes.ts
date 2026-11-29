@@ -1,7 +1,7 @@
 import type { ServerResponse } from 'node:http'
-import { AppError, type TeamNoteInput } from '@latch/sdk'
-import { containsSecret, TEAM_LIMITS, type TeamMemberView, type TeamNoteKind } from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { AppError, type TeamNoteInput } from '@latch-code/sdk'
+import { containsSecret, TEAM_LIMITS, type TeamMemberView, type TeamNoteKind } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { errorText } from '../http-util.ts'
 import {
   derivedUuid,

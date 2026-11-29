@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent } from 'react'
-import type { AttachmentRef, FileMetadata } from '@latch/protocol'
+import type { AttachmentRef, FileMetadata } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -16,7 +16,7 @@ import {
   MoreGlyph,
   PlusGlyph,
   CloseGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { deliveryHint, draftSize, type AttachmentDraftController, type DraftAttachment } from '../hooks/useAttachments.ts'
 import { AttachmentTile, draftDocumentKind, extOf, isMarkdownFile, tileType } from '../components/AttachmentTile.tsx'
 import { FileSession } from '../components/FileChip.tsx'

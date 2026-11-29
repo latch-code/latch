@@ -6,7 +6,7 @@ import {
   type AttachmentCapabilities,
   type AttachmentRef,
   type AttachmentSelection,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, ApiTimeoutError, errorMessage, MessageError, newRequestId, NoAnswerError, uploadAttachment } from '../core/api.ts'
 import { looksLikeImage, SHRINK_INPUT_BYTES, ShrinkRefusal, shrinkImage } from './imageShrink.ts'
 import { defineCopy } from '../core/i18n.ts'

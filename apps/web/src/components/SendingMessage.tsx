@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Count } from '@latch/ui'
+import { Count } from '@latch-code/ui'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { MessageRow } from './MessageRow.tsx'

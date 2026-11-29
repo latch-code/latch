@@ -2,7 +2,7 @@ import { AgentWorkDestination } from '../agents/AgentWorkComputer.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { readsProjectFiles, type HarnessInfo } from '@latch/protocol'
+import { readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
 import { api, errorMessage } from '../core/api.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { projectFor } from '../composerChoice.ts'
@@ -31,7 +31,7 @@ import {
   ShieldAlertGlyph,
   type BackdropKind,
   type BackdropLevel,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { PrFollowNotice } from '../panel/delivery/PrFollow.tsx'
 import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { DEVICE_FAILURE_STEPS, OWNER_FAILURE_STEPS, SendingBubble, SessionComposer, takeFailureStep } from './SessionComposers.tsx'

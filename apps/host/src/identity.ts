@@ -1,8 +1,8 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 import { chmod, lstat, mkdir, open, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { AppError } from '@latch/sdk'
-import { syncDirectory } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { syncDirectory } from '@latch-code/core/node-kit'
 import { base32 } from './crypto.ts'
 
 export interface HostIdentity {

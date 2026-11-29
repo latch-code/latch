@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { TaskDeltaEvent, TaskDetail, TaskStateEvent } from '@latch/protocol'
+import type { TaskDeltaEvent, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
 import { TaskStreamProjection } from '../src/core/taskStream.ts'
 import { ProjectionGuard } from '../src/core/projection.ts'
 

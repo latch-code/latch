@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { WORK_ITEM_LIMITS, type WorkItemAnswer } from '@latch/protocol'
+import { WORK_ITEM_LIMITS, type WorkItemAnswer } from '@latch-code/protocol'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { relativeTime } from '../format.ts'
 import { hostNow } from '../core/hostClock.ts'

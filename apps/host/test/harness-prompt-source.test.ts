@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
-import { createAcpAgentPlugin, harnessPromptSource } from '@latch/harness-acp'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+import type { TaskDetail } from '@latch-code/protocol'
+import { createAcpAgentPlugin, harnessPromptSource } from '@latch-code/harness-acp'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

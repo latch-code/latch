@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import type { AppSnapshot, PromptTemplate } from '@latch/protocol'
-import { Button, InlineNotice, Kbd, TextAreaField, TextField } from '@latch/ui'
+import type { AppSnapshot, PromptTemplate } from '@latch-code/protocol'
+import { Button, InlineNotice, Kbd, TextAreaField, TextField } from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import { usePromptTemplates } from '../hooks/usePromptTemplates.ts'
 import { ConfirmDialog, Modal, ModalHeader } from '../components/overlays.tsx'

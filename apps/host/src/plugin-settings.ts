@@ -5,9 +5,9 @@
 import { chmod, lstat, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { PluginSettingField, PluginSettingValue, PluginSettingsView } from '@latch/protocol'
-import { AppError, type PluginSettings } from '@latch/sdk'
-import { canonicalJson, setKnownSecrets, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+import type { PluginSettingField, PluginSettingValue, PluginSettingsView } from '@latch-code/protocol'
+import { AppError, type PluginSettings } from '@latch-code/sdk'
+import { canonicalJson, setKnownSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { settingKey, validSettingValue as valid } from './plugin-settings-schema.ts'
 
 export const PLUGIN_SETTINGS_DIRECTORY = 'plugin-settings'

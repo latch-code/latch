@@ -2,8 +2,8 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, s
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { sha256Hex } from '@latch/core/node-kit'
-import { AppError } from '@latch/sdk'
+import { sha256Hex } from '@latch-code/core/node-kit'
+import { AppError } from '@latch-code/sdk'
 import { canonicalPath } from '../src/paths.ts'
 import { SESSION_FOLDER_NAME, SessionFolders, helperIdentitySchema, sessionFolderName } from '../src/session-folders.ts'
 

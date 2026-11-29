@@ -10,8 +10,8 @@ import {
   type AppearanceTextSize,
   type CustomizationDocument,
   type CustomizationRevision,
-} from '@latch/protocol'
-import { Button, SegmentedControl, StatusWord } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, SegmentedControl, StatusWord } from '@latch-code/ui'
 import { CustomizationRecovery } from '../components/CustomizationRecovery.tsx'
 import { customization } from '../core/customBoot.ts'
 import { readCustomization, useCustomizationStatus, type CustomizationActions, type CustomizationChange } from '../core/customization.ts'

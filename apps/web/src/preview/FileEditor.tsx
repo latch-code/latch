@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
-import type { FileEditResult, FileMetadata } from '@latch/protocol'
-import { Button, ConfirmDialog, InlineNotice, StatusWord, useCopy, CopyGlyph } from '@latch/ui'
+import type { FileEditResult, FileMetadata } from '@latch-code/protocol'
+import { Button, ConfirmDialog, InlineNotice, StatusWord, useCopy, CopyGlyph } from '@latch-code/ui'
 import { ApiError, api, errorMessage, fileBytes, isUncertain, newRequestId } from '../core/api.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useVisualViewportFit } from '../hooks/useVisualViewportFit.ts'

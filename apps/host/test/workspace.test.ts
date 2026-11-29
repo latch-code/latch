@@ -3,8 +3,8 @@ import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, 
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { FileDiff } from '@latch/protocol'
-import type { ToolDefinition } from '@latch/sdk'
+import type { FileDiff } from '@latch-code/protocol'
+import type { ToolDefinition } from '@latch-code/sdk'
 import { createWorkspacePlugin } from '../src/plugins/tools/workspace-files/index.ts'
 
 const dirs: string[] = []

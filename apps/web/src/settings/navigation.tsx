@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
-import { IconButton, MOTION, ChevronLeftGlyph } from '@latch/ui'
+import { IconButton, MOTION, ChevronLeftGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { BackLink } from './common.tsx'

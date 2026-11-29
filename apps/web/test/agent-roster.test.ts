@@ -1,8 +1,15 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { testHarness } from '@latch/testkit'
+import { testHarness } from '@latch-code/testkit'
 import { describe, expect, it } from 'vitest'
-import { waitKindOf, type AppSnapshot, type BoardPlace, type CustomAgentSummary, type HostCatalog, type TaskSummary } from '@latch/protocol'
+import {
+  waitKindOf,
+  type AppSnapshot,
+  type BoardPlace,
+  type CustomAgentSummary,
+  type HostCatalog,
+  type TaskSummary,
+} from '@latch-code/protocol'
 import { AgentsSpaceList, currentAgent, faceState, RosterMark } from '../src/agents/AgentsSpaceList.tsx'
 import { AgentsHome, agentsHomeData } from '../src/agents/AgentsHome.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'

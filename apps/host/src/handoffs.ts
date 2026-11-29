@@ -19,9 +19,9 @@ import {
   type TaskSummary,
   type DataScope,
   readsProjectFiles,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex, type AtomicWriteFs } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
 import { projectIdOf } from './session-lifecycle.ts'
 import type { AuditActor, AuditLog } from './audit.ts'

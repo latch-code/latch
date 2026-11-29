@@ -65,8 +65,8 @@
     "build:relay": "tsx apps/relay/scripts/build.ts",
     "relay": "node --disable-sigusr1 --import tsx apps/relay/src/cli.ts",
     "build:relay-edge": "tsx apps/relay-edge/scripts/build.ts",
-    "build:site": "pnpm --filter @latch/site build",
-    "dev:site": "pnpm --filter @latch/site dev",
+    "build:site": "pnpm --filter @latch-code/site build",
+    "dev:site": "pnpm --filter @latch-code/site dev",
     "relay-edge:setup": "node --disable-sigusr1 --import tsx apps/relay-edge/scripts/setup.ts",
     "relay-edge:accept": "node --disable-sigusr1 --import tsx apps/relay-edge/scripts/accept.ts",
     "harness:record": "node --disable-sigusr1 --import tsx packages/harness-acp/test/record-harness.ts"
@@ -74,16 +74,16 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "catalog:",
     "@cursor/sdk": "catalog:",
-    "@latch/core": "workspace:*",
-    "@latch/protocol": "workspace:*",
-    "@latch/sdk": "workspace:*",
+    "@latch-code/core": "workspace:*",
+    "@latch-code/protocol": "workspace:*",
+    "@latch-code/sdk": "workspace:*",
     "cordis": "catalog:",
     "qrcode": "catalog:",
     "undici": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@latch/host": "workspace:*",
+    "@latch-code/host": "workspace:*",
     "@types/node": "catalog:",
     "@types/qrcode": "catalog:",
     "@types/react": "catalog:",

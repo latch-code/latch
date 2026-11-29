@@ -1,5 +1,5 @@
-import type { TaskStatus, DriverTaskSummary, TaskSummary } from '@latch/protocol'
-import type { ProjectFolder } from '@latch/sdk'
+import type { TaskStatus, DriverTaskSummary, TaskSummary } from '@latch-code/protocol'
+import type { ProjectFolder } from '@latch-code/sdk'
 import { errorText } from './http-util.ts'
 
 /** How a run ended, as its driver records it (`TaskSummary.runOutcome`). */

@@ -1,4 +1,4 @@
-import type { TaskStatus, TokenUsage } from '@latch/protocol'
+import type { TaskStatus, TokenUsage } from '@latch-code/protocol'
 import { currentLocale, defineCopy, formatNumber } from './core/i18n.ts'
 
 export const statusLabels: Record<TaskStatus, string> = defineCopy<Record<TaskStatus, string>>(

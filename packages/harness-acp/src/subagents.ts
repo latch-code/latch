@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { sha256Hex } from '@latch/core/node-kit'
+import { sha256Hex } from '@latch-code/core/node-kit'
 import { z } from 'zod'
-import type { Message, Subagent } from '@latch/protocol'
+import type { Message, Subagent } from '@latch-code/protocol'
 import { append, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, toolMessage, type ToolState } from './mapping.ts'
 import type { ToolFields } from './protocol.ts'
 

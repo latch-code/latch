@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Hint } from '@latch/ui'
+import { Hint } from '@latch-code/ui'
 import { MarkTile } from '../components/BrandTile.tsx'
 import type { Brief } from '../core/securityCopy.ts'
 

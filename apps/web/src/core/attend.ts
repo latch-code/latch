@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { BoardAttendInput, TaskSummary } from '@latch/protocol'
+import type { BoardAttendInput, TaskSummary } from '@latch-code/protocol'
 import { api, ApiError } from './api.ts'
 import { shellComputers } from './shell.ts'
 

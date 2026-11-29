@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { vi } from 'vitest'
-import { officialGithubResponse } from '@latch/testkit'
+import { officialGithubResponse } from '@latch-code/testkit'
 import type { FetchLike } from '../../src/egress.ts'
 import { requireBundledPlugin } from '../../src/plugin-catalog.ts'
 

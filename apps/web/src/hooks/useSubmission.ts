@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { type AppSnapshot, type ModelRef, type FileMention, type WorkItemStartAnswer, type WorktreeStart } from '@latch/protocol'
+import { type AppSnapshot, type ModelRef, type FileMention, type WorkItemStartAnswer, type WorktreeStart } from '@latch-code/protocol'
 import {
   api,
   fromInput,

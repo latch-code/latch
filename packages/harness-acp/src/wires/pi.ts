@@ -7,9 +7,9 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { z } from 'zod'
-import { redactKnownSecrets } from '@latch/core/node-kit'
-import { AppError } from '@latch/sdk'
-import { readSessionSkills, boundSessionSkills, type HarnessPluginReport, type SessionSkill } from '@latch/protocol'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { readSessionSkills, boundSessionSkills, type HarnessPluginReport, type SessionSkill } from '@latch-code/protocol'
 import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
 import {
   availableCommand,

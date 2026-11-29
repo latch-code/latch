@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { redactKnownSecrets } from '@latch/core/node-kit'
-import { AppError } from '@latch/sdk'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { AppError } from '@latch-code/sdk'
 
 export const NPM_MIRROR_REGISTRY = 'https://registry.npmmirror.com/'
 export const NPM_MIRROR_CDN = 'https://cdn.npmmirror.com'

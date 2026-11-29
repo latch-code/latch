@@ -12,9 +12,9 @@ import type {
   MemoryProposal,
   MemoryProposalList,
   TaskDetail,
-} from '@latch/protocol'
-import type { HarnessHostOptions, HarnessPlugin } from '@latch/sdk'
-import { createRuntime } from '@latch/core'
+} from '@latch-code/protocol'
+import type { HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
+import { createRuntime } from '@latch-code/core'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []

@@ -2,8 +2,8 @@
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import type { ContextWindowBreakdown, SessionContext } from '@latch/protocol'
-import * as ui from '@latch/ui'
+import type { ContextWindowBreakdown, SessionContext } from '@latch-code/protocol'
+import * as ui from '@latch-code/ui'
 import { SessionContextPanel } from '../src/panel/SessionContextPanel.tsx'
 import { projectSessionContext } from '../src/panel/sessionContext.ts'
 

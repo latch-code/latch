@@ -3,7 +3,7 @@ import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { useRef, type ReactNode, type RefObject } from 'react'
 import { appRef, listedApps, originTitle } from '../plugin-pages/model.ts'
 import { FolderGit2, GitCompare, ListTodo } from 'lucide-react'
-import { escapeSecurityText, type ChangeTotals, type HarnessInfo, type TaskSummary } from '@latch/protocol'
+import { escapeSecurityText, type ChangeTotals, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
 import { harnessName, usesDemoModel } from '../composerChoice.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import type { SendingMessage } from '../core/sendingMessage.ts'
@@ -30,7 +30,7 @@ import {
   LaptopGlyph,
   ScheduleGlyph,
   Icon,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { importedMark } from '../history/model.ts'
 import { rowStatus } from '../sessions.ts'
 import { BranchName } from '../components/MiddleEllipsis.tsx'

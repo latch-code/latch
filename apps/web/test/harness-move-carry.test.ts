@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Message, TaskDetail } from '@latch/protocol'
+import type { Message, TaskDetail } from '@latch-code/protocol'
 import { api } from '../src/core/api.ts'
 import { MoveCarry } from '../src/conversation/HarnessMove.tsx'
 

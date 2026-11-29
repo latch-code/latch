@@ -1,6 +1,6 @@
 import { QUOTA_READ_METHOD } from '../protocol.ts'
 import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../quota.ts'
-import type { ModelRoute } from '@latch/sdk'
+import type { ModelRoute } from '@latch-code/sdk'
 import type { GatewayPlace, HarnessProfile, LoginCheck, SessionUpdate, ToolDenial } from './types.ts'
 
 const DAY_MS = 24 * 60 * 60_000

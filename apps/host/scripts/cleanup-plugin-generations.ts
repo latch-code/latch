@@ -1,7 +1,7 @@
 import { lstat, opendir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { AppError } from '@latch/sdk'
-import { syncDirectory } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { syncDirectory } from '@latch-code/core/node-kit'
 
 const UUID_PART = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
 const GENERATION = new RegExp('^(?:\\.' + UUID_PART + '|[A-Za-z0-9_-]{1,64}-[a-f0-9]{64}-' + UUID_PART + ')$', 'u')

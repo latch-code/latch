@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 
-import type { ChangeHunk, FileDiff } from '@latch/protocol'
+import type { ChangeHunk, FileDiff } from '@latch-code/protocol'
 import {
   compactLines,
   diffLines,
@@ -16,7 +16,7 @@ import {
   type TextRange,
 } from '../diff.ts'
 import { middleEllipsis } from '../format.ts'
-import { Collapse, Icon, ICON_STROKE, StatusPill, ChevronRightGlyph, UpDownGlyph } from '@latch/ui'
+import { Collapse, Icon, ICON_STROKE, StatusPill, ChevronRightGlyph, UpDownGlyph } from '@latch-code/ui'
 import { escapeHiddenCharacters, hasHiddenCharacters, VisibleText } from './VisibleText.tsx'
 import { useHighlightedTokens, SyntaxLine } from '../preview/HighlightedCode.tsx'
 import { languageForPath, type SyntaxLines } from '../preview/highlight-protocol.ts'

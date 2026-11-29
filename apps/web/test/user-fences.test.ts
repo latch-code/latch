@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { reviewNotesMessage } from '@latch/protocol'
+import { reviewNotesMessage } from '@latch-code/protocol'
 import { UserText } from '../src/components/MentionedText.tsx'
 import { fencedParts } from '../src/conversation/fencedParts.ts'
 

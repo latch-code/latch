@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { GitDeliveryState } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { GitDeliveryState } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { WorkbenchDeliveryReader } from '../src/workbench-delivery.ts'
 
 const state: GitDeliveryState = {

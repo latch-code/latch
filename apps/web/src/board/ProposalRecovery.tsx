@@ -1,4 +1,4 @@
-import type { AppSnapshot } from '@latch/protocol'
+import type { AppSnapshot } from '@latch-code/protocol'
 import { useEffect, useRef } from 'react'
 import { defineCopy } from '../core/i18n.ts'
 import { ItemWriteLine } from './WriteLine.tsx'

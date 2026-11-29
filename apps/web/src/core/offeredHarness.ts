@@ -1,4 +1,4 @@
-import { AGENT_PRESETS } from '@latch/protocol'
+import { AGENT_PRESETS } from '@latch-code/protocol'
 import { api, ApiError } from './api.ts'
 import { withConfirmation } from './confirmations.ts'
 

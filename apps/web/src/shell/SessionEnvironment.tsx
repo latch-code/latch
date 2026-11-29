@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 
-import type { AppSnapshot, HarnessInfo, HostCatalog, SessionConfigOption, TaskDetail, TaskSummary } from '@latch/protocol'
-import { Badge, CopyButton, IconButton, InlineNotice, Tooltip, FolderOpenGlyph } from '@latch/ui'
+import type { AppSnapshot, HarnessInfo, HostCatalog, SessionConfigOption, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { Badge, CopyButton, IconButton, InlineNotice, Tooltip, FolderOpenGlyph } from '@latch-code/ui'
 import { CodeRootNotice, codeRootWorkspace } from '../components/CodeRootNotice.tsx'
 import { MiddleText } from '../components/ui.tsx'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'

@@ -1,4 +1,4 @@
-import type { FileMention } from '@latch/protocol'
+import type { FileMention } from '@latch-code/protocol'
 export const mentionMarker = (ref: FileMention) => `@${ref.root}:${ref.path}`
 /** Where the file's marker stands on its own in the text, between whitespace or the text's ends. */
 export function mentionRanges(text: string, ref: FileMention): Array<{ start: number; end: number }> {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FAKE_CODEX_APP_SERVER } from '@latch/testkit'
+import { FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import { codexGatewayEnvironment } from '../src/profiles/codex-environment.ts'
 import { CodexWire } from '../src/wires/codex.ts'
 

@@ -1,6 +1,6 @@
 import { createContext, Fragment, useContext, type ReactNode } from 'react'
-import { isFileMention, type FileMention } from '@latch/protocol'
-import { Icon, TerminalGlyph } from '@latch/ui'
+import { isFileMention, type FileMention } from '@latch-code/protocol'
+import { Icon, TerminalGlyph } from '@latch-code/ui'
 import { terminalExcerpts, type TerminalExcerpt } from '../composer/terminalExcerpt.ts'
 import { fencedParts } from '../conversation/fencedParts.ts'
 import { QUOTE_COPY, ReplyQuoteSource } from '../conversation/ReplyQuoteControl.tsx'

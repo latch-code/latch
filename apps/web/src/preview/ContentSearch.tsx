@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { CaseSensitive, WholeWord } from 'lucide-react'
-import type { FileContext } from '@latch/protocol'
+import type { FileContext } from '@latch-code/protocol'
 import {
   ChevronDownGlyph,
   ChevronRightGlyph,
@@ -11,7 +11,7 @@ import {
   InlineNotice,
   SearchField,
   Spinner,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'

@@ -12,8 +12,8 @@ import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { compareVersions, type ReleaseLookup } from '@latch/harness-acp'
-import type { CommandDetection } from '@latch/protocol'
+import { compareVersions, type ReleaseLookup } from '@latch-code/harness-acp'
+import type { CommandDetection } from '@latch-code/protocol'
 import type { FetchLike } from './egress.ts'
 
 const NPM_REGISTRY_ORIGIN = 'https://registry.npmjs.org'
@@ -43,7 +43,7 @@ const DIST_TAGS = z.record(z.string().max(64), z.unknown())
 
 export type UpdateChannel = 'latest' | 'stable'
 
-/** What the Host knows of a found program (`updateSource` of `@latch/harness-acp`). */
+/** What the Host knows of a found program (`updateSource` of `@latch-code/harness-acp`). */
 export interface UpdateSource {
   lookup: ReleaseLookup
   current: string

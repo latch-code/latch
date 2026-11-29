@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { vi } from 'vitest'
-import type { MessageCarrier } from '@latch/link-client'
+import type { MessageCarrier } from '@latch-code/link-client'
 import { createMessageTransportDriver } from '../../src/message-transport-driver.ts'
 
 /** In-process carrier only; the native TLS/HTTP/body-window consumers remain real. */

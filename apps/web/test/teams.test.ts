@@ -11,8 +11,8 @@ import {
   type TaskSummary,
   type TeamMember,
   type TeamSummary,
-} from '@latch/protocol'
-import { testHarness } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { testHarness } from '@latch-code/testkit'
 import { withServicePick } from '../src/composerChoice.ts'
 import { groupSessions, listedSessions, nestMembers } from '../src/sessions.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'

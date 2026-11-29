@@ -12,8 +12,8 @@ import {
   verifyEdgeChallenge,
   WebSocketParser,
   type RelayMessage,
-} from '@latch/link-wire'
-import { nodeCrypto, RelayClosed, RelayControl, type RelayEndpoint } from '@latch/link-client'
+} from '@latch-code/link-wire'
+import { nodeCrypto, RelayClosed, RelayControl, type RelayEndpoint } from '@latch-code/link-client'
 
 /**
  * The operator's acceptance run against a freshly deployed edge relay (before any Mac uses it): it checks what only the

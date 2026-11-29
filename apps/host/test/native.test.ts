@@ -16,7 +16,7 @@ import {
   NativeHttpClient,
   verifyNativeRevocation,
   verifyAddressBook,
-} from '@latch/link-client'
+} from '@latch-code/link-client'
 import {
   discoveryEpochInput,
   invitationCode,
@@ -25,9 +25,9 @@ import {
   nativeRevocationInput,
   nativeVerificationText,
   parsePairingPayload,
-} from '@latch/link-wire'
-import { nodeCrypto } from '@latch/link-client/crypto'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+} from '@latch-code/link-wire'
+import { nodeCrypto } from '@latch-code/link-client/crypto'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import type {
   AppSnapshot,
   GitPrState,
@@ -36,8 +36,8 @@ import type {
   WorkPostAnswer,
   WorkPostReplyAnswer,
   WorkThreadAnswer,
-} from '@latch/protocol'
-import type { Bridge, HarnessPlugin, ModelProvider } from '@latch/sdk'
+} from '@latch-code/protocol'
+import type { Bridge, HarnessPlugin, ModelProvider } from '@latch-code/sdk'
 import type { PresenceBackend } from '../src/presence.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { NATIVE_BULK, startNativeHost, type NativeOpening } from '../src/native.ts'
@@ -810,7 +810,7 @@ describe('native Host entry with existing authorization', () => {
   it('runs the shipped local MessagePort example through the shared native consumer', async () => {
     const module = (await import(pathToFileURL(resolve('examples/message-port/host.mjs')).href)) as {
         default: HarnessPlugin
-        descriptor: import('@latch/sdk').TransportDescriptor
+        descriptor: import('@latch-code/sdk').TransportDescriptor
       },
       host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, plugins: [module.default] })
     cleanup.push(() => host.close())

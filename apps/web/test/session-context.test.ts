@@ -1,8 +1,8 @@
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import type { ContextWindowBreakdown, Message, RequestContextStep, SessionContext, UiPanelInfo } from '@latch/protocol'
-import * as ui from '@latch/ui'
+import type { ContextWindowBreakdown, Message, RequestContextStep, SessionContext, UiPanelInfo } from '@latch-code/protocol'
+import * as ui from '@latch-code/ui'
 import { isBundledContextPanel, parsePanelMemory } from '../src/panel/panelTabs.ts'
 import { projectSessionContext } from '../src/panel/sessionContext.ts'
 

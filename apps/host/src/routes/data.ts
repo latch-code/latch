@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import type { HostFeatures, LeftoverAgentFolder } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { HostFeatures, LeftoverAgentFolder } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { auditPage, parseAuditQuery, type AuditNames } from '../audit-view.ts'
 import type { DataExports } from '../data-export.ts'
 import type { AgentFolders, FolderAudit } from '../agent-folders.ts'

@@ -22,7 +22,7 @@ import {
   FolderOpenGlyph,
   InfoGlyph,
   LockGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { FILE_COPY, fileNote, type FileNote } from '../core/securityCopy.ts'
 import { defineCopy } from '../core/i18n.ts'
 

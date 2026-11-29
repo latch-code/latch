@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AGENT_PRESETS, BUILTIN_HARNESS_LABEL } from '@latch/protocol'
-import { testHarness } from '@latch/testkit'
+import { AGENT_PRESETS, BUILTIN_HARNESS_LABEL } from '@latch-code/protocol'
+import { testHarness } from '@latch-code/testkit'
 import { api, ApiError, errorMessage, MessageError } from '../src/core/api.ts'
 import { CONNECTION_WORDS } from '../src/core/computers.ts'
 import { harnessName } from '../src/core/harnessName.ts'

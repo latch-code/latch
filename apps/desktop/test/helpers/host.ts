@@ -1,8 +1,8 @@
-// For the desktop shell's tests. The end-to-end tests use e2e/helpers/host.ts, the same binding through @latch/host;
+// For the desktop shell's tests. The end-to-end tests use e2e/helpers/host.ts, the same binding through @latch-code/host;
 // the Host's own tests use apps/host/test/helpers/host.ts, the same binding by path.
 import { resolve } from 'node:path'
-import { startHostFixture, type HostFixture, type TestPresence } from '@latch/testkit'
-import { startServer, type ServerOptions, type StartedHost, type TlsListenerOptions } from '@latch/host'
+import { startHostFixture, type HostFixture, type TestPresence } from '@latch-code/testkit'
+import { startServer, type ServerOptions, type StartedHost, type TlsListenerOptions } from '@latch-code/host'
 
 export interface TestHostOptions extends Omit<Partial<ServerOptions>, 'tls'> {
   presenceMode?: TestPresence['mode']

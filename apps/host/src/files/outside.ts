@@ -4,7 +4,7 @@
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, normalize } from 'node:path'
-import { sha256Hex } from '@latch/core/node-kit'
+import { sha256Hex } from '@latch-code/core/node-kit'
 import { isSecretLookingPath } from './ignore.ts'
 import type { ProtectedPaths, ResolvedFile, ResolveOptions, ResolveStatus } from './resolve.ts'
 import { extensionOf } from './kinds.ts'

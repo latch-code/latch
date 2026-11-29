@@ -17,9 +17,9 @@ import {
   type SessionOutputsList,
   type TaskDetail,
   type TurnChanges,
-} from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
-import type { HarnessPlugin } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { AuditLog } from '../src/audit.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 

@@ -1,11 +1,11 @@
-import type { TransportDescriptor, TransportDriver } from '@latch/sdk'
+import type { TransportDescriptor, TransportDriver } from '@latch-code/sdk'
 import {
   connectRelayTunnel,
   checkedTransportDescriptor,
   encodeTransportDescriptor,
   streamByteTransport,
   type RelayEndpoint,
-} from '@latch/link-client'
+} from '@latch-code/link-client'
 
 /** Adapt the existing authenticated official relay implementation; credentials remain a private local callback. */
 export function createRelayTransportDriver(options: {

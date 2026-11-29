@@ -4,7 +4,7 @@ import { link, lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { nodeCrypto } from '@latch/link-client/crypto'
+import { nodeCrypto } from '@latch-code/link-client/crypto'
 import {
   decodeRelayDirectory,
   decodeSignedRelayDirectory,
@@ -16,7 +16,7 @@ import {
   unhex,
   verifyRelayAuthority,
   verifyRelayDirectory,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { readPrivate, writePrivate } from './private-store.ts'
 
 const hex32 = z.string().regex(/^[a-f0-9]{64}$/u),

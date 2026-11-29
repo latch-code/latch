@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { encodeMessage, type RelayMessage, routeId } from '@latch/link-wire'
+import { encodeMessage, type RelayMessage, routeId } from '@latch-code/link-wire'
 import { nodeCrypto } from '../src/crypto.ts'
 import { registerRelay } from '../src/tunnel.ts'
 const mock = vi.hoisted(() => ({ peer: undefined as unknown, packet: undefined as Uint8Array | undefined }))

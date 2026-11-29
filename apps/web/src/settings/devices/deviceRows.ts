@@ -1,4 +1,4 @@
-import { escapeSecurityText, type AppSnapshot, type Device } from '@latch/protocol'
+import { escapeSecurityText, type AppSnapshot, type Device } from '@latch-code/protocol'
 import type { DeviceAccess } from '../../core/permissions.ts'
 import { DEVICES_COPY as COPY, GRANTED_TEXT } from '../../core/securityCopy.ts'
 import type { LatchShell } from '../../core/shell.ts'

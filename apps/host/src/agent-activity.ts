@@ -15,8 +15,8 @@ import {
   type ScheduleResultFile,
   type TaskDetail,
   type TaskSummary,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { RESULT_LIMITS, type ResultContent } from './automations.ts'
 
 /**

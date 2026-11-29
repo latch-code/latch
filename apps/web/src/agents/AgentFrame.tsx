@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 
-import type { AgentAvatar as AgentAvatarValue } from '@latch/protocol'
-import { ChevronRightGlyph, Icon, Tooltip } from '@latch/ui'
+import type { AgentAvatar as AgentAvatarValue } from '@latch-code/protocol'
+import { ChevronRightGlyph, Icon, Tooltip } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'

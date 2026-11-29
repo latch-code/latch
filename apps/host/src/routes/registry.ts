@@ -8,9 +8,9 @@ import type {
   PresenceAction,
   PresencePreview,
   PresenceSubject,
-} from '@latch/protocol'
-import type { PluginRegistry } from '@latch/core'
-import type { ProjectFolder } from '@latch/sdk'
+} from '@latch-code/protocol'
+import type { PluginRegistry } from '@latch-code/core'
+import type { ProjectFolder } from '@latch-code/sdk'
 import type { BucketName, Presented, RateLimiter } from '../access.ts'
 import type { AuditActor, AuditLog, StepupMethod } from '../audit.ts'
 import type { BoardDelivery } from '../board.ts'

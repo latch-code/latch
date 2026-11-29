@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { HostStateEvent, HostStateReason } from '@latch/protocol'
+import type { HostStateEvent, HostStateReason } from '@latch-code/protocol'
 
 /** Seconds a client waits before its next attempt, by reason, unless the announcement names its own. */
 export const RETRY_AFTER: Readonly<Record<HostStateReason, number>> = { restart: 2, update: 10, sleep: 10, shutdown: 15 }

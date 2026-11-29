@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { TaskDetail, WorkspaceInfo } from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
+import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { startTestHost } from './helpers/host.ts'
 
 it.each([true, false])('settles both real Host rounds in the saved project root (wait for prior settlement: %s)', async waitForPrior => {

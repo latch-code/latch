@@ -1,6 +1,6 @@
 import { BookOpen, Database, Folders, PenTool, Server, TestTubeDiagonal, Wrench } from 'lucide-react'
-import type { AppSnapshot, HarnessInfo, ProjectGlyph, TaskSummary, WorkspaceFolder, WorkspaceInfo } from '@latch/protocol'
-import { Icon, type IconComponent, CodeGlyph, FolderGlyph, GlobeGlyph, PhoneGlyph } from '@latch/ui'
+import type { AppSnapshot, HarnessInfo, ProjectGlyph, TaskSummary, WorkspaceFolder, WorkspaceInfo } from '@latch-code/protocol'
+import { Icon, type IconComponent, CodeGlyph, FolderGlyph, GlobeGlyph, PhoneGlyph } from '@latch-code/ui'
 import type { Brief } from './core/securityCopy.ts'
 import { basename } from './format.ts'
 import { defineCopy } from './core/i18n.ts'

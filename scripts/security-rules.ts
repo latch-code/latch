@@ -1,5 +1,5 @@
 import { posix } from 'node:path'
-import { redactSecrets } from '@latch/core/node-kit'
+import { redactSecrets } from '@latch-code/core/node-kit'
 import { SHARED_ENCODING_FILES } from './verify-plan.ts'
 
 /**

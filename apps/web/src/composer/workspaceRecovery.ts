@@ -1,4 +1,4 @@
-import type { HarnessInfo, TaskDetail, WorkspaceInfo } from '@latch/protocol'
+import type { HarnessInfo, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 
 const RECOVERY_REASONS = defineCopy(

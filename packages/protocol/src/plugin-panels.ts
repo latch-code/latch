@@ -1,5 +1,5 @@
 // What a client session panel module (`panels[].entry` in latch-plugin.json) is given, written without React's types so
-// that `@latch/plugin-sdk` has no dependencies. The workbench passes its React instance and the `@latch/ui` controls
+// that `@latch-code/plugin-sdk` has no dependencies. The workbench passes its React instance and the `@latch-code/ui` controls
 // (packages/ui/src/plugins.ts); apps/web/src/components/ClientPluginPanel.tsx renders every module through these types,
 // so its type check fails when the real props stop fitting them.
 import type { SessionContext, UiPanelDocument } from './ui.ts'

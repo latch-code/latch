@@ -6,7 +6,7 @@ import {
   type TaskDetail,
   type TaskStateEvent,
   type TaskStreamStamp,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type { StreamEvent } from './eventStream.ts'
 import { parseTaskState } from './projection.ts'
 

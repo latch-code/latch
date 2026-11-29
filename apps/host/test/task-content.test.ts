@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Message, TaskDetail } from '@latch/protocol'
+import type { Message, TaskDetail } from '@latch-code/protocol'
 import { allApproval, allTaskContent, workApproval, workTaskContent } from '../src/task-content.ts'
 import { NativeReplay } from '../src/native-replay.ts'
 

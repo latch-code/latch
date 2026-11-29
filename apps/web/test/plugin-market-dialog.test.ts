@@ -10,7 +10,7 @@ import {
   type PluginPackageDetail,
   type PluginPackageReview,
   type PluginPackageSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { PluginMarketplace } from '../src/plugin-marketplace/PluginMarketplace.tsx'
 import { useInstalledPluginSwitch } from '../src/plugin-marketplace/InstalledPluginSwitch.tsx'
 import { provideSessionLinks } from '../src/core/sessionLinks.ts'

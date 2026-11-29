@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ComputerSession, ComputerSummary } from '@latch/protocol'
+import type { ComputerSession, ComputerSummary } from '@latch-code/protocol'
 import { otherComputerLists, startComputers } from '../src/core/computers.ts'
 
 const A = 'a'.repeat(52),

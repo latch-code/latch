@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { KeyRound } from 'lucide-react'
-import { isLocalListener, type EnrollmentView } from '@latch/protocol'
+import { isLocalListener, type EnrollmentView } from '@latch-code/protocol'
 import {
   acceptableName,
   enrollmentName,
@@ -14,7 +14,7 @@ import { useViewport } from '../breakpoints.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { CONNECTION_DETAILS_COPY, ENROLLMENT_COPY, ENROLLMENT_REASON_TEXT, NOTICE_COPY } from '../core/securityCopy.ts'
 import type { AuthState } from '../core/useHarness.ts'
-import { Button, ICON_STROKE, InlineNotice, Loading, TextField, type ButtonSize, LaptopGlyph, RefreshGlyph } from '@latch/ui'
+import { Button, ICON_STROKE, InlineNotice, Loading, TextField, type ButtonSize, LaptopGlyph, RefreshGlyph } from '@latch-code/ui'
 import { ConnectionDetails } from './ConnectionDetails.tsx'
 import { BrandMark } from './ui.tsx'
 

@@ -1,6 +1,6 @@
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { expect, it, vi } from 'vitest'
-import { gitArchiveFixture } from '@latch/testkit'
+import { gitArchiveFixture } from '@latch-code/testkit'
 import { officialArchiveFiles } from '../src/plugin-official-archive.ts'
 
 const commit = '31'.repeat(20)

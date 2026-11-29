@@ -1,5 +1,5 @@
 {
-  "name": "@latch/relay-edge",
+  "name": "@latch-code/relay-edge",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -14,11 +14,11 @@
     "env": "workerd"
   },
   "dependencies": {
-    "@latch/link-wire": "workspace:*",
-    "@latch/relay-core": "workspace:*"
+    "@latch-code/link-wire": "workspace:*",
+    "@latch-code/relay-core": "workspace:*"
   },
   "devDependencies": {
-    "@latch/link-client": "workspace:*",
-    "@latch/relay": "workspace:*"
+    "@latch-code/link-client": "workspace:*",
+    "@latch-code/relay": "workspace:*"
   }
 }

@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { hasSecretContent, isSecretPath } from './secrets.ts'
 import { SNIFF_BYTES } from './sniff.ts'
 import { fileEtag } from './metadata.ts'

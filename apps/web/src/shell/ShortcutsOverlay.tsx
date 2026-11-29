@@ -1,6 +1,6 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { useState } from 'react'
-import { Button, Dialog, Kbd, SearchField } from '@latch/ui'
+import { Button, Dialog, Kbd, SearchField } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { currentShell } from '../core/shell.ts'
 import { ShortcutCaps } from '../settings/ShortcutsSettings.tsx'

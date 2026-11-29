@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot } from '@latch/protocol'
+import type { AppSnapshot } from '@latch-code/protocol'
 import { readUiBuild } from '../src/ui-build.ts'
 import { startTestHost } from './helpers/host.ts'
 

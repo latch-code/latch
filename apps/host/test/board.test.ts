@@ -11,8 +11,8 @@ import {
   type GitDeliveryState,
   type GitPrState,
   type TaskSummary,
-} from '@latch/protocol'
-import { AppError, type Bridge, type HarnessDriver } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError, type Bridge, type HarnessDriver } from '@latch-code/sdk'
 import { BoardDelivery, boardPlace, workItemPlace, type BoardFacts, type DeliveryTarget, type WorkItemMember } from '../src/board.ts'
 import { HarnessHub, type HarnessMount } from '../src/hub.ts'
 import { WorkbenchDeliveryReader } from '../src/workbench-delivery.ts'

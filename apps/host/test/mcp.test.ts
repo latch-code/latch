@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { McpServerView, McpServersResponse, TaskDetail } from '@latch/protocol'
-import { maskKnownSecrets, redactKnownSecrets, redactSecrets, setKnownSecrets } from '@latch/core/node-kit'
-import { AppError } from '@latch/sdk'
-import { FAKE_ACP_AGENT, FAKE_MCP_STDIO, type TestDevice } from '@latch/testkit'
+import type { McpServerView, McpServersResponse, TaskDetail } from '@latch-code/protocol'
+import { maskKnownSecrets, redactKnownSecrets, redactSecrets, setKnownSecrets } from '@latch-code/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, FAKE_MCP_STDIO, type TestDevice } from '@latch-code/testkit'
 import {
   isConfirmed,
   looksLikePathOrUrl,

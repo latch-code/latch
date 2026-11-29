@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { PluginRegistry } from '@latch/core'
+import { PluginRegistry } from '@latch-code/core'
 import { loadPluginPackage } from '../src/plugin-packages.ts'
 
 const cleanups: Array<() => Promise<void>> = []

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { canDelegate } from '../agents/model.ts'
 import { Radio, Blocks, Cable, Database, Palette } from 'lucide-react'
-import type { AppSnapshot, PluginPackageBundle } from '@latch/protocol'
+import type { AppSnapshot, PluginPackageBundle } from '@latch-code/protocol'
 import { useViewport } from '../breakpoints.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { deviceAccess, type DeviceAccess } from '../core/permissions.ts'
@@ -32,7 +32,7 @@ import {
   SettingsGlyph,
   HarnessGlyph,
   ModelGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { SETTINGS_GROUPS, settingsSectionsAt, type AgentPageTarget, type SettingsSection } from '../shell/routes.ts'
 
 export type { SettingsSection }

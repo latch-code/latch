@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
+import type { TaskDetail } from '@latch-code/protocol'
 import { exportFileName, transcriptMarkdown } from '../src/exportMarkdown.ts'
 import { setLocale } from '../src/core/i18n.ts'
 

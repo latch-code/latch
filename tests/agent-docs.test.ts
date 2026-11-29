@@ -35,7 +35,7 @@ function valid(overrides: Record<string, string | undefined> = {}): Record<strin
     'CLAUDE.md': '@AGENTS.md\n\n## Claude Code\n',
     'apps/app/AGENTS.md': '# app\n\n- 入口 `src/main.ts`（`test/main.test.ts#main > starts`）。\n',
     'apps/app/CLAUDE.md': '@AGENTS.md\n',
-    'apps/app/package.json': '{"name":"@latch/app"}',
+    'apps/app/package.json': '{"name":"@latch-code/app"}',
     'apps/app/src/main.ts': 'export {}\n',
     'apps/app/test/main.test.ts': "describe('main', () => { it('starts', () => {}) })\n",
     'docs/TESTING.md': DOC,
@@ -167,7 +167,7 @@ describe('agent instruction checks', () => {
       repository(
         valid({
           'apps/app/AGENTS.md':
-            '# app\n\n`src/main.ts`、`main.ts`、`src/{main,index}.ts`、`src/gone.ts`、`old.ts`、`tests/helpers/host.ts`、`<目录>/x.ts`、`*.e2e.ts`、`R0/R1/R2`、`react-dom/server`、`@latch/x/y`、`latch://app/`、`dist/start.js`\n\n```sh\npnpm exec vitest run --config vitest.config.ts test/missing.test.ts\n```\n',
+            '# app\n\n`src/main.ts`、`main.ts`、`src/{main,index}.ts`、`src/gone.ts`、`old.ts`、`tests/helpers/host.ts`、`<目录>/x.ts`、`*.e2e.ts`、`R0/R1/R2`、`react-dom/server`、`@latch-code/x/y`、`latch://app/`、`dist/start.js`\n\n```sh\npnpm exec vitest run --config vitest.config.ts test/missing.test.ts\n```\n',
           'vitest.config.ts': 'export default {}\n',
         }),
         { ignored: ['dist'] },

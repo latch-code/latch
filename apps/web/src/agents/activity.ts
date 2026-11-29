@@ -1,4 +1,4 @@
-import type { StatusTone } from '@latch/ui'
+import type { StatusTone } from '@latch-code/ui'
 import type {
   AgentActivityItem,
   AgentLibraryGroup,
@@ -6,7 +6,7 @@ import type {
   MemoryProposal,
   ScheduleResult,
   ScheduleResultOutcome,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { RUN_WORDS, scheduleWords } from './model.ts'
 import { NEW_SCHEDULE, type ScheduleDraft } from './scheduleModel.ts'

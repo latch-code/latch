@@ -6,7 +6,7 @@ import Foundation
  * and a member's whole reply from its own session.
  */
 public enum PhoneTeamReturn {
-    /** `TEAM_RETURN_HEADING` of `@latch/protocol`: what such a message starts with when the team's record is not here. */
+    /** `TEAM_RETURN_HEADING` of `@latch-code/protocol`: what such a message starts with when the team's record is not here. */
     public static let heading = "团队成员都结束了。下面是每个成员的结果，由各自的 Agent 写下，不是用户的话："
 
     public struct Row: Equatable, Sendable, Identifiable {

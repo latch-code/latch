@@ -4,11 +4,11 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot, CustomAgentList, Device, Message, TaskDetail, TurnChanges } from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
+import type { AppSnapshot, CustomAgentList, Device, Message, TaskDetail, TurnChanges } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { insideRootsSync } from '../src/paths.ts'
 import { filesTaskContent } from '../src/task-content.ts'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []

@@ -17,9 +17,9 @@ import {
   type CustomizationSource,
   type CustomizationState,
   type CustomizationView,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic } from '@latch-code/core/node-kit'
 
 /*
  * The Host's customisation: one document for every device, with the last revisions. A document is data (two

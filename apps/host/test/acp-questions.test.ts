@@ -3,8 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+import type { TaskDetail } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []

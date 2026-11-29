@@ -18,7 +18,7 @@ const Manifest = z.object({
 /** The repository root: the bundles go to its dist/ and load the packages they leave external from its node_modules. */
 export const REPOSITORY_ROOT = realpathSync(fileURLToPath(new URL('../../..', import.meta.url)))
 // esbuild runs plugin filters as Go regular expressions, which take no flags.
-const TEST_KIT = /^@latch\/testkit(?:\/|$)/
+const TEST_KIT = /^@latch-code\/testkit(?:\/|$)/
 /**
  * Test code by path from the repository root: the root's tests/, the end-to-end tests, the test kit, and each workspace
  * project's test/.
@@ -26,7 +26,7 @@ const TEST_KIT = /^@latch\/testkit(?:\/|$)/
 const TEST_CODE = /^(?:tests\/|e2e\/|packages\/testkit\/|(?:apps|packages)\/[^/]+\/test\/)/u
 
 /**
- * Fails the build when a Host entry reaches test code: @latch/testkit by name, or any file under packages/testkit/,
+ * Fails the build when a Host entry reaches test code: @latch-code/testkit by name, or any file under packages/testkit/,
  * tests/, e2e/ or a workspace project's test/ however it is imported. esbuild reports paths after resolving symlinks, so
  * the workspace link counts too.
  */
@@ -34,7 +34,9 @@ const testCodeGuard: Plugin = {
   name: 'latch-test-code-guard',
   setup(build) {
     build.onResolve({ filter: TEST_KIT }, args => ({
-      errors: [{ text: `${relative(REPOSITORY_ROOT, args.importer) || args.importer} 导入了 ${args.path}：@latch/testkit 只供测试使用` }],
+      errors: [
+        { text: `${relative(REPOSITORY_ROOT, args.importer) || args.importer} 导入了 ${args.path}：@latch-code/testkit 只供测试使用` },
+      ],
     }))
     build.onLoad({ filter: /.*/ }, args => {
       const path = relative(REPOSITORY_ROOT, args.path).split(sep).join('/')

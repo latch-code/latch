@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
-import { defaultPluginNpmRegistry, pluginNpmRegistryAvailable } from '@latch/protocol'
+import { defaultPluginNpmRegistry, pluginNpmRegistryAvailable } from '@latch-code/protocol'
 import type {
   AppManifestEntry,
   PluginBuild,
@@ -16,9 +16,9 @@ import type {
   PluginPackageReview,
   PluginPackageReviewSource,
   PluginPackageSummary,
-} from '@latch/protocol'
-import { AppError, type HarnessPlugin } from '@latch/sdk'
-import type { PluginRegistry } from '@latch/core'
+} from '@latch-code/protocol'
+import { AppError, type HarnessPlugin } from '@latch-code/sdk'
+import type { PluginRegistry } from '@latch-code/core'
 import { json, jsonBody, safeDecode } from './http-util.ts'
 import {
   PluginAssets,

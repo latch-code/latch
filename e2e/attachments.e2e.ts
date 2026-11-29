@@ -3,9 +3,9 @@ import { chromium, type Browser, type Locator, type Page, type Route } from '@pl
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { TaskDetail, WorkspaceInfo } from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {

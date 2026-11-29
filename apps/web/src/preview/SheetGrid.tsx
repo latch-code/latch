@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ClipboardError, InlineNotice, writeClipboard } from '@latch/ui'
+import { ClipboardError, InlineNotice, writeClipboard } from '@latch-code/ui'
 import { useViewerMenu, useViewerQuote } from './viewerActions.tsx'
 import type { GridCell, SheetInfo } from './types.ts'
 import { boundedQuoteText, columnLabel, type PreviewQuote } from './quote.ts'

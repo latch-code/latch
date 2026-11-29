@@ -10,7 +10,7 @@ import {
   type ToolAction,
   type ToolDecision,
   type ToolKind,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { checkSettle, unknownChecked } from './core/attend.ts'
 import { parseDuration, parseTime } from './core/hostClock.ts'
 import { unwrapShell, type UnwrappedCommand } from './core/shellUnwrap.ts'

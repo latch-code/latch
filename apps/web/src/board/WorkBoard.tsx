@@ -1,5 +1,5 @@
-import type { AutomationSummary } from '@latch/protocol'
-import { escapeSecurityText } from '@latch/protocol'
+import type { AutomationSummary } from '@latch-code/protocol'
+import { escapeSecurityText } from '@latch-code/protocol'
 import {
   Count,
   Icon,
@@ -10,7 +10,7 @@ import {
   Tooltip,
   WaitingGlyph,
   type IconComponent,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { Ban, CircleCheck, ListTodo } from 'lucide-react'
 import type { PointerEvent, ReactNode } from 'react'
 import { currentLocale, defineCopy, formatNumber, plural } from '../core/i18n.ts'

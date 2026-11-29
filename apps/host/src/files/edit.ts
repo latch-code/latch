@@ -5,9 +5,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open, realpath, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { FILE_EDIT_LIMIT } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { syncDirectory } from '@latch/core/node-kit'
+import { FILE_EDIT_LIMIT } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { syncDirectory } from '@latch-code/core/node-kit'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 

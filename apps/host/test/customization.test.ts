@@ -23,7 +23,7 @@ import {
   type CustomizationDocument,
   type CustomizationReceipt,
   type CustomizationView,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { verifyAuditFile } from '../src/audit.ts'
 import { CustomizationStore, type PendingRevision } from '../src/customization.ts'
 import { writeHostState } from '../src/host-state.ts'

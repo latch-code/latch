@@ -6,8 +6,8 @@ import {
   type AgentMention,
   type AgentMentionCreate,
   type AppSnapshot,
-} from '@latch/protocol'
-import { Button, Icon, ChevronRightGlyph, MessageGlyph, InlineNotice, StatusWord } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, Icon, ChevronRightGlyph, MessageGlyph, InlineNotice, StatusWord } from '@latch-code/ui'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'

@@ -1,4 +1,4 @@
-import type { BoardAttendInput, TaskSummary, WorkItemSummary } from '@latch/protocol'
+import type { BoardAttendInput, TaskSummary, WorkItemSummary } from '@latch-code/protocol'
 import { checkSettle, openedSettle } from '../core/attend.ts'
 import { BOARD_GROUPS, groupOf, type BoardCard, type BoardColumnGroup } from './model.ts'
 

@@ -23,11 +23,11 @@ import {
   type TaskDetail,
   type TaskSummary,
   type WorkspaceInfo,
-} from '@latch/protocol'
-import { AppError, type HarnessPlugin, type ModelProvider, type ToolDefinition } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
-import { renewSigningText, HttpFailure, type TestDevice, makeTestTls, FAKE_ACP_AGENT, startFakeModels } from '@latch/testkit'
-import { createAcpAgentPlugin, forgetCommandLookups } from '@latch/harness-acp'
+} from '@latch-code/protocol'
+import { AppError, type HarnessPlugin, type ModelProvider, type ToolDefinition } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { renewSigningText, HttpFailure, type TestDevice, makeTestTls, FAKE_ACP_AGENT, startFakeModels } from '@latch-code/testkit'
+import { createAcpAgentPlugin, forgetCommandLookups } from '@latch-code/harness-acp'
 import { AuditLog } from '../src/audit.ts'
 import { createOfflineTicket } from '../src/auth.ts'
 import { HostConfig } from '../src/config.ts'
@@ -550,7 +550,7 @@ describe('enrollment and credentials', () => {
     expect(info.firstDevice).toBeUndefined()
     expect((await t.raw('loopback-tcp', 'api/snapshot')).status).toBe(401)
     // Loopback is not this computer: a browser there needs an invitation, as the desktop app's 「在这台电脑的浏览器中打开」 gives it.
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const uninvited = await t.raw('loopback-tcp', 'api/enrollments', {
       method: 'POST',
       body: { publicKey: testDeviceKey().spki, name: 'x' },
@@ -622,7 +622,7 @@ describe('enrollment and credentials', () => {
 
   it('returns the exact Set-Cookie for loopback and TLS enrollments', async () => {
     const t = await testHost({ tls: true })
-    const { testDeviceKey, enrollSigningText } = await import('@latch/testkit')
+    const { testDeviceKey, enrollSigningText } = await import('@latch-code/testkit')
     for (const listener of ['loopback-tcp', 'tls'] as const) {
       const key = testDeviceKey()
       const invitation = (await t.invite(undefined, listener)).code
@@ -657,7 +657,7 @@ describe('enrollment and credentials', () => {
 
   it("lists the enrollments still waiting, with the fingerprint to compare, to the desktop's admins only", async () => {
     const t = await testHost({ tls: true })
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const desktop = await t.enroll({ listener: 'unix', name: 'Desktop' })
     const member = await t.enroll({ listener: 'unix', scopes: ['view', 'run'] })
     const browser = await t.enroll({ scopes: [...ADMIN] })
@@ -703,7 +703,7 @@ describe('enrollment and credentials', () => {
 
   it("lets the desktop's own first connection in with no confirmation, on record, and asks of every device after it", async () => {
     const t = await testHost()
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const info = () => t.raw('unix', 'api/enrollment-info').then(response => body<EnrollmentInfo>(response))
     expect((await info()).firstDevice).toBe(true)
     // The socket alone: a loopback peer may have come through a forwarded port.
@@ -751,7 +751,7 @@ describe('enrollment and credentials', () => {
 
   it('refuses TLS enrollment without an invitation and invitations from TCP listeners', async () => {
     const t = await testHost({ tls: true })
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const info = await body<EnrollmentInfo>(await t.raw('tls', 'api/enrollment-info'))
     expect(info).toMatchObject({ listener: 'lan-tls', invitationRequired: true, offlineCodeAccepted: false })
     expect(info.firstDevice).toBeUndefined()
@@ -811,7 +811,7 @@ describe('enrollment and credentials', () => {
 
   it('lets no listener but host.sock enroll uninvited, use an offline code or show a local confirmation', async () => {
     const t = await testHost({ tls: true, presenceMode: 'manual' })
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const desktop = await t.enroll({ listener: 'unix', name: 'Desktop' })
     const browser = await t.enroll({ name: 'Browser', scopes: [...ADMIN] })
     const phone = await t.enroll({ listener: 'tls', name: 'Phone', scopes: [...ADMIN] })
@@ -929,7 +929,7 @@ describe('enrollment and credentials', () => {
 
   it('keeps an invited phone able to enroll over TLS while uninvited peers exhaust their own budget', async () => {
     const t = await testHost({ tls: true, rateLimits: 'default' })
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const statuses: number[] = []
     for (let index = 0; index < 5; index++) {
       statuses.push(
@@ -943,7 +943,7 @@ describe('enrollment and credentials', () => {
 
   it('throttles enrollments with invitations this Host never issued on one shared budget that issued ones do not use', async () => {
     const t = await testHost({ tls: true, rateLimits: 'default' })
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const statuses: number[] = []
     for (let index = 0; index < 8; index++) {
       statuses.push(
@@ -1053,7 +1053,7 @@ describe('enrollment and credentials', () => {
     })
     await expect(readFile(join(dataDir, 'auth', 'owner-token'))).rejects.toMatchObject({ code: 'ENOENT' })
 
-    const { testDeviceKey, enrollSigningText } = await import('@latch/testkit')
+    const { testDeviceKey, enrollSigningText } = await import('@latch-code/testkit')
     const key = testDeviceKey()
     // Re-confirming takes an invitation like any loopback enrollment.
     const refused = await t.raw('loopback-tcp', 'api/enrollments', {
@@ -1092,7 +1092,7 @@ describe('enrollment and credentials', () => {
 
   it('cancels, rate-limits and never reveals another enrollment', async () => {
     const t = await testHost({ presenceMode: 'manual', rateLimits: 'default' })
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const create = (invitation?: string) =>
       t.raw('loopback-tcp', 'api/enrollments', {
         method: 'POST',
@@ -1134,7 +1134,7 @@ describe('scopes', () => {
     expect((await admin.request('devices')).status).toBe(200)
     const elevated = await t.raw('loopback-tcp', 'api/enrollments', {
       method: 'POST',
-      body: { publicKey: (await import('@latch/testkit')).testDeviceKey().spki, name: 'x', scopes: ['view', 'secrets'] },
+      body: { publicKey: (await import('@latch-code/testkit')).testDeviceKey().spki, name: 'x', scopes: ['view', 'secrets'] },
     })
     expect(await body(elevated)).toMatchObject({ error: 'scope-not-grantable' })
   })
@@ -2095,7 +2095,7 @@ describe('full-access (L3) sessions', () => {
       action: 'policy.change',
       blockingTasks: [{ id: sessionId, title: expect.any(String), harnessId: 'fake' }],
     })
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const enrolling = await t.raw('unix', 'api/enrollments', { method: 'POST', body: { publicKey: testDeviceKey().spki, name: '新设备' } })
     expect(enrolling.status).toBe(409)
     const refusal = await body<Record<string, unknown>>(enrolling)
@@ -4033,7 +4033,7 @@ describe('workspaces, policy and audit', () => {
     const desktop = await t.enroll({ listener: 'unix' })
     const phone = await t.enroll()
     vi.spyOn(t.host.security.audit, 'append').mockRejectedValue(new AppError(503, 'audit-unavailable', '审计记录写入失败，操作未执行'))
-    const { testDeviceKey } = await import('@latch/testkit')
+    const { testDeviceKey } = await import('@latch-code/testkit')
     const enrollment = await t.raw('unix', 'api/enrollments', {
       method: 'POST',
       body: { publicKey: testDeviceKey().spki, name: 'Another' },

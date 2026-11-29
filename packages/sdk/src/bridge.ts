@@ -20,7 +20,7 @@ import type {
   CatalogueRead,
   ModelCapabilities,
   ServiceModelOptions,
-} from '@latch/protocol/types'
+} from '@latch-code/protocol/types'
 
 /** One folder of a project: its ID inside the project (stable across reorders) and its absolute path. */
 export interface ProjectFolder {

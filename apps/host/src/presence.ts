@@ -15,9 +15,9 @@ import {
   type PresencePreview,
   type PresenceReasonForm,
   type PresenceSubject,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import type { AuditLog } from './audit.ts'
 import { hashDisplay as formatHash, randomId, randomNonce } from './crypto.ts'
 import type { PolicyStore } from './policy.ts'
@@ -79,7 +79,7 @@ const DENIALS_BEFORE_COOLDOWN = 3
 const STDOUT_LIMIT = 4096
 
 /** The shared security-text rule; the macOS helper's `visible()` applies the same one. */
-export { escapeSecurityText as escapePreviewText } from '@latch/protocol'
+export { escapeSecurityText as escapePreviewText } from '@latch-code/protocol'
 
 export function buildPreview(
   input: Omit<PresencePreview, 'v' | 'nonce' | 'expiresAt' | 'title' | 'reason'> & { now: number; target?: string },

@@ -1,12 +1,24 @@
 import type { ReactNode } from 'react'
 import { GitFork, RotateCcw } from 'lucide-react'
-import { modelIdKey, type RoutedModel } from '@latch/protocol'
+import { modelIdKey, type RoutedModel } from '@latch-code/protocol'
 import { turnRoute, turnText, turnTimes, turnTimeTip, turnUsage, type Turn, type TurnOutcome, type TurnRoute } from '../conversation.ts'
 import { formatDuration, formatTokens, tokenAmount, tokenParts } from '../format.ts'
 import { TimeLabel } from './MessageRow.tsx'
 import { Menu } from './overlays.tsx'
 import { budgetWords, turnCostWords } from '../settings/modelSpend.ts'
-import { Button, Icon, IconButton, Tooltip, Popover, StatusWord, InfoGlyph, CopyButton, CopyGlyph, EnterGlyph, MoreGlyph } from '@latch/ui'
+import {
+  Button,
+  Icon,
+  IconButton,
+  Tooltip,
+  Popover,
+  StatusWord,
+  InfoGlyph,
+  CopyButton,
+  CopyGlyph,
+  EnterGlyph,
+  MoreGlyph,
+} from '@latch-code/ui'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
 const COPY = defineCopy(

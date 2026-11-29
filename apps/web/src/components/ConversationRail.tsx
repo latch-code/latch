@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { FocusEvent, KeyboardEvent, PointerEvent } from 'react'
-import { splitChangeNote, type Message } from '@latch/protocol'
+import { splitChangeNote, type Message } from '@latch-code/protocol'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { ownTextStart, type Turn } from '../conversation.ts'
 import { overlayDismissed } from '../escapeGrace.ts'

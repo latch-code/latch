@@ -1,4 +1,4 @@
-import type { AgentPresetSettings, AgentSettings, CommandDetection } from '@latch/protocol'
+import type { AgentPresetSettings, AgentSettings, CommandDetection } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
 
 const DETECTION_COPY = defineCopy(

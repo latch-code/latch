@@ -1,4 +1,4 @@
-import { FILE_EDIT_LIMIT } from '@latch/protocol'
+import { FILE_EDIT_LIMIT } from '@latch-code/protocol'
 
 /**
  * The text of a file the editor takes: UTF-8 (a byte-order mark is dropped, the Host keeps it) without NUL, within the

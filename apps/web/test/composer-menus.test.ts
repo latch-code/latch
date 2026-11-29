@@ -1,6 +1,6 @@
 import { createElement } from 'react'
-import { testHarness } from '@latch/testkit'
-import type { ModeGlyph, ModeTier } from '@latch/protocol'
+import { testHarness } from '@latch-code/testkit'
+import type { ModeGlyph, ModeTier } from '@latch-code/protocol'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -11,7 +11,7 @@ import {
   type ProviderSummary,
   type SessionConfigOption,
   type TaskDetail,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   forkBusy,
   onComputer,

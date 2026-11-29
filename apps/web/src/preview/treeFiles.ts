@@ -6,7 +6,7 @@ import {
   type FileDirectoryListing,
   type FileMetadata,
   type FileMention,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, MessageError } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'

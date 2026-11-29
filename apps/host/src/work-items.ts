@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import {
   BOARD_TAG_CHARS,
   BOARD_TAG_LIMIT,
@@ -18,8 +18,8 @@ import {
   type TaskSummary,
   type WorkItem,
   type WorkItemSummary,
-} from '@latch/protocol'
-import { writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { workItemPlace, type WorkItemMember, type WorkItemPostAttention } from './board.ts'
 
 export const WORK_ITEMS_FILE = join('work', 'items.json')

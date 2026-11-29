@@ -13,8 +13,8 @@ import {
   type ModelUsageRow,
   type TokenUsage,
   type UsageGroup,
-} from '@latch/protocol'
-import { redactKnownSecrets, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
 import { ledgerEntry, summarizeEntries } from './usage-stats.ts'
 import { appendLine, closeLastLine, DAY_MS, monthOf, pruneMonths, readMonths, scanLines } from './usage-log.ts'
 

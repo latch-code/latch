@@ -1,7 +1,7 @@
 import { CircleDashed, CircleHelp, CircleMinus, GitPullRequest, MessageSquarePlus } from 'lucide-react'
 import { useMemo, useState, type ReactNode, type Ref } from 'react'
 import { PrFollowControl } from './PrFollow.tsx'
-import type { GitCheck, GitPrComment, GitPrState, GitPullRequest as PullRequest } from '@latch/protocol'
+import type { GitCheck, GitPrComment, GitPrState, GitPullRequest as PullRequest } from '@latch-code/protocol'
 import {
   Badge,
   Button,
@@ -21,7 +21,7 @@ import {
   RefreshGlyph,
   WarningGlyph,
   CloseGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import {
   checkDuration,

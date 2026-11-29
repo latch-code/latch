@@ -1,4 +1,4 @@
-import type { HarnessInfo, TaskDetail, TaskSummary, TokenUsage, UsageReport } from '@latch/protocol'
+import type { HarnessInfo, TaskDetail, TaskSummary, TokenUsage, UsageReport } from '@latch-code/protocol'
 import { parseDuration } from '../core/hostClock.ts'
 import { currencyAmount, formatDuration, tokenLines } from '../format.ts'
 import { harnessName } from '../core/harnessName.ts'

@@ -11,10 +11,10 @@ import {
   type FileDirectoryListing,
   type FileMetadata,
   type WorkspaceInfo,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import type { HarnessPlugin } from '@latch/sdk'
-import { createRuntime } from '@latch/core'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { createRuntime } from '@latch-code/core'
 import { buildFilesHelper } from '../scripts/build-files.ts'
 import { createFileRoutes } from '../src/files/index.ts'
 import { FileDirectoryReader, validDirectory } from '../src/files/directory.ts'

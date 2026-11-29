@@ -5,8 +5,15 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { ownChoice, serviceChoice, type AgentSettings, type HarnessInfo, type ProviderSettings, type TaskDetail } from '@latch/protocol'
-import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, startFakeModels } from '@latch/testkit'
+import {
+  ownChoice,
+  serviceChoice,
+  type AgentSettings,
+  type HarnessInfo,
+  type ProviderSettings,
+  type TaskDetail,
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, startFakeModels } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

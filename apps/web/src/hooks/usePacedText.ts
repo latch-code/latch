@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { motionAllowed, watchMotion } from '@latch/ui'
+import { motionAllowed, watchMotion } from '@latch-code/ui'
 import { CATCH_UP_CHARS, FenceTracker, revealCut, revealRate, revealStep } from '../core/pacedText.ts'
 
 const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'

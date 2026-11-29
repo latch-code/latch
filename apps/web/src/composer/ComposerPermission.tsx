@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ICON_STROKE, Popover, Spinner, Tooltip } from '@latch/ui'
+import { ICON_STROKE, Popover, Spinner, Tooltip } from '@latch-code/ui'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { MODE_ICONS, PermissionPanel } from './PermissionList.tsx'

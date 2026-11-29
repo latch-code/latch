@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAX_MODEL_FALLBACKS, MODEL_FAILURE_CLASSES } from '@latch/protocol'
+import { MAX_MODEL_FALLBACKS, MODEL_FAILURE_CLASSES } from '@latch-code/protocol'
 import { attachmentId, count, hex64, opaqueId, prefixed } from './fields.ts'
 
 const risk = z.enum(['R0', 'R1', 'R2'])

@@ -1,6 +1,6 @@
 import { memo, type ReactNode } from 'react'
-import { GENERAL_AGENT_ID, escapeSecurityText, type TaskSummary, type WorkbenchDeliveryEntry } from '@latch/protocol'
-import { IconButton, Icon, MoreGlyph, RunningEdge, ScheduleGlyph, StatusWord, type StatusTone } from '@latch/ui'
+import { GENERAL_AGENT_ID, escapeSecurityText, type TaskSummary, type WorkbenchDeliveryEntry } from '@latch-code/protocol'
+import { IconButton, Icon, MoreGlyph, RunningEdge, ScheduleGlyph, StatusWord, type StatusTone } from '@latch-code/ui'
 import { StickyNote } from 'lucide-react'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'

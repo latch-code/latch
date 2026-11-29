@@ -16,9 +16,9 @@ import type {
   ScheduleResultList,
   TaskDetail,
   TaskSummary,
-} from '@latch/protocol'
-import { AGENT_AVATAR_IMAGE, AGENT_FILE_BYTES, GENERAL_AGENT_ID, isNativeListener } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AGENT_AVATAR_IMAGE, AGENT_FILE_BYTES, GENERAL_AGENT_ID, isNativeListener } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { parseAgentFile, type AgentActor, type AgentMutation, type CustomAgents } from '../custom-agents.ts'
 import type { AgentMentions } from '../agent-mentions.ts'
 import type { AgentFolders } from '../agent-folders.ts'

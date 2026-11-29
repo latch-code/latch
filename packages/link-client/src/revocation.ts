@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto'
 import { z } from 'zod'
-import { nativeRevocationInput } from '@latch/link-wire'
+import { nativeRevocationInput } from '@latch-code/link-wire'
 import type { NativeHttpClient } from './http2.ts'
 
 export interface NativeRevocation {

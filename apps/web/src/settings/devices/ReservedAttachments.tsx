@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { ReservedAttachments as Reserved } from '@latch/protocol'
-import { Button, ConfirmDialog, Hint } from '@latch/ui'
+import type { ReservedAttachments as Reserved } from '@latch-code/protocol'
+import { Button, ConfirmDialog, Hint } from '@latch-code/ui'
 import { api, ApiError, errorMessage, newRequestId, readPending, MessageError } from '../../core/api.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../../core/i18n.ts'
 import { sizeText } from '../../hooks/useAttachments.ts'

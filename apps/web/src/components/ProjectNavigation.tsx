@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import type { WorkspaceInfo } from '@latch/protocol'
-import { ICON_STROKE, IconButton, Menu, ChevronRightGlyph, MoreGlyph, EditGlyph, PlusGlyph } from '@latch/ui'
+import type { WorkspaceInfo } from '@latch-code/protocol'
+import { ICON_STROKE, IconButton, Menu, ChevronRightGlyph, MoreGlyph, EditGlyph, PlusGlyph } from '@latch-code/ui'
 import { ProjectIcon, projectName } from '../projects.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { rowOf } from './overlays.tsx'

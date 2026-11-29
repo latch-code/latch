@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import type { TaskStateEvent } from '@latch/protocol'
+import type { TaskStateEvent } from '@latch-code/protocol'
 import { NativeReplay } from '../src/native-replay.ts'
 
 function event(revision = 1, liveText = ''): TaskStateEvent {

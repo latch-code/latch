@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, ConfirmDialog, InlineNotice } from '@latch/ui'
+import { Button, ConfirmDialog, InlineNotice } from '@latch-code/ui'
 import { errorMessage, MessageError } from '../core/api.ts'
 import { addressRows, readPolicy, removeFromPolicy, type PolicyView } from '../core/policyView.ts'
 import { NOTICE_COPY, PROVIDER_COPY } from '../core/securityCopy.ts'

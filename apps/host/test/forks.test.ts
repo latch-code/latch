@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
+import type { TaskDetail } from '@latch-code/protocol'
 import { forkSeed, FORK_CONTEXT_LIMIT, FORK_LIMITS } from '../src/forks.ts'
 import { SessionMetaStore } from '../src/session-meta.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'

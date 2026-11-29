@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ModelMessage } from '@latch/sdk'
+import type { ModelMessage } from '@latch-code/sdk'
 import { anthropicWire } from '../src/plugins/providers/anthropic-wire.ts'
 import { chatWire } from '../src/plugins/providers/chat-wire.ts'
 import { responsesWire } from '../src/plugins/providers/responses-wire.ts'

@@ -5,19 +5,19 @@ import { describe, expect, it } from 'vitest'
 import { themeColorFor } from '../src/preferences.ts'
 
 /**
- * The page's stylesheets, its own and the design system's (@latch/ui/ui.css with the element defaults and the
- * primitives), read the design tokens of @latch/ui and keep to its scales.
+ * The page's stylesheets, its own and the design system's (@latch-code/ui/ui.css with the element defaults and the
+ * primitives), read the design tokens of @latch-code/ui and keep to its scales.
  */
 const stylesDir = new URL('../src/styles/', import.meta.url)
 const files = readdirSync(stylesDir).filter(name => name.endsWith('.css'))
 const read = (url: URL | string) => readFileSync(url, 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '')
 const resolve = createRequire(import.meta.url).resolve
-const tokens = read(resolve('@latch/ui/tokens.css'))
-const uiEntry = pathToFileURL(resolve('@latch/ui/ui.css'))
+const tokens = read(resolve('@latch-code/ui/tokens.css'))
+const uiEntry = pathToFileURL(resolve('@latch-code/ui/ui.css'))
 const uiFiles = [...read(uiEntry).matchAll(/@import '\.\/([\w/-]+\.css)'/gu)].map(match => match[1])
 const sheets = new Map([
   ...files.map(name => [name, read(new URL(name, stylesDir))] as const),
-  ...uiFiles.map(name => [`@latch/ui/${name}`, read(new URL(name, uiEntry))] as const),
+  ...uiFiles.map(name => [`@latch-code/ui/${name}`, read(new URL(name, uiEntry))] as const),
 ])
 
 interface Declaration {
@@ -65,14 +65,14 @@ const literalAllowed = (item: Declaration) =>
 describe('page stylesheets', () => {
   it('imports every stylesheet into a cascade layer, with the security surfaces last', () => {
     const index = sheets.get('index.css') ?? ''
-    expect(index).toMatch(/^\s*@import '@latch\/ui\/tokens\.css';/u)
+    expect(index).toMatch(/^\s*@import '@latch-code\/ui\/tokens\.css';/u)
     const layered = [...index.matchAll(/@import '\.\/([\w-]+\.css)' layer\((\w+)\);/gu)].map(match => [match[1], match[2]])
     expect(layered.map(([name]) => name).toSorted()).toEqual(files.filter(name => name !== 'index.css').toSorted())
     expect(layered.at(-1)).toEqual(['security.css', 'security'])
     expect(index.replace(/@import [^;]+;/gu, '').trim()).toBe('')
   })
 
-  it('reads only tokens that @latch/ui defines', () => {
+  it('reads only tokens that @latch-code/ui defines', () => {
     // A primitive may also keep its own geometry in a custom property it declares (--tile-size, --track-width).
     const defined = new Set([tokens, ...sheets.values()].flatMap(text => [...text.matchAll(/(--[\w-]+)\s*:/gu)].map(match => match[1])))
     const missing = [...sheets].flatMap(([file, text]) =>

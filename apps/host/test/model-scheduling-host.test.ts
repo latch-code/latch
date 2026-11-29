@@ -3,11 +3,11 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AppError } from '@latch/sdk'
-import type { AgentRecord, AgentSettings, AppSnapshot, ProviderSettings, TaskDetail, WorkspaceInfo } from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
-import { createAcpAgentPlugin } from '@latch/harness-acp'
-import { FAKE_ACP_AGENT, startFakeModels, type FakeModels, type FakeReply, type TestDevice } from '@latch/testkit'
+import { AppError } from '@latch-code/sdk'
+import type { AgentRecord, AgentSettings, AppSnapshot, ProviderSettings, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { createAcpAgentPlugin } from '@latch-code/harness-acp'
+import { FAKE_ACP_AGENT, startFakeModels, type FakeModels, type FakeReply, type TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

@@ -12,8 +12,8 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
-import type { SimulatorInputReason } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { SimulatorInputReason } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { GrpcReader, encodeHidEvent, grpcFrame, screenPoints, type HidEvent } from './simulator-idb-wire.ts'
 
 const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/u

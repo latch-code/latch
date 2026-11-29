@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 
-import type { Handoff, HandoffReturn } from '@latch/protocol'
-import { Button, Checkbox, ICON_STROKE, IconButton, InlineNotice, StatusWord, TextAreaField, EnterGlyph, CloseGlyph } from '@latch/ui'
+import type { Handoff, HandoffReturn } from '@latch-code/protocol'
+import { Button, Checkbox, ICON_STROKE, IconButton, InlineNotice, StatusWord, TextAreaField, EnterGlyph, CloseGlyph } from '@latch-code/ui'
 import { api, newRequestId } from '../core/api.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'

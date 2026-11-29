@@ -12,8 +12,8 @@ import type {
   ToolJudgement,
   ToolKind,
   SimulatorInputTool,
-} from '@latch/protocol'
-import { simulatorInputDetail, simulatorInputTool } from '@latch/protocol'
+} from '@latch-code/protocol'
+import { simulatorInputDetail, simulatorInputTool } from '@latch-code/protocol'
 import { z } from 'zod'
 import {
   configOption,

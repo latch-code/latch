@@ -7,8 +7,8 @@ import { networkInterfaces } from 'node:os'
 import { dirname } from 'node:path'
 import { createSecureContext } from 'node:tls'
 import { chmod, lstat, readFile, unlink } from 'node:fs/promises'
-import type { ListenerClass } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { ListenerClass } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 
 export interface TlsListenerOptions {
   host: string

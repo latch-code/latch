@@ -5,8 +5,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
-import { FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch/testkit'
+import type { TaskDetail } from '@latch-code/protocol'
+import { FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {

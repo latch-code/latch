@@ -8,7 +8,7 @@ import {
   type ReviewNote,
   type TaskSummary,
   readsProjectFiles,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -26,7 +26,7 @@ import {
   LockGlyph,
   MessageGlyph,
   WarningGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { computerName, SETUP_COPY } from '../core/securityCopy.ts'
 import type { DiffLine } from '../diff.ts'

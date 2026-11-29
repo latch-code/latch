@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { ModelBudget, ModelPrices, ModelSpendReceipt, ModelSpendWrite } from '@latch/protocol'
+import type { ModelBudget, ModelPrices, ModelSpendReceipt, ModelSpendWrite } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, MessageError, newRequestId } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 

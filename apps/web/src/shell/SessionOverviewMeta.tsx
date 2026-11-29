@@ -11,7 +11,7 @@ import type {
   TaskSummary,
   WorkProposalSummary,
   WorkspaceInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Badge,
   BranchGlyph,
@@ -29,7 +29,7 @@ import {
   ShieldGlyph,
   StatusWord,
   Tooltip,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { CodeRootNotice, codeRootWorkspace } from '../components/CodeRootNotice.tsx'
 import { BranchName } from '../components/MiddleEllipsis.tsx'
 import { PlanList, planProgress } from '../components/PlanCard.tsx'

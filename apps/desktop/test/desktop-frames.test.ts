@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { appFrameCsp as hostAppFrameCsp } from '@latch/host/app-frame'
+import { appFrameCsp as hostAppFrameCsp } from '@latch-code/host/app-frame'
 import { startTestHost } from './helpers/host.ts'
 const require = createRequire(import.meta.url)
 const { isAllowedRendererDetails, isPreviewFrameUrl, isAppFrameUrl, appFrameCsp, createShellProxy } = require('../src/proxy.cjs') as {

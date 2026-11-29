@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { AgentPreset, AppSnapshot, TaskDetail } from '@latch/protocol'
+import type { AgentPreset, AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { detectPresetCommands } from '../src/server.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

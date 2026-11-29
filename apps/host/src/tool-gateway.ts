@@ -7,7 +7,7 @@ import { closeSync, constants, openSync, rmSync, writeSync } from 'node:fs'
 import { chmod, lstat, mkdir, rm, unlink } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
-import type { AgentSkillBody, ComputerCallShape, TaskSummary } from '@latch/protocol'
+import type { AgentSkillBody, ComputerCallShape, TaskSummary } from '@latch-code/protocol'
 import {
   AppError,
   type McpServerLease,
@@ -15,7 +15,7 @@ import {
   type ToolGateway,
   type ToolGatewayCallContext,
   type ToolGatewayLease,
-} from '@latch/sdk'
+} from '@latch-code/sdk'
 
 const TOKEN_PREFIX = 'lbt1.'
 /** A request line: a tool's arguments are small; anything longer ends the connection. */

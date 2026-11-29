@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeF
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { BranchReader, readGitLayout } from '../src/branch-reader.ts'
 import { listBranches, listableBranch } from '../src/branch-list.ts'
 import { BranchSwitcher, type SwitchCaller } from '../src/branch-switch.ts'

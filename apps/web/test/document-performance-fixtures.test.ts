@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { documentFixtures, performanceDocumentFixtures } from '@latch/testkit'
+import { documentFixtures, performanceDocumentFixtures } from '@latch-code/testkit'
 import { strToU8, strFromU8, zipSync, unzipSync } from 'fflate'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'

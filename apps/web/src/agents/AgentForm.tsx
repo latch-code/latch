@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { consultationScope } from '@latch/protocol'
-import type { CustomAgent, CustomAgentDetail, CustomAgentList, GeneralAgentDetail, HostCatalog } from '@latch/protocol'
+import { consultationScope } from '@latch-code/protocol'
+import type { CustomAgent, CustomAgentDetail, CustomAgentList, GeneralAgentDetail, HostCatalog } from '@latch-code/protocol'
 import {
   Button,
   Checkbox,
@@ -14,7 +14,7 @@ import {
   TextField,
   ShieldGlyph,
   TrashGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { ProjectPicker } from '../components/Pickers.tsx'
 import { harnessName } from '../composerChoice.ts'

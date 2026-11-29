@@ -1,7 +1,7 @@
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { createSocket } from 'node:dgram'
 import { isIP } from 'node:net'
-import { nodeCrypto } from '@latch/link-client'
+import { nodeCrypto } from '@latch-code/link-client'
 import {
   equal,
   gatewayHash,
@@ -12,9 +12,9 @@ import {
   sameSubnet,
   UTC_DAY,
   type NativeLanAddress,
-} from '@latch/link-wire'
-import { sha256Hex, canonicalJson } from '@latch/core/node-kit'
-import type { LocalNetworkAccess } from '@latch/protocol'
+} from '@latch-code/link-wire'
+import { sha256Hex, canonicalJson } from '@latch-code/core/node-kit'
+import type { LocalNetworkAccess } from '@latch-code/protocol'
 import type { AuditLog } from './audit.ts'
 import { base32 } from './crypto.ts'
 import type { NativeOpening } from './native.ts'

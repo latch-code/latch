@@ -1,4 +1,4 @@
-import { REGISTRATION_WORK, workDigestMeetsBits } from '@latch/link-wire'
+import { REGISTRATION_WORK, workDigestMeetsBits } from '@latch-code/link-wire'
 import type { EdgeSubtle } from './platform.ts'
 
 function salsa208(block: Uint32Array, x: Uint32Array): void {

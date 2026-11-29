@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { ConfirmDialog } from '@latch/ui'
+import { ConfirmDialog } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { answerLeave, useEditDrafts } from './editDrafts.ts'
 

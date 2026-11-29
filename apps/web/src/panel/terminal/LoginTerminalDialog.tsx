@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { TerminalSummary } from '@latch/protocol'
-import { Button, ConfirmDialog, Dialog, InlineNotice, Spinner, Tooltip } from '@latch/ui'
+import type { TerminalSummary } from '@latch-code/protocol'
+import { Button, ConfirmDialog, Dialog, InlineNotice, Spinner, Tooltip } from '@latch-code/ui'
 import { errorMessage, MessageError } from '../../core/api.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { endedText } from './model.ts'

@@ -9,8 +9,8 @@ import {
   type PluginNpmRegistrySettings,
   type PluginPackageDetail,
   type PluginPackageSummary,
-} from '@latch/protocol'
-import { Button, ConfirmDialog, InlineNotice, TextField } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, ConfirmDialog, InlineNotice, TextField } from '@latch-code/ui'
 import { ArrowLeft } from 'lucide-react'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'

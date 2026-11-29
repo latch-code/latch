@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { CornerUpLeft, FileCode2, WrapText } from 'lucide-react'
-import { Button, Icon, IconButton, InlineNotice, motionAllowed } from '@latch/ui'
+import { Button, Icon, IconButton, InlineNotice, motionAllowed } from '@latch-code/ui'
 import { DiffView } from '../components/DiffView.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useWindowWidth } from '../breakpoints.ts'

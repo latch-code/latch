@@ -7,8 +7,8 @@ import type {
   PluginBuildDiagnostic,
   PluginPackageDetail,
   PluginPackageSummary,
-} from '@latch/protocol'
-import { Button, Hint, Icon, InlineNotice, Switch, CheckGlyph, RefreshGlyph } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, Hint, Icon, InlineNotice, Switch, CheckGlyph, RefreshGlyph } from '@latch-code/ui'
 import { api, inlineError, isUncertain, newRequestId, type ApiOptions } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { handDraft } from '../core/draftHandoff.ts'

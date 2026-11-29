@@ -1,4 +1,4 @@
-import type { McpServerLease } from '@latch/sdk'
+import type { McpServerLease } from '@latch-code/sdk'
 import { COMPUTER_SHAPE_SOURCE } from './computer-call.ts'
 
 /**

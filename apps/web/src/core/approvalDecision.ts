@@ -1,4 +1,4 @@
-import { rejectionNote, type Approval, type ApprovalOption, type ApprovalOptionKind } from '@latch/protocol'
+import { rejectionNote, type Approval, type ApprovalOption, type ApprovalOptionKind } from '@latch-code/protocol'
 import { ApiError, isUncertain, newRequestId } from './api.ts'
 import type { ApprovalGate } from './permissions.ts'
 import { DECISION_COPY, safeDeviceName } from './securityCopy.ts'

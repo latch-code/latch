@@ -11,9 +11,9 @@ import type {
   CustomAgentDetail,
   MemoryProposalList,
   TaskDetail,
-} from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
+} from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { firstTurnBrief, MATERIAL_MEMORIES, privateInstructions } from '../src/custom-agents.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

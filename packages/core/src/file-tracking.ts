@@ -1,5 +1,5 @@
-import { isFileChange, type Message, type TaskDetail } from '@latch/protocol'
-import type { FileTrackingHandle, FileTrackingInput, FileTrackingResult, ProjectFolder } from '@latch/sdk'
+import { isFileChange, type Message, type TaskDetail } from '@latch-code/protocol'
+import type { FileTrackingHandle, FileTrackingInput, FileTrackingResult, ProjectFolder } from '@latch-code/sdk'
 
 type Record = { sessionId: string; runId: string; result: FileTrackingResult; handle?: FileTrackingHandle; state: 'watching' | 'settling' }
 /** Bounds the optional projection even when a third-party driver service returns malformed data. */

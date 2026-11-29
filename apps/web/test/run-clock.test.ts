@@ -2,7 +2,7 @@
 import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import type { TaskStatus, TaskSummary } from '@latch/protocol'
+import type { TaskStatus, TaskSummary } from '@latch-code/protocol'
 import { useRunClock } from '../src/hooks/useRunClock.ts'
 
 it('only starts a fallback clock for an observed run, and idle snapshots need one commit', async () => {

@@ -9,7 +9,7 @@ import {
   routeId,
   type RelayMessage,
   type RelayTransportProfile,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { solveRegistrationWork } from './registration-work.ts'
 import { nodeCrypto } from './crypto.ts'
 import { openRelay, RelayTunnel, type RelayEndpoint } from './tunnel.ts'

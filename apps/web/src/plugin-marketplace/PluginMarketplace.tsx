@@ -1,12 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch/protocol'
+import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch-code/protocol'
 import type {
   AppSnapshot,
   PluginCatalogCheckResult,
   PluginCatalogPreview,
   PluginCatalogUpdateStatus,
   PluginPackageSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Button,
   Collapse,
@@ -20,7 +20,7 @@ import {
   SearchField,
   Tabs,
   usePresence,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { ArrowRight, LibraryBig, ListChecks, Package } from 'lucide-react'
 import type { CatalogEntry } from '../../../../examples/marketplace/bundles.ts'
 import { plugins as catalog } from '../../../../examples/latch.catalog.json'

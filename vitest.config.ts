@@ -1,4 +1,4 @@
-import { latchEnv } from '@latch/host/env'
+import { latchEnv } from '@latch-code/host/env'
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
 
@@ -20,20 +20,20 @@ export default defineConfig({
       ...['link-wire', 'link-client'].map(name => ({
         extends: true as const,
         test: {
-          name: `@latch/${name}`,
+          name: `@latch-code/${name}`,
           include: [`packages/${name}/test/**/*.test.ts`],
           ...(name === 'link-client' ? { globalSetup: ['scripts/native-test-setup.ts'] } : {}),
         },
       })),
       {
         extends: true,
-        test: { name: '@latch/relay', include: ['apps/relay/test/**/*.test.ts'], globalSetup: ['scripts/native-test-setup.ts'] },
+        test: { name: '@latch-code/relay', include: ['apps/relay/test/**/*.test.ts'], globalSetup: ['scripts/native-test-setup.ts'] },
       },
-      { extends: true, test: { name: '@latch/relay-edge', include: ['apps/relay-edge/test/**/*.test.ts'] } },
+      { extends: true, test: { name: '@latch-code/relay-edge', include: ['apps/relay-edge/test/**/*.test.ts'] } },
       {
         extends: true,
         test: {
-          name: '@latch/host',
+          name: '@latch-code/host',
           include: ['apps/host/test/**/*.test.ts'],
           exclude: ['apps/host/test/native-swift.test.ts'],
           globalSetup: ['scripts/native-test-setup.ts'],
@@ -44,17 +44,17 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          name: '@latch/host-swift',
+          name: '@latch-code/host-swift',
           include: ['apps/host/test/native-swift.test.ts'],
           globalSetup: ['scripts/native-test-setup.ts', 'apps/host/test/helpers/swift-fixture-setup.ts'],
         },
       },
-      { extends: true, test: { name: '@latch/web', include: ['apps/web/test/**/*.test.ts'] } },
+      { extends: true, test: { name: '@latch-code/web', include: ['apps/web/test/**/*.test.ts'] } },
       // Builds the website once into a temporary directory and checks the output.
-      { extends: true, test: { name: '@latch/site', include: ['apps/site/test/**/*.test.ts'] } },
-      { extends: true, test: { name: '@latch/app-sdk', include: ['packages/app-sdk/test/**/*.test.ts'] } },
-      { extends: true, test: { name: '@latch/desktop', include: ['apps/desktop/test/**/*.test.ts'] } },
-      { extends: true, test: { name: '@latch/harness-acp', include: ['packages/harness-acp/test/**/*.test.ts'] } },
+      { extends: true, test: { name: '@latch-code/site', include: ['apps/site/test/**/*.test.ts'] } },
+      { extends: true, test: { name: '@latch-code/app-sdk', include: ['packages/app-sdk/test/**/*.test.ts'] } },
+      { extends: true, test: { name: '@latch-code/desktop', include: ['apps/desktop/test/**/*.test.ts'] } },
+      { extends: true, test: { name: '@latch-code/harness-acp', include: ['packages/harness-acp/test/**/*.test.ts'] } },
       // The design system's tests run in a real browser (Vitest browser mode, Playwright only as the driver): Chrome at
       // LATCH_BROWSER_PATH when it is set, as in the e2e tests, otherwise Playwright's own Chromium.
       {
@@ -64,7 +64,7 @@ export default defineConfig({
         // This direct import belongs to the UI workspace, not the repository root's dependencies.
         optimizeDeps: { entries: ['packages/ui/test/**/*.test.{ts,tsx}'], include: ['./packages/ui/node_modules/react-dom'] },
         test: {
-          name: '@latch/ui',
+          name: '@latch-code/ui',
           include: ['packages/ui/test/**/*.test.{ts,tsx}'],
           setupFiles: ['packages/ui/test/setup.ts'],
           css: true,
@@ -76,8 +76,8 @@ export default defineConfig({
               launchOptions: browserPath ? { executablePath: browserPath } : {},
             }),
             instances: [
-              { browser: 'chromium', name: '@latch/ui', exclude: TOUCH_FILES },
-              { browser: 'chromium', name: '@latch/ui-touch', include: TOUCH_FILES },
+              { browser: 'chromium', name: '@latch-code/ui', exclude: TOUCH_FILES },
+              { browser: 'chromium', name: '@latch-code/ui-touch', include: TOUCH_FILES },
             ],
             viewport: { width: 1280, height: 800 },
             screenshotFailures: false,

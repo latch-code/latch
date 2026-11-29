@@ -1,5 +1,5 @@
-import { Button, Hint, ICON_STROKE, Popover, StatusWord, LockGlyph, ShieldGlyph, WarningGlyph, OfflineGlyph } from '@latch/ui'
-import type { HarnessInfo, HostCatalog, TaskMode, TaskSummary } from '@latch/protocol'
+import { Button, Hint, ICON_STROKE, Popover, StatusWord, LockGlyph, ShieldGlyph, WarningGlyph, OfflineGlyph } from '@latch-code/ui'
+import type { HarnessInfo, HostCatalog, TaskMode, TaskSummary } from '@latch-code/protocol'
 import { routeService } from '../composer/ModelControl.tsx'
 import { draftPermission } from '../composer/permission.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'

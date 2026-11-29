@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { PluginRegistry } from '@latch/core'
-import type { HarnessPlugin } from '@latch/sdk'
+import { PluginRegistry } from '@latch-code/core'
+import type { HarnessPlugin } from '@latch-code/sdk'
 const registries: PluginRegistry[] = []
 afterEach(async () => {
   for (const registry of registries.splice(0)) await registry.close()

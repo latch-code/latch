@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import { afterEach, expect, it } from 'vitest'
-import { hex, holder, issuePass, routeKey, UTC_DAY } from '@latch/link-wire'
-import { connectRelayTunnel, createTransportCertificate, nodeCrypto, RelayControl, type RelayEndpoint } from '@latch/link-client'
+import { hex, holder, issuePass, routeKey, UTC_DAY } from '@latch-code/link-wire'
+import { connectRelayTunnel, createTransportCertificate, nodeCrypto, RelayControl, type RelayEndpoint } from '@latch-code/link-client'
 import type { FakeObjects } from './harness.ts'
 import { startTlsEdge } from './tls-edge.ts'
 

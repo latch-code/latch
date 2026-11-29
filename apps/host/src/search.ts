@@ -1,4 +1,4 @@
-import type { Message, SearchResults, TaskDetail, TaskSummary } from '@latch/protocol'
+import type { Message, SearchResults, TaskDetail, TaskSummary } from '@latch-code/protocol'
 
 interface SearchSource {
   list(): Promise<TaskSummary[]>

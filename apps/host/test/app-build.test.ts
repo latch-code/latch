@@ -6,10 +6,10 @@ import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot, PluginBuild, PluginPackageBundle, PluginPackageDetail, PluginPackageSummary } from '@latch/protocol'
-import { createPluginPackageTemplate } from '@latch/protocol'
-import { setKnownSecrets } from '@latch/core/node-kit'
-import type { TestDevice } from '@latch/testkit'
+import type { AppSnapshot, PluginBuild, PluginPackageBundle, PluginPackageDetail, PluginPackageSummary } from '@latch-code/protocol'
+import { createPluginPackageTemplate } from '@latch-code/protocol'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
+import type { TestDevice } from '@latch-code/testkit'
 import { buildPages, hostBuildTools, parseTscOutput, sandboxProfile } from '../src/app-build.ts'
 import { APP_IMPORT_LIMITS, readSessionDraft } from '../src/app-import.ts'
 import { AppBuilds } from '../src/app-builds.ts'
@@ -27,7 +27,7 @@ async function temp(prefix: string): Promise<string> {
 }
 
 const PAGE = `import { useState } from 'react'
-import { defineApp, type PageProps } from '@latch/app-sdk'
+import { defineApp, type PageProps } from '@latch-code/app-sdk'
 import './style.css'
 import logo from './logo.png'
 
@@ -170,9 +170,31 @@ describe('building a page draft with the Host tools', () => {
     const code = outcome.modules[0]!.code
     expect(code).toContain('globalThis.__latchModules["react"]')
     expect(code).toContain('globalThis.__latchModules["react/jsx-runtime"]')
-    expect(code).toContain('globalThis.__latchModules["@latch/app-sdk"]')
+    expect(code).toContain('globalThis.__latchModules["@latch-code/app-sdk"]')
     expect(code).toContain('data:image/png;base64,')
     expect(code).toMatch(/^export \{/mu)
+  })
+
+  it('still builds a page that imports the SDK by its name from before @latch-code, its own augmentation included', async () => {
+    const page = (method: string) =>
+      bundle({
+        'index.tsx': `import { defineApp, type PageProps } from '@latch/app-sdk'
+function Page({ latch }: PageProps) {
+  void latch.plugin.call('${method}')
+  return <p>old</p>
+}
+export default defineApp({ page: Page })
+`,
+        'latch-plugin.d.ts': "declare module '@latch/app-sdk' {\n  interface AppPluginMethods {\n    'status.read': true\n  }\n}\n",
+      })
+    const outcome = await buildPages(page('status.read'))
+    expect(outcome.diagnostics).toEqual([])
+    expect(outcome).toMatchObject({ status: 'ok', typeChecked: true })
+    expect(outcome.modules[0]!.code).toContain('globalThis.__latchModules["@latch/app-sdk"]')
+    // The augmentation reached the old name's declaration: a method it does not list is a type error.
+    const unknown = await buildPages(page('status.write'))
+    expect(unknown.status).toBe('failed')
+    expect(unknown.diagnostics).toEqual([expect.objectContaining({ tool: 'tsc', file: 'index.tsx', line: 3 })])
   })
 
   it('imports and builds examples/release-check with no diagnostics, as a session would hand it over', async () => {
@@ -189,7 +211,7 @@ describe('building a page draft with the Host tools', () => {
   it('reports type errors and refused imports as file:line:col diagnostics, redacted', async () => {
     const outcome = await buildPages(
       bundle({
-        'index.tsx': `import { defineApp } from '@latch/app-sdk'
+        'index.tsx': `import { defineApp } from '@latch-code/app-sdk'
 import { readFileSync } from 'node:fs'
 import lodash from 'lodash'
 const key: number = 'sk-ant-api03-${'b'.repeat(40)}'
@@ -213,7 +235,7 @@ export default defineApp({ page: () => null, migrate: () => [readFileSync, lodas
   it('ignores the draft’s own tsconfig, package.json and build configuration', async () => {
     const outcome = await buildPages(
       bundle({
-        'index.tsx': `import { defineApp } from '@latch/app-sdk'
+        'index.tsx': `import { defineApp } from '@latch-code/app-sdk'
 function loose(value) { return value }
 export default defineApp({ page: () => <div>{loose(1)}</div> })
 `,
@@ -227,7 +249,7 @@ export default defineApp({ page: () => <div>{loose(1)}</div> })
     expect(outcome.diagnostics.some(item => item.tool === 'tsc' && item.message.startsWith('TS7006'))).toBe(true)
     const relaxed = await buildPages(
       bundle({
-        'index.tsx': `import { defineApp } from '@latch/app-sdk'
+        'index.tsx': `import { defineApp } from '@latch-code/app-sdk'
 export default defineApp({ page: () => <div /> })
 `,
         'tsconfig.json': JSON.stringify({ compilerOptions: { jsxImportSource: 'preact' } }),
@@ -340,7 +362,7 @@ process.exit(1)`,
     const marker = join(folder, 'ran')
     const outcome = await buildPages(
       bundle({
-        'index.tsx': `import { defineApp } from '@latch/app-sdk'
+        'index.tsx': `import { defineApp } from '@latch-code/app-sdk'
 const run = (globalThis as any)['req' + 'uire']
 run('node:fs').writeFileSync(${JSON.stringify(marker)}, 'top level')
 run('child_process').execSync(${JSON.stringify(`touch ${marker}-child`)})
@@ -626,7 +648,7 @@ describe('the build pipeline on the Host', () => {
       {
         'latch-app.json': JSON.stringify(manifest()),
         'index.tsx':
-          "import { defineApp } from '@latch/app-sdk'\nconst x: number = 'one'\nexport default defineApp({ page: () => null })\n",
+          "import { defineApp } from '@latch-code/app-sdk'\nconst x: number = 'one'\nexport default defineApp({ page: () => null })\n",
       },
       host.workspaceRoot,
     )
@@ -661,12 +683,12 @@ describe('the build pipeline on the Host', () => {
     const cwd = (await host.host.bridge.detail(sessionId)).summary.cwd!
     const skeleton = JSON.parse(await readFile(join(cwd, 'latch-app', 'latch-app.json'), 'utf8')) as { id: string; formatVersion: number }
     expect(skeleton.formatVersion).toBe(2)
-    expect(await readFile(join(cwd, 'latch-app', 'sdk.d.ts'), 'utf8')).toContain("declare module '@latch/app-sdk'")
+    expect(await readFile(join(cwd, 'latch-app', 'sdk.d.ts'), 'utf8')).toContain("declare module '@latch-code/app-sdk'")
     expect(await readFile(join(cwd, 'latch-app', 'README.md'), 'utf8')).toContain('做 Latch 应用')
 
     await writeFile(
       join(cwd, 'latch-app', 'index.tsx'),
-      "import { defineApp } from '@latch/app-sdk'\nexport default defineApp({ page: () => <p>one</p> })\n",
+      "import { defineApp } from '@latch-code/app-sdk'\nexport default defineApp({ page: () => <p>one</p> })\n",
     )
     const draft = ((await (await importDraft(owner, sessionId)).json()) as { package: PluginPackageDetail }).package
     expect(draft.id).toBe(skeleton.id)
@@ -676,7 +698,7 @@ describe('the build pipeline on the Host', () => {
     // A turn that changes the draft: imported and built again; a failing one keeps the last good preview.
     await writeFile(
       join(cwd, 'latch-app', 'index.tsx'),
-      "import { defineApp } from '@latch/app-sdk'\nexport default defineApp({ page: () => <p>two</p> })\n",
+      "import { defineApp } from '@latch-code/app-sdk'\nexport default defineApp({ page: () => <p>two</p> })\n",
     )
     await owner.json(`tasks/${sessionId}/prompt`, { body: { prompt: '改一下', requestId: randomUUID() } })
     await idle(host, sessionId)
@@ -695,7 +717,7 @@ describe('the build pipeline on the Host', () => {
 
     await writeFile(
       join(cwd, 'latch-app', 'index.tsx'),
-      "import { defineApp } from '@latch/app-sdk'\nconst broken: number = ''\nexport default defineApp({ page: () => null })\n",
+      "import { defineApp } from '@latch-code/app-sdk'\nconst broken: number = ''\nexport default defineApp({ page: () => null })\n",
     )
     await owner.json(`tasks/${sessionId}/prompt`, { body: { prompt: '再改', requestId: randomUUID() } })
     await idle(host, sessionId)
@@ -716,7 +738,7 @@ describe('the build pipeline on the Host', () => {
     await idle(host, sessionId)
     const cwd = (await host.host.bridge.detail(sessionId)).summary.cwd!
     const page = (label: string) =>
-      `import { defineApp } from '@latch/app-sdk'\nexport default defineApp({ page: () => <p>${label}</p> })\n`
+      `import { defineApp } from '@latch-code/app-sdk'\nexport default defineApp({ page: () => <p>${label}</p> })\n`
     await writeFile(join(cwd, 'latch-app', 'index.tsx'), page('one'))
     const draft = ((await (await importDraft(owner, sessionId)).json()) as { package: PluginPackageDetail }).package
     await owner.json(`plugin-packages/${draft.id}/dev`, { body: { requestId: randomUUID(), dev: true } })

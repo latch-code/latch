@@ -1,4 +1,4 @@
-import { PathGeneration } from '@latch/link-wire'
+import { PathGeneration } from '@latch-code/link-wire'
 
 export interface LinkConnection {
   close(): void

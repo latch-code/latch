@@ -7,7 +7,7 @@ import type {
   OutputsCleanupResult,
   SessionOutputFile,
   SessionOutputsList,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Button,
   Checkbox,
@@ -26,7 +26,7 @@ import {
   SegmentedControl,
   Tooltip,
   type IconComponent,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { api, errorMessage, newRequestId } from '../../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'

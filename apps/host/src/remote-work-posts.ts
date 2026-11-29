@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import { CUSTOM_AGENT_ID, looksSecret, type WorkPostRemote } from '@latch/protocol'
-import { redactKnownSecrets } from '@latch/core/node-kit'
-import { AppError } from '@latch/sdk'
+import { CUSTOM_AGENT_ID, looksSecret, type WorkPostRemote } from '@latch-code/protocol'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { AppError } from '@latch-code/sdk'
 
 const agentId = z.string().regex(CUSTOM_AGENT_ID)
 export const remoteWorkTarget = z.strictObject({ customAgentId: agentId, hostId: z.string().regex(/^[a-z2-7]{52}$/u), agentId })

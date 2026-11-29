@@ -10,8 +10,8 @@ import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import { afterEach, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import type { Device, EnrollmentView, InvitationView } from '@latch/protocol'
-import { enrollSigningText, testDeviceKey, makeTestTls } from '@latch/testkit'
+import type { Device, EnrollmentView, InvitationView } from '@latch-code/protocol'
+import { enrollSigningText, testDeviceKey, makeTestTls } from '@latch-code/testkit'
 import { verifyAuditFile } from '../src/audit.ts'
 import { BACKUP_EXCLUSION_ATTRIBUTE, BACKUP_EXCLUSION_VALUE } from '../src/backup.ts'
 import { bootTime, readHostState, unixRequest, verifyHostState, writeHostState } from '../src/host-state.ts'
@@ -286,13 +286,15 @@ describe('Host process', () => {
     expect(failure).toMatchObject({ code: 1, stdout: '', stderr: '端口无效\n' })
   }, 60_000)
 
-  it('fails a Host bundle that reaches test code: @latch/testkit by name, or a file under packages/testkit/ or tests/', async () => {
+  it('fails a Host bundle that reaches test code: @latch-code/testkit by name, or a file under packages/testkit/ or tests/', async () => {
     const options = await hostBundleOptions()
     const bundle = (contents: string) =>
       build({ ...options, stdin: { contents, resolveDir: process.cwd(), loader: 'ts' }, write: false, logLevel: 'silent' })
     // The guard refuses only test code: a production module still bundles with the same options.
     await expect(bundle("export { buildPreview } from './apps/host/src/presence.ts'")).resolves.toMatchObject({ errors: [] })
-    await expect(bundle("export * from '@latch/testkit'")).rejects.toThrow('导入了 @latch/testkit：@latch/testkit 只供测试使用')
+    await expect(bundle("export * from '@latch-code/testkit'")).rejects.toThrow(
+      '导入了 @latch-code/testkit：@latch-code/testkit 只供测试使用',
+    )
     await expect(bundle("export * from './packages/testkit/src/presence.ts'")).rejects.toThrow(
       'packages/testkit/src/presence.ts 是测试代码，不能进入 Host 构建',
     )

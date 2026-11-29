@@ -1,6 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Cpu } from 'lucide-react'
-import { createPluginPackageTemplate, type PluginPackageBundle, type PluginPackageDetail, type PluginPackageSummary } from '@latch/protocol'
+import {
+  createPluginPackageTemplate,
+  type PluginPackageBundle,
+  type PluginPackageDetail,
+  type PluginPackageSummary,
+} from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -19,7 +24,7 @@ import {
   LockGlyph,
   DevicesGlyph,
   ShieldGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, inlineError, isUncertain, newRequestId, type ApiOptions, MessageError } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'

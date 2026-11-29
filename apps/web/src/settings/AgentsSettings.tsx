@@ -10,7 +10,7 @@ import {
   type HarnessInfo,
   type HarnessOfferInfo,
   type HarnessOffersResponse,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
 import { deviceAccess, type DeviceAccess } from '../core/permissions.ts'
 import { computerName, RUNS_AS_YOU_COPY, SETUP_COPY } from '../core/securityCopy.ts'
@@ -50,7 +50,7 @@ import {
   RefreshGlyph,
   ShieldGlyph,
   CloseGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { IconTile, Loading, MiddleEllipsis, NavRow, NoteLine, ObjectRow, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'

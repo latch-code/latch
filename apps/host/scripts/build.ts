@@ -12,7 +12,7 @@ import { buildSimulatorHelper } from './build-simulator.ts'
 // Entry points and dist/ are paths in the repository root whatever the working directory: package.json's exports and
 // the start:built and desktop scripts find the bundles there.
 await mkdir(join(REPOSITORY_ROOT, 'dist'), { recursive: true })
-// Host entry points only. hostBundleOptions() fails the build if any of them reaches test code (@latch/testkit, with
+// Host entry points only. hostBundleOptions() fails the build if any of them reaches test code (@latch-code/testkit, with
 // the test presence backend, tests/, or a project's test/ directory).
 await build({
   ...(await hostBundleOptions()),

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Collapse, MOTION, usePresence } from '@latch/ui'
+import { Collapse, MOTION, usePresence } from '@latch-code/ui'
 
 /**
  * A notice at the top of the conversation. When its condition changes while the page watches, it opens and closes like

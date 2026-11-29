@@ -1,5 +1,5 @@
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
-import type { GitPrFollow, GitPrState } from '@latch/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import type { GitPrFollow, GitPrState } from '@latch-code/protocol'
 import type { StoredPrFollow } from './session-meta.ts'
 
 export function publicFollow(value: StoredPrFollow | undefined): GitPrFollow | undefined {

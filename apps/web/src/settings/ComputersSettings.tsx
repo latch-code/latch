@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { Button, Hint, InlineNotice, StatusWord, LaptopGlyph } from '@latch/ui'
+import { Button, Hint, InlineNotice, StatusWord, LaptopGlyph } from '@latch-code/ui'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { describeFailure } from '../core/securityCopy.ts'
 import { computerState } from '../core/computers.ts'

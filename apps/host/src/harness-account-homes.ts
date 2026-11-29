@@ -6,8 +6,8 @@
 import { createHmac } from 'node:crypto'
 import { lstat, mkdir, readdir, rmdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { AppError } from '@latch/sdk'
-import type { AccountHomeIds } from '@latch/protocol'
+import { AppError } from '@latch-code/sdk'
+import type { AccountHomeIds } from '@latch-code/protocol'
 import type { HomeHelper, HomeHelperRequest } from './agent-folders.ts'
 import { canonicalPathSpelling } from './paths.ts'
 

@@ -5,16 +5,16 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { PluginPackageDetail } from '@latch/protocol'
-import { writeHostState } from '@latch/host/host-state'
-import { desktopShellEnvironment } from '@latch/host/desktop-host'
-import { latchEnv } from '@latch/host/env'
+import type { PluginPackageDetail } from '@latch-code/protocol'
+import { writeHostState } from '@latch-code/host/host-state'
+import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
+import { latchEnv } from '@latch-code/host/env'
 import { startTestHost } from './helpers/host.ts'
 
 /** A prebuilt page that asks for what the frame must never get, and writes what happened. */
 const PAGE = String.raw`
 const { createElement: h, useEffect, useState } = globalThis.__latchModules.react
-const { defineApp } = globalThis.__latchModules['@latch/app-sdk']
+const { defineApp } = globalThis.__latchModules['@latch-code/app-sdk']
 const attempt = async (name, run) => {
   try {
     const value = await run()

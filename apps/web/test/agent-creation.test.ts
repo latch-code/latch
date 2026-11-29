@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CustomAgentCreate } from '@latch/protocol'
+import type { CustomAgentCreate } from '@latch-code/protocol'
 import { AgentCreation, forgetAgentCreations, forgetPrivateAgentCreation } from '../src/core/agentCreation.ts'
 
 afterEach(() => vi.unstubAllGlobals())

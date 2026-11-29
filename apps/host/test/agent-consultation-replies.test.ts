@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentMention } from '@latch/protocol'
+import type { AgentMention } from '@latch-code/protocol'
 import { ConsultationReplies } from '../src/agent-consultations.ts'
 
 const sent: AgentMention = {

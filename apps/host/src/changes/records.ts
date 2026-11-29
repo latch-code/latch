@@ -6,9 +6,9 @@
 import { chmod, lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
-import type { NotRestoredFile } from '@latch/protocol'
+import { AppError } from '@latch-code/sdk'
+import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
+import type { NotRestoredFile } from '@latch-code/protocol'
 import { RUN_ID } from '../session-meta.ts'
 
 export const SNAPSHOTS_DIR = 'snapshots'

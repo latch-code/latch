@@ -1,4 +1,4 @@
-import type { HarnessPlugin } from '@latch/sdk'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { chatWire } from '../chat-wire.ts'
 import { createServicePlugin, type ServiceConfig } from '../service.ts'
 

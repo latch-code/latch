@@ -27,7 +27,7 @@ import {
   ChevronLeftGlyph,
   SearchGlyph,
   StatusPill,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { PhoneTabBar } from './PhoneTabBar.tsx'
 import { PhoneReview } from '../phone-review/PhoneReview.tsx'
@@ -62,7 +62,7 @@ import { BoardSurface } from '../board/BoardSurface.tsx'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
 import { backdropLevel } from '../preferences.ts'
-import type { AppSnapshot } from '@latch/protocol'
+import type { AppSnapshot } from '@latch-code/protocol'
 import type { useHarness } from '../core/useHarness.ts'
 import { canEditPluginPackages } from '../settings/pluginAssets.ts'
 

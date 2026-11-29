@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { writeFileAtomic } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
 
 const path = z
   .string()

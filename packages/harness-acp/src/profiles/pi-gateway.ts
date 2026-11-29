@@ -1,6 +1,6 @@
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import type { GatewayPlace, GatewayLaunch } from './types.ts'
-import type { ModelRoute } from '@latch/sdk'
+import type { ModelRoute } from '@latch-code/sdk'
 
 const CONTEXT = 'PI_GATEWAY_CONTEXT_TOKENS'
 const OUTPUT = 'PI_GATEWAY_OUTPUT_TOKENS'

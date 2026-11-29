@@ -19,7 +19,7 @@ import {
   routeKey,
   UTC_DAY,
   type RelayMessage,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import {
   acceptNative,
   connectNative,
@@ -28,7 +28,7 @@ import {
   nodeCrypto,
   registerRelay,
   RelayControl,
-} from '@latch/link-client'
+} from '@latch-code/link-client'
 import { RelayCore, type RelayPeer } from '../src/core.ts'
 import { addressPrefix, startRelay } from '../src/server.ts'
 

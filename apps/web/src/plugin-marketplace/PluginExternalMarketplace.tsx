@@ -5,8 +5,8 @@ import type {
   PluginExternalPreview,
   PluginExternalStage,
   PluginPackageDetail,
-} from '@latch/protocol'
-import { Button, InlineNotice } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, InlineNotice } from '@latch-code/ui'
 import { ArrowLeft } from 'lucide-react'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'

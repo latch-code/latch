@@ -6,7 +6,7 @@ import {
   type ReviewNote,
   type ReviewNoteSide,
   type ReviewNoteStatus,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type { DiffLine } from '../../diff.ts'
 import { defineCopy } from '../../core/i18n.ts'
 

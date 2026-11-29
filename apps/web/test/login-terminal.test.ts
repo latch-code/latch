@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { HARNESS_LOGIN_SESSION, type HarnessLogin, type TerminalSummary } from '@latch/protocol'
+import { HARNESS_LOGIN_SESSION, type HarnessLogin, type TerminalSummary } from '@latch-code/protocol'
 import { HarnessLoginSteps, loginRunWord } from '../src/components/HarnessLogin.tsx'
 import { ApiError } from '../src/core/api.ts'
 import { LoginRuns, loginRunState, loginSurface, type LoginSurface } from '../src/panel/terminal/loginRuns.ts'

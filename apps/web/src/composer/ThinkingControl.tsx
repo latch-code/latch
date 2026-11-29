@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { HarnessInfo } from '@latch/protocol'
-import { Button, InlineNotice, useLayerClose } from '@latch/ui'
+import type { HarnessInfo } from '@latch-code/protocol'
+import { Button, InlineNotice, useLayerClose } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { readModelOnSelect } from './harnessCatalogue.tsx'
 import type { SessionConfigFeedback } from './modelReasoning.ts'

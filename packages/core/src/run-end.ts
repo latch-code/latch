@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import type { Message, RunEnd, UnknownResult } from '@latch/protocol'
+import type { Message, RunEnd, UnknownResult } from '@latch-code/protocol'
 
 /** An error code as a failure note keeps it: what a client may match on, never words or a value. */
 export const ERROR_CODE = /^[a-z0-9][a-z0-9-]{0,63}$/u

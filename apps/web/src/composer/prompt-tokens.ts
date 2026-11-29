@@ -1,7 +1,7 @@
 import { Text } from '@codemirror/state'
 import { readReferenceExcerpts } from './referenceExcerpts.ts'
 import type { ReactNode } from 'react'
-import type { FileMention, SessionCommand, SessionSkill } from '@latch/protocol'
+import type { FileMention, SessionCommand, SessionSkill } from '@latch-code/protocol'
 import { replyQuotes } from '../conversation/replyQuote.ts'
 import { mentionRanges } from '../fileMentions.ts'
 

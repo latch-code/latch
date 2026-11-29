@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import { FAKE_PI_AGENT } from '@latch/testkit'
-import type { TaskDetail } from '@latch/protocol'
+import { FAKE_PI_AGENT } from '@latch-code/testkit'
+import type { TaskDetail } from '@latch-code/protocol'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []

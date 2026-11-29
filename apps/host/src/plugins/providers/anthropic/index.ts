@@ -1,4 +1,4 @@
-import type { HarnessPlugin } from '@latch/sdk'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { anthropicWire } from '../anthropic-wire.ts'
 import { createServicePlugin, type ServiceConfig } from '../service.ts'
 

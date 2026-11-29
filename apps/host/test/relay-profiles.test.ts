@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import * as files from '@latch/core/node-kit'
+import * as files from '@latch-code/core/node-kit'
 import { bookRelays, RelayProfiles } from '../src/relay/profiles.ts'
 
 const folders: string[] = []

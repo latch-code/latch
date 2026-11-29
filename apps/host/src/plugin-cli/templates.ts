@@ -198,7 +198,7 @@ export default defineHostModule({
 `,
       'src/settings.tsx': `${PAGE_TYPES}
 import { useEffect, useState } from 'react'
-import { AppBridgeError, defineApp, type AppPluginSettings, type PageProps } from '@latch/app-sdk'
+import { AppBridgeError, defineApp, type AppPluginSettings, type PageProps } from '@latch-code/app-sdk'
 
 const STYLES = [
   { value: 'short', label: '简短' },
@@ -450,7 +450,7 @@ export default defineHostModule({
 `,
       'src/settings.tsx': `${PAGE_TYPES}
 import { useEffect, useState } from 'react'
-import { AppBridgeError, defineApp, type AppPluginStatus, type PageProps } from '@latch/app-sdk'
+import { AppBridgeError, defineApp, type AppPluginStatus, type PageProps } from '@latch-code/app-sdk'
 
 /** The \`id\` of the \`harnesses\` entry in latch-plugin.json. */
 const HARNESS = 'example'

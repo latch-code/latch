@@ -1,6 +1,6 @@
 import { useContext, useState } from 'react'
-import type { AppSnapshot } from '@latch/protocol'
-import { Button, CodeGlyph, InlineNotice, Menu, SegmentedControl, SelectButton, SwitchRow, UI_COPY } from '@latch/ui'
+import type { AppSnapshot } from '@latch-code/protocol'
+import { Button, CodeGlyph, InlineNotice, Menu, SegmentedControl, SelectButton, SwitchRow, UI_COPY } from '@latch-code/ui'
 import { useViewport } from '../breakpoints.ts'
 import { CustomizationActionsContext } from '../core/customization.ts'
 import { defineCopy, type LocalePreference } from '../core/i18n.ts'

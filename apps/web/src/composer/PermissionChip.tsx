@@ -1,5 +1,5 @@
-import type { SessionConfigOption } from '@latch/protocol'
-import { ICON_STROKE, Popover, Tooltip, ChevronDownGlyph } from '@latch/ui'
+import type { SessionConfigOption } from '@latch-code/protocol'
+import { ICON_STROKE, Popover, Tooltip, ChevronDownGlyph } from '@latch-code/ui'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { MODE_ICONS, PermissionPanel } from './PermissionList.tsx'
 import { permissionTip, type PermissionView } from './permission.ts'

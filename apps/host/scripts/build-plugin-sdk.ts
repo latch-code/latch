@@ -18,10 +18,10 @@ const run = promisify(execFile)
 const ENTRY = 'types/sdk/src/author.d.ts'
 const TESTING_TYPES = 'types/sdk/src/testing.d.ts'
 const NODE_TYPES = 'types/sdk/src/node/index.d.ts'
-/** What `/// <reference types="@latch/plugin-sdk/page" />` finds; at the root, where every resolution mode looks. */
+/** What `/// <reference types="@latch-code/plugin-sdk/page" />` finds; at the root, where every resolution mode looks. */
 export const PAGE_TYPES = 'page.d.ts'
 /** An import of a workspace package; comments may still name one. */
-export const WORKSPACE_IMPORT: RegExp = /(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"]@latch\//u
+export const WORKSPACE_IMPORT: RegExp = /(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"]@latch-code\//u
 /** The specifiers a bundle imports, statically or dynamically, or requires. */
 const SPECIFIERS = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"]([^'"]+)['"]/gu
 export const importsOf = (code: string): string[] => [...code.matchAll(SPECIFIERS)].map(match => match[1]!)
@@ -70,7 +70,9 @@ async function declarations(out: string): Promise<void> {
     const source = await readFile(file, 'utf8')
     let target = relative(dirname(file), protocol).split(sep).join('/')
     if (!target.startsWith('.')) target = `./${target}`
-    const rewritten = source.replaceAll(`'@latch/protocol/types'`, `'${target}'`).replace(/(['"])(\.{1,2}\/[^'"]*)\.ts\1/gu, '$1$2.js$1')
+    const rewritten = source
+      .replaceAll(`'@latch-code/protocol/types'`, `'${target}'`)
+      .replace(/(['"])(\.{1,2}\/[^'"]*)\.ts\1/gu, '$1$2.js$1')
     if (WORKSPACE_IMPORT.test(rewritten)) throw new Error(`${relative(out, file)} 仍然引用 workspace 包`)
     if (/(['"])\.{1,2}\/[^'"]*\.ts\1/u.test(rewritten)) throw new Error(`${relative(out, file)} 仍然有 .ts 导入`)
     // A project type-checks the SDK without @types/node, so no declaration names one of Node's modules.
@@ -143,7 +145,7 @@ export default defineHostModule({
 | Import | What |
 | --- | --- |
 | \`${PLUGIN_SDK_PACKAGE}\` | The author types (\`PluginContext\`, \`ToolDefinition\`, \`ModelProvider\`, \`PluginMethodDefinition\`, \`HarnessDriver\`, panels…) and \`defineHostModule\`, \`definePlugin\` |
-| \`${PLUGIN_SDK_PACKAGE}/page\` | Declarations only: \`@latch/app-sdk\` as a plugin page sees it, and the \`.css\`, \`.png\`, \`.webp\` imports. Add \`/// <reference types="${PLUGIN_SDK_PACKAGE}/page" />\` to a page and install \`@types/react\` |
+| \`${PLUGIN_SDK_PACKAGE}/page\` | Declarations only: \`@latch-code/app-sdk\` as a plugin page sees it, and the \`.css\`, \`.png\`, \`.webp\` imports. Add \`/// <reference types="${PLUGIN_SDK_PACKAGE}/page" />\` to a page and install \`@types/react\` |
 | \`${PLUGIN_SDK_PACKAGE}/testing\` | \`createTestContext({ settings, secrets, config })\`: a \`PluginContext\` that records every registration, \`call(name, input, { local, timeoutMs })\` that runs a method as the Host does, \`dispose()\` |
 | \`${PLUGIN_SDK_PACKAGE}/node\` | Node only, bundled into your module: \`findCommand\`, \`runCommand\`, \`startLoopbackRelay\`, \`serveHealth\` |
 

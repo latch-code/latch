@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { ModelFailureClass } from '@latch/protocol'
-import type { ModelDelta, ModelProvider } from '@latch/sdk'
+import type { ModelFailureClass } from '@latch-code/protocol'
+import type { ModelDelta, ModelProvider } from '@latch-code/sdk'
 import { ModelScheduler, type SchedulerClock } from '../src/model-scheduler.ts'
 import { ProviderError } from '../src/plugins/providers/http.ts'
 import { scheduledProvider, scheduledRequest } from '../src/scheduled-provider.ts'

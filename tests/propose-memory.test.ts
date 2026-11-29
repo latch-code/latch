@@ -2,9 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { RiskLevel } from '@latch/protocol'
-import type { Bridge, MemoryProposalInput, ModelProvider, ScheduleProposalInput, ToolDefinition } from '@latch/sdk'
-import { createRuntime, PROPOSE_MEMORY_TOOL, PROPOSE_SCHEDULE_TOOL, SESSION_PROPOSAL_LIMIT } from '@latch/core'
+import type { RiskLevel } from '@latch-code/protocol'
+import type { Bridge, MemoryProposalInput, ModelProvider, ScheduleProposalInput, ToolDefinition } from '@latch-code/sdk'
+import { createRuntime, PROPOSE_MEMORY_TOOL, PROPOSE_SCHEDULE_TOOL, SESSION_PROPOSAL_LIMIT } from '@latch-code/core'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {

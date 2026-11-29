@@ -6,8 +6,8 @@ import {
   type ReviewNoteList,
   type ReviewNoteSendResult,
   readsProjectFiles,
-} from '@latch/protocol'
-import { AppError, type ProjectFolder } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import { z } from 'zod'
 import { json, jsonBody, KIB, safeDecode } from '../http-util.ts'
 import {

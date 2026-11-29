@@ -1,4 +1,4 @@
-import { isFileMention } from '@latch/protocol'
+import { isFileMention } from '@latch-code/protocol'
 import { defineCopy, formatList, plural } from '../core/i18n.ts'
 
 /** What the Host answers for `POST …/files/grep` (apps/host/src/files/grep.ts), checked before it is shown. */

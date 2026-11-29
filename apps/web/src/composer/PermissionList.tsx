@@ -12,7 +12,7 @@ import {
   Square,
   Triangle,
 } from 'lucide-react'
-import { ModeStrip, useLayerClose, EyeGlyph, ShieldGlyph, ShieldAlertGlyph } from '@latch/ui'
+import { ModeStrip, useLayerClose, EyeGlyph, ShieldGlyph, ShieldAlertGlyph } from '@latch-code/ui'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import { controlKeyCaps } from './modelReasoning.ts'

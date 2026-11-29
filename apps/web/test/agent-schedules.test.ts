@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { promptTitle, type Automation, type AutomationRun } from '@latch/protocol'
+import { promptTitle, type Automation, type AutomationRun } from '@latch-code/protocol'
 import { ApiError } from '../src/core/api.ts'
 import { writeOutcome } from '../src/agents/model.ts'
 import {

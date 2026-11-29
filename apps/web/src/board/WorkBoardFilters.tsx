@@ -1,5 +1,5 @@
-import { escapeSecurityText } from '@latch/protocol'
-import { Button, Checkbox, CloseGlyph, Icon, Popover } from '@latch/ui'
+import { escapeSecurityText } from '@latch-code/protocol'
+import { Button, Checkbox, CloseGlyph, Icon, Popover } from '@latch-code/ui'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { NO_FILTERS, type BoardFilters, type FilterKey, type FilterOption } from './model.ts'
 

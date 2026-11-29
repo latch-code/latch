@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot, TaskDetail } from '@latch/protocol'
-import type { HarnessPlugin, ModelProvider } from '@latch/sdk'
-import type { TestDevice } from '@latch/testkit'
+import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
+import type { TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

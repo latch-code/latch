@@ -1,4 +1,4 @@
-import { escapeSecurityText, looksSecret } from '@latch/protocol'
+import { escapeSecurityText, looksSecret } from '@latch-code/protocol'
 
 /** UTF-16 ranges of explicit web addresses in plain prose, preserving the spelling the person typed. */
 export function webLinks(text: string): Array<{ start: number; end: number }> {

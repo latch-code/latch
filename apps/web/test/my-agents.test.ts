@@ -1,6 +1,6 @@
-import { testHarness } from '@latch/testkit'
+import { testHarness } from '@latch-code/testkit'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CustomAgentDetail, CustomAgentSummary, HostCatalog, TaskSummary } from '@latch/protocol'
+import type { CustomAgentDetail, CustomAgentSummary, HostCatalog, TaskSummary } from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError, readPending, submissionRequest, writePending } from '../src/core/api.ts'
 import {
   agentEntries,

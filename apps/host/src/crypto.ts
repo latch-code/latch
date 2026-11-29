@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify, type KeyObject } from 'node:crypto'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 
 /** RFC 4648 base32 alphabet, lowercase, used without padding. */
 export const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567'

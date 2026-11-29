@@ -1,4 +1,4 @@
-import { AGENT_PRESETS, type AgentPreset } from '@latch/protocol'
+import { AGENT_PRESETS, type AgentPreset } from '@latch-code/protocol'
 import { currentLocale } from './i18n.ts'
 
 const ENGLISH: Readonly<

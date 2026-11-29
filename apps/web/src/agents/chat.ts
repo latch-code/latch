@@ -5,7 +5,7 @@ import {
   type ModelRef,
   type TaskMode,
   type TaskSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type { PendingSubmission } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { rowStatus } from '../sessions.ts'

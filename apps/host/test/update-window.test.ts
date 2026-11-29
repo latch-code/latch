@@ -5,8 +5,8 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HarnessPlugin, ModelProvider } from '@latch/sdk'
-import type { TestDevice } from '@latch/testkit'
+import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
+import type { TestDevice } from '@latch-code/testkit'
 import {
   HeldPlugins,
   HOST_PROTOCOL,

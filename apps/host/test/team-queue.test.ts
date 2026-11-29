@@ -13,9 +13,9 @@ import {
   type TeamSummary,
   type WorkProposalSummary,
   type WorkspaceInfo,
-} from '@latch/protocol'
-import type { TestDevice } from '@latch/testkit'
-import { AppError, type HarnessPlugin } from '@latch/sdk'
+} from '@latch-code/protocol'
+import type { TestDevice } from '@latch-code/testkit'
+import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import { RESTARTED_QUEUED } from '../src/routes/team-queue.ts'
 import { checkedAfter, predecessorHandoff, queuedPlan, teamMemberBrief, waitState, type TeamRecord } from '../src/teams.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'

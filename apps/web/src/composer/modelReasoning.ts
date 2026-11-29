@@ -1,4 +1,4 @@
-import type { ModelRef, ProviderKind, SessionConfigOption } from '@latch/protocol'
+import type { ModelRef, ProviderKind, SessionConfigOption } from '@latch-code/protocol'
 import type { Brief } from '../core/securityCopy.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { ConfigUnknownState } from './Composer.tsx'

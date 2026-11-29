@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { FILE_EDIT_LIMIT, isFileMetadata, type FileMetadata } from '@latch/protocol'
+import { FILE_EDIT_LIMIT, isFileMetadata, type FileMetadata } from '@latch-code/protocol'
 import { FileEditor } from '../src/preview/FileEditor.tsx'
 import { decodeEditable, editHash, mixedLineEndings } from '../src/preview/editText.ts'
 import { needsRecheck, notePersonEdit } from '../src/preview/personEdits.ts'

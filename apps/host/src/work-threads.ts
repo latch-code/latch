@@ -1,9 +1,9 @@
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { WORK_THREAD_LIMITS, type Message, type TaskDetail, type WorkPostReply, type WorkPostTurn } from '@latch/protocol'
-import { writeFileAtomic } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { WORK_THREAD_LIMITS, type Message, type TaskDetail, type WorkPostReply, type WorkPostTurn } from '@latch-code/protocol'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { remoteWorkReceipt } from './remote-work-posts.ts'
 
 export const WORK_THREADS_DIR = join('work', 'threads')

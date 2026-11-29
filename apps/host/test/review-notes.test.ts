@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import {
   locateNote,
   noteLinesLabel,
@@ -13,8 +13,8 @@ import {
   type ReviewNoteList,
   type ReviewNoteSendResult,
   type TaskDetail,
-} from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { ReviewNotes } from '../src/review-notes.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

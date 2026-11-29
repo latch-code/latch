@@ -17,9 +17,9 @@ import type {
   PluginServiceLogs,
   PluginServiceState,
   PluginServiceView,
-} from '@latch/protocol'
-import { AppError, type PluginContext, type PluginSettings } from '@latch/sdk'
-import { redactKnownSecrets, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError, type PluginContext, type PluginSettings } from '@latch-code/sdk'
+import { redactKnownSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import type { AuditActor } from './audit.ts'
 import { signal } from './git-delivery.ts'
 import { serverEnvironment } from './mcp.ts'

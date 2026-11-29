@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import type { TurnChanges } from '@latch/protocol'
+import type { TurnChanges } from '@latch-code/protocol'
 import { sameData, type Turn } from '../conversation.ts'
 import { api } from '../core/api.ts'
 import { matchTurnChanges } from './turnChanges.ts'

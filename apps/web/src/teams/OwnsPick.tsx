@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react'
-import { TEAM_LIMITS, type FileContext } from '@latch/protocol'
-import { Button, CloseGlyph, FolderGlyph, IconButton, Popover, SuggestPanel, type SuggestItem } from '@latch/ui'
+import { TEAM_LIMITS, type FileContext } from '@latch-code/protocol'
+import { Button, CloseGlyph, FolderGlyph, IconButton, Popover, SuggestPanel, type SuggestItem } from '@latch-code/ui'
 import { FileTypeIcon } from '../components/FileTypeIcon.tsx'
 import { useMentionFileSearch } from '../hooks/useMentionFileSearch.ts'
 import { TEAM_COPY } from './copy.ts'

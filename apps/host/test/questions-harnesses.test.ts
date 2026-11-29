@@ -3,8 +3,8 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
-import { FAKE_CODEX_APP_SERVER, FAKE_PI_AGENT } from '@latch/testkit'
+import type { TaskDetail } from '@latch-code/protocol'
+import { FAKE_CODEX_APP_SERVER, FAKE_PI_AGENT } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

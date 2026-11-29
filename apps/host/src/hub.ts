@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { withHarnessPromptSource } from '@latch/harness-acp'
-import { pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch/protocol'
+import { withHarnessPromptSource } from '@latch-code/harness-acp'
+import { pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
 import type {
   Approval,
@@ -23,7 +23,7 @@ import type {
   RunLive,
   TaskSummary,
   TeamMembership,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   AppError,
   type HarnessDriver,
@@ -43,7 +43,7 @@ import {
   type SetConfigOptions,
   type SteerOptions,
   type SteerOutcome,
-} from '@latch/sdk'
+} from '@latch-code/sdk'
 import { notSentConfig } from './config-requests.ts'
 import { harnessFacts, trustOf, type HarnessKind, type HarnessTrust } from './harness-trust.ts'
 import { RUN_ID, SessionMetaStore, type ImportedMeta, type PageOrigin, type SessionReceipts, type StoredPrFollow } from './session-meta.ts'

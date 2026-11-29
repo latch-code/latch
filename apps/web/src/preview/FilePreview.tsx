@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { GitCompare, MessageSquareQuote } from 'lucide-react'
-import { isFileMetadata, type FileMetadata, type FileMention } from '@latch/protocol'
+import { isFileMetadata, type FileMetadata, type FileMention } from '@latch-code/protocol'
 import {
   Button,
   IconButton,
@@ -18,7 +18,7 @@ import {
   FolderOpenGlyph,
   EditGlyph,
   RefreshGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, ApiError, errorMessage, fileBytes, MessageError } from '../core/api.ts'
 import { currentShell, revealLabel, shellFiles } from '../core/shell.ts'
 import { editorLabel, openInEditor, useEditors } from '../components/OpenInEditor.tsx'

@@ -9,10 +9,10 @@ import {
   type HarnessCommandCatalogue,
   type TaskDetail,
   type WorkspaceInfo,
-} from '@latch/protocol'
-import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch/testkit'
-import { createRuntime } from '@latch/core'
-import type { Bridge, CreateTaskInput, HarnessPlugin } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch-code/testkit'
+import { createRuntime } from '@latch-code/core'
+import type { Bridge, CreateTaskInput, HarnessPlugin } from '@latch-code/sdk'
 import { startTestHost } from './helpers/host.ts'
 import { HarnessHub } from '../src/hub.ts'
 

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { CUSTOM_AGENT_ID, GENERAL_AGENT_ID, type AgentMention, type TaskSummary, type consultationScope } from '@latch/protocol'
+import { AppError } from '@latch-code/sdk'
+import { CUSTOM_AGENT_ID, GENERAL_AGENT_ID, type AgentMention, type TaskSummary, type consultationScope } from '@latch-code/protocol'
 import type { ConsultationChange } from './custom-agents.ts'
 import type { DeviceCaller } from './routes/registry.ts'
 

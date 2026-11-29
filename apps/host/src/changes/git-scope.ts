@@ -3,13 +3,13 @@
 import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import { join } from 'node:path'
-import { isFileMention } from '@latch/protocol'
+import { isFileMention } from '@latch-code/protocol'
 import { readGitLayout, type GitLayout } from '../branch-reader.ts'
 import { isIgnoredPath } from '../files/ignore.ts'
 import type { FileRoot } from '../files/resolve.ts'
 import { GitError, blobId, gitOperation, type GitReader, type IndexListing, type TreeEntry } from './git.ts'
 import type { Pair, Side, WorkSide } from './sides.ts'
-import type { ChangeUnavailable, GitConflict } from '@latch/protocol'
+import type { ChangeUnavailable, GitConflict } from '@latch-code/protocol'
 import { signature } from './walk.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0

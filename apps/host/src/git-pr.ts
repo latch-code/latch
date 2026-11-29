@@ -2,7 +2,7 @@
 // tab shows. Nothing here runs a program; `git-delivery.ts` runs `gh` as you and hands its output here. Everything a
 // person may read is stripped of control sequences and redacted first.
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import type {
   GitCheck,
   GitCheckState,
@@ -13,8 +13,8 @@ import type {
   GitPullRequest,
   GitReviewDecision,
   GitReviewState,
-} from '@latch/protocol'
-import { redactKnownSecrets } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 
 /** A failed job's log: at most this many of its last lines, and this many bytes. */
 export const LOG_LINES = 200

@@ -2,7 +2,7 @@ import { mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { PluginRegistry } from '@latch/core'
+import { PluginRegistry } from '@latch-code/core'
 import { devPlugin, watchPluginPackage } from '../src/plugin-dev-reload.ts'
 import { startTestHost } from './helpers/host.ts'
 

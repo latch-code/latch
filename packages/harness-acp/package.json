@@ -1,5 +1,5 @@
 {
-  "name": "@latch/harness-acp",
+  "name": "@latch-code/harness-acp",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,13 +12,13 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "catalog:",
     "@cursor/sdk": "catalog:",
-    "@latch/core": "workspace:*",
-    "@latch/protocol": "workspace:*",
-    "@latch/sdk": "workspace:*",
+    "@latch-code/core": "workspace:*",
+    "@latch-code/protocol": "workspace:*",
+    "@latch-code/sdk": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@latch/testkit": "workspace:*"
+    "@latch-code/testkit": "workspace:*"
   },
   "latch": {
     "env": "node"

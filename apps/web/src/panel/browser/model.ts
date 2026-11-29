@@ -1,4 +1,4 @@
-import { CREDENTIAL_CARRIERS, CREDENTIAL_KEYS, LATCH_CREDENTIALS, escapeSecurityText } from '@latch/protocol'
+import { CREDENTIAL_CARRIERS, CREDENTIAL_KEYS, LATCH_CREDENTIALS, escapeSecurityText } from '@latch-code/protocol'
 import type {
   BrowserConsoleEntry,
   BrowserNetworkEntry,

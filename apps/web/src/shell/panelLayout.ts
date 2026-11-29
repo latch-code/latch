@@ -1,4 +1,4 @@
-import { MOTION } from '@latch/ui'
+import { MOTION } from '@latch-code/ui'
 
 /** A sheet leaves this much of the window beside it, so what is under it still shows. */
 const SHEET_GAP = 52

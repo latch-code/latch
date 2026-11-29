@@ -1,4 +1,4 @@
-import type { FileDiff, Message, TaskDetail } from '@latch/protocol'
+import type { FileDiff, Message, TaskDetail } from '@latch-code/protocol'
 import {
   appliedDiffs,
   blockedLine,

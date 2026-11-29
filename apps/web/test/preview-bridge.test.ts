@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppBridgeMethod, AppShellMessage, PluginBuildDiagnostic, PluginPackageSummary } from '@latch/protocol'
+import type { AppBridgeMethod, AppShellMessage, PluginBuildDiagnostic, PluginPackageSummary } from '@latch-code/protocol'
 import { createPreviewBridge, PREVIEW_TASKS } from '../src/plugin-pages/previewBridge.ts'
 import { appPhase, diagnosticLine, handBackText, phaseMarks } from '../src/settings/NewAppCard.tsx'
 import { joinDraft, handDraft, takeHandedDraft } from '../src/core/draftHandoff.ts'

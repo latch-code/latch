@@ -13,8 +13,8 @@ import type {
   MemoryProposalList,
   ProviderSettings,
   TaskDetail,
-} from '@latch/protocol'
-import { startFakeModels } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { startFakeModels } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { noHorizontalOverflow } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'

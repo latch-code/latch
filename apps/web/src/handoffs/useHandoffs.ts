@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { isFileMetadata, type FileMention, type Handoff, type HandoffCreate, type HandoffList, type HandoffSummary } from '@latch/protocol'
+import {
+  isFileMetadata,
+  type FileMention,
+  type Handoff,
+  type HandoffCreate,
+  type HandoffList,
+  type HandoffSummary,
+} from '@latch-code/protocol'
 import { api, fileBytes } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { HandoffMessageError, sha256Hex } from './model.ts'

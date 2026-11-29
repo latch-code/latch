@@ -1,12 +1,12 @@
 // What the Host hands to a page draft: the SDK's declarations (written into `latch-app/sdk.d.ts` and used for the
 // build's type check), the guide an Agent reads (`latch-app/README.md`) and the manifest skeleton. The declarations
-// describe `@latch/app-sdk` (packages/app-sdk/src/index.ts, bridge.ts, ui.tsx) and the bridge types of
-// `@latch/protocol` (app-bridge.ts); keep them in step when either changes.
+// describe `@latch-code/app-sdk` (packages/app-sdk/src/index.ts, bridge.ts, ui.tsx) and the bridge types of
+// `@latch-code/protocol` (app-bridge.ts); keep them in step when either changes.
 
-/** The SDK as a page author sees it, plus the asset imports the build accepts. */
-export const APP_SDK_DTS = `// Latch 页面 SDK（@latch/app-sdk 1.x）的声明。由 Latch 写入；构建时用 Latch 自带的这一份，改这里不起作用。
-declare module '@latch/app-sdk' {
-  import type { ComponentType, ReactNode } from 'react'
+import { APP_SDK_MODULES } from '@latch-code/protocol'
+
+/** The SDK's declarations, without the `declare module` line around them. */
+const APP_SDK_MEMBERS = `  import type { ComponentType, ReactNode } from 'react'
 
   export const APP_SDK_VERSION: string
   export type AppErrorCode =
@@ -229,8 +229,24 @@ declare module '@latch/app-sdk' {
     migrate?: (from: number, documents: AppStorageDocument[]) => MigratedDocument[] | Promise<MigratedDocument[]>
   }
   export function defineApp(definition: AppDefinition): AppDefinition
-}
+`
 
+const [APP_SDK_MODULE, ...LEGACY_APP_SDK_MODULES] = APP_SDK_MODULES
+
+/**
+ * The SDK as a page author sees it, plus the asset imports the build accepts. The old name gets the whole declaration
+ * too, so a page written against it still type-checks, its own augmentations included.
+ */
+export const APP_SDK_DTS = `// Latch 页面 SDK（${APP_SDK_MODULE} 1.x）的声明。由 Latch 写入；构建时用 Latch 自带的这一份，改这里不起作用。
+declare module '${APP_SDK_MODULE}' {
+${APP_SDK_MEMBERS}}
+${LEGACY_APP_SDK_MODULES.map(
+  name => `
+// 旧名：以前写的页面仍这样导入，新页面用 ${APP_SDK_MODULE}。
+declare module '${name}' {
+${APP_SDK_MEMBERS}}
+`,
+).join('')}
 declare module '*.css' {}
 declare module '*.png' {
   const url: string
@@ -258,7 +274,7 @@ export const APP_GUIDE = `# 做 Latch 应用
 
 \`\`\`tsx
 import { useEffect, useState } from 'react'
-import { defineApp, type AppTask, type PageProps } from '@latch/app-sdk'
+import { defineApp, type AppTask, type PageProps } from '@latch-code/app-sdk'
 
 function Page({ latch, ui }: PageProps) {
   const [tasks, setTasks] = useState<AppTask[]>([])
@@ -273,7 +289,7 @@ function Page({ latch, ui }: PageProps) {
 export default defineApp({ page: Page })
 \`\`\`
 
-- 只能导入包内的相对路径、\`react\`、\`react/jsx-runtime\` 与 \`@latch/app-sdk\`；不能装依赖，不能联网（没有 fetch）。
+- 只能导入包内的相对路径、\`react\`、\`react/jsx-runtime\` 与 \`@latch-code/app-sdk\`；不能装依赖，不能联网（没有 fetch）。
 - 界面用 \`ui\` 里的原语：Button、TextField、TextArea、Checkbox、Switch、Segmented、Group、Row、Status、Badge、Count、Notice、Hint、Loading、Empty、Progress。没有对话框、菜单或 Toast。
 - 构建是严格的 TypeScript（strict），类型错误会让构建失败。
 

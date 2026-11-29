@@ -6,8 +6,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
-import type { HarnessPlugin, ModelMessage, ToolDefinition } from '@latch/sdk'
+import type { TaskDetail } from '@latch-code/protocol'
+import type { HarnessPlugin, ModelMessage, ToolDefinition } from '@latch-code/sdk'
 import {
   Simulators,
   parseOldPlist,

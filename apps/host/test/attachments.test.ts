@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { writeFileAtomic } from '@latch/core/node-kit'
+import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { AttachmentStore, ATTACHMENT_CLAIM_TTL, ATTACHMENT_TTL, attachmentFileName, attachmentKind } from '../src/attachments.ts'
 vi.mock('node:fs/promises', async original => {
   const fs = await original<typeof import('node:fs/promises')>()

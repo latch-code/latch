@@ -7,7 +7,7 @@ import type {
   WorkItemSummary,
   WorkProposalSummary,
   WorkspaceInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   boardColumns,
   filterOptions,

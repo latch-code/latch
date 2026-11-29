@@ -1,6 +1,6 @@
-# @latch/ui
+# @latch-code/ui
 
-浏览器客户端的设计系统：令牌 `src/tokens.css`、层叠层顺序与原语（`src/*.tsx`，入口 `src/index.ts`；样式在 `src/ui.css`、`base.css`、`styles/`）。`@latch/web` 先导入 tokens.css 再导入 ui.css。规则见 [docs/DESIGN.md](../../docs/DESIGN.md)「设计令牌」「界面原语」。页面布局在 `apps/web/src/styles/`。
+浏览器客户端的设计系统：令牌 `src/tokens.css`、层叠层顺序与原语（`src/*.tsx`，入口 `src/index.ts`；样式在 `src/ui.css`、`base.css`、`styles/`）。Web 先导入 tokens.css 再导入 ui.css。规则见 [docs/DESIGN.md](../../docs/DESIGN.md)「设计令牌」「界面原语」。页面布局在 `apps/web/src/styles/`。
 
 运行环境 browser：依赖 React 与 lucide-react（长尾图标），不用其他 workspace 包。
 
@@ -24,4 +24,4 @@
 
 `test/` 在真实浏览器中跑（见 [docs/TESTING.md](../../docs/TESTING.md)「组件测试」）；`test/gallery/` 是只供测试的原语总览页。新增或改动原语时在 gallery 补上每种状态，并补聚焦的浏览器用例。
 
-改动后跑 `pnpm test --project '@latch/ui*' --project @latch/web`、`pnpm build`、`pnpm test:e2e`，看 `e2e/visual.e2e.ts` 截图（含 `ui-gallery`）。
+改动后跑 `pnpm test --project '@latch-code/ui*' --project @latch-code/web`、`pnpm build`、`pnpm test:e2e`，看 `e2e/visual.e2e.ts` 截图（含 `ui-gallery`）。

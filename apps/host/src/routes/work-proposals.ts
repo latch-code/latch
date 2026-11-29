@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import type { WorkCardProposal, WorkTodoProposal } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
+import type { WorkCardProposal, WorkTodoProposal } from '@latch-code/sdk'
 import {
   containsSecret,
   normalizeBoardTags,
@@ -14,8 +14,8 @@ import {
   type WorkProposal,
   type WorkProposalAnswer,
   type WorkProposalSummary,
-} from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { json, jsonBody, KIB } from '../http-util.ts'
 import {
   checkedNote,

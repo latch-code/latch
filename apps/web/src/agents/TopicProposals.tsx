@@ -1,7 +1,7 @@
 import { useCallback, type ReactNode } from 'react'
 
-import type { MemoryProposal, TaskDetail } from '@latch/protocol'
-import { StatusWord } from '@latch/ui'
+import type { MemoryProposal, TaskDetail } from '@latch-code/protocol'
+import { StatusWord } from '@latch-code/ui'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { topicOwner } from './chat.ts'
 import { ProposalRow } from './ProposalRow.tsx'

@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AgentPreset, AttachmentRef, ProviderKind, ProviderSettings, TaskDetail } from '@latch/protocol'
-import { startFakeModels, type FakeModelRequest } from '@latch/testkit'
+import type { AgentPreset, AttachmentRef, ProviderKind, ProviderSettings, TaskDetail } from '@latch-code/protocol'
+import { startFakeModels, type FakeModelRequest } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 afterEach(() => vi.unstubAllEnvs())

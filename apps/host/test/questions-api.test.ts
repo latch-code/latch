@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
-import type { HarnessPlugin, ModelProvider } from '@latch/sdk'
-import type { TaskDetail } from '@latch/protocol'
+import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
+import type { TaskDetail } from '@latch-code/protocol'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []

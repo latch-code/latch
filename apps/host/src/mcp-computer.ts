@@ -6,8 +6,8 @@ import { execFile, spawn } from 'node:child_process'
 import { lstat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { isMcpToolOn, type ComputerCallShape, type ComputerRefusal, type McpComputerCheck } from '@latch/protocol'
-import { compareVersions } from '@latch/harness-acp'
+import { isMcpToolOn, type ComputerCallShape, type ComputerRefusal, type McpComputerCheck } from '@latch-code/protocol'
+import { compareVersions } from '@latch-code/harness-acp'
 
 /** Where the installer puts the app; the only place Latch looks. */
 export const COMPUTER_APP = '/Applications/CuaDriver.app'

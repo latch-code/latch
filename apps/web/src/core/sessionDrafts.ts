@@ -1,4 +1,4 @@
-import { looksSecret } from '@latch/protocol'
+import { looksSecret } from '@latch-code/protocol'
 import { forgetSlashHistory } from './slashHistory.ts'
 import { forgetAgentCreations } from './agentCreation.ts'
 import { storageDeviceCurrent } from './deviceStorageScope.ts'

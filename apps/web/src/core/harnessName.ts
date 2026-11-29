@@ -1,4 +1,4 @@
-import { BUILTIN_HARNESS_LABEL, type HarnessInfo } from '@latch/protocol'
+import { BUILTIN_HARNESS_LABEL, type HarnessInfo } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
 
 const COPY = defineCopy({ builtin: BUILTIN_HARNESS_LABEL }, { builtin: 'Built-in Latch' })

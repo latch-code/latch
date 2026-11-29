@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useState, type KeyboardEvent } from 'react'
-import type { ContextPanelStep, ContextPanelToolContribution } from '@latch/protocol'
-import { BarChart, Button, IconButton, ShareBar } from '@latch/ui'
+import type { ContextPanelStep, ContextPanelToolContribution } from '@latch-code/protocol'
+import { BarChart, Button, IconButton, ShareBar } from '@latch-code/ui'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { dateTime, formatDuration } from '../format.ts'
 

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from 'vitest'
-import type { AgentMention, CustomAgent, CustomAgentPatch, TaskDetail } from '@latch/protocol'
-import { FAKE_ACP_AGENT } from '@latch/testkit'
-import type { ModelProvider } from '@latch/sdk'
+import type { AgentMention, CustomAgent, CustomAgentPatch, TaskDetail } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import type { ModelProvider } from '@latch-code/sdk'
 import { CONSULT_AGENT, LIST_AGENTS } from '../src/agent-consultations.ts'
 import { startTestHost } from './helpers/host.ts'
 

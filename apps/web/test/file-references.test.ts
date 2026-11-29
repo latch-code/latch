@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Message } from '@latch/protocol'
+import type { Message } from '@latch-code/protocol'
 import { MessageContent } from '../src/MessageContent.tsx'
 import { KnownFiles, KnownFilesContext, toolFileTargets } from '../src/components/FileReferences.tsx'
 import { ToolCard } from '../src/components/ToolCard.tsx'
@@ -38,7 +38,7 @@ describe('references that are not links', () => {
     ['npm run build', undefined],
     ['v1.2.3', undefined],
     ['e.g.', undefined],
-    ['@latch/ui', undefined],
+    ['@latch-code/ui', undefined],
     ['Makefile', undefined],
     ['*.pptx', undefined],
     ['foo(bar.ts)', undefined],

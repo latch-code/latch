@@ -22,7 +22,7 @@ sources:
 
 - 单块至多 16 KiB，写入按序。
 - 关闭必须结束读取与待写，并在真实资源停止后才结算。
-- Node 的 `ByteTransportStream` 在消费边界把它转成 Duplex。SDK 不引入 Node stream 类型；`@latch/link-client` 不依赖 SDK 或 Cordis。
+- Node 的 `ByteTransportStream` 在消费边界把它转成 Duplex。SDK 不引入 Node stream 类型；`@latch-code/link-client` 不依赖 SDK 或 Cordis。
 
 ## 公开描述与私密配置
 

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createServer, type ViteDevServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { Message, TaskDetail } from '@latch/protocol'
+import type { Message, TaskDetail } from '@latch-code/protocol'
 import { browserLaunchOptions } from './helpers/browser.ts'
 
 /** Read rows in the real transcript and reading position, on the real worker, with no Host: a frame is `window.showDetail`. */

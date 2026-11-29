@@ -24,8 +24,8 @@ import {
   type SimulatorPrivacyAction,
   type SimulatorPrivacyService,
   type SimulatorRecordingView,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import type { IdbOptions } from './simulator-idb.ts'
 import type { LiveAttach } from './simulator-live.ts'
 

@@ -1,5 +1,5 @@
-import { simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from '@latch/protocol'
-import type { Approval, Message, TaskDetail, ToolDetail } from '@latch/protocol'
+import { simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from '@latch-code/protocol'
+import type { Approval, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
 
 const PATH_KEYS = new Set([
   'path',

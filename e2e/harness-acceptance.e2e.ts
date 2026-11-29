@@ -6,8 +6,15 @@ import { basename, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { expect, it } from 'vitest'
-import { AGENT_PRESETS, type Approval, type AppSnapshot, type CustomAgent, type ExtensionsResponse, type TaskDetail } from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
+import {
+  AGENT_PRESETS,
+  type Approval,
+  type AppSnapshot,
+  type CustomAgent,
+  type ExtensionsResponse,
+  type TaskDetail,
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { openSection, openSession, openSettings } from './helpers/layout.ts'

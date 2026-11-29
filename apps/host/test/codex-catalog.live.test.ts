@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { ProviderSettings, TaskDetail } from '@latch/protocol'
+import type { ProviderSettings, TaskDetail } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 
 const binary = process.env.LATCH_CODEX_GATEWAY_BINARY

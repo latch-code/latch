@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { Play, RotateCw, ShieldCheck, Square, X } from 'lucide-react'
-import { IconButton, Menu, Spinner, ValuePicker } from '@latch/ui'
+import { IconButton, Menu, Spinner, ValuePicker } from '@latch-code/ui'
 import {
   SIMULATOR_PRIVACY_SERVICES,
   type SimulatorAppView,
   type SimulatorPrivacyAction,
   type SimulatorPrivacyService,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 

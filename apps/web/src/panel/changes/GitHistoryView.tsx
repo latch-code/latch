@@ -8,8 +8,8 @@ import {
   type GitCommitEntry,
   type GitCommitFileDiff,
   type GitHistory,
-} from '@latch/protocol'
-import { Button, Collapse, Dialog, ICON_STROKE, SearchField, ChevronLeftGlyph, ChevronRightGlyph, CommitGlyph } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, Collapse, Dialog, ICON_STROKE, SearchField, ChevronLeftGlyph, ChevronRightGlyph, CommitGlyph } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { api, ApiError, errorMessage, MessageError } from '../../core/api.ts'
 import { ChangesFile } from './ChangesFile.tsx'

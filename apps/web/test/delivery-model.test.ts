@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { GitDeliveryState } from '@latch/protocol'
+import type { GitDeliveryState } from '@latch-code/protocol'
 import { panelChoices } from '../src/panel/panelTabs.ts'
 import {
   canPush,

@@ -1,8 +1,8 @@
 import { createElement } from 'react'
-import { testHarness } from '@latch/testkit'
+import { testHarness } from '@latch-code/testkit'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, FileDirectoryListing, HostCatalog, RequestContextStep, TaskDetail, TaskSummary } from '@latch/protocol'
+import type { AppSnapshot, FileDirectoryListing, HostCatalog, RequestContextStep, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import {
   closePanelTab,
   freshPanelMemory,

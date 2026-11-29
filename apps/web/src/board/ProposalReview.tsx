@@ -8,8 +8,8 @@ import {
   type WorkProposal,
   type WorkProposalAnswer,
   type WorkProposalEntryEdit,
-} from '@latch/protocol'
-import { Button, Checkbox, InlineNotice, Loading, Modal, ModalHeader, TextAreaField, TextField } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, Checkbox, InlineNotice, Loading, Modal, ModalHeader, TextAreaField, TextField } from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'

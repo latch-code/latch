@@ -6,8 +6,8 @@ import {
   type ModelServiceOffersResponse,
   type ProviderPreset,
   type ProviderSettings,
-} from '@latch/protocol'
-import { Button, DemoMark, Dialog, InlineNotice, Menu, EditGlyph, PlusGlyph, TrashGlyph } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, DemoMark, Dialog, InlineNotice, Menu, EditGlyph, PlusGlyph, TrashGlyph } from '@latch-code/ui'
 import { deferredComponent } from '../components/DeferredContent.tsx'
 import { ProviderTile } from '../components/BrandTile.tsx'
 import { ConfirmDialog } from '../components/overlays.tsx'

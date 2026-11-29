@@ -1,7 +1,7 @@
 import { shortcutMatches } from '../../workbenchShortcuts.ts'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { Camera, Hand, Monitor, Moon, RotateCw, Smartphone, SquareDashedMousePointer, Sun, SunMoon, Tablet } from 'lucide-react'
-import type { TerminalSummary } from '@latch/protocol'
+import type { TerminalSummary } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -25,7 +25,7 @@ import {
   PlusGlyph,
   RefreshGlyph,
   Tooltip,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
 import { api, MessageError } from '../../core/api.ts'
 import type {

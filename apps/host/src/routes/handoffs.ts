@@ -1,5 +1,5 @@
-import type { HandoffList, HostFeatures } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { HandoffList, HostFeatures } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import type { Handoffs } from '../handoffs.ts'
 import { json, jsonBody, KIB } from '../http-util.ts'
 import type { RouteContext, RouteModule } from './registry.ts'

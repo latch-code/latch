@@ -1,4 +1,4 @@
-import { isFileMention, type FileDiff, type FileOpenTarget, type TaskDetail } from '@latch/protocol'
+import { isFileMention, type FileDiff, type FileOpenTarget, type TaskDetail } from '@latch-code/protocol'
 import { appliedDiffs } from '../conversation.ts'
 import { shownToolTitle } from '../conversation/toolTitles.ts'
 import { defineCopy } from '../core/i18n.ts'

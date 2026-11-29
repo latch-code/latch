@@ -1,4 +1,4 @@
-import { CheckGlyph, FolderGlyph, Icon } from '@latch/ui'
+import { CheckGlyph, FolderGlyph, Icon } from '@latch-code/ui'
 import { FileTypeIcon } from './FileTypeIcon.tsx'
 
 /** A decorative file-type mark in prose; the path or the author's link text supplies the name. */

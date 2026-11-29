@@ -1,5 +1,5 @@
 {
-  "name": "@latch/web",
+  "name": "@latch-code/web",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,9 +10,9 @@
     "@codemirror/commands": "catalog:",
     "@codemirror/state": "catalog:",
     "@codemirror/view": "catalog:",
-    "@latch/app-sdk": "workspace:*",
-    "@latch/protocol": "workspace:*",
-    "@latch/ui": "workspace:*",
+    "@latch-code/app-sdk": "workspace:*",
+    "@latch-code/protocol": "workspace:*",
+    "@latch-code/ui": "workspace:*",
     "@shikijs/core": "catalog:",
     "@shikijs/engine-javascript": "catalog:",
     "@shikijs/langs": "catalog:",
@@ -35,9 +35,9 @@
     "remark-math": "catalog:"
   },
   "devDependencies": {
-    "@latch/core": "workspace:*",
-    "@latch/host": "workspace:*",
-    "@latch/testkit": "workspace:*",
+    "@latch-code/core": "workspace:*",
+    "@latch-code/host": "workspace:*",
+    "@latch-code/testkit": "workspace:*",
     "@types/qrcode": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",

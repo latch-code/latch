@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
-import { MAX_TASK_DELTA_BYTES, scalarUtf8Length, taskDelta, type TaskStateEvent } from '@latch/protocol'
+import { MAX_TASK_DELTA_BYTES, scalarUtf8Length, taskDelta, type TaskStateEvent } from '@latch-code/protocol'
 import { TaskDeltaCache, TaskDeltaStream } from '../src/task-delta.ts'
 
 const first = '2026-11-14T00:00:00.000Z'

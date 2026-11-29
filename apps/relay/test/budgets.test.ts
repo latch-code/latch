@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { createTransportCertificate, nodeCrypto, RelayControl, connectRelayTunnel } from '@latch/link-client'
-import { holder, issuePass, routeKey, UTC_DAY } from '@latch/link-wire'
+import { createTransportCertificate, nodeCrypto, RelayControl, connectRelayTunnel } from '@latch-code/link-client'
+import { holder, issuePass, routeKey, UTC_DAY } from '@latch-code/link-wire'
 import { startRelay } from '../src/server.ts'
 const cleanup: Array<() => Promise<unknown> | void> = []
 afterEach(async () => {

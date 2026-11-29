@@ -10,7 +10,7 @@ import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import type { GitOperation } from '@latch/protocol'
+import type { GitOperation } from '@latch-code/protocol'
 import type { GitLayout } from '../branch-reader.ts'
 
 /** Every Git process gets these and nothing it could take from the Host's environment or a repository's hooks. */

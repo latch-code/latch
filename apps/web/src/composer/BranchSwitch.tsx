@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { readsProjectFiles, type AppSnapshot, type BranchListing, type BranchSwitchResult } from '@latch/protocol'
+import { readsProjectFiles, type AppSnapshot, type BranchListing, type BranchSwitchResult } from '@latch-code/protocol'
 import {
   Button,
   ICON_STROKE,
@@ -16,7 +16,7 @@ import {
   BranchGlyph,
   UpDownGlyph,
   type MenuItem,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { BranchName } from '../components/MiddleEllipsis.tsx'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'

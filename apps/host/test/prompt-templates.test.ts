@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { PromptTemplate } from '@latch/protocol'
+import type { PromptTemplate } from '@latch-code/protocol'
 import { PromptTemplateStore } from '../src/prompt-templates.ts'
 const directories: string[] = []
 afterEach(async () => {

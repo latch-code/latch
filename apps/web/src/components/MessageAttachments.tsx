@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { isFileMetadata, type AttachmentRef } from '@latch/protocol'
+import { isFileMetadata, type AttachmentRef } from '@latch-code/protocol'
 import { FileSession } from './FileChip.tsx'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { AttachmentTile, tileType } from './AttachmentTile.tsx'

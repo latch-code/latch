@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { DATA_SCOPES, LISTENER_CLASSES } from '@latch/protocol'
+import { DATA_SCOPES, LISTENER_CLASSES } from '@latch-code/protocol'
 import { count, deviceId, prefixed } from './fields.ts'
 
 const listener = z.enum(LISTENER_CLASSES)

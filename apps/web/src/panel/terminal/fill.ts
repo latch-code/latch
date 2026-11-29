@@ -1,4 +1,4 @@
-import { escapeSecurityText, type TerminalSummary } from '@latch/protocol'
+import { escapeSecurityText, type TerminalSummary } from '@latch-code/protocol'
 import type { TerminalTab } from './model.ts'
 import { defineCopy } from '../../core/i18n.ts'
 

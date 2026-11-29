@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { GENERAL_AGENT_ID, type Automation, type AutomationCreate, type AutomationList, type HostFeatures } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import { GENERAL_AGENT_ID, type Automation, type AutomationCreate, type AutomationList, type HostFeatures } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import type { Automations } from '../automations.ts'
 import type { AgentActor } from '../custom-agents.ts'
 import { json, jsonBody } from '../http-util.ts'

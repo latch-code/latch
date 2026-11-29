@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { nodeCrypto } from '@latch/link-client/crypto'
-import { encodeMessage, equal, registrationInput, registrationWorkInput, UTC_DAY, type RelayMessage } from '@latch/link-wire'
+import { nodeCrypto } from '@latch-code/link-client/crypto'
+import { encodeMessage, equal, registrationInput, registrationWorkInput, UTC_DAY, type RelayMessage } from '@latch-code/link-wire'
 import { RegistrationWorkPool, type RegistrationWorkInput, type RegistrationWorkPolicy } from '../src/registration-work.ts'
 import { RelayCore, type RelayCoreOptions, type RelayPeer } from '../src/core.ts'
 

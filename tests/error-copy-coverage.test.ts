@@ -8,7 +8,7 @@ describe('error copy coverage', () => {
   it('finds codes thrown directly, through wrappers in this file or another, and from refusal tables', () => {
     const files = {
       'apps/host/src/a.ts': [
-        "import { AppError } from '@latch/sdk'",
+        "import { AppError } from '@latch-code/sdk'",
         'const refuse = (code: string, message: string) => new AppError(409, code, message)',
         "export function denied(code: string): AppError { return new AppError(403, code, '不行') }",
         "throw new AppError(400, 'plain-code', '原因')",

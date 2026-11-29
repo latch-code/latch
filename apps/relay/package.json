@@ -1,5 +1,5 @@
 {
-  "name": "@latch/relay",
+  "name": "@latch-code/relay",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,9 +11,9 @@
     "env": "node"
   },
   "dependencies": {
-    "@latch/link-wire": "workspace:*",
-    "@latch/link-client": "workspace:*",
-    "@latch/relay-core": "workspace:*",
+    "@latch-code/link-wire": "workspace:*",
+    "@latch-code/link-client": "workspace:*",
+    "@latch-code/relay-core": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {

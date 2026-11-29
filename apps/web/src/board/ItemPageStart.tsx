@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { escapeSecurityText, type WorkItem } from '@latch/protocol'
-import { Dialog } from '@latch/ui'
+import { escapeSecurityText, type WorkItem } from '@latch-code/protocol'
+import { Dialog } from '@latch-code/ui'
 import { SessionComposer } from '../shell/SessionComposers.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 

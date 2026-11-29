@@ -7,8 +7,8 @@ import {
   OPEN_TYPES as HOST_OPEN,
   PREVIEW_UNVERIFIED as HOST_UNVERIFIED,
   QUICK_LOOK_TYPES as HOST_QUICK_LOOK,
-} from '@latch/host/files/kinds'
-import { matchesFamily as hostMatchesFamily } from '@latch/host/files/sniff'
+} from '@latch-code/host/files/kinds'
+import { matchesFamily as hostMatchesFamily } from '@latch-code/host/files/sniff'
 
 const require = createRequire(import.meta.url)
 

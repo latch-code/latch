@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { EASING, MOTION, motionAllowed } from '@latch/ui'
+import { EASING, MOTION, motionAllowed } from '@latch-code/ui'
 
 /** How long a leaving row takes to fold away (--m-micro in the stylesheets, plus a frame). */
 const LEAVE_MS = MOTION.micro + 20

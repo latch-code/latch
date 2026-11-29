@@ -1,7 +1,7 @@
 import { lstat, mkdir, readdir, readlink, realpath, symlink, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { harnessAccountDirectories, type AgentRecord } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import { harnessAccountDirectories, type AgentRecord } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { canonicalPathSpelling, isInsidePath, isPrintableText, overlapsPaths } from './paths.ts'
 
 /** A named account pointing at the default login twice would show the same quota under two names. */

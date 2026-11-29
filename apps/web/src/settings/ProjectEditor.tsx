@@ -7,7 +7,7 @@ import {
   type ProjectGlyph,
   type WorkspaceFolder,
   type WorkspaceInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Badge,
   Button,
@@ -22,7 +22,7 @@ import {
   EditGlyph,
   ShieldGlyph,
   TrashGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, errorMessage, isUncertain } from '../core/api.ts'
 import { computerName, describeFailure, SETUP_COPY } from '../core/securityCopy.ts'
 import { currentShell, revealLabel, type FolderResult, type ShellFolders } from '../core/shell.ts'

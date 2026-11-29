@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
-import { Button, Dialog, InlineNotice, TextField } from '@latch/ui'
+import { Button, Dialog, InlineNotice, TextField } from '@latch-code/ui'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { SETTINGS_COPY } from './settings.copy.ts'
 

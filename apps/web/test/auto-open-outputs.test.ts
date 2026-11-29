@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { TaskDetail } from '@latch/protocol'
+import type { TaskDetail } from '@latch-code/protocol'
 import { AutoOpenOutputs } from '../src/preview/autoOpenOutputs.ts'
 import { parsePreferences } from '../src/preferences.ts'
 const active: TaskDetail = {

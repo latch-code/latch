@@ -45,7 +45,7 @@ const KEYS: readonly RegExp[] = [
  */
 export const PATTERNS: readonly RegExp[] = [...LATCH_CREDENTIALS, ...CARRIERS, ...KEYS]
 /**
- * Credential-shaped text alone (the page keeps its own copy in `@latch/protocol`'s `secrets.ts`, held equal by
+ * Credential-shaped text alone (the page keeps its own copy in `@latch-code/protocol`'s `secrets.ts`, held equal by
  * `tests/redact.test.ts`): a file that only names a header or a parameter (documentation) holds no secret. */
 export const CREDENTIALS: readonly RegExp[] = [...LATCH_CREDENTIALS, ...KEYS]
 

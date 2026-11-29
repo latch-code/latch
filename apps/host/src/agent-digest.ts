@@ -1,5 +1,5 @@
-import type { AgentNote, HandoffStatus, HandoffSummary, ScheduleResult, ScheduleResultOutcome } from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import type { AgentNote, HandoffStatus, HandoffSummary, ScheduleResult, ScheduleResultOutcome } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 
 /**
  * 「它做过什么」: what an Agent's own schedules and handoffs did lately, for its next turn. Every row is built from fields the

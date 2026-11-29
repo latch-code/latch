@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, Icon, InlineNotice, PluginsGlyph } from '@latch/ui'
+import { Button, Icon, InlineNotice, PluginsGlyph } from '@latch-code/ui'
 import { api, ApiError, inlineError, isUncertain, newRequestId } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { useMounted } from '../hooks/useMounted.ts'

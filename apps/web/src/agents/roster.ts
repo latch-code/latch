@@ -1,4 +1,4 @@
-import { GENERAL_AGENT_ID, type AgentAvatar, type AppSnapshot, type CustomAgentSummary, type TaskSummary } from '@latch/protocol'
+import { GENERAL_AGENT_ID, type AgentAvatar, type AppSnapshot, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
 import { rowStatus, spaceOf, waitsOnYou } from '../sessions.ts'
 import { topicOwner } from './chat.ts'
 import { dutyLine } from './model.ts'

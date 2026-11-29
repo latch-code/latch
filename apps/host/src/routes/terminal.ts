@@ -2,8 +2,8 @@
 // first, before any body is read. Output is raw and may hold keys, so a stream lives only as long as its credential.
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
-import { isLocalListener, type TerminalStreamEvents, type TerminalTarget } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import { isLocalListener, type TerminalStreamEvents, type TerminalTarget } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { authFailure } from '../access.ts'
 import { KIB, json, jsonBody, optionalJsonBody, safeDecode } from '../http-util.ts'
 import { INPUT_BYTES, SELECTION_BYTES, type TerminalRef, type TerminalRequester, type TerminalService } from '../terminal/service.ts'

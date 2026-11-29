@@ -3,8 +3,8 @@
  * messages within a bound, and what of it a Latch session takes as its history. Nothing here reads an agent's files.
  */
 import { randomUUID } from 'node:crypto'
-import type { Message } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { Message } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { append, blockText, mergeTool, settleTool, toolMessage, type ToolState } from './mapping.ts'
 import { chunkUpdate, toolFields } from './protocol.ts'
 

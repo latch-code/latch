@@ -2,9 +2,15 @@ import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { setImmediate } from 'node:timers/promises'
 import { z } from 'zod'
-import { escapeSecurityText, refusedBeforeAccepting, type AgentConsultationMode, type AgentMention, type TaskDetail } from '@latch/protocol'
-import { redactKnownSecrets, sha256Hex } from '@latch/core/node-kit'
-import { AppError } from '@latch/sdk'
+import {
+  escapeSecurityText,
+  refusedBeforeAccepting,
+  type AgentConsultationMode,
+  type AgentMention,
+  type TaskDetail,
+} from '@latch-code/protocol'
+import { redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
+import { AppError } from '@latch-code/sdk'
 import { mentionsConversationReference } from './conversation-references.ts'
 import { AgentJournal } from './agent-journal.ts'
 import type { DeviceCaller } from './routes/registry.ts'

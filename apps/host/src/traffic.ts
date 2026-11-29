@@ -1,4 +1,4 @@
-import type { ListenerClass } from '@latch/protocol'
+import type { ListenerClass } from '@latch-code/protocol'
 
 /** Upper bounds in bytes of the size histogram's buckets; one more bucket counts anything larger. */
 export const TRAFFIC_BUCKETS: readonly number[] = [256, 1024, 4096, 16_384, 65_536, 262_144, 1_048_576, 4_194_304]

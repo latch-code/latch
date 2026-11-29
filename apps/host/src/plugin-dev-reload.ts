@@ -2,7 +2,7 @@ import { watch } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
-import type { HarnessPlugin } from '@latch/sdk'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { loadPluginPackage } from './plugin-packages.ts'
 import { readPluginProject } from './plugin-project.ts'
 

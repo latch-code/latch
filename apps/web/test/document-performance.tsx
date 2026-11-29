@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { FileMetadata } from '@latch/protocol'
+import type { FileMetadata } from '@latch-code/protocol'
 import { DocumentPreview } from '../src/preview/DocumentPreview.tsx'
 import { FileSandbox } from '../src/preview/FileSandbox.tsx'
 import '../src/styles/index.css'

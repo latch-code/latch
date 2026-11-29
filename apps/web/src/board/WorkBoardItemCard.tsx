@@ -1,5 +1,5 @@
 import { memo, useEffect, useState, type ReactNode } from 'react'
-import { escapeSecurityText, type TaskSummary, type WorkItem, type WorkItemSummary } from '@latch/protocol'
+import { escapeSecurityText, type TaskSummary, type WorkItem, type WorkItemSummary } from '@latch-code/protocol'
 import {
   Button,
   ChevronDownGlyph,
@@ -10,7 +10,7 @@ import {
   RunningEdge,
   StatusWord,
   type StatusTone,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { Lightbulb, ListTodo } from 'lucide-react'
 import { BoardBranch, BoardHarness, BoardPlace } from './BoardPlace.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'

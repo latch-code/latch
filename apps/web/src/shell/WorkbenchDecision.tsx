@@ -1,4 +1,4 @@
-import type { AgentAvatar as AgentAvatarValue, TaskSummary } from '@latch/protocol'
+import type { AgentAvatar as AgentAvatarValue, TaskSummary } from '@latch-code/protocol'
 import { useState, type ReactNode } from 'react'
 import {
   AlertGlyph,
@@ -12,7 +12,7 @@ import {
   StatusWord,
   UnknownGlyph,
   WaitingGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { meaningfulQuestionPrompt, QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.tsx'
 import { escapeHiddenCharacters, hasHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'

@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react'
-import { escapeSecurityText } from '@latch/protocol'
-import { BranchGlyph, FolderGlyph, Icon } from '@latch/ui'
+import { escapeSecurityText } from '@latch-code/protocol'
+import { BranchGlyph, FolderGlyph, Icon } from '@latch-code/ui'
 import { FolderGit2 } from 'lucide-react'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { defineCopy } from '../core/i18n.ts'

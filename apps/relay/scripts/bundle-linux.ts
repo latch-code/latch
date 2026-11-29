@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import { build } from 'esbuild'
 import { z } from 'zod'
-import { makePrivateDirectory, ownedDirectory } from '@latch/link-client/private-directory'
+import { makePrivateDirectory, ownedDirectory } from '@latch-code/link-client/private-directory'
 import { relayGoEnvironment } from './go-environment.ts'
 
 const execute = promisify(execFile)
@@ -139,7 +139,7 @@ export async function buildLinuxRelayBundle(input: {
       write: false,
     })
     for (const file of Object.keys(bundled.metafile.inputs))
-      if (/(?:^|\/)(?:tests?|e2e)\/|packages\/testkit|@latch\/testkit/u.test(file)) throw new Error('Relay bundle includes test code')
+      if (/(?:^|\/)(?:tests?|e2e)\/|packages\/testkit|@latch-code\/testkit/u.test(file)) throw new Error('Relay bundle includes test code')
     for (const out of bundled.outputFiles) await writeFile(out.path, out.contents, { mode: 0o644 })
 
     const sdk = process.env.LATCH_RELAY_GO ?? 'go'

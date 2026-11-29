@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
-import type { ModelWire } from '@latch/protocol'
+import type { ModelWire } from '@latch-code/protocol'
 import { invalidReply, type GatewayReasoning } from './ir.ts'
 
 const MAX_TEXT = 1024 * 1024

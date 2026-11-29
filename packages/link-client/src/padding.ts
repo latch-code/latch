@@ -1,5 +1,5 @@
 import { Duplex } from 'node:stream'
-import { PADDING, PaddingClock, PaddingDecoder, encodePaddingCell } from '@latch/link-wire'
+import { PADDING, PaddingClock, PaddingDecoder, encodePaddingCell } from '@latch-code/link-wire'
 
 /**
  * A shallow application transport. TLS, raw sockets and all timers share this connection's lifetime. Its clock starts

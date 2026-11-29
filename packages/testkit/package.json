@@ -1,5 +1,5 @@
 {
-  "name": "@latch/testkit",
+  "name": "@latch-code/testkit",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@latch/protocol": "workspace:*",
+    "@latch-code/protocol": "workspace:*",
     "undici": "catalog:"
   },
   "latch": {

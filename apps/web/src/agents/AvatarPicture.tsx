@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 
-import type { CustomAgent, CustomAgentSummary } from '@latch/protocol'
-import { Button, InlineNotice, Meter, StatusWord } from '@latch/ui'
+import type { CustomAgent, CustomAgentSummary } from '@latch-code/protocol'
+import { Button, InlineNotice, Meter, StatusWord } from '@latch-code/ui'
 import { ApiError, newRequestId, uploadAgentAvatar } from '../core/api.ts'
 import { AVATAR_PROBLEM_WORDS, preparePicture, type AvatarProblem } from './avatarImage.ts'
 import { writeOutcome } from './model.ts'

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { FileMetadata } from '@latch/protocol'
+import type { FileMetadata } from '@latch-code/protocol'
 import type { PreviewQuote } from './quote.ts'
 export type OfficeKind = 'pptx' | 'docx' | 'xlsx'
 export type FrameKind = OfficeKind | 'mermaid' | 'html' | 'html-script'

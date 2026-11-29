@@ -5,8 +5,8 @@ import {
   escapeSecurityText,
   isHarnessMark,
   type HarnessCapabilities,
-} from '@latch/protocol'
-import type { HarnessDeclaration } from '@latch/sdk'
+} from '@latch-code/protocol'
+import type { HarnessDeclaration } from '@latch-code/sdk'
 
 /** Who a driver is, from which plugin registered it; a driver cannot say this about itself. */
 export type HarnessKind = 'builtin' | 'acp' | 'plugin'

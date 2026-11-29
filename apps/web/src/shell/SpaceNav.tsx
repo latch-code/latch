@@ -1,10 +1,10 @@
 import { SHELL_COPY } from './copy.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { OverviewGlyph, ScheduleGlyph } from '@latch/ui'
+import { OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
 import { Store } from 'lucide-react'
 import type { ReactNode } from 'react'
-import type { AppSnapshot } from '@latch/protocol'
+import type { AppSnapshot } from '@latch-code/protocol'
 import {
   Button,
   ICON_STROKE,
@@ -19,7 +19,7 @@ import {
   SettingsGlyph,
   NewSessionGlyph,
   CloseGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { useComputers } from '../core/computers.ts'
 import { deviceAccess } from '../core/permissions.ts'

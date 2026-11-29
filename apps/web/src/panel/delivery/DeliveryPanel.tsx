@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, CircleHelp, GitPullRequest, MessageSquarePlus, RefreshCw, Upload, Webhook } from 'lucide-react'
-import type { GitDeliveryState, TaskSummary } from '@latch/protocol'
+import type { GitDeliveryState, TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -18,7 +18,7 @@ import {
   CopyButton,
   InfoGlyph,
   WarningGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { computerName, SETUP_COPY } from '../../core/securityCopy.ts'
 import { TerminalFillButton } from '../../components/TerminalFillButton.tsx'

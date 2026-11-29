@@ -5,8 +5,8 @@ import {
   type AppManifestEntry,
   type AppStorageScopeKind,
   type PluginPackageManifest,
-} from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 
 /** Plugin pages per plugin, and projects one `tasks.start` may name. */
 export const MAX_APPS = 4

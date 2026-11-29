@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { HarnessPlugin, ModelProvider } from '@latch/sdk'
+import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
 import { createOpenAIPlugin } from '../src/plugins/providers/openai-compatible/index.ts'
 import { createAnthropicPlugin } from '../src/plugins/providers/anthropic/index.ts'
 const mount = async (plugin: HarnessPlugin) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Approval, ComputerSummary, CustomAgentSummary, TaskSummary, WorkPost, WorkPostRemote } from '@latch/protocol'
+import type { Approval, ComputerSummary, CustomAgentSummary, TaskSummary, WorkPost, WorkPostRemote } from '@latch-code/protocol'
 import {
   currentTarget,
   deliveryWords,

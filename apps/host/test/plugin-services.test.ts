@@ -16,8 +16,8 @@ import {
   type PluginSettingsView,
   type ProviderSettings,
   type TaskDetail,
-} from '@latch/protocol'
-import { FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch-code/testkit'
 import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
 import { loadPluginPackage, pluginManifestSchema } from '../src/plugin-packages.ts'
 import { tokenFor, withServiceToken } from '../src/plugin-service-tokens.ts'

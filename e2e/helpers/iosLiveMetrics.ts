@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { expect } from 'vitest'
-import type { TestDevice } from '@latch/testkit'
+import type { TestDevice } from '@latch-code/testkit'
 import type { TestHost } from './host.ts'
 
 const KINDS = ['task-state', 'task-delta', 'tasks-invalidated', 'refresh', 'host-state', 'heartbeat', 'snapshot', 'detail'] as const

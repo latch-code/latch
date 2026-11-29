@@ -4,8 +4,8 @@ import {
   attachmentPathText,
   isAttachmentRef,
   type AttachmentRef,
-} from '@latch/protocol'
-import { AppError, type AttachmentContent } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { AppError, type AttachmentContent } from '@latch-code/sdk'
 export function checkedAttachments(value: AttachmentRef[] | undefined): AttachmentRef[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 8 || !value.every(isAttachmentRef) || new Set(value.map(ref => ref.id)).size !== value.length)

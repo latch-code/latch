@@ -8,7 +8,7 @@ import {
   type UsageSeries,
   type UsageSource,
   type UsageSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Badge,
   Popover,
@@ -25,7 +25,7 @@ import {
   Skeleton,
   ValuePicker,
   type SharePart,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { api, errorMessage } from '../core/api.ts'

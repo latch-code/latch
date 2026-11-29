@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import {
   canPropose,
   isFileMention,
@@ -18,8 +18,8 @@ import {
   type TeamLeadStartInput,
   type TeamMemberState,
   type TeamSummary,
-} from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { errorText, json, jsonBody, KIB, safeDecode } from '../http-util.ts'
 import {
   checkedAfter,

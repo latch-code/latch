@@ -1,4 +1,4 @@
-import { documentFixtures } from '@latch/testkit'
+import { documentFixtures } from '@latch-code/testkit'
 import { mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createServer, type ViteDevServer } from 'vite'

@@ -1,6 +1,6 @@
 import { CONSULT_AGENT, LIST_AGENTS } from './agent-consultations.ts'
 import { posix, win32 } from 'node:path'
-import type { ApprovalRiskReason, RiskLevel } from '@latch/protocol'
+import type { ApprovalRiskReason, RiskLevel } from '@latch-code/protocol'
 import { BROWSER_READS, isBrowserTool, type OriginClass } from './browser-broker.ts'
 import { isProtectedWorkspacePath } from './paths.ts'
 import { DEVICE_READS, isDeviceTool } from './plugins/tools/device/index.ts'

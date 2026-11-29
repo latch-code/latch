@@ -1,11 +1,11 @@
 import type { ComponentType } from 'react'
-import type { AppStorageDocument } from '@latch/protocol'
+import type { AppStorageDocument } from '@latch-code/protocol'
 import type { Latch } from './bridge.ts'
 import type { AppUi } from './ui.tsx'
 
 export { AppBridgeError, type Latch, type TaskUpdate } from './bridge.ts'
 export type { AppUi } from './ui.tsx'
-export { APP_SDK_VERSION } from '@latch/protocol'
+export { APP_SDK_VERSION } from '@latch-code/protocol'
 export type {
   AppHarness,
   AppHostInfo,
@@ -17,7 +17,7 @@ export type {
   AppStorageDocument,
   AppTask,
   AppTaskFilter,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 
 /** What a page component receives: the bridge and the primitives it draws with. */
 export interface PageProps {

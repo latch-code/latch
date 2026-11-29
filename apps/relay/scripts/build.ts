@@ -16,7 +16,7 @@ const result = await build({
   write: false,
 })
 for (const input of Object.keys(result.metafile.inputs))
-  if (/(?:^|\/)(?:tests?|e2e)\/|packages\/testkit|@latch\/testkit/u.test(input)) throw new Error('Relay bundle includes test code')
+  if (/(?:^|\/)(?:tests?|e2e)\/|packages\/testkit|@latch-code\/testkit/u.test(input)) throw new Error('Relay bundle includes test code')
 const { copyFile, mkdir, writeFile } = await import('node:fs/promises')
 await mkdir(resolve(root, 'dist/relay'), { recursive: true })
 for (const file of result.outputFiles) await writeFile(file.path, file.contents)

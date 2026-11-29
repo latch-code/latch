@@ -2,9 +2,9 @@ import { mkdir } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { AppDiagnostic, AppDiagnosticSource } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { redactKnownSecrets, writeFileAtomic } from '@latch/core/node-kit'
+import type { AppDiagnostic, AppDiagnosticSource } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
 import { privateDirectory, readPrivate } from './app-data.ts'
 
 /** Entries kept per page, and the longest message after redaction. */

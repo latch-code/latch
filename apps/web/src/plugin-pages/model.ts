@@ -9,8 +9,8 @@ import type {
   AppTask,
   AppTaskFilter,
   TaskSummary,
-} from '@latch/protocol'
-import { APP_BRIDGE_METHODS, APP_WRITE_METHODS, appScopeKind, type AppBridgeMethod } from '@latch/protocol'
+} from '@latch-code/protocol'
+import { APP_BRIDGE_METHODS, APP_WRITE_METHODS, appScopeKind, type AppBridgeMethod } from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError } from '../core/api.ts'
 import { waitsOnYou } from '../sessions.ts'
 import { defineCopy } from '../core/i18n.ts'

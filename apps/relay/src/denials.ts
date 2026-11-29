@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, opendir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { hex, unhex, UTC_DAY } from '@latch/link-wire'
+import { hex, unhex, UTC_DAY } from '@latch-code/link-wire'
 import { readPrivate, writePrivate } from './private-store.ts'
 const schema = z
   .object({

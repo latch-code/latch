@@ -1,4 +1,4 @@
-import { Sheet } from '@latch/ui'
+import { Sheet } from '@latch-code/ui'
 import { SessionPanels } from '../components/SessionPanels.tsx'
 import { fileContextKey } from '../preview/fileContext.ts'
 import { errorMessage } from '../core/api.ts'

@@ -4,11 +4,17 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { createPluginPackageTemplate, type AppSnapshot, type PluginBuild, type PluginPackageDetail, type TaskDetail } from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
-import { desktopShellEnvironment } from '@latch/host/desktop-host'
-import { writeHostState } from '@latch/host/host-state'
-import { latchEnv } from '@latch/host/env'
+import {
+  createPluginPackageTemplate,
+  type AppSnapshot,
+  type PluginBuild,
+  type PluginPackageDetail,
+  type TaskDetail,
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
+import { writeHostState } from '@latch-code/host/host-state'
+import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {
@@ -147,7 +153,7 @@ const manifest = (id: string) =>
     2,
   )
 const page = (label: string) => `import { useEffect, useState } from 'react'
-import { defineApp, type AppTask, type PageProps } from '@latch/app-sdk'
+import { defineApp, type AppTask, type PageProps } from '@latch-code/app-sdk'
 
 function Page({ latch, ui }: PageProps) {
   const [tasks, setTasks] = useState<AppTask[]>([])
@@ -175,7 +181,7 @@ function Page({ latch, ui }: PageProps) {
 
 export default defineApp({ page: Page })
 `
-const BROKEN = `import { defineApp } from '@latch/app-sdk'
+const BROKEN = `import { defineApp } from '@latch-code/app-sdk'
 const count: number = 'one'
 export default defineApp({ page: () => null })
 `
@@ -455,7 +461,7 @@ describe('page drafts from a session, built by the Host (browser)', () => {
       // A new version that throws before it draws: the open page falls back to the version it showed, and says so.
       await writeFile(
         join(cwd, 'latch-app', 'index.tsx'),
-        "import { defineApp } from '@latch/app-sdk'\nexport default defineApp({ page: () => { throw new Error('第二版打不开') } })\n",
+        "import { defineApp } from '@latch-code/app-sdk'\nexport default defineApp({ page: () => { throw new Error('第二版打不开') } })\n",
       )
       const second = (
         await owner.json<{ package: PluginPackageDetail }>('plugin-packages/import', { body: { requestId: randomUUID(), sessionId } })

@@ -1,6 +1,14 @@
-import { testHarness } from '@latch/testkit'
+import { testHarness } from '@latch-code/testkit'
 import { describe, expect, it } from 'vitest'
-import type { HarnessInfo, HostCatalog, ModeTier, SessionConfigOption, SessionPermission, TaskDetail, TaskSummary } from '@latch/protocol'
+import type {
+  HarnessInfo,
+  HostCatalog,
+  ModeTier,
+  SessionConfigOption,
+  SessionPermission,
+  TaskDetail,
+  TaskSummary,
+} from '@latch-code/protocol'
 import { resolveChoice } from '../src/composerChoice.ts'
 import { forkedChoice, forkSource } from '../src/forkChoice.ts'
 

@@ -1,4 +1,4 @@
-import type { ChangedFile, ChangeList, ChangeReceipt, FileChange, Message, TurnChanges, UndoBlock } from '@latch/protocol'
+import type { ChangedFile, ChangeList, ChangeReceipt, FileChange, Message, TurnChanges, UndoBlock } from '@latch-code/protocol'
 import { parseTime } from '../core/hostClock.ts'
 import { appliedDiffs, type Turn } from '../conversation.ts'
 import { diffCounts } from '../diff.ts'

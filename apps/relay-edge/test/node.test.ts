@@ -19,8 +19,8 @@ import {
   workDigestMeetsBits,
   type EdgeRole,
   type RelayMessage,
-} from '@latch/link-wire'
-import { nodeCrypto } from '@latch/link-client/crypto'
+} from '@latch-code/link-wire'
+import { nodeCrypto } from '@latch-code/link-client/crypto'
 import { createWorkHandler } from '../src/work-handler.ts'
 import { frameBytes } from '../src/node.ts'
 import { EDGE_BUFFER_LIMITS } from '../src/buffers.ts'

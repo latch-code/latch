@@ -4,7 +4,7 @@
  * renew or re-enroll, not "retry forever") and the request goes through the
  * Electron shell's proxy like every other API call.
  */
-import { TASK_DELTA_HEADER, TASK_DELTA_PROTOCOL } from '@latch/protocol'
+import { TASK_DELTA_HEADER, TASK_DELTA_PROTOCOL } from '@latch-code/protocol'
 
 export interface StreamEvent {
   event: string

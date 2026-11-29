@@ -1,5 +1,5 @@
-import type { HarnessInfo, ModelRef } from '@latch/protocol'
-import { ValuePicker } from '@latch/ui'
+import type { HarnessInfo, ModelRef } from '@latch-code/protocol'
+import { ValuePicker } from '@latch-code/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { harnessName } from '../core/harnessName.ts'

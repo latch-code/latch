@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import { MODEL_FAILURE_NAMES, SERVICE_HEALTH_NAMES, type ProviderSummary, type ServiceHealth } from '@latch/protocol'
-import { StatusDot, Tooltip } from '@latch/ui'
+import { MODEL_FAILURE_NAMES, SERVICE_HEALTH_NAMES, type ProviderSummary, type ServiceHealth } from '@latch-code/protocol'
+import { StatusDot, Tooltip } from '@latch-code/ui'
 import { dateTime, relativeTime } from '../format.ts'
 import { defineCopy } from '../core/i18n.ts'
 

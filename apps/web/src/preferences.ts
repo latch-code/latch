@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
-import { crossFade, setReducedMotion, switchTheme } from '@latch/ui'
+import { crossFade, setReducedMotion, switchTheme } from '@latch-code/ui'
 import { defineCopy, isLocalePreference, type LocalePreference } from './core/i18n.ts'
 import { readStorage } from './core/storageKeys.ts'
 import {

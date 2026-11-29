@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ClipboardError, writeClipboard } from '@latch/ui'
+import { ClipboardError, writeClipboard } from '@latch-code/ui'
 import {
   api,
   ApiError,

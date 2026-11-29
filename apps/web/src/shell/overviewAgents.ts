@@ -1,4 +1,4 @@
-import type { Approval, Message, Subagent, TeamMember, TeamSummary } from '@latch/protocol'
+import type { Approval, Message, Subagent, TeamMember, TeamSummary } from '@latch-code/protocol'
 import { teamsOf } from '../teams/model.ts'
 
 export interface ObservedAgent {

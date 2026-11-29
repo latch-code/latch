@@ -1,5 +1,5 @@
-import type { MemoryProposal } from '@latch/protocol'
-import { Button, StatusWord } from '@latch/ui'
+import type { MemoryProposal } from '@latch-code/protocol'
+import { Button, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { scheduleProposalLine } from './activity.ts'

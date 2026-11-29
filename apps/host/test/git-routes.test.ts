@@ -17,8 +17,8 @@ import type {
   GitPrState,
   TaskDetail,
   WorkbenchDelivery,
-} from '@latch/protocol'
-import { FAKE_ACP_AGENT, installFakeGh, type FakeGh, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, installFakeGh, type FakeGh, type TestDevice } from '@latch-code/testkit'
 import { AuditLog } from '../src/audit.ts'
 import { findGit } from '../src/changes/git.ts'
 import { HarnessHub } from '../src/hub.ts'

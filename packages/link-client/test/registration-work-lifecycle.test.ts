@@ -1,6 +1,6 @@
 import type { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vitest'
-import { encodeMessage } from '@latch/link-wire'
+import { encodeMessage } from '@latch-code/link-wire'
 const state = vi.hoisted(() => ({ workers: [] as unknown[] }))
 vi.mock('node:worker_threads', async () => {
   const { EventEmitter } = await import('node:events'),

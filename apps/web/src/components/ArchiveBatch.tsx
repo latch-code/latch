@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import type { HarnessInfo, SessionBatchResult, TaskSummary } from '@latch/protocol'
-import { Button, InlineNotice } from '@latch/ui'
+import type { HarnessInfo, SessionBatchResult, TaskSummary } from '@latch-code/protocol'
+import { Button, InlineNotice } from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import { sessionDeletionMessage } from '../deletionCopy.ts'
 import { isActive } from '../format.ts'

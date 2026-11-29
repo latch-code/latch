@@ -1,5 +1,5 @@
-import { ResumeLog } from '@latch/link-wire'
-import type { ChangeEvent, TaskStateEvent } from '@latch/protocol'
+import { ResumeLog } from '@latch-code/link-wire'
+import type { ChangeEvent, TaskStateEvent } from '@latch-code/protocol'
 
 type Event = ChangeEvent | TaskStateEvent
 /** One bounded Host-run history, before per-reader selection. Never stores credentials or request bodies. */

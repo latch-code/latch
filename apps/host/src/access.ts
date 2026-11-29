@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http'
-import { SCOPE_LABELS, type ConfirmationTicket, type DeviceScope, type ListenerClass, type PermissionLevel } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import { SCOPE_LABELS, type ConfirmationTicket, type DeviceScope, type ListenerClass, type PermissionLevel } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import type { ListenerContext } from './listeners.ts'
 
 /** Credential as presented on the wire; the device store decides what it is worth. */

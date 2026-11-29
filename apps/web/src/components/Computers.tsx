@@ -13,8 +13,8 @@ import {
   UpDownGlyph,
   useLayerClose,
   type MenuTriggerProps,
-} from '@latch/ui'
-import type { AppSnapshot, Device } from '@latch/protocol'
+} from '@latch-code/ui'
+import type { AppSnapshot, Device } from '@latch-code/protocol'
 import { api as request } from '../core/api.ts'
 import {
   ATTENTION_WORDS,
@@ -26,7 +26,7 @@ import {
   type OtherComputerRow,
   type OtherWaiting,
 } from '../core/computers.ts'
-import type { ComputerSession } from '@latch/protocol'
+import type { ComputerSession } from '@latch-code/protocol'
 import { ShelfHead } from './ProjectNavigation.tsx'
 import { hostView } from '../core/permissions.ts'
 import { computerName, describeFailure } from '../core/securityCopy.ts'

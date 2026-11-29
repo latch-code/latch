@@ -41,78 +41,90 @@ export interface ProjectRule {
 export const PROJECTS: Readonly<Record<string, ProjectRule>> = {
   // The root holds the compatibility entries of the plugin SDK (src/), the repository's scripts and the tests of the
   // packages without a test/ directory (tests/), which drive core through the Host's Standard driver.
-  latch: { dir: '.', dependencies: ['@latch/protocol', '@latch/sdk', '@latch/core'], devDependencies: ['@latch/host'] },
-  '@latch/link-wire': { dir: 'packages/link-wire', env: 'isomorphic', dependencies: ['@latch/protocol'] },
-  '@latch/link-client': { dir: 'packages/link-client', env: 'node', dependencies: ['@latch/link-wire'] },
+  latch: { dir: '.', dependencies: ['@latch-code/protocol', '@latch-code/sdk', '@latch-code/core'], devDependencies: ['@latch-code/host'] },
+  '@latch-code/link-wire': { dir: 'packages/link-wire', env: 'isomorphic', dependencies: ['@latch-code/protocol'] },
+  '@latch-code/link-client': { dir: 'packages/link-client', env: 'node', dependencies: ['@latch-code/link-wire'] },
   // The relay's state machine without I/O, shared by the self-hosted Node relay and the edge relay.
-  '@latch/relay-core': { dir: 'packages/relay-core', env: 'isomorphic', dependencies: ['@latch/link-wire'] },
-  '@latch/relay': {
+  '@latch-code/relay-core': { dir: 'packages/relay-core', env: 'isomorphic', dependencies: ['@latch-code/link-wire'] },
+  '@latch-code/relay': {
     dir: 'apps/relay',
     env: 'node',
-    dependencies: ['@latch/link-wire', '@latch/link-client', '@latch/relay-core'],
+    dependencies: ['@latch-code/link-wire', '@latch-code/link-client', '@latch-code/relay-core'],
   },
   // The official relay on Cloudflare Workers. Its tests drive the adapter in Node against a fake platform.
-  '@latch/relay-edge': {
+  '@latch-code/relay-edge': {
     dir: 'apps/relay-edge',
     env: 'workerd',
-    dependencies: ['@latch/link-wire', '@latch/relay-core'],
-    devDependencies: ['@latch/link-client', '@latch/relay'],
+    dependencies: ['@latch-code/link-wire', '@latch-code/relay-core'],
+    devDependencies: ['@latch-code/link-client', '@latch-code/relay'],
   },
-  '@latch/protocol': { dir: 'packages/protocol', env: 'isomorphic', dependencies: [] },
+  '@latch-code/protocol': { dir: 'packages/protocol', env: 'isomorphic', dependencies: [] },
   // The product website: a static Astro site that ships HTML, CSS and one page script, and uses no workspace package.
-  '@latch/site': { dir: 'apps/site', env: 'browser', dependencies: [] },
+  '@latch-code/site': { dir: 'apps/site', env: 'browser', dependencies: [] },
   // The design system of the browser client: design tokens, the order of the cascade layers and the primitive components.
-  '@latch/ui': { dir: 'packages/ui', env: 'browser', dependencies: [] },
+  '@latch-code/ui': { dir: 'packages/ui', env: 'browser', dependencies: [] },
   // Plugin pages: the author types, the bridge client and the runtime that run inside the opaque page frame. It never
   // reaches the shell's code: the design system's primitives come in from the runtime's entry in the web client.
-  '@latch/app-sdk': { dir: 'packages/app-sdk', env: 'browser', dependencies: ['@latch/protocol'] },
-  '@latch/sdk': { dir: 'packages/sdk', env: 'node', dependencies: ['@latch/protocol'] },
-  '@latch/core': { dir: 'packages/core', env: 'node', dependencies: ['@latch/protocol', '@latch/sdk'] },
-  '@latch/testkit': { dir: 'packages/testkit', env: 'node', dependencies: ['@latch/protocol', '@latch/sdk', '@latch/core'], devOnly: true },
-  '@latch/harness-acp': {
+  '@latch-code/app-sdk': { dir: 'packages/app-sdk', env: 'browser', dependencies: ['@latch-code/protocol'] },
+  '@latch-code/sdk': { dir: 'packages/sdk', env: 'node', dependencies: ['@latch-code/protocol'] },
+  '@latch-code/core': { dir: 'packages/core', env: 'node', dependencies: ['@latch-code/protocol', '@latch-code/sdk'] },
+  '@latch-code/testkit': {
+    dir: 'packages/testkit',
+    env: 'node',
+    dependencies: ['@latch-code/protocol', '@latch-code/sdk', '@latch-code/core'],
+    devOnly: true,
+  },
+  '@latch-code/harness-acp': {
     dir: 'packages/harness-acp',
     env: 'node',
-    dependencies: ['@latch/protocol', '@latch/sdk', '@latch/core'],
-    devDependencies: ['@latch/testkit'],
+    dependencies: ['@latch-code/protocol', '@latch-code/sdk', '@latch-code/core'],
+    devDependencies: ['@latch-code/testkit'],
   },
   // The composition root: the only project that depends on a harness driver package.
-  '@latch/host': {
+  '@latch-code/host': {
     dir: 'apps/host',
     env: 'node',
-    dependencies: ['@latch/protocol', '@latch/sdk', '@latch/core', '@latch/harness-acp', '@latch/link-wire', '@latch/link-client'],
-    devDependencies: ['@latch/testkit'],
+    dependencies: [
+      '@latch-code/protocol',
+      '@latch-code/sdk',
+      '@latch-code/core',
+      '@latch-code/harness-acp',
+      '@latch-code/link-wire',
+      '@latch-code/link-client',
+    ],
+    devDependencies: ['@latch-code/testkit'],
   },
   // At run time the page uses the protocol package and the design system; the plugin page runtime it builds also carries
   // the page SDK. Its Vite config reads host.json through the Host's modules, and its tests compare the browser's
   // security encodings with the Host's and with the shared vectors.
-  '@latch/web': {
+  '@latch-code/web': {
     dir: 'apps/web',
     env: 'browser',
-    dependencies: ['@latch/protocol', '@latch/ui', '@latch/app-sdk'],
-    devDependencies: ['@latch/testkit', '@latch/host', '@latch/core'],
+    dependencies: ['@latch-code/protocol', '@latch-code/ui', '@latch-code/app-sdk'],
+    devDependencies: ['@latch-code/testkit', '@latch-code/host', '@latch-code/core'],
   },
   // The shell's tests renew a credential against a real Host.
-  '@latch/desktop': {
+  '@latch-code/desktop': {
     dir: 'apps/desktop',
     env: 'electron-main',
-    dependencies: ['@latch/protocol'],
-    devDependencies: ['@latch/testkit', '@latch/host'],
+    dependencies: ['@latch-code/protocol'],
+    devDependencies: ['@latch-code/testkit', '@latch-code/host'],
   },
   // The end-to-end tests: a Host started in the test process, driven through a real browser and the Electron shell.
   // Test code, so like the test kit it may appear only in devDependencies.
-  '@latch/e2e': {
+  '@latch-code/e2e': {
     dir: 'e2e',
     env: 'node',
     dependencies: [],
     devDependencies: [
-      '@latch/protocol',
-      '@latch/sdk',
-      '@latch/host',
-      '@latch/testkit',
-      '@latch/relay',
-      '@latch/relay-edge',
-      '@latch/link-client',
-      '@latch/link-wire',
+      '@latch-code/protocol',
+      '@latch-code/sdk',
+      '@latch-code/host',
+      '@latch-code/testkit',
+      '@latch-code/relay',
+      '@latch-code/relay-edge',
+      '@latch-code/link-client',
+      '@latch-code/link-wire',
     ],
     devOnly: true,
   },
@@ -126,7 +138,7 @@ export interface ProjectManifest {
 
 const DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies'] as const
 /** A name in this scope can only be one of the workspace's own packages, never one from the registry. */
-const WORKSPACE_SCOPE = '@latch/'
+const WORKSPACE_SCOPE = '@latch-code/'
 
 const Manifest = z.record(z.string(), z.unknown())
 

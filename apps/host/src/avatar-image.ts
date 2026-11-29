@@ -5,9 +5,9 @@ import { randomUUID } from 'node:crypto'
 import { chmod, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AGENT_AVATAR_IMAGE } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { syncDirectory } from '@latch/core/node-kit'
+import { AGENT_AVATAR_IMAGE } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { syncDirectory } from '@latch-code/core/node-kit'
 
 const HASH = /^[a-f0-9]{64}$/u
 /** What the Host stores and serves is always this: its own PNG, `size` pixels a side, never larger than this many bytes. */

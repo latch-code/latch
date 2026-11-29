@@ -16,9 +16,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { AppError } from '@latch/sdk'
-import { EXPORT_KINDS, type DataExportState, type ExportKind, type Message, type TaskDetail, type TaskSummary } from '@latch/protocol'
-import { redactKnownSecrets, sha256Hex } from '@latch/core/node-kit'
+import { AppError } from '@latch-code/sdk'
+import { EXPORT_KINDS, type DataExportState, type ExportKind, type Message, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
+import { redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 
 /** How long a finished export's state stays readable. */
 const KEEP_MS = 10 * 60_000

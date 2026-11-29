@@ -7,8 +7,8 @@ import {
   type HarnessLogin,
   type HarnessLoginCheck,
   type HarnessLoginStatus,
-} from '@latch/protocol'
-import { AlertGlyph, Button, CircleCheckGlyph, CopyButton, Icon, InlineNotice, RefreshGlyph, Spinner, TerminalGlyph } from '@latch/ui'
+} from '@latch-code/protocol'
+import { AlertGlyph, Button, CircleCheckGlyph, CopyButton, Icon, InlineNotice, RefreshGlyph, Spinner, TerminalGlyph } from '@latch-code/ui'
 import { api, inlineError } from '../core/api.ts'
 import { readHarnessCatalogue, readNeedsLogin } from '../composer/harnessCatalogue.tsx'
 import { loginRuns, useLoginRun, type LoginRunState, type LoginSurface } from '../panel/terminal/loginRuns.ts'

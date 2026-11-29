@@ -3,7 +3,7 @@ import { act, createElement, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { PromptQueueItem } from '@latch/protocol'
+import type { PromptQueueItem } from '@latch-code/protocol'
 import { Composer } from '../src/composer/Composer.tsx'
 import { promptInputOf } from '../src/composer/PromptEditor.tsx'
 import { QueueDrawer } from '../src/composer/QueueDrawer.tsx'
@@ -12,7 +12,7 @@ import { submissionRequest } from '../src/core/api.ts'
 import { shortcutBindings } from '../src/core/shortcutBindings.ts'
 import { followUpKeyLabels } from '../src/workbenchShortcuts.ts'
 // happy-dom has no popover layout. The composer still opens suggestions and handles all of the editor's keys.
-vi.mock('@latch/ui', async importOriginal => ({ ...(await importOriginal<typeof import('@latch/ui')>()), Suggest: () => null }))
+vi.mock('@latch-code/ui', async importOriginal => ({ ...(await importOriginal<typeof import('@latch-code/ui')>()), Suggest: () => null }))
 const noop = () => {}
 const run = { approvals: 0, cancel: 'idle' as const, onRevealApprovals: noop, onCancel: noop }
 const composer = (props: Partial<ComponentProps<typeof Composer>>) =>

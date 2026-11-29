@@ -1,4 +1,4 @@
-import type { IconComponent } from '@latch/ui'
+import type { IconComponent } from '@latch-code/ui'
 import type { ReactNode } from 'react'
 
 /** A 28px ghost toggle in the conversation header. A surface supplies one only once what it opens works. */

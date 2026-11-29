@@ -13,7 +13,7 @@ import {
   type McpImportCandidate,
   type McpImportFile,
   type McpImportSkip,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 
 export const MCP_IMPORT_FILE = '.mcp.json'
 /** The largest `.mcp.json` read; a larger one is refused whole. */

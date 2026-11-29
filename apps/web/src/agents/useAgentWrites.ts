@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { AppSnapshot, CustomAgentCreate } from '@latch/protocol'
+import type { AppSnapshot, CustomAgentCreate } from '@latch-code/protocol'
 import {
   api,
   ApiError,

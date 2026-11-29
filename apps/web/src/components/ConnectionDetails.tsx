@@ -1,4 +1,4 @@
-import type { DataScope, DeviceScope } from '@latch/protocol'
+import type { DataScope, DeviceScope } from '@latch-code/protocol'
 import { listText } from '../core/i18n.ts'
 import { CONNECTION_DETAILS_COPY as COPY, GRANTED_TEXT } from '../core/securityCopy.ts'
 import { VisibleText } from './VisibleText.tsx'

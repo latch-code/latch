@@ -3,7 +3,7 @@
  * command, kept per file, and turned into a status line and a refusal to start.
  */
 import { realpathSync, statSync } from 'node:fs'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { locateProgram, readOwnVersion } from './login.ts'
 import { routeCommand, selectProfile } from './permission.ts'
 import type { HarnessProfile } from './profiles/index.ts'

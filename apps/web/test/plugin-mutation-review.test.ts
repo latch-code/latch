@@ -3,7 +3,7 @@ import { act, createElement, Fragment } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { PluginPackageReview, PluginPackageSummary } from '@latch/protocol'
+import type { PluginPackageReview, PluginPackageSummary } from '@latch-code/protocol'
 import {
   isPluginPackageReview,
   PluginMutationDialog,

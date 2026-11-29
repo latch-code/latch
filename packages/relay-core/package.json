@@ -1,5 +1,5 @@
 {
-  "name": "@latch/relay-core",
+  "name": "@latch-code/relay-core",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,6 +11,6 @@
     "env": "isomorphic"
   },
   "dependencies": {
-    "@latch/link-wire": "workspace:*"
+    "@latch-code/link-wire": "workspace:*"
   }
 }

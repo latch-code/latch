@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 
-import { GENERAL_AGENT_ID, type TaskSummary } from '@latch/protocol'
+import { GENERAL_AGENT_ID, type TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   Count,
@@ -13,7 +13,7 @@ import {
   Skeleton,
   StatusWord,
   WaitingGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { startBlock } from '../composerChoice.ts'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'

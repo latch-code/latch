@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { GENERAL_AGENT_ID } from '@latch/protocol'
+import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { CustomAgents, MAX_AGENT_PENDING, MAX_PROPOSALS, looksSecret, rememberRequest, type AgentActor } from '../src/custom-agents.ts'
 import { AGENT_ACTIONS as AUDIT_ACTIONS } from '../src/audit-actions/agents.ts'
 

@@ -1,6 +1,6 @@
 import { ArchiveRestore, Eraser, Flag, FolderPlus, FolderX, ListMinus, ListPlus, Mail, Tag } from 'lucide-react'
-import { ArchiveGlyph, CheckGlyph, DownloadGlyph, CopyGlyph, EditGlyph, PinGlyph, UnpinGlyph, TrashGlyph } from '@latch/ui'
-import type { BoardPriority, TaskSummary } from '@latch/protocol'
+import { ArchiveGlyph, CheckGlyph, DownloadGlyph, CopyGlyph, EditGlyph, PinGlyph, UnpinGlyph, TrashGlyph } from '@latch-code/ui'
+import type { BoardPriority, TaskSummary } from '@latch-code/protocol'
 import type { MenuSection } from './components/overlays.tsx'
 import { isActive } from './format.ts'
 import { defineCopy } from './core/i18n.ts'

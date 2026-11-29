@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
-import { createTransportCertificate, nodeCrypto } from '@latch/link-client'
-import { hex } from '@latch/link-wire'
+import { createTransportCertificate, nodeCrypto } from '@latch-code/link-client'
+import { hex } from '@latch-code/link-wire'
 import { runAcceptance } from '../scripts/accept-core.ts'
 import { startTlsEdge } from './tls-edge.ts'
 

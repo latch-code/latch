@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { formatTranscript, readReplayStatus, REPLAY_AGENT, replayEnv, type ReplayEntry, type ReplayHeader } from '@latch/testkit'
+import { formatTranscript, readReplayStatus, REPLAY_AGENT, replayEnv, type ReplayEntry, type ReplayHeader } from '@latch-code/testkit'
 import {
   agentProbePreview,
   createAcpAgentPlugin,
@@ -11,8 +11,8 @@ import {
   setCommandSearch,
   type AgentRecord,
 } from '../src/index.ts'
-import { MAX_SESSION_SKILLS_BYTES, readSessionSkills } from '@latch/protocol'
-import type { HarnessHostOptions } from '@latch/sdk'
+import { MAX_SESSION_SKILLS_BYTES, readSessionSkills } from '@latch-code/protocol'
+import type { HarnessHostOptions } from '@latch-code/sdk'
 import { forkPlan, stopsRetry } from '../src/wires/pi.ts'
 import { activate, fakePrograms, openBridge, replayTranscript } from './helpers/replay.ts'
 

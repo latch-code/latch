@@ -1,5 +1,5 @@
 import { createContext, useMemo, useSyncExternalStore } from 'react'
-import type { CustomizationDocument, CustomizationReceipt, CustomizationView } from '@latch/protocol'
+import type { CustomizationDocument, CustomizationReceipt, CustomizationView } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, MessageError, newRequestId } from './api.ts'
 import { customization, type CustomizationStatus } from './customBoot.ts'
 import { defineCopy } from './i18n.ts'

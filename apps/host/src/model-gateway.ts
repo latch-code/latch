@@ -22,9 +22,9 @@ import {
   type TokenUsage,
   type TurnSpend,
   type UsageOutcome,
-} from '@latch/protocol'
-import { AppError, type ModelGateway, type ModelGatewayLease, type ModelRoute } from '@latch/sdk'
-import { redactKnownSecrets } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError, type ModelGateway, type ModelGatewayLease, type ModelRoute } from '@latch-code/sdk'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { originOf } from './config.ts'
 import { replyReader, type ReplyFacts, type ReplyReader } from './model-reply.ts'
 import { anthropicEndpoint, anthropicHeaders } from './plugins/providers/anthropic-wire.ts'

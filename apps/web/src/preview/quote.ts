@@ -1,4 +1,4 @@
-import { escapeSecurityText, type FileMetadata } from '@latch/protocol'
+import { escapeSecurityText, type FileMetadata } from '@latch-code/protocol'
 
 export interface PreviewQuote {
   text: string

@@ -3,7 +3,7 @@ import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { createRoot } from 'react-dom/client'
 import { isolateHistory } from '@codemirror/commands'
 import { X } from 'lucide-react'
-import { Icon, TerminalGlyph } from '@latch/ui'
+import { Icon, TerminalGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { terminalExcerpts } from './terminalExcerpt.ts'
 

@@ -1,4 +1,4 @@
-import { resolveAppearance } from '@latch/protocol'
+import { resolveAppearance } from '@latch-code/protocol'
 import {
   Backdrop,
   CheckGlyph,
@@ -9,7 +9,7 @@ import {
   TileChoice,
   type BackdropKind,
   type BackdropLevel,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import type { CSSProperties } from 'react'
 import { useCustomizationStatus } from '../core/customization.ts'
 import { defineCopy } from '../core/i18n.ts'

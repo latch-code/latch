@@ -96,7 +96,7 @@ export function isMcpToolOn(
 
 /**
  * What a call to 「操控这台 Mac」 (Cua Driver) has the driver do, as the `latch-mcp` bridge reads it before the call is
- * sent (`COMPUTER_SHAPE_SOURCE` in `@latch/harness-acp`): enumerations only, never a value the agent typed. The Host
+ * sent (`COMPUTER_SHAPE_SOURCE` in `@latch-code/harness-acp`): enumerations only, never a value the agent typed. The Host
  * decides from it. Anything not read the way the driver reads it is `form: 'unknown'`, and refused.
  *
  * This guards against an agent's mistakes, not against the agent: an agent with a shell can run `cua-driver` itself,

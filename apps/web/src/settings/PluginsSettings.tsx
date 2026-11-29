@@ -9,10 +9,10 @@ import {
   type PluginPackageDetail,
   type PluginPackageReviewSource,
   type PluginPackageSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, errorMessage, inlineError } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
-import { Button, ChevronRightGlyph, EmptyState, Icon, InlineNotice, Switch, PlusGlyph } from '@latch/ui'
+import { Button, ChevronRightGlyph, EmptyState, Icon, InlineNotice, Switch, PlusGlyph } from '@latch-code/ui'
 import { Loading, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'
 import { NavigationContext, SettingsPages } from './navigation.tsx'
 import { packageState, PluginReachGroup, usePluginAssets } from './PluginAssetsSettings.tsx'

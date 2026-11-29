@@ -1,5 +1,5 @@
-import type { BoardGroup } from '@latch/protocol'
-import { Icon, PullRequestGlyph, RunningGlyph, WaitingGlyph, type IconComponent } from '@latch/ui'
+import type { BoardGroup } from '@latch-code/protocol'
+import { Icon, PullRequestGlyph, RunningGlyph, WaitingGlyph, type IconComponent } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(

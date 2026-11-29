@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { ConfigRequests } from '../src/config-requests.ts'
 import { SessionMetaStore, SESSION_META_FILE, RECEIPTS_PER_DEVICE, RECEIPT_TTL_MS, type ConfigRecord } from '../src/session-meta.ts'
 

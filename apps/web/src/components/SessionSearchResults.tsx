@@ -1,4 +1,4 @@
-import type { SearchHit } from '@latch/protocol'
+import type { SearchHit } from '@latch-code/protocol'
 import type { SessionSearchState } from '../hooks/useSessionSearch.ts'
 import { defineCopy } from '../core/i18n.ts'
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Device, NativePairingStatus } from '@latch/protocol'
+import type { Device, NativePairingStatus } from '@latch-code/protocol'
 import type { DeviceAccess } from '../src/core/permissions.ts'
 import type { LatchShell } from '../src/core/shell.ts'
 import { setLocale } from '../src/core/i18n.ts'

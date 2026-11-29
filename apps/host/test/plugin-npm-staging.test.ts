@@ -97,7 +97,7 @@ describe('the staged plugin packages', { timeout: 120_000 }, () => {
     await writeFile(
       join(consumer, 'src/page.tsx'),
       `/// <reference types="${PLUGIN_SDK_PACKAGE}/page" />
-import { defineApp, type PageProps } from '@latch/app-sdk'
+import { defineApp, type PageProps } from '@latch-code/app-sdk'
 import logo from './logo.png'
 
 function Page({ latch, ui }: PageProps) {

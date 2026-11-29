@@ -1,5 +1,5 @@
-import type { HostCatalog, ModelRef } from '@latch/protocol'
-import { Badge, type PickerGroup, type PickerOption } from '@latch/ui'
+import type { HostCatalog, ModelRef } from '@latch-code/protocol'
+import { Badge, type PickerGroup, type PickerOption } from '@latch-code/ui'
 import { startableWorkspaces } from '../composerChoice.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { basename, middleEllipsis } from '../format.ts'

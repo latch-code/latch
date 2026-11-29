@@ -14,7 +14,7 @@ import {
   FOLDERS_SIGNING_VECTOR,
   P256_VECTOR,
   RENEW_SIGNING_VECTOR,
-} from '@latch/testkit'
+} from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const require = createRequire(import.meta.url)

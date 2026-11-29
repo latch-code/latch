@@ -1,5 +1,5 @@
 import { createContext } from 'react'
-import type { ContextFileOpenTarget, FileContext, FileOpenTarget, WorkspaceFileOpenTarget } from '@latch/protocol'
+import type { ContextFileOpenTarget, FileContext, FileOpenTarget, WorkspaceFileOpenTarget } from '@latch-code/protocol'
 
 export type PreviewTarget = FileOpenTarget | (WorkspaceFileOpenTarget & { view?: never; attachmentId?: never })
 export const FileOpenContext = createContext<((target: ContextFileOpenTarget) => void) | undefined>(undefined)

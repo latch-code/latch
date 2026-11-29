@@ -1,6 +1,6 @@
 import { Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Camera, CircleDashed, FolderOpen, RotateCcw, TimerOff } from 'lucide-react'
-import type { Approval, FileDiff, Message, ToolDecision, ToolDetail } from '@latch/protocol'
+import type { Approval, FileDiff, Message, ToolDecision, ToolDetail } from '@latch-code/protocol'
 import { previousState } from '../diff.ts'
 import {
   appliedDiffs,
@@ -55,7 +55,7 @@ import {
   ChevronUpGlyph,
   Tooltip,
   WarningGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { bypassesComputer } from '../conversation/computerBypass.ts'
 import { SyntaxLine, useHighlightedTokens } from '../preview/HighlightedCode.tsx'
 import { useSeen } from '../preview/viewportGate.ts'

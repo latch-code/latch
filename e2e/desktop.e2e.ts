@@ -8,13 +8,19 @@ import { createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_CUSTOMIZATION, type AgentSettings, type AppSnapshot, type CustomizationReceipt, type WorkspaceInfo } from '@latch/protocol'
-import type { HarnessPlugin } from '@latch/sdk'
-import { FAKE_ACP_AGENT, makeTestTls, testDeviceKey } from '@latch/testkit'
-import { createOfflineTicket } from '@latch/host/auth'
-import { writeHostState } from '@latch/host/host-state'
-import { desktopShellEnvironment } from '@latch/host/desktop-host'
-import { latchEnv } from '@latch/host/env'
+import {
+  DEFAULT_CUSTOMIZATION,
+  type AgentSettings,
+  type AppSnapshot,
+  type CustomizationReceipt,
+  type WorkspaceInfo,
+} from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, makeTestTls, testDeviceKey } from '@latch-code/testkit'
+import { createOfflineTicket } from '@latch-code/host/auth'
+import { writeHostState } from '@latch-code/host/host-state'
+import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
+import { latchEnv } from '@latch-code/host/env'
 import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { closeSettings, layersInWindow, openSection, openSettings, reachable, settleShell, tooltipText } from './helpers/layout.ts'

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { promptInputOf } from '../composer/PromptEditor.tsx'
-import { GENERAL_AGENT_ID } from '@latch/protocol'
-import { Button, EmptyState, IconButton, ChevronLeftGlyph } from '@latch/ui'
+import { GENERAL_AGENT_ID } from '@latch-code/protocol'
+import { Button, EmptyState, IconButton, ChevronLeftGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentWorkDestination } from './AgentWorkComputer.tsx'

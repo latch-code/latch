@@ -1,5 +1,5 @@
 // 克隆仓库's pure logic: what each fixed reason says and how far a clone is, for Settings › 项目.
-import type { GitCloneState } from '@latch/protocol'
+import type { GitCloneState } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { FolderPlus } from 'lucide-react'
-import type { AppSnapshot, HarnessInfo, HostCatalog, ModelRef, SessionConfigOption, TaskMode } from '@latch/protocol'
+import type { AppSnapshot, HarnessInfo, HostCatalog, ModelRef, SessionConfigOption, TaskMode } from '@latch-code/protocol'
 import { api } from '../core/api.ts'
 import { findProvider, noProjectLine, pinnedChoice, startableWorkspaces } from '../composerChoice.ts'
 import {
@@ -32,7 +32,7 @@ import {
   FolderGlyph,
   PlusGlyph,
   ModelGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { defineCopy, formatList, formatNumber, plural } from '../core/i18n.ts'
 
 const COPY = defineCopy(

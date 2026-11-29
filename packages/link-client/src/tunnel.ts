@@ -13,7 +13,7 @@ import {
   routeId,
   type RelayMessage,
   type RelayTransportProfile,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { nodeCrypto } from './crypto.ts'
 import { connectRelay, type RelayDialLease, type RelaySocket } from './websocket.ts'
 import { solveRegistrationWork } from './registration-work.ts'

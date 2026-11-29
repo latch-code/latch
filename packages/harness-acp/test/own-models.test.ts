@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_PRESETS, pairRoute } from '@latch/protocol'
+import { AGENT_PRESETS, pairRoute } from '@latch-code/protocol'
 import { presetOffer } from '../src/index.ts'
 
 const offer = (id: string) => presetOffer(AGENT_PRESETS.find(preset => preset.id === id)!)

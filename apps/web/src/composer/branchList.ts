@@ -1,4 +1,4 @@
-import type { BranchListing } from '@latch/protocol'
+import type { BranchListing } from '@latch-code/protocol'
 
 /** Rows drawn at once; the search still looks through every branch the Host listed. */
 const BRANCH_ROWS = 100

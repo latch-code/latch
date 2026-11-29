@@ -2,8 +2,8 @@
 // turn added or removed counts as the agent's when one of its edits added or removed the same line.
 import { createHash } from 'node:crypto'
 import { isAbsolute, posix, relative, sep } from 'node:path'
-import { redactSecrets } from '@latch/core/node-kit'
-import { isFileMention, type FileDiff } from '@latch/protocol'
+import { redactSecrets } from '@latch-code/core/node-kit'
+import { isFileMention, type FileDiff } from '@latch-code/protocol'
 import { isIgnoredPath } from '../files/ignore.ts'
 import { diffLines, splitText, type DiffOp, type Text } from './diff.ts'
 import { AGENT_LINE_LIMIT, NAMED_FILE_LIMIT, type Change } from './records.ts'

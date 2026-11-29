@@ -7,9 +7,9 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, utimes, w
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createAcpAgentPlugin } from '@latch/harness-acp'
-import type { AgentPresetSettings, AgentSettings, AppSnapshot, TaskDetail } from '@latch/protocol'
-import { FAKE_ACP_AGENT, FAKE_PI_AGENT } from '@latch/testkit'
+import { createAcpAgentPlugin } from '@latch-code/harness-acp'
+import type { AgentPresetSettings, AgentSettings, AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, FAKE_PI_AGENT } from '@latch-code/testkit'
 import type { FetchLike } from '../src/egress.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 

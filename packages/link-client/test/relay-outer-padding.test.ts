@@ -1,6 +1,6 @@
 import { Duplex } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
-import { decodeMessage, encodeFrame, WebSocketParser } from '@latch/link-wire'
+import { decodeMessage, encodeFrame, WebSocketParser } from '@latch-code/link-wire'
 import { RelayOuterPadding } from '../src/relay-outer-padding.ts'
 import { RelaySocket } from '../src/websocket.ts'
 

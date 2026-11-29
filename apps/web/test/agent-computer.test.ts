@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentMissedRun } from '@latch/protocol'
+import type { AgentMissedRun } from '@latch-code/protocol'
 import { computerView, notificationsPatch } from '../src/agents/computer.ts'
 
 const now = new Date(2026, 10, 13, 10, 0).getTime()

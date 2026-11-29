@@ -1,8 +1,8 @@
 // Terminal output as plain text: for 「加入对话」, which hands an agent the selection or the last lines, and for finding
 // local services in the output. Escape sequences go, carriage returns and line erases are applied as a terminal shows
 // them, and the result passes through redactLineSecrets and redactKnownSecrets before it leaves the Host.
-import type { TerminalText } from '@latch/protocol'
-import { redactKnownSecrets } from '@latch/core/node-kit'
+import type { TerminalText } from '@latch-code/protocol'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { redactLineSecrets } from './line-secrets.ts'
 
 /** The most lines one 「加入对话」 takes, from the selection or the end of the output. */

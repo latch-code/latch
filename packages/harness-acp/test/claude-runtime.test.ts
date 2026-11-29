@@ -5,8 +5,8 @@ import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { DriverTaskDetail } from '@latch/protocol'
-import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin } from '@latch/sdk'
+import type { DriverTaskDetail } from '@latch-code/protocol'
+import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
 import {
   createAcpAgentPlugin,
   forgetCommandLookups,

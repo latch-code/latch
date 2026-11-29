@@ -1,5 +1,5 @@
-import { PLUGIN_MARKETPLACE_PAGE, type BundledWorkspacePage } from '@latch/protocol'
-import type { LatchPlugin } from '@latch/sdk'
+import { PLUGIN_MARKETPLACE_PAGE, type BundledWorkspacePage } from '@latch-code/protocol'
+import type { LatchPlugin } from '@latch-code/sdk'
 
 const DESCRIPTION = '浏览随 Latch 提供的插件，并从此电脑批准的 npm 源查看和下载插件。'
 

@@ -1,4 +1,4 @@
-/* Legacy run-settings content; its modal, menu and sheet shells come from @latch/ui. */
+/* Legacy run-settings content; its modal, menu and sheet shells come from @latch-code/ui. */
 .sheet-group + .sheet-group {
   margin-top: var(--sp-16);
 }

@@ -1,4 +1,4 @@
-import type { Message, RunLive, TaskDetail } from '@latch/protocol'
+import type { Message, RunLive, TaskDetail } from '@latch-code/protocol'
 import type { PermissionView } from '../composer/permission.ts'
 import { livePhase, turnsOf, type LivePhaseOptions } from '../conversation.ts'
 import { defineCopy } from '../core/i18n.ts'

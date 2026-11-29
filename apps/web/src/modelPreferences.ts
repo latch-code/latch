@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { ModelRef } from '@latch/protocol'
+import type { ModelRef } from '@latch-code/protocol'
 import { storageGet, storageSet } from './preferences.ts'
 export interface ModelPreferences {
   recent: string[]

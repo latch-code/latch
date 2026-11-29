@@ -1,7 +1,7 @@
 import csvWorkerUrl from './csv.worker.ts?worker&url'
 import { trustedScriptUrl } from './runtime.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { InlineNotice } from '@latch/ui'
+import { InlineNotice } from '@latch-code/ui'
 import { isFrameEvent, type DocumentPreviewProps, type FrameCommand, type FrameOrigin, type GridCell, type SheetInfo } from './types.ts'
 import { deferredComponent } from '../components/DeferredContent.tsx'
 import { SheetGrid, type SheetView } from './SheetGrid.tsx'

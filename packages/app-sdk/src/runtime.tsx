@@ -7,12 +7,13 @@ import {
   APP_MODULE_BYTES,
   APP_PROTOCOL,
   APP_RUNTIME_MODULES,
+  APP_SDK_MODULES,
   APP_SDK_VERSION,
   type AppFrameInit,
   type AppFrameMessage,
   type AppHostInfo,
   type AppStorageDocument,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { AppBridgeError, createBridge } from './bridge.ts'
 import { defineApp, isAppDefinition, type AppDefinition, type MigratedDocument } from './index.ts'
 import { createAppUi, type AppPrimitives, type AppUi } from './ui.tsx'
@@ -114,12 +115,13 @@ export function startRuntime(primitives: AppPrimitives): void {
   if (!nonce) return
   removeSockets()
   const ui = createAppUi(primitives)
-  // What a page bundle imports: `react`, `react/jsx-runtime` and `@latch/app-sdk` resolve to these frozen objects.
+  // What a page bundle imports: `react`, `react/jsx-runtime` and the SDK under either name resolve to these frozen objects.
+  const sdk = Object.freeze({ defineApp, AppBridgeError, APP_SDK_VERSION })
   Object.defineProperty(globalThis, APP_RUNTIME_MODULES, {
     value: Object.freeze({
       react: Object.freeze({ ...React }),
       'react/jsx-runtime': Object.freeze({ ...JsxRuntime }),
-      '@latch/app-sdk': Object.freeze({ defineApp, AppBridgeError, APP_SDK_VERSION }),
+      ...Object.fromEntries(APP_SDK_MODULES.map(name => [name, sdk])),
     }),
     writable: false,
     configurable: false,

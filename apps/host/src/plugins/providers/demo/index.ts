@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { HarnessPlugin, ModelDelta, ModelProvider } from '@latch/sdk'
+import type { HarnessPlugin, ModelDelta, ModelProvider } from '@latch-code/sdk'
 
 async function* textStream(text: string, signal: AbortSignal, interval = 10): AsyncIterable<ModelDelta> {
   const characters = Array.from(text)

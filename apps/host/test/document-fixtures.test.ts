@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { documentFixtures } from '@latch/testkit'
+import { documentFixtures } from '@latch-code/testkit'
 describe('shared generated document cases', () => {
   it('generates bounded slide counts, speaker notes and the deliberate inactive DOCX payload', () => {
     let parts: Record<string, string> = {}

@@ -17,9 +17,9 @@ import {
   type ModelRef,
   type PluginSettingsView,
   type TaskDetail,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { settingsAllow, withinApproved } from '../app-capabilities.ts'
 import type { AgentLoginRoutes, AppServiceLogin } from './agent-login.ts'
 import { DOCUMENT_BYTES, PLUGIN_BYTES, scopeKind, scopeSchema, keySchema, type AppDataStore, type DataOwner } from '../app-data.ts'

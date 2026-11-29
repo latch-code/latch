@@ -2,8 +2,8 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot, CatalogueRead, HarnessInfo } from '@latch/protocol'
-import { FAKE_CODEX_APP_SERVER } from '@latch/testkit'
+import type { AppSnapshot, CatalogueRead, HarnessInfo } from '@latch-code/protocol'
+import { FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []

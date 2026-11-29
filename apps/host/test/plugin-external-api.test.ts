@@ -11,8 +11,8 @@ import {
   type PluginExternalStage,
   type PluginPackageBundle,
   type PluginPackageDetail,
-} from '@latch/protocol'
-import { serveGitHttp, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { serveGitHttp, type TestDevice } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanup: Array<() => Promise<void>> = []

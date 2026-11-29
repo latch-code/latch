@@ -1,4 +1,4 @@
-import { Icon, type IconSize } from '@latch/ui'
+import { Icon, type IconSize } from '@latch-code/ui'
 import material from '../assets/file-types/material.json'
 import sprite from '../assets/file-types/material.svg?no-inline'
 import { fileNameIcon, referenceIcon, withoutPosition } from '../fileReference.ts'

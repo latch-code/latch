@@ -2,7 +2,7 @@
 import type { BigIntStats, Dirent } from 'node:fs'
 import { lstat, readdir, realpath, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { isFileMention } from '@latch/protocol'
+import { isFileMention } from '@latch-code/protocol'
 import { openRootGitIgnore, type RootGitIgnore } from '../files/git-ignore-scope.ts'
 import { isIgnoredPath, isSecretLookingPath } from '../files/ignore.ts'
 import { ProtectedPaths, type FileRoot } from '../files/resolve.ts'

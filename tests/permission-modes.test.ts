@@ -2,9 +2,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BUILTIN_MODES, type ApprovalRiskReason, type BuiltinMode, type RiskLevel } from '@latch/protocol'
-import type { Bridge, HarnessSecurityEvent, ModelProvider, ToolDefinition, ToolRisk } from '@latch/sdk'
-import { JUDGE_PROMPT, PLAN_REFUSAL, createRuntime, judgeRequest, modeAnswer, modeChange, readVerdict } from '@latch/core'
+import { BUILTIN_MODES, type ApprovalRiskReason, type BuiltinMode, type RiskLevel } from '@latch-code/protocol'
+import type { Bridge, HarnessSecurityEvent, ModelProvider, ToolDefinition, ToolRisk } from '@latch-code/sdk'
+import { JUDGE_PROMPT, PLAN_REFUSAL, createRuntime, judgeRequest, modeAnswer, modeChange, readVerdict } from '@latch-code/core'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {

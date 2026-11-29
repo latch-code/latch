@@ -17,9 +17,9 @@ import {
   type PresencePreview,
   type PresenceReasonForm,
   type PresenceSubject,
-} from '@latch/protocol'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
-import type { AppError } from '@latch/sdk'
+} from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import type { AppError } from '@latch-code/sdk'
 import {
   ESCAPE_PREVIEW_VECTORS,
   P256_VECTOR,
@@ -30,7 +30,7 @@ import {
   createTestPresence,
   type TestPresence,
   SECURITY_VECTORS_FILE,
-} from '@latch/testkit'
+} from '@latch-code/testkit'
 import { AuditLog } from '../src/audit.ts'
 import { hashDisplay } from '../src/crypto.ts'
 import { PolicyStore, defaultPolicy, type Policy } from '../src/policy.ts'

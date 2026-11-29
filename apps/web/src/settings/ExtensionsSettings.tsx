@@ -7,8 +7,8 @@ import type {
   McpServersResponse,
   PluginInfo,
   PluginPackageSummary,
-} from '@latch/protocol'
-import { Badge, Button, CopyButton, FoldHeader, Collapse, Hint, InlineNotice, Tooltip } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Badge, Button, CopyButton, FoldHeader, Collapse, Hint, InlineNotice, Tooltip } from '@latch-code/ui'
 import { api, inlineError } from '../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { harnessName } from '../composerChoice.ts'

@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { FileDiff, Message, RunLive, TaskDetail, TaskStatus, TaskSummary } from '@latch/protocol'
+import type { FileDiff, Message, RunLive, TaskDetail, TaskStatus, TaskSummary } from '@latch-code/protocol'
 import type { Turn } from '../src/conversation.ts'
 import { setLocale } from '../src/core/i18n.ts'
 import {

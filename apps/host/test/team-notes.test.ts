@@ -3,9 +3,16 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TEAM_LIMITS, TEAM_RETURN_HEADING, type AppSnapshot, type TaskDetail, type TeamAnswer, type TeamSummary } from '@latch/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch/testkit'
-import type { HarnessPlugin } from '@latch/sdk'
+import {
+  TEAM_LIMITS,
+  TEAM_RETURN_HEADING,
+  type AppSnapshot,
+  type TaskDetail,
+  type TeamAnswer,
+  type TeamSummary,
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { checkedNote } from '../src/routes/team-notes.ts'
 import { noteRecipients, teamReturnText, type TeamMemberRecord } from '../src/teams.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'

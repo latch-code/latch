@@ -1,7 +1,7 @@
 import { Duplex } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
 import { PaddedStream } from '../src/padding.ts'
-import { encodePaddingCell } from '@latch/link-wire'
+import { encodePaddingCell } from '@latch-code/link-wire'
 afterEach(() => vi.useRealTimers())
 it('holds a shallow write until its grid and real transport callback, and cancels its timer with the connection', async () => {
   vi.useFakeTimers()

@@ -12,7 +12,7 @@ import {
   type TeamRound,
   type TeamRoundInput,
   type TeamSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
 import { promptChips } from '../composer/prompt-tokens.ts'

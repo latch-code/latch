@@ -1,5 +1,5 @@
-import { SIMULATOR_INPUT_TOOLS } from '@latch/protocol'
-import type { HarnessPlugin, ToolDefinition, ToolResult } from '@latch/sdk'
+import { SIMULATOR_INPUT_TOOLS } from '@latch-code/protocol'
+import type { HarnessPlugin, ToolDefinition, ToolResult } from '@latch-code/sdk'
 
 /** The tools' names, as the Host's classifier and audit know them. */
 const DEVICE_TOOLS = [

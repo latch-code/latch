@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import type { AppSnapshot } from '@latch/protocol'
-import { Button, InlineNotice } from '@latch/ui'
+import type { AppSnapshot } from '@latch-code/protocol'
+import { Button, InlineNotice } from '@latch-code/ui'
 import { errorMessage, isUncertain } from '../core/api.ts'
 import { activeFullAccess, namedSession } from '../core/blocking.ts'
 import { useSessionLinks } from '../core/sessionLinks.ts'

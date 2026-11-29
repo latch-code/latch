@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import type { AutomationSchedule } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { AutomationSchedule } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 
 const time = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u)
 /** The scheduler's own schema of when a schedule runs: what `automations.json` stores and a proposed plan is checked against. */

@@ -4,8 +4,8 @@
 // server. Latch never changes Xcode's settings (the person allows external agents there) and never runs the headless,
 // sudo mode.
 import { execFile } from 'node:child_process'
-import type { McpXcodeCheck } from '@latch/protocol'
-import { compareVersions } from '@latch/harness-acp'
+import type { McpXcodeCheck } from '@latch-code/protocol'
+import { compareVersions } from '@latch-code/harness-acp'
 
 /** The server's name, as agents see it (`mcp__xcode__DeviceInteractionSynthesize`). */
 export const XCODE_NAME = 'xcode'

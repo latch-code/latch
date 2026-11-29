@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import type { OpenLayer } from '@latch/ui'
+import type { OpenLayer } from '@latch-code/ui'
 
 /**
  * Phones stack their pages and sheets; each open one holds an entry of the browser's history, so the platform's back

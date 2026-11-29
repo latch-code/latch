@@ -4,8 +4,8 @@ import { open } from 'node:fs/promises'
 import { connect } from 'node:http2'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { AppError } from '@latch/sdk'
-import { AGENT_PRESETS } from '@latch/protocol'
+import { AppError } from '@latch-code/sdk'
+import { AGENT_PRESETS } from '@latch-code/protocol'
 
 const configSchema = z.strictObject({
   environment: z.enum(['sandbox', 'production']),

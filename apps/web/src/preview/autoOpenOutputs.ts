@@ -1,4 +1,4 @@
-import type { FileOpenTarget, TaskDetail } from '@latch/protocol'
+import type { FileOpenTarget, TaskDetail } from '@latch-code/protocol'
 const DOCUMENTS = new Set(['pptx', 'pdf', 'docx', 'xlsx', 'csv', 'html'])
 export interface AutoOpened {
   first: FileOpenTarget

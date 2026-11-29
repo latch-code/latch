@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect } from 'vitest'
 import { createRequire } from 'node:module'
 import { createHash, randomUUID } from 'node:crypto'
-import type { ServerOptions } from '@latch/host'
+import type { ServerOptions } from '@latch-code/host'
 type HarnessPlugin = NonNullable<ServerOptions['plugins']>[number]
 import { startTestHost, type TestHost } from './helpers/host.ts'
 const require = createRequire(import.meta.url)

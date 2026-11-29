@@ -10,7 +10,7 @@ import {
   type PermissionTier,
   type SessionConfigOption,
   type TeamTaskInput,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   draftConfig,
   draftStart,

@@ -12,11 +12,11 @@ import {
 } from '../scripts/boundaries.ts'
 
 const RULES: Record<string, ProjectRule> = {
-  root: { dir: '.', dependencies: ['@latch/server', '@latch/page', '@latch/kit'] },
-  '@latch/shared': { dir: 'packages/shared', env: 'isomorphic', dependencies: [] },
-  '@latch/server': { dir: 'packages/server', env: 'node', dependencies: ['@latch/shared'], devDependencies: ['@latch/kit'] },
-  '@latch/kit': { dir: 'packages/kit', env: 'node', dependencies: ['@latch/shared'] },
-  '@latch/page': { dir: 'packages/page', env: 'browser', dependencies: ['@latch/shared', '@latch/server'] },
+  root: { dir: '.', dependencies: ['@latch-code/server', '@latch-code/page', '@latch-code/kit'] },
+  '@latch-code/shared': { dir: 'packages/shared', env: 'isomorphic', dependencies: [] },
+  '@latch-code/server': { dir: 'packages/server', env: 'node', dependencies: ['@latch-code/shared'], devDependencies: ['@latch-code/kit'] },
+  '@latch-code/kit': { dir: 'packages/kit', env: 'node', dependencies: ['@latch-code/shared'] },
+  '@latch-code/page': { dir: 'packages/page', env: 'browser', dependencies: ['@latch-code/shared', '@latch-code/server'] },
 }
 
 function project(dir: string, name: string, fields: Record<string, unknown> = {}): ProjectManifest {
@@ -26,14 +26,16 @@ function project(dir: string, name: string, fields: Record<string, unknown> = {}
 
 function workspace(overrides: Partial<Record<string, ProjectManifest>> = {}): ProjectManifest[] {
   const base: Record<string, ProjectManifest> = {
-    root: project('.', 'root', { dependencies: { '@latch/server': 'workspace:*', '@latch/page': 'workspace:*', zod: 'catalog:' } }),
-    '@latch/shared': project('packages/shared', '@latch/shared'),
-    '@latch/server': project('packages/server', '@latch/server', {
-      dependencies: { '@latch/shared': 'workspace:*' },
-      devDependencies: { '@latch/kit': 'workspace:*' },
+    root: project('.', 'root', {
+      dependencies: { '@latch-code/server': 'workspace:*', '@latch-code/page': 'workspace:*', zod: 'catalog:' },
     }),
-    '@latch/kit': project('packages/kit', '@latch/kit', { dependencies: { '@latch/shared': 'workspace:*' } }),
-    '@latch/page': project('packages/page', '@latch/page', { dependencies: { '@latch/shared': 'workspace:*' } }),
+    '@latch-code/shared': project('packages/shared', '@latch-code/shared'),
+    '@latch-code/server': project('packages/server', '@latch-code/server', {
+      dependencies: { '@latch-code/shared': 'workspace:*' },
+      devDependencies: { '@latch-code/kit': 'workspace:*' },
+    }),
+    '@latch-code/kit': project('packages/kit', '@latch-code/kit', { dependencies: { '@latch-code/shared': 'workspace:*' } }),
+    '@latch-code/page': project('packages/page', '@latch-code/page', { dependencies: { '@latch-code/shared': 'workspace:*' } }),
   }
   return Object.values({ ...base, ...overrides }).filter(item => item !== undefined)
 }
@@ -47,9 +49,9 @@ describe('workspace boundaries', () => {
     const problems = checkBoundaries(
       workspace({
         root: { dir: '.', manifest: { name: 'root', latch: { env: 'node' } } },
-        '@latch/shared': { dir: 'packages/shared', manifest: { name: '@latch/shared' } },
-        '@latch/kit': { dir: 'packages/kit', manifest: { name: '@latch/kit', latch: { env: 'browser' } } },
-        '@latch/page': { dir: 'packages/page', manifest: { name: '@latch/page', latch: { env: 'web' } } },
+        '@latch-code/shared': { dir: 'packages/shared', manifest: { name: '@latch-code/shared' } },
+        '@latch-code/kit': { dir: 'packages/kit', manifest: { name: '@latch-code/kit', latch: { env: 'browser' } } },
+        '@latch-code/page': { dir: 'packages/page', manifest: { name: '@latch-code/page', latch: { env: 'web' } } },
       }),
       RULES,
     )
@@ -64,79 +66,86 @@ describe('workspace boundaries', () => {
   it('reports workspace dependencies outside the rule, including dev-only packages listed as runtime dependencies', () => {
     const problems = checkBoundaries(
       workspace({
-        '@latch/shared': project('packages/shared', '@latch/shared', { peerDependencies: { '@latch/kit': 'workspace:*' } }),
-        '@latch/server': project('packages/server', '@latch/server', { dependencies: { '@latch/kit': 'workspace:*' } }),
-        '@latch/kit': project('packages/kit', '@latch/kit', { devDependencies: { '@latch/server': 'workspace:*' } }),
+        '@latch-code/shared': project('packages/shared', '@latch-code/shared', { peerDependencies: { '@latch-code/kit': 'workspace:*' } }),
+        '@latch-code/server': project('packages/server', '@latch-code/server', { dependencies: { '@latch-code/kit': 'workspace:*' } }),
+        '@latch-code/kit': project('packages/kit', '@latch-code/kit', { devDependencies: { '@latch-code/server': 'workspace:*' } }),
       }),
       RULES,
     )
     expect(problems).toEqual([
-      'packages/shared/package.json 的 peerDependencies.@latch/kit：@latch/shared 不能使用任何 workspace 包',
-      'packages/server/package.json 的 dependencies.@latch/kit：@latch/server 只能使用 @latch/shared',
-      'packages/kit/package.json 的 devDependencies.@latch/server：@latch/kit 只能使用 @latch/shared',
+      'packages/shared/package.json 的 peerDependencies.@latch-code/kit：@latch-code/shared 不能使用任何 workspace 包',
+      'packages/server/package.json 的 dependencies.@latch-code/kit：@latch-code/server 只能使用 @latch-code/shared',
+      'packages/kit/package.json 的 devDependencies.@latch-code/server：@latch-code/kit 只能使用 @latch-code/shared',
     ])
   })
 
   it('reports a dev-only package listed anywhere but devDependencies, by the root as well', () => {
-    const rules: Record<string, ProjectRule> = { ...RULES, '@latch/kit': { ...RULES['@latch/kit'], devOnly: true } }
+    const rules: Record<string, ProjectRule> = { ...RULES, '@latch-code/kit': { ...RULES['@latch-code/kit'], devOnly: true } }
     const problems = checkBoundaries(
       workspace({
-        root: project('.', 'root', { dependencies: { '@latch/kit': 'workspace:*' }, devDependencies: { '@latch/kit': 'workspace:*' } }),
-        '@latch/server': project('packages/server', '@latch/server', {
-          dependencies: { '@latch/shared': 'workspace:*' },
-          peerDependencies: { '@latch/kit': 'workspace:*' },
-          devDependencies: { '@latch/kit': 'workspace:*' },
+        root: project('.', 'root', {
+          dependencies: { '@latch-code/kit': 'workspace:*' },
+          devDependencies: { '@latch-code/kit': 'workspace:*' },
+        }),
+        '@latch-code/server': project('packages/server', '@latch-code/server', {
+          dependencies: { '@latch-code/shared': 'workspace:*' },
+          peerDependencies: { '@latch-code/kit': 'workspace:*' },
+          devDependencies: { '@latch-code/kit': 'workspace:*' },
         }),
       }),
       rules,
     )
     expect(problems).toEqual([
-      './package.json 的 dependencies.@latch/kit：@latch/kit 只供测试使用，只能写在 devDependencies',
-      'packages/server/package.json 的 peerDependencies.@latch/kit：@latch/kit 只供测试使用，只能写在 devDependencies',
+      './package.json 的 dependencies.@latch-code/kit：@latch-code/kit 只供测试使用，只能写在 devDependencies',
+      'packages/server/package.json 的 peerDependencies.@latch-code/kit：@latch-code/kit 只供测试使用，只能写在 devDependencies',
     ])
   })
 
   it('reports a dependency on a package of an environment the project cannot load, even when its rule lists it', () => {
     const problems = checkBoundaries(
-      workspace({ '@latch/page': project('packages/page', '@latch/page', { dependencies: { '@latch/server': 'workspace:*' } }) }),
+      workspace({
+        '@latch-code/page': project('packages/page', '@latch-code/page', { dependencies: { '@latch-code/server': 'workspace:*' } }),
+      }),
       RULES,
     )
-    expect(problems).toEqual(['packages/page/package.json 的 dependencies.@latch/server：browser 项目不能依赖 node 项目'])
+    expect(problems).toEqual(['packages/page/package.json 的 dependencies.@latch-code/server：browser 项目不能依赖 node 项目'])
   })
 
   it('accepts Node projects in devDependencies, which only tests and tools running in Node load, and still refuses other environments', () => {
     const rules: Record<string, ProjectRule> = {
       ...RULES,
-      '@latch/kit': { ...RULES['@latch/kit'], devDependencies: ['@latch/page'] },
-      '@latch/page': { ...RULES['@latch/page'], devDependencies: ['@latch/kit'] },
+      '@latch-code/kit': { ...RULES['@latch-code/kit'], devDependencies: ['@latch-code/page'] },
+      '@latch-code/page': { ...RULES['@latch-code/page'], devDependencies: ['@latch-code/kit'] },
     }
     const problems = checkBoundaries(
       workspace({
-        '@latch/kit': project('packages/kit', '@latch/kit', {
-          dependencies: { '@latch/shared': 'workspace:*' },
-          devDependencies: { '@latch/page': 'workspace:*' },
+        '@latch-code/kit': project('packages/kit', '@latch-code/kit', {
+          dependencies: { '@latch-code/shared': 'workspace:*' },
+          devDependencies: { '@latch-code/page': 'workspace:*' },
         }),
-        '@latch/page': project('packages/page', '@latch/page', {
-          dependencies: { '@latch/shared': 'workspace:*' },
-          devDependencies: { '@latch/server': 'workspace:*', '@latch/kit': 'workspace:*' },
+        '@latch-code/page': project('packages/page', '@latch-code/page', {
+          dependencies: { '@latch-code/shared': 'workspace:*' },
+          devDependencies: { '@latch-code/server': 'workspace:*', '@latch-code/kit': 'workspace:*' },
         }),
       }),
       rules,
     )
-    expect(problems).toEqual(['packages/kit/package.json 的 devDependencies.@latch/page：node 项目不能依赖 browser 项目'])
+    expect(problems).toEqual(['packages/kit/package.json 的 devDependencies.@latch-code/page：node 项目不能依赖 browser 项目'])
   })
 
   it('reports workspace packages taken from the registry, scoped names outside the workspace, and dependencies on the root', () => {
     const problems = checkBoundaries(
       workspace({
-        root: project('.', 'root', { dependencies: { '@latch/server': '0.1.0', '@latch/telemetry': '1.0.0' } }),
-        '@latch/kit': project('packages/kit', '@latch/kit', { dependencies: { '@latch/shared': 'workspace:*', root: 'workspace:*' } }),
+        root: project('.', 'root', { dependencies: { '@latch-code/server': '0.1.0', '@latch-code/telemetry': '1.0.0' } }),
+        '@latch-code/kit': project('packages/kit', '@latch-code/kit', {
+          dependencies: { '@latch-code/shared': 'workspace:*', root: 'workspace:*' },
+        }),
       }),
       RULES,
     )
     expect(problems).toEqual([
-      './package.json 的 dependencies.@latch/server 必须写成 workspace:*，否则会从 registry 安装同名包',
-      './package.json 的 dependencies.@latch/telemetry 不是本仓库的 workspace 项目；@latch/ 下的包只能来自 workspace',
+      './package.json 的 dependencies.@latch-code/server 必须写成 workspace:*，否则会从 registry 安装同名包',
+      './package.json 的 dependencies.@latch-code/telemetry 不是本仓库的 workspace 项目；@latch-code/ 下的包只能来自 workspace',
       'packages/kit/package.json 的 dependencies.root：仓库根不是可依赖的包',
     ])
   })
@@ -144,40 +153,40 @@ describe('workspace boundaries', () => {
   it('checks the repository root like every project, reporting a workspace package its rule does not list', () => {
     const rules: Record<string, ProjectRule> = {
       ...RULES,
-      root: { dir: '.', dependencies: ['@latch/server'], devDependencies: ['@latch/kit'] },
+      root: { dir: '.', dependencies: ['@latch-code/server'], devDependencies: ['@latch-code/kit'] },
     }
     const problems = checkBoundaries(
       workspace({
         root: project('.', 'root', {
-          dependencies: { '@latch/server': 'workspace:*', '@latch/page': 'workspace:*' },
-          devDependencies: { '@latch/kit': 'workspace:*', '@latch/shared': 'workspace:*' },
+          dependencies: { '@latch-code/server': 'workspace:*', '@latch-code/page': 'workspace:*' },
+          devDependencies: { '@latch-code/kit': 'workspace:*', '@latch-code/shared': 'workspace:*' },
         }),
       }),
       rules,
     )
     expect(problems).toEqual([
-      './package.json 的 dependencies.@latch/page：root 只能使用 @latch/server',
-      './package.json 的 devDependencies.@latch/shared：root 只能使用 @latch/server、@latch/kit',
+      './package.json 的 dependencies.@latch-code/page：root 只能使用 @latch-code/server',
+      './package.json 的 devDependencies.@latch-code/shared：root 只能使用 @latch-code/server、@latch-code/kit',
     ])
   })
 
   it('reports projects missing from the rules, rules without a project, misplaced projects and duplicate names', () => {
     const problems = checkBoundaries(
       [
-        ...workspace({ '@latch/kit': undefined, '@latch/page': project('packages/web', '@latch/page') }),
-        project('packages/extra', '@latch/extra', { latch: { env: 'node' } }),
-        project('packages/copy', '@latch/shared'),
+        ...workspace({ '@latch-code/kit': undefined, '@latch-code/page': project('packages/web', '@latch-code/page') }),
+        project('packages/extra', '@latch-code/extra', { latch: { env: 'node' } }),
+        project('packages/copy', '@latch-code/shared'),
         { dir: 'packages/nameless', manifest: {} },
       ],
       RULES,
     )
     expect(problems).toEqual([
-      'packages/copy/package.json：@latch/shared 与 packages/shared 重名',
+      'packages/copy/package.json：@latch-code/shared 与 packages/shared 重名',
       'packages/nameless/package.json 没有 name',
-      'packages/server/package.json 的 devDependencies.@latch/kit 不是本仓库的 workspace 项目；@latch/ 下的包只能来自 workspace',
-      'packages/web/package.json：@latch/page 应位于 packages/page',
-      'packages/extra/package.json：@latch/extra 不在 scripts/boundaries.ts 的 PROJECTS 中，新项目要在那里写明运行环境与可用的 workspace 包',
-      'PROJECTS 中的 @latch/kit（packages/kit）不在 pnpm-workspace.yaml 列出的项目中',
+      'packages/server/package.json 的 devDependencies.@latch-code/kit 不是本仓库的 workspace 项目；@latch-code/ 下的包只能来自 workspace',
+      'packages/web/package.json：@latch-code/page 应位于 packages/page',
+      'packages/extra/package.json：@latch-code/extra 不在 scripts/boundaries.ts 的 PROJECTS 中，新项目要在那里写明运行环境与可用的 workspace 包',
+      'PROJECTS 中的 @latch-code/kit（packages/kit）不在 pnpm-workspace.yaml 列出的项目中',
     ])
   })
 })
@@ -202,19 +211,19 @@ describe('workspace project listing', () => {
   it('lists the root, named directories and the children of dir/*, skipping directories without a package.json', async () => {
     const dir = await tree('packages:\n  - .\n  - packages/*\n  - tools/cli\n', {
       '.': { name: 'root' },
-      'packages/b': { name: '@latch/b' },
-      'packages/a': { name: '@latch/a' },
+      'packages/b': { name: '@latch-code/b' },
+      'packages/a': { name: '@latch-code/a' },
       'packages/empty': null,
-      'tools/cli': { name: '@latch/cli' },
-      'tools/other': { name: '@latch/other' },
+      'tools/cli': { name: '@latch-code/cli' },
+      'tools/other': { name: '@latch-code/other' },
     })
     const { projects, problems } = await readWorkspaceProjects(dir)
     expect(problems).toEqual([])
     expect(projects.map(item => [item.dir, item.manifest.name])).toEqual([
       ['.', 'root'],
-      ['packages/a', '@latch/a'],
-      ['packages/b', '@latch/b'],
-      ['tools/cli', '@latch/cli'],
+      ['packages/a', '@latch-code/a'],
+      ['packages/b', '@latch-code/b'],
+      ['tools/cli', '@latch-code/cli'],
     ])
   })
 

@@ -1,4 +1,4 @@
-import type { ProviderKind, ProviderPreset } from '@latch/protocol'
+import type { ProviderKind, ProviderPreset } from '@latch-code/protocol'
 
 /**
  * The add form of a model service as it was when 查看会话 left settings for the session holding its confirmation back.

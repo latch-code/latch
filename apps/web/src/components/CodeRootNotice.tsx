@@ -1,5 +1,5 @@
-import { InlineNotice } from '@latch/ui'
-import type { WorkspaceInfo } from '@latch/protocol'
+import { InlineNotice } from '@latch-code/ui'
+import type { WorkspaceInfo } from '@latch-code/protocol'
 import { CODE_ROOT_COPY } from '../core/securityCopy.ts'
 
 /** The project a session or a new session works in when it lies in Latch's program directory, by the Host's flag. */

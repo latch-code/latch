@@ -44,8 +44,8 @@ import {
   InboxGlyph,
   SearchGlyph,
   OfflineGlyph,
-} from '@latch/ui'
-import type { AppDiagnostic, AppMigrationLease, AppSummary, PluginPackageDetail } from '@latch/protocol'
+} from '@latch-code/ui'
+import type { AppDiagnostic, AppMigrationLease, AppSummary, PluginPackageDetail } from '@latch-code/protocol'
 import { api, inlineError, isUncertain, newRequestId, type ApiOptions } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { computerName } from '../core/securityCopy.ts'

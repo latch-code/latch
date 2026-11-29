@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SHORTCUTS, shortcutRefusal, type ShortcutsReceipt } from '@latch/protocol'
+import { DEFAULT_SHORTCUTS, shortcutRefusal, type ShortcutsReceipt } from '@latch-code/protocol'
 import { ApiError, NoAnswerError } from '../src/core/api.ts'
 import { ShortcutBindings, shortcutBindings } from '../src/core/shortcutBindings.ts'
 import { recordedChord, rebound } from '../src/settings/ShortcutsSettings.tsx'

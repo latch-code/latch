@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { connect as connectHttp2, type ClientHttp2Session } from 'node:http2'
 import { join, resolve } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { startRelay } from '@latch/relay'
-import type { NativeLinkInfo } from '@latch/protocol'
+import { startRelay } from '@latch-code/relay'
+import type { NativeLinkInfo } from '@latch-code/protocol'
 import {
   connectRelayTunnel,
   connectNative,
@@ -18,7 +18,7 @@ import {
   RelayControl,
   PaddedStream,
   type NativeHttpClient,
-} from '@latch/link-client'
+} from '@latch-code/link-client'
 import { connect as connectTcp } from 'node:net'
 import {
   decodePass,
@@ -28,9 +28,9 @@ import {
   nativeVerificationText,
   parsePairingPayload,
   routeId,
-} from '@latch/link-wire'
+} from '@latch-code/link-wire'
 import { startTestHost } from './helpers/host.ts'
-import { connectPluginTransport, createRelayTransportDriver } from '@latch/host/transports'
+import { connectPluginTransport, createRelayTransportDriver } from '@latch-code/host/transports'
 
 const observedTls = vi.hoisted(() => ({ inner: 0, outer: 0, tickets: 0, resumed: 0, protocols: new Set<string>() }))
 vi.mock('node:tls', async importOriginal => {

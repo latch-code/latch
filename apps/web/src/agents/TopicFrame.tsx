@@ -1,9 +1,9 @@
 import { useEffect, type ReactNode } from 'react'
-import { Button, ScheduleGlyph, StatusWord } from '@latch/ui'
+import { Button, ScheduleGlyph, StatusWord } from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
-import { GENERAL_AGENT_ID } from '@latch/protocol'
+import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentFrame } from './AgentFrame.tsx'

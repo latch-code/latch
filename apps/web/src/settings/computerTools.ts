@@ -1,4 +1,4 @@
-import { COMPUTER_TOOL_GROUPS, type HarnessInfo, type McpComputerCheck } from '@latch/protocol'
+import { COMPUTER_TOOL_GROUPS, type HarnessInfo, type McpComputerCheck } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(

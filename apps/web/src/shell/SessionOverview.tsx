@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from 'react'
-import { readsProjectFiles, type FileChange, type Message, type TaskSummary } from '@latch/protocol'
+import { readsProjectFiles, type FileChange, type Message, type TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   Count,
@@ -11,7 +11,7 @@ import {
   WarningGlyph,
   Tooltip,
   type IconComponent,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { overviewAgents } from './overviewAgents.ts'
 import { OverviewAgentSection } from './OverviewAgentSection.tsx'
 import { OverviewPendingSection, OverviewPlanSection, OverviewProjectSection, OverviewSessionSection } from './SessionOverviewMeta.tsx'

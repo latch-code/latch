@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import type { Message } from '@latch/protocol'
+import type { Message } from '@latch-code/protocol'
 import { FAILURE_ACTION_LABEL, failureAction } from '../src/conversation/failureAction.ts'
 import { MessageRow } from '../src/components/MessageRow.tsx'
 import { composerFailure } from '../src/shell/SessionComposers.tsx'

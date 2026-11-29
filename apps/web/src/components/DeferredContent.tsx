@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type FunctionComponent, type ReactNode } from 'react'
-import { Button, InlineNotice, Loading } from '@latch/ui'
+import { Button, InlineNotice, Loading } from '@latch-code/ui'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
 import { PAGE_BUILD, readServedBuild } from '../core/build.ts'
 import { defineCopy } from '../core/i18n.ts'

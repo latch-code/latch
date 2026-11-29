@@ -18,9 +18,9 @@ import {
   type FileDirectoryListing,
   type FileEditResult,
   readsProjectFiles,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { sha256Hex } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { sha256Hex } from '@latch-code/core/node-kit'
 import { authFailure, localOnly, scopeRequired, type RateLimiter } from '../access.ts'
 import type { AuditActor, AuditLog } from '../audit.ts'
 import { KIB, json, jsonBody, safeDecode } from '../http-util.ts'

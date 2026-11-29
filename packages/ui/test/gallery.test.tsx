@@ -20,7 +20,7 @@ describe('gallery of the primitives', () => {
     document.head.append(sheet)
     try {
       const screen = await render(<Gallery />)
-      await expect.element(screen.getByRole('main', { name: '@latch/ui' })).toBeVisible()
+      await expect.element(screen.getByRole('main', { name: '@latch-code/ui' })).toBeVisible()
       expect(styled.size).toBeGreaterThan(100)
       // The cross-fades of the status vocabulary replay a frame after the gallery mounts.
       await expect.poll(() => [...styled].filter(name => document.getElementsByClassName(name).length === 0)).toEqual([])

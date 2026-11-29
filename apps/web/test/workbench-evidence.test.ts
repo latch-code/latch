@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { WorkbenchDeliveryEntry } from '@latch/protocol'
+import type { WorkbenchDeliveryEntry } from '@latch-code/protocol'
 import { deliveryChecks, deliveryCheckSummary, hasDelivery } from '../src/shell/useWorkbenchEvidence.ts'
 import { itemCheckWords } from '../src/board/ItemEvidence.tsx'
 

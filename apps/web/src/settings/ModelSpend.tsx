@@ -6,8 +6,8 @@ import {
   type ModelBudget,
   type ModelPrices,
   type ModelSpend,
-} from '@latch/protocol'
-import { Button, Dialog, Hint, InlineNotice, SegmentedControl, StatusWord, TextField } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, Dialog, Hint, InlineNotice, SegmentedControl, StatusWord, TextField } from '@latch-code/ui'
 import { LimitBar } from '../usage/LimitWindow.tsx'
 import { budgetLimit } from '../usage/limits.ts'
 import { api, errorMessage } from '../core/api.ts'

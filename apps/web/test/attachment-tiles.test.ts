@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AttachmentCapabilities } from '@latch/protocol'
+import type { AttachmentCapabilities } from '@latch-code/protocol'
 import { draftDocumentKind, durationText, isMarkdownFile, nameParts, tileType } from '../src/components/AttachmentTile.tsx'
 import { canPreviewDraft, decodePreviewBytes } from '../src/composer/AttachmentDrafts.tsx'
 import { addRefusal, attachmentLimits, deliveryHint } from '../src/hooks/useAttachments.ts'

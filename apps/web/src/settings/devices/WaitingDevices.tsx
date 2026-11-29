@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { isNativeListener, type WaitingEnrollmentView } from '@latch/protocol'
+import { isNativeListener, type WaitingEnrollmentView } from '@latch-code/protocol'
 import { ConnectionDetails } from '../../components/ConnectionDetails.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { api, ApiError } from '../../core/api.ts'

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, RunLive, TaskSummary, WorkspaceInfo } from '@latch/protocol'
+import type { AppSnapshot, RunLive, TaskSummary, WorkspaceInfo } from '@latch-code/protocol'
 import {
   emptySeen,
   filterSessions,

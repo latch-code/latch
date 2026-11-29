@@ -1,8 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { testHarness } from '@latch/testkit'
+import { testHarness } from '@latch-code/testkit'
 import { describe, expect, it } from 'vitest'
-import type { HarnessInfo, HarnessLogin } from '@latch/protocol'
+import type { HarnessInfo, HarnessLogin } from '@latch-code/protocol'
 import { DraftLoginNotice, loginDoubted, shownLogin } from '../src/components/HarnessLogin.tsx'
 import { loginHarness } from '../src/composerChoice.ts'
 

@@ -1,5 +1,5 @@
-import type { AgentMissedRun, AgentNotifications, HostComputerState } from '@latch/protocol'
-import type { StatusTone } from '@latch/ui'
+import type { AgentMissedRun, AgentNotifications, HostComputerState } from '@latch-code/protocol'
+import type { StatusTone } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { whenWords } from './scheduleModel.ts'
 

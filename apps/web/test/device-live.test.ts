@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SIMULATOR_STREAM, type SimulatorInputEvent, type SimulatorLiveDescription } from '@latch/protocol'
+import { SIMULATOR_STREAM, type SimulatorInputEvent, type SimulatorLiveDescription } from '@latch-code/protocol'
 import {
   InputSender,
   LiveReader,

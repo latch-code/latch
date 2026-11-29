@@ -7,7 +7,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { performance } from 'node:perf_hooks'
-import type { ModelWire, TokenUsage } from '@latch/protocol'
+import type { ModelWire, TokenUsage } from '@latch-code/protocol'
 
 export interface UpstreamReply {
   reasoning?: string

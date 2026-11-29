@@ -17,9 +17,9 @@ import {
   type ReviewNoteSendResult,
   type TaskDetail,
   type WorkItemAnswer,
-} from '@latch/protocol'
-import type { HarnessPlugin, ModelMessage, ToolDefinition } from '@latch/sdk'
-import { FAKE_ACP_AGENT, fakeIdbCompanion, fakeSimulatorLive, type TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import type { HarnessPlugin, ModelMessage, ToolDefinition } from '@latch-code/sdk'
+import { FAKE_ACP_AGENT, fakeIdbCompanion, fakeSimulatorLive, type TestDevice } from '@latch-code/testkit'
 import type { SimulatorStreamEvent, StreamSettings } from '../src/simulator-helper.ts'
 import { SimulatorLive, liveMessage, type LiveSource } from '../src/simulator-live.ts'
 import type { SimctlResult, SimctlRunner } from '../src/simulators.ts'

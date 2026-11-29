@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import { sha256Hex } from '@latch/core/node-kit'
-import type { PluginExternalEntry, PluginExternalSource, PluginPackageManifest } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import { sha256Hex } from '@latch-code/core/node-kit'
+import type { PluginExternalEntry, PluginExternalSource, PluginPackageManifest } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { matchesFamily } from './files/sniff.ts'
 import { releaseVersionSchema } from './npm-source.ts'
 import {

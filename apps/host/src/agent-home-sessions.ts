@@ -1,6 +1,6 @@
 import { dirname, isAbsolute, join } from 'node:path'
-import { createSnapshotStore, type StoredTask } from '@latch/core'
-import { GENERAL_AGENT_ID } from '@latch/protocol'
+import { createSnapshotStore, type StoredTask } from '@latch-code/core'
+import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { homeBelongsTo } from './session-folders.ts'
 import { SessionMetaStore } from './session-meta.ts'
 

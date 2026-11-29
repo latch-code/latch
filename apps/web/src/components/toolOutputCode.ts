@@ -1,4 +1,4 @@
-import { isSecretPathName, type Message } from '@latch/protocol'
+import { isSecretPathName, type Message } from '@latch-code/protocol'
 import { canHighlight, languageForPath, type SyntaxLines } from '../preview/highlight-protocol.ts'
 import { toolFileTargets } from './FileReferences.tsx'
 

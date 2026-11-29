@@ -10,9 +10,9 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { z } from 'zod'
-import type { McpOAuthFailure, McpOAuthView } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { setKnownSecrets } from '@latch/core/node-kit'
+import type { McpOAuthFailure, McpOAuthView } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
 import type { FetchLike } from './egress.ts'
 import {
   oauthAddress,

@@ -454,7 +454,7 @@ describe('workspace guard', () => {
       const root = temp()
       writeFileSync(join(root, 'package.json'), JSON.stringify({ name, private: true }))
       mkdirSync(join(root, 'apps', 'host', 'src'), { recursive: true })
-      writeFileSync(join(root, 'apps', 'host', 'package.json'), JSON.stringify({ name: '@latch/host' }))
+      writeFileSync(join(root, 'apps', 'host', 'package.json'), JSON.stringify({ name: '@latch-code/host' }))
       expect(findCodeRoot(join(root, 'apps', 'host', 'src')), name).toBe(root)
     }
     // Any other name is not a Latch checkout, so the walk goes on and finds none.

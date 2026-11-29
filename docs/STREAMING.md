@@ -231,7 +231,7 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 未发送的文字按设备与会话（新会话也算一份）存在浏览器存储 `latch.drafts.<origin>.<deviceId>`，桌面端用同一页面。
 
 - **只存文字。** 附件与文件引用只在内存。存储不可用时草稿也只在内存。
-- **不落盘的草稿。** 含 Host 日志会遮去的内容（`@latch/protocol` 的 `looksSecret`，与 `redactSecrets` 同一组规则）的草稿只在内存，不提示。私有会话的草稿与含项目文件摘录的草稿带私有标记：设备不再能读私有内容时移除，数据范围不是 `all` 时每次写入都不存。
+- **不落盘的草稿。** 含 Host 日志会遮去的内容（`@latch-code/protocol` 的 `looksSecret`，与 `redactSecrets` 同一组规则）的草稿只在内存，不提示。私有会话的草稿与含项目文件摘录的草稿带私有标记：设备不再能读私有内容时移除，数据范围不是 `all` 时每次写入都不存。
 - **写入时机。** 打开中的输入框稍后写入，离开页面时立即写入；同一设备的多个窗口只写自己改过的草稿。14 天没有改动的草稿在下次加载时丢弃。
 - **删除会话时清除。** 在这里删除；打开中的会话被 Host 报告已删除；或一次完整的列表（快照的 `tasksComplete`）在能看见全部会话的设备上不再有它。打开中的会话答 404 `task-not-found` 时，也只在同一次快照完整时才算删除。列出失败、只列出一部分、已归档、因范围或私有被隐藏，都不算删除；Harness 停用或重新挂载期间保持选中。
 - **撤权与退出时立即清除。** 页面一收到不再被接受的回答，就删掉这个来源下所有设备的草稿并写下共享的退出标记，所有窗口之后都不再写入；页面加载时只留当前设备的。
@@ -499,7 +499,7 @@ Harness 的进程级换档在空闲时结束旧进程并恢复同一外部会话
 
 ### 确定的拒绝
 
-一次写入是否「结果未知」按 Host 的错误码判断，不只看状态（`@latch/protocol` 的 `refusedBeforeAccepting`）：
+一次写入是否「结果未知」按 Host 的错误码判断，不只看状态（`@latch-code/protocol` 的 `refusedBeforeAccepting`）：
 
 - **结果未知：** 网络错误、超时、408、追加回执未确认（409 `steer-unknown`）与下列明确拒绝以外的 5xx。
 - **确定的拒绝：** 4xx（408 与 `steer-unknown` 除外），以及错误码在 `NOT_ACCEPTED_5XX` 里的 5xx：`audit-unavailable`、`presence-unavailable`、`agent-busy`、`agent-start-failed`、`agent-refused`、`agent-paused`、`agent-handshake-timeout`、`model-gateway-unavailable`。4xx 的例子：409 `harness-unavailable`、`harness-version-unsupported`。
@@ -776,7 +776,7 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 - 回复先把代码外成对的 TeX 转义定界符换成美元符号。传给 Markdown 的字符串没有字面美元符号时不登记数学语法；深度限制、原始 HTML 与链接检查照常执行。
 - 回复还在生成时回合脚部已可复制当前收到的原始 Markdown；结算用量、重试与分叉在结束后才出现，复制控件与消息节点保持不变。
 
-**复制。** 都经 `@latch/ui` 的 `writeClipboard`：先用 Clipboard API，没有它（HTTP 局域网）或被拒时用隐藏文本框与 `execCommand('copy')`，两种都失败才说复制不可用，不显示虚假的成功。桌面端的权限处理只管异步 Clipboard API：`clipboard-sanitized-write` 只准本窗口来源的顶层页，另一台电脑的页还要 5 秒内的真实点按或按键；读剪贴板一律拒绝。`execCommand('copy')` 不经这些处理。
+**复制。** 都经 `@latch-code/ui` 的 `writeClipboard`：先用 Clipboard API，没有它（HTTP 局域网）或被拒时用隐藏文本框与 `execCommand('copy')`，两种都失败才说复制不可用，不显示虚假的成功。桌面端的权限处理只管异步 Clipboard API：`clipboard-sanitized-write` 只准本窗口来源的顶层页，另一台电脑的页还要 5 秒内的真实点按或按键；读剪贴板一律拒绝。`execCommand('copy')` 不经这些处理。
 
 **代码着色的上限。**
 

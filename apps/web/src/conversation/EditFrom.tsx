@@ -8,8 +8,8 @@ import {
   type RewindBlock,
   type RewindPreview,
   type RewindReceipt,
-} from '@latch/protocol'
-import { Button, Checkbox, InlineNotice, Modal, ModalHeader } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, Checkbox, InlineNotice, Modal, ModalHeader } from '@latch-code/ui'
 import { api, errorMessage, newRequestId } from '../core/api.ts'
 import { ownTextStart } from '../conversation.ts'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'

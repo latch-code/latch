@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import type { PluginPackageBundle } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, containsSecret, maskKnownSecrets, sha256Hex } from '@latch/core/node-kit'
+import type { PluginPackageBundle } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, containsSecret, maskKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { pluginManifestSchema } from './plugin-packages.ts'
 
 export const PLUGIN_PACKAGE_BYTES = 8 * 1024 * 1024

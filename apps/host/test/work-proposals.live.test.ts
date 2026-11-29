@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { AgentPreset, AppSnapshot, TaskDetail, WorkItemAnswer, WorkProposalAnswer, WorkProposalSummary } from '@latch/protocol'
+import type { AgentPreset, AppSnapshot, TaskDetail, WorkItemAnswer, WorkProposalAnswer, WorkProposalSummary } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 
 /**

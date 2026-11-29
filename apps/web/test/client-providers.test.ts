@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PROVIDER_PRESETS } from '@latch/protocol'
+import { PROVIDER_PRESETS } from '@latch-code/protocol'
 import { confirmationStore } from '../src/core/confirmations.ts'
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import {

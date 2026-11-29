@@ -9,7 +9,7 @@ import type {
   FileChangeDetail,
   TaskSummary,
   TurnChanges,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { announceChangesWrite, onChangesWrite } from '../../conversation/useTurnChanges.ts'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import { fileId, queryOf, type ScopeChoice } from './model.ts'

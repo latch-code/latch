@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, expect, it, vi } from 'vitest'
-import { setKnownSecrets } from '@latch/core/node-kit'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
 import {
   createPluginPackageTemplate,
   NPM_OFFICIAL_PLUGIN_REGISTRY,
@@ -12,8 +12,8 @@ import {
   type PluginNpmRegistrySettings,
   type PluginNpmStage,
   type PluginPackageDetail,
-} from '@latch/protocol'
-import type { TestDevice } from '@latch/testkit'
+} from '@latch-code/protocol'
+import type { TestDevice } from '@latch-code/testkit'
 import { readNpmPlugin } from '../src/plugin-npm.ts'
 import { newerNpmVersion } from '../src/npm-source.ts'
 import { startTestHost } from './helpers/host.ts'

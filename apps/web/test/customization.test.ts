@@ -12,8 +12,8 @@ import {
   resolvableTokens,
   resolveAppearance,
   type CustomizationDocument,
-} from '@latch/protocol'
-import { CUSTOM_LAYER, CUSTOM_TOKENS } from '@latch/ui'
+} from '@latch-code/protocol'
+import { CUSTOM_LAYER, CUSTOM_TOKENS } from '@latch-code/ui'
 import { ApiError, NoAnswerError } from '../src/core/api.ts'
 import { CustomizationWrites, type CustomizationActions } from '../src/core/customization.ts'
 import { SafeModeBanner } from '../src/components/SafeModeBanner.tsx'

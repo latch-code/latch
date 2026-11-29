@@ -1,6 +1,6 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
-import { readsProjectFiles } from '@latch/protocol'
+import { readsProjectFiles } from '@latch-code/protocol'
 import { ProfileSlot } from '../agents/AgentProfile.tsx'
 import { SessionPanels } from '../components/SessionPanels.tsx'
 import { harnessName } from '../composerChoice.ts'

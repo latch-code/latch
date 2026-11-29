@@ -8,7 +8,7 @@ import {
   type WorkItemSummary,
   type WorkProposalSummary,
   type WorkspaceInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { harnessName } from '../core/harnessName.ts'
 import { defineCopy, plural } from '../core/i18n.ts'
 import { projectOf } from '../sessions.ts'

@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 import { parseP256Spki } from './crypto.ts'
 
 export interface NativeIdentityInput {

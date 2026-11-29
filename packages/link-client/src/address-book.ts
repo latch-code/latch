@@ -1,7 +1,13 @@
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { isIP } from 'node:net'
 import { z } from 'zod'
-import { ADDRESS_BOOK_LIMIT, addressBookSigningInput, decodeAddressBook, encodeAddressBook, type NativeAddressBook } from '@latch/link-wire'
+import {
+  ADDRESS_BOOK_LIMIT,
+  addressBookSigningInput,
+  decodeAddressBook,
+  encodeAddressBook,
+  type NativeAddressBook,
+} from '@latch-code/link-wire'
 
 const PREFIX = 'LATCHBOOK1.'
 interface BookSigner {

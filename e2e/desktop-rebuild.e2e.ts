@@ -5,16 +5,16 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it, vi } from 'vitest'
-import { createOfflineTicket } from '@latch/host/auth'
+import { createOfflineTicket } from '@latch-code/host/auth'
 import {
   desktopLaunchOptions,
   desktopShellEnvironment,
   ensureDesktopHost,
   probeDesktopHost,
   REBUILT_NOTICE,
-} from '@latch/host/desktop-host'
-import { latchEnv } from '@latch/host/env'
-import { defaultPolicy } from '@latch/host/policy'
+} from '@latch-code/host/desktop-host'
+import { latchEnv } from '@latch-code/host/env'
+import { defaultPolicy } from '@latch-code/host/policy'
 
 const run = promisify(execFile)
 

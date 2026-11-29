@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react'
-import { ResizeHandle } from '@latch/ui'
+import { ResizeHandle } from '@latch-code/ui'
 import { TerminalPanel } from '../panel/terminal/TerminalPanel.tsx'
 import { useFillAsk } from '../panel/terminal/fills.ts'
 import { paneStorageKey } from '../panel/terminal/panes.ts'

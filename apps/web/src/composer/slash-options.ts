@@ -1,4 +1,4 @@
-import type { PromptTemplate, SessionCommand, SessionSkill } from '@latch/protocol'
+import type { PromptTemplate, SessionCommand, SessionSkill } from '@latch-code/protocol'
 import { matchSlash, slashToken } from './slash-match.ts'
 import { isLatchAction } from './latchActions.ts'
 import { defineCopy } from '../core/i18n.ts'

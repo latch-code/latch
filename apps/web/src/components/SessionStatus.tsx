@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AppSnapshot, RunLive } from '@latch/protocol'
-import { AlertGlyph, CheckGlyph, Icon, Spinner, StatusGlyph, StatusSlot, WaitingGlyph, type SlotStatus } from '@latch/ui'
+import type { AppSnapshot, RunLive } from '@latch-code/protocol'
+import { AlertGlyph, CheckGlyph, Icon, Spinner, StatusGlyph, StatusSlot, WaitingGlyph, type SlotStatus } from '@latch-code/ui'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { currentLocale, defineCopy, plural, useLocale } from '../core/i18n.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'

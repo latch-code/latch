@@ -2,7 +2,7 @@ import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { loginShellValues, PROXY_NAMES } from './login-shell.ts'
-import { AppError } from '@latch/sdk'
+import { AppError } from '@latch-code/sdk'
 
 /** Install locations that a GUI-launched Host often lacks on PATH. */
 const EXTRA_DIRECTORIES = ['/opt/homebrew/bin', '/usr/local/bin', '~/.npm-global/bin', '~/.local/bin', '~/.bun/bin', '~/.grok/bin']

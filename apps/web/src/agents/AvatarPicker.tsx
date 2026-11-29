@@ -6,8 +6,8 @@ import {
   type AgentAvatar as Avatar,
   type AgentFace,
   type CustomAgentSummary,
-} from '@latch/protocol'
-import { Button, InlineNotice, Popover } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Button, InlineNotice, Popover } from '@latch-code/ui'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { BRACKET_NAMES, EYES_NAMES, HUE_NAMES, type AvatarState } from './avatarFace.ts'

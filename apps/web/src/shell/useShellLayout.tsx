@@ -10,11 +10,11 @@ import {
   type BoardGroup,
   type TerminalTarget,
   type WorkspaceInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import type { useHarness } from '../core/useHarness.ts'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { mentionMarker } from '../fileMentions.ts'
-import type { ChangeTotals, FileMention } from '@latch/protocol'
+import type { ChangeTotals, FileMention } from '@latch-code/protocol'
 import type { ChangesTarget as ChangesPanelTarget } from '../panel/changes/ChangesPanel.tsx'
 import type { OutputsPanelTarget } from '../panel/outputs/GeneratedFilesPanel.tsx'
 import { TREE_FROM_FILES } from '../panel/changes/model.ts'
@@ -23,7 +23,7 @@ import { quoteDraft, type FileQuote } from '../preview/quote.ts'
 import { fileContextKey, sessionFileTarget } from '../preview/fileContext.ts'
 import { viewOfFolder } from '../preview/treeFiles.ts'
 import { useAutoOpenOutputs } from '../hooks/useAutoOpenOutputs.ts'
-import type { ContextFileOpenTarget, FileContext } from '@latch/protocol'
+import type { ContextFileOpenTarget, FileContext } from '@latch-code/protocol'
 import {
   useCallback,
   useEffect,
@@ -35,7 +35,7 @@ import {
   type SetStateAction,
   type RefObject,
 } from 'react'
-import type { SearchHit } from '@latch/protocol'
+import type { SearchHit } from '@latch-code/protocol'
 import { useAuditCheckpoint } from '../core/auditCheckpoint.ts'
 import { usesDrawer, useCoarsePointer, useViewport, useWindowHeight, useWindowWidth } from '../breakpoints.ts'
 import { findHarness, projectFor, usesDemoModel } from '../composerChoice.ts'
@@ -80,7 +80,7 @@ import { defaultAddressee, rosterRows, rosterTopics } from '../agents/roster.ts'
 import { useSessionHandoffs } from '../handoffs/useHandoffs.ts'
 import { writeFailure } from '../handoffs/model.ts'
 import { api, newRequestId, setErrorComputer } from '../core/api.ts'
-import type { Handoff } from '@latch/protocol'
+import type { Handoff } from '@latch-code/protocol'
 
 import type { PaletteLevel } from '../palette/model.ts'
 import { projectOf, listedSessions, readFolded, shelvesKey, spaceOf, steppedSession, type SessionFilter } from '../sessions.ts'
@@ -112,7 +112,7 @@ import {
   usePanelTabs,
   type PanelKey,
 } from '../panel/panelTabs.ts'
-import { EASING, MOTION, motionAllowed, usePresence, type ResizePhase, EnterGlyph } from '@latch/ui'
+import { EASING, MOTION, motionAllowed, usePresence, type ResizePhase, EnterGlyph } from '@latch-code/ui'
 import { popWait } from './popWait.ts'
 import { settingsSections, type SettingsSection } from '../settings/SettingsPage.tsx'
 import { useSessionController, type SessionSelectionIntent } from './useSessionController.ts'

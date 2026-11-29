@@ -7,7 +7,7 @@ import {
   type WorkProposalAnswer,
   type WorkProposalEntryEdit,
   type WorkProposalSummary,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { harnessName } from '../core/harnessName.ts'

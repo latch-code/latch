@@ -105,15 +105,18 @@ const LINT_CONFIG = new Set(['.oxlintrc.json', '.oxfmtrc.json', 'knip.json', 'le
  * project and those of the workspace packages that depend on it.
  */
 const DEPENDENT_PROJECTS: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ['packages/harness-acp/', ['@latch/harness-acp', '@latch/host']],
-  ['packages/core/', ['latch', '@latch/harness-acp', '@latch/host']],
-  ['packages/sdk/', ['latch', '@latch/harness-acp', '@latch/host']],
-  ['packages/link-wire/', ['@latch/link-wire', '@latch/link-client', '@latch/relay', '@latch/relay-edge', '@latch/host']],
-  ['packages/link-client/', ['@latch/link-client', '@latch/relay', '@latch/relay-edge', '@latch/host']],
-  ['packages/relay-core/', ['@latch/relay', '@latch/relay-edge']],
-  ['packages/app-sdk/', ['@latch/app-sdk', '@latch/web']],
-  ['apps/relay/', ['@latch/relay', '@latch/relay-edge']],
-  ['apps/relay-edge/', ['@latch/relay-edge']],
+  ['packages/harness-acp/', ['@latch-code/harness-acp', '@latch-code/host']],
+  ['packages/core/', ['latch', '@latch-code/harness-acp', '@latch-code/host']],
+  ['packages/sdk/', ['latch', '@latch-code/harness-acp', '@latch-code/host']],
+  [
+    'packages/link-wire/',
+    ['@latch-code/link-wire', '@latch-code/link-client', '@latch-code/relay', '@latch-code/relay-edge', '@latch-code/host'],
+  ],
+  ['packages/link-client/', ['@latch-code/link-client', '@latch-code/relay', '@latch-code/relay-edge', '@latch-code/host']],
+  ['packages/relay-core/', ['@latch-code/relay', '@latch-code/relay-edge']],
+  ['packages/app-sdk/', ['@latch-code/app-sdk', '@latch-code/web']],
+  ['apps/relay/', ['@latch-code/relay', '@latch-code/relay-edge']],
+  ['apps/relay-edge/', ['@latch-code/relay-edge']],
 ]
 
 /**
@@ -257,37 +260,39 @@ function needsOf(path: string, projects: readonly TestProject[], e2e: readonly s
     return ['knip', 'test', 'build', 'e2e', 'electron', ...(path.includes('/vectors/') ? (['encoding'] as const) : [])]
   // The gallery of the design system's primitives is also a page that the visual capture builds and captures.
   if (path.startsWith('packages/ui/test/gallery/'))
-    return ['knip', 'project:@latch/ui', 'project:@latch/ui-touch', ...LAYOUT_E2E.map(file => `e2e:${file}` as const), 'layout']
-  if (path === 'apps/host/test/native-swift.test.ts') return ['knip', 'project:@latch/host-swift']
+    return ['knip', 'project:@latch-code/ui', 'project:@latch-code/ui-touch', ...LAYOUT_E2E.map(file => `e2e:${file}` as const), 'layout']
+  if (path === 'apps/host/test/native-swift.test.ts') return ['knip', 'project:@latch-code/host-swift']
   // Every project whose tests live there: the instances of a browser project can share a directory.
   const matching = [...new Set(projects.filter(item => path.startsWith(`${item.dir}/`)).map(item => item.name))]
   if (matching.length > 0) return ['knip', ...matching.map(name => `project:${name}` as const)]
 
   // The terminal and simulator components' own suites run in the Host's project.
-  if (path === 'native/macos/LatchTerminal.swift' || path === 'native/macos/LatchSimulator.swift') return ['build', 'project:@latch/host']
+  if (path === 'native/macos/LatchTerminal.swift' || path === 'native/macos/LatchSimulator.swift')
+    return ['build', 'project:@latch-code/host']
   if (path.startsWith('native/')) return ['build', 'presence']
   // The website stands alone: no other project imports it, and its test builds it and checks the output.
   if (path.startsWith('apps/site/'))
-    return ['knip', 'project:@latch/site', ...(/^apps\/site\/(?:src|public)\//u.test(path) ? (['layout'] as const) : [])]
+    return ['knip', 'project:@latch-code/site', ...(/^apps\/site\/(?:src|public)\//u.test(path) ? (['layout'] as const) : [])]
 
   const needs: Need[] = ['knip', ...coveringE2e(path, e2e)]
   if (COPY_SCOPES.some(scope => path.startsWith(scope))) needs.push('copy')
   if (sharedUi(path)) needs.push(...LAYOUT_E2E.map(file => `e2e:${file}` as const), 'layout')
   const dependents = DEPENDENT_PROJECTS.find(([prefix]) => path.startsWith(prefix))
 
-  if (path.startsWith('apps/desktop/')) return [...needs, 'project:@latch/desktop', 'build', 'electron']
+  if (path.startsWith('apps/desktop/')) return [...needs, 'project:@latch-code/desktop', 'build', 'electron']
   if (path.startsWith('apps/web/')) {
     const page =
       (path.startsWith('apps/web/src/') && !path.startsWith('apps/web/src/core/'))
       || path.startsWith('apps/web/public/')
       || path === 'apps/web/index.html'
-    return [...needs, 'project:@latch/web', ...(page ? (['layout'] as const) : [])]
+    return [...needs, 'project:@latch-code/web', ...(page ? (['layout'] as const) : [])]
   }
-  if (path.startsWith('packages/ui/')) return [...needs, 'project:@latch/ui', 'project:@latch/ui-touch', 'project:@latch/web']
-  if (/^apps\/host\/scripts\/desktop[\w-]*\.ts$/u.test(path)) return [...needs, 'project:@latch/host', 'build', 'electron']
+  if (path.startsWith('packages/ui/'))
+    return [...needs, 'project:@latch-code/ui', 'project:@latch-code/ui-touch', 'project:@latch-code/web']
+  if (/^apps\/host\/scripts\/desktop[\w-]*\.ts$/u.test(path)) return [...needs, 'project:@latch-code/host', 'build', 'electron']
   if (/^apps\/host\/scripts\/(?:build[\w-]*|host-bundle|package-desktop)\.ts$/u.test(path))
-    return [...needs, 'project:@latch/host', 'build']
-  if (path.startsWith('apps/host/')) return [...needs, 'project:@latch/host']
+    return [...needs, 'project:@latch-code/host', 'build']
+  if (path.startsWith('apps/host/')) return [...needs, 'project:@latch-code/host']
   if (dependents) return [...needs, ...dependents[1].map(item => `project:${item}` as const)]
   // Every project reads the shared protocol.
   if (path.startsWith('packages/')) return [...needs, 'test']
@@ -320,7 +325,7 @@ export interface VerificationPlan {
 const BROWSER_E2E = 'pnpm test:e2e'
 const ELECTRON_E2E = 'LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desktop.e2e.ts'
 const DIST_GREP =
-  "grep -rnE 'createTestPresence|startHostFixture|latch-test\\.localhost|(tests?|e2e)/(helpers|fixtures)|packages/testkit|@latch/testkit' dist/"
+  "grep -rnE 'createTestPresence|startHostFixture|latch-test\\.localhost|(tests?|e2e)/(helpers|fixtures)|packages/testkit|@latch-code/testkit' dist/"
 const COPY_TESTS =
   'pnpm exec vitest run --config vitest.config.ts tests/glossary.test.ts tests/i18n-coverage.test.ts tests/error-copy-coverage.test.ts'
 const ENCODING_TESTS =

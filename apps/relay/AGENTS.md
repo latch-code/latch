@@ -1,6 +1,6 @@
-# @latch/relay
+# @latch-code/relay
 
-不持有用户或 Host 身份的盲中继（自建 Linux 服务器）。状态机在 `@latch/relay-core`（`apps/relay-edge` 复用它）；Node 适配器拥有 WebSocket、字节拼接、磁盘聚合计量、ACME 自动证书与 CLI；标准库 Go 网关拥有公网 TLS。
+不持有用户或 Host 身份的盲中继（自建 Linux 服务器）。状态机在 `@latch-code/relay-core`（`apps/relay-edge` 复用它）；Node 适配器拥有 WebSocket、字节拼接、磁盘聚合计量、ACME 自动证书与 CLI；标准库 Go 网关拥有公网 TLS。
 
 - URL、日志和错误不包含秘密、路由 ID、通行证或完整 IP。只转发已获准的一对字节流，不解释内层。edge 类型无法对 Cloudflare 自己的日志作同样承诺，见 docs/RELAY.md。
 - 自建默认注册令牌；显式 open 才开放。只读管理端口仅本机，写管理经 0700/0600 Unix socket，公开健康只报 ok/503。

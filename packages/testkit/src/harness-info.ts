@@ -1,4 +1,4 @@
-import type { HarnessCapabilities, HarnessInfo } from '@latch/protocol'
+import type { HarnessCapabilities, HarnessInfo } from '@latch-code/protocol'
 
 type Kind = 'builtin' | 'agent' | 'plugin'
 type Options = Partial<Omit<HarnessInfo, 'id' | 'capabilities'>> & { kind?: Kind; label?: string; mark?: string }

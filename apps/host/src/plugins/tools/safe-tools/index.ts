@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, realpath, rename, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { HarnessPlugin, ToolDefinition } from '@latch/sdk'
+import type { HarnessPlugin, ToolDefinition } from '@latch-code/sdk'
 
 export const LONG_TASK_MS = 30_000
 const CONTENT_LIMIT = 64 * 1024

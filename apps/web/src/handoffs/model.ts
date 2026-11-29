@@ -14,7 +14,7 @@ import {
   type TaskSummary,
   type DataScope,
   readsProjectFiles,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import { ApiError, isUncertain, MessageError } from '../core/api.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 

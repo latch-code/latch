@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { SessionConfigOption } from '@latch/protocol'
+import type { SessionConfigOption } from '@latch-code/protocol'
 import {
   catalogueReadOf,
   declaredThinking,

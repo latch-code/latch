@@ -9,7 +9,7 @@ import type {
   HistoryRow,
   HostCatalog,
   WorkspaceInfo,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Button,
   CopyButton,
@@ -30,7 +30,7 @@ import {
   LockGlyph,
   RefreshGlyph,
   WarningGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import { computerName, HISTORY_COPY } from '../core/securityCopy.ts'
 import { MarkTile } from '../components/BrandTile.tsx'

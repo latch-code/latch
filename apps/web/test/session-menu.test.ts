@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { TaskStatus, TaskSummary } from '@latch/protocol'
+import type { TaskStatus, TaskSummary } from '@latch-code/protocol'
 import { boardMarkSections, sessionMenuSections, type SessionActions } from '../src/sessionMenu.ts'
 import { SessionHeader } from '../src/shell/ConversationHeader.tsx'
 

@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
-import { createRuntime, PluginRegistry } from '@latch/core'
-import type { ModelMessage } from '@latch/sdk'
-import { PLUGIN_CREATION_GUIDE, type AgentExecutionContext } from '@latch/protocol'
+import { createRuntime, PluginRegistry } from '@latch-code/core'
+import type { ModelMessage } from '@latch-code/sdk'
+import { PLUGIN_CREATION_GUIDE, type AgentExecutionContext } from '@latch-code/protocol'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {

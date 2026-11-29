@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import type { AttachmentSelection, QueuedPromptContent } from '@latch/protocol'
-import { Button, InlineNotice } from '@latch/ui'
+import type { AttachmentSelection, QueuedPromptContent } from '@latch-code/protocol'
+import { Button, InlineNotice } from '@latch-code/ui'
 import { api, inlineError, isUncertain } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { useAttachments } from '../hooks/useAttachments.ts'

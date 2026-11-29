@@ -20,9 +20,9 @@ import {
   type McpScope,
   type McpServerView,
   type McpServersResponse,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson, setKnownSecrets, sha256Hex, writeFileAtomic } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson, setKnownSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 
 export const MCP_DIRECTORY = 'mcp'
 const SERVERS_FILE = 'servers.json'

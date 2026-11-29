@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { Approval } from '@latch/protocol'
+import type { Approval } from '@latch-code/protocol'
 import { ApprovalDrawer, PLAN_COPY } from '../src/composer/ApprovalDrawer.tsx'
 import { approvalActions } from '../src/core/permissions.ts'
 

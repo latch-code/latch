@@ -1,5 +1,5 @@
-import type { ModelWire } from '@latch/protocol'
-import type { ModelRoute } from '@latch/sdk'
+import type { ModelWire } from '@latch-code/protocol'
+import type { ModelRoute } from '@latch-code/sdk'
 import { describe, expect, it } from 'vitest'
 import { qwenProfile } from '../src/profiles/qwen.ts'
 import type { GatewayPlace, HarnessProfile } from '../src/profiles/types.ts'

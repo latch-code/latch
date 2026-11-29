@@ -16,7 +16,7 @@ import {
   type ProviderSummary,
   type TaskSummary,
   type UnusableProvider,
-} from '@latch/protocol'
+} from '@latch-code/protocol'
 import {
   Badge,
   Icon,
@@ -34,7 +34,7 @@ import {
   UnpinGlyph,
   PlusGlyph,
   HarnessGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { computerLabel, MODEL_MENU_COPY, type Brief } from '../core/securityCopy.ts'

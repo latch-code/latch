@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { TaskSummary } from '@latch/protocol'
-import { Button, InlineNotice, Modal, ModalHeader, SearchField } from '@latch/ui'
+import type { TaskSummary } from '@latch-code/protocol'
+import { Button, InlineNotice, Modal, ModalHeader, SearchField } from '@latch-code/ui'
 import { api, errorMessage, newRequestId } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'

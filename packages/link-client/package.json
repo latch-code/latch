@@ -1,5 +1,5 @@
 {
-  "name": "@latch/link-client",
+  "name": "@latch-code/link-client",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,7 +16,7 @@
     "env": "node"
   },
   "dependencies": {
-    "@latch/link-wire": "workspace:*",
+    "@latch-code/link-wire": "workspace:*",
     "zod": "catalog:"
   }
 }

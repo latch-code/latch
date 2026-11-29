@@ -26,7 +26,7 @@ import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createZstdDecompress } from 'node:zlib'
 import { z } from 'zod'
-import type { TokenUsage } from '@latch/protocol'
+import type { TokenUsage } from '@latch-code/protocol'
 import type { DshConfigVerdict } from './dsh-config.ts'
 
 const DSH_DIR = '.dsh'

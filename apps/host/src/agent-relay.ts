@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import type { TaskSummary } from '@latch/protocol'
-import { AppError } from '@latch/sdk'
+import type { TaskSummary } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 
 /** Agent-to-agent handoffs after the first reply to one person's message. Nothing an agent writes raises it. */
 export const RELAY_LIMIT = 3

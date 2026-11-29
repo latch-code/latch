@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { readsProjectFiles, type AppSnapshot, type TaskSummary } from '@latch/protocol'
-import { MOTION, usePresence } from '@latch/ui'
+import { readsProjectFiles, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
+import { MOTION, usePresence } from '@latch-code/ui'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { markSeen, type SeenState } from '../sessions.ts'
 import { reviewVersion, type PhoneReviewTarget, type ReviewProgress } from './model.ts'

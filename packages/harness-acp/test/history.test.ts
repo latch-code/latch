@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { DriverTaskDetail } from '@latch/protocol'
-import type { Bridge, HarnessDriver, HarnessPlugin, HarnessTurnRecord, HostProject } from '@latch/sdk'
+import type { DriverTaskDetail } from '@latch-code/protocol'
+import type { Bridge, HarnessDriver, HarnessPlugin, HarnessTurnRecord, HostProject } from '@latch-code/sdk'
 import {
   FAKE_ACP_AGENT,
   FAKE_HISTORY_SECRETS,
@@ -13,7 +13,7 @@ import {
   fakeLongConversation,
   writeFakeHistory,
   type FakeHistorySession,
-} from '@latch/testkit'
+} from '@latch-code/testkit'
 import { createAcpAgentPlugin, forgetCommandLookups, setCommandSearch, type AcpAgentOptions, type AgentRecord } from '../src/index.ts'
 import { adoptedMessages, CAPTURE_MESSAGES } from '../src/history.ts'
 import { sessionList } from '../src/protocol.ts'

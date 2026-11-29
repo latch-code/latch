@@ -11,8 +11,8 @@ import {
   type AppSnapshot,
   type AppSummary,
   type PluginSettingField,
-} from '@latch/protocol'
-import { Dialog } from '@latch/ui'
+} from '@latch-code/protocol'
+import { Dialog } from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { loginRuns } from '../panel/terminal/loginRuns.ts'

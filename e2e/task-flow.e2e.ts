@@ -13,8 +13,8 @@ import type {
   WorkProposalSummary,
   WorkThreadAnswer,
   WorkspaceInfo,
-} from '@latch/protocol'
-import { FAKE_ACP_AGENT, installFakeGh } from '@latch/testkit'
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, installFakeGh } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, settleShell } from './helpers/layout.ts'

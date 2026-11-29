@@ -14,7 +14,7 @@ import {
   LaptopGlyph,
   FolderGlyph,
   SettingsGlyph,
-} from '@latch/ui'
+} from '@latch-code/ui'
 import { currentShell, lightsStyle, useTrafficLights } from '../core/shell.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { waitingCount } from '../sessions.ts'

@@ -3,7 +3,7 @@ import { open as openFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { canonicalJson, sha256Hex } from '@latch/core/node-kit'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { AuditLog, verifyAuditFile, type AuditFs } from '../src/audit.ts'
 import {
   PolicyStore,

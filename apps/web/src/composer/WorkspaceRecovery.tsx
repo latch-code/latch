@@ -1,5 +1,5 @@
 import { FolderInput } from 'lucide-react'
-import { Button, Drawer, ICON_STROKE, ValuePicker } from '@latch/ui'
+import { Button, Drawer, ICON_STROKE, ValuePicker } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { RECOVERY_COPY } from '../core/securityCopy.ts'
 import { basename, middleEllipsis } from '../format.ts'

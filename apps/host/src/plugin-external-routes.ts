@@ -6,9 +6,9 @@ import type {
   PluginExternalRelease,
   PluginExternalStage,
   PluginPackageReview,
-} from '@latch/protocol'
-import { AppError } from '@latch/sdk'
-import { canonicalJson } from '@latch/core/node-kit'
+} from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { canonicalJson } from '@latch-code/core/node-kit'
 import { json, jsonBody } from './http-util.ts'
 import {
   describePluginAsset,

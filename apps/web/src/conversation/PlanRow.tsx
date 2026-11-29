@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ListChecks } from 'lucide-react'
-import type { PlanEntry } from '@latch/protocol'
-import { Collapse, ICON_STROKE, ChevronRightGlyph } from '@latch/ui'
+import type { PlanEntry } from '@latch-code/protocol'
+import { Collapse, ICON_STROKE, ChevronRightGlyph } from '@latch-code/ui'
 import { PlanList, planProgress } from '../components/PlanCard.tsx'
 import { defineCopy } from '../core/i18n.ts'
 

@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { AGENT_PRESETS, type AgentPresetSettings, type AgentProbeResult, type AgentSettings } from '@latch/protocol'
+import { AGENT_PRESETS, type AgentPresetSettings, type AgentProbeResult, type AgentSettings } from '@latch-code/protocol'
 import { AgentProbe, probeRowDescription } from '../src/settings/AgentProbe.tsx'
 import { presetGroups } from '../src/settings/AgentsSettings.tsx'
 const base: AgentProbeResult = {

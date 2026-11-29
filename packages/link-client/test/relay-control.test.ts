@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { denyBatchDigest, routeId, type RelayMessage } from '@latch/link-wire'
+import { denyBatchDigest, routeId, type RelayMessage } from '@latch-code/link-wire'
 import { RelayControl } from '../src/relay-control.ts'
 import { nodeCrypto } from '../src/crypto.ts'
 

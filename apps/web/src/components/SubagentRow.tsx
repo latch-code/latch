@@ -1,11 +1,11 @@
 import { createContext, memo, useContext, useEffect, useState } from 'react'
-import type { Message, Subagent } from '@latch/protocol'
+import type { Message, Subagent } from '@latch-code/protocol'
 import { APPROVAL_COPY } from '../core/securityCopy.ts'
 import { MessageContent } from '../MessageContent.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { ToolCard } from './ToolCard.tsx'
 import { VisibleText } from './VisibleText.tsx'
-import { Button, Collapse, ICON_STROKE, StatusWord, type StatusTone, ChevronRightGlyph } from '@latch/ui'
+import { Button, Collapse, ICON_STROKE, StatusWord, type StatusTone, ChevronRightGlyph } from '@latch-code/ui'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(

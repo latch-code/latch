@@ -1,4 +1,4 @@
-import { EDGE_RELAY, isRelayLocation } from '@latch/link-wire'
+import { EDGE_RELAY, isRelayLocation } from '@latch-code/link-wire'
 import { EDGE_PROTOCOL, hexBytes, pathOf } from './node.ts'
 import type { EdgeEnv, EdgePlatform, EdgeRequest, EdgeResponse } from './platform.ts'
 import { edgeAddressPrefix } from './prefix.ts'

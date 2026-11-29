@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Button, Dialog, Spinner, TextField, ValuePicker } from '@latch/ui'
-import { SIMULATOR_NAME, type SimulatorCatalogView } from '@latch/protocol'
+import { Button, Dialog, Spinner, TextField, ValuePicker } from '@latch-code/ui'
+import { SIMULATOR_NAME, type SimulatorCatalogView } from '@latch-code/protocol'
 import { api, errorMessage } from '../../core/api.ts'
 import { parseCatalog, typesFor } from './model.ts'
 import { defineCopy } from '../../core/i18n.ts'

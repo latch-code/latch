@@ -1,6 +1,6 @@
 import { connect, type ClientHttp2Session, type ClientHttp2Stream } from 'node:http2'
 import type { Duplex } from 'node:stream'
-import type { KnockBinding } from '@latch/link-wire'
+import type { KnockBinding } from '@latch-code/link-wire'
 import { connectNative } from './native.ts'
 import { PaddedStream } from './padding.ts'
 

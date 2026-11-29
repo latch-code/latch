@@ -1,4 +1,4 @@
-import type { AuditKind } from '@latch/protocol'
+import type { AuditKind } from '@latch-code/protocol'
 import type { AuditAction } from './audit.ts'
 
 /**

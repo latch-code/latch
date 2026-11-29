@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BACKUP_EXCLUSION_ATTRIBUTE as HOST_ATTRIBUTE, BACKUP_EXCLUSION_VALUE as HOST_VALUE } from '@latch/host/backup'
+import { BACKUP_EXCLUSION_ATTRIBUTE as HOST_ATTRIBUTE, BACKUP_EXCLUSION_VALUE as HOST_VALUE } from '@latch-code/host/backup'
 
 const require = createRequire(import.meta.url)
 const run = promisify(execFile)

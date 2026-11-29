@@ -1,5 +1,5 @@
 // Types for client session panels and data panel documents: what a module under `panels` in latch-plugin.json receives
-// and what a data panel returns. They live in @latch/protocol, where the workbench renders every module through them.
+// and what a data panel returns. They live in @latch-code/protocol, where the workbench renders every module through them.
 export type {
   ContextPanel,
   ContextPanelControls,
@@ -42,4 +42,4 @@ export type {
   TaskSummary,
   UiPanelBlock,
   UiPanelDocument,
-} from '@latch/protocol/types'
+} from '@latch-code/protocol/types'

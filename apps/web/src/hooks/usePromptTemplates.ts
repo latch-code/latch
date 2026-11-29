@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { PromptTemplate } from '@latch/protocol'
+import type { PromptTemplate } from '@latch-code/protocol'
 import { api } from '../core/api.ts'
 export function usePromptTemplates(enabled: boolean, revision: string | undefined) {
   const [templates, setTemplates] = useState<PromptTemplate[]>([])

@@ -1,8 +1,8 @@
 import { isAbsolute, normalize } from 'node:path'
-import type { PluginCatalogUpdateStatus, PluginExternalRelease, PluginExternalStage } from '@latch/protocol'
-import { GIT_PLUGIN_OID, gitPluginRepositoryAddress } from '@latch/protocol'
-import { redactKnownSecrets } from '@latch/core/node-kit'
-import { AppError } from '@latch/sdk'
+import type { PluginCatalogUpdateStatus, PluginExternalRelease, PluginExternalStage } from '@latch-code/protocol'
+import { GIT_PLUGIN_OID, gitPluginRepositoryAddress } from '@latch-code/protocol'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { AppError } from '@latch-code/sdk'
 import { z } from 'zod'
 import { compareReleaseVersions, releaseVersionSchema } from './npm-source.ts'
 

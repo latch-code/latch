@@ -1,4 +1,4 @@
-// `@latch/plugin-sdk/testing` (apps/host/scripts/build-plugin-sdk.ts): a recording `PluginContext` for an author's unit
+// `@latch-code/plugin-sdk/testing` (apps/host/scripts/build-plugin-sdk.ts): a recording `PluginContext` for an author's unit
 // tests. Platform-neutral and without imports at run time, so it runs under `node --test`, Vitest or a browser runner.
 import type { HarnessDriver } from './harness.ts'
 import type {

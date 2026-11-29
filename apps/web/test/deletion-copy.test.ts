@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { HarnessInfo } from '@latch/protocol'
+import type { HarnessInfo } from '@latch-code/protocol'
 import { agentDeletionMessage, originalDeletion, sessionDeletionMessage } from '../src/deletionCopy.ts'
 
 const harnesses = [
