@@ -4,6 +4,7 @@ import {
   catalogueReadOf,
   declaredThinking,
   gatewayThinkingLevels,
+  modelListCatalogue,
   serviceDeclarationHash,
   shownCatalogue,
   shownServiceOptions,
@@ -33,6 +34,22 @@ const built = (options: SessionConfigOption[]) =>
   })
 
 describe('the catalogue a phone receives with every snapshot', () => {
+  it('keeps the newest setting for an ID left twice by an old refresh and keeps different settings with the same name', () => {
+    const speed = { ...select('service_tier', 'model_config', ['default', 'priority']), name: '速度', currentValue: 'priority' }
+    const quality = { ...select('quality', 'model_config', ['default', 'priority']), name: '速度' }
+    const stored = built([speed, { ...speed, currentValue: 'default' }, quality])
+    expect(shownCatalogue(stored)?.options).toEqual([speed, quality])
+
+    const model = select('model', 'model', ['a', 'b'])
+    const settings = { perModel: [], replaces: [speed.id], definitionHash: hash, at: 'then' }
+    const refreshed = modelListCatalogue(stored, { ...settings, options: [model, speed] })
+    expect(refreshed.options).toEqual([model, speed, quality])
+    expect(modelListCatalogue(refreshed, { ...settings, options: [{ ...model, currentValue: 'b' }] }).options).toEqual([
+      { ...model, currentValue: 'b' },
+      quality,
+    ])
+  })
+
   it('keeps a long list of models a person picks from, and leaves out values nobody picks from a list', () => {
     const models = Array.from({ length: 150 }, (_, index) => `provider/model-${index}`)
     const shown = shownCatalogue(built([select('model', 'model', [...models, 'x'.repeat(300)])]))!

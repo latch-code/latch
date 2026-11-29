@@ -98,19 +98,22 @@ export function startCatalogue(
 }
 
 /**
- * The catalogue after a harness's own model list: its model and thinking options and thinking for every model replace
- * what was known, and the other options a session of this definition reported stay.
+ * The catalogue after a harness's own model list: its settings replace their prior versions, and the other options
+ * a session of this definition reported stay. `replaces` also names settings the list may withdraw.
  */
 export function modelListCatalogue(
   prior: AcpCatalogue | undefined,
   input: {
     options: readonly SessionConfigOption[]
     perModel: AcpCatalogue['perModel']
+    replaces?: readonly string[]
     definitionHash: string
     at: string
   },
 ): AcpCatalogue {
-  const listed = (option: SessionConfigOption) => option.category === 'model' || option.category === 'thought_level'
+  const listedIds = new Set([...input.options.map(option => option.id), ...(input.replaces ?? [])])
+  const listed = (option: SessionConfigOption) =>
+    option.category === 'model' || option.category === 'thought_level' || listedIds.has(option.id)
   const kept = prior?.definitionHash === input.definitionHash ? prior.options.filter(option => !listed(option)) : []
   return {
     definitionHash: input.definitionHash,
@@ -123,11 +126,21 @@ export function modelListCatalogue(
   }
 }
 
+/** Older refreshes appended the previous value after the new value for the same setting. */
+function uniqueOptions(options: SessionConfigOption[]) {
+  const seen = new Set<string>()
+  return options.filter(option => {
+    if (seen.has(option.id)) return false
+    seen.add(option.id)
+    return true
+  })
+}
+
 /** What a draft may read of it: within its size, dropping the models seen longest ago first, or nothing. */
 export function shownCatalogue(stored: AcpCatalogue): HarnessCatalogue | undefined {
   const shown: HarnessCatalogue = structuredClone({
-    options: stored.options,
-    perModel: stored.perModel,
+    options: uniqueOptions(stored.options),
+    perModel: stored.perModel.map(entry => ({ ...entry, options: uniqueOptions(entry.options) })),
     reportedAt: stored.reportedAt,
     source: stored.source,
   })

@@ -294,6 +294,9 @@ describe('the input’s one entry and the start page’s headline', () => {
   })
 
   it('starts a draft on the 速度 picked before the first message, and a model without the tier starts with none', async () => {
+    // A second directory read used to append its previous 速度 below the one just read from Codex.
+    for (let tries = 0; tries < 2; tries++)
+      expect(await owner.json('agents/codex/catalogue', { method: 'POST', body: { auto: false } })).toMatchObject({ ran: true })
     const page = await open(1440, 'light')
     try {
       const home = page.locator('.workbench-home')
@@ -323,6 +326,7 @@ describe('the input’s one entry and the start page’s headline', () => {
       }
       // Codex's model list says which models take the Fast tier; a draft offers 速度 for them before any session.
       const fast = await draft('echo draft fast', async board => {
+        expect(await board.getByRole('radiogroup', { name: '速度', exact: true }).count()).toBe(1)
         await board.getByRole('radiogroup', { name: '速度', exact: true }).getByRole('radio', { name: '快速', exact: true }).click()
         await expect
           .poll(() =>

@@ -151,6 +151,7 @@ import { authFacts, CURSOR_SDK_SIGN_IN, reportedLogin, terminalLogins, type Auth
 import { QUOTA_UPDATE, QuotaFacts, quotaReport, type QuotaReport } from './quota.ts'
 import {
   CODEX_EFFORT_ID,
+  CODEX_TIER_ID,
   codexOptions,
   GATEWAY_DEFAULT_EFFORT,
   gatewayEffortOption,
@@ -2753,7 +2754,12 @@ export class AgentRuntime implements Bridge {
         const { own, ...listed } = await this.readCodexModels(key, cwd, configured.codexModels)
         if (!listed.options.length) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 没有列出可选的模型。`)
         const at = this.now()
-        this.state.catalogue = modelListCatalogue(this.state.catalogue, { ...listed, definitionHash, at })
+        this.state.catalogue = modelListCatalogue(this.state.catalogue, {
+          ...listed,
+          definitionHash,
+          at,
+          ...(this.selection.profile?.wire === 'codex' ? { replaces: [CODEX_TIER_ID] } : {}),
+        })
         this.state.ownCommands = {
           definitionHash,
           reportedAt: at,
