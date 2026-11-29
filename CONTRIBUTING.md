@@ -37,7 +37,7 @@ pnpm stop -- --data-dir "$DATA"   # from another terminal
 - **Keep the rules** in [AGENTS.md](AGENTS.md), especially the invariants. Read the `AGENTS.md` in each directory you touch.
 - **Run what your change affects.** `pnpm check -- --plan` lists the checks for your change. At least run `pnpm check:quick`.
 - **Show that it works.** Say what you tested and what you saw, and include before and after screenshots for UI changes. "Tests pass" on its own isn't enough.
-- **Commit titles** use Conventional Commits with the project as the scope, for example `fix(web): …` or `feat(host): …`.
+- **Write commit messages and PR titles and descriptions in English.** Use Chinese only to quote Chinese text the change touches. Commit titles use Conventional Commits with the project as the scope, for example `fix(web): …` or `feat(host): …`.
 - **Never include secrets** — connection codes, keys, device credentials or unchecked logs — in commits, screenshots or PR text.
 
 Changes to dependencies, scripts, hooks, workflows or agent instructions need the owner's review (`.github/CODEOWNERS`).

@@ -37,7 +37,7 @@ pnpm stop -- --data-dir "$DATA"   # 在另一个终端运行
 - **守住 [AGENTS.md](AGENTS.md) 的规则**，尤其是不变量。改到的每个目录，都先读其中的 `AGENTS.md`。
 - **只跑受影响的检查。** `pnpm check -- --plan` 会列出这次改动要跑的检查，至少要跑 `pnpm check:quick`。
 - **证明它能用。** 写清你测了什么、看到了什么，界面改动附改前改后的截图。只写「测试通过」不够。
-- **提交标题**用 Conventional Commits，scope 写项目名，例如 `fix(web): …`、`feat(host): …`。
+- **提交信息和 PR 的标题、描述都用英文**，只在引用改动涉及的中文文字时写中文。提交标题用 Conventional Commits，scope 写项目名，例如 `fix(web): …`、`feat(host): …`。
 - **不要放进秘密**：提交、截图和 PR 描述里都不要出现连接码、密钥、设备凭据或未检查过的日志。
 
 改依赖、脚本、钩子、工作流或 Agent 指令需要所有者审阅（`.github/CODEOWNERS`）。

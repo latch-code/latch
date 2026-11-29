@@ -52,7 +52,7 @@ pnpm stop -- --data-dir <同一数据目录>
 LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 /link/ 地址
 ```
 
-每个克隆运行一次 `pnpm exec lefthook install` 与 `git config blame.ignoreRevsFile .git-blame-ignore-revs`；Git 已设置 `core.hooksPath` 时不加 `--force` 或 `--reset-hooks-path`，见 [docs/TESTING.md](docs/TESTING.md#git-钩子)。
+每个克隆运行一次 `pnpm exec lefthook install` 与 `git config blame.ignoreRevsFile .git-blame-ignore-revs`；Git 已设置 `core.hooksPath` 时不加 `--force` 或 `--reset-hooks-path`，见 [TESTING](docs/TESTING.md#git-钩子)。
 
 ## 不变量（违反即缺陷）
 
@@ -98,13 +98,13 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 
 | 改动 | 文档 |
 | --- | --- |
-| 模块边界、Harness 路由、持久化、HTTP API、路径与项目目录、各功能的安全规则 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
-| ACP Agent 接入、项目配置、权限模式读回、取消与恢复 | [docs/HARNESSES.md](docs/HARNESSES.md) |
-| SSE、fetch 事件流、重连、消息身份、审批顺序、取消、阅读位置 | [docs/STREAMING.md](docs/STREAMING.md) |
-| Provider、Tool（风险分级）、插件生命周期、创造模式与市场、HarnessDriver | [docs/PLUGIN-DEVELOPMENT.md](docs/PLUGIN-DEVELOPMENT.md) |
-| 布局、配色、图标、组件与交互，设备与权限界面 | [docs/DESIGN.md](docs/DESIGN.md) |
-| 选择测试范围、编写测试、测试 Host 与共享向量、仓库检查 | [docs/TESTING.md](docs/TESTING.md) |
-| MCP 服务器与 `latch-mcp` | [docs/MCP.md](docs/MCP.md) |
+| 模块边界、Harness 路由、持久化、HTTP API、路径与项目目录、各功能的安全规则 | [ARCHITECTURE](docs/ARCHITECTURE.md) |
+| ACP Agent 接入、项目配置、权限模式读回、取消与恢复 | [HARNESSES](docs/HARNESSES.md) |
+| SSE、fetch 事件流、重连、消息身份、审批顺序、取消、阅读位置 | [STREAMING](docs/STREAMING.md) |
+| Provider、Tool（风险分级）、插件生命周期、创造模式与市场、HarnessDriver | [PLUGIN-DEVELOPMENT](docs/PLUGIN-DEVELOPMENT.md) |
+| 布局、配色、图标、组件与交互，设备与权限界面 | [DESIGN](docs/DESIGN.md) |
+| 选择测试范围、编写测试、测试 Host 与共享向量、仓库检查 | [TESTING](docs/TESTING.md) |
+| MCP 服务器与 `latch-mcp` | [MCP](docs/MCP.md) |
 | 用户可见的启动参数、手机接入、`pnpm latch` 命令 | [USAGE](docs/USAGE.md) |
 
 ## 产品规则
@@ -129,4 +129,4 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 - 运行环境：每个项目在 `package.json` 声明 `latch.env`，只用该环境的全局变量与模块；`apps/desktop/src/*.cjs` 是 CommonJS，其余是 ES 模块。新增目录时加入对应 `tsconfig.*.json` 与 `.oxlintrc.json` 覆盖规则；新增 workspace 项目时另写 `latch.env` 并登记到 `PROJECTS`，规则与上层不同时写 `AGENTS.md` 与内容为 `@AGENTS.md` 的 `CLAUDE.md`。
 - workspace 项目只经包名导入（不用相对路径进入 `apps/`、`packages/`、`e2e/`），依赖写成 `workspace:*`；只有 `packages/core/src/registry.ts` 导入 `cordis`。用例放在所测项目的 `test/`，由 `vitest.config.ts` 的 project 运行。
 - 工程技能只写在 `.agents/skills/<名称>/SKILL.md`，改动后运行 `pnpm agents:sync`；技能只调用脚本，规则以脚本为准。包示例放 `examples/<包>/SKILL.md`。
-- Git 只跟踪产品代码与机制文档：分析报告、设计稿、工作记录与安全分析不进 Git，不引用其他产品作设计参考。提交信息只写改动与原因，用 Conventional Commits，scope 为项目名。
+- Git 只跟踪产品代码与机制文档：分析报告、设计稿、工作记录与安全分析不进 Git，不引用其他产品作设计参考。提交信息与 PR 标题、正文用英文（引用改动里的中文除外），只写改动与原因，用 Conventional Commits，scope 为项目名。
