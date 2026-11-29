@@ -5,7 +5,7 @@ import type { DeviceAccess } from '../src/core/permissions.ts'
 import { DEVICES_COPY, ENROLLMENT_COPY, NATIVE_LINK_COPY } from '../src/core/securityCopy.ts'
 import { AGENT_PRESETS, PROVIDER_PRESETS, type AgentPreset, type AgentSettings, type AppSnapshot, type HarnessInfo } from '@latch/protocol'
 import { AboutSettings } from '../src/settings/AboutSettings.tsx'
-import { AgentRow, engineGroups, missingText, settingsEngines } from '../src/settings/AgentsSettings.tsx'
+import { AccountGroupRow, AgentRow, engineGroups, missingText, settingsEngines } from '../src/settings/AgentsSettings.tsx'
 import { PresetGrid, protocolChoices, ProviderAddForm } from '../src/settings/ProvidersSettings.tsx'
 import { ProviderSetupPanel } from '../src/components/SetupPanels.tsx'
 import { SERVICE_FORM } from '../src/core/providerSetup.ts'
@@ -103,8 +103,13 @@ describe('engine rows', () => {
   const work = agent({ id: 'work', name: 'Codex · 工作', presetId: codex.id, account: true })
   const personal = agent({ id: 'personal', name: 'Codex · 个人', presetId: codex.id, account: true, enabled: false })
 
-  it('places the detected default launch under a brand only when it has multiple saved accounts', () => {
-    expect(settingsEngines([codex], [work])).toMatchObject({ installed: [work], found: [codex] })
+  it('places one added account under its brand, with the default found on this Mac in the same group', () => {
+    expect(settingsEngines([codex], [work])).toEqual({
+      installed: [{ preset: codex, accounts: [work], foundDefault: true }],
+      missing: [],
+      found: [],
+      installable: [],
+    })
     expect(settingsEngines([codex], [work, personal])).toEqual({
       installed: [{ preset: codex, accounts: [work, personal], foundDefault: true }],
       missing: [],
@@ -123,7 +128,7 @@ describe('engine rows', () => {
       found: [],
       installable: [],
     })
-    expect(settingsEngines([codex], [other, work]).installed).toEqual([other, work])
+    expect(settingsEngines([codex], [other, work]).installed).toEqual([other, { preset: codex, accounts: [work], foundDefault: false }])
   })
 
   it('keeps accounts together with a separate installation entry when none of their commands are found', () => {
@@ -148,6 +153,32 @@ describe('engine rows', () => {
     expect(row(agent({ name: 'Codex' }), { accountBrand: 'Codex' })).toContain('>默认账号</span>')
     expect(row(agent({ name: '原来的名字' }), { accountBrand: 'Codex' })).toContain('>原来的名字</span>')
     expect(row(agent({ name: 'Codex · 自定名字' }), { accountBrand: 'Codex' })).toContain('aria-label="编辑 Codex · 自定名字"')
+  })
+
+  it('names the folder each account keeps under its brand, where this Mac’s page has it', () => {
+    const second = agent({ name: 'Codex · 个人', account: true, accountPath: '/Users/me/.codex-second' })
+    expect(row(second, { accountBrand: 'Codex' })).toContain('/Users/me/.codex-second')
+    expect(row(agent({ name: 'Codex', accountPath: '/Users/me/.codex' }), { accountBrand: 'Codex' })).toContain('/Users/me/.codex')
+    expect(row({ ...second, accountPath: undefined }, { accountBrand: 'Codex' })).not.toContain('settings-mono')
+  })
+
+  it('lists the default login first in a brand’s group, counted, with its folder and the program on the brand row', () => {
+    const found = { ...codex, detected: { found: true, path: '/Users/me/bin/codex' }, accountPath: '/Users/me/.codex' }
+    const html = renderToStaticMarkup(
+      createElement(AccountGroupRow, {
+        group: { preset: found, accounts: [work], foundDefault: true },
+        expanded: true,
+        onSetExpanded: noop,
+        renderAccount: (account: AgentSettings) => createElement('span', { key: account.id }, account.name),
+        onOpenDefault: noop,
+      }),
+    )
+    expect(html).toContain('2 个账号')
+    expect(html).toContain('title="/Users/me/bin/codex"')
+    expect(html.indexOf('默认账号')).toBeGreaterThan(-1)
+    expect(html.indexOf('默认账号')).toBeLessThan(html.indexOf('Codex · 工作'))
+    expect(html).toContain('title="/Users/me/.codex"')
+    expect(html).not.toContain('默认启动方式')
   })
 })
 

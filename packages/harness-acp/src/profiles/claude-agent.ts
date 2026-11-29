@@ -232,6 +232,7 @@ const CLAUDE_GATEWAY = {
 export const claudeAgentProfile: HarnessProfile = {
   presetId: 'claude-agent',
   version: 4,
+  accountSwitch: true,
   gateway: {
     ...CLAUDE_GATEWAY,
     wires: [...CLAUDE_GATEWAY.wires],
@@ -287,6 +288,7 @@ export const claudeProfile: HarnessProfile = {
   presetId: 'claude-agent',
   version: 1,
   wire: 'claude',
+  accountSwitch: true,
   gateway: {
     ...CLAUDE_GATEWAY,
     wires: [...CLAUDE_GATEWAY.wires],

@@ -397,6 +397,7 @@ const agentSchema = z.object({
   name,
   presetId: id('预设标识').optional(),
   accountDirectory: accountDirectorySchema.optional(),
+  sharedSessions: z.strictObject({ home: accountDirectorySchema, sqliteHome: accountDirectorySchema.optional() }).optional(),
   accountHome: z
     .strictObject({ root: z.string().regex(/^\d+:\d+$/u), helpers: z.string().regex(/^\d+:\d+$/u), home: z.string().regex(/^\d+:\d+$/u) })
     .optional(),

@@ -885,6 +885,31 @@
   display: grid;
   gap: var(--sp-16);
 }
+.account-sessions {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-8);
+  justify-items: start;
+}
+.account-folder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+}
+/* Shared or separate history on an account row; the words are its tooltip. */
+.agent-account-history {
+  display: inline-flex;
+  color: var(--muted);
+}
+.agent-account-history[data-shared] {
+  color: var(--ink-2);
+}
+.account-save-path {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--ink);
+}
 .settings-actions {
   display: flex;
   align-items: center;

@@ -322,7 +322,12 @@ function UserMessage({
   const { note, text } = splitChangeNote(message.text.slice(ownTextStart(message)))
   // Even one plain character per line fits: the largest prose line height is 28px.
   const alwaysFits =
-    text.length <= 6 && !/[^\p{L}\p{N} ]/u.test(text) && !message.forkContext && !message.importContext && !message.fileRefs?.length
+    text.length <= 6
+    && !/[^\p{L}\p{N} ]/u.test(text)
+    && !message.forkContext
+    && !message.importContext
+    && !message.accountSeed
+    && !message.fileRefs?.length
   useLayoutEffect(() => {
     const element = bubble.current
     if (!element || alwaysFits) return
@@ -397,6 +402,18 @@ function UserMessage({
                 </summary>
                 <pre>
                   <VisibleText text={message.text.slice(0, message.importContext.prefixLength)} />
+                </pre>
+              </details>
+            )}
+            {message.accountSeed && !message.forkContext && !message.importContext && (
+              // An account move that could not take the agent's own session along: the Host's text record went first.
+              <details className="fork-context">
+                <summary>
+                  <HistoryGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+                  <VisibleText text={COPY.accountSeed(message.accountSeed.from)} />
+                </summary>
+                <pre>
+                  <VisibleText text={message.text.slice(0, message.accountSeed.prefixLength)} />
                 </pre>
               </details>
             )}
@@ -603,6 +620,7 @@ export const MessageRow = memo(
     && a.message.text === b.message.text
     && a.message.forkContext === b.message.forkContext
     && a.message.importContext === b.message.importContext
+    && a.message.accountSeed === b.message.accountSeed
     && a.message.nativeFork === b.message.nativeFork
     && a.message.state === b.message.state
     && a.message.role === b.message.role

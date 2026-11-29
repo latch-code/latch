@@ -90,13 +90,14 @@ public struct PhoneTurnActions: Equatable, Sendable {
 
     /**
      * `canSend`: this phone may type into the session now; `canFork`: the Host offers forks (`features.fork`) and this
-     * phone may start a session. A running turn offers nothing.
+     * phone may start a session. A running turn offers nothing. `reseeds`: its failure offers 带文字记录重新开始 instead of
+     * 重试 (`PhoneSessionAccounts.offersReseed`).
      */
-    public static func of(_ turn: PhoneTurn, latest: Bool, running: Bool, canSend: Bool, canFork: Bool) -> PhoneTurnActions {
+    public static func of(_ turn: PhoneTurn, latest: Bool, running: Bool, canSend: Bool, canFork: Bool, reseeds: Bool = false) -> PhoneTurnActions {
         guard !running else { return .none }
         let text = PhoneConversation.turnText(turn)
         var retry: PhoneRetry?
-        if latest, canSend, let user = turn.user {
+        if latest, canSend, !reseeds, let user = turn.user {
             let prompt = resendText(user)
             if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { retry = PhoneRetry(prompt: prompt, warning: resendWarning(turn)) }
         }
@@ -297,6 +298,99 @@ public enum PhoneSessionConfig {
               option["currentValue"].string != value || option["category"].string == "mode" || option["source"].string == "launch",
               values(option).contains(where: { $0["value"].string == value }) else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .post, path: "/link/api/tasks/\(sessionId)/config", fields: ["configId": .string(configId), "value": .string(value)])
+    }
+}
+
+/** Another account of the session's preset in the model menu: its own models, from its own catalogue. */
+public struct PhoneAccountModels: Equatable, Sendable, Identifiable {
+    public let account: String
+    public let name: String
+    /** Keeps sessions in the same store as the account the session runs as, so its own session goes along. */
+    public let shared: Bool
+    public let rows: [PhoneConfigRow]
+    public var id: String { account }
+    /** Said only as detail: both kinds look alike in the menu. */
+    public var storeWords: String { shared ? "共用会话记录" : "独立 · 带文字记录" }
+}
+
+/**
+ * Moving an open session to another account of its preset, as the web does: the Host restarts the idle agent as that
+ * account and resumes or reseeds the session. Only a Harness that declares `accountSwitch` offers it.
+ */
+public enum PhoneSessionAccounts {
+    public static let rejectedCode = "native-session-rejected"
+    private static let ownPrefix = "~own\u{0}"
+    /** The account the session runs as: `summary.account` while the catalog still lists it, else the owner. */
+    public static func running(_ summary: NativeJSON, harnesses: [NativeJSON]) -> String? {
+        if let account = summary["account"].string, harnesses.contains(where: { $0["id"].string == account }) { return account }
+        return summary["harnessId"].string
+    }
+    private static func owner(_ summary: NativeJSON, harnesses: [NativeJSON]) -> NativeJSON? {
+        guard let owner = harnesses.first(where: { $0["id"].string == summary["harnessId"].string }),
+              owner["capabilities"]["models"]["accountSwitch"].bool, owner["presetId"].string != nil else { return nil }
+        return owner
+    }
+    /** The other ready accounts of the session's preset, each with its own models; empty where it cannot switch. */
+    public static func others(_ detail: NativeJSON, harnesses: [NativeJSON]) -> [PhoneAccountModels] {
+        let summary = detail["summary"]
+        guard let owner = owner(summary, harnesses: harnesses), let runningId = running(summary, harnesses: harnesses),
+              detail["config"].array.contains(where: { $0["category"].string == "model" }) else { return [] }
+        let current = harnesses.first { $0["id"].string == runningId }
+        let routed = summary["modelRoute"] != .null
+        return harnesses.prefix(64).compactMap { account in
+            guard let id = account["id"].string, id != runningId, account["status"].string == "ready",
+                  account["presetId"].string == owner["presetId"].string else { return nil }
+            let listed = account["catalogue"]["options"].array.first { $0["category"].string == "model" }
+            var seen = Set<String>()
+            let values = (listed?["options"].array ?? []).prefix(64).compactMap { item -> (String, String)? in
+                guard let value = item["value"].string, seen.insert(value).inserted else { return nil }
+                return (value, item["name"].string ?? value)
+            }
+            let models = values.isEmpty ? [("", "默认模型")] : values
+            let store = account["sessionStore"].string
+            return PhoneAccountModels(account: id, name: PhoneStart.engineName(account),
+                shared: store != nil && store == current?["sessionStore"].string,
+                rows: models.map { PhoneConfigRow(value: routed ? ownPrefix + $0.0 : $0.0, name: $0.1, line: nil, current: false, more: false, neverAsks: false) })
+        }
+    }
+    /** Why the session cannot change accounts now: a turn runs or an approval waits. */
+    public static func blocked(_ summary: NativeJSON) -> String? {
+        ["running", "waiting-approval"].contains(summary["status"].string ?? "") ? "会话空闲后才能换账号" : nil
+    }
+    /** The config write that moves the session to `account` on that account's model `value`. */
+    public static func write(sessionId: String, account: String, value: String, detail: NativeJSON, harnesses: [NativeJSON]) throws -> NativePendingWrite {
+        guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), LinkBytes.matches(account, "[a-zA-Z0-9_-]{1,64}"), blocked(detail["summary"]) == nil,
+              let option = detail["config"].array.first(where: { $0["category"].string == "model" }), let configId = option["id"].string,
+              others(detail, harnesses: harnesses).first(where: { $0.account == account })?.rows.contains(where: { $0.value == value }) == true
+        else { throw NativeFailure.invalidRecord }
+        return try NativePendingWrite(method: .post, path: "/link/api/tasks/\(sessionId)/config",
+            fields: ["configId": .string(configId), "value": .string(value), "account": .string(account)])
+    }
+    /**
+     * 带文字记录重新开始: a new native session on the account it runs as, on the model it is on, with the text record. Not
+     * on a Latch model service, where the Host takes only an own model's choice.
+     */
+    public static func reseed(sessionId: String, detail: NativeJSON, harnesses: [NativeJSON]) throws -> NativePendingWrite {
+        let summary = detail["summary"]
+        guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), blocked(summary) == nil, owner(summary, harnesses: harnesses) != nil,
+              summary["modelRoute"] == .null,
+              let account = summary["account"].string ?? summary["harnessId"].string,
+              let option = detail["config"].array.first(where: { $0["category"].string == "model" }),
+              let configId = option["id"].string, let value = option["currentValue"].string else { throw NativeFailure.invalidRecord }
+        return try NativePendingWrite(method: .post, path: "/link/api/tasks/\(sessionId)/config",
+            fields: ["configId": .string(configId), "value": .string(value), "account": .string(account), "reseed": .bool(true)])
+    }
+    /**
+     * The turn's failed note when the agent's service refused its native session, which offers 带文字记录重新开始: on the
+     * latest turn only, while nothing followed the note (a reseed adds its 「账号改为 …」 line) and not on a model service.
+     */
+    public static func reseedNote(_ turn: PhoneTurn, latest: Bool, detail: NativeJSON, harnesses: [NativeJSON]) -> String? {
+        guard latest, let message = turn.replies.last, message["role"].string == "system", message["state"].string == "failed",
+              message["errorCode"].string == rejectedCode, let id = message["id"].string else { return nil }
+        let summary = detail["summary"]
+        guard blocked(summary) == nil, summary["modelRoute"] == .null, owner(summary, harnesses: harnesses) != nil,
+              detail["config"].array.contains(where: { $0["category"].string == "model" }) else { return nil }
+        return id
     }
 }
 

@@ -41,6 +41,7 @@ import { api, ApiError, errorMessage, MessageError } from '../core/api.ts'
 import { handDraft } from '../core/draftHandoff.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
+import { runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { dateTime, relativeTime } from '../format.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
@@ -536,12 +537,7 @@ export function ItemPage({ shell, itemId, outside }: { shell: ShellState; itemId
               {outside.map(task => (
                 <li key={task.id} className="item-page-row" data-outside="" data-work-session={task.id}>
                   <button type="button" className="item-page-row-main" onClick={() => openSession(task.id)}>
-                    <MarkTile
-                      mark={
-                        shell.catalog?.harnesses.find(entry => entry.id === task.harnessId)?.capabilities.display.mark ?? task.harnessId
-                      }
-                      size={16}
-                    />
+                    <MarkTile mark={runningHarness(shell.catalog, task)?.capabilities.display.mark ?? task.harnessId} size={16} />
                     <span className="item-page-row-title">{escapeSecurityText(task.title || BOARD_CARD_COPY.untitled)}</span>
                     <StatusWord className="item-page-row-state" tone="warn">
                       {COPY.outsideOne}

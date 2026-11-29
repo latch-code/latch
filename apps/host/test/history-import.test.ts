@@ -165,7 +165,7 @@ describe('接入已有会话 on the Host', () => {
     const bind = async (name: string, accountDirectory: string) =>
       (
         await owner.confirmedJson<{ agent: { id: string } }>('agents', {
-          body: { name, accountDirectory, presetId: 'codex', command: 'codex-acp', args: [] },
+          body: { name, accountDirectory, sessions: 'separate', presetId: 'codex', command: 'codex-acp', args: [] },
         })
       ).agent.id
     const workId = await bind('Codex · Work', work)

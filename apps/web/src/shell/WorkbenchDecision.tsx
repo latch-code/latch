@@ -18,7 +18,7 @@ import { meaningfulQuestionPrompt, QuestionDrawer, useQuestionDrawer } from '../
 import { escapeHiddenCharacters, hasHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { HarnessTile } from '../components/BrandTile.tsx'
-import { harnessName } from '../composerChoice.ts'
+import { harnessName, runningHarness } from '../composerChoice.ts'
 import { composerGate } from '../core/permissions.ts'
 import { APPROVAL_COPY } from '../core/securityCopy.ts'
 import { projectOf, workStatus } from '../sessions.ts'
@@ -180,7 +180,7 @@ export function WorkbenchDecision({
   const scope = `${shell.snapshot.device.id}:${shell.snapshot.device.dataScope}:${shell.snapshot.device.scopes.join(',')}`
   const read = useWorkbenchSession(task, scope, enabled)
   const detail = read.detail
-  const harness = shell.catalog?.harnesses.find(item => item.id === task.harnessId)
+  const harness = runningHarness(shell.catalog, task)
   const project = projectOf(task, shell.catalog?.workspaces ?? [])
   const gate = composerGate({ summary: detail?.summary ?? task, permission: detail?.permission, access: shell.access, stopped: false })
   const canAnswer = enabled && gate.kind === 'open'

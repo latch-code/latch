@@ -8,6 +8,7 @@ import { BoardPlace } from './BoardPlace.tsx'
 import { Menu, rowOf, type MenuSection } from '../components/overlays.tsx'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
+import { runningHarness } from '../composerChoice.ts'
 import { defineCopy, plural, useLocale } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { projectOf, silentWords, workStatus } from '../sessions.ts'
@@ -194,7 +195,7 @@ export const WorkBoardCard = memo(function WorkBoardCard({
   const now = hostNow()
   const stopping = shell.stopping.has(task.id) || task.live?.activity === 'cancelling'
   const state = cardState(task, { connected, now, stopping, delivery, sharedFolder })
-  const harness = shell.catalog?.harnesses.find(item => item.id === task.harnessId)
+  const harness = runningHarness(shell.catalog, task)
   const project = projectOf(task, shell.catalog?.workspaces ?? [])
   const title = escapeSecurityText(task.title || BOARD_CARD_COPY.untitled)
   const branch = task.worktree ? escapeSecurityText(task.branch ?? task.worktree.branch) : task.branch && escapeSecurityText(task.branch)

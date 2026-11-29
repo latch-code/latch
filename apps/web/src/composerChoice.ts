@@ -409,6 +409,30 @@ export function engineEntries(catalog: HostCatalog, workspaceId?: string): Engin
     })
 }
 
+/**
+ * The new-session Harness menu: a preset with another usable account is one row, standing for the account already
+ * chosen or else its default, because an account is chosen with its model in the model panel. Its words are the brand;
+ * the trigger still names the chosen account.
+ */
+export function harnessMenuEntries(entries: readonly EngineEntry[], chosenId: string | undefined): EngineEntry[] {
+  const grouped = new Set(entries.flatMap(entry => (entry.harness.account && !entry.disabledReason ? [entry.harness.presetId ?? ''] : [])))
+  grouped.delete('')
+  const listed = new Set<string>()
+  return entries.flatMap(entry => {
+    const preset = entry.harness.presetId
+    if (preset === undefined || !grouped.has(preset)) return [entry]
+    if (listed.has(preset)) return []
+    listed.add(preset)
+    const members = entries.filter(item => item.harness.presetId === preset)
+    const chosen =
+      members.find(item => item.harness.id === chosenId)
+      ?? members.find(item => !item.harness.account && !item.disabledReason)
+      ?? members.find(item => !item.disabledReason)
+      ?? entry
+    return [{ ...chosen, label: AGENT_PRESETS.find(item => item.id === preset)?.name ?? chosen.label }]
+  })
+}
+
 /** Agent presets the Host knows that no added agent was made from yet. */
 export function presetsToAdd(catalog: HostCatalog | undefined): AgentPreset[] {
   const added = new Set(
@@ -730,6 +754,51 @@ export function startBlock(snapshot: AppSnapshot, choice: ComposerChoice): Start
 
 export function sessionHarness(catalog: HostCatalog | undefined, summary: TaskSummary | undefined): HarnessInfo | undefined {
   return summary && catalog?.harnesses.find(harness => harness.id === summary.harnessId)
+}
+
+/**
+ * The account a session runs as: another definition of its preset after a switch (`TaskSummary.account`), else the one
+ * that owns it. What names the session's Harness, its limits and its model list follow this; capabilities stay the owner's.
+ */
+export function runningHarness(catalog: HostCatalog | undefined, summary: TaskSummary | undefined): HarnessInfo | undefined {
+  const running = summary?.account && catalog?.harnesses.find(harness => harness.id === summary.account)
+  return running || sessionHarness(catalog, summary)
+}
+
+/**
+ * Whether a session owned by `owner` can move to `other` in place: another account of the same preset, on a Harness
+ * that switches accounts within a session. Such accounts are offered in the model panel, not as 「换到 X 继续」.
+ */
+function switchesInPlace(owner: HarnessInfo | undefined, other: HarnessInfo): boolean {
+  return owner?.capabilities.models.accountSwitch === true && owner.presetId !== undefined && other.presetId === owner.presetId
+}
+
+/**
+ * The other Harnesses a session can go on with (「换到 X 继续」): ready ones other than its own and the account it runs
+ * as. Another account it can switch to in place is chosen in the model panel instead.
+ */
+export function moveTargets(catalog: HostCatalog, summary: TaskSummary, owner: HarnessInfo | undefined): HarnessInfo[] {
+  return catalog.harnesses.filter(
+    harness =>
+      harness.id !== summary.harnessId && harness.id !== summary.account && harness.status === 'ready' && !switchesInPlace(owner, harness),
+  )
+}
+
+/**
+ * The accounts a session can run as, in the model panel: ready definitions of the owner's preset, the one it runs as
+ * first. Empty when the Harness does not switch accounts in a session or there is no other.
+ */
+export function sessionAccounts(
+  catalog: HostCatalog | undefined,
+  owner: HarnessInfo | undefined,
+  running: HarnessInfo | undefined,
+): HarnessInfo[] {
+  if (!catalog || !owner || !running || owner.capabilities.models.accountSwitch !== true || !owner.presetId) return []
+  // A preset only on offer is not saved yet, and the Host moves a session only to a saved, enabled definition.
+  const others = catalog.harnesses.filter(
+    harness => harness.id !== running.id && harness.status === 'ready' && !harness.offer && switchesInPlace(owner, harness),
+  )
+  return others.length ? [running, ...others] : []
 }
 
 /**

@@ -165,6 +165,8 @@ export function forkSeed(
     // A first message that itself began from a record (a fork, or a conversation that moved Harness) carries that
     // record before the person's words: it is written out once, as the turns it was, not as a record inside a record.
     let said = message.text
+    // A record an account move sent along repeats the turns above it: only the person's words follow.
+    if (message.role === 'user' && message.accountSeed) said = said.slice(message.accountSeed.prefixLength)
     const carried = message.role === 'user' && message.forkContext && !message.nativeFork ? message.forkContext.prefixLength : 0
     if (carried > 0) {
       const earlier = /<会话记录>([\s\S]*)\n<\/会话记录>/u.exec(message.text.slice(0, carried))?.[1]

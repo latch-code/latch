@@ -11,7 +11,7 @@
 | `test/` | 夹具：`test/helpers/host.ts` |
 
 不变量：
-- 账号目录仅 Host 可见，本机确认，解绑后仍私有。运行、额度、历史绑定实例。自建目录见 HARNESSES。
+- 账号目录仅 Host 可见，本机确认，解绑仍私有。运行、额度、历史随执行账号。自建目录见 HARNESSES。
 - 请求来源只信 `ListenerContext`。
 - 授权与执行先审计，失败即拒绝；撤销、拒绝、取消、删除与收紧照常（永久删 Agent 家除外），响应带 `x-latch-audit: failed`。审计 detail 只含 ID、哈希、枚举、布尔、计数。
 - 审计前后复核附言的 `run` 与私有权限。

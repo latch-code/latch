@@ -84,6 +84,26 @@ export interface AcpAgentOptions {
    * read to open a session again (`loadResumesTurn`) does not open one.
    */
   storeAccess?: CliStoreAccess
+  /**
+   * The other accounts a session of this definition may run as (docs/HARNESSES.md#同一个-harness-的多个账号), from the
+   * Host's settings as they are now: enabled definitions of the same preset, the owner included. `turnEnded`: a turn ran
+   * as another account, whose limits that account's driver then reads again.
+   */
+  accounts?: AccountBindings
+}
+
+/** One account a session may run as: its definition's ID, name and binding. Its directory stays on the Host. */
+export interface AccountBindingRecord {
+  id: string
+  name: string
+  presetId: string
+  accountDirectory?: string
+  sharedSessions?: { home: string; sqliteHome?: string }
+}
+
+export interface AccountBindings {
+  binding(id: string): AccountBindingRecord | undefined
+  turnEnded?(id: string): void
 }
 
 /** `inherited`: the profile's `inheritEnv` values the agent gets, which can move the harness's home. */
@@ -123,6 +143,7 @@ export interface ResolvedOptions {
   claudeStore: boolean
   cliStore?: AcpAgentOptions['cliStore']
   storeAccess?: CliStoreAccess
+  accounts?: AccountBindings
 }
 
 export function resolveOptions(options: AcpAgentOptions = {}): ResolvedOptions {
@@ -156,6 +177,7 @@ export function resolveOptions(options: AcpAgentOptions = {}): ResolvedOptions {
     ...(options.readTurnUsage ? { readTurnUsage: options.readTurnUsage } : {}),
     ...(options.cliStore ? { cliStore: { home: options.cliStore.home } } : {}),
     ...(options.storeAccess ? { storeAccess: options.storeAccess } : {}),
+    ...(options.accounts ? { accounts: options.accounts } : {}),
   }
 }
 

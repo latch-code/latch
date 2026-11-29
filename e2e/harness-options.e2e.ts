@@ -1173,7 +1173,7 @@ describe("choosing one of Codex's own models in a draft", () => {
     const owner = await host.enroll({ listener: 'unix' })
     const { agent } = await owner.confirmedJson<{ agent: { id: string } }>('agents', {
       method: 'POST',
-      body: { name: 'Codex · 工作', presetId: 'codex', command: 'codex', args: [], accountDirectory },
+      body: { name: 'Codex · 工作', presetId: 'codex', command: 'codex', args: [], accountDirectory, sessions: 'separate' },
     })
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
     try {
@@ -1190,6 +1190,16 @@ describe("choosing one of Codex's own models in a draft", () => {
       const shot = (name: string) => page.screenshot({ path: `${OUTPUT}/accounts-${name}.png`, animations: 'disabled' })
       await shot('1440-light')
       await page.keyboard.press('Escape')
+      // The Harness menu lists Codex once, checked for the chosen account, whose name stays on the button.
+      await chip(page, 'Harness').click()
+      const menu = page.locator(':popover-open, dialog[open]').filter({ visible: true })
+      await row(page, /^Codex/u).waitFor()
+      expect(await menu.getByRole('menuitemradio').filter({ hasText: 'Codex' }).count()).toBe(1)
+      expect(await menu.getByText('Codex · 工作', { exact: true }).count()).toBe(0)
+      expect(await row(page, /^Codex/u).getAttribute('aria-checked')).toBe('true')
+      await shot('harness-menu-1440-light')
+      await page.keyboard.press('Escape')
+      await expect.poll(() => chip(page, 'Harness').innerText()).toContain('Codex · 工作')
       for (const width of [390, 820, 1440]) {
         await page.setViewportSize({ width, height: 900 })
         await page.emulateMedia({ colorScheme: 'dark' })
@@ -1225,9 +1235,22 @@ describe("choosing one of Codex's own models in a draft", () => {
       expect((await received('thread/start')).at(-1)?.params?.model ?? (await received('turn/start')).at(-1)?.params?.model).toBe(
         'gpt-fake-mini',
       )
+      // An open session offers the preset's other ready account too: picking its model moves the session there.
       await chip(page, '模型').click()
-      expect(await page.getByRole('tab', { name: 'Codex', exact: true }).count()).toBe(0)
+      await page.getByRole('tab', { name: 'Codex', exact: true }).waitFor()
       await page.keyboard.press('Escape')
+      for (const width of [390, 820, 1440])
+        for (const scheme of ['light', 'dark'] as const) {
+          await page.setViewportSize({ width, height: 900 })
+          await page.emulateMedia({ colorScheme: scheme })
+          await chip(page, '模型').click()
+          await page.getByRole('tab', { name: 'Codex', exact: true }).filter({ visible: true }).waitFor()
+          await noHorizontalOverflow(page)
+          await page.screenshot({ path: `${OUTPUT}/accounts-session-${width}-${scheme}.png`, animations: 'disabled' })
+          await page.keyboard.press('Escape')
+        }
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.emulateMedia({ colorScheme: 'light' })
       await openNew(page)
       await expect.poll(() => chip(page, 'Harness').innerText()).toContain('Codex · 工作')
       await input.fill('保留原来的草稿')

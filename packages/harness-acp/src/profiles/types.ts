@@ -372,6 +372,11 @@ export interface HarnessProfile {
    */
   readonly historyImport?: true | HistoryImportRule
   /**
+   * A session may move to another account of this preset (`HarnessCapabilities.models.accountSwitch`): the process runs
+   * with that account's directory, and a store both share resumes the same native session.
+   */
+  readonly accountSwitch?: true
+  /**
    * Its `session/load` goes on by itself with a turn that stopped on a tool confirmation, a turn nobody sent in this
    * session (goose: it asks again, or applies an answer it holds, then calls the model). A session is opened again only
    * when the Host's read of the harness's own record says nothing is left to go on with

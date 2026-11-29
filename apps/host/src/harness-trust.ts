@@ -74,6 +74,8 @@ export function harnessFacts(declared: HarnessDeclaration | undefined, name: str
       ...((models?.routeSwitch === 'any' || models?.routeSwitch === 'services') && Array.isArray(models.wires) && models.wires.length > 0
         ? { routeSwitch: models.routeSwitch }
         : {}),
+      // Only the Host's own ACP drivers run another definition's account: the Host hands them the bindings.
+      ...(models?.accountSwitch === true && kind === 'acp' ? { accountSwitch: true as const } : {}),
       ...(models?.quota === true
         ? { quota: true as const }
         : QUOTA_UNSUPPORTED.has(models?.quotaUnsupported)

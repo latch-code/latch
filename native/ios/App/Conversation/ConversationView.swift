@@ -22,7 +22,8 @@ struct ConversationView: View {
     @Environment(\.horizontalSizeClass) private var width
     @AppStorage(PhoneFaceID.key) private var faceID = false
     private var summary: NativeJSON { model.currentSummary }
-    private var engine: String { model.engineName(summary["harnessId"].string) }
+    /** The account the session runs as names it; capabilities stay the owner's. */
+    private var engine: String { model.engineName(model.runningEngine(summary)) }
     private var hasContent: Bool {
         model.sessionId == id && model.detail["summary"]["id"].string == id
             && (work.map { model.workStamp($0.itemId) == $0.stamp && model.workDestinationAllowed(.source($0.source), itemId: $0.itemId) } ?? true)
@@ -182,10 +183,11 @@ struct ConversationView: View {
                     let latest = index == turns.count - 1 && !sendingTurn && (!running || live)
                     TurnView(session: id, turn: turn, latest: latest, status: latest ? status : nil, running: live, frozen: !model.connected,
                         delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
-                        mark: model.engineMark(summary["harnessId"].string), engine: engine, helper: frame?.entry, fileScope: PhoneFileScope(model.detail["summary"]),
+                        mark: model.engineMark(model.runningEngine(summary)), engine: engine, helper: frame?.entry, fileScope: PhoneFileScope(model.detail["summary"]),
                         teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
                         endSaid: latest && !running && PhoneConversation.runEnd(model.detail["summary"], engine: engine) != nil,
-                        actions: model.detailCached ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork),
+                        actions: model.detailCached ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
+                            reseeds: canSend && PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) != nil),
                         index: index, open: { openFile($0, $1) }).equatable().id(turn.id)
                     ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
                     ForEach(returned[turn.id] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
@@ -241,7 +243,7 @@ struct ConversationView: View {
                 if let turn {
                     TurnView(session: id, turn: turn, latest: live, status: live ? status : nil, running: live, frozen: !model.connected,
                         delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: nil,
-                        mark: model.engineMark(summary["harnessId"].string), engine: engine, fileScope: PhoneFileScope(model.detail["summary"]),
+                        mark: model.engineMark(model.runningEngine(summary)), engine: engine, fileScope: PhoneFileScope(model.detail["summary"]),
                         teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: model.hasContentWindow && model.privateSnapshot.confirmed ? model.snapshot["teams"].array : []) },
                         endSaid: false, open: { openFile($0, $1) }).equatable()
                     if let run = work.source.runId, PhoneWorkItems.canReadFiles(model.snapshot), model.snapshot["catalog"]["features"]["changes"].bool {
@@ -343,7 +345,7 @@ struct ConversationView: View {
                 .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))
                 .padding(.horizontal, 12).padding(.bottom, 8)
             } else {
-                QuotaLimitLine(harnessId: summary["harnessId"].string ?? "")
+                QuotaLimitLine(harnessId: model.runningEngine(summary) ?? "")
                 // A stop needs no window, so it stays in reach while the content is closed.
                 PromptComposer(drafts: model.heldDrafts, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) }, gate: rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
                     : hasContent || !model.connected ? inputReason : PromptComposer.closedWindow,
@@ -356,7 +358,7 @@ struct ConversationView: View {
     }
     /** A team this session started, after the turn its latest round came from. */
     private func teamGraph(_ card: PhoneTeamGraph.Card) -> some View {
-        TeamGraphView(card: card, leadName: engine, leadMark: model.engineMark(summary["harnessId"].string))
+        TeamGraphView(card: card, leadName: engine, leadMark: model.engineMark(model.runningEngine(summary)))
     }
     /** This topic's proposals and the 「记住…」 the Host did not keep, each after its turn; none outside 我的 Agent. */
     private func placedProposals(_ turns: [PhoneTurn]) -> [String: [PhoneProposal]] {
@@ -610,8 +612,8 @@ private struct RunStatusLine: View {
         } else {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let status = person
-                    ? PhoneHelperSpeech.status(model.detail, stopping: model.stoppingCurrent, engine: model.engineName(model.currentSummary["harnessId"].string), hostNow: model.hostNow())
-                    : PhoneConversation.runStatus(model.detail, stopping: model.stoppingCurrent, engine: model.engineName(model.currentSummary["harnessId"].string), hostNow: model.hostNow())
+                    ? PhoneHelperSpeech.status(model.detail, stopping: model.stoppingCurrent, engine: model.engineName(model.runningEngine(model.currentSummary)), hostNow: model.hostNow())
+                    : PhoneConversation.runStatus(model.detail, stopping: model.stoppingCurrent, engine: model.engineName(model.runningEngine(model.currentSummary)), hostNow: model.hostNow())
                 if status.tone != .quiet {
                     let phase = model.detail["activity"]["phase"].string ?? model.currentSummary["live"]["activity"].string
                     let thinking = waitingForReply && phase == "model" && !model.stoppingCurrent && status.tone == .plain

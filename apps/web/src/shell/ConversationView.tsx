@@ -35,6 +35,7 @@ import {
 import { PrFollowNotice } from '../panel/delivery/PrFollow.tsx'
 import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { DEVICE_FAILURE_STEPS, OWNER_FAILURE_STEPS, SendingBubble, SessionComposer, takeFailureStep } from './SessionComposers.tsx'
+import type { FailureStep } from '../conversation/failureAction.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { SourceHandoffDock, type HandoffRequest } from '../handoffs/SourceHandoff.tsx'
 import { TargetHandoffDock } from '../handoffs/TargetHandoff.tsx'
@@ -143,6 +144,7 @@ export function ConversationView({
     approvals,
     active,
     harnessInfo,
+    runningInfo,
     harnessName,
     reading,
     frozenAt,
@@ -264,6 +266,19 @@ export function ConversationView({
     ],
   )
   const roundPage = useMemo<RoundPage>(() => ({ tasks: snapshot.tasks, teams: snapshot.teams }), [snapshot.tasks, snapshot.teams])
+  // 带文字记录重新开始 only where the session can be moved: a Harness that switches accounts, idle, with a model option.
+  const canReseed =
+    access.scopes.has('run')
+    && harnessInfo?.capabilities.models.accountSwitch === true
+    && current !== null
+    && !active
+    && current.summary.modelRoute === undefined
+    && current.config?.some(option => option.category === 'model') === true
+  const baseSteps = owner ? OWNER_FAILURE_STEPS : access.scopes.has('run') ? DEVICE_FAILURE_STEPS : undefined
+  const failureSteps = useMemo(
+    (): readonly FailureStep[] | undefined => (canReseed ? [...(baseSteps ?? []), 'reseed'] : baseSteps),
+    [canReseed, baseSteps],
+  )
   const placeOwnTeams = current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined
   const [handoffRequest, setHandoffRequest] = useState<HandoffRequest | null>(null)
   const [rebuilding, setRebuilding] = useState(false)
@@ -547,9 +562,12 @@ export function ConversationView({
                                     projection={projection}
                                     replyViewport={reading.containerRef}
                                     onSource={choose}
-                                    failureSteps={owner ? OWNER_FAILURE_STEPS : access.scopes.has('run') ? DEVICE_FAILURE_STEPS : undefined}
+                                    failureSteps={failureSteps}
                                     checkUnknown={access.scopes.has('run')}
-                                    onFailureStep={step => takeFailureStep(step, openSettings)}
+                                    onFailureStep={step => {
+                                      if (step === 'reseed') void shell.reseedSession()
+                                      else takeFailureStep(step, openSettings)
+                                    }}
                                     onCopyError={cause => setToast({ text: errorMessage(cause), tone: 'error' })}
                                     {...(mayEdit && catalog?.features?.fork
                                       ? { onEditFrom: (message, before) => void editFrom.start(message, before) }
@@ -574,11 +592,11 @@ export function ConversationView({
                                     harnessName={harnessName}
                                     {...(speaker ? { speaker } : {})}
                                     login={
-                                      harnessInfo?.login
+                                      runningInfo?.login
                                         ? {
-                                            harnessId: harnessInfo.id,
-                                            account: harnessInfo.account,
-                                            login: harnessInfo.login,
+                                            harnessId: runningInfo.id,
+                                            account: runningInfo.account,
+                                            login: runningInfo.login,
                                             // In this session's 终端 tab, where it can have one.
                                             surface: loginSurface(
                                               catalog?.features,

@@ -607,6 +607,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
             lights: Object.fromEntries(Object.entries(shell.lights as object).map(([name, value]) => [name, typeof value])),
             diagnostics: Object.keys(shell.diagnostics as object),
             editors: Object.keys(shell.editors as object),
+            harnessAccounts: Object.keys(shell.harnessAccounts as object),
             lifecycle: Object.fromEntries(Object.entries(lifecycle).map(([name, value]) => [name, typeof value])),
           }
         }),
@@ -636,6 +637,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         files: ['protocolVersion', 'inspect', 'known', 'reveal', 'quickLook', 'open', 'editor'],
         diagnostics: ['export'],
         editors: ['protocolVersion', 'list', 'choose'],
+        harnessAccounts: ['chooseConfigDirectory'],
         notifications: ['get', 'set', 'subscribeState', 'subscribe'],
         updates: ['get', 'check', 'download', 'install', 'cancelWaiting', 'setAutoDownload', 'onChange', 'onShow'],
         computers: [

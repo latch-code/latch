@@ -75,6 +75,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'task.config.changed': ['sessions', '修改会话设置'],
   'task.mode.widened': ['sessions', '放宽会话权限'],
   'task.model.route-changed': ['sessions', '更换模型路线'],
+  'session.account.changed': ['sessions', '更换会话账号'],
   'task.config.checked': ['sessions', '核对会话设置'],
   'task.permission-drift': ['sessions', '权限与预期不符'],
   'task.model.bypassed': ['sessions', '回复没有经过 Latch'],

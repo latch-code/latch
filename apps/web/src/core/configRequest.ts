@@ -27,7 +27,23 @@ export interface ConfigRequest {
   readonly configId: string
   readonly value: string
   readonly permission: boolean
+  /**
+   * A move to another account of the session's preset (`account`), or a new native session on the one it runs as
+   * (`reseed`): sent with every retry and 核对 of the same request, since the Host keys its receipt by them too.
+   */
+  readonly account?: string
+  readonly reseed?: true
   unknown: boolean
+}
+
+/** What a config write or its 核对 sends: the change, and the account move it is, when it is one. */
+export function configBody(request: ConfigRequest): { configId: string; value: string; account?: string; reseed?: true } {
+  return {
+    configId: request.configId,
+    value: request.value,
+    ...(request.account !== undefined ? { account: request.account } : {}),
+    ...(request.reseed ? { reseed: true as const } : {}),
+  }
 }
 
 /** Why 核对 could not settle a change, in the words the page shows. */
@@ -50,9 +66,23 @@ export class ConfigRequests {
   get(sessionId: string): ConfigRequest | undefined {
     return this.requests.get(sessionId)
   }
-  begin(sessionId: string, configId: string, value: string, permission = false): ConfigRequest | undefined {
+  begin(
+    sessionId: string,
+    configId: string,
+    value: string,
+    permission = false,
+    move?: { account?: string; reseed?: true },
+  ): ConfigRequest | undefined {
     if (this.requests.has(sessionId) || this.requests.size >= 256) return
-    const request = { requestId: newRequestId(), configId, value, permission, unknown: false }
+    const request = {
+      requestId: newRequestId(),
+      configId,
+      value,
+      permission,
+      ...(move?.account !== undefined ? { account: move.account } : {}),
+      ...(move?.reseed ? { reseed: true as const } : {}),
+      unknown: false,
+    }
     this.requests.set(sessionId, request)
     return request
   }
@@ -70,10 +100,16 @@ export class ConfigRequests {
   }
   reconcile(sessionId: string, request: ConfigRequest, config: readonly SessionConfigOption[], receipt?: string): boolean {
     if (this.requests.get(sessionId) !== request || !request.unknown) return false
-    // An old Host has no receipts. A different value cannot prove a timed-out change will never apply later.
+    // An old Host has no receipts. A different value cannot prove a timed-out change will never apply later. An account
+    // move reads the same value on either account, so only its receipt settles it.
     if (receipt !== undefined) {
       if (receipt !== 'applied' && receipt !== 'failed') return false
-    } else if (!config.some(item => item.id === request.configId && item.currentValue === request.value)) return false
+    } else if (
+      request.account !== undefined
+      || request.reseed
+      || !config.some(item => item.id === request.configId && item.currentValue === request.value)
+    )
+      return false
     this.requests.delete(sessionId)
     return true
   }

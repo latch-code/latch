@@ -66,6 +66,24 @@ public enum PhoneStart {
             return PhoneStartEntry(id: id, name: engineName(harness))
         }
     }
+    /**
+     * The new-session Harness menu: a preset with another account is one row, standing for the account already chosen or
+     * else its default, because the account is chosen on the model page. Its words are the brand.
+     */
+    public static func engineMenu(_ catalog: NativeJSON, current: String?) -> [PhoneStartEntry] {
+        let all = engines(catalog)
+        let preset = { (id: String) in harness(catalog, id)["presetId"].string }
+        let isAccount = { (id: String) in harness(catalog, id)["account"].bool }
+        let grouped = Set(all.compactMap { isAccount($0.id) ? preset($0.id) : nil })
+        var listed = Set<String>()
+        return all.compactMap { entry in
+            guard let key = preset(entry.id), grouped.contains(key) else { return entry }
+            guard listed.insert(key).inserted else { return nil }
+            let members = all.filter { preset($0.id) == key }
+            let chosen = members.first { $0.id == current } ?? members.first { !isAccount($0.id) } ?? entry
+            return PhoneStartEntry(id: chosen.id, name: presetName(key) ?? chosen.name)
+        }
+    }
     public static func projects(_ catalog: NativeJSON) -> [PhoneStartEntry] {
         catalog["workspaces"].array.compactMap { project in
             guard let id = project["id"].string, project["unavailable"].string == nil else { return nil }

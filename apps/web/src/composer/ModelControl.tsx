@@ -41,6 +41,7 @@ import { computerLabel, MODEL_MENU_COPY, type Brief } from '../core/securityCopy
 import {
   engineEntries,
   findProvider,
+  harnessMenuEntries,
   harnessName,
   isPinnedChoice,
   presetsToAdd,
@@ -341,7 +342,11 @@ export function DraftHarnessControl({
 }) {
   const [adding, setAdding] = useState(false)
   const entries = engineEntries(catalog, choice.workspaceId)
-  const harness = entries.find(entry => entry.harness.id === choice.harnessId)?.harness
+  const chosen = entries.find(entry => entry.harness.id === choice.harnessId)
+  const harness = chosen?.harness
+  // Accounts of one preset are one row here; the trigger keeps the chosen account's own name.
+  const menu = harnessMenuEntries(entries, choice.harnessId)
+  const shownLabel = chosen && menu.find(entry => entry.harness.id === chosen.harness.id)?.label !== chosen.label ? chosen.label : undefined
   const canAdd = !access.legacy && access.admin && presetsToAdd(catalog).length > 0
   const noService = harness?.capabilities.models.owner === 'latch' && !choice.model
   // A pin names a saved Harness; one still on offer is saved by its first session.
@@ -354,7 +359,8 @@ export function DraftHarnessControl({
       frosted={!adding}
       placeholder={COPY.chooseHarness}
       value={harness?.id}
-      options={entries.map(entry => ({
+      {...(shownLabel ? { valueText: shownLabel } : {})}
+      options={menu.map(entry => ({
         value: entry.harness.id,
         label: entry.label,
         // Where its program is belongs to the hover, not to a line under every name.

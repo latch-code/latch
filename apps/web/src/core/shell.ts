@@ -28,6 +28,11 @@ export type FolderResult =
   | { status: 'busy' }
   | { status: 'failed'; code: string }
 
+export interface ShellHarnessAccounts {
+  /** The desktop app's folder picker for an account's existing configuration folder; the path only fills the form. */
+  chooseConfigDirectory(): Promise<string | undefined>
+}
+
 type RevealResult = { status: 'shown' } | { status: 'busy' } | { status: 'failed'; code: string }
 
 /**
@@ -449,6 +454,8 @@ export interface LatchShell {
   }
   /** Shells from before folder support do not have it. */
   folders?: ShellFolders
+  /** The local desktop's native chooser for a Harness account's configuration folder. */
+  harnessAccounts?: ShellHarnessAccounts
   /**
    * 「在浏览器中打开」: main makes a one-time invitation and opens the browser with it; the page never sees
    * the invitation. Absent in shells from before this action.

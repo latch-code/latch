@@ -80,6 +80,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'task.config.changed': 'Changed session settings',
   'task.mode.widened': 'Widened session permissions',
   'task.model.route-changed': 'Changed model route',
+  'session.account.changed': 'Changed session account',
   'task.config.checked': 'Checked session settings',
   'task.permission-drift': 'Session permissions diverged',
   'task.model.bypassed': 'Reply bypassed Latch',

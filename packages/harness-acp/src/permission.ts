@@ -197,6 +197,13 @@ export function launchHash(input: {
   args: string[]
   definitionEnv: Record<string, string>
   accountDirectory?: string
+  /** The definition's own shared session store (`AgentRecord.sharedSessions`); absent keeps earlier fingerprints. */
+  sharedSessions?: { home: string; sqliteHome?: string }
+  /**
+   * The account a session runs as when it is another definition than the one that owns it: its ID, directory and
+   * shared store. Absent for the owner, so its sessions keep their fingerprints.
+   */
+  account?: { id: string; accountDirectory?: string; sharedSessions?: { home: string; sqliteHome?: string } }
   presetId?: string
   /** The preset's profile version, or 1 for a definition with no profile. */
   profileVersion: number
@@ -221,6 +228,8 @@ export function launchHash(input: {
       envNames: Object.keys(input.definitionEnv).sort(),
       envValues: sha256Hex(canonicalJson(input.definitionEnv)),
       ...(input.accountDirectory !== undefined ? { accountDirectory: input.accountDirectory } : {}),
+      ...(input.sharedSessions ? { sharedSessions: input.sharedSessions } : {}),
+      ...(input.account ? { account: input.account } : {}),
       presetId: input.presetId,
       profileVersion: input.profileVersion,
       projectConfig: input.projectConfig,

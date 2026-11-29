@@ -240,6 +240,11 @@ export interface DriverTaskSummary {
   effort?: string
   /** Missing on historical tasks; those retain the original Agent behavior. */
   mode?: TaskMode
+  /**
+   * The definition (`harnessId` of another account of the same preset) the session now runs as, when it is not the one
+   * that owns it. Absent: the owner.
+   */
+  account?: string
   /** Provider of `model` when the harness runs on the Host's model providers. */
   providerId?: string
   /**
@@ -615,6 +620,12 @@ export interface Message {
   nativeFork?: true
   /** Host-only provenance for the first user message. */
   forkContext?: NonNullable<TaskSummary['forkOf']>
+  /**
+   * User: the session moved to an account that could not resume its native session, and its first `prefixLength`
+   * characters are the Host's text record of the earlier turns sent with it (from the account named `from`), not the
+   * person's words.
+   */
+  accountSeed?: { from: string; prefixLength: number }
   /** Replayed from the harness's own record when the session was brought in (`TaskSummary.imported`), not run in Latch. */
   imported?: true
   /**

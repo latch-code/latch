@@ -13,6 +13,8 @@ import {
   sameModel,
   loginHarness,
   servicePick,
+  moveTargets,
+  sessionAccounts,
   startConfig,
   withLadderMode,
   worktreeProject,
@@ -23,7 +25,7 @@ import { APPROVAL_COPY, CODE_ROOT_COPY, computerName } from '../core/securityCop
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { projectOf } from '../sessions.ts'
 import { seedWaiting } from '../history/model.ts'
-import { basename } from '../format.ts'
+import { basename, isActive } from '../format.ts'
 import { scopedTemplates } from '../hooks/usePromptTemplates.ts'
 import { useHarnessCommandsState } from '../hooks/useHarnessCommands.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
@@ -100,6 +102,7 @@ const COMPOSER_COPY = defineCopy(
     creatorUnsupported: '请选择支持创造模式的 Harness。',
     creatorPrompt: '描述想要的功能、界面或工作方法',
     busy: '正在切换，请稍后。',
+    accountIdle: '会话空闲后才能换账号',
     files: '输入消息 · @ 引用文件',
     commands: '输入消息 · / 选择命令',
     filesAndCommands: '输入消息 · @ 引用文件 · / 选择命令',
@@ -126,6 +129,7 @@ const COMPOSER_COPY = defineCopy(
     creatorUnsupported: 'Choose a Harness that supports creation mode.',
     creatorPrompt: 'Describe the feature, interface or workflow you want',
     busy: 'Switching. Try again in a moment.',
+    accountIdle: 'Change accounts once the session is idle',
     files: 'Message · @ mention files',
     commands: 'Message · / commands',
     filesAndCommands: 'Message · @ files · / commands',
@@ -248,7 +252,7 @@ export const OWNER_FAILURE_STEPS: readonly FailureStep[] = ['harness', 'model', 
 export const DEVICE_FAILURE_STEPS: readonly FailureStep[] = ['model']
 
 /** Takes a failure's next step: the composer's model menu, or the section of 设置 its fix is in. */
-export function takeFailureStep(step: FailureStep, openSettings: (section: 'engines' | 'providers') => void): void {
+export function takeFailureStep(step: Exclude<FailureStep, 'reseed'>, openSettings: (section: 'engines' | 'providers') => void): void {
   if (step === 'model') openControlWhenShown('model', 10, false)
   else openSettings(step === 'harness' ? 'engines' : 'providers')
 }
@@ -346,6 +350,7 @@ export function SessionComposer({
     canQueue,
     steer,
     harnessInfo,
+    runningInfo,
     submission,
     choice,
     attachmentDraft,
@@ -458,8 +463,7 @@ export function SessionComposer({
             })
           },
           // The same conversation on another Harness that is ready here: its record goes along, and the two read as one.
-          moves: (catalog.harnesses ?? [])
-            .filter(item => item.id !== current.summary.harnessId && item.status === 'ready')
+          moves: moveTargets(catalog, current.summary, harnessInfo)
             .slice(0, 8)
             .map(item => ({
               harness: item,
@@ -800,7 +804,8 @@ export function SessionComposer({
       ? undefined
       : (summary.modelRoute?.providerId ?? (harnessInfo?.capabilities.models.owner === 'latch' ? summary.providerId : undefined))
   const serviceId = draftService?.providerId ?? sessionService
-  const ownLogin = selectedId === null ? (draftService ? undefined : chosenHarness) : summary && !serviceId ? harnessInfo : undefined
+  // A session's limits are the account it runs as.
+  const ownLogin = selectedId === null ? (draftService ? undefined : chosenHarness) : summary && !serviceId ? runningInfo : undefined
   const usageChip = !catalog ? undefined : serviceId ? (
     <ServiceBudgetChip
       providerId={serviceId}
@@ -1199,7 +1204,7 @@ export function SessionComposer({
         run={run}
         configUnknown={configUnknownBar(
           selectedId === null ? undefined : configFeedback.get(selectedId),
-          harnessInfo ? harnessName(harnessInfo) : 'Harness',
+          runningInfo ? harnessName(runningInfo) : 'Harness',
           refreshConfig,
           retryConfig,
           abandonConfig,
@@ -1269,9 +1274,9 @@ export function SessionComposer({
           ) : (
             summary && (
               <>
-                {harnessInfo && (
+                {runningInfo && (
                   <ComposerControl name="harness">
-                    <SessionHarnessControl harness={harnessInfo} admin={access.admin} onNewSession={startNew} fork={fork} />
+                    <SessionHarnessControl harness={runningInfo} admin={access.admin} onNewSession={startNew} fork={fork} />
                   </ComposerControl>
                 )}
                 <ComposerControl name="permission">
@@ -1281,7 +1286,7 @@ export function SessionComposer({
                   <SessionModelControl
                     withLevel
                     catalog={catalog}
-                    harness={harnessInfo}
+                    harness={runningInfo}
                     model={effectiveModel}
                     current={currentModel}
                     reported={summary.model}
@@ -1295,6 +1300,9 @@ export function SessionComposer({
                     locked={gate.kind === 'read-only' ? gate.text : undefined}
                     route={summary.modelRoute}
                     computer={computer}
+                    accounts={sessionAccounts(catalog, harnessInfo, runningInfo)}
+                    onAccount={(account, configId, value) => setConfig(configId, value, { account })}
+                    accountBlocked={isActive(summary.status) ? COMPOSER_COPY.accountIdle : undefined}
                   />
                 </ComposerControl>
               </>

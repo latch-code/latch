@@ -126,6 +126,12 @@ export interface HarnessCapabilities {
      */
     routeSwitch?: 'any' | 'services'
     /**
+     * A running session can move to another account of the same preset (`HarnessInfo.sessionStore` says whether the two
+     * keep sessions in one store): Latch restarts the idle agent as that account and resumes the same session, or opens a
+     * new one there that receives the Host's text record. Absent: a session stays on the account it started on.
+     */
+    accountSwitch?: true
+    /**
      * Its own program reports its subscription's limits (`HarnessInfo.quota`): asked when someone looks, or as its turns
      * run (`HarnessInfo.quotaRead`). Absent: it never does, and a client says so rather than waiting for them.
      */
@@ -232,6 +238,13 @@ export interface HarnessInfo {
   presetId?: string
   /** An explicitly bound account for this preset. Its location stays on the Host. */
   account?: true
+  /** This account keeps its sessions in another account's store (`AgentRecord.sharedSessions`). */
+  sharedSessions?: true
+  /**
+   * An opaque digest of where this definition keeps its sessions, for a preset that can switch accounts in a session:
+   * two definitions with the same value resume each other's sessions. Never a path.
+   */
+  sessionStore?: string
   /** The Host can enforce a text-only incoming personal Agent consultation on this Harness. */
   textOnlyConsultations?: true
   /** What it really does; see `HarnessCapabilities`. */
@@ -362,6 +375,11 @@ export interface AgentRecord {
   presetId?: string
   /** Canonical directory selected on this Host. Immutable for this definition. */
   accountDirectory?: string
+  /**
+   * This account keeps its session history in another account's home (`home`, canonical), through links the Host made
+   * in `accountDirectory`; Codex also reads its thread database from `sqliteHome` (default `home`). Fixed when bound.
+   */
+  sharedSessions?: { home: string; sqliteHome?: string }
   /** Set by the Host alone, when it made `accountDirectory` itself: what the directory may later be removed by. */
   accountHome?: AccountHomeIds
   command: string
@@ -441,6 +459,8 @@ export interface CommandDetection {
 /** A preset as the agent settings list it: with what the Host found of its commands. Older Hosts send no `detected`. */
 export interface AgentPresetSettings extends AgentPreset {
   detected?: CommandDetection
+  /** The default login's folder, to this Mac's own page only (`host.sock`), for presets whose login is one folder. */
+  accountPath?: string
 }
 
 /** Owner-only ACP agent definition as returned to the browser. Env values are never returned. */
@@ -449,6 +469,13 @@ export interface AgentSettings {
   name: string
   presetId?: string
   account?: true
+  /** Its sessions live in another account's store; where stays on the Host. */
+  sharedSessions?: true
+  /**
+   * The account directory, to this Mac's own page only (`host.sock`): where to sign in with the CLI itself. For a
+   * definition on the default login, the folder that login keeps.
+   */
+  accountPath?: string
   /** The Host made this account's directory and can remove it with the account, from this computer only. */
   accountDirectoryRemovable?: true
   command: string

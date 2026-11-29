@@ -149,6 +149,29 @@ export interface AcpRecord {
   imported?: { agentSessionId: string; cwd: string }
   /** Text that goes before the first message (`CreateTaskInput.seed`), until a turn has recorded it. */
   seed?: string
+  /** `seed` is the record an account move sent along, from the account of this name (`Message.accountSeed`). */
+  seedFrom?: string
+  /** The definition the session runs as when it is not the owner (`DriverTaskSummary.account`). */
+  account?: string
+  /** Native sessions of this task that live in another account's store, by ID: removing the task deletes them there. */
+  sessionAccounts?: Record<string, string>
+  /**
+   * On a session running as another account: what the owner's launch was when it moved, without the account, so a move
+   * back still checks the launch when that account is gone.
+   */
+  accountBase?: string
+  /**
+   * A move to another account under way: what the session ran as before, written with the new account and dropped once
+   * the move is done. Found on start, the move did not finish, and the session goes back.
+   */
+  accountMove?: {
+    account?: string
+    acpSessionId?: string
+    launchHash: string
+    accountBase?: string
+    seed?: string
+    seedFrom?: string
+  }
   /** Initial user message context waiting on an idle team lead (`CreateTaskInput.teamLeadWait`), sent on its first real turn. */
   leadContext?: string
   leadAttachments?: AttachmentRef[]
@@ -419,6 +442,7 @@ const message = z.object({
     .optional(),
   turnId: z.string().max(128).optional(),
   subagent: subagent.optional(),
+  accountSeed: z.object({ from: z.string().max(200), prefixLength: z.number().int().nonnegative() }).optional(),
 })
 const configOption = z.object({
   id: z.string(),
@@ -530,6 +554,7 @@ const stateSchema = z.object({
         runEnd: runEndSchema.optional(),
         agent: z.strictObject({ customAgentId: z.string().min(1).max(128) }).optional(),
         agentPrivate: z.literal(true).optional(),
+        account: z.string().min(1).max(128).optional(),
         modelRoute: z
           .object({
             providerId: z.string().min(1).max(128),
@@ -642,6 +667,26 @@ const stateSchema = z.object({
           .optional(),
         imported: z.object({ agentSessionId: z.string().min(1).max(512), cwd: z.string().min(1).max(4096) }).optional(),
         seed: z.string().max(1_000_000).optional(),
+        seedFrom: z.string().max(200).optional(),
+        account: z.string().min(1).max(128).optional(),
+        sessionAccounts: z.record(z.string().max(512), z.string().min(1).max(128)).optional(),
+        accountBase: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional(),
+        accountMove: z
+          .object({
+            account: z.string().min(1).max(128).optional(),
+            acpSessionId: z.string().optional(),
+            launchHash: z.string().regex(/^[0-9a-f]{64}$/),
+            accountBase: z
+              .string()
+              .regex(/^[0-9a-f]{64}$/)
+              .optional(),
+            seed: z.string().max(1_000_000).optional(),
+            seedFrom: z.string().max(200).optional(),
+          })
+          .optional(),
         leadContext: z.string().max(1_000_000).optional(),
         leadAttachments: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(8).optional(),
         sessionUsage: usage.optional(),

@@ -111,7 +111,13 @@ struct NewSessionSheet: View {
     private var nativeModel: PhoneConfigPick? { plan?.pick(.model) ?? choice.ownModel }
     private var canPickModel: Bool {
         if PhoneStart.usesServices(harness) { return !PhoneStart.models(catalog).isEmpty }
-        return choice.ownModel != nil || harness["catalogueRead"] != .null || !PhoneStart.ownModels(harness).isEmpty
+        return otherAccounts || choice.ownModel != nil || harness["catalogueRead"] != .null || !PhoneStart.ownModels(harness).isEmpty
+    }
+    /** Another account of the preset is chosen on the model page, so it opens even before a model list is read. */
+    private var otherAccounts: Bool {
+        guard let preset = harness["presetId"].string else { return false }
+        let accounts = catalog["harnesses"].array.filter { $0["presetId"].string == preset && $0["status"].string == "ready" && $0["offer"] == .null }
+        return accounts.count > 1 && accounts.contains { $0["account"].bool }
     }
     private var blocker: String? {
         PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
@@ -383,7 +389,8 @@ struct NewSessionSheet: View {
     private var engineRow: some View {
         Menu {
             Picker("Harness", selection: Binding(get: { choice.harnessId }, set: changeHarness)) {
-                ForEach(PhoneStart.engines(catalog)) { engine in
+                // Accounts of one preset are one row; the account is chosen on the model page.
+                ForEach(PhoneStart.engineMenu(catalog, current: choice.harnessId)) { engine in
                     let info = catalog["harnesses"].array.first { $0["id"].string == engine.id } ?? .null
                     Label { Text(engine.name) } icon: { EngineTile.menuImage(PhoneStart.mark(info), scheme: scheme) }
                         .tag(Optional(engine.id))
@@ -391,7 +398,7 @@ struct NewSessionSheet: View {
             }
             .pickerStyle(.inline)
         } label: {
-            row(catalog["harnesses"].array.contains { $0["account"].bool } ? "Harness 与账号" : "Harness") {
+            row("Harness") {
                 HStack(spacing: 6) {
                     if choice.harnessId != nil { EngineTile(mark: PhoneStart.mark(harness), size: 18); Text(PhoneStart.engineName(harness)).foregroundStyle(PhoneTheme.ink2) }
                     else { Text("没有可用的 Harness").foregroundStyle(PhoneTheme.muted) }

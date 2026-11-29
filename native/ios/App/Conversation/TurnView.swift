@@ -77,6 +77,12 @@ struct TurnView: View, Equatable {
                     }.frame(maxWidth: .infinity, alignment: .trailing)
                 case let .note(message):
                     Text(message["text"].string ?? "").font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
+                    if !running, model.canRun, let id = message["id"].string,
+                       PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) == id {
+                        Button("带文字记录重新开始") { Task { await model.reseedSession() } }
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                            .disabled(model.busy || !model.pending.isEmpty || !model.connected)
+                    }
                 }
             }
             if !running { footer }

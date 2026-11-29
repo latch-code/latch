@@ -120,7 +120,13 @@ export const AGENT_ACTIONS = {
   'agent.quota.requested': z.strictObject({ agentId: opaqueId }),
   /** The harness is about to be asked to log out. */
   'agent.logout': z.strictObject({ agentId: opaqueId }),
-  'agent.defined': z.strictObject({ agentId: opaqueId, definitionHash: hex64, created: z.boolean() }),
+  /** `sharedSessions`: a Codex or Claude account added to keep the default account's session history (true) or its own. */
+  'agent.defined': z.strictObject({
+    agentId: opaqueId,
+    definitionHash: hex64,
+    created: z.boolean(),
+    sharedSessions: z.boolean().optional(),
+  }),
   /** `directoryRemoval`: the account directory Latch made is about to be removed for good with it. */
   'agent.deleted': z.strictObject({ agentId: opaqueId, directoryRemoval: z.literal(true).optional() }),
 } as const

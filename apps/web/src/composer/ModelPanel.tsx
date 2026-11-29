@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Box, Brain, Zap } from 'lucide-react'
 import {
   AGENT_PRESETS,
+  ownChoice,
   parseModelChoice,
   type HarnessInfo,
   type HostCatalog,
@@ -110,6 +111,8 @@ const COPY = defineCopy(
     entryThinking: (value1: string) => `思考：${value1}`,
     entryFast: '速度：快速',
     nextMessage: (value1: string) => `下一条：${value1}`,
+    sharedStore: '共用会话记录',
+    ownStore: '独立 · 带文字记录',
   },
   {
     thinking: 'Thinking',
@@ -133,6 +136,8 @@ const COPY = defineCopy(
     entryThinking: (value1: string) => `Thinking: ${value1}`,
     entryFast: 'Speed: fast',
     nextMessage: (value1: string) => `Next message: ${value1}`,
+    sharedStore: 'Shares session history',
+    ownStore: 'Separate · carries a text record',
   },
 )
 
@@ -873,6 +878,109 @@ function accountModelBoard(
   }
 }
 
+/**
+ * An open session's model panel on a Harness that switches accounts in a session: every ready account of its preset as
+ * a source of its own models, the one it runs as first, as a new session shows them. A model of another account moves
+ * the session there (`onAccount`) before the next message; one of the account it runs as is an ordinary change, except
+ * on a Latch model service, where any account's own model leaves the service as that account. Whether the two keep one
+ * session store is said on hover only.
+ */
+/** The model ID a row's value stands for: an own model's choice on a service, else the value. */
+const tileModel = (value: string) => {
+  const choice = parseModelChoice(value)
+  return choice?.kind === 'own' ? choice.value : value
+}
+
+export function sessionAccountBoard(
+  board: Board,
+  current: HarnessInfo,
+  accounts: HarnessInfo[],
+  move: {
+    modelId: string | undefined
+    /** On a Latch model service: an own model goes as `ownChoice`, and with the account. */
+    routed: boolean
+    /** Why another account cannot be chosen now: a turn runs, an approval waits, a write is out. */
+    blocked: string | undefined
+    onAccount: (account: string, configId: string, value: string) => void | Promise<void>
+  },
+): Board {
+  const own = board.groups[0]!
+  const rowKey = (id: string, value: string) => JSON.stringify([id, value])
+  const rows = new Map<string, { account: HarnessInfo; value: string }>()
+  const presetName = AGENT_PRESETS.find(preset => preset.id === current.presetId)?.name
+  const groups = accounts.map(account => {
+    const name = harnessName(account)
+    const railLabel = presetName ? harnessAccountAlias(name, presetName) : undefined
+    const mine = account.id === current.id
+    const listed = mine ? undefined : draftConfig(account, withOwnDefault(undefined))?.config.find(option => option.category === 'model')
+    const options = mine
+      ? own.options
+      : (listed
+          ? agentConfigValues(listed).map(item => ({
+              value: item.value,
+              label: escapeHiddenCharacters(item.name),
+              ...defaultTag(item.value, defaultModelOf(account)),
+            }))
+          : [{ value: '', label: REASONING_COPY.defaultModel }]
+        ).map(item => ({
+          ...item,
+          value: move.routed ? ownChoice(item.value) : item.value,
+          ...(move.blocked ? { disabledReason: move.blocked } : {}),
+        }))
+    const shared = !mine && account.sessionStore !== undefined && account.sessionStore === current.sessionStore
+    return {
+      id: account.id,
+      label: name,
+      ...(railLabel === undefined ? {} : { railLabel }),
+      ...(mine ? {} : { hint: shared ? COPY.sharedStore : COPY.ownStore }),
+      media: <HarnessTile harness={account} size={16} />,
+      options: options.map(item => {
+        const key = rowKey(account.id, item.value)
+        rows.set(key, { account, value: item.value })
+        return {
+          ...item,
+          value: key,
+          media: <ModelTile model={tileModel(item.value)} size={16} fallback={<HarnessTile harness={account} size={16} />} />,
+        }
+      }),
+    }
+  })
+  const pick = (row: { account: HarnessInfo; value: string }) => {
+    const mine = row.account.id === current.id
+    if (mine && !(move.routed && parseModelChoice(row.value)?.kind === 'own')) return board.onModel(row.value)
+    if (!move.modelId || (!mine && move.blocked)) return
+    void move.onAccount(row.account.id, move.modelId, row.value)
+  }
+  return {
+    ...board,
+    groups: [...groups, ...board.groups.slice(1)],
+    value:
+      board.value !== undefined && own.options.some(item => item.value === board.value) ? rowKey(current.id, board.value) : board.value,
+    levels: key => {
+      const row = key === undefined ? undefined : rows.get(key)
+      if (!row || row.account.id === current.id) return board.levels(row?.value ?? key)
+      // Its levels are set once the session runs there.
+      return { value: MODEL_DEFAULT_LEVEL, options: defaultOnly() }
+    },
+    onModel: key => {
+      const row = rows.get(key)
+      if (!row) board.onModel(key)
+      else pick(row)
+    },
+    onLevel: (key, level) => {
+      const row = key === undefined ? undefined : rows.get(key)
+      if (!row) board.onLevel(key, level)
+      else if (row.account.id === current.id && !(move.routed && parseModelChoice(row.value)?.kind === 'own'))
+        board.onLevel(row.value, level)
+      else pick(row)
+    },
+    staysOn: key => {
+      const row = rows.get(key)
+      return !row || row.account.id === current.id ? (board.staysOn?.(row?.value ?? key) ?? false) : false
+    },
+  }
+}
+
 export interface DraftBoardProps {
   catalog: HostCatalog
   choice: ComposerChoice
@@ -1147,6 +1255,15 @@ export type SessionBoardProps = AgentConfigState & {
   onRefresh?: (() => void | Promise<void>) | undefined
   onConfig: (configId: string, value: string) => void | Promise<void>
   onManageModels?: (() => void) | undefined
+  /**
+   * The accounts the session can run as, the one it runs as (`harness`) first (`sessionAccounts`): each a source of its
+   * own models. Empty or absent: only the session's own list.
+   */
+  accounts?: readonly HarnessInfo[] | undefined
+  /** Moves the session to another account of its preset with that account's model `value`. */
+  onAccount?: ((account: string, configId: string, value: string) => void | Promise<void>) | undefined
+  /** Why the session cannot change accounts now (a turn runs, an approval waits). */
+  accountBlocked?: string | undefined
 }
 
 /**
@@ -1169,6 +1286,9 @@ function useSessionBoard({
   locked,
   route,
   computer,
+  accounts,
+  onAccount,
+  accountBlocked,
 }: SessionBoardProps): Board {
   const given = config
   const preferences = useModelPreferences()
@@ -1246,7 +1366,7 @@ function useSessionBoard({
   // Only where 默认 sends no level: elsewhere the Harness's own default applies, as the note says.
   const routed = route !== undefined && !route.bypassed && harness?.capabilities.models.serviceThinking === true
   const name = harness ? harnessName(harness) : 'Harness'
-  return harnessBoard({
+  const board = harnessBoard({
     catalog,
     harness,
     config: shownConfig,
@@ -1281,6 +1401,13 @@ function useSessionBoard({
           }
         : {}),
     },
+  })
+  if (!harness || !onAccount || !accounts || accounts.length < 2 || accounts[0]?.id !== harness.id || locked !== undefined) return board
+  return sessionAccountBoard(board, harness, [...accounts], {
+    modelId,
+    routed: route !== undefined,
+    blocked: accountBlocked ?? (busy !== null ? COPY.switchBusy : undefined),
+    onAccount,
   })
 }
 

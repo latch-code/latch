@@ -604,15 +604,16 @@ function computersApi(full) {
   return Object.freeze(api)
 }
 
-/** Which computer this page belongs to: `app` (this Mac), `h-<hostId>` (another computer's Host) or neither. */
-const HOME = (() => {
+const APP_PAGE_URL = (() => {
   try {
     const url = new URL(String(Reflect.get(Reflect.get(globalThis, 'location') ?? {}, 'href')))
-    return url.protocol === 'latch:' ? url.hostname : ''
+    return url.protocol === 'latch:' ? url : undefined
   } catch {
-    return ''
+    return undefined
   }
 })()
+/** Which computer this page belongs to: `app` (this Mac), `h-<hostId>` (another computer's Host) or neither. */
+const HOME = APP_PAGE_URL?.hostname ?? ''
 const REMOTE = /^h-[a-z2-7]{52}$/.test(HOME)
 const ABOUT =
   process.isMainFrame && (HOME === 'app' || REMOTE)
@@ -688,6 +689,16 @@ if (!REMOTE)
       ...(LIGHTS ? { lights: LIGHTS } : {}),
       platform: process.platform,
       previews: Object.freeze({ protocolVersion: 1, htmlScripts: true }),
+      ...(HOME === 'app' && APP_PAGE_URL?.pathname.startsWith('/link/') && process.isMainFrame
+        ? {
+            harnessAccounts: Object.freeze({
+              chooseConfigDirectory: () =>
+                ipcRenderer
+                  .invoke('latch:harness-accounts:choose-config-directory')
+                  .then(value => (typeof value === 'string' ? value : undefined)),
+            }),
+          }
+        : {}),
       cli: Object.freeze({
         ...(CLI_EXECUTABLE ? { executable: CLI_EXECUTABLE } : {}),
         get: () => ipcRenderer.invoke('latch:cli:get'),

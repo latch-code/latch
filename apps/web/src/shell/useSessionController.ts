@@ -14,12 +14,20 @@ import type { Approval, SessionConfigOption, TaskDetail, TaskSummary } from '@la
 import { api, ApiError, errorMessage, fromInput, inlineError, isUncertain, readPending } from '../core/api.ts'
 import { choiceKind, DecisionRequests, retryApprovalOption, settledOutcome, type UncertainChoice } from '../core/approvalDecision.ts'
 import { cancelAnswer, CancelRequests } from '../core/cancelRequest.ts'
-import { checkReasonText, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
+import { checkReasonText, configBody, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
 import { browserDraftStorage, forgetStoredDrafts, listedSessions, SessionDrafts, PLUGIN_CREATION_DRAFT } from '../core/sessionDrafts.ts'
 import { forgetPrivateAgentCreation } from '../core/agentCreation.ts'
 import { joinDraft, takeHandedDraft } from '../core/draftHandoff.ts'
 import type { SessionConfigFeedback } from '../composer/modelReasoning.ts'
-import { findHarness, findProvider, harnessName as harnessLabel, sessionHarness, sessionModel, startBlock } from '../composerChoice.ts'
+import {
+  findHarness,
+  findProvider,
+  harnessName as harnessLabel,
+  runningHarness,
+  sessionHarness,
+  sessionModel,
+  startBlock,
+} from '../composerChoice.ts'
 import { openSession } from '../core/blocking.ts'
 import { provideSessionLinks } from '../core/sessionLinks.ts'
 import { exportFileName, saveText, transcriptMarkdown } from '../exportMarkdown.ts'
@@ -326,7 +334,9 @@ export function useSessionController({
   /** The running turn takes what is sent now; read from the open session, since it is agreed per run. */
   const steer = active && current?.steer === true && !cancelling.has(current.summary.id)
   const harnessInfo = sessionHarness(catalog, summary)
-  const harnessName = harnessInfo ? harnessLabel(harnessInfo) : (summary?.harnessId ?? snapshot.harness?.name ?? 'Latch')
+  // The account the session runs as names it; capabilities stay the owner's (`harnessInfo`).
+  const runningInfo = runningHarness(catalog, summary)
+  const harnessName = runningInfo ? harnessLabel(runningInfo) : (summary?.harnessId ?? snapshot.harness?.name ?? 'Latch')
 
   /**
    * Whether a refused session is an Agent's chat, from what the refusal and this page know of it, not only the session
@@ -1236,8 +1246,11 @@ export function useSessionController({
   })
 
   /** The Harness's own name for a value of one of the open session's options. */
-  const valueName = (configId: string, value: string) => {
+  const valueName = (configId: string, value: string, account?: string) => {
     const option = current?.config?.find(item => item.id === configId)
+    // A move to another account names the model as that account lists it, and the account.
+    const target = account === undefined ? undefined : catalog?.harnesses.find(item => item.id === account)
+    const listedBy = target ?? harnessInfo
     const word =
       option?.category === 'thought_level' ? COPY.thinking : option?.category === 'model' ? COPY.model : (option?.name ?? configId)
     // A move to another route names the model the way the menu does: a service's ID, else the Harness's own name for it.
@@ -1246,29 +1259,44 @@ export function useSessionController({
       choice?.kind === 'service'
         ? choice.model
         : choice?.kind === 'own'
-          ? (harnessInfo?.catalogue?.options.find(item => item.category === 'model')?.options.find(item => item.value === choice.value)
-              ?.name
+          ? (listedBy?.catalogue?.options.find(item => item.category === 'model')?.options.find(item => item.value === choice.value)?.name
             ?? (choice.value || COPY.defaultModel))
-          : (option?.options.find(item => item.value === value)?.name ?? value)
-    return `${word} ${name}`
+          : (option?.options.find(item => item.value === value)?.name
+            ?? target?.catalogue?.options.find(item => item.category === 'model')?.options.find(item => item.value === value)?.name
+            ?? value)
+    return target && target.id !== (summary?.account ?? summary?.harnessId)
+      ? `${word} ${name} · ${harnessLabel(target)}`
+      : `${word} ${name}`
   }
   const unknownFeedback = (request: ConfigRequest, at: number): SessionConfigFeedback => ({
     kind: 'unknown',
     message: COPY.configUnknown,
     configId: request.configId,
-    valueName: valueName(request.configId, request.value),
+    valueName: valueName(request.configId, request.value, request.account),
     at,
   })
   // An answer to a change that may take a Harness's process start and its own reply; the Host gives up first.
   const CONFIG_WRITE_TIMEOUT_MS = 150_000
 
-  const setConfig = async (configId: string, value: string) => {
+  /** `move`: the change is a move to another account of the session's preset, or a new native session on its own. */
+  const setConfig = async (configId: string, value: string, move?: { account?: string; reseed?: true }) => {
     if (selectedId === null) return
     const id = selectedId
     const permission = current?.config?.find(option => option.id === configId)?.category === 'mode'
-    const request = configRequests.current.begin(id, configId, value, permission)
+    const request = configRequests.current.begin(id, configId, value, permission, move)
     if (!request) return
     await sendConfig(id, request, Date.now())
+  }
+
+  /**
+   * 带文字记录重新开始: the agent refused its own record of the session after an account move, so the session starts a new
+   * native session on the account it runs as, with the Host's text record, keeping the model it is on.
+   */
+  const reseedSession = async () => {
+    const option = current?.summary.id === selectedId ? current?.config?.find(item => item.category === 'model') : undefined
+    const summaryNow = current?.summary
+    if (!option || !summaryNow) return
+    await setConfig(option.id, option.currentValue, { account: summaryNow.account ?? summaryNow.harnessId, reseed: true })
   }
 
   const sendConfig = async (id: string, request: ConfigRequest, at: number) => {
@@ -1289,8 +1317,7 @@ export function useSessionController({
       await api<unknown>(`tasks/${encodeURIComponent(id)}/config`, {
         method: 'POST',
         body: {
-          configId: request.configId,
-          value: request.value,
+          ...configBody(request),
           ...(catalog?.features?.configReceipts === true ? { requestId: request.requestId } : {}),
         },
         timeoutMs: CONFIG_WRITE_TIMEOUT_MS,
@@ -1342,7 +1369,7 @@ export function useSessionController({
       if (state === 'failed')
         updated.set(id, {
           kind: 'failed',
-          message: COPY.settingNotApplied(valueName(request.configId, request.value)),
+          message: COPY.settingNotApplied(valueName(request.configId, request.value, request.account)),
           configId: request.configId,
         })
       else updated.delete(id)
@@ -1374,7 +1401,7 @@ export function useSessionController({
         request && path && catalog?.features?.configCheck === true
           ? await api<{ state: string; reason?: string }>(`${path}/check`, {
               method: 'POST',
-              body: { configId: request.configId, value: request.value },
+              body: configBody(request),
               timeoutMs: CONFIG_WRITE_TIMEOUT_MS,
             })
           : request && path && catalog?.features?.configReceipts === true
@@ -1439,7 +1466,7 @@ export function useSessionController({
       const data = task.id === current?.summary.id ? current : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await saveText(
         exportFileName(data.summary.title),
-        transcriptMarkdown(data, { harness: sessionHarness(catalog, data.summary)?.capabilities.display.label }),
+        transcriptMarkdown(data, { harness: runningHarness(catalog, data.summary)?.capabilities.display.label }),
       )
     } catch (cause) {
       setToast({ text: errorMessage(cause), tone: 'error' })
@@ -1898,6 +1925,7 @@ export function useSessionController({
       run: undefined,
       noteComposer: undefined,
       harnessInfo: undefined,
+      runningInfo: undefined,
       currentModel: undefined,
       effectiveModel: undefined,
       approvals: [],
@@ -1986,6 +2014,7 @@ export function useSessionController({
     approvals,
     active,
     harnessInfo,
+    runningInfo,
     harnessName,
     reading,
     stopSession,
@@ -2044,6 +2073,7 @@ export function useSessionController({
     decide,
     cancelSession,
     setConfig,
+    reseedSession,
     refreshConfig,
     retryConfig,
     abandonConfig,

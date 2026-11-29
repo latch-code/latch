@@ -182,6 +182,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | 插件提供的 Harness | `harness-offers.test.ts`（声明校验、找到命令、只在本机添加、确认单的命令与登录行、一致性与每个提供一个、客户端不能设关联、改命令解除关联、用假 ACP 开会话、登录终端）、`tests/registry.test.ts`、`apps/web/test/components-settings.test.ts` |
 | 插件包的规范化与哈希、插件工程（`latch-plugin`、`--plugin-watch`、暂存的 SDK 与 CLI） | `plugin-bundle-hashes.test.ts`（随附示例的 `revision` 与 `executionHash` 固定，改了即作废已有批准）、`plugin-cli.test.ts`、`plugin-dev-reload.test.ts`、`plugin-npm-staging.test.ts`（较慢：离线 `npm pack` 与安装、仓库外类型检查、每个模板的构建与自带测试、从脚手架到测试 Host 注册）；SDK 的测试与 Node 辅助在 `tests/plugin-sdk-testing.test.ts`、`tests/plugin-sdk-node.test.ts` |
 | Harness 扩展报告 | `extensions.test.ts`、`packages/harness-acp/test/pi-plugins.test.ts`、`command-cache.test.ts`（ACP）和 `e2e/harness-extensions.e2e.ts` |
+| 账号的共用会话记录 | `shared-sessions.test.ts` 用临时的默认目录（`HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`）验证 Latch 新建或自选目录的链接、确认与审计，并用真实的 `latch-home` 删除共用账号的目录，只删链接与登录。`harness-account-dialog.test.ts` 验证先选共用或独立才能添加、文件夹选择器只回填表单。 |
 | MCP 与工具网关 | `mcp-remote.test.ts`、`mcp-oauth.test.ts`、`tool-gateway.test.ts`、`browser-broker.test.ts` |
 | 终端 | `terminal-service.test.ts`、`terminal-routes.test.ts`、`terminal-environment.test.ts` |
 | 模拟器画面、输入与归属 | `simulator-live.test.ts`、`simulator-input.test.ts`、`simulator-helper.test.ts`、`simulators-public.test.ts`、`simulators.test.ts`、`apps/web/test/device-live.test.ts`、`e2e/desktop-device.e2e.ts` 的受影响用例 |
@@ -226,6 +227,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | `LATCH_AGY_BINARY` | `antigravity.live.test.ts` |
 | `LATCH_COMPUTER_GUIDE_LIVE=codex=<路径>,claude-agent=<claude-agent-acp 路径>,opencode=<路径>` | `computer-guide.live.test.ts`：CLI 用自己的登录与模型，假 Driver，不碰桌面；替换与前置的 A/B（[MCP.md](MCP.md#给-agent-的指引)）。`LATCH_COMPUTER_GUIDE_ARMS=replace` 或 `prepend` 只跑一组，`LATCH_COMPUTER_GUIDE_RUNS` 每组次数，`LATCH_COMPUTER_GUIDE_VENDOR_FILE` 是 Driver 原文（不进仓库），`LATCH_COMPUTER_GUIDE_BROWSER=0` 跳过 latch-browser 一项，`LATCH_COMPUTER_GUIDE_EVIDENCE_DIR` 写下每轮的结果。`PATH` 里的 `cua-driver` 与 `cua` 要换成只记录的替身 |
 | `LATCH_CODEX_QUOTA_BINARY` | `harness-quota.live.test.ts`，结果写到 `LATCH_CODEX_QUOTA_OUT` |
+| `LATCH_CODEX_ACCOUNTS_BINARY` 加 `LATCH_CODEX_ACCOUNTS_HOME`（第二个已登录账号的目录，历史已链接到默认 Codex） | `codex-accounts.live.test.ts`：按正常流程以「共用会话记录」添加第二个账号，同一会话在两个登录间原地换号再换回，确认仍是同一个 thread、没有带文字记录；结果写到 `LATCH_CODEX_ACCOUNTS_OUT`，最后删除会话 |
 | `LATCH_CODEX_SPEED_BINARY`（本机已登录的 `codex`） | `packages/harness-acp/test/codex-speed.live.test.ts`：Codex 自己的登录，一个一词的回复；选与 thread 起始相反的速度档，核对它随这一轮发出、新进程恢复 thread 后读回同一档，然后归档这个 thread；模型、档位与结果写到 `test-results/codex-speed-live.json` |
 | `LATCH_LIVE_HARNESS` 和 `LATCH_LIVE_HARNESS_BINARY` | `e2e/harness-acceptance.e2e.ts`，在真实浏览器中验收所选 CLI 的一轮回复与重入 |
 

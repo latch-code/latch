@@ -18,6 +18,7 @@ import { api, errorMessage } from '../core/api.ts'
 import { Menu, rowOf, type MenuSection } from '../components/overlays.tsx'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
+import { runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { projectOf } from '../sessions.ts'
@@ -132,7 +133,7 @@ function SessionRow({ task, shell, onOpen }: { task: TaskSummary; shell: ShellSt
   const now = hostNow()
   const stopping = shell.stopping.has(task.id) || task.live?.activity === 'cancelling'
   const state = cardState(task, { connected, now, stopping, sharedFolder: false })
-  const harness = shell.catalog?.harnesses.find(item => item.id === task.harnessId)
+  const harness = runningHarness(shell.catalog, task)
   const branch = task.worktree ? (task.branch ?? task.worktree.branch) : task.branch
   const label = harness ? harnessName(harness) : (task.harnessId ?? '')
   return (
