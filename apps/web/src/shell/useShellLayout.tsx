@@ -357,6 +357,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     owner,
     active,
     harnessInfo,
+    runningInfo,
     reading,
     submission,
     choice,
@@ -2212,8 +2213,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     revealRow(messageId, offset)
   })
   // Where the session runs: its harness (a Host without a catalog runs the built-in one) and its project's folder.
-  // A session whose Harness was removed names none rather than the default one.
-  const topHarness = harnessInfo ?? (summary ? undefined : findHarness(catalog, undefined))
+  // A session whose Harness was removed names none rather than the default one; one that moved accounts names the one
+  // it runs as.
+  const topHarness = runningInfo ?? harnessInfo ?? (summary ? undefined : findHarness(catalog, undefined))
   const savedProject = summary && catalog ? projectOf(summary, catalog.workspaces) : undefined
   const project = savedProject ? savedProject.name || basename(savedProject.path) : undefined
   // The demo label follows what this session (or the new-session choice) actually runs on.

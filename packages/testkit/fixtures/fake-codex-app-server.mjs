@@ -14,7 +14,7 @@
 // A turn plays its first word: `echo <text>` replies with the text in pieces; `think` reasons first; `run` runs a
 // command and `edit` changes a file, each asking first unless the turn's approval policy is `never` (a declined call
 // is reported declined, a cancelled one ends the turn); `plan` reports a plan; `sleep` runs until interrupted;
-// `fail` ends the turn failed after a retry notice; `fetch` asks for network access to example.com; `widen` asks for more
+// `fail` ends the turn failed after a retry notice; `rejected` fails it as the service refuses another login's reasoning; `fetch` asks for network access to example.com; `widen` asks for more
 // permissions, `elicit` relays an MCP server's question and `odd` sends a request Codex has no name for, each answered
 // before the turn goes on; `sub` has a subagent thread run a command and ask for it; `crash` exits mid-turn. With the
 // `auto_review` reviewer, `run` (and `risky run`, which it denies) is decided by Codex's review model, not asked.
@@ -144,7 +144,14 @@ const models = env.FAKE_CODEX_MODELS
         },
       ]
 
-log('start', { cwd: process.cwd(), argv: args, mode: 'app-server', codexPath: env.CODEX_PATH ?? null })
+log('start', {
+  cwd: process.cwd(),
+  argv: args,
+  mode: 'app-server',
+  codexPath: env.CODEX_PATH ?? null,
+  codexHome: env.CODEX_HOME ?? null,
+  sqliteHome: env.CODEX_SQLITE_HOME ?? null,
+})
 
 /** The `-c key=value` overrides, values read as TOML scalars (a quoted string, a number or a boolean). */
 const overrides = {}
@@ -1088,6 +1095,13 @@ async function play(text) {
     notify('thread/status/changed', { threadId: thread.id, status: { type: 'systemError' } })
     await sleep(400)
     return reply('went on')
+  }
+  if (word === 'rejected') {
+    // The service refusing reasoning another login encrypted, in the words Codex passes on.
+    const said =
+      'unexpected status 400 Bad Request: {"error":{"code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}'
+    notify('error', { threadId: thread.id, turnId: turn.id, willRetry: false, error: { message: said } })
+    return { status: 'failed', error: { message: said, codexErrorInfo: null, additionalDetails: null } }
   }
   if (word === 'fail') {
     notify('error', { threadId: thread.id, turnId: turn.id, willRetry: true, error: { message: 'stream disconnected, retrying' } })

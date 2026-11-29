@@ -361,6 +361,8 @@ export interface HarnessTurnRecord {
   projectId?: string
   /** The built-in harness: the provider the turn ran on. */
   providerId?: string
+  /** The account (another definition of the same preset) the turn ran as, when it was not the session's owner. */
+  account?: string
   usage?: TokenUsage
   cost?: { amount: number; currency: string }
 }

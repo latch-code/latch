@@ -296,7 +296,7 @@ import {
 } from './history.ts'
 import { listPiSessions, piProjectTrust, readPiHeader, readPiSession, type PiPlace } from './pi-store.ts'
 import { createAcpStore, emptyAcpState, type AcpRecord, type AcpState, type AcpStore, type AcpTask, type StartChoice } from './store.ts'
-import type { AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
+import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
 
 export const CLIENT_VERSION = '0.1.0'
@@ -316,6 +316,11 @@ const UNRECOGNIZED_PARAMS_LIMIT = 2000
 interface Live {
   /** Latch task this process serves; also names its private temporary directory. */
   key: string
+  /**
+   * The definition this process runs as when it is not this one (`AcpRecord.account`): what it reports of a login or
+   * limits is that account's, never this definition's.
+   */
+  account?: string
   /** Started by `warm` and not yet used by a turn: its failures do not count toward the Harness's crash pause. */
   warmOnly?: true
   wire: AgentWire
@@ -557,6 +562,8 @@ interface Confirmed {
   launchHash?: string
   definitionHash?: string
   launchMode?: string
+  /** The definition the session runs as when it is not the owner (`AcpRecord.account`), which the launch covers. */
+  account?: string
   /** The other folders the agent receives, which the launch covers. */
   folders?: LaunchFolders
   /** The gateway route the launch covers. */
@@ -689,6 +696,20 @@ function agentErrorText(error: RpcError): string {
   if (error.code !== RPC.internal) return error.message
   const rest = /^Internal error:\s*(\S[\s\S]*)$/u.exec(error.message)?.[1]
   return rest ?? error.message
+}
+
+/**
+ * The agent's service refused the session's own record, as it does for one written under another login: Codex's
+ * encrypted reasoning (`invalid_encrypted_content`), Claude's thinking signatures. Read from the raw error, before
+ * redaction or clipping.
+ */
+const NATIVE_HISTORY_REJECTED = /invalid_encrypted_content|invalid [`'"]?signature[`'"]? in [`'"]?thinking[`'"]? block/iu
+
+function nativeHistoryRejected(error: RpcError): boolean {
+  const data = isObject(error.data) ? (error.data as Record<string, unknown>) : undefined
+  return [error.message, data?.message, data?.details].some(
+    text => typeof text === 'string' && NATIVE_HISTORY_REJECTED.test(text.slice(0, 20_000)),
+  )
 }
 
 function codeOf(error: unknown): string | undefined {
@@ -919,6 +940,10 @@ function definitionChanged(): AppError {
   return new AppError(409, 'agent-definition-changed', 'Agent 定义已变化，该会话不能继续。请新建会话。')
 }
 
+function accountUnavailable(): AppError {
+  return new AppError(409, 'harness-account-unavailable', '这个会话所用的账号已移除或停用，请在模型菜单里换一个账号后再发送。')
+}
+
 function permissionDrift(): AppError {
   return new AppError(409, 'permission-drift', '该会话检测到权限模式漂移，已停止接收输入。请新建会话。')
 }
@@ -954,6 +979,7 @@ function confirmedOf(acp: AcpRecord): Confirmed {
     ...(acp.launchMode ? { launchMode: acp.launchMode } : {}),
     ...(folders ? { folders } : {}),
     ...(acp.route ? { route: acp.route } : {}),
+    ...(acp.account ? { account: acp.account } : {}),
   }
 }
 
@@ -1148,7 +1174,12 @@ export class AgentRuntime implements Bridge {
       notify: id => this.notify(id),
     })
     this.workspaceRoot = resolve(options.workspaceRoot)
-    const own = redactor({ ...agent.env, ...(agent.accountDirectory ? { accountDirectory: agent.accountDirectory } : {}) })
+    const own = redactor({
+      ...agent.env,
+      ...(agent.accountDirectory ? { accountDirectory: agent.accountDirectory } : {}),
+      ...(agent.sharedSessions ? { sharedHome: agent.sharedSessions.home } : {}),
+      ...(agent.sharedSessions?.sqliteHome ? { sharedSqliteHome: agent.sharedSessions.sqliteHome } : {}),
+    })
     // An agent's error may echo the gateway token it was given, or part of a key from its own configuration.
     this.redact = text =>
       redactKnownSecrets([...this.tokens].reduce((current, token) => current.split(token).join('[redacted]'), own(text)))
@@ -1245,6 +1276,10 @@ export class AgentRuntime implements Bridge {
         // A restart can interrupt a flag change after ACP reported but before the chosen launch was committed.
         if (this.restoreLaunchFlag(task)) {
           this.touch(task)
+          changed = true
+        }
+        if (task.acp.accountMove) {
+          this.unfinishedAccountMove(task)
           changed = true
         }
         if (task.acp.routeMove) {
@@ -1381,6 +1416,7 @@ export class AgentRuntime implements Bridge {
   private clearContext(task: AcpTask): void {
     // A seed is for the first message of the session's context: a new context starts without it.
     delete task.acp.seed
+    delete task.acp.seedFrom
     if (task.acp.contextCleared) return
     task.acp.contextCleared = true
     task.acp.contextEpoch = (task.acp.contextEpoch ?? 0) + 1
@@ -1415,7 +1451,7 @@ export class AgentRuntime implements Bridge {
         }))
       if (carried.length) task.acp.startConfig = [...chosen, ...carried]
       delete task.acp.acpSessionId
-      task.acp.earlierSessionIds = [...(task.acp.earlierSessionIds ?? []), prior]
+      this.retireSession(task.acp, prior, task.acp.account)
       delete task.plan
       const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
       if (brief && !task.acp.brief) task.acp.brief = brief
@@ -1902,6 +1938,8 @@ export class AgentRuntime implements Bridge {
   private noteQuota(source: object, report: QuotaReport | null | undefined): void {
     const definitionHash = this.definitionNow()
     if (!report || !definitionHash) return
+    // A process running as another account reports that account's limits; its own driver reads them (`turnEnded`).
+    if ((source as Partial<Live>).account !== undefined) return
     // Another command, variable or home may be another account.
     if (this.quotaDefinition !== definitionHash) this.quotaFacts.clear()
     this.quotaDefinition = definitionHash
@@ -1930,6 +1968,7 @@ export class AgentRuntime implements Bridge {
     const hostRead = !request && turnEnded ? this.limits.readQuota : undefined
     if (!request && !hostRead) return
     if (!live?.initialized || live.wire.stopping || this.lives.get(live.key) !== live || this.closed) return
+    if (live.account !== undefined) return
     // A session on a model service runs without the harness's own login: there is no subscription to ask about.
     const task = this.state.tasks[live.key]
     if (task?.acp.route) return
@@ -2077,7 +2116,12 @@ export class AgentRuntime implements Bridge {
     }
     // A process already running on the harness's own login answers for the same account; one on a model service not.
     const running = [...this.lives.values()].find(
-      live => live.initialized && !live.wire.stopping && !live.gateway && this.state.tasks[live.key]?.acp.route === undefined,
+      live =>
+        live.initialized
+        && !live.wire.stopping
+        && !live.gateway
+        && live.account === undefined
+        && this.state.tasks[live.key]?.acp.route === undefined,
     )
     if (running) return ask(running)
     const key = `quota-${randomUUID()}`
@@ -2535,7 +2579,11 @@ export class AgentRuntime implements Bridge {
   historyStore(): string {
     // Claude keeps its sessions in its configuration directory, which the adapter and the direct wire read alike: one
     // store for both routes, wherever the variable that names it comes from (as `agentEnvironment` takes it).
+    // An account that keeps its history in the default account's home reads that store: one key with it, so a session
+    // of either is never listed as the other's, nor brought in twice.
+    const shared = this.agent.sharedSessions
     if (this.selection.profile?.presetId === 'claude-agent') {
+      if (shared) return `claude-config:${sha256Hex(shared.home)}`
       if (this.agent.accountDirectory !== undefined) return `claude-config:${sha256Hex(this.agent.accountDirectory)}`
       let place = claudeConfigDir(homedir())
       try {
@@ -2545,7 +2593,7 @@ export class AgentRuntime implements Bridge {
       }
       return `claude-config:${sha256Hex(place)}`
     }
-    if (this.agent.accountDirectory !== undefined)
+    if (this.agent.accountDirectory !== undefined && !shared)
       return `acp-account:${sha256Hex(canonicalJson([this.agent.presetId, this.agent.accountDirectory]))}`
     const command = resolveCommand(this.agent.command) ?? this.agent.command
     let resolved = command
@@ -3463,6 +3511,7 @@ export class AgentRuntime implements Bridge {
     }
     // A seeded session's first message carries its seed: sending it is what sends the seed.
     const seed = fresh ? '' : (task.acp.seed ?? '')
+    const seedFrom = seed ? task.acp.seedFrom : undefined
     const waitingLead = fresh ? undefined : task.acp.leadContext
     const leadAttachments = fresh ? undefined : task.acp.leadAttachments
     context = seed + (waitingLead ? `用户开始团队时的总任务：\n${waitingLead}\n\n` : '') + context
@@ -3506,6 +3555,7 @@ export class AgentRuntime implements Bridge {
         const freshContext = current.acp.contextCleared === true
         delete current.acp.contextCleared
         delete current.acp.seed
+        delete current.acp.seedFrom
         delete current.acp.leadContext
         delete current.acp.leadAttachments
         // With the turn's own record: nothing between can clear it, and it marks no other turn.
@@ -3515,6 +3565,7 @@ export class AgentRuntime implements Bridge {
           role: 'user',
           text: seed + prompt,
           ...(freshContext ? { freshContext: true as const } : {}),
+          ...(seedFrom !== undefined ? { accountSeed: { from: seedFrom, prefixLength: seed.length } } : {}),
           ...(options.teamRequest ? { teamRequest: true } : {}),
           turnId: run.id,
           requestId,
@@ -3991,17 +4042,19 @@ export class AgentRuntime implements Bridge {
       confirmedOf(recorded.acp),
       () => this.stillListed(recorded),
       privately,
+      // Each native session is deleted in the store of the account it ran as.
+      sessionId => (sessionId === acpSessionId ? recorded.acp.account : recorded.acp.sessionAccounts?.[sessionId]),
     )
   }
 
   /** The environment a Claude session of this definition gets, as far as where Claude keeps its store goes. */
-  private claudeEnvironment(key: string): Record<string, string> {
+  private claudeEnvironment(key: string, account?: AccountBindingRecord): Record<string, string> {
     const command = resolveCommand(this.agent.command) ?? this.agent.command
     return agentEnvironment({
       resolvedCommand: command,
       ...(this.profile ? { profile: this.profile } : {}),
       definitionEnv: this.agent.env,
-      account: this.agent,
+      account: account ?? this.agent,
       sessionTmpDir: this.tmpDirFor(key),
     })
   }
@@ -4060,6 +4113,7 @@ export class AgentRuntime implements Bridge {
   ): Promise<void> {
     const sessionId = task.summary.id
     const configId = option.id
+    if (options.account) return this.writeAccount(task, option, value, options, reach)
     const choice = option.category === 'model' && typeof value === 'string' ? parseModelChoice(value) : undefined
     if (choice) return this.writeRoute(task, option, choice, options, reach)
     if (typeof value !== 'string' || !(option.options.some(item => item.value === value) || this.isCustomModel(task, option, value)))
@@ -4472,7 +4526,10 @@ export class AgentRuntime implements Bridge {
     await this.assertWorkspace(task)
     // What the next process launches, the new route in its fingerprint; refused here when the harness cannot take it.
     const folders = storedFolders(task.acp)
-    const launch = this.currentLaunch(await this.projectConfig(task.acp.cwd, folders), folders, target, task.acp.launchMode)
+    const project = await this.projectConfig(task.acp.cwd, folders)
+    const launch = this.currentLaunch(project, folders, target, task.acp.launchMode, task.acp.account)
+    // A session running as another account keeps the owner's launch beside it (`accountBase`).
+    const base = task.acp.account ? this.currentLaunch(project, folders, target, task.acp.launchMode) : undefined
     // From here to the reservation below nothing awaits: a turn that began meanwhile is seen, and none can begin after.
     this.assertNotChecking(id)
     const live = this.lives.get(id)
@@ -4501,6 +4558,7 @@ export class AgentRuntime implements Bridge {
       config: task.config,
       acpSessionId: task.acp.acpSessionId,
       earlierSessionIds: task.acp.earlierSessionIds,
+      accountBase: task.acp.accountBase,
     }
     // Between the harness's login and a service, one that resumes a session only where it began carries it instead.
     const carry = gateway.carriesAcrossLogin === true && (from === undefined) !== (target === undefined)
@@ -4538,6 +4596,7 @@ export class AgentRuntime implements Bridge {
       else delete acp.route
       acp.definitionHash ??= launch.definitionHash
       acp.launchHash = launch.hash
+      if (base) acp.accountBase = base.hash
       delete acp.routeModelSet
       delete acp.routeThinking
       delete acp.launchThinking
@@ -4625,6 +4684,7 @@ export class AgentRuntime implements Bridge {
       config: AcpTask['config']
       acpSessionId: AcpRecord['acpSessionId']
       earlierSessionIds: AcpRecord['earlierSessionIds']
+      accountBase: AcpRecord['accountBase']
     },
     modelId: string,
   ): Promise<void> {
@@ -4641,6 +4701,7 @@ export class AgentRuntime implements Bridge {
       else acp[key] = value
     }
     put('route', before.route)
+    put('accountBase', before.accountBase)
     put('launchHash', before.launchHash)
     put('definitionHash', before.definitionHash)
     put('routeModelSet', before.routeModelSet)
@@ -4677,6 +4738,421 @@ export class AgentRuntime implements Bridge {
     this.mark()
     await this.flush()
     this.notify(id)
+  }
+
+  /**
+   * Moves an idle session to another account of this preset (`SetConfigOptions.account`), in `writeRoute`'s sequence:
+   * the process ends and a new one starts as that account. In one store it resumes the same native session; otherwise,
+   * or when asked to start over, a new native session opens there and the Host's text record goes before the next
+   * message. A move back to the harness's own login from a service is the same operation. A move that does not complete
+   * leaves the session as it was: account, route, native session and seed.
+   */
+  private async writeAccount(
+    task: AcpTask,
+    option: SessionConfigOption,
+    value: string,
+    options: SetConfigOptions,
+    reach: { sent: boolean },
+  ): Promise<void> {
+    const id = task.summary.id
+    const name = this.agent.name
+    const move = options.account!
+    if (!this.selection.profile?.accountSwitch)
+      throw new AppError(409, 'account-switch-unsupported', `${name} 的会话不能换账号，新开一个会话。`)
+    if (option.category !== 'model') throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内')
+    const fromAccount = task.acp.account
+    const toAccount = move.id === this.agent.id ? undefined : move.id
+    const binding = this.bindingOf(toAccount)
+    const toName = binding?.name ?? name
+    const choice = parseModelChoice(value)
+    if (choice?.kind === 'service') throw new AppError(400, 'config-value-invalid', '换账号时只能选这个账号自己的模型。')
+    const from = task.acp.route
+    if (choice?.kind === 'own' ? !from : from !== undefined) throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内')
+    const gateway = this.selection.profile?.gateway
+    const leaving = from !== undefined
+    if (leaving && gateway?.sessionBoundToRoute)
+      throw new AppError(409, 'model-route-locked', `${name} 的会话开始时经 Latch，不能换到账号自己的登录。新开一个会话。`)
+    const reseed = move.reseed === true
+    const sameStore = move.sameStore && !reseed
+    if (fromAccount === toAccount && !reseed && !leaving) {
+      const { account: _account, ...rest } = options
+      return this.writeConfig(task, option, value, rest, reach, false)
+    }
+    // A seed of a fork or an import still waits for the first message, which is what carries it.
+    if (task.acp.seed !== undefined && task.acp.seedFrom === undefined)
+      throw new AppError(409, 'task-seed-pending', '会话的第一条消息发出后才能换账号。')
+    const wanted = choice?.kind === 'own' ? choice.value : value
+    const own = leaving ? (this.state.catalogue?.options.find(item => item.category === 'model') ?? option) : option
+    // Another account can offer models this one does not: the Host checks them against that account's list, and the
+    // move is refused and undone below when the new process does not land on the model.
+    if (
+      wanted
+      && fromAccount === toAccount
+      && !own.options.some(item => item.value === wanted)
+      && !option.options.some(item => item.value === wanted)
+      && !this.isCustomModel(task, own, wanted)
+    )
+      throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内')
+    this.assertUsable(task)
+    const folders = storedFolders(task.acp)
+    const project = await this.projectConfig(task.acp.cwd, folders)
+    try {
+      await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp))
+    } catch (error) {
+      // The account it runs as is gone: what the owner's launch was when it moved must still be what it is now.
+      if (!(error instanceof AppError && error.code === 'harness-account-unavailable') || !task.acp.accountBase) throw error
+      const base = this.currentLaunch(project, folders, from, task.acp.launchMode)
+      if (base.hash !== task.acp.accountBase)
+        throw base.definitionHash === (task.acp.definitionHash ?? task.acp.launchHash) ? this.projectConfigChanged() : definitionChanged()
+    }
+    await this.assertWorkspace(task)
+    const route = leaving ? undefined : from
+    // What the next process launches, as the target account; refused here when that account is unavailable.
+    const launch = this.currentLaunch(project, folders, route, task.acp.launchMode, toAccount)
+    const base = toAccount ? this.currentLaunch(project, folders, route, task.acp.launchMode) : undefined
+    // From here to the reservation below nothing awaits: a turn that began meanwhile is seen, and none can begin after.
+    this.assertNotChecking(id)
+    const live = this.lives.get(id)
+    if (
+      this.busy(id)
+      || task.summary.status === 'running'
+      || task.summary.status === 'waiting-approval'
+      || [...(live?.children.values() ?? [])].some(child => child.taskId === id && !child.ended)
+    )
+      throw new AppError(409, 'task-running', '会话空闲后才能换账号。')
+    if (sameStore && live?.initialized && !live.capabilities.resume && !live.capabilities.load)
+      throw new AppError(409, 'harness-session-lost', `${name} 不能恢复会话，在新会话中选这个账号。`)
+    const acp = task.acp
+    const before = {
+      route: acp.route,
+      launchHash: acp.launchHash,
+      definitionHash: acp.definitionHash,
+      routeModelSet: acp.routeModelSet,
+      routeThinking: acp.routeThinking,
+      launchThinking: acp.launchThinking,
+      startConfig: acp.startConfig,
+      modelRoute: task.summary.modelRoute,
+      model: task.summary.model,
+      config: task.config,
+      acpSessionId: acp.acpSessionId,
+      earlierSessionIds: acp.earlierSessionIds,
+      account: acp.account,
+      sessionAccounts: acp.sessionAccounts,
+      accountBase: acp.accountBase,
+      seed: acp.seed,
+      seedFrom: acp.seedFrom,
+      outsideRead: acp.outsideRead,
+      sessionUsage: acp.sessionUsage,
+      sessionOriginUsage: acp.sessionOriginUsage,
+      sessionUnmeasuredOrigin: acp.sessionUnmeasuredOrigin,
+      sessionCost: acp.sessionCost,
+      turnSessionTotals: acp.turnSessionTotals,
+      noteSent: acp.noteSent,
+      brief: acp.brief,
+      plan: task.plan,
+    }
+    // Between the harness's login and a service, one that resumes a session only where it began carries it instead; a
+    // session that opens anew needs no carry.
+    const carry = sameStore && leaving && gateway?.carriesAcrossLogin === true
+    let settled!: () => void
+    const done = new Promise<void>(resolve => {
+      settled = resolve
+    })
+    this.routeChanges.set(id, {
+      ...(options.authorize ? { authorize: options.authorize } : {}),
+      ...(carry ? { carry: true as const } : {}),
+      done,
+    })
+    this.enter(this.holds, id)
+    let moved = false
+    try {
+      options.authorize?.()
+      if (live) {
+        await live.wire.stop('stop', this.limits.stopGraceMs)
+        live.gateway?.close()
+      }
+      options.authorize?.()
+      moved = true
+      // What it ran as, in the same write as the new account: a Host that stops before the move is done goes back to it.
+      acp.accountMove = {
+        ...(before.account ? { account: before.account } : {}),
+        ...(before.acpSessionId ? { acpSessionId: before.acpSessionId } : {}),
+        launchHash: before.launchHash!,
+        ...(before.accountBase ? { accountBase: before.accountBase } : {}),
+        ...(before.seed !== undefined ? { seed: before.seed } : {}),
+        ...(before.seedFrom !== undefined ? { seedFrom: before.seedFrom } : {}),
+      }
+      if (leaving) {
+        const leftModel = before.config?.find(item => item.category === 'model')?.currentValue
+        acp.routeMove = {
+          route: before.route!,
+          launchHash: before.launchHash!,
+          ...(before.routeModelSet ? { routeModelSet: true as const } : {}),
+          ...(leftModel !== undefined ? { model: leftModel.slice(0, 1024) } : {}),
+          ...(before.modelRoute ? { serviceModel: before.modelRoute.model } : {}),
+        }
+        delete acp.route
+        delete acp.routeModelSet
+        delete acp.routeThinking
+        delete task.summary.modelRoute
+      }
+      if (toAccount) acp.account = toAccount
+      else delete acp.account
+      if (base) acp.accountBase = base.hash
+      else delete acp.accountBase
+      acp.definitionHash ??= launch.definitionHash
+      acp.launchHash = launch.hash
+      // Thinking set for the model stays with it; another model, or the harness's own login, has its own default.
+      if (leaving || wanted !== option.currentValue) delete acp.launchThinking
+      const kept = (acp.startConfig ?? []).filter(item => item.category !== 'model' && item.configId !== option.id)
+      if (!sameStore) {
+        // A new native session gets what the person chose on the old one, as a new context does.
+        const chosen = new Set(kept.map(item => item.configId))
+        for (const current of task.config ?? []) {
+          if (current.category === 'model' || this.isModeOption(task, current) || chosen.has(current.id)) continue
+          kept.push({
+            configId: current.id,
+            value: current.currentValue,
+            ...(current.category ? { category: current.category } : {}),
+            label: current.options.find(item => item.value === current.currentValue)?.name ?? current.currentValue,
+          })
+        }
+        if (acp.acpSessionId !== undefined) {
+          const left = acp.acpSessionId
+          if (live?.sessions.get(left) === id) live.sessions.delete(left)
+          this.retireSession(acp, left, before.account)
+          delete acp.acpSessionId
+        }
+        delete acp.sessionUsage
+        delete acp.sessionOriginUsage
+        delete acp.sessionUnmeasuredOrigin
+        delete acp.sessionCost
+        delete acp.turnSessionTotals
+        delete acp.noteSent
+        delete task.plan
+        const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
+        if (brief && !acp.brief) acp.brief = brief
+        if (move.seed) {
+          acp.seed = move.seed
+          acp.seedFrom = clip(this.redact(this.accountName(before.account)), 200)
+          if (move.seedOutside) acp.outsideRead = true
+        } else {
+          delete acp.seed
+          delete acp.seedFrom
+        }
+      }
+      const modelOption = leaving ? own : option
+      const modelChoice = wanted
+        ? [
+            {
+              configId: modelOption.id,
+              value: wanted,
+              category: 'model' as const,
+              label: modelOption.options.find(item => item.value === wanted)?.name ?? wanted,
+            },
+          ]
+        : []
+      if (kept.length + modelChoice.length) acp.startConfig = [...kept, ...modelChoice]
+      else delete acp.startConfig
+      if (toAccount) task.summary.account = toAccount
+      else delete task.summary.account
+      this.touch(task)
+      this.mark()
+      reach.sent = true
+      await this.attach(id)
+      options.authorize?.()
+      const current = this.task(id)
+      const now = current.config?.find(item => item.category === 'model')
+      const leftValue = before.config?.find(item => item.category === 'model')?.currentValue
+      const landed = wanted ? now?.currentValue === wanted : !leaving || now === undefined || now.currentValue !== leftValue
+      if (!landed) throw new AppError(409, 'model-unverified', `${toName} 没有换到所选模型。`)
+      if (sameStore && !carry && current.acp.acpSessionId !== before.acpSessionId)
+        throw new AppError(409, 'harness-session-lost', `${toName} 没有接上原来的会话。`)
+      const seeded = !sameStore && move.seed ? ' · 带文字记录' : ''
+      current.messages.push({
+        id: randomUUID(),
+        role: 'system',
+        text: `账号改为 ${clip(this.redact(toName), 80)}${seeded}`,
+        createdAt: this.now(),
+      })
+      delete current.acp.accountMove
+      delete current.acp.routeMove
+      this.touch(current)
+      this.mark()
+      await this.flush()
+      this.notify(id)
+    } catch (error) {
+      if (!moved) throw error
+      const restored = await this.restoreAccount(id, before, option.id).then(
+        () => true,
+        (failure: unknown) => {
+          this.limits.log(`${name} 会话 ${id} 没能退回原来的账号：${clip(this.redact(message(failure)), 200)}`)
+          return false
+        },
+      )
+      if (!restored) throw new AppError(503, 'config-outcome-unknown', `${name} 换账号没有完成，也没能退回原来的账号，请核对。`)
+      throw refusedConfig(error instanceof AppError ? error : this.publicError(error, this.lives.get(id)), 'refused')
+    } finally {
+      this.routeChanges.delete(id)
+      this.leave(this.holds, id)
+      this.scheduleIdle(id)
+      settled()
+    }
+  }
+
+  /** The name of an account a session ran as: this definition's, or the other one's while the Host still offers it. */
+  private accountName(id: string | undefined): string {
+    if (id === undefined || id === this.agent.id) return this.agent.name
+    return this.limits.accounts?.binding(id)?.name ?? this.agent.name
+  }
+
+  /** An earlier native session of the task, with the account whose store keeps it when that is not this definition. */
+  private retireSession(acp: AcpRecord, sessionId: string, account: string | undefined): void {
+    acp.earlierSessionIds = [...(acp.earlierSessionIds ?? []), sessionId]
+    if (account !== undefined && account !== this.agent.id) acp.sessionAccounts = { ...acp.sessionAccounts, [sessionId]: account }
+  }
+
+  /**
+   * A move to another account that did not complete: the process ends and the record is what it was. A native session
+   * the target opened meanwhile goes with the task's earlier ones, in that account's store, so removing the task
+   * deletes it there.
+   */
+  private async restoreAccount(
+    id: string,
+    before: {
+      route: AcpRecord['route']
+      launchHash: AcpRecord['launchHash']
+      definitionHash: AcpRecord['definitionHash']
+      routeModelSet: AcpRecord['routeModelSet']
+      routeThinking: AcpRecord['routeThinking']
+      launchThinking: AcpRecord['launchThinking']
+      startConfig: AcpRecord['startConfig']
+      modelRoute: AcpTask['summary']['modelRoute']
+      model: AcpTask['summary']['model']
+      config: AcpTask['config']
+      acpSessionId: AcpRecord['acpSessionId']
+      earlierSessionIds: AcpRecord['earlierSessionIds']
+      account: AcpRecord['account']
+      sessionAccounts: AcpRecord['sessionAccounts']
+      accountBase: AcpRecord['accountBase']
+      seed: AcpRecord['seed']
+      seedFrom: AcpRecord['seedFrom']
+      outsideRead: AcpRecord['outsideRead']
+      sessionUsage: AcpRecord['sessionUsage']
+      sessionOriginUsage: AcpRecord['sessionOriginUsage']
+      sessionUnmeasuredOrigin: AcpRecord['sessionUnmeasuredOrigin']
+      sessionCost: AcpRecord['sessionCost']
+      turnSessionTotals: AcpRecord['turnSessionTotals']
+      noteSent: AcpRecord['noteSent']
+      brief: AcpRecord['brief']
+      plan: AcpTask['plan']
+    },
+    modelId: string,
+  ): Promise<void> {
+    const live = this.lives.get(id)
+    if (live) {
+      await live.wire.stop('stop', this.limits.stopGraceMs)
+      live.gateway?.close()
+    }
+    const task = this.state.tasks[id]
+    if (!task) return
+    const acp = task.acp
+    const opened = acp.acpSessionId !== before.acpSessionId ? acp.acpSessionId : undefined
+    const openedIn = acp.account
+    const put = <K extends keyof AcpRecord>(key: K, value: AcpRecord[K] | undefined) => {
+      if (value === undefined) delete acp[key]
+      else acp[key] = value
+    }
+    for (const key of [
+      'route',
+      'launchHash',
+      'definitionHash',
+      'routeModelSet',
+      'routeThinking',
+      'launchThinking',
+      'acpSessionId',
+      'earlierSessionIds',
+      'account',
+      'sessionAccounts',
+      'accountBase',
+      'seed',
+      'seedFrom',
+      'outsideRead',
+      'sessionUsage',
+      'sessionOriginUsage',
+      'sessionUnmeasuredOrigin',
+      'sessionCost',
+      'turnSessionTotals',
+      'noteSent',
+      'brief',
+    ] as const)
+      put(key, before[key] as never)
+    delete acp.accountMove
+    delete acp.routeMove
+    if (opened !== undefined) this.retireSession(acp, opened, openedIn)
+    if (before.modelRoute) task.summary.modelRoute = before.modelRoute
+    else delete task.summary.modelRoute
+    if (before.model !== undefined) task.summary.model = before.model
+    if (before.account) task.summary.account = before.account
+    else delete task.summary.account
+    if (before.config) task.config = before.config
+    if (before.plan) task.plan = before.plan
+    const previous = before.config?.find(item => item.category === 'model')
+    const others = (before.startConfig ?? []).filter(item => item.configId !== modelId)
+    acp.startConfig = previous
+      ? [
+          ...others,
+          {
+            configId: previous.id,
+            value: previous.currentValue,
+            category: 'model',
+            label: previous.options.find(item => item.value === previous.currentValue)?.name ?? previous.currentValue,
+          },
+        ]
+      : others
+    if (!acp.startConfig.length) delete acp.startConfig
+    this.touch(task)
+    this.mark()
+    await this.flush()
+    this.notify(id)
+  }
+
+  /**
+   * An account move the Host stopped in: the session runs as the account it left, with that launch, and a native session
+   * the target may have opened goes with the earlier ones. Before `unfinishedMove`, which puts a route back.
+   */
+  private unfinishedAccountMove(task: AcpTask): void {
+    const move = task.acp.accountMove
+    if (!move) return
+    const acp = task.acp
+    const opened = acp.acpSessionId !== move.acpSessionId ? acp.acpSessionId : undefined
+    const openedIn = acp.account
+    if (move.account) acp.account = move.account
+    else delete acp.account
+    if (move.account) task.summary.account = move.account
+    else delete task.summary.account
+    if (move.acpSessionId) {
+      acp.acpSessionId = move.acpSessionId
+      if (acp.earlierSessionIds) {
+        acp.earlierSessionIds = acp.earlierSessionIds.filter(item => item !== move.acpSessionId)
+        if (!acp.earlierSessionIds.length) delete acp.earlierSessionIds
+      }
+      if (acp.sessionAccounts?.[move.acpSessionId]) {
+        const { [move.acpSessionId]: _left, ...rest } = acp.sessionAccounts
+        acp.sessionAccounts = rest
+        if (!Object.keys(rest).length) delete acp.sessionAccounts
+      }
+    } else delete acp.acpSessionId
+    if (opened !== undefined) this.retireSession(acp, opened, openedIn)
+    acp.launchHash = move.launchHash
+    if (move.accountBase) acp.accountBase = move.accountBase
+    else delete acp.accountBase
+    if (move.seed !== undefined) acp.seed = move.seed
+    else delete acp.seed
+    if (move.seedFrom !== undefined) acp.seedFrom = move.seedFrom
+    else delete acp.seedFrom
+    delete acp.accountMove
+    this.touch(task)
   }
 
   /**
@@ -4735,12 +5211,17 @@ export class AgentRuntime implements Bridge {
   }
 
   private async rememberProcessMode(task: AcpTask, mode: string, write?: SetConfigOptions): Promise<void> {
-    const launch = await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp), mode)
+    const confirmed = confirmedOf(task.acp)
+    const launch = await this.assertLaunch(task.acp.cwd, confirmed, mode)
+    const base = task.acp.account
+      ? this.currentLaunch(await this.projectConfig(task.acp.cwd, confirmed.folders), confirmed.folders, confirmed.route, mode)
+      : undefined
     write?.authorize?.()
     if (write) task.acp.expectedMode = mode
     if (launch.launchMode) task.acp.launchMode = launch.launchMode
     else delete task.acp.launchMode
     task.acp.launchHash = launch.hash
+    if (base) task.acp.accountBase = base.hash
     this.touch(task)
     this.mark()
     await this.flush()
@@ -5152,7 +5633,7 @@ export class AgentRuntime implements Bridge {
    * What a new process would launch now. The resolved path is part of the fingerprint, and so is the digest of
    * `project`; without project configuration both hashes are the definition's.
    */
-  private currentLaunch(project?: ProjectConfig, passed?: LaunchFolders, route?: ModelRoute, mode?: string): Launch {
+  private currentLaunch(project?: ProjectConfig, passed?: LaunchFolders, route?: ModelRoute, mode?: string, account?: string): Launch {
     // Before the command is even looked up: a definition of a preset Latch no longer has starts nothing.
     if (isRetiredAgentPreset(this.agent.presetId)) throw harnessRetired(this.agent.name)
     const command = resolveCommand(this.agent.command)
@@ -5165,7 +5646,7 @@ export class AgentRuntime implements Bridge {
     // The program confirmed on this Mac, and no other: a command that now resolves elsewhere waits for a new confirmation.
     if (this.agent.confirmedCommand !== undefined && command !== this.agent.confirmedCommand) throw commandMoved(this.agent.name)
     if (this.agent.confirmedCommand === undefined && this.limits.requireConfirmedCommand) throw commandUnconfirmed(this.agent.name)
-    return this.launchOf(command, this.agent.args, this.selection, project, passed, route, mode)
+    return this.launchOf(command, this.agent.args, this.selection, project, passed, route, mode, this.bindingOf(account))
   }
 
   /** The fingerprint of one definition's launch: the program, its arguments and variables, its profile, and the session's own parts. */
@@ -5177,6 +5658,7 @@ export class AgentRuntime implements Bridge {
     passed?: LaunchFolders,
     route?: ModelRoute,
     mode?: string,
+    account?: AccountBindingRecord,
   ): Launch {
     const profile = selection.profile?.permission
     const definition = {
@@ -5184,6 +5666,7 @@ export class AgentRuntime implements Bridge {
       args: [...args],
       definitionEnv: this.agent.env,
       accountDirectory: this.agent.accountDirectory,
+      ...(this.agent.sharedSessions ? { sharedSessions: this.agent.sharedSessions } : {}),
       ...(selection.profile ? { presetId: selection.profile.presetId } : {}),
       profileVersion: selection.profile?.version ?? 1,
       ...(profile?.inheritEnv ? { inheritEnv: profile.inheritEnv } : {}),
@@ -5195,22 +5678,52 @@ export class AgentRuntime implements Bridge {
     const processMode = selection.profile?.processMode
     const chosen = mode ?? profile?.expectedMode
     const launchMode = processMode && (!processMode.only || chosen === processMode.only) ? chosen : undefined
+    // Another account is the session's, not the definition's: only the launch counts it.
     const hash =
-      project?.digest || passed || routed || launchMode
+      project?.digest || passed || routed || launchMode || account
         ? launchHash({
             ...definition,
             ...(project?.digest ? { projectConfig: project.digest } : {}),
             ...(passed ? { folders: passed } : {}),
             ...(routed ? { route: routed } : {}),
             ...(launchMode ? { launchMode } : {}),
+            ...(account
+              ? {
+                  account: {
+                    id: account.id,
+                    ...(account.accountDirectory !== undefined ? { accountDirectory: account.accountDirectory } : {}),
+                    ...(account.sharedSessions ? { sharedSessions: account.sharedSessions } : {}),
+                  },
+                }
+              : {}),
           })
         : definitionHash
     return { command, hash, definitionHash, ...(launchMode ? { launchMode } : {}) }
   }
 
   /** A Host-side record must come from the same account as the process which wrote it. */
-  private storeEnvironment(): Record<string, string> {
-    return this.agent.accountDirectory === undefined ? inheritedValues(this.profile) : accountEnvironment(this.agent)
+  private storeEnvironment(account?: AccountBindingRecord): Record<string, string> {
+    const binding = account ?? this.agent
+    return binding.accountDirectory === undefined ? inheritedValues(this.profile) : accountEnvironment(binding)
+  }
+
+  /**
+   * The binding of the account `id` a session runs as; undefined for this definition itself. One the Host no longer
+   * offers (removed, turned off, another preset) refuses, so nothing runs as an account the person took away.
+   */
+  private bindingOf(id: string | undefined): AccountBindingRecord | undefined {
+    if (id === undefined || id === this.agent.id) return undefined
+    const binding = this.limits.accounts?.binding(id)
+    if (!binding || binding.id !== id || binding.presetId !== this.agent.presetId) throw accountUnavailable()
+    // Its directories stay on the Host, as this definition's do: nothing its process says repeats them.
+    for (const place of [binding.accountDirectory, binding.sharedSessions?.home, binding.sharedSessions?.sqliteHome])
+      if (place) this.tokens.add(place)
+    return binding
+  }
+
+  /** What a process of the session runs as, for its environment: the other account's binding, or this definition. */
+  private envAccount(id: string | undefined): AccountBindingRecord | AgentRecord {
+    return this.bindingOf(id) ?? this.agent
   }
 
   /**
@@ -5577,11 +6090,20 @@ export class AgentRuntime implements Bridge {
   private async assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string): Promise<Launch> {
     this.assertConfirmed(confirmed)
     const project = await this.projectConfig(cwd, confirmed.folders)
-    const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode)
-    if (launch.hash === confirmed.launchHash || this.carryMoved(confirmed, launch, project))
+    const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
+    if (launch.hash === confirmed.launchHash || (!confirmed.account && this.carryMoved(confirmed, launch, project)))
       return nextMode === undefined
         ? launch
-        : this.launchOf(launch.command, this.agent.args, this.selection, project, confirmed.folders, confirmed.route, nextMode)
+        : this.launchOf(
+            launch.command,
+            this.agent.args,
+            this.selection,
+            project,
+            confirmed.folders,
+            confirmed.route,
+            nextMode,
+            this.bindingOf(confirmed.account),
+          )
     // A session confirmed before project configuration counted stored only the definition's fingerprint.
     throw launch.definitionHash === (confirmed.definitionHash ?? confirmed.launchHash) ? this.projectConfigChanged() : definitionChanged()
   }
@@ -6152,6 +6674,7 @@ export class AgentRuntime implements Bridge {
       steps: turn.filter(message => message.role === 'tool' && !message.subagent).length,
       ...(model ? { model } : {}),
       ...(task.summary.workspaceId ? { projectId: task.summary.workspaceId } : {}),
+      ...(run.live?.account ? { account: run.live.account } : {}),
       ...(usage ? { usage } : {}),
       ...(cost && cost.amount > 0 ? { cost } : {}),
     }
@@ -6496,8 +7019,20 @@ export class AgentRuntime implements Bridge {
     else run.notes.push(said(`以 ${clip(this.redact(stopReason ?? '无效响应'), 64)} 结束`))
   }
 
+  /** A turn that ran as another account, however it ended: that account's driver reads its limits again. */
+  private accountTurnEnded(run: Run): void {
+    const account = run.live?.account
+    if (account === undefined) return
+    try {
+      this.limits.accounts?.turnEnded?.(account)
+    } catch {
+      // The Host's read of that account; nothing of this turn depends on it.
+    }
+  }
+
   private outcome(run: Run, result: unknown, notes: string[]): TaskStatus {
     this.askQuota(run.live, true)
+    this.accountTurnEnded(run)
     const parsed = promptResult.safeParse(result)
     this.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, this.promptAnswerTokens(result)))
     const stopReason = parsed.success ? parsed.data.stopReason : undefined
@@ -6559,6 +7094,7 @@ export class AgentRuntime implements Bridge {
   private failure(run: Run, error: unknown, notes: string[]): TaskStatus {
     if (run.sent) {
       this.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, this.promptErrorTokens(error)))
+      this.accountTurnEnded(run)
     }
     const hideOutput = run.sensitiveOutput || run.attachments?.length
     if (error instanceof ConnectionClosed) {
@@ -6595,7 +7131,7 @@ export class AgentRuntime implements Bridge {
       if (error.code === RPC.authRequired) {
         run.end = 'login-required'
         this.forgetProcessAfterAuth(run.live)
-        notes.push(this.authMessage())
+        notes.push(this.authMessage(run.live))
         return 'failed'
       }
       if (error.code === RPC.notFound) {
@@ -6608,11 +7144,13 @@ export class AgentRuntime implements Bridge {
       }
       if (run.live && !this.state.tasks[run.taskId]?.acp.route)
         this.noteQuota(run.live, this.selection.profile?.quota?.error?.(error.data, this.clock()))
-      notes.push(
-        hideOutput
-          ? `${this.agent.name} 未能处理本轮附件请求。`
-          : `${this.agent.name} 返回错误：${clip(this.redact(agentErrorText(error)), 1000)}`,
-      )
+      const said = hideOutput
+        ? `${this.agent.name} 未能处理本轮附件请求。`
+        : `${this.agent.name} 返回错误：${clip(this.redact(agentErrorText(error)), 1000)}`
+      // A client offers to start over with the text record (`reseed`) where an account move can do that.
+      if (this.selection.profile?.accountSwitch && nativeHistoryRejected(error))
+        run.failure = { note: said, code: 'native-session-rejected' }
+      notes.push(said)
       return 'failed'
     }
     // The same refusal as above, already turned into words on its way out of `session`.
@@ -6902,9 +7440,10 @@ export class AgentRuntime implements Bridge {
 
   private async ensureProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
     for (;;) {
-      if (this.agent.accountDirectory !== undefined) {
-        accountEnvironment(this.agent)
-        assertAccountWorkspace(this.agent, cwd, confirmed.folders?.paths)
+      const account = this.envAccount(confirmed.account)
+      if (account.accountDirectory !== undefined) {
+        accountEnvironment(account)
+        assertAccountWorkspace(account, cwd, confirmed.folders?.paths)
       }
       const pending = this.spawning.get(key)
       if (pending) {
@@ -7032,7 +7571,7 @@ export class AgentRuntime implements Bridge {
       this.processModeChanges.get(key)?.authorize?.()
       this.launchThinkingChanges.get(key)?.authorize?.()
       this.routeChanges.get(key)?.authorize?.()
-      assertAccountWorkspace(this.agent, cwd, confirmed.folders?.paths)
+      assertAccountWorkspace(this.envAccount(confirmed.account), cwd, confirmed.folders?.paths)
       this.makeRoom(key)
       if (run?.authorizeConsultation) this.authorizeConsultation(key, run.id)
     } catch (error) {
@@ -7060,7 +7599,7 @@ export class AgentRuntime implements Bridge {
             profile: this.profile,
             materializedEnv: { ...materializedEnv, ...processSettings?.env },
             definitionEnv: this.agent.env,
-            account: this.agent,
+            account: this.envAccount(confirmed.account),
             sessionTmpDir,
             ...(delivered ? { gatewayEnv: delivered.env } : {}),
           }),
@@ -7103,6 +7642,7 @@ export class AgentRuntime implements Bridge {
     }
     live = {
       key,
+      ...(confirmed.account && confirmed.account !== this.agent.id ? { account: confirmed.account } : {}),
       ...(this.warming.has(key) && !this.runs.has(key) ? { warmOnly: true as const } : {}),
       wire,
       ...(cacheDirectory ? { commandCache: { directory: cacheDirectory, confirmed: structuredClone(confirmed), ordinal: 0 } } : {}),
@@ -7186,7 +7726,7 @@ export class AgentRuntime implements Bridge {
         logout: capabilities?.auth?.logout != null,
       }
       this.learnPromptCapabilities(live.capabilities)
-      this.auth.learn(command, terminalLogins(result.data.authMethods), live.capabilities.logout)
+      if (live.account === undefined) this.auth.learn(command, terminalLogins(result.data.authMethods), live.capabilities.logout)
       live.authMethods = (result.data.authMethods ?? []).slice(0, 16).map(method => ({
         name: clip(this.redact(method.name), 200),
         ...(method.description ? { description: clip(this.redact(method.description), 500) } : {}),
@@ -7626,9 +8166,10 @@ export class AgentRuntime implements Bridge {
       this.noteCommandCatalogue(live, target)
     }
     if (carried) {
-      target.acp.earlierSessionIds = [...(target.acp.earlierSessionIds ?? []), carried]
+      this.retireSession(target.acp, carried, target.acp.account)
       // The old route cannot open the agent's new session: from here the move stands, with this write.
       delete target.acp.routeMove
+      delete target.acp.accountMove
     }
     target.acp.deletable = live.capabilities.delete
     if (facts) target.acp.permissionFacts = facts
@@ -7653,10 +8194,13 @@ export class AgentRuntime implements Bridge {
       target.acp.configSource = folded?.source ?? 'options'
       this.applyModel(target)
       // What a session on a route offers is what the gateway's service has, not the harness's own list.
-      if (!target.acp.route) {
-        if (!current) this.noteStartCatalogue(target, target.config, result)
-        else this.noteModelOptions(target, target.config)
-      } else if (!current) this.noteServiceOptions(target, target.config, live.gateway)
+      // Another account's list is that account's, not this definition's draft list.
+      if (live.account === undefined) {
+        if (!target.acp.route) {
+          if (!current) this.noteStartCatalogue(target, target.config, result)
+          else this.noteModelOptions(target, target.config)
+        } else if (!current) this.noteServiceOptions(target, target.config, live.gateway)
+      }
     }
     // A restored session can come back in another mode than the previous process last reported, so the recorded
     // mode is no evidence; unless this response reports one, the mode is set and read back before the next prompt.
@@ -8025,7 +8569,7 @@ export class AgentRuntime implements Bridge {
     if (error instanceof RpcError) {
       if (error.code === RPC.authRequired) {
         this.forgetProcessAfterAuth(live)
-        return new AppError(409, 'agent-auth-required', this.authMessage())
+        return new AppError(409, 'agent-auth-required', this.authMessage(live))
       }
       if (error.code === RPC.notFound) return new AppError(409, 'harness-session-lost', '该 Harness 已找不到这个会话，请新建会话')
       return new AppError(502, 'agent-error', `${name} 返回错误：${clip(this.redact(error.message), 1000)}`)
@@ -8051,8 +8595,10 @@ export class AgentRuntime implements Bridge {
     if (live) void live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
   }
 
-  private authMessage(): string {
+  private authMessage(live?: Live): string {
     if (this.selection.profile?.wire === 'cursor') return CURSOR_SDK_SIGN_IN
+    const other = live?.account ? this.limits.accounts?.binding(live.account)?.name : undefined
+    if (other) return `${clip(this.redact(other), 80)} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
     return `${this.agent.name} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
   }
 
@@ -8197,14 +8743,25 @@ export class AgentRuntime implements Bridge {
    */
   private forget(
     key: string,
-    acpSessionIds: readonly string[],
+    allSessionIds: readonly string[],
     cwd: string,
     deletable: boolean,
     confirmed: Confirmed,
     listed: () => Promise<boolean>,
     privately = false,
+    accountOf: (sessionId: string) => string | undefined = () => confirmed.account,
   ): void {
     const profile = this.selection.profile
+    const own = (id: string | undefined) => (id === this.agent.id ? undefined : id)
+    let acpSessionIds = allSessionIds
+    const elsewhere = new Map<string, string[]>()
+    for (const id of allSessionIds) {
+      const account = own(accountOf(id))
+      if (account === own(confirmed.account)) continue
+      // The owner's sessions in a task now running as another account: deleted as the owner, not by its process.
+      const group = account ?? this.agent.id
+      elsewhere.set(group, [...(elsewhere.get(group) ?? []), id])
+    }
     const work: Promise<void> = (async () => {
       try {
         await this.spawning.get(key)?.catch(() => undefined)
@@ -8213,6 +8770,8 @@ export class AgentRuntime implements Bridge {
           await live.wire.exited
           live = undefined
         }
+        for (const [account, ids] of elsewhere) await this.forgetIn(key, account, ids, cwd, privately).catch(() => {})
+        acpSessionIds = acpSessionIds.filter(id => own(accountOf(id)) === own(confirmed.account))
         if (!acpSessionIds.length) return
         for (const id of acpSessionIds) {
           live?.sessions.delete(id)
@@ -8221,7 +8780,7 @@ export class AgentRuntime implements Bridge {
         // Claude's direct wire deletes in a reader process with the session's environment, nothing of the project's
         // runs: no launch fingerprint, project or command is needed for it.
         if (!live && this.deletesWithoutStart()) {
-          const store = new ClaudeStore(this.claudeEnvironment(key))
+          const store = new ClaudeStore(this.claudeEnvironment(key, this.bindingOf(own(confirmed.account))))
           for (const id of acpSessionIds) {
             if ((await store.busy(id).catch(() => ({ busy: true }))).busy) continue
             await store.delete(id, cwd).catch(() => {})
@@ -8230,7 +8789,7 @@ export class AgentRuntime implements Bridge {
         }
         if (!live?.capabilities.delete && privately) {
           if (live) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
-          await this.deletePrivately(acpSessionIds)
+          await this.deletePrivately(acpSessionIds, own(confirmed.account))
           return
         }
         // Removed from the record after the process is gone, below; no process is started for it.
@@ -8269,8 +8828,8 @@ export class AgentRuntime implements Bridge {
         const live = this.lives.get(key)
         if (live) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
         await this.removeTemporaryDirectory(this.tmpDirFor(key)).catch(() => {})
-        await this.removeSessionFolders(acpSessionIds, cwd).catch(() => {})
-        if (this.selection.profile?.removesOwnSessions) await this.removeOwnSessions(acpSessionIds, cwd).catch(() => {})
+        await this.removeSessionFolders(allSessionIds, cwd).catch(() => {})
+        if (this.selection.profile?.removesOwnSessions) await this.removeOwnSessions(allSessionIds, cwd).catch(() => {})
       }
     })().finally(() => {
       if (this.forgetting.get(key) === work) this.forgetting.delete(key)
@@ -8289,13 +8848,41 @@ export class AgentRuntime implements Bridge {
         })
   }
 
+  /**
+   * Native sessions of a removed task kept in another account's store (`AcpRecord.sessionAccounts`), deleted there as
+   * that account: by Claude's store reader, or by a Codex process of that account in a private empty folder. An account
+   * the Host no longer offers keeps them.
+   */
+  private async forgetIn(key: string, account: string, ids: readonly string[], cwd: string, privately: boolean): Promise<void> {
+    let binding: AccountBindingRecord | undefined
+    try {
+      binding = this.bindingOf(account)
+    } catch {
+      this.limits.log(`已删除 ${this.agent.name} 会话在 Latch 中的记录；它在另一个账号里的会话副本没有删除，因为那个账号已不可用。`)
+      return
+    }
+    if (this.deletesWithoutStart()) {
+      const store = new ClaudeStore(this.claudeEnvironment(key, binding))
+      for (const id of ids) {
+        if ((await store.busy(id).catch(() => ({ busy: true }))).busy) continue
+        await store.delete(id, cwd).catch(() => {})
+      }
+      return
+    }
+    if (privately) await this.deletePrivately(ids, binding?.id)
+  }
+
   /** The agent's sessions deleted by a process of the current definition in a private empty folder, then stopped. */
-  private async deletePrivately(ids: readonly string[]): Promise<void> {
+  private async deletePrivately(ids: readonly string[], account?: string): Promise<void> {
     const key = `delete-${randomUUID()}`
     const cwd = await this.makeTemporaryDirectory('delete-')
     try {
-      const launch = this.currentLaunch(await this.projectConfig(cwd))
-      const live = await this.ensureProcess(key, cwd, { launchHash: launch.hash, definitionHash: launch.definitionHash })
+      const launch = this.currentLaunch(await this.projectConfig(cwd), undefined, undefined, undefined, account)
+      const live = await this.ensureProcess(key, cwd, {
+        launchHash: launch.hash,
+        definitionHash: launch.definitionHash,
+        ...(account ? { account } : {}),
+      })
       if (!live.capabilities.delete) return
       this.enter(this.holds, key)
       try {
@@ -8635,6 +9222,8 @@ export class AgentRuntime implements Bridge {
     }
     if (method === 'session/update') return this.onUpdate(live, params)
     if (method === AUTH_STATUS_METHOD) {
+      // Another account's login is that account's to report.
+      if (live.account !== undefined) return
       const report = reportedLogin(params)
       if (!report) return
       // A kind Latch cannot read says nothing, so it does not stand in for one it could.
@@ -8715,7 +9304,7 @@ export class AgentRuntime implements Bridge {
     const update = normalized.sessionUpdate === 'available_commands_update' ? normalized : maskKnownSecretsIn(normalized)
     // The harness's own MCP servers starting: a report about the harness, not output of the session.
     if (update.sessionUpdate === MCP_STATUS_UPDATE) {
-      if (this.reportsOwnMcp()) this.noteOwnMcp(update, 'session')
+      if (this.reportsOwnMcp() && live.account === undefined) this.noteOwnMcp(update, 'session')
       return
     }
     // Token counts and the plan's limits as Codex's app-server read them: Latch's own wire sends these, so no ACP agent's

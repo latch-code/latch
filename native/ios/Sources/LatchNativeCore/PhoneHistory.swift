@@ -396,13 +396,15 @@ public enum PhoneHistory {
     public static func seedWords(service: String) -> String { rebuildWords + " · 第一条消息会把重建的对话文字一起发给 " + service }
     /**
      * The first message of a text rebuild, split where the Host says: the rebuilt conversation (folded under
-     * 「按 <来源> 会话的文字重建」) and the person's own words. The Host counts `prefixLength` in UTF-16 units.
+     * 「按 <来源> 会话的文字重建」) and the person's own words. A message an account move sent the Host's text record with
+     * folds the same way, under 「带上了 <账号> 的记录」. The Host counts `prefixLength` in UTF-16 units.
      */
     public static func fold(_ message: NativeJSON) -> (summary: String, context: String, rest: String)? {
-        let context = message["importContext"]
+        let context = message["importContext"] != .null ? message["importContext"] : message["accountSeed"]
         guard let from = context["from"].string, let length = context["prefixLength"].integer else { return nil }
         let units = Array((message["text"].string ?? "").utf16)
         let cut = min(Int(clamping: length), units.count)
-        return ("按 \(from) 会话的文字重建", String(decoding: units[..<cut], as: UTF16.self), String(decoding: units[cut...], as: UTF16.self))
+        let summary = message["importContext"] != .null ? "按 \(from) 会话的文字重建" : "带上了 \(from) 的记录"
+        return (summary, String(decoding: units[..<cut], as: UTF16.self), String(decoding: units[cut...], as: UTF16.self))
     }
 }

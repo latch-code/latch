@@ -685,9 +685,13 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 
 ## 同一个 Harness 的多个账号
 
-在运行 Host 的 Mac 桌面端打开「设置 › Harness › 账号」，选择预设并给账号起名。Latch 能运行其登录命令的预设（有 `login` 的预设，Antigravity 除外）默认「添加并登录」：Host 在数据目录旁的 `harness-accounts/helpers/` 下新建一个 0700 的空目录并绑定，随后打开该账号的登录终端；目录名只由这次请求派生，本机确认里显示它，确认之前不创建，没保存成功就删掉这个空目录。也可以「使用已有目录」：配置目录应当是本人已用原生程序设置好的绝对路径，与项目、默认账号和其他账号目录分开；Claude Agent 与 Antigravity 只有这一种。添加时经本机确认；手机和浏览器按设备已有权限使用保存的实例。Host 用独立的 Harness ID 保存每个实例，名称可以改。移除定义保留原生账号和磁盘文件，重启后仍禁止文件工具打开该目录的文件，也不能把该目录加入项目。Latch 新建的目录可在移除时勾选一并删除（`DELETE /agents/:id?directory=remove`）：只在这台 Mac 上、目录仍是当初记录的那一个（设备号与 inode）、没有终端在用它时执行，先写带 `directoryRemoval` 的 `agent.deleted` 审计，再由 `latch-home` 按描述符删除；删不掉时账号照常移除、目录保留。人自己选的目录从不删除。删除后的路径仍记为用过，不会再分配给新账号。Latch 不在账号之间迁移原生会话记录。绑定确认在本机显示配置目录，设备目录与设置接口只收到账号标记和名称。
+在运行 Host 的 Mac 桌面端打开「设置 › Harness › 账号」，选择预设并给账号起名。Latch 能运行其登录命令的预设（有 `login` 的预设，Antigravity 除外）默认「添加并登录」：Host 在数据目录旁的 `harness-accounts/helpers/` 下新建一个 0700 的空目录并绑定，随后打开该账号的登录终端；目录名只由这次请求派生，本机确认里显示它，确认之前不创建，没保存成功就删掉这个空目录。Claude Agent 也可以由 Latch 新建目录，但 Latch 不打开它的登录：人用官方 CLI 在这个目录里登录。也可以「使用已有目录」：在系统文件夹选择窗口里选，或手动填写绝对路径；配置目录应当是本人已用原生程序设置好的目录，与项目、默认账号和其他账号目录分开；Antigravity 只有这一种。选择文件夹只填入本次表单。添加时经本机确认；手机和浏览器按设备已有权限使用保存的实例。Host 用独立的 Harness ID 保存每个实例，名称可以改。移除定义保留原生账号和磁盘文件，重启后仍禁止文件工具打开该目录的文件，也不能把该目录加入项目。Latch 新建的目录可在移除时勾选一并删除（`DELETE /agents/:id?directory=remove`）：只在这台 Mac 上、目录仍是当初记录的那一个（设备号与 inode）、没有终端在用它时执行，先写带 `directoryRemoval` 的 `agent.deleted` 审计，再由 `latch-home` 按描述符删除；删不掉时账号照常移除、目录保留。`latch-home` 不跟随链接：共用会话记录的账号目录里，会话历史与配置是指向默认账号目录的链接，一并删除时只删链接和这个账号自己的登录，默认账号的会话不受影响。人自己选的目录从不删除。删除后的路径仍记为用过，不会再分配给新账号。绑定确认与这台 Mac 自己的设置页（`host.sock`）显示配置目录，供人用 CLI 自己在那里登录（Claude 没有登录按钮）；默认登录的目录（按 Host 或定义的环境变量，如 `CODEX_HOME`）也只在这里显示；其他设备只收到账号标记和名称。
 
 提交超时或连接中断时，在原对话里按「重试添加」。Host 核对同一配置目录和预设，已保存的账号会直接打开。
+
+添加 Codex 或 Claude Agent 账号时须选「共用会话记录」或「完全独立」，不预选（API 的 `sessions`，缺省 400）。共用时 Host 在确认与审计后的同一次写入里，把账号目录的历史条目链接到默认目录（`CODEX_HOME` 或 `CLAUDE_CONFIG_DIR`，否则 `~/.codex`、`~/.claude`），记下 `sharedSessions`，确认面板多一行「会话记录」。Codex 链接 `sessions`、`archived_sessions`、`rollout-migrations`、`thread-writer-locks`、`session_index.jsonl`（含锁）、`generated_images`、`shell_snapshots`、`config.toml`、`AGENTS.md`，进程带 `CODEX_SQLITE_HOME=<默认 SQLite 家>`；Claude 链接 `projects`、`session-env`、`file-history`、`shell-snapshots`、`todos`、`paste-cache`、`tasks`、`plans`、`transcripts`。默认目录缺 `sessions`、`archived_sessions` 或 `projects` 时先建空目录，索引文件先链接、由 CLI 创建，其他缺的不链接。登录、凭据、日志、缓存、进程登记与 `*.sqlite*` 始终私有。没有默认目录时只能完全独立。选用已有文件夹且共用时，其中已有的历史条目须是指向默认目录同名条目的链接，私有条目不得是链接，缺的补链接；自有历史的文件夹只能完全独立，链接到默认目录的文件夹不能选完全独立。
+
+
 
 | Harness | 额外账号用什么 | 使用条件 |
 | --- | --- | --- |
@@ -703,7 +707,7 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 | Antigravity | Gemini Enterprise ADC 目录 | 在原生工具配置好 `application_default_credentials.json` 后绑定它所在的目录。CLI 使用 `AGY_ADC_AUTH` 和这份文件，Host 只检查文件元数据。个人 Google 登录继续使用系统钥匙串。ADC 实例不提供个人订阅的额度或退出登录，原生历史目录仍由 CLI 管理。[Google 的 ADC 说明](https://antigravity.google/docs/enterprise) |
 | Latch 内置 | 各自的模型服务 | 在「设置 › 模型服务」给每个服务命名并分别配置密钥，在模型选择器中按服务选择。 |
 
-在新对话选账号后，模型、思考档位、额度和登录状态均按该实例读取。界面和 API 启动时都默认使用所选账号自己的模型，明确指定的模型服务优先。已开的对话按原 Harness ID 恢复。并行使用两个账号时开两条对话；其中一个失效、停用或用尽额度，需要由人处理。CLI 没有提供稳定账号标识时，Host 只能核对绑定目录。因此，请为新身份另建目录；在同一目录直接改登，Latch 无法可靠发现身份已经变化。额度页只列 Harness 实际报告的额度。
+在新对话选账号后，模型、思考档位、额度和登录状态均按该实例读取。界面和 API 启动时都默认使用所选账号自己的模型，明确指定的模型服务优先。会话仍属于创建它的 Harness ID。Codex（app-server 线）与 Claude Agent 的会话空闲时可以换到同一预设的另一个可用账号（`capabilities.models.accountSwitch`），需要 `run` 权限，并写入审计 `session.account.changed`。驱动停掉进程，按目标账号的目录与新的启动指纹重开；失败时恢复原账号、路线、原生会话和待发记录。`HarnessInfo.sessionStore` 相同的两个账号共用会话存储（`sharedSessions`，Codex 的 SQLite 家也指向共用目录），新进程恢复同一个原生会话。存储不同，或选择带文字记录重新开始时，旧会话 ID 记在原账号名下，目标账号新开会话，Host 的文字记录随下一条消息发送（`Message.accountSeed`）。会话在模型服务上时，选择目标账号自己的模型，换账号与回到自己的登录一次完成。别的账号的进程报告的额度和登录状态不写进所属定义，这一轮结束后由该账号刷新额度；用量记在执行账号名下；删除会话时，每个原生会话在它所在账号的存储里删除。执行账号被移除或停用后，会话拒绝发送，换回所属账号或换到其他账号即可继续。Agent 的服务拒绝原生会话的记录（Codex 的 `invalid_encrypted_content`、Claude 的 thinking 签名错误）时，这一轮按真实失败报错，失败行带 `errorCode: native-session-rejected`，客户端据此只给「带文字记录重新开始」（`reseed`）。其他 Harness 仍用「换到 X 继续」。CLI 没有提供稳定账号标识时，Host 只能核对绑定目录。因此，请为新身份另建目录；在同一目录直接改登，Latch 无法可靠发现身份已经变化。额度页只列 Harness 实际报告的额度。
 
 **Qwen Code 的项目配置。** 独立账号保留原生的项目信任和取值顺序。可信项目自己的 `.qwen/.env` 或 `.env` 可以给这次会话提供模型凭据，并优先于绑定目录的 `.env`。Latch 只用这些项目文件的身份、大小和时间计算启动指纹，变更后须新建会话。Qwen Code 还会向上查找同名文件。Latch 在启动与复用进程前发现项目祖先目录里的候选文件，或项目文件通过链接指向范围外时，就拒绝使用该项目。Qwen Code 运行期间可以重新读取文件，因此检查只覆盖启动与复用时的文件状态。默认账号沿用原生路径与版本规则。[Qwen Code 0.27.4 的环境加载](https://github.com/QwenLM/qwen-code/blob/v0.27.4/packages/cli/src/config/environment.ts#L390-L501)
 

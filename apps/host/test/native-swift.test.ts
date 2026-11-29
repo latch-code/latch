@@ -6244,6 +6244,117 @@ S4 -->|是\n继续| End["保留\\n"]`
       { ...empty, stat: [1, 1] },
     ])
   })
+  it('lists the other accounts a session can move to and sends the move and 带文字记录重新开始 as the web does', async () => {
+    const catalogue = (models: string[]) => ({
+      options: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: models[0],
+          options: models.map(value => ({ value, name: value.toUpperCase() })),
+        },
+      ],
+      perModel: [],
+      reportedAt: '2026-11-29T00:00:00.000Z',
+      source: 'check',
+    })
+    const account = (id: string, label: string, store: string, models: string[], status = 'ready') => ({
+      id,
+      status,
+      presetId: 'codex',
+      sessionStore: store,
+      catalogue: catalogue(models),
+      capabilities: { display: { label, mark: 'codex' }, models: { owner: 'harness', accountSwitch: true } },
+    })
+    const harnesses = [
+      account('codex', 'Codex', 'a', ['gpt-5.5']),
+      account('codex-b', 'Codex · 工作', 'a', ['gpt-5.5', 'gpt-5.5-mini']),
+      account('codex-c', 'Codex · 个人', 'c', ['gpt-5.4']),
+      account('codex-d', 'Codex · 停用', 'd', ['gpt-5.4'], 'unavailable'),
+      { id: 'plain', status: 'ready', presetId: 'plain', capabilities: { display: { label: 'Plain' }, models: { owner: 'harness' } } },
+      {
+        id: 'claude',
+        status: 'ready',
+        presetId: 'claude-agent',
+        capabilities: { display: { label: 'Claude' }, models: { owner: 'harness', accountSwitch: true } },
+      },
+    ]
+    const config = [
+      { id: 'model', name: 'Model', category: 'model', currentValue: 'gpt-5.5', options: [{ value: 'gpt-5.5', name: 'GPT-5.5' }] },
+    ]
+    const record = '以下是记录\n'
+    const detailOf = (summary: Record<string, unknown>) => ({
+      summary: { id: 'ses_1', title: 't', harnessId: 'codex', status: 'failed', updatedAt: '', ...summary },
+      config,
+      messages: [
+        { id: 'u', role: 'user', text: '接着做' },
+        {
+          id: 'n',
+          role: 'system',
+          text: 'Codex 返回错误：invalid_encrypted_content',
+          state: 'failed',
+          errorCode: 'native-session-rejected',
+        },
+      ],
+    })
+    const result = await invoke({
+      operation: 'phoneAccounts',
+      harnesses,
+      detail: detailOf({}),
+      moved: detailOf({ account: 'codex-c' }),
+      gone: detailOf({ account: 'removed' }),
+      routed: detailOf({ modelRoute: { providerId: 'p', model: 'm' } }),
+      running: detailOf({ status: 'running' }),
+      fixed: detailOf({ harnessId: 'plain' }),
+      reseeded: {
+        ...detailOf({}),
+        messages: [...detailOf({}).messages, { id: 'm', role: 'system', text: '账号改为 Codex · 带文字记录' }],
+      },
+      otherFailure: {
+        ...detailOf({}),
+        messages: [
+          { id: 'u', role: 'user', text: '接着做' },
+          { id: 'n', role: 'system', text: 'Codex 返回错误：boom', state: 'failed' },
+        ],
+      },
+      seeded: [
+        { id: 's', role: 'user', text: `${record}接着做`, accountSeed: { from: 'Codex', prefixLength: record.length } },
+        { id: 'p', role: 'user', text: '接着做' },
+      ],
+    })
+    expect(result.running).toEqual(['codex', 'codex-c', 'codex'])
+    expect(result.accounts).toEqual([
+      { account: 'codex-b', name: 'Codex · 工作', store: '共用会话记录', rows: ['gpt-5.5', 'gpt-5.5-mini'] },
+      { account: 'codex-c', name: 'Codex · 个人', store: '独立 · 带文字记录', rows: ['gpt-5.4'] },
+    ])
+    expect((result.movedAccounts as Array<{ account: string; store: string }>).map(item => [item.account, item.store])).toEqual([
+      ['codex', '独立 · 带文字记录'],
+      ['codex-b', '独立 · 带文字记录'],
+    ])
+    expect((result.routedAccounts as Array<{ rows: string[] }>)[1]!.rows).toEqual(['~own\u0000gpt-5.4'])
+    expect(result.fixedAccounts).toEqual([])
+    expect(result.blocked).toBe('会话空闲后才能换账号')
+    const body = (extra: Record<string, unknown>) => ({
+      path: '/link/api/tasks/ses_1/config',
+      body: { configId: 'model', requestId: '<id>', ...extra },
+    })
+    expect(result.writes).toEqual([
+      body({ value: 'gpt-5.4', account: 'codex-c' }),
+      'refused',
+      'refused',
+      body({ value: '~own\u0000gpt-5.4', account: 'codex-c' }),
+      'refused',
+      body({ value: 'gpt-5.5', account: 'codex-c', reseed: true }),
+      'refused',
+      'refused',
+    ])
+    // Latest turn, idle, a Harness that switches, not on a service, and nothing after the note yet.
+    expect(result.reseed).toEqual([true, false, false, false, false, false])
+    expect(result.retry).toEqual(['接着做', ''])
+    expect(result.fold).toEqual([['带上了 Codex 的记录', record, '接着做'], null])
+  })
+
   it('derives the session actions the phone offers and the writes it sends for them', async () => {
     const at = (minute: number) => `2026-11-01T10:${String(minute).padStart(2, '0')}:00.000Z`
     const result = await invoke({
@@ -6537,6 +6648,15 @@ S4 -->|是\n继续| End["保留\\n"]`
         workspaces: [{ id: 'latch', name: 'latch' }],
         providers: [{ id: 'p', name: 'P', kind: 'openai-compatible', models: ['m1', 'm2'] }],
         defaults: { harnessId: 'codex', workspaceId: 'latch', model: { providerId: 'p', model: 'm2' } },
+      },
+      accountCatalog: {
+        harnesses: [
+          { id: 'standard', status: 'ready', capabilities: { display: { label: 'Latch 内置' }, permission: { enforcement: 'latch' } } },
+          { id: 'codex', presetId: 'codex', status: 'ready', capabilities: { display: { label: 'Codex' } } },
+          { id: 'work', presetId: 'codex', account: true, status: 'ready', capabilities: { display: { label: 'Codex · 工作' } } },
+          { id: 'claude-agent', presetId: 'claude-agent', status: 'ready', capabilities: { display: { label: 'Claude Code' } } },
+          { id: 'broken', presetId: 'pi', account: true, status: 'unavailable', capabilities: { display: { label: 'pi · 旧' } } },
+        ],
       },
       setupDefaults: {
         harnessId: 'codex',
@@ -6842,6 +6962,24 @@ S4 -->|是\n继续| End["保留\\n"]`
       { default: 'm2', fields: { providerId: 'p', model: 'm2' }, forced: { providerId: 'p', model: 'm2' } },
     ])
     expect(result.startDefault).toBe('')
+    // An account is one row with its preset's default, standing for the chosen account; other Harnesses stay as listed.
+    expect(result.engineMenu).toEqual([
+      [
+        ['standard', 'Latch 内置'],
+        ['codex', 'Codex'],
+        ['claude-agent', 'Claude Code'],
+      ],
+      [
+        ['standard', 'Latch 内置'],
+        ['work', 'Codex'],
+        ['claude-agent', 'Claude Code'],
+      ],
+      [
+        ['standard', 'Latch 内置'],
+        ['codex', 'Codex'],
+        ['claude-agent', 'Claude Code'],
+      ],
+    ])
     expect(result.preparedStart).toEqual({ providerId: 'p', model: 'm1' })
     expect(result.preparedBuiltIn).toBe('m2')
     expect(result.preparedThenOwn).toEqual({ providerId: 'p', model: 'm1' })

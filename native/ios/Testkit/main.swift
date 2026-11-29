@@ -103,6 +103,7 @@ do {
         stage = "activity"
         result = try await runNativeAgentActivity(input)
     case "phoneActions": result = try phoneActionsFixture(input)
+    case "phoneAccounts": result = try phoneAccountsFixture(input)
     case "phoneSlash": result = try phoneSlashFixture(data)
     case "phoneFileMentionTokens": result = try phoneFileMentionTokensFixture(data)
     case "phoneMentionRecipients": result = try phoneMentionRecipientsFixture(data)

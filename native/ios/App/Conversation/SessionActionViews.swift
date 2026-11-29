@@ -97,7 +97,7 @@ struct TurnActionBar: View {
                     }
                     if let end {
                         Button("复制到这里为止的记录", systemImage: "doc.on.doc") {
-                            LocalClipboard.copy(PhoneMarkdown.transcript(model.detail, harness: model.engineName(model.currentSummary["harnessId"].string), upTo: end))
+                            LocalClipboard.copy(PhoneMarkdown.transcript(model.detail, harness: model.engineName(model.runningEngine(model.currentSummary)), upTo: end))
                         }
                     }
                 } label: {
@@ -205,11 +205,27 @@ struct ConfigChips: View {
     let controls: [PhoneConfigControl]
     let chip: (AnyView) -> AnyView
     var body: some View {
+        // Same-preset accounts of a Harness that switches in a session: the one it runs as first, then each with its own models.
+        let accounts = PhoneSessionAccounts.others(model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array)
+        let blocked = PhoneSessionAccounts.blocked(model.detail["summary"])
         ForEach(controls) { control in
             Menu {
                 let main = control.rows.filter { !$0.more }, more = control.rows.filter(\.more)
-                Section(control.title) { ForEach(main) { row in rowButton(control, row) } }
+                let scoped = control.kind == .model && !accounts.isEmpty
+                Section(scoped ? model.engineName(model.runningEngine(model.detail["summary"])) : control.title) { ForEach(main) { row in rowButton(control, row) } }
                 if !more.isEmpty { Menu("更多") { ForEach(more) { row in rowButton(control, row) } } }
+                if scoped {
+                    ForEach(accounts) { account in
+                        Section(account.name) {
+                            ForEach(account.rows) { row in
+                                Button(row.name) { Task { await model.setAccount(account.account, value: row.value) } }
+                                    .disabled(blocked != nil)
+                                    .accessibilityHint(blocked ?? account.storeWords)
+                            }
+                        }
+                    }
+                    if let blocked { Section { Text(blocked) } }
+                }
                 if let note = control.note, let detail = control.noteDetail {
                     Section { Button(note, systemImage: "info.circle") { settingNote = detail } }
                 }

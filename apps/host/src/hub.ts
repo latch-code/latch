@@ -1731,6 +1731,7 @@ export class HarnessHub implements Bridge {
       runId,
       live,
       modelRoute,
+      account,
       ...rest
     } = summary
     const meta = this.meta.get(summary.id)
@@ -1744,6 +1745,8 @@ export class HarnessHub implements Bridge {
         ? { live: this.withQueue(summary.id, this.silence.evaluate(summary.id, live)) }
         : {}),
       ...(modelRoute ? { modelRoute: this.routeOf(modelRoute) } : {}),
+      // Only the Host's ACP drivers run as another account, and only one the Host handed them.
+      ...(typeof account === 'string' && account !== harnessId && this.entries.get(harnessId)?.trust.kind === 'acp' ? { account } : {}),
       harnessId,
       level: this.levelOf(harnessId),
       ...(this.entries.get(harnessId)?.driver.projectFolders !== 'all' ? { folderAccess: 'primary' as const } : {}),

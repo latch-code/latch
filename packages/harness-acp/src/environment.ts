@@ -62,7 +62,12 @@ function withLoopback(value: string): string {
   return [...new Set([...listed, ...LOOPBACK])].join(',')
 }
 
-type AccountBinding = Pick<AgentRecord, 'presetId' | 'accountDirectory'>
+export type AccountBinding = Pick<AgentRecord, 'presetId' | 'accountDirectory' | 'sharedSessions'>
+
+/** An existing directory named by its canonical path, as a binding records one. */
+function ownDirectory(path: string): boolean {
+  return isAbsolute(path) && realpathSync(path) === path && statSync(path).isDirectory()
+}
 
 /** The CLI's native directories for a binding confirmed by this Host. A missing or redirected root never opens a default home. */
 export function accountEnvironment(record: AccountBinding): Record<string, string> {
@@ -72,7 +77,7 @@ export function accountEnvironment(record: AccountBinding): Record<string, strin
   if (!directories) throw new AppError(409, 'harness-account-unsupported', '这个 Harness 不支持绑定账号目录。')
   const env: Record<string, string> = {}
   try {
-    if (!isAbsolute(root) || realpathSync(root) !== root || !statSync(root).isDirectory()) throw new Error()
+    if (!ownDirectory(root)) throw new Error()
     for (const [key, child] of Object.entries(directories)) {
       const path = child ? join(root, child) : root
       // XDG trees may be absent until the CLI needs them. A link could redirect its login or history to another account.
@@ -83,6 +88,14 @@ export function accountEnvironment(record: AccountBinding): Record<string, strin
       env[key] = path
     }
     if (record.presetId === 'qwen') assertLocalDotenv(root)
+    // The history lives in the shared home through links in `root`; Codex finds its thread database by its own variable.
+    const shared = record.sharedSessions
+    if (shared) {
+      if (record.presetId !== 'codex' && record.presetId !== 'claude-agent') throw new Error()
+      const sqlite = shared.sqliteHome ?? shared.home
+      if (!ownDirectory(shared.home) || !ownDirectory(sqlite)) throw new Error()
+      if (record.presetId === 'codex') env.CODEX_SQLITE_HOME = sqlite
+    }
   } catch {
     throw new AppError(409, 'harness-account-unavailable', '绑定的账号目录不可用，请在 Host 电脑检查原来的目录。')
   }

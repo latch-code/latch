@@ -110,8 +110,9 @@ describe.skipIf(process.platform !== 'darwin')('an account directory Latch makes
     expect(
       await body(await desktop.request('agents', { body: { ...GOOSE, managedAccount: randomUUID(), accountDirectory: chosen } })),
     ).toMatchObject({ error: 'agent-account-directory' })
-    const claude = { name: 'Claude · Work', presetId: 'claude-agent', command: 'claude', args: [], env: {} }
-    expect(await body(await desktop.request('agents', { body: { ...claude, managedAccount: randomUUID() } }))).toMatchObject({
+    // Antigravity binds only the ADC folder the person set up. (Claude gets a folder: the person signs in there with the CLI.)
+    const antigravity = { name: 'Antigravity · Work', presetId: 'antigravity', command: 'agy', args: [], env: {} }
+    expect(await body(await desktop.request('agents', { body: { ...antigravity, managedAccount: randomUUID() } }))).toMatchObject({
       error: 'agent-account-unsupported',
     })
     await expect(lstat(homes)).rejects.toMatchObject({ code: 'ENOENT' })

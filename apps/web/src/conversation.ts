@@ -1265,7 +1265,8 @@ export function resendWarning(effects: SideEffects): string | undefined {
  * What resending a turn sends again: the person's words, without the Host's note about an undo. A fork's text record of
  * its source stays unless the Harness forked its own record, since the record may never have reached it otherwise. A
  * conversation that came back to a Harness keeps it too: the fork it went on from lacks what was said elsewhere, which
- * went only with the first send.
+ * went only with the first send. An account move's text record stays, as a text fork's does: the new native session
+ * may never have received it.
  */
 export function resendText(message: Pick<Message, 'text' | 'forkContext' | 'nativeFork' | 'importContext'>): string {
   // A text rebuild's conversation went with the first send; the session holds it from then on.
@@ -1276,9 +1277,12 @@ export function resendText(message: Pick<Message, 'text' | 'forkContext' | 'nati
   return splitChangeNote(message.text.slice(own)).text
 }
 
-/** Where the person's own words start in a user message: after a fork's or a text rebuild's carried conversation. */
-export function ownTextStart(message: Pick<Message, 'forkContext' | 'importContext'>): number {
-  return message.forkContext?.prefixLength ?? message.importContext?.prefixLength ?? 0
+/**
+ * Where the person's own words start in a user message: after a fork's or a text rebuild's carried conversation, or the
+ * text record an account move sent along.
+ */
+export function ownTextStart(message: Pick<Message, 'forkContext' | 'importContext' | 'accountSeed'>): number {
+  return message.forkContext?.prefixLength ?? message.importContext?.prefixLength ?? message.accountSeed?.prefixLength ?? 0
 }
 
 // ---- The live run -----------------------------------------------------------------------------------------------

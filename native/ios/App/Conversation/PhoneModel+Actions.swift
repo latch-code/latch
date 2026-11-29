@@ -65,6 +65,19 @@ extension PhoneModel {
         await perform { try PhoneSessionConfig.write(sessionId: id, configId: configId, value: value, detail: detail) }
     }
 
+    /** A model of another account of the session's preset: the session moves there before the next message. */
+    func setAccount(_ account: String, value: String) async {
+        guard let id = sessionId else { return }
+        let detail = self.detail, harnesses = snapshot["catalog"]["harnesses"].array
+        await perform { try PhoneSessionAccounts.write(sessionId: id, account: account, value: value, detail: detail, harnesses: harnesses) }
+    }
+    /** 带文字记录重新开始: the agent refused its own session after an account move; a new one goes on with the text record. */
+    func reseedSession() async {
+        guard let id = sessionId else { return }
+        let detail = self.detail, harnesses = snapshot["catalog"]["harnesses"].array
+        await perform { try PhoneSessionAccounts.reseed(sessionId: id, detail: detail, harnesses: harnesses) }
+    }
+
     /** 清空上下文 marks the next message; 保留上下文 takes it back. Nothing goes to the Host until that message is sent. */
     func toggleClearing(_ id: String) {
         if clearing.contains(id) { clearing.remove(id) } else if !PhoneSessionMenu.active(summary(of: id)) { clearing.insert(id) }
@@ -82,7 +95,7 @@ extension PhoneModel {
         case .delete: deleting = task
         case .copy:
             guard detail["summary"]["id"].string == id else { return }
-            LocalClipboard.copy(PhoneMarkdown.transcript(detail, harness: engineName(task["harnessId"].string)))
+            LocalClipboard.copy(PhoneMarkdown.transcript(detail, harness: engineName(runningEngine(detail["summary"]))))
         }
     }
     @discardableResult func rename(_ task: NativeJSON, title: String) async -> Bool {

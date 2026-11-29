@@ -1,16 +1,16 @@
 # @latch/harness-acp
 
-`createAcpAgentPlugin` 注册 Driver。`src/runtime.ts` 管会话、启动指纹与权限，`wires/` 管进程，`protocol.ts` 定义 ACP v1，`profiles/` 管权限预设。浏览器预设见 `protocol/src/agent-presets.ts`，定义存 Host。
+`createAcpAgentPlugin` 注册 Driver。`src/runtime.ts` 管会话、启动指纹与权限，`wires/` 管进程，`protocol.ts` 定义 ACP v1，`profiles/` 管权限预设。预设见 `protocol/src/agent-presets.ts`。
 
 环境 node；依赖 `@latch/protocol`、`@latch/sdk`、`@latch/core`（只用 `./node-kit`、`./file-tracking` 与 `./run-end`）、`zod`；`@cursor/sdk` 只在运行器进程。仅 Host 经 `src/index.ts` 依赖本包。
 
 不变量：
 
 - 子进程环境只来自 `agentEnvironment`：白名单加代理、CA 文件和 profile 的 `inheritEnv`，移除 `NODE_OPTIONS`、`LATCH_*`、`npm_*`、`DYLD_*`、`LD_*`（不区分大小写，`test/acp.test.ts`）；opencode 线另加口令。`inheritEnv` 不点名秘密（`test/login.test.ts`）。
-- 启动、登录、探测、模型、额度与历史共用绑定目录，计入指纹，失效即拒。Qwen ≥0.27.4 用作 HOME。重启只清 agy 旧额度。
+- 启动、登录、探测、模型、额度与历史共用绑定目录，计入指纹，失效即拒；会话进程、存储与推送随执行账号。Qwen ≥0.27.4 用作 HOME。重启只清 agy 旧额度。
 - 登录 shell 只读点名变量。`loginPrograms` 启用登录与版本命令，状态输出留在 `read`。按安装布局提示升级。
 - 启动须匹配会话的 `launchHash`，覆盖命令、参数、环境定义、预设、profile 版本及项目配置、`inheritEnv` 名称和 `programEnv` 路径。
-- 只有 profile 声明了 `folders` 的预设收到项目的其他文件夹（Codex 经 ACP `additionalDirectories`，只在 Agent 声明支持时；Qwen Code 经 `--include-directories`）；它们计入 `launchHash`，没有其他文件夹时指纹不变（`test/acp.test.ts`）。
+- 只有 profile 声明了 `folders` 的预设收到项目的其他文件夹（Codex 经 ACP `additionalDirectories`，须 Agent 声明；Qwen Code 经 `--include-directories`）；计入 `launchHash`，无其他文件夹时指纹不变（`test/acp.test.ts`）。
 - 权限行为只写在 `src/profiles/`，改行为须提高 `launchHash` 中的 `version`。Agent 自行放宽权限即停该轮。
 - 取消等执行结算，`runId` 只取消本轮，恢复时显示本轮 ID。Codex 中断后仍核对命令。强停只清理父进程仍在时查明的后代，归属或结算不明时保留结果未知。子 Agent 请求不宽于会话模式，一轮后仍给人答，只单独停止宣告 `cancel` 的。MCP 审批只关联同轮唯一调用。
 - 探测只做 initialize（`loginStatus`、`programVersion` 另跑，`loginRequest` 不开会话），同一命令、环境与指纹，20 秒内结束并等进程停止；不发提示词，authMethods 不算未登录证据（`test/probe.test.ts`）。

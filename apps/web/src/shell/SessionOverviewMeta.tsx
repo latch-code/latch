@@ -36,7 +36,7 @@ import { PlanList, planProgress } from '../components/PlanCard.tsx'
 import { MiddleText } from '../components/ui.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { pendingEntries, todoProposals } from '../board/proposals.ts'
-import { harnessName, sessionHarness } from '../composerChoice.ts'
+import { harnessName, runningHarness, sessionHarness } from '../composerChoice.ts'
 import { permissionTip, permissionView } from '../composer/permission.ts'
 import { costClause, sessionTotals } from '../composer/sessionTotals.ts'
 import { shownToolTitle } from '../conversation/toolTitles.ts'
@@ -387,7 +387,8 @@ export function OverviewSessionSection({
   const created = parseTime(summary.createdAt)
   const model = rowModel(summary)
   const gateway = rowGateway(summary)
-  const harnessLabel = harness ? harnessName(harness) : undefined
+  const running = runningHarness(shell.catalog, summary) ?? harness
+  const harnessLabel = running ? harnessName(running) : undefined
   const perm = permissionView({
     harness,
     mode: summary.mode,

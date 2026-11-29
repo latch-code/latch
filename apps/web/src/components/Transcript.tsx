@@ -412,10 +412,13 @@ function failureStep(
   message: Message,
   onStep: FailureSteps | undefined,
   onContinue: (() => void) | undefined,
+  latest: boolean,
 ): { kind: string; label: string; run: () => void } | undefined {
   if (message.role !== 'system' || message.state !== 'failed') return undefined
   const kind = failureAction(message.errorCode)
   if (kind === 'none') return { kind, label: '', run: () => {} }
+  // A new native session goes on from the session as it is now: only the latest turn offers it.
+  if (kind === 'reseed' && !latest) return undefined
   if (kind === 'continue') return onContinue ? { kind, label: FAILURE_ACTION_LABEL.continue, run: onContinue } : undefined
   if (kind === 'retry' || !onStep?.has(kind)) return undefined
   return { kind, label: FAILURE_ACTION_LABEL[kind], run: () => onStep.take(kind) }
@@ -627,14 +630,15 @@ const TurnView = memo(function TurnView({
                   return <QuestionRow key={block.message.id} message={block.message} context={rowContext} />
                 // The run's end line says the same and offers the same 重试; the note is the record once a later turn replaces it.
                 if (runEnd && (block.message.state === 'failed' || block.message.interrupted)) return null
-                const action = failureStep(block.message, onFailureStep, onContinue)
+                // After a reseed the turn goes on with its 「账号改为 …」 line: the step is offered only while nothing followed.
+                const action = failureStep(block.message, onFailureStep, onContinue, latest && turn.replies.at(-1)?.id === block.message.id)
                 return (
                   <MessageRow
                     key={block.message.id}
                     message={block.message}
                     coarse={rowContext.coarse}
                     {...(speaker ? { voice: speaker.name } : {})}
-                    {...(onRetry && action?.kind !== 'none' ? { onRetry } : {})}
+                    {...(onRetry && action?.kind !== 'none' && action?.kind !== 'reseed' ? { onRetry } : {})}
                     {...(action && action.kind !== 'none' ? { action } : {})}
                   />
                 )

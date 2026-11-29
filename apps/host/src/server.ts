@@ -216,6 +216,7 @@ import {
   setLoginPrograms,
   validateAgentDefinition,
   isRetiredAdapterDefinition,
+  type AccountBindings,
   type CliStoreAccess,
 } from '@latch/harness-acp'
 import { AuditLog, type AuditActor, type StepupMethod } from './audit.ts'
@@ -272,7 +273,17 @@ import {
 import { GitClones, parseCloneUrl } from './git-clone.ts'
 import { foldersHash, newProject, planFolders, reorderFolders, type FolderRefusal, type ProjectPrimary } from './projects.ts'
 import { PolicyStore, isLowering, policyDiff, type Policy } from './policy.ts'
-import { resolveAccountDirectory } from './harness-account.ts'
+import {
+  checkSessionHistoryFolder,
+  defaultAccountFolder,
+  defaultSessionHome,
+  linkSessionHistory,
+  resolveAccountDirectory,
+  sharedSessionsLine,
+  sharesSessionHistory,
+  unlinkSessionHistory,
+  type SharedSessionsBinding,
+} from './harness-account.ts'
 import {
   accountHomeIntact,
   accountHomeName,
@@ -744,10 +755,30 @@ const configSchema = z.strictObject({
     .string()
     .regex(/^[A-Za-z0-9_-]{8,128}$/u)
     .optional(),
+  /** Another account of the session's preset (a definition ID) to run as, with `value` the model there. */
+  account: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]{1,64}$/u)
+    .optional(),
+  /** Start a new native session on the account with the Host's text record, rather than resuming it. */
+  reseed: z.literal(true).optional(),
 })
+/**
+ * What a config receipt is keyed by: the value, and for an account move the account (and `reseed`), so one request ID
+ * never stands for two different moves. Without an account it is the value, as receipts always were.
+ */
+const receiptValue = (input: { value: string; account?: string | undefined; reseed?: true | undefined }, account = input.account) =>
+  account === undefined && !input.reseed
+    ? input.value
+    : `${input.value}\u0000account\u0000${account ?? ''}${input.reseed ? '\u0000reseed' : ''}`
 const requestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
 /** 核对 names what the change asked for; the receipt holds only its hash. */
-const configCheckSchema = z.strictObject({ configId: configSchema.shape.configId, value: configSchema.shape.value })
+const configCheckSchema = z.strictObject({
+  configId: configSchema.shape.configId,
+  value: configSchema.shape.value,
+  account: configSchema.shape.account,
+  reseed: configSchema.shape.reseed,
+})
 const decisionSchema = z.strictObject({
   decision: z.enum(['allow', 'reject']),
   optionId: z.string().min(1).max(128).optional(),
@@ -854,6 +885,8 @@ const agentCreateSchema = z.object({
     .optional(),
   /** 「添加并登录」: the Host makes the account directory itself. The same key names the same directory on a retry. */
   managedAccount: z.string().uuid().optional(),
+  /** Required when adding a Codex or Claude account: whether it keeps the default account's session history. */
+  sessions: z.enum(['shared', 'separate']).optional(),
   command: z.string().trim().min(1).max(1024),
   args: z.array(argText).max(64).default([]),
   env: z.record(envName, envValue).optional(),
@@ -974,8 +1007,8 @@ export interface ServerOptions {
   providerId?: string
   /** Process-level default harness (`--harness`); it must start, and its plugin cannot be disabled. */
   harnessId?: string
-  /** Builds the plugin for an agent definition. Defaults to the ACP adapter. */
-  agentPlugin?: (agent: AgentRecord) => HarnessPlugin
+  /** Builds the plugin for an agent definition. Defaults to the ACP adapter; `accounts` is what it passes as `accounts`. */
+  agentPlugin?: (agent: AgentRecord, host: { accounts: AccountBindings }) => HarnessPlugin
   tls?: TlsListenerOptions
   native?: { host: string; port: number }
   /** HOME for the person's relay files (~/.latch/relays); `os.homedir()` when absent. Tests point it at a temporary folder. */
@@ -1545,6 +1578,7 @@ function agentSettings(agent: AgentRecord, removable = false): AgentSettings {
     name: agent.name,
     ...(agent.presetId ? { presetId: agent.presetId } : {}),
     ...(hasSeparateAccount(agent) ? { account: true } : {}),
+    ...(agent.sharedSessions ? { sharedSessions: true as const } : {}),
     ...(agent.accountHome && removable ? { accountDirectoryRemovable: true } : {}),
     command: agent.command,
     args: [...agent.args],
@@ -1576,7 +1610,7 @@ function requireDedicatedCursorRoute(agent: AgentRecord): void {
 }
 
 /** Hash of what an agent definition would run; values of env entries only as one digest. */
-function definitionHash(agent: Pick<AgentRecord, 'command' | 'args' | 'env' | 'presetId' | 'accountDirectory'>): string {
+function definitionHash(agent: Pick<AgentRecord, 'command' | 'args' | 'env' | 'presetId' | 'accountDirectory' | 'sharedSessions'>): string {
   return sha256Hex(
     canonicalJson({
       command: agent.command,
@@ -1585,8 +1619,30 @@ function definitionHash(agent: Pick<AgentRecord, 'command' | 'args' | 'env' | 'p
       envValues: sha256Hex(canonicalJson(agent.env)),
       presetId: agent.presetId,
       ...(agent.accountDirectory ? { accountDirectory: agent.accountDirectory } : {}),
+      ...(agent.sharedSessions ? { sharedSessions: agent.sharedSessions } : {}),
     }),
   )
+}
+
+/**
+ * The canonical home where a definition of a preset that switches accounts in a session keeps its sessions: the shared
+ * home it links to, its own directory, or the CLI's default as this Host's environment finds it. Undefined for others.
+ */
+function sessionStorePlace(agent: AgentRecord): string | undefined {
+  if (!selectProfile(agent).profile?.accountSwitch) return undefined
+  const fallback =
+    agent.presetId === 'codex'
+      ? process.env.CODEX_HOME || loginShellValues().CODEX_HOME || join(homedir(), '.codex')
+      : agent.presetId === 'claude-agent'
+        ? claudeConfigDir(homedir())
+        : undefined
+  const place = agent.sharedSessions?.home ?? agent.accountDirectory ?? fallback
+  if (!place) return undefined
+  try {
+    return realpathSync(place)
+  } catch {
+    return resolve(place)
+  }
 }
 
 function parseArguments(text: string | undefined): Record<string, unknown> | undefined {
@@ -1976,19 +2032,41 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         })()
       : undefined
-    const buildAgentPlugin =
-      options.agentPlugin
-      ?? ((agent: AgentRecord) =>
-        createAcpAgentPlugin(agent, {
-          log,
-          requireConfirmedCommand: true,
-          ...(options.cliStore ? { claudeStore: true } : {}),
-          ...(readCliQuota && confirmedDshPreset(agent) ? { readQuota: input => readCliQuota(agent.id, input) } : {}),
-          ...(readCliUsage && confirmedDshPreset(agent) ? { readTurnUsage: input => readCliUsage(agent.id, input) } : {}),
-          ...(options.cliStore ? { cliStore: { home: options.cliStore.home } } : {}),
-          ...(readGooseUsage && agent.presetId === 'goose' ? { readTurnUsage: input => readGooseUsage(agent.id, input) } : {}),
-          ...(options.cliStore && process.getuid ? { storeAccess: cliStoreAccess(options.cliStore, agent) } : {}),
-        }))
+    /**
+     * The accounts a session of `ownerId` may run as, as settings say now: enabled definitions of its preset, itself
+     * included. A turn that ran as another one has that account's driver read its limits again.
+     */
+    const accountBindings = (ownerId: string): AccountBindings => ({
+      binding: id => {
+        const agents = config.settings().agents
+        const owner = agents.find(agent => agent.id === ownerId)
+        const record = agents.find(agent => agent.id === id)
+        if (!owner?.presetId || !record?.enabled || record.presetId !== owner.presetId) return undefined
+        return {
+          id: record.id,
+          name: record.name,
+          presetId: record.presetId,
+          ...(record.accountDirectory !== undefined ? { accountDirectory: record.accountDirectory } : {}),
+          ...(record.sharedSessions ? { sharedSessions: structuredClone(record.sharedSessions) } : {}),
+        }
+      },
+      turnEnded: id => {
+        if (id !== ownerId) hub?.refreshHarnessQuota(id, { retry: false, before: async () => {} })
+      },
+    })
+    const buildAgentPlugin = (agent: AgentRecord): HarnessPlugin =>
+      options.agentPlugin?.(agent, { accounts: accountBindings(agent.id) })
+      ?? createAcpAgentPlugin(agent, {
+        accounts: accountBindings(agent.id),
+        log,
+        requireConfirmedCommand: true,
+        ...(options.cliStore ? { claudeStore: true } : {}),
+        ...(readCliQuota && confirmedDshPreset(agent) ? { readQuota: input => readCliQuota(agent.id, input) } : {}),
+        ...(readCliUsage && confirmedDshPreset(agent) ? { readTurnUsage: input => readCliUsage(agent.id, input) } : {}),
+        ...(options.cliStore ? { cliStore: { home: options.cliStore.home } } : {}),
+        ...(readGooseUsage && agent.presetId === 'goose' ? { readTurnUsage: input => readGooseUsage(agent.id, input) } : {}),
+        ...(options.cliStore && process.getuid ? { storeAccess: cliStoreAccess(options.cliStore, agent) } : {}),
+      })
     const egressExtra = [...(options.egressAllow ?? [])]
     const egressFetch = createEgressFetch({
       // An installed plugin's confirmed wiring allows its own services' loopback ports, only while it holds (plugin-wiring.ts).
@@ -5644,6 +5722,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           envNames: names,
           envHash: sha256Hex(canonicalJson(next.env)),
           ...(next.accountDirectory ? { directoryHash: sha256Hex(next.accountDirectory) } : {}),
+          ...(next.sharedSessions ? { sharedSessionsHash: sha256Hex(canonicalJson(next.sharedSessions)) } : {}),
           // Only a definition from a plugin's offer has its own login: everything else confirms exactly what it did.
           ...(next.login ? { loginArgs: next.login.args } : {}),
         },
@@ -5654,6 +5733,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           { label: '环境变量', value: names.length ? names.join('、') : '无' },
           { label: 'Harness', value: `${next.name}（${next.id}）` },
           ...(next.accountDirectory ? [{ label: '账号配置目录', value: next.accountDirectory }] : []),
+          ...(next.sharedSessions && sharesSessionHistory(next.presetId) ? [sharedSessionsLine(next.presetId)] : []),
           ...(next.login ? [{ label: '登录命令', value: [found, ...next.login.args].join(' ') }] : []),
         ],
       )
@@ -8387,8 +8467,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (!plugin && kindOf(driver) !== 'acp') return
               const agentId = sessionOwner(turn.sessionId)
               const projectId = turn.projectId ?? hub?.projectOf(turn.sessionId)
+              // A turn that ran as another account of the same preset counts as that account's.
+              const ran = turn.account !== undefined ? accountBindings(driver.id).binding(turn.account) : undefined
               const line = turnLine(turn, {
-                harness: driver.id,
+                harness: ran?.id ?? driver.id,
                 ...(agentId ? { agentId } : {}),
                 ...(projectId ? { projectId } : {}),
                 ...(plugin ? { via: 'plugin' as const } : {}),
@@ -10193,8 +10275,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             harness.capabilities.permission.enforcement === 'latch'
               ? BUILTIN_HELPER_CARD
               : AGENT_PRESETS.find(preset => preset.id === harness.capabilities.display.mark)?.helperCard
-          const { helperCard: _ignored, presetId: _driverPreset, account: _driverAccount, ...info } = harness
+          const {
+            helperCard: _ignored,
+            presetId: _driverPreset,
+            account: _driverAccount,
+            sessionStore: _driverStore,
+            sharedSessions: _driverShared,
+            ...info
+          } = harness
           const agent = config.settings().agents.find(item => item.id === harness.id)
+          const store = agent && sessionStorePlace(agent)
           const path = agent?.confirmedCommand
           const found = isAdmin && agent ? resolveCommand(agent.command) : undefined
           const outdated = isAdmin && agent && harness.statusReason === 'outdated' ? outdatedCommand(agent, found) : undefined
@@ -10206,6 +10296,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...info,
             ...(agent?.presetId ? { presetId: agent.presetId } : harness.offer ? { presetId: harness.offer.presetId } : {}),
             ...(agent && hasSeparateAccount(agent) ? { account: true as const } : {}),
+            ...(agent?.sharedSessions ? { sharedSessions: true as const } : {}),
+            // Keyed like `bound.id`: two definitions compare equal, and the digest says nothing of the path.
+            ...(store
+              ? { sessionStore: createHmac('sha256', boundKey).update('session-store\0').update(store).digest('hex').slice(0, 16) }
+              : {}),
             ...(reported ? { attachmentsReported: reported } : {}),
             ...(card ? { helperCard: card } : {}),
             ...(path
@@ -13438,8 +13533,77 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw error
           }
         }
+        /**
+         * Another account of the session's preset, or a new native session on the one it runs as (`reseed`): the Host
+         * checks the target as one a session could start on, says whether the two share a session store, and builds the
+         * text record when the agent's own session cannot go along.
+         */
+        const moveAccount = async (before: (context?: ConfigBegin) => Promise<void>) => {
+          const detail = await hub!.detail(id)
+          const option = detail.config?.find(row => row.id === input.configId)
+          if (option?.category !== 'model') throw new AppError(404, 'config-not-found', '该会话没有这个设置项。')
+          const ownerId = detail.summary.harnessId
+          const agents = config.settings().agents
+          const ownerRecord = agents.find(agent => agent.id === ownerId)
+          if (!hub!.info(ownerId)?.capabilities.models.accountSwitch || !ownerRecord?.presetId)
+            throw new AppError(409, 'account-switch-unsupported', '这个会话不能换账号，新开一个会话。')
+          if (parseModelChoice(input.value)?.kind === 'service')
+            throw new AppError(400, 'config-value-invalid', '换账号时只能选这个账号自己的模型。')
+          const fromId = detail.summary.account ?? ownerId
+          const toId = input.account ?? fromId
+          const target = agents.find(agent => agent.id === toId)
+          if (!target || target.presetId !== ownerRecord.presetId)
+            throw new AppError(400, 'account-invalid', '只能换到同一个 Harness 的其他账号。')
+          if (!target.enabled || hub!.info(toId)?.status !== 'ready')
+            throw new AppError(409, 'harness-account-unavailable', `${target.name} 现在不可用，请换一个账号。`)
+          // The model is the target account's own: checked against its list when that account has reported one.
+          const picked = parseModelChoice(input.value)
+          const wanted = picked?.kind === 'own' ? picked.value : input.value
+          const targetModels = toId !== fromId ? hub!.info(toId)?.catalogue?.options.find(item => item.category === 'model') : undefined
+          if (wanted && targetModels && !targetModels.options.some(item => item.value === wanted))
+            throw new AppError(400, 'config-value-invalid', `${target.name} 没有这个模型。`)
+          const fromRecord = agents.find(agent => agent.id === fromId)
+          const fromStore = fromRecord && sessionStorePlace(fromRecord)
+          const sameStore = !input.reseed && fromStore !== undefined && fromStore === sessionStorePlace(target)
+          const last = detail.messages.at(-1)
+          const fromName = fromRecord?.name ?? hub!.info(fromId)?.capabilities.display.label ?? ownerRecord.name
+          const seed =
+            sameStore || !last
+              ? undefined
+              : forkSeed(detail, last.id, (_title, turn) => `以下是这个会话在 ${fromName} 上到第 ${turn} 轮为止的记录`)
+          const seq = await audited({
+            action: 'session.account.changed',
+            actor: actorOf(caller),
+            target: id,
+            stepup: 'none',
+            detail: { sessionId: id, from: fromId, to: toId, sameStore },
+          })
+          try {
+            // The value before, as the receipt keys it: 核对 then tells a move that did not happen from one that did.
+            await before({ ...(input.reseed ? {} : { prior: receiptValue({ value: option.currentValue }, fromId) }), auditSeq: seq })
+            stillAllowed()
+            await hub!.setConfig(id, input.configId, input.value, {
+              authorize: authority,
+              account: {
+                id: toId,
+                sameStore,
+                ...(seed ? { seed: seed.text, ...(seed.outside ? { seedOutside: true as const } : {}) } : {}),
+                ...(input.reseed ? { reseed: true as const } : {}),
+              },
+            })
+            authority()
+            const actual = await hub!.detail(id)
+            authority()
+            if ((actual.summary.account ?? actual.summary.harnessId) !== toId)
+              throw new AppError(503, 'config-outcome-unknown', 'Agent 尚未确认换到所选账号，请查询原请求。')
+          } catch (error) {
+            auditFailed(seq, caller)
+            throw error
+          }
+        }
         const execute = async (before: (context?: ConfigBegin) => Promise<void>) => {
           await authorize()
+          if (input.account !== undefined || input.reseed) return moveAccount(before)
           const choice = parseModelChoice(input.value)
           if (choice) return moveRoute(choice, before)
           const change = await hub!.classifyConfigChange(id, input.configId, input.value)
@@ -13493,7 +13657,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         if (input.requestId)
-          await configRequests.apply(id, { deviceId: caller.device.id, authorize }, { ...input, requestId: input.requestId }, execute)
+          await configRequests.apply(
+            id,
+            { deviceId: caller.device.id, authorize },
+            { requestId: input.requestId, configId: input.configId, value: receiptValue(input) },
+            execute,
+          )
         else await execute(authorize)
         await authorize()
         json(res, { accepted: true })
@@ -14051,6 +14220,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (recheck) for (const preset of AGENT_PRESETS) add(presetRoute(preset.id))
           await harnessUpdates.settle(sources, UPDATE_WAIT_MS)
         }
+        // The account's directory goes only to this Mac's own page, where the person signs in with the CLI itself. The
+        // default login's folder goes there too, as the Host's environment (or the definition's own) sets it.
+        const here = isLocalListener(caller.connection.listener)
+        const inherited =
+          (env: Readonly<Record<string, string>> = {}) =>
+          (name: string) =>
+            env[name] || process.env[name] || loginShellValues()[name]
+        const defaultFolder = (presetId: string | undefined, env?: Readonly<Record<string, string>>) => {
+          const folder = here && presetId ? defaultAccountFolder(presetId, home, inherited(env)) : undefined
+          return folder ? { accountPath: folder } : {}
+        }
         // A preset is added as a draft would save it: its adapter, when only that can run here.
         const presets: AgentPresetSettings[] = AGENT_PRESETS.map(preset => ({
           ...preset,
@@ -14060,6 +14240,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ? { command: route.command, args: [...route.args], description: preset.fallback.description }
               : {}
           })(),
+          ...defaultFolder(preset.id),
           detected: withUpdate(presetRoute(preset.id), withVersion(preset, (options.detectPreset ?? detectPresetCommands)(preset))),
         }))
         const removable = await accountHomesRemovable(caller)
@@ -14070,6 +14251,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return {
             ...settings,
             ...(settings.offer && pluginName ? { offer: { ...settings.offer, pluginName } } : {}),
+            ...(here && agent.accountDirectory
+              ? { accountPath: agent.accountDirectory }
+              : agent.accountDirectory === undefined && !hasSeparateAccount(agent)
+                ? defaultFolder(agent.presetId, agent.env)
+                : {}),
             detected: withUpdate(agent, settings.detected),
           }
         })
@@ -14083,8 +14269,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireLocal(caller)
         const managedDirectory = async (presetId: string | undefined, requestKey: string) => {
           const preset = AGENT_PRESETS.find(item => item.id === presetId)
-          // Only where Latch can then run the program's own login in that directory; elsewhere the person binds one they set up.
-          if (!preset?.login || preset.id === 'antigravity' || !harnessAccountDirectories(preset.id))
+          // Where Latch can then run the program's own login in that directory, and Claude, whose login the person runs
+          // there with the official CLI; elsewhere the person binds one they set up.
+          if (
+            (!preset?.login && preset?.id !== 'claude-agent')
+            || !preset
+            || preset.id === 'antigravity'
+            || !harnessAccountDirectories(preset.id)
+          )
             throw new AppError(400, 'agent-account-unsupported', '这个 Harness 的账号需要选择已登录的配置目录')
           const path = await accountHomePath(accountHomeBase, accountHomeName(boundKey, preset.id, requestKey))
           const settings = config.settings()
@@ -14120,6 +14312,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // A directory Latch makes itself: named by the request alone and shown in the confirmation, made only after it.
         const managed = input.managedAccount ? await managedDirectory(input.presetId, input.managedAccount) : undefined
         const directory = managed ?? (input.accountDirectory && (await resolveDirectory(input.accountDirectory)))
+        // Adding a Codex or Claude account: the person says whether it shares the default account's sessions; nothing is
+        // assumed for them. Any other definition has no such choice.
+        const historyPreset = sharesSessionHistory(input.presetId) && directory ? input.presetId : undefined
+        if (historyPreset && !input.sessions)
+          throw new AppError(400, 'agent-account-sessions', '请选择与默认账号共用会话记录，或完全独立。')
+        if (!historyPreset && input.sessions) throw new AppError(400, 'agent-account-sessions', '这个 Harness 不能选择共用会话记录。')
+        // Fixed when bound: the default home as this Host finds it now, never followed again if the environment changes.
+        const sharedHome = async (): Promise<SharedSessionsBinding | undefined> =>
+          historyPreset && input.sessions === 'shared'
+            ? defaultSessionHome(historyPreset, home, name => process.env[name] || loginShellValues()[name])
+            : undefined
+        let shared = await sharedHome()
+        // An existing folder keeps what it already has: its history must already be the default's links, or none of it.
+        const checkHistoryFolder = async (path: string) => {
+          if (managed || !historyPreset) return
+          const inherited = (name: string) => process.env[name] || loginShellValues()[name]
+          const defaultHome = shared ?? (await defaultSessionHome(historyPreset, home, inherited).catch(() => undefined))
+          await checkSessionHistoryFolder(path, historyPreset, shared, defaultHome).finally(() => recheck(caller, 'admin'))
+        }
+        if (directory) await checkHistoryFolder(directory)
         const agents = config.settings().agents
         const taken = [
           STANDARD,
@@ -14144,6 +14356,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           name: input.name,
           ...(input.presetId ? { presetId: input.presetId } : {}),
           ...(directory ? { accountDirectory: directory } : {}),
+          ...(shared ? { sharedSessions: { home: shared.home, ...(shared.sqliteHome ? { sqliteHome: shared.sqliteHome } : {}) } } : {}),
           command: input.command,
           args: input.args,
           env: { ...input.env },
@@ -14194,6 +14407,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (canonicalJson(latest.offer.login ?? null) !== canonicalJson(next.login ?? null))
               throw new AppError(409, 'agent-offer-changed', '插件提供的 Harness 已改变，请重新打开 设置 › Harness 再试。')
           }
+          const sharedNow = await sharedHome()
+          if (canonicalJson(sharedNow ?? null) !== canonicalJson(shared ?? null))
+            throw new AppError(409, 'agent-account-shared-changed', '默认账号的配置目录已变更，请重新添加。')
+          shared = sharedNow
+          if (directory) await checkHistoryFolder(directory)
           if (managed) {
             next.accountHome = await createAccountHome(managed)
             recheck(caller, 'admin')
@@ -14213,16 +14431,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               actor: actorOf(caller),
               target: id,
               stepup,
-              detail: { agentId: id, definitionHash: hash, created: true },
+              detail: {
+                agentId: id,
+                definitionHash: hash,
+                created: true,
+                ...(historyPreset ? { sharedSessions: input.sessions === 'shared' } : {}),
+              },
             })
           })().catch(async error => {
             await discardManaged()
             throw error
           })
+          // The links into the default home are made after the audit line, and removed again if nothing is saved.
+          let links: string[] = []
           try {
             if (directory) protectAccountDirectory(directory)
+            if (shared && directory) {
+              recheck(caller, 'admin')
+              links = await linkSessionHistory(directory, shared)
+            }
             await saveAgent(caller, next, true)
           } catch (error) {
+            await unlinkSessionHistory(links)
             if (directory && !config.accountDirectories().includes(directory)) {
               for (const paths of [guardedPaths, outsidePaths.excluded]) {
                 const index = paths.indexOf(directory)
@@ -15395,8 +15625,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const checked = await configRequests.check(
           id,
           { deviceId: caller.device.id, authorize },
-          { requestId: configCheck[2]!, configId: body.configId, value: body.value },
-          () => hub!.readConfig(id, body.configId, body.value),
+          { requestId: configCheck[2]!, configId: body.configId, value: receiptValue(body) },
+          async () => {
+            const reading = await hub!.readConfig(id, body.configId, body.value)
+            if (body.account === undefined && !body.reseed) return reading
+            if (reading.kind !== 'read') return reading
+            // An account move is the model with the account it runs as.
+            const summary = (await hub!.detail(id)).summary
+            const running = summary.account ?? summary.harnessId
+            // A new native session reads the same as the old one: only the agent's own record could tell them apart.
+            if (body.reseed) return { kind: 'unread' as const }
+            return {
+              kind: 'read' as const,
+              currentValue: receiptValue({ value: reading.currentValue }, running),
+              asked: reading.asked && running === body.account,
+            }
+          },
         )
         // Every reading that settles a change is on record, linked to the change's own entry, so an entry that said the
         // change failed (\`action.failed\` after an unknown outcome) is followed by what it became.

@@ -980,6 +980,8 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 
 **远程页面能做的事。** 凭据、登记、配对链接、睡眠与停止报告、更新、会话文件与添加文件夹的路由在远程来源上一律 403 `shell-managed`。
 
+本机设置里的 `latchShell.harnessAccounts.chooseConfigDirectory()` 由前台主窗口顶层页在用户操作时调用。主进程核对本机管理权限，用系统窗口选择一个账号配置目录，将选中的路径返回给原页面填表。绑定账号另走 Host 已有的本机确认流程。选择目录不会创建项目或授予项目访问权。
+
 - 远程页面的 `latchShell` 只有 `{ kind: 'electron', remote: true, devMode, platform, computers, spaces, settings, about?, lights? }`。`computers` 提供只读列表、当前页选中状态、切换、显式打开或开始及相应订阅。已登记工作台的顶层页可通过 `about.setAppearance` 上报本窗口的浅深色和四个不透明颜色。主进程只将它们用于该窗口打开的「关于 Latch」。那台 Host 判定 `access.local` 为 false。
 - 这台 Mac 的页面另有 `add`、`cancelAdd`、`remove`、`trustCertificate`。`switchTo`、`open`、`start`、`add`、`remove` 与 `trustCertificate` 只接受该页面一秒内的真实点按或按键；同一台电脑同时多次 `open` 只开一个窗口。
 - 电脑列表向页面提供电脑名、状态、上次在线、版本与 Host 宣布的停止原因；待办可显示本人明确委托的远端回执。
@@ -1139,7 +1141,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `GET /model-service-offers` | `admin` | 插件提供的本机模型服务、此刻的状态与地址、已添加的服务；从提供添加（`POST /providers` 的 `offer`）只在本机 |
 | `GET`/`POST /providers/additions/:requestId` | 本机 `admin` | 新增服务的回执与核对（见「Host 的生命周期」） |
 | `POST /providers/:id/models`、`POST /provider-checks` | `admin` | 经出站策略获取模型列表、检测连接；用已保存的密钥时只发往已确认的地址 |
-| `GET`/`POST /agents`、`PUT`/`DELETE /agents/:id` | `admin`；新增与改命令、参数、变量要本机与本机确认 | ACP Agent 定义；额外账号仅在创建时绑定配置目录并确认，设备只收到账号标记；环境变量只返回名称。同一配置目录与预设已绑定时，本机创建请求的 409 带 `agentId`，供核对读取不到的保存结果 |
+| `GET`/`POST /agents`、`PUT`/`DELETE /agents/:id` | `admin`；新增与改命令、参数、变量要本机与本机确认 | ACP Agent 定义；额外账号仅在创建时绑定配置目录并确认，设备只收到账号标记；环境变量只返回名称。同一配置目录与预设已绑定时，本机创建请求的 409 带 `agentId`，供核对读取不到的保存结果。添加 Codex 或 Claude Agent 账号时 `sessions` 必填（`shared` / `separate`）；`managedAccount` 由 Host 新建目录，`DELETE /agents/:id?directory=remove` 一并删除它（[HARNESSES](./HARNESSES.md#同一个-harness-的多个账号)） |
 | `POST /agents/:id/probe` | `admin` 与 `run` | 检测一个 Agent 定义 |
 | `POST /agents/:id/commands` | `view` | 读取 Harness 的命令目录 |
 | `GET /extensions` | `admin` | 每个外部 Harness 最新一份普通会话报告的命令、技能与可用的插件短名（[HARNESSES.md](./HARNESSES.md#扩展)） |
@@ -1321,6 +1323,7 @@ Host 通过 `catalog.features.search` 与 `sessionBatch` 声明支持。
 - Driver 说是所选值记 `applied`；会话空闲且读到修改之前的值（回执另存它的哈希 `priorHash`）记 `failed`。
 - 读到第三个值、忙或读不到保持 `unknown`，并回答原因（`running`、`subagents`、`neither`、`unread`）。
 - 结算时写审计 `task.config.checked`（字段与目标值的哈希、结果，`refSeq` 指向这次修改自己的审计条目）。
+- 换账号（请求体带 `account`，或带 `reseed` 重新开始）的回执连同账号计入内容；核对读到的是模型与执行账号，执行账号是目标才记 `applied`。`reseed` 读不出新旧原生会话的区别，核对保持 `unknown`。
 
 **存储与上限。** Host 在 `sessions-meta.json` 保存设备、编号、请求体 SHA-256、时间与状态，不保存配置的值或字段名。
 

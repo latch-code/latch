@@ -6,6 +6,7 @@ import { MarkTile } from '../components/BrandTile.tsx'
 import { Menu, rowOf, type MenuSection } from '../components/overlays.tsx'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
+import { runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { projectOf } from '../sessions.ts'
@@ -70,7 +71,7 @@ function Row({
   const state = task.archived
     ? { tone: 'neutral' as const, words: COPY.archived }
     : cardState(task, { connected, now, stopping, sharedFolder: false })
-  const harness = shell.catalog?.harnesses.find(item => item.id === task.harnessId)
+  const harness = runningHarness(shell.catalog, task)
   const project = projectOf(task, shell.catalog?.workspaces ?? [])
   const title = escapeSecurityText(task.title || BOARD_CARD_COPY.untitled)
   return (

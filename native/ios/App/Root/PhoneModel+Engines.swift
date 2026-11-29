@@ -30,6 +30,10 @@ extension PhoneModel {
               lease.valid, verifiedUntil != nil else { return nil }
         return value["catalogue"] == .null ? nil : value["catalogue"]
     }
+    /** The account a session runs as (`summary.account`), which names it and its limits; the owner when not moved. */
+    func runningEngine(_ summary: NativeJSON) -> String? {
+        PhoneSessionAccounts.running(summary, harnesses: snapshot["catalog"]["harnesses"].array)
+    }
     func engineInfo(_ harnessId: String?) -> NativeJSON {
         snapshot["catalog"]["harnesses"].array.first { $0["id"].string == harnessId } ?? .null
     }

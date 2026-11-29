@@ -485,7 +485,7 @@ struct InboxRow: View {
         let status = status, unread = !selected && model.unread(task), mark = PhoneSessions.mark(status, unread: unread)
         let title = PhoneConversation.visible(task["title"].string ?? "会话")
         HStack(alignment: .top, spacing: 10) {
-            RowMarkTile(mark: model.engineMark(task["harnessId"].string), state: mark).padding(.top, 2)
+            RowMarkTile(mark: model.engineMark(model.runningEngine(task)), state: mark).padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title).font(.body.weight(selected ? .semibold : (mark != nil && mark != .running) || unread ? .medium : .regular))
@@ -494,7 +494,7 @@ struct InboxRow: View {
                     Spacer(minLength: 4)
                     RowTrailing(task: task, status: status).layoutPriority(1)
                 }
-                RowSecondLine(task: task, status: status, meta: ([model.engineName(task["harnessId"].string)] + [PhoneSessions.rowMeta(task, project: project)].compactMap { $0 }).joined(separator: " · "),
+                RowSecondLine(task: task, status: status, meta: ([model.engineName(model.runningEngine(task))] + [PhoneSessions.rowMeta(task, project: project)].compactMap { $0 }).joined(separator: " · "),
                     awaitingReturn: task["id"].string.map { PhoneHandoffs.awaiting(model.snapshot).contains($0) } ?? false)
                 if let id = task["id"].string, let label = model.reviewShortcuts[id] {
                     Button { model.openReview(id) } label: {

@@ -51,7 +51,13 @@ const {
   whenLoaded,
 } = require('./computers.cjs')
 const { createWorkDelegationHandler } = require('./work-delegations.cjs')
-const { createFolderActions, isTrustedSender } = require('./folders.cjs')
+const {
+  canManageHarnessAccounts,
+  createFolderActions,
+  createHarnessAccountDirectoryPicker,
+  HARNESS_ACCOUNT_DIRECTORY_CHANNEL,
+  isTrustedSender,
+} = require('./folders.cjs')
 const {
   createNotifications,
   readPreferences: readNotificationPreferences,
@@ -754,6 +760,20 @@ function handleFolders(proxy, store) {
   ipcMain.handle('latch:folders:clone', (event, input) => (trusted(event) ? actions.cloneRepository(input) : refusedFolders))
   ipcMain.handle('latch:folders:export', (event, input) => (trusted(event) ? actions.exportData(input) : refusedFolders))
   ipcMain.handle('latch:folders:export-agent', (event, input) => (trusted(event) ? actions.exportAgentFolder(input) : refusedFolders))
+  const windowFor = event =>
+    mainWindow && !mainWindow.isDestroyed() && trusted(event) && event.senderFrame === event.sender.mainFrame ? mainWindow : undefined
+  const takeGesture = event => gestures.get(event.sender)?.take() === true
+  ipcMain.handle(
+    HARNESS_ACCOUNT_DIRECTORY_CHANNEL,
+    createHarnessAccountDirectoryPicker({
+      windowFor,
+      takeGesture,
+      canManage: () => canManageHarnessAccounts(proxy),
+      pick: (window, options) => dialog.showOpenDialog(window, options),
+      home: () => app.getPath('home'),
+      gate: dialogGate,
+    }),
+  )
 }
 
 /** One request to the Host over host.sock without a credential, as the command line makes it; resolves with the status. */

@@ -235,6 +235,13 @@ export interface SetConfigOptions {
   route?: ModelRoute
   /** With `route`: the service's name as the Host's settings give it, for the session's record of the move. */
   routeName?: string
+  /**
+   * Set by the Host only: the session moves to the account `id` (a definition of the same preset, or the owner), with the
+   * model value given. `sameStore`: both keep sessions in one store, so the agent's session resumes there. Otherwise, or
+   * with `reseed`, the agent opens a new session as that account and `seed` (the Host's text record) goes before the
+   * next message. `seedOutside`: the record carries what a tool returned.
+   */
+  account?: { id: string; sameStore: boolean; seed?: string; seedOutside?: true; reseed?: true }
 }
 
 /**

@@ -225,6 +225,8 @@ export const SESSION_ACTIONS = {
     providerId: opaqueId.optional(),
     routeHash: hex64.optional(),
   }),
+  /** The session moves to another account of its preset (`from`, `to`: definition IDs); `sameStore` resumes it there. */
+  'session.account.changed': z.strictObject({ sessionId: opaqueId, from: opaqueId, to: opaqueId, sameStore: z.boolean() }),
   /** 核对 settled a config change whose outcome was unknown; \`refSeq\` is the change's own entry. */
   'task.config.checked': z.strictObject({
     sessionId: opaqueId,

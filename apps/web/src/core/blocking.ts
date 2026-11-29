@@ -77,7 +77,12 @@ export function shownTitle(title: string): string {
  * (left out on an older Host or for a harness it no longer lists), and whether it waits for the person rather than runs.
  */
 export function namedSession(task: BlockingTask, snapshot: Pick<AppSnapshot, 'catalog' | 'tasks'> | null): NamedSession {
-  const name = snapshot?.catalog?.harnesses.find(harness => harness.id === task.harnessId)?.capabilities.display.label
+  // Named by the account it runs as, once it moved to another one (`TaskSummary.account`).
+  const running = snapshot?.tasks.find(item => item.id === task.id)?.account ?? task.harnessId
+  const name = (
+    snapshot?.catalog?.harnesses.find(harness => harness.id === running)
+    ?? snapshot?.catalog?.harnesses.find(harness => harness.id === task.harnessId)
+  )?.capabilities.display.label
   const agent = name ? escapeSecurityText(name) : ''
   const waiting = snapshot?.tasks.find(item => item.id === task.id)?.status === 'waiting-approval'
   return { title: shownTitle(task.title), ...(agent ? { agent } : {}), ...(waiting ? { waiting } : {}) }

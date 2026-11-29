@@ -133,6 +133,7 @@ export const codexProfile: HarnessProfile = {
   // (`codex-policy.ts`).
   version: 8,
   wire: 'codex',
+  accountSwitch: true,
   permission: {
     approvals: 'prompts',
     defaultEnv: {},

@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, realpath, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { startTestHost } from './helpers/host.ts'
 
@@ -39,6 +40,11 @@ interface Gate {
   leave(): void
 }
 type HostRequest = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: unknown }>
+type PickerEvent = {
+  sender: object
+  senderFrame: { url: string; detached: boolean; parent: object | null } | null
+}
+type PickerWindow = { isFocused(): boolean }
 interface ActionOptions {
   request: HostRequest
   sign(body: Record<string, unknown>): string
@@ -54,6 +60,7 @@ interface ActionOptions {
 
 interface FoldersModule {
   FOLDER_LIMIT: number
+  HARNESS_ACCOUNT_DIRECTORY_CHANNEL: string
   REVEAL_INTERVAL_MS: number
   isTrustedSender(event: unknown, mainContents: unknown): boolean
   parsePickInput(input: unknown): { projectId: string | null; replaceFolderId: string | null } | undefined
@@ -64,10 +71,20 @@ interface FoldersModule {
   dropDialog(input: { paths: string[]; project?: { name?: string } }): DialogOptions
   saveSessionDialog(input: { path: string; title?: string }): DialogOptions
   createFolderActions(options: ActionOptions): FolderActions
+  canManageHarnessAccounts(proxy: { handle(request: Request, options?: { shell: boolean }): Promise<Response> }): Promise<boolean>
+  createHarnessAccountDirectoryPicker(options: {
+    windowFor(event: PickerEvent): PickerWindow | undefined
+    takeGesture(event: PickerEvent): boolean
+    canManage(): Promise<boolean>
+    pick(window: PickerWindow, options: DialogOptions): Promise<{ canceled: boolean; filePaths: string[] }>
+    home(): string
+    gate: Gate
+  }): (event: PickerEvent, ...args: unknown[]) => Promise<string | undefined>
 }
 const folders = require('../src/folders.cjs') as FoldersModule
-const { createDialogGate, createExternalOpener, createShellProxy } = require('../src/proxy.cjs') as {
+const { createDialogGate, createExternalGesture, createExternalOpener, createShellProxy } = require('../src/proxy.cjs') as {
   createDialogGate(): Gate
+  createExternalGesture(): { mouse(input: { type: string; button: string }): void; take(): boolean }
   createExternalOpener(options: {
     confirm(options: DialogOptions): Promise<{ response: number }>
     open(url: string): Promise<unknown>
@@ -330,6 +347,147 @@ describe('desktop shell folders: what main accepts', () => {
       noLink: true,
     })
     expect(folders.saveSessionDialog({ path: '/x', title: 'a\u202eb' }).message).toBe('把这个会话的文件夹存为项目？')
+  })
+})
+
+describe('the Harness account directory picker', () => {
+  const accountPath = '/Users/me/.harness/second-account'
+
+  function picker() {
+    const event: PickerEvent = {
+      sender: { id: 1 },
+      senderFrame: { url: 'latch://app/link/', detached: false, parent: null },
+    }
+    const window = { isFocused: vi.fn(() => true) }
+    const gate = createDialogGate()
+    const gesture = createExternalGesture()
+    const canManage = vi.fn(async () => true)
+    const pick = vi.fn(async (_window: PickerWindow, _options: DialogOptions) => ({ canceled: false, filePaths: [accountPath] }))
+    const choose = folders.createHarnessAccountDirectoryPicker({
+      windowFor: request => (folders.isTrustedSender(request, event.sender) ? window : undefined),
+      takeGesture: gesture.take,
+      canManage,
+      pick,
+      home: () => '/Users/me',
+      gate,
+    })
+    const press = () => gesture.mouse({ type: 'mouseUp', button: 'left' })
+    return { choose, event, window, gate, canManage, pick, press }
+  }
+
+  it('accepts one real press and returns one folder to the local page after checking its permission again', async () => {
+    const { choose, event, window, canManage, pick, press } = picker()
+    expect(await choose(event)).toBeUndefined()
+    expect(canManage).not.toHaveBeenCalled()
+    press()
+    expect(await choose(event)).toBe(accountPath)
+    expect(pick).toHaveBeenCalledExactlyOnceWith(window, {
+      title: expect.any(String),
+      defaultPath: '/Users/me',
+      properties: ['openDirectory', 'createDirectory', 'showHiddenFiles'],
+    })
+    expect(canManage).toHaveBeenCalledTimes(2)
+    expect(await choose(event)).toBeUndefined()
+  })
+
+  it('refuses a subframe, another page, a renderer-supplied argument, a hidden window and a device without admin', async () => {
+    const { choose, event, window, canManage, pick, press } = picker()
+    const frame = event.senderFrame!
+    press()
+    expect(await choose({ ...event, senderFrame: { ...frame, parent: {} } })).toBeUndefined()
+    expect(await choose({ ...event, senderFrame: { ...frame, url: `latch://h-${'a'.repeat(52)}/link/` } })).toBeUndefined()
+    expect(await choose(event, accountPath)).toBeUndefined()
+    window.isFocused.mockReturnValueOnce(false)
+    expect(await choose(event)).toBeUndefined()
+    expect(canManage).not.toHaveBeenCalled()
+    canManage.mockResolvedValueOnce(false)
+    expect(await choose(event)).toBeUndefined()
+    expect(canManage).toHaveBeenCalledTimes(1)
+    expect(pick).not.toHaveBeenCalled()
+  })
+
+  it('shares the dialog gate and releases it on cancellation or failure', async () => {
+    const { choose, event, gate, pick, press } = picker()
+    expect(gate.enter()).toBe(true)
+    press()
+    expect(await choose(event)).toBeUndefined()
+    gate.leave()
+    pick.mockResolvedValueOnce({ canceled: true, filePaths: [accountPath] })
+    expect(await choose(event)).toBeUndefined()
+    press()
+    pick.mockRejectedValueOnce(new Error('picker closed'))
+    expect(await choose(event)).toBeUndefined()
+    press()
+    expect(await choose(event)).toBe(accountPath)
+  })
+
+  it('drops results when the asking frame or permission has changed', async () => {
+    const { choose, event, canManage, pick, press } = picker()
+    const frame = event.senderFrame
+    pick.mockImplementationOnce(async () => {
+      event.senderFrame = null
+      return { canceled: false, filePaths: [accountPath] }
+    })
+    press()
+    expect(await choose(event)).toBeUndefined()
+    expect(canManage).toHaveBeenCalledTimes(1)
+    event.senderFrame = frame
+    canManage.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    press()
+    expect(await choose(event)).toBeUndefined()
+  })
+
+  it('checks the local Host using the shell device and refuses no enrollment, loss of admin and revocation', async () => {
+    const testHost = await startTestHost()
+    cleanups.push(() => testHost.close())
+    const { host } = testHost
+    let current: { deviceId: string; credential: string } | undefined
+    const proxy = createShellProxy({
+      hostId: host.hostId,
+      resolveSocket: async () => host.socketPath,
+      store: {
+        current: () => current,
+        clear: () => {
+          current = undefined
+        },
+      },
+    })
+    expect(await folders.canManageHarnessAccounts(proxy)).toBe(false)
+    const admin = await testHost.enroll({ listener: 'unix' })
+    current = { deviceId: admin.id, credential: admin.credential }
+    expect(await folders.canManageHarnessAccounts(proxy)).toBe(true)
+    await host.security.devices.setScopes(admin.id, { scopes: ['view'] }, { listener: 'unix' }, 'none')
+    expect(await folders.canManageHarnessAccounts(proxy)).toBe(false)
+    await host.security.devices.setScopes(admin.id, { scopes: ['view', 'admin'] }, { listener: 'unix' }, 'lpc-local')
+    expect(await folders.canManageHarnessAccounts(proxy)).toBe(true)
+    const revoked = await testHost.raw('unix', `api/devices/${admin.id}`, { method: 'DELETE' })
+    expect(revoked.status).toBe(200)
+    expect(await folders.canManageHarnessAccounts(proxy)).toBe(false)
+  })
+
+  it('exposes a no-input IPC to the local workbench’s main frame only', async () => {
+    type Bridge = { harnessAccounts?: { chooseConfigDirectory(...args: unknown[]): Promise<string | undefined> } }
+    const source = await readFile('apps/desktop/src/preload.cjs', 'utf8')
+    const invoke = vi.fn(async () => accountPath)
+    const load = (href: string, isMainFrame: boolean) => {
+      let shell: Bridge | undefined
+      runInNewContext(source, {
+        process: { platform: 'darwin', isMainFrame, argv: [] },
+        location: { href },
+        URL,
+        require: () => ({
+          contextBridge: { exposeInMainWorld: (_name: string, value: Bridge) => (shell = value) },
+          ipcRenderer: { invoke, on: vi.fn() },
+        }),
+      })
+      return shell
+    }
+    const local = load('latch://app/link/', true)
+    expect(await local?.harnessAccounts?.chooseConfigDirectory({ path: '/should-not-send' })).toBe(accountPath)
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(folders.HARNESS_ACCOUNT_DIRECTORY_CHANNEL)
+    expect(load('latch://app/link/', false)).not.toHaveProperty('harnessAccounts')
+    expect(load('latch://app/about', true)).not.toHaveProperty('harnessAccounts')
+    expect(load(`latch://h-${'a'.repeat(52)}/link/`, true)).not.toHaveProperty('harnessAccounts')
   })
 })
 

@@ -283,13 +283,35 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
 
       const accountDirectory = join(root, 'work-account')
       await mkdir(accountDirectory)
+      // The Electron IPC is real; only the system panel's answer is replaced.
+      await app.evaluate(({ BrowserWindow, dialog }, chosen) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [chosen] })
+        BrowserWindow.prototype.isFocused = () => true
+      }, accountDirectory)
       await settings.getByRole('button', { name: '添加账号…', exact: true }).filter({ visible: true }).click()
       const add = page.getByRole('dialog', { name: '添加 Codex 账号', exact: true })
       await add.getByLabel('账号名称', { exact: true }).fill('工作')
       expect(await add.locator('.ui-dialog-surface').evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
+      // Nothing is chosen for the person: adding waits for 共用会话记录 or 完全独立.
+      expect(await add.getByRole('button', { name: '添加并登录', exact: true }).isDisabled()).toBe(true)
+      await add.getByRole('radio', { name: '完全独立', exact: true }).click()
+      expect(await add.getByRole('button', { name: '添加并登录', exact: true }).isDisabled()).toBe(false)
       await capture(page, 'add-account')
       await add.getByRole('button', { name: '使用已有目录…', exact: true }).click()
-      await add.getByLabel('已登录的配置目录', { exact: true }).fill(accountDirectory)
+      // The desktop app's folder chooser fills the path. The main process spends a real click on it.
+      const pick = add.getByRole('button', { name: '选择文件夹…', exact: true })
+      const box = (await pick.boundingBox())!
+      await app.evaluate(
+        ({ BrowserWindow }, point) => {
+          const window = BrowserWindow.getAllWindows()[0]!
+          window.focus()
+          window.webContents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 })
+          window.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 })
+        },
+        { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) },
+      )
+      await expect.poll(() => add.getByLabel('已登录的配置目录', { exact: true }).inputValue()).toBe(accountDirectory)
+      await capture(page, 'add-account-chosen-folder')
       await add.getByRole('button', { name: '添加账号', exact: true }).click()
       await settings.getByRole('heading', { name: 'Codex · 工作', exact: true }).waitFor()
       const added = (await owner.json<AppSnapshot>('snapshot')).catalog?.harnesses.find(item => item.account && item.presetId === 'codex')
@@ -317,6 +339,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       const create = page.getByRole('dialog', { name: '添加 Codex 账号', exact: true })
       await create.getByLabel('账号名称', { exact: true }).fill('个人')
       expect(await create.getByLabel('已登录的配置目录', { exact: true }).count()).toBe(0)
+      await create.getByRole('radio', { name: '完全独立', exact: true }).click()
       await create.getByRole('button', { name: '添加并登录', exact: true }).click()
       await settings.getByRole('heading', { name: 'Codex · 个人', exact: true }).waitFor()
       const [home] = await readdir(homes)
@@ -560,7 +583,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         const accountDirectory = join(root, `account-${index + 1}`)
         await mkdir(accountDirectory)
         const { agent } = await owner.confirmedJson<{ agent: AgentSettings }>('agents', {
-          body: { name: `Codex · ${name}`, presetId: 'codex', command: 'codex', args: [], accountDirectory },
+          body: { name: `Codex · ${name}`, presetId: 'codex', command: 'codex', args: [], accountDirectory, sessions: 'separate' },
         })
         accounts.push(agent)
       }
@@ -576,7 +599,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
         const settings = await openSettings(page)
         await openSection(settings, 'Harness')
-        const group = settings.getByRole('button', { name: 'Codex，2 个账号', exact: true })
+        const group = settings.getByRole('button', { name: 'Codex，3 个账号', exact: true })
         await group.waitFor()
         expect(await group.count()).toBe(1)
         expect(await group.getAttribute('aria-expanded')).toBe('true')
@@ -585,7 +608,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         for (const [index, editor] of editors.entries()) {
           await editor.getByText(names[index], { exact: true }).waitFor()
         }
-        const defaultLaunch = children.getByRole('button', { name: /^Codex · 默认启动方式，已找到/u })
+        const defaultLaunch = children.getByRole('button', { name: /^Codex · 默认账号，已找到/u })
         await defaultLaunch.waitFor()
         const brandStart = await titleStart(group)
         const accountStarts = await Promise.all([...editors, defaultLaunch].map(titleStart))
@@ -621,7 +644,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       })
       const { settings, group, children, editors, singleton } = await openAccounts(page)
       await shot(page, 'desktop', 'expanded')
-      await settings.locator('.settings-card', { has: page.getByRole('button', { name: 'Codex，2 个账号', exact: true }) }).screenshot({
+      await settings.locator('.settings-card', { has: page.getByRole('button', { name: 'Codex，3 个账号', exact: true }) }).screenshot({
         path: `${OUTPUT}/codex-account-settings-text-aligned.png`,
         animations: 'disabled',
         scale: 'css',

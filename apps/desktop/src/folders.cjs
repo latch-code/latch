@@ -10,6 +10,7 @@ const nodePath = require('node:path')
 const { defineCopy } = require('./locale.cjs')
 
 const APP_PREFIX = 'latch://app/link/'
+const HARNESS_ACCOUNT_DIRECTORY_CHANNEL = 'latch:harness-accounts:choose-config-directory'
 /** As the preload checks them: project IDs the Host hands out, and folder IDs inside a project. */
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/
 const FOLDER_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
@@ -24,6 +25,7 @@ const NAME_LIMIT = 80
 const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/u
 const COPY = defineCopy(
   {
+    chooseAccountDirectory: '选择账号配置目录',
     cloneTo: '克隆到',
     cloneHere: '克隆到这里',
     clonedProject: '会在选择的文件夹里新建它的文件夹，克隆后作为项目。',
@@ -56,6 +58,7 @@ const COPY = defineCopy(
     cancel: '取消',
   },
   {
+    chooseAccountDirectory: 'Choose Account Configuration Folder',
     cloneTo: 'Clone to',
     cloneHere: 'Clone here',
     clonedProject: 'Latch creates a folder inside the selected folder and adds the clone as a project.',
@@ -269,6 +272,49 @@ function isTrustedSender(event, mainContents) {
   if (!frame || frame.detached || frame.parent !== null) return false
   if (event.sender !== mainContents) return false
   return typeof frame.url === 'string' && frame.url.startsWith(APP_PREFIX)
+}
+
+/** The local proxy reaches this authenticated, admin-only endpoint over host.sock. Only its status is needed. */
+async function canManageHarnessAccounts(proxy) {
+  const response = await proxy.handle(new Request('latch://app/link/api/providers'), { shell: true })
+  await response.body?.cancel()
+  return response.status === 200
+}
+
+/**
+ * Choose a Harness account's directory without involving project grants. The caller gets one path for its draft.
+ * @param {object} options
+ * @param {(event: Electron.IpcMainInvokeEvent) => Electron.BrowserWindow | undefined} options.windowFor
+ * @param {(event: Electron.IpcMainInvokeEvent) => boolean} options.takeGesture
+ * @param {() => Promise<boolean>} options.canManage
+ * @param {(window: Electron.BrowserWindow, options: Electron.OpenDialogOptions) => Promise<Electron.OpenDialogReturnValue>} options.pick
+ * @param {() => string} options.home
+ * @param {{ enter(): boolean; leave(): void }} options.gate
+ */
+function createHarnessAccountDirectoryPicker({ windowFor, takeGesture, canManage, pick, home, gate }) {
+  /** @param {Electron.IpcMainInvokeEvent} event @param {...unknown} args */
+  return async (event, ...args) => {
+    if (args.length !== 0) return undefined
+    const window = windowFor(event)
+    if (!window?.isFocused() || !gate.enter()) return undefined
+    const frame = event.senderFrame
+    const stillActive = () => windowFor(event) === window && event.senderFrame === frame
+    try {
+      if (!takeGesture(event) || !(await canManage()) || !stillActive() || !window.isFocused()) return undefined
+      const chosen = await pick(window, {
+        title: COPY.chooseAccountDirectory,
+        defaultPath: home(),
+        properties: ['openDirectory', 'createDirectory', 'showHiddenFiles'],
+      })
+      const [path] = chosen.filePaths
+      if (chosen.canceled || chosen.filePaths.length !== 1 || pathProblem(path) || !stillActive() || !(await canManage())) return undefined
+      return stillActive() ? path : undefined
+    } catch {
+      return undefined
+    } finally {
+      gate.leave()
+    }
+  }
 }
 
 /** A name the Host sent, if a dialog can show it as it is; otherwise the dialog leaves it out. */
@@ -698,7 +744,10 @@ function createFolderActions({ request, sign, pick, confirm, show, inspect, home
 
 module.exports = {
   FOLDER_LIMIT,
+  HARNESS_ACCOUNT_DIRECTORY_CHANNEL,
   REVEAL_INTERVAL_MS,
+  canManageHarnessAccounts,
+  createHarnessAccountDirectoryPicker,
   isTrustedSender,
   parsePickInput,
   parseDropInput,

@@ -33,6 +33,7 @@ import {
   Icon,
   IconButton,
   InlineNotice,
+  SegmentedControl,
   Switch,
   SwitchRow,
   TextAreaField,
@@ -42,12 +43,16 @@ import {
   AlertGlyph,
   CircleCheckGlyph,
   ExternalGlyph,
+  FolderGlyph,
+  FolderOpenGlyph,
+  HistoryGlyph,
   PlusGlyph,
   RefreshGlyph,
   ShieldGlyph,
   CloseGlyph,
 } from '@latch/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
+import { VisibleText } from '../components/VisibleText.tsx'
 import { IconTile, Loading, MiddleEllipsis, NavRow, NoteLine, ObjectRow, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'
 import { FieldDialog } from './dialogs.tsx'
 import { AgentProbe } from './AgentProbe.tsx'
@@ -66,6 +71,8 @@ const COPY = defineCopy(
     accountCount: (count: number) => `${formatNumber(count)} 个账号`,
     accountGroupLabel: (name: string, count: string) => `${name}，${count}`,
     defaultAccount: '默认账号',
+    sharedHistory: '共用会话记录',
+    separateHistory: '独立',
     defaultLaunch: '默认启动方式',
     addAccount: '添加账号…',
     accountTitle: (name: string) => `添加 ${name} 账号`,
@@ -83,6 +90,15 @@ const COPY = defineCopy(
     directoryBinding: '用这个账号开始的会话会一直绑定此目录。要用其他目录，请另加账号。',
     directoryLayout: '原生 CLI 登录和运行时使用的目录',
     chosenDirectory: '所选目录',
+    accountFolder: '账号配置目录',
+    copyAccountFolder: '复制完整路径',
+    sessions: '会话记录',
+    sharedDetail: '两个账号看到同一批会话，对话中途可直接换号',
+    separateSessions: '完全独立',
+    separateDetail: '各自的会话，换号时带上文字记录',
+    chooseFolder: '选择文件夹…',
+    pickerFailed: '无法打开文件夹选择窗口。请重试，或手动填写路径。',
+    chooseHint: '选择这个账号已在使用的配置文件夹，也可以在选择窗口里新建一个空文件夹，或手动填写绝对路径。',
     addAccountButton: '添加账号',
     retryAccount: '重试添加',
     accountUnknown: '添加结果未知。重试会检查此账号是否已保存。',
@@ -92,6 +108,7 @@ const COPY = defineCopy(
       `从 Latch 移除「${name}」？${sessions > 0 ? `它的 ${formatNumber(sessions)} 个会话将无法继续。` : ''}${removable ? '' : '配置目录和登录会保留。'}`,
     removeDirectory: '同时删除 Latch 为它创建的目录',
     removeDirectoryHint: '登录和原生会话记录一并删除，无法恢复',
+    removeDirectorySharedHint: (name: string) => `只删除这个账号的登录，无法恢复；会话记录和配置在默认 ${name} 中，不受影响`,
     directoryKept: '账号已移除，目录未能删除，仍保留在这台 Mac 上。',
     removeKeyAccountConfirm: (name: string) => `从 Latch 移除「${name}」？此账号在这台 Mac 上保存的 API 密钥也会删除。`,
     customStart: '自定义启动方式',
@@ -198,6 +215,8 @@ const COPY = defineCopy(
     accountCount: (count: number) => `${formatNumber(count)} accounts`,
     accountGroupLabel: (name: string, count: string) => `${name}, ${count}`,
     defaultAccount: 'Default account',
+    sharedHistory: 'Shared history',
+    separateHistory: 'Separate',
     defaultLaunch: 'Default launch',
     addAccount: 'Add account…',
     accountTitle: (name: string) => `Add ${name} account`,
@@ -216,6 +235,16 @@ const COPY = defineCopy(
     directoryBinding: 'Sessions started with this account stay bound to this directory. To use another directory, add another account.',
     directoryLayout: 'Directories used for native CLI sign-in and sessions',
     chosenDirectory: 'Selected directory',
+    accountFolder: 'Account folder',
+    copyAccountFolder: 'Copy full path',
+    sessions: 'Conversation history',
+    sharedDetail: 'Both accounts see the same conversations and can switch mid-conversation',
+    separateSessions: 'Fully separate',
+    separateDetail: 'Each keeps its own conversations; switching carries a text record',
+    chooseFolder: 'Choose folder…',
+    pickerFailed: 'Couldn’t open the folder chooser. Try again, or enter the path.',
+    chooseHint:
+      'Choose the configuration folder this account already uses, create an empty one in the chooser, or enter its absolute path.',
     addAccountButton: 'Add account',
     retryAccount: 'Retry adding account',
     accountUnknown: 'Outcome unknown. Retrying checks whether this account was already saved.',
@@ -225,6 +254,8 @@ const COPY = defineCopy(
       `Remove “${name}” from Latch?${sessions > 0 ? ` Its ${formatNumber(sessions)} ${sessions === 1 ? 'session' : 'sessions'} can no longer continue.` : ''}${removable ? '' : ' Its configuration directory and login will be kept.'}`,
     removeDirectory: 'Also delete the directory Latch created for it',
     removeDirectoryHint: 'Its login and native session records are deleted for good',
+    removeDirectorySharedHint: (name: string) =>
+      `Only this account’s login is deleted for good; conversation history and settings are in the default ${name} and stay as they are`,
     directoryKept: 'The account was removed, but its directory could not be deleted and stays on this Mac.',
     removeKeyAccountConfirm: (name: string) =>
       `Remove “${name}” from Latch? This also deletes the API key saved for this account on this Mac.`,
@@ -792,22 +823,30 @@ function EnvDialog({
   )
 }
 
-function AccountDialog({
+export function AccountDialog({
   preset,
   directories,
+  chooseDirectory,
   onAdded,
   onClose,
 }: {
   preset: AgentPreset
   directories: Readonly<Record<string, string>> | undefined
+  /** This Mac's desktop app: its folder chooser for an existing directory, which only fills the form. */
+  chooseDirectory?: (() => Promise<string | undefined>) | undefined
   /** `created`: Latch made the account's directory, so nothing is logged in there yet. */
   onAdded: (agent: AgentSettings, created: boolean) => void
   onClose: (unknown: boolean) => void
 }) {
   const form = useId()
   const [cursorId] = useState(() => (directories ? undefined : `cursor-key-${crypto.randomUUID()}`))
-  // Latch makes the directory wherever it can then run the program's own login in it; one request names one directory.
-  const canCreate = directories !== undefined && preset.login !== undefined && preset.id !== 'antigravity'
+  // Latch makes the directory wherever it can then run the program's own login in it, and for Claude, signed in there
+  // with the official CLI; one request names one directory.
+  const canCreate = directories !== undefined && (preset.login !== undefined || preset.id === 'claude-agent') && preset.id !== 'antigravity'
+  // A Codex or Claude account keeps the default account's conversations or its own: the person says which, never assumed.
+  const history = directories !== undefined && (preset.id === 'codex' || preset.id === 'claude-agent')
+  const [sessions, setSessions] = useState<'shared' | 'separate'>()
+  const [picking, setPicking] = useState(false)
   const [managedAccount] = useState(() => crypto.randomUUID())
   const [existing, setExisting] = useState(!canCreate)
   const [alias, setAlias] = useState('')
@@ -815,10 +854,26 @@ function AccountDialog({
   const [apiKey, setApiKey] = useState('')
   const name = `${preset.name} · ${alias.trim()}`
   const create = directories !== undefined && !existing
-  const ready = alias.trim() && (create || (directories ? directory.trim().startsWith('/') : apiKey.trim()))
+  const ready =
+    alias.trim() && (!history || sessions !== undefined) && (create || (directories ? directory.trim().startsWith('/') : apiKey.trim()))
   const [busy, setBusy] = useState(false)
   const [unknown, setUnknown] = useState(false)
   const [error, setError] = useState('')
+  const choose = async () => {
+    if (!chooseDirectory || picking || busy || unknown) return
+    setPicking(true)
+    try {
+      const picked = await chooseDirectory()
+      if (picked) {
+        setDirectory(picked)
+        setError('')
+      }
+    } catch {
+      setError(COPY.pickerFailed)
+    } finally {
+      setPicking(false)
+    }
+  }
   const readSaved = async (id: string) => {
     const saved = await api<AgentsResponse>('agents?recheck=0').catch(() => undefined)
     return saved?.agents.find(item => item.id === id && item.presetId === preset.id && item.name === name && item.account)
@@ -842,6 +897,7 @@ function AccountDialog({
         command: preset.command,
         args: preset.args,
         enabled: true,
+        ...(history && sessions ? { sessions } : {}),
         ...(create
           ? { managedAccount, env: {} }
           : directories
@@ -884,7 +940,7 @@ function AccountDialog({
             {unknown ? COPY.leaveAccount : COPY.cancel}
           </Button>
           <Button size="md" type="submit" form={form} variant="primary" loading={busy} disabled={!ready}>
-            {unknown ? COPY.retryAccount : create ? COPY.createAccountButton : COPY.addAccountButton}
+            {unknown ? COPY.retryAccount : create && preset.login ? COPY.createAccountButton : COPY.addAccountButton}
           </Button>
         </>
       }>
@@ -903,6 +959,27 @@ function AccountDialog({
           readOnly={busy || unknown}
           onChange={event => setAlias(event.target.value)}
         />
+        {history && (
+          <div className="account-sessions" role="group" aria-labelledby={`${form}-sessions`}>
+            <span className="ui-field-label" id={`${form}-sessions`}>
+              {COPY.sessions}
+            </span>
+            <SegmentedControl<'shared' | 'separate'>
+              label={COPY.sessions}
+              size="md"
+              value={sessions ?? null}
+              disabled={busy || unknown}
+              options={[
+                { value: 'shared', label: COPY.sharedHistory, title: COPY.sharedDetail },
+                { value: 'separate', label: COPY.separateSessions, title: COPY.separateDetail },
+              ]}
+              onValueChange={value => {
+                setSessions(value)
+                setError('')
+              }}
+            />
+          </div>
+        )}
         {create ? (
           <div>
             <Button
@@ -918,6 +995,19 @@ function AccountDialog({
           </div>
         ) : directories ? (
           <>
+            {chooseDirectory && (
+              <div className="account-folder-actions">
+                <Button
+                  size="md"
+                  variant="outline"
+                  icon={FolderOpenGlyph}
+                  disabled={busy || unknown}
+                  loading={picking}
+                  onClick={() => void choose()}>
+                  {COPY.chooseFolder}
+                </Button>
+              </div>
+            )}
             <TextField
               label={preset.id === 'antigravity' ? COPY.enterpriseDirectory : COPY.accountDirectory}
               value={directory}
@@ -925,7 +1015,7 @@ function AccountDialog({
               autoComplete="off"
               spellCheck={false}
               readOnly={busy || unknown}
-              hint={`${preset.id === 'antigravity' ? COPY.enterpriseHint : COPY.directoryHint} ${COPY.directoryBinding}`}
+              hint={`${preset.id === 'antigravity' ? COPY.enterpriseHint : chooseDirectory ? COPY.chooseHint : COPY.directoryHint} ${COPY.directoryBinding}`}
               onChange={event => setDirectory(event.target.value)}
             />
             <SettingsGroup title={COPY.directoryLayout}>
@@ -1269,6 +1359,19 @@ function AgentPage({
         </SettingsGroup>
       )}
       {harness?.login && <LoginGroup harness={harness} allowed={run} surface={surface} probe={agent.lastProbe} />}
+      {local && agent.accountPath && (
+        <SettingsGroup>
+          <SettingsRow
+            title={COPY.accountFolder}
+            description={
+              <code className="account-save-path">
+                <VisibleText text={agent.accountPath} />
+              </code>
+            }
+            trailing={<CopyButton text={agent.accountPath} label={COPY.copyAccountFolder} size="xs" />}
+          />
+        </SettingsGroup>
+      )}
       {harness && <ExtensionsLink title={COPY.extensions} harnessId={harness.id} />}
       {probe && (
         <AgentProbe
@@ -1342,7 +1445,7 @@ function AgentPage({
               <SwitchRow
                 className="settings-row"
                 title={COPY.removeDirectory}
-                description={COPY.removeDirectoryHint}
+                description={agent.sharedSessions ? COPY.removeDirectorySharedHint(preset?.name ?? agent.name) : COPY.removeDirectoryHint}
                 checked={removeDirectory}
                 onCheckedChange={setRemoveDirectory}
               />
@@ -1441,8 +1544,8 @@ export function settingsEngines(presets: readonly AgentPresetSettings[], agents:
     // More than one verified definition can point at the same default account.
     const defaults = matching.filter(agent => agent.verified && !agent.account)
     const defaultAccount = defaults.find(agent => agent.id === preset.id) ?? defaults[0]
+    // One more account is enough: it is an account of this Harness, not a Harness of its own.
     const accounts = defaultAccount ? [defaultAccount, ...separate] : separate
-    if (accounts.length < 2) continue
     const group = { preset, accounts, foundDefault: found.includes(preset) }
     groupedPresets.add(preset.id)
     for (const account of accounts) groupFor.set(account.id, group)
@@ -1509,7 +1612,10 @@ export function AgentRow({
       <MiddleEllipsis text={agent.detected.path} className="settings-mono" />
     ) : !agent.verified || !preset ? (
       <code className="agent-command">{[agent.command, ...agent.args].join(' ')}</code>
-    ) : accountBrand ? undefined : harness?.bound?.path ? (
+    ) : accountBrand ? (
+      // The folder each account keeps tells them apart; this Mac's own page has it.
+      agent.accountPath && <MiddleEllipsis text={agent.accountPath} className="settings-mono" />
+    ) : harness?.bound?.path ? (
       <MiddleEllipsis text={harness.bound.path} className="settings-mono" />
     ) : (
       ((viaAdapter ? words?.adapterDescription : undefined) ?? words?.description)
@@ -1538,6 +1644,18 @@ export function AgentRow({
       onOpen={onOpen}
       trailing={
         <>
+          {accountBrand && agent.account && (agent.presetId === 'codex' || agent.presetId === 'claude-agent') && (
+            <Tooltip content={agent.sharedSessions ? COPY.sharedHistory : COPY.separateHistory}>
+              <span
+                className="agent-account-history"
+                role="img"
+                tabIndex={0}
+                aria-label={agent.sharedSessions ? COPY.sharedHistory : COPY.separateHistory}
+                data-shared={agent.sharedSessions ? '' : undefined}>
+                <Icon icon={agent.sharedSessions ? HistoryGlyph : FolderGlyph} size={14} />
+              </span>
+            </Tooltip>
+          )}
           {viaAdapter && preset?.fallback && (
             <Hint label={COPY.via([preset.fallback.command, ...preset.fallback.args].join(' '))}>{words?.direct}</Hint>
           )}
@@ -1577,7 +1695,8 @@ function FoundRow({
 }) {
   const outdated = preset.detected?.outdated
   const unread = preset.detected?.versionUnread === true
-  const title = inAccountGroup ? COPY.defaultLaunch : preset.name
+  // Under a brand the default is its default login, or for Cursor its launch without a key of its own.
+  const title = inAccountGroup ? (harnessAccountDirectories(preset.id) ? COPY.defaultAccount : COPY.defaultLaunch) : preset.name
   return (
     <NavRow
       className="agent-row"
@@ -1590,7 +1709,9 @@ function FoundRow({
             <Icon icon={AlertGlyph} size={12} />
             <span>{outdated.need}</span>
           </span>
-        ) : inAccountGroup ? undefined : (
+        ) : inAccountGroup ? (
+          preset.accountPath && <MiddleEllipsis text={preset.accountPath} className="settings-mono" />
+        ) : (
           <MiddleEllipsis text={preset.detected?.path ?? preset.command} className="settings-mono" />
         )
       }
@@ -1617,7 +1738,7 @@ function FoundRow({
   )
 }
 
-function AccountGroupRow({
+export function AccountGroupRow({
   group,
   expanded,
   onSetExpanded,
@@ -1632,21 +1753,24 @@ function AccountGroupRow({
 }) {
   const id = useId()
   const { preset, accounts, foundDefault } = group
-  const count = COPY.accountCount(accounts.length)
+  // The default login counts and comes first, saved or only found.
+  const count = COPY.accountCount(accounts.length + (foundDefault ? 1 : 0))
+  const program = preset.detected?.path
   return (
     <div className="agent-account-group">
       <NavRow
         leading={<MarkTile mark={preset.id} size={24} />}
         record
         title={preset.name}
+        description={program ? <MiddleEllipsis text={program} className="settings-mono" /> : undefined}
         value={count}
         label={COPY.accountGroupLabel(preset.name, count)}
         disclosure={{ expanded, controls: id }}
         onClick={() => onSetExpanded(!expanded)}
       />
       <Collapse id={id} open={expanded} onReveal={() => onSetExpanded(true)} className="agent-account-list">
-        {accounts.map(account => renderAccount(account, preset.name))}
         {foundDefault && <FoundRow preset={preset} inAccountGroup onOpen={onOpenDefault} />}
+        {accounts.map(account => renderAccount(account, preset.name))}
       </Collapse>
     </div>
   )
@@ -2068,6 +2192,7 @@ export function AgentsSettings({
           key={accountPreset.id}
           preset={accountPreset}
           directories={harnessAccountDirectories(accountPreset.id)}
+          chooseDirectory={currentShell()?.harnessAccounts?.chooseConfigDirectory}
           onClose={unknown => {
             setAccountPreset(undefined)
             if (unknown) void refreshed()
@@ -2079,7 +2204,7 @@ export function AgentsSettings({
             setEditing({ kind: 'agent', id: item.id })
             // Nothing is logged in to a directory Latch just made: the program's own login opens at once. A failure
             // here leaves the account's page, which offers the same login.
-            if (!created) return
+            if (!created || accountPreset.login === undefined) return
             const surface = loginSurface(snapshot.catalog?.features)
             if (surface.kind === 'latch') void loginRuns.start({ harnessId: item.id }).catch(() => undefined)
             else if (surface.kind === 'system')

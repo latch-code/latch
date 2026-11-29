@@ -42,6 +42,7 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
     stops.observe(value["stopsDetail"])
     stopTrace.append(stops.requested.sorted())
     let startCatalog = value["startCatalog"]
+    let accountCatalog = value["accountCatalog"]
     var setupCatalog = startCatalog.object
     setupCatalog["defaults"] = value["setupDefaults"]
     let prepared = NativeJSON.object(setupCatalog)
@@ -136,6 +137,9 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
                     "forced": json(PhoneStart.fields(startCatalog, choice: forced, prompt: "x")["model"] ?? .null)]
         },
         "startDefault": PhoneStart.defaults(startCatalog).model?.model ?? "",
+        "engineMenu": [nil, "work", "claude-agent"].map { current in
+            PhoneStart.engineMenu(accountCatalog, current: current).map { [$0.id, $0.name] }
+        },
         "preparedStart": json(PhoneStart.newSessionFields(prepared, choice: preparedStart, prompt: "x")["model"] ?? .null),
         "preparedBuiltIn": PhoneStart.defaultModel(prepared, harnessId: "standard")?.model ?? "",
         "preparedThenOwn": json(PhoneStart.newSessionFields(startCatalog, choice: preparedStart, prompt: "x")["model"] ?? .null),
@@ -426,3 +430,52 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
 }
 
 struct FixtureStage: Error, CustomStringConvertible { let name: String; var description: String { "stage " + name } }
+
+/** Moving an open session to another account of its preset: what the model menu lists and the writes it sends. */
+func phoneAccountsFixture(_ input: [String: Any]) throws -> [String: Any] {
+    let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
+    func json(_ value: NativeJSON) -> Any { (try? JSONSerialization.jsonObject(with: value.encoded(), options: .fragmentsAllowed)) ?? NSNull() }
+    func write(_ make: () throws -> NativePendingWrite) -> Any {
+        guard let write = try? make() else { return "refused" }
+        var body = (try? NativeJSON.decode(write.body)) ?? .null
+        if case var .object(fields) = body { fields["requestId"] = fields["requestId"] == nil ? nil : .string("<id>"); body = .object(fields) }
+        return ["path": write.path, "body": json(body)]
+    }
+    let harnesses = value["harnesses"].array
+    func listed(_ detail: NativeJSON) -> [[String: Any]] {
+        PhoneSessionAccounts.others(detail, harnesses: harnesses).map { ["account": $0.account, "name": $0.name, "store": $0.storeWords, "rows": $0.rows.map(\.value)] }
+    }
+    let detail = value["detail"], moved = value["moved"], routed = value["routed"], running = value["running"], fixed = value["fixed"]
+    func reseeds(_ detail: NativeJSON, latest: Bool = true) -> Bool {
+        PhoneConversation.turns(detail["messages"].array).last.map {
+            PhoneSessionAccounts.reseedNote($0, latest: latest, detail: detail, harnesses: harnesses) != nil
+        } ?? false
+    }
+    return [
+        "running": [detail, moved, value["gone"]].map { PhoneSessionAccounts.running($0["summary"], harnesses: harnesses) ?? "" },
+        "accounts": listed(detail),
+        "movedAccounts": listed(moved),
+        "routedAccounts": listed(routed),
+        "fixedAccounts": listed(fixed),
+        "blocked": PhoneSessionAccounts.blocked(running["summary"]) ?? "",
+        "writes": [
+            write { try PhoneSessionAccounts.write(sessionId: "ses_1", account: "codex-c", value: "gpt-5.4", detail: detail, harnesses: harnesses) },
+            write { try PhoneSessionAccounts.write(sessionId: "ses_1", account: "codex-c", value: "gpt-9", detail: detail, harnesses: harnesses) },
+            write { try PhoneSessionAccounts.write(sessionId: "ses_1", account: "codex-c", value: "gpt-5.4", detail: running, harnesses: harnesses) },
+            write { try PhoneSessionAccounts.write(sessionId: "ses_1", account: "codex-c", value: "~own\u{0}gpt-5.4", detail: routed, harnesses: harnesses) },
+            write { try PhoneSessionAccounts.write(sessionId: "ses_1", account: "claude", value: "x", detail: detail, harnesses: harnesses) },
+            write { try PhoneSessionAccounts.reseed(sessionId: "ses_1", detail: moved, harnesses: harnesses) },
+            write { try PhoneSessionAccounts.reseed(sessionId: "ses_1", detail: fixed, harnesses: harnesses) },
+            write { try PhoneSessionAccounts.reseed(sessionId: "ses_1", detail: routed, harnesses: harnesses) },
+        ],
+        "reseed": [reseeds(detail), reseeds(detail, latest: false), reseeds(fixed), reseeds(routed), reseeds(value["reseeded"]), reseeds(value["otherFailure"])],
+        "retry": PhoneConversation.turns(detail["messages"].array).last.map { turn in
+            [PhoneTurnActions.of(turn, latest: true, running: false, canSend: true, canFork: true).retry?.prompt ?? "",
+             PhoneTurnActions.of(turn, latest: true, running: false, canSend: true, canFork: true, reseeds: true).retry?.prompt ?? ""]
+        } ?? [],
+        "fold": value["seeded"].array.map { message -> Any in
+            guard let fold = PhoneHistory.fold(message) else { return NSNull() }
+            return [fold.summary, fold.context, fold.rest]
+        },
+    ]
+}

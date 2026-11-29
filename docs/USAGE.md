@@ -53,18 +53,13 @@ Latch 不下载、不安装 Agent，也不代为登录。在运行 Host 的电�
 
 - 每个预设的最低版本、登录命令、权限模式与已知限制见 [HARNESSES.md](HARNESSES.md)。预设定义在 `packages/protocol/src/agent-presets.ts`。
 - 若用 pi 官方安装器安装，运行 `pi update --self` 更新这份安装，然后在「设置 › Harness › pi」按「重新检测」。[Pi 命令行文档](https://docs.pi.dev/latest/cli#update-pi-or-packages)
-- 有工作和个人账号时，先为每个账号配置好原生 CLI，再在这台 Mac 的「设置 › Harness › 账号」添加。新对话可按账号选模型，iPhone 和 iPad 也能使用。每条对话保留自己的账号，可在「额度与用量」查看该实例报告的额度。Cursor 使用每个账号自己的 API 密钥；Antigravity 的额外实例使用 Gemini Enterprise ADC。见[各 Harness 的账号设置](HARNESSES.md#同一个-harness-的多个账号)。
+- 在这台 Mac 的「设置 › Harness › 账号」添加工作和个人账号。新对话可按账号选模型，iPhone 和 iPad 也能使用。每条对话保留自己的账号，「额度与用量」显示各账号报告的额度。Cursor 使用各自的 API 密钥，Antigravity 的额外实例使用 Gemini Enterprise ADC。见[各 Harness 的账号设置](HARNESSES.md#同一个-harness-的多个账号)。
 
-  例如，在这台 Mac 的终端给 Codex 工作账号准备一个专用目录，并用工作账号登录。
+  添加 Codex 账号时起名，并选「共用会话记录」（与默认 Codex 看到同一批会话，对话中途可直接换号）或「完全独立」。点「添加并登录」，Latch 在数据目录旁新建这个账号的文件夹，在本机确认后打开 Codex 的登录。已经给账号单独配置过文件夹的人，点「使用已有目录…」，再点「选择文件夹…」选原来的文件夹。Claude 账号同样起名并选择；Latch 新建文件夹后，在账号详情复制它的路径，用官方 Claude CLI 在那里登录。若还没安装 Codex，先在 Harness 设置的「可以安装」里查看安装方式，安装后点「重新检测」。
 
-  ```sh
-  codex_work_dir="$HOME/.codex-work"
-  mkdir -p "$codex_work_dir"
-  CODEX_HOME="$codex_work_dir" codex login
-  printf '%s\n' "$codex_work_dir"
-  ```
+  平时在终端直接使用 Codex 的人，可以继续用默认 Codex。
 
-  把最后一行命令打印的目录填入 Latch 的 Codex「已登录的配置目录」。用这个账号开始的会话会一直绑定此目录。要用其他目录，请另加账号。
+  从 Latch 移除账号时默认保留它的文件夹。Latch 新建的文件夹可勾选一并删除；共用会话记录的账号只删它自己的登录，会话历史和配置留在默认 Codex 中。人自己选的文件夹从不删除。
 
 - 自定义命令在「设置 → Harness」填写。新增 Harness 或改它的命令、参数、环境变量要在这台 Mac 上确认一次，因为它决定运行哪个程序。
 - 这些 Agent 是与 Host 同权限运行的本机代码，Latch 不给它们加操作系统沙箱（见「安全边界」）。

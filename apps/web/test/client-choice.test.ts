@@ -18,6 +18,7 @@ import { workspaceSections } from '../src/components/Pickers.tsx'
 import { workspaceOptions } from '../src/components/pickerOptions.tsx'
 import {
   engineEntries,
+  harnessMenuEntries,
   listsFoundHarnesses,
   noProjectLine,
   worktreeProject,
@@ -498,6 +499,29 @@ describe('composer choice', () => {
       'antigravity',
       'grok',
     ])
+  })
+
+  it('lists each preset with an added account once in the Harness menu, standing for the account chosen', () => {
+    const codex = testHarness('codex', { kind: 'agent', label: 'Codex', presetId: 'codex' })
+    const work = testHarness('work', { kind: 'agent', label: 'Codex · 工作', mark: 'codex', presetId: 'codex', account: true })
+    const older = testHarness('codex-2', { kind: 'agent', label: 'Codex 旧配置', presetId: 'codex' })
+    const builtin = testHarness('standard', { kind: 'builtin', label: 'Latch 内置' })
+    const entries = engineEntries(catalog({ harnesses: [codex, work, older, builtin] }))
+    const menu = (chosen?: string) => harnessMenuEntries(entries, chosen).map(entry => [entry.harness.id, entry.label])
+    expect(menu()).toEqual([
+      ['codex', 'Codex'],
+      ['standard', 'Latch 内置'],
+    ])
+    expect(menu('work')).toEqual([
+      ['work', 'Codex'],
+      ['standard', 'Latch 内置'],
+    ])
+    expect(menu('standard')[0]).toEqual(['codex', 'Codex'])
+    // Only the default found on this Mac: it stands for the preset until the account is chosen.
+    const found = { ...codex, offer: { presetId: 'codex' } }
+    expect(harnessMenuEntries(engineEntries(catalog({ harnesses: [found, work, builtin] })), undefined)[0]?.harness.id).toBe('codex')
+    // No account: every definition keeps its own row.
+    expect(harnessMenuEntries(engineEntries(catalog({ harnesses: [codex, older, builtin] })), undefined)).toHaveLength(3)
   })
 
   it('keeps a valid remembered choice', () => {

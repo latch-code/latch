@@ -43,7 +43,7 @@ export { claudeConfigDir } from './claude-store.ts'
 export { personCommandDirectories, personPathDirectories, resolveCommand, setCommandSearch } from './command.ts'
 export { DSH_CONSULTATION_GUARD_VERSION } from './profiles/dsh-mode.ts'
 export { commandName, isRetiredAdapterDefinition, launchHash, selectProfile, validateAgentDefinition } from './permission.ts'
-export type { AcpAgentOptions, AgentRecord, CliStoreAccess } from './types.ts'
+export type { AccountBindingRecord, AccountBindings, AcpAgentOptions, AgentRecord, CliStoreAccess } from './types.ts'
 export type { QuotaReport } from './quota.ts'
 export type { ReleaseLookup } from './update-command.ts'
 export { withHarnessPromptSource, harnessPromptSource } from './prompt-source.ts'
@@ -299,6 +299,7 @@ function agentFacts(
       ...(profile?.wire === 'codex' && gateway ? { serviceThinking: true as const } : {}),
       // A session moves by restarting the idle agent on the new route and resuming it; see `routeSwitch`.
       ...(gateway ? { routeSwitch: gateway.sessionBoundToRoute ? ('services' as const) : ('any' as const) } : {}),
+      ...(profile?.accountSwitch ? { accountSwitch: true as const } : {}),
       // Codex's app-server reports its limits on its own wire; another profile through its own quota source, or the Host
       // reads them for it (`readQuota`).
       ...(reportsQuota ? { quota: true as const } : profile?.quotaUnsupported ? { quotaUnsupported: profile.quotaUnsupported } : {}),

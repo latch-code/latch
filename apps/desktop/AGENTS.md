@@ -16,7 +16,7 @@ electron-main：CommonJS，禁 TS；只依赖 `@latch/protocol`。
 - 通知只读 Host 状态，取消/中断不冒充完成；首个后台结束时开通知；偏好串行存，标题默认隐藏。
 - 主进程只按 `desktop-launch.json` 启动 `dist/start.js`。包内重启核对并记录实际 Node，打包关闭三个 Node 入口。`--disable-sigusr1` 在前，环境白名单。主进程报告睡眠与停止（页面 403）。包内 CLI 路径只给本机顶层页（ARCHITECTURE）。
 - 设备密钥与凭据只在主进程，safeStorage 加密存 0600 文件，无安全存储不存。
-- 文件夹操作需 `folders.protocolVersion: 1`，只回应主窗口顶层页，有焦点才开原生对话框；路径只来自面板、经原生确认的拖入或 Host 已知会话目录。主进程取 nonce 用设备私钥签名，页面添加 403；访达只用 `showItemInFolder`。显示家只收 Agent ID，经 Host 核对 owner 与可用性，再查真实目录。
+- `folders.protocolVersion: 1`。主窗口顶层有焦点才弹窗。项目路径取自面板、确认拖入或会话，主进程签 nonce，页面写 403。访达用 `showItemInFolder`；Agent 家凭 ID 核对 owner、可用性和真实路径。选账号目录需本机 admin 与真实手势，只回填表单。
 - 文件操作只收顶层页会话引用或句柄（v2 含项目/Harness），经 Host 授权与审计。主进程查类型、文件头，仅 `openPath`、`previewFile`、`showItemInFolder` 或白名单编辑器（真实手势、固定模板、无 shell），不开目录。页面限 resolve/search/grep/list、句柄 GET/meta/PUT，拒 `Origin:null`（ARCHITECTURE）。
 - 只经 `host.json` + `host.sock` 找到并核对 Host，URL 与凭据不经环境变量或参数。`host.cjs` 与 `host-state.ts` 同改。
 - 主进程不显示、不批准本机确认（`PresenceService`），页面只读与取消票据。
