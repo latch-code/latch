@@ -461,7 +461,7 @@ it('loads Harness-own slash commands on opening / before any session, clips over
     await mkdir(otherPath)
     const log = join(root, 'agent.jsonl')
     const ownCommands = [
-      { name: 'bytedcli', description: `${'技'.repeat(999)}🙂extra` },
+      { name: 'release-notes', description: `${'技'.repeat(999)}🙂extra` },
       { name: 'plan', description: '先规划再执行', input: { hint: '[任务]' } },
     ]
     const options = {
@@ -522,13 +522,13 @@ it('loads Harness-own slash commands on opening / before any session, clips over
     await input.fill('/')
     const list = page.getByRole('listbox', { name: '命令与提示模板', exact: true })
     const group = list.getByRole('group', { name: 'Antigravity', exact: true })
-    await group.getByText('/bytedcli', { exact: true }).waitFor({ timeout: 5_000 })
+    await group.getByText('/release-notes', { exact: true }).waitFor({ timeout: 5_000 })
     await group.getByText('/plan', { exact: true }).waitFor()
     expect(await starts()).toBe(1)
 
     await input.press('ArrowDown')
     await input.press('Enter')
-    await expect.poll(() => promptValue(input)).toBe('/bytedcli ')
+    await expect.poll(() => promptValue(input)).toBe('/release-notes ')
     expect(submissions).toBe(0)
     expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(0)
 
@@ -553,7 +553,7 @@ it('loads Harness-own slash commands on opening / before any session, clips over
     await restoredPage
       .getByRole('listbox', { name: '命令与提示模板', exact: true })
       .getByRole('group', { name: 'Antigravity', exact: true })
-      .getByText('/bytedcli', { exact: true })
+      .getByText('/release-notes', { exact: true })
       .waitFor()
     expect(await starts()).toBe(1)
     await restoredContext.close()

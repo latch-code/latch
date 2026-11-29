@@ -1310,7 +1310,7 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
     proto.initializationResult = async () => ({
       models: [...MODELS, { value: 'haiku', displayName: 'Haiku', resolvedModel: 'claude-haiku-5', supportsEffort: false }],
       commands: [
-        { name: '/bytedcli', description: `${'命'.repeat(999)}🙂tail`, argumentHint: `${'参'.repeat(499)}🙂tail` },
+        { name: '/release-notes', description: `${'命'.repeat(999)}🙂tail`, argumentHint: `${'参'.repeat(499)}🙂tail` },
         // A token across the cut: cutting first would leave a prefix too short for its pattern.
         { name: '/leaky', description: `${'x'.repeat(979)} ghp_${'A'.repeat(36)}` },
       ],
@@ -1339,7 +1339,7 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
         input?: { hint?: string }
       }>
       expect(reported).toEqual([
-        { name: 'bytedcli', description: `${'命'.repeat(999)}…`, input: { hint: `${'参'.repeat(499)}…` } },
+        { name: 'release-notes', description: `${'命'.repeat(999)}…`, input: { hint: `${'参'.repeat(499)}…` } },
         { name: 'leaky', description: `${'x'.repeat(979)} [redacted]` },
       ])
     } finally {

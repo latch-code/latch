@@ -5087,7 +5087,7 @@ describe('command cache from real sessions', () => {
     await writeFile(
       file,
       JSON.stringify([
-        { name: 'bytedcli', description: longDescription, input: { hint: longHint } },
+        { name: 'release-notes', description: longDescription, input: { hint: longHint } },
         { name: 'plain', description: null, input: { hint: '' } },
       ]),
     )
@@ -5096,7 +5096,7 @@ describe('command cache from real sessions', () => {
     const { sessionId } = await bridge.createTask({ cwd: fixture.workspace, prompt: 'echo hello', requestId: rid() })
     const commands = (await settled(bridge, sessionId)).commands
     expect(commands).toEqual([
-      { name: 'bytedcli', description: `${'技'.repeat(999)}…`, inputHint: `${'参'.repeat(499)}…` },
+      { name: 'release-notes', description: `${'技'.repeat(999)}…`, inputHint: `${'参'.repeat(499)}…` },
       { name: 'plain' },
     ])
     await writeFile(file, JSON.stringify([{ name: 'invalid name', description: 'bad' }]))
