@@ -27,13 +27,13 @@ import {
   Button,
   Menu,
   ButtonLink,
+  ChoiceList,
   Collapse,
   Dialog,
   Hint,
   Icon,
   IconButton,
   InlineNotice,
-  SegmentedControl,
   Switch,
   SwitchRow,
   TextAreaField,
@@ -960,25 +960,25 @@ export function AccountDialog({
           onChange={event => setAlias(event.target.value)}
         />
         {history && (
-          <div className="account-sessions" role="group" aria-labelledby={`${form}-sessions`}>
-            <span className="ui-field-label" id={`${form}-sessions`}>
+          // Fixed once the account is bound, so each option shows what it means; nothing is chosen for the person.
+          // The radiogroup carries the name; the visible label is only its caption.
+          <fieldset className="account-sessions" disabled={busy || unknown}>
+            <span className="ui-field-label" aria-hidden="true">
               {COPY.sessions}
             </span>
-            <SegmentedControl<'shared' | 'separate'>
+            <ChoiceList<'shared' | 'separate'>
               label={COPY.sessions}
-              size="md"
-              value={sessions ?? null}
-              disabled={busy || unknown}
+              value={sessions}
               options={[
-                { value: 'shared', label: COPY.sharedHistory, title: COPY.sharedDetail },
-                { value: 'separate', label: COPY.separateSessions, title: COPY.separateDetail },
+                { value: 'shared', title: COPY.sharedHistory, description: COPY.sharedDetail },
+                { value: 'separate', title: COPY.separateSessions, description: COPY.separateDetail },
               ]}
               onValueChange={value => {
                 setSessions(value)
                 setError('')
               }}
             />
-          </div>
+          </fieldset>
         )}
         {create ? (
           <div>

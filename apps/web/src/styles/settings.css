@@ -889,7 +889,13 @@
   display: grid;
   min-width: 0;
   gap: var(--sp-8);
-  justify-items: start;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+/* While the request is out or its result is unknown, the choice stays readable but takes no pointer. */
+.account-sessions:disabled .ui-choice {
+  pointer-events: none;
 }
 .account-folder-actions {
   display: flex;
