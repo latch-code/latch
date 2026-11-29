@@ -762,8 +762,14 @@
   gap: var(--sp-8) var(--sp-12);
 }
 
-.plugin-market-npm-form[data-registry] > :first-child {
-  grid-column: 1 / -1;
+/* 查找 stays beside the first field; the optional npm source comes and goes under it without moving the button. */
+.plugin-market-npm-form > .plugin-market-actions {
+  grid-row: 1;
+  grid-column: 2;
+}
+
+.plugin-market-npm-form > .plugin-market-npm-registry {
+  grid-column: 1;
 }
 
 .plugin-market-registry-form {

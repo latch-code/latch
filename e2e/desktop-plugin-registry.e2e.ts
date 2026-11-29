@@ -477,6 +477,10 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       const back = page.getByRole('button', { name: '返回', exact: true })
       await reachable(input)
       await expect.poll(() => back.count()).toBe(1)
+      // The optional npm source is offered before anything is typed; 查找 keeps its place beside the first field.
+      await registry.waitFor()
+      const findTop = async () => (await find.boundingBox())!.y
+      const emptyTop = await findTop()
       await capture('add-from-settings-1440-light')
       await input.fill(NAME)
       await registry.waitFor()
@@ -489,6 +493,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
 
       await input.fill(repository)
       await registry.waitFor({ state: 'hidden' })
+      expect(await findTop()).toBe(emptyTop)
       host.presence.mode = 'manual'
       await find.click()
       await expect.poll(() => host.presence.requests.length).toBe(priorApprovals + 1)

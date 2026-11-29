@@ -50,7 +50,7 @@ const COPY = defineCopy(
     configure: '配置 npm 源',
     registry: 'npm 源地址',
     optionalRegistry: 'npm 源地址（可选）',
-    optionalRegistryHint: '留空使用 npm 官方源。新地址在这台 Mac 上确认后会保存，下次查找时自动填入。',
+    optionalRegistryHint: '留空使用官方源',
     registryHint: '填写 npm 源的 HTTPS 地址，可以包含镜像的路径前缀。保存新地址时需要在这台 Mac 上确认。',
     invalidRegistry: '使用不带用户名、密码、查询参数或片段的 HTTPS 地址。',
     official: '使用 npm 官方源',
@@ -110,7 +110,7 @@ const COPY = defineCopy(
     configure: 'Configure npm registry',
     registry: 'npm registry URL',
     optionalRegistry: 'npm registry URL (optional)',
-    optionalRegistryHint: 'Leave blank to use the official npm registry. Confirm a new address on this Mac to save it for future searches.',
+    optionalRegistryHint: 'Leave blank for the official registry',
     registryHint: 'Enter the registry’s HTTPS URL, including its path prefix if needed. Confirm a new address on this Mac.',
     invalidRegistry: 'Use an HTTPS URL without a username, password, query or fragment.',
     official: 'Use official npm registry',
@@ -619,6 +619,8 @@ export function usePluginAddMarketplace({
       </Button>
     )
   }
+  // Shown before anything is typed, so the source can be chosen up front; a Git address or a folder hides it.
+  const registryShown = npmEnabled && needle?.kind !== 'external' && !/^(?:[a-z][a-z0-9+.-]*:|[/~])/iu.test(searchText.trim())
   const canFind =
     needle?.kind === 'npm'
       ? npmEnabled && !!registryState && !!wantedRegistry && (!registryDisabled(registryState) || wantedRegistry !== OFFICIAL)
@@ -630,7 +632,6 @@ export function usePluginAddMarketplace({
       </h2>
       <form
         className="plugin-market-npm-form"
-        data-registry={needle?.kind === 'npm' && npmEnabled ? '' : undefined}
         onSubmit={event => {
           event.preventDefault()
           if (locked || !canFind || !needle) return
@@ -660,8 +661,9 @@ export function usePluginAddMarketplace({
           }}
           disabled={locked}
         />
-        {needle?.kind === 'npm' && npmEnabled && (
+        {registryShown && (
           <TextField
+            className="plugin-market-npm-registry"
             type="url"
             label={COPY.optionalRegistry}
             placeholder={OFFICIAL}
@@ -686,7 +688,7 @@ export function usePluginAddMarketplace({
         <p className="plugin-market-note">{externalEnabled ? COPY.inputInvalid : COPY.inputNpmInvalid}</p>
       )}
       {needle?.kind === 'npm' && !npmEnabled && <p className="plugin-market-note">{COPY.npmUnavailable}</p>}
-      {needle?.kind === 'npm' && npmEnabled && !wantedRegistry && <p className="plugin-market-note">{COPY.invalidRegistry}</p>}
+      {registryShown && !wantedRegistry && <p className="plugin-market-note">{COPY.invalidRegistry}</p>}
       {needle?.kind === 'npm'
         && npmEnabled
         && (registryError ? (
