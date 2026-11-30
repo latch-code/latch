@@ -82,7 +82,8 @@ export async function stagePluginCli(outRoot: string = join(REPOSITORY_ROOT, 'di
         description: 'Scaffold, check and pack Latch plugin projects',
         license: 'MIT',
         type: 'module',
-        // No `./`: some npm releases (11.17) drop a bin written `./latch-plugin.mjs` on publish, leaving no command.
+        // No `./`: npm 11.17 calls a bin written `./latch-plugin.mjs` invalid and reports removing it when publishing
+        // (0.1.1 kept it all the same); written as npm normalises it, no release has anything to correct.
         bin: { 'latch-plugin': BIN },
         files: [BIN, 'README.md', 'LICENSE'],
         engines: { node: '>=22.18' },
