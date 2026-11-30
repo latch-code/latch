@@ -171,6 +171,8 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
   - 在 Homebrew 的 `Cellar/<formula>/` 或 `Caskroom/<cask>/` 下：`brew upgrade <名称>`（先于 npm 判断，Homebrew 从 npm 包构建的 formula 也带 `lib/node_modules`）；
   - 含 `/lib/node_modules/<包>/`：`npm i -g <包>@latest`；
   - Claude 自己的安装器布局（含 `/.local/share/claude/` 或 `/claude/versions/`）：`claude update`；
+  - Codex 独立安装器布局（`packages/standalone/…/bin/codex`）：`codex update`；
+  - OpenCode 安装脚本布局（`/.opencode/bin/opencode`）：`opencode upgrade`；
   - pi 官方安装器的 `bin/pi` 旁有 `install/managed-install.json`，用 `pi update --self` 更新。之后按「重新检测」读取同一入口现在运行的版本。版本提示问 pi.dev，见上面的来源。[Pi 命令行文档](https://docs.pi.dev/latest/cli#update-pi-or-packages)
   - 其他：只显示版本，不给命令。
 - 低于门槛时 `outdated.upgrade` 与拒绝文字用同一规则，看不出安装方式时才回落到 profile 的 `upgrade`。

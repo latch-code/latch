@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { dirname } from 'node:path'
 import { bareVersion } from '../version-line.ts'
 import { prefixedModels } from './gateway-model.ts'
-import type { HarnessProfile, ProjectedChild } from './types.ts'
+import type { HarnessProfile, ProjectedChild, ReleaseSource } from './types.ts'
 import { routeContextTokens } from './route-window.ts'
 
 /**
@@ -146,6 +146,15 @@ function withoutOwnPlugin(text: string): unknown {
   return Object.keys(rest).length ? rest : undefined
 }
 
+const OPENCODE_SOURCE: ReleaseSource = {
+  npm: '@opencode/cli',
+  brew: ['opencode'],
+  native: {
+    matches: file => /\/\.opencode\/bin\/opencode(?:\.exe)?$/iu.test(file),
+    command: 'opencode upgrade',
+  },
+}
+
 /**
  * `opencode acp`: definitions saved with it, and OpenCode before 2.2.6, which a draft saves on it. Unchanged from when it
  * was the preset's only route, so its sessions keep their launch fingerprint.
@@ -176,7 +185,7 @@ export const opencodeAcpProfile: HarnessProfile = {
       read: bareVersion,
       minimum: '2.2.6',
       upgrade: 'npm i -g @opencode/cli@latest',
-      source: { npm: '@opencode/cli', brew: ['opencode'] },
+      source: OPENCODE_SOURCE,
     },
     deliver(place, route) {
       const model = GATEWAY_MODELS.value(route.model)
@@ -291,7 +300,7 @@ export const opencodeProfile: HarnessProfile = {
     read: opencodeVersion,
     minimum: OPENCODE_DIRECT_MINIMUM,
     upgrade: 'npm i -g @opencode/cli@latest',
-    source: { npm: '@opencode/cli', brew: ['opencode'] },
+    source: OPENCODE_SOURCE,
   },
   permission: {
     ...opencodeAcpProfile.permission,

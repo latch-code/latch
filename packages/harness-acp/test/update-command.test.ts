@@ -54,6 +54,40 @@ describe('the update command a found program gets, by its install layout', () =>
     expect(updateCommand('/Users/a/.local/bin/codex', '/Users/a/.local/share/claude/versions/2.1.330', codex)).toBeUndefined()
   })
 
+  it('names Codex’s and OpenCode’s own updaters for their standalone installers, and npm or Homebrew for those', () => {
+    const codexProfile = HARNESS_PROFILES.get('codex')!
+    for (const gate of [codexProfile.minimumVersion!, codexProfile.gateway!.minimumVersion!]) {
+      const source = gate.source!
+      expect(
+        updateCommand(
+          '/Users/a/.local/bin/codex',
+          '/Users/a/.codex/packages/standalone/releases/0.171.0-aarch64-apple-darwin/bin/codex',
+          source,
+        ),
+      ).toBe('codex update')
+      expect(updateCommand('C:\\Users\\a\\.codex\\packages\\standalone\\current\\bin\\codex.exe', undefined, source)).toBe('codex update')
+      expect(updateCommand('/usr/local/bin/codex', '/usr/local/lib/node_modules/@openai/codex/bin/codex.js', source)).toBe(
+        'npm i -g @openai/codex@latest',
+      )
+      expect(updateCommand('/opt/homebrew/bin/codex', '/opt/homebrew/Caskroom/codex/0.171.0/codex', source)).toBe('brew upgrade codex')
+      expect(updateCommand('/Users/a/.local/bin/codex', '/Users/a/.local/share/claude/versions/2.1.330', source)).toBeUndefined()
+    }
+
+    const opencodeProfile = HARNESS_PROFILES.get('opencode')!
+    for (const gate of [opencodeProfile.minimumVersion!, opencodeProfile.gateway!.minimumVersion!]) {
+      const source = gate.source!
+      expect(updateCommand('/Users/a/.opencode/bin/opencode', '/Users/a/.opencode/bin/opencode', source)).toBe('opencode upgrade')
+      expect(updateCommand('C:\\Users\\a\\.opencode\\bin\\opencode.exe', undefined, source)).toBe('opencode upgrade')
+      expect(updateCommand('/Users/a/.fnm/bin/opencode', '/Users/a/.fnm/lib/node_modules/@opencode/cli/bin/opencode.exe', source)).toBe(
+        'npm i -g @opencode/cli@latest',
+      )
+      expect(updateCommand('/opt/homebrew/bin/opencode', '/opt/homebrew/Cellar/opencode/2.4.0/bin/opencode', source)).toBe(
+        'brew upgrade opencode',
+      )
+      expect(updateCommand('/usr/local/bin/opencode', '/usr/local/bin/opencode', source)).toBeUndefined()
+    }
+  })
+
   it('updates managed Pi with its own updater, and distinguishes a global npm install', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-pi-update-')))
     cleanups.push(() => rm(root, { recursive: true, force: true }))

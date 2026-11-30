@@ -1064,9 +1064,9 @@ export function AccountDialog({
 
 /**
  * An added agent's page, in cards: everything on it changes from any admin device, and each change is on record. Detection
- * says what the Host found, with 重新检测 and the install command.
+ * says what the Host found, with 重新检测 and, while missing, the install command.
  */
-function AgentPage({
+export function AgentPage({
   agent,
   preset,
   harness,
@@ -1351,7 +1351,7 @@ function AgentPage({
           title={agent.verified ? COPY.listed : COPY.unverified}
           description={agent.verified ? undefined : COPY.differentCommand}
         />
-        {preset && <InstallRows preset={preset} showInstall={!agent.detected.outdated && !agent.detected.update?.command} />}
+        {preset && <InstallRows preset={preset} showInstall={missing} />}
       </SettingsGroup>
       {canAddAccount && preset && onAddAccount && (
         <SettingsGroup>
