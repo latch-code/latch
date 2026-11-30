@@ -3,7 +3,7 @@
  * dist/npm/<name>/package.json, and `latch-plugin init` writes them into the scaffold's devDependencies. The workspace
  * packages stay private; only the staged output is publishable.
  */
-export const PLUGIN_NPM_VERSION = '0.1.1'
+export const PLUGIN_NPM_VERSION = '0.1.2'
 export const PLUGIN_SDK_PACKAGE = '@latch-code/plugin-sdk'
 export const PLUGIN_CLI_PACKAGE = '@latch-code/plugin-cli'
 

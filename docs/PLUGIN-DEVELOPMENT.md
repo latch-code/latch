@@ -90,7 +90,7 @@ sources:
 2. 在 [npm-packages.ts](../apps/host/src/plugin-cli/npm-packages.ts) 改版本。脚手架写入的 devDependencies 读同一个常量，esbuild 与 TypeScript 版本必须等于 `pnpm-workspace.yaml` 的 catalog（`build:plugin-cli` 核对）。
 3. 运行 `pnpm build:plugin-sdk` 与 `pnpm build:plugin-cli`，生成 `dist/npm/plugin-sdk/`、`dist/npm/plugin-cli/` 与它们旁边的 `.tgz`；运行 `pnpm exec vitest run --config vitest.config.ts apps/host/test/plugin-npm-staging.test.ts`。
 4. 在每个目录运行 `npm pack --dry-run`，核对只有 `package.json`、`README.md`、`LICENSE` 与 SDK 的 `index.js`、`testing.js`、`node.js`、`page.d.ts`、`types/`，或 CLI 的 `latch-plugin.mjs`。暂存时核对：声明不引用 workspace 包与 `node:` 模块，`index.js`、`testing.js` 没有任何导入，`node.js` 只导入 `node:` 模块。
-5. 先 SDK 后 CLI（脚手架依赖同版本的 SDK），在每个目录运行 `npm publish --ignore-scripts --access public --registry https://registry.npmjs.org/`，免得用户配置的镜像接到发布。
+5. 先 SDK 后 CLI（脚手架依赖同版本的 SDK），在每个目录运行 `npm publish --ignore-scripts --access public --registry https://registry.npmjs.org/`，免得用户配置的镜像接到发布。发布前确认 npm 没有提示「auto-corrected some errors」：那表示它改了 `package.json`（例如去掉了 `bin`），这时停下、改暂存脚本，不要发布。
 
 ## 创造模式与插件市场
 

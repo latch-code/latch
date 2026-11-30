@@ -82,7 +82,8 @@ export async function stagePluginCli(outRoot: string = join(REPOSITORY_ROOT, 'di
         description: 'Scaffold, check and pack Latch plugin projects',
         license: 'MIT',
         type: 'module',
-        bin: { 'latch-plugin': `./${BIN}` },
+        // No `./`: some npm releases (11.17) drop a bin written `./latch-plugin.mjs` on publish, leaving no command.
+        bin: { 'latch-plugin': BIN },
         files: [BIN, 'README.md', 'LICENSE'],
         engines: { node: '>=22.18' },
       },

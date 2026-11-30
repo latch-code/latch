@@ -60,6 +60,8 @@ describe('the staged plugin packages', { timeout: 120_000 }, () => {
       for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) expect(manifest[field]).toBeUndefined()
     }
     expect(await readdir(cli.directory)).toEqual(['LICENSE', 'README.md', 'latch-plugin.mjs', 'package.json'])
+    // Written the way npm normalises it, so no npm release removes the command on publish.
+    expect(JSON.parse(await readFile(join(cli.directory, 'package.json'), 'utf8')).bin).toEqual({ 'latch-plugin': 'latch-plugin.mjs' })
     const manifest = JSON.parse(await readFile(join(sdk.directory, 'package.json'), 'utf8'))
     expect(Object.keys(manifest.exports)).toEqual(['.', './page', './testing', './node'])
     // The test context runs anywhere and the Node helpers load only Node's own modules.
