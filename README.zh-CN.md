@@ -2,7 +2,7 @@
 
 <p align="center"><strong>把电脑上的 Agent 放进同一个工作台，连接你的所有设备。</strong></p>
 
-<p align="center">在 Mac 上运行 Codex、Claude Code 等编程 Agent，单独用或组队分工。<br>在 Mac 上审阅、交付它们的改动，用手机随时跟进。</p>
+<p align="center">在 Mac 上运行 Codex、Claude Code 等编程 Agent——支持多账号订阅、单独使用或按范围组队分工，<br>用先审阅后运行的插件扩展工作台，并在手机上随时跟进。</p>
 
 <p align="center">
   <a href="README.md" lang="en">English</a> · 简体中文 · <a href="#快速开始">快速开始</a> · <a href="#文档">文档</a> · <a href="#参与贡献">参与贡献</a>
@@ -24,7 +24,7 @@
 
 <p align="center"><sub>支持 Codex、Claude Code、OpenCode、pi、DeepSeek Harness、Qwen Code、goose、Cursor、Antigravity、Grok Build，以及任何 <a href="docs/USAGE.md#先装好一个-harness">ACP Agent</a>。</sub></p>
 
-Latch 在你的 Mac 上运行一个 Host。Host 用你已经装好、登录好的 Agent CLI 开始会话，并保存所有会话，所以 Mac 上的 Latch、浏览器和手机看到的是同一段对话。关掉窗口，Agent 会继续工作。
+Latch 在你的 Mac 上运行一个 Host。Host 通过各 CLI 原生协议（`codex app-server`、Claude Code、`opencode serve`、`pi --mode rpc`）或 ACP 启动你已经装好、登录好的 Agent，并统一保存所有会话，因此 Mac 桌面端、浏览器与手机看到的是同一段对话。关掉窗口，Agent 会继续运行。
 
 上图里，Codex 查完了草稿存储，Latch 内置 Agent 查完了断线重连，Claude Agent 要运行恢复测试，这条命令正在手机上等你批准。
 
@@ -33,16 +33,24 @@ Latch 在你的 Mac 上运行一个 Host。Host 用你已经装好、登录好�
 <table>
   <tr>
     <td width="42%">
-      <h3>让几个 Agent 分工</h3>
-      <p>在对话里点「用团队分工」，给每项任务选 Agent 和模型。成员同时工作（Git 项目里各自在自己的工作树中），结果回到发起它们的那段对话；你还可以在那里点名让某个成员再做一轮。</p>
+      <h3>按范围与先后组队分工，试合并后再交回</h3>
+      <p>在新建会话切到「团队」模式，或在对话中途点「用团队分工」。选好带队 Agent、选填「验收要求」，可以让带队起草名单，也可以自己写。给每个成员指定各自的 Agent、账号、模型、负责的文件范围与「在…之后」先后依赖：后置成员会从前置成员已提交的 Git 工作树分支继续，成员之间可互通说明或设为本轮做完再停；全部完成后 Latch 先对各成员分支做试合并检查，标出冲突与越界改动，再交回带队核对。</p>
       <p><a href="docs/ARCHITECTURE.md#团队与交接">文档</a></p>
     </td>
-    <td width="58%"><img src=".github/readme/team.webp" width="100%" alt="Mac 上的一段对话：Latch 内置 Agent 把审查分给三个成员，分别用 Codex、内置 Agent 和 Claude Agent。它们同时运行、先后完成并交回结果，带队的 Agent 再写一段总结。"></td>
+    <td width="58%"><img src=".github/readme/team.webp" width="100%" alt="在新建会话开启团队模式，选择 Codex 带队并填写验收要求，为三个成员分别指定 src/drafts、src/sync 与 test 范围及「在 1 之后」依赖；各成员在独立工作树完成后通过试合并检查并把结果交回带队。"></td>
   </tr>
   <tr>
     <td width="42%">
-      <h3>换一个 Agent 接着做</h3>
-      <p>先让 Codex 查笔记为什么打开慢，再把对话换给 Claude Code 写修复。接手的 Agent 拿到之前的对话记录，或者前一个 Agent 为它写的一段交接说明。</p>
+      <h3>多账号订阅与同一线程中途切换</h3>
+      <p>在「设置 → Harness」为 Codex、Claude Code、Qwen Code、OpenCode、pi、goose、Grok Build、DeepSeek Harness、Cursor 或 Antigravity 添加工作与个人账号，每个账号使用独立目录并走原生登录。在「额度与用量」查看各账号的套餐窗口与 token 用量；Codex 与 Claude Code 选择「共用会话记录」时，一个订阅快用完可在同一条原生会话线程上直接切到另一个账号继续，也可随时切到 Ollama 等本机或远端模型服务。</p>
+      <p><a href="docs/HARNESSES.md#多账号">文档</a></p>
+    </td>
+    <td width="58%"><img src=".github/readme/accounts.webp" width="100%" alt="在额度与用量里对比两个 Codex 订阅账号（已用 96% 与已用 14%），打开输入框模型面板查看共用会话记录与 Ollama 服务，并在同一会话线程中途切换到 Codex · 工作账号继续执行。"></td>
+  </tr>
+  <tr>
+    <td width="42%">
+      <h3>换一个 Agent 接着做，或引用过往会话</h3>
+      <p>先让 Codex 查笔记为什么打开慢，再带着记录或交接摘要换给 Claude Code 写修复；也可以在输入框直接引用另一条过往会话让 Agent 自动查阅，在运行中途引导当前轮，或把后续消息与截图放进队列。</p>
       <p><a href="docs/ARCHITECTURE.md#团队与交接">文档</a></p>
     </td>
     <td width="58%"><img src=".github/readme/switch.webp" width="100%" alt="Codex 解释了打开笔记慢的原因。一个标记显示对话从 Codex 交给 Claude Agent，带上一轮的记录；Claude Agent 加上缓存，并报告测试全部通过。"></td>
@@ -50,22 +58,29 @@ Latch 在你的 Mac 上运行一个 Host。Host 用你已经装好、登录好�
   <tr>
     <td width="42%">
       <h3>按轮审阅，再交付</h3>
-      <p>看每一轮改了什么，在某一行给 Agent 留言，或撤销这一轮。准备好后，在「交付」面板里暂存、提交、推送，再用你的 <code>gh</code> 登录开 GitHub PR。</p>
+      <p>逐轮查看代码 diff（源码改动与生成产物分开展示），在某一行给 Agent 留言，或撤销整轮。准备好后，在「交付」面板暂存、提交、推送，用你的 <code>gh</code> 登录创建 GitHub PR，并把新的评审意见和失败检查带回当前会话继续跟进。</p>
       <p><a href="docs/ARCHITECTURE.md#改动与文件编辑">文档</a></p>
     </td>
     <td width="58%"><img src=".github/readme/changes.webp" width="100%" alt="Codex 的一轮把重连等待时间限制在 30 秒以内，旁边的「改动」面板显示这一轮两个文件的 diff 和「撤销本轮」按钮。"></td>
+  </tr>
+  <tr>
+    <td width="42%">
+      <h3>用先审阅后运行的插件扩展工作台</h3>
+      <p>插件可以提供技能、工具、会话面板、隔离应用页、设置页、Host 托管的本机回环服务、本机模型服务与 Harness，并在安装时经一次确认自动接好。支持从内置市场、HTTPS 或 SSH Git 仓库（经本机 <code>ssh</code> 读取）、任意 npm 源、本地文件夹或插件包安装，更新时逐行比对 diff；提供 <code>@latch-code/plugin-sdk</code> 与 <code>@latch-code/plugin-cli</code> 开发打包，并支持 <code>--plugin-watch</code> 热重载。</p>
+      <p><a href="docs/PLUGIN-DEVELOPMENT.md">插件开发</a> · <a href="docs/APP-PAGES.md">插件页面</a></p>
+    </td>
+    <td width="58%"><img src=".github/readme/plugins.webp" width="100%" alt="在插件市场从 Git 仓库查找本地模型路由插件，审阅高亮的服务源码与权限，一次确认完成安装与自动接线，并在设置页查看插件选项、运行中的托管服务和已接好的模型。"></td>
   </tr>
 </table>
 
 ### 对话旁边
 
 - **看板。** 所有会话按状态排开（等你处理、进行中、可交付、已结束），可按项目或 Agent 筛选。
-- **面板。** 文件、终端、浏览器，以及操作 iOS 模拟器的设备面板。
-- **操控这台 Mac。** Agent 可以经 [Cua Driver](docs/MCP.md#操控这台-mac) 操作 Mac 上的 App，Cua Driver 由你自己安装。
-- **你的模型。** 用各 CLI 自己的登录，或添加 Chat Completions、Responses、Anthropic Messages 协议的模型服务，包括 Ollama 这样的本机服务。「额度与用量」显示 Agent 报告的套餐额度和 token 用量。
-- **以前的会话。** 把在 Latch 之外用 Codex、Claude Code、OpenCode、Grok Build 或 pi 做过的会话[接入](docs/HARNESSES.md#接入已有会话)进来。
-- **我的 Agent。** 有自己的记忆和定时任务的个人 Agent。
-- **扩展。** [MCP 服务器](docs/MCP.md)、[插件](docs/PLUGIN-DEVELOPMENT.md)与[插件页面](docs/APP-PAGES.md)。
+- **面板。** 文件、终端（搜索输出并一键插入最近报错）、浏览器（框选元素截图）、上下文（逐轮查看请求组成），以及操作 iOS 模拟器的设备面板。
+- **操控这台 Mac。** Agent 可以经你自己安装的 [Cua Driver](docs/MCP.md#操控这台-mac) 操作 Mac 上的 App。
+- **以前的会话。** 把在 Latch 之外用 Codex、Claude Code、OpenCode、Grok Build 或 pi 跑过的会话[接入](docs/HARNESSES.md#接入已有会话)进来。
+- **我的 Agent 与多台电脑。** 拥有记忆与定时任务的个人 Agent，支持按许可主动向其他个人 Agent 请教，也可把工作派到另一台已配对的 Mac 并在独立窗口打开。
+- **MCP 服务器。** 除插件外，还可直接配置本机 stdio 或远程 [MCP 服务器](docs/MCP.md)。
 
 ## 快速开始
 
@@ -91,7 +106,7 @@ pnpm build
 pnpm desktop
 ```
 
-**3. 开始一个会话。** 打开「新会话」，选择 Agent，添加项目文件夹。可以先问一句：「这个项目在哪里处理错误？举一个例子。」
+**3. 开始一个会话。** 打开「新会话」，选择 Agent（或切到「团队」模式），添加项目文件夹。可以先问一句：「这个项目在哪里处理错误？举一个例子。」
 
 想先看看界面，可以跳过第 1 步，直接启动演示模式。它使用模拟模型，文件工具仍会读写你选择的文件夹。
 
@@ -102,12 +117,12 @@ pnpm desktop -- --demo
 ## 用手机接着做
 
 - **手机浏览器。** 用自己的 HTTPS 证书启动 Host，在 Mac 上运行 `pnpm latch device invite`，用手机扫码，再在 Mac 上确认连接。[配置 HTTPS](docs/USAGE.md#手机接入https)
-- **iPhone 或 iPad App。** 从源码构建 App，让两台设备连入同一局域网。在 Mac 的 Latch 里打开「设置 → 设备 → 显示二维码」，用 App 扫码，在 Mac 上确认。配对后也可以通过自建中继从其他网络接回这台 Mac。[iOS 源码](native/ios) · [中继配置](docs/RELAY.md)
+- **iPhone 或 iPad App。** 从源码构建 App，让两台设备连入同一局域网。在 Mac 的 Latch 里打开「设置 → 设备 → 显示二维码」，用 App 扫码，在 Mac 上确认。配对后可通过自建中继从其他网络连回这台 Mac（Linux 服务器运行 `pnpm latch relay setup linux`，支持域名或裸 IP 自动证书，也可部署到 Cloudflare）。[iOS 源码](native/ios) · [中继配置](docs/RELAY.md)
 
 ## 安全
 
 - **信任在连接时建立一次。** 新 Host 上第一个桌面端连接时不需要确认；之后每台新设备连接，Mac 上都显示它的名称，由你用 Touch ID 或登录密码确认。设备随后按你给的权限工作（查看、运行、批准、管理这台 Mac），直到你移除它，或凭据在连接 30 天后失效。
-- **密钥留在 Mac 上。** 模型密钥只在这台 Mac 上填写，不发给任何设备。每台设备持有自己的密钥，Host 只保存公钥和凭据哈希。
+- **密钥留在 Mac 上。** 模型密钥与插件秘密设置只在这台 Mac 上填写，保存在 `0600` 文件里，从不发给页面或其他设备。每台设备持有自己的密钥，Host 只保存公钥和凭据哈希。
 - **权限的使用都有记录。** 授予或使用权限的操作先写进哈希链审计记录，可以在「设置 → 数据 → 安全记录」查看，用 `pnpm latch audit verify` 校验。
 - **Latch 不是沙箱。** Agent 与插件以你的 Mac 用户权限运行。审批、路径检查与出站策略是 Latch 内部的规则，工作树也只分开文件。
 
@@ -123,13 +138,13 @@ pnpm desktop -- --demo
 | Linux | Host 可以运行，但 Linux 上没有本机确认，浏览器和手机无法连接；桌面端用离线连接码连接。 |
 | Windows | 尚未实现：Host 需要放 `host.sock` 的每用户运行目录，Windows 上还没有实现。 |
 | Android | 还没有 Android App，目前先做 iPhone 与 iPad；Android 手机可以经浏览器用 HTTPS 连接。 |
-| 中继 | 没有官方中继，用 Linux 服务器或你自己的 Cloudflare 账户[自建](docs/RELAY.md)。 |
+| 中继 | 没有官方中继，用 Linux 服务器（`pnpm latch relay setup linux`）或你自己的 Cloudflare 账户[自建](docs/RELAY.md)。 |
 
 详见[平台限制与尚未实现](docs/USAGE.md#平台限制与尚未实现)。
 
 ## 常见问题
 
-**Latch 会改我的 Agent 配置吗？** 不会。它用你安装的 CLI 和它自己的登录，配置单独保存，不改 CLI 的配置，也不注册全局 hooks。
+**Latch 会改我的 Agent 配置吗？** 不会。它使用你安装的 CLI 和它自己的登录（或你在 Latch 里为额外账号创建的独立目录），配置单独保存，不修改 CLI 的全局配置，也不注册全局 hooks。
 
 **需要账号或云服务吗？** 不需要。设备、权限和会话都由 Mac 上的 Host 决定。中继只转发端到端加密的连接，运营方仍能看到 IP、时间和大小。
 
@@ -139,7 +154,7 @@ pnpm desktop -- --demo
 
 ## 文档
 
-- [使用说明](docs/USAGE.md) · [Agent 接入、模型与权限](docs/HARNESSES.md)
+- [使用说明](docs/USAGE.md) · [Agent 接入、多账号、模型与权限](docs/HARNESSES.md)
 - [接入自定义 ACP Agent](docs/USAGE.md#先装好一个-harness) · [使用自己的模型服务](docs/USAGE.md#模型服务)
 - [MCP 服务器](docs/MCP.md) · [插件开发](docs/PLUGIN-DEVELOPMENT.md) · [插件页面](docs/APP-PAGES.md) · [传输插件](docs/TRANSPORT-PLUGINS.md)
 - [我的 Agent、记忆与定时任务](docs/ARCHITECTURE.md#我的-agent-与定时) · [外观设置](docs/CUSTOMIZATION.md)
