@@ -16,6 +16,8 @@ it("adds the service's unknown models with their windows and keeps Codex's own e
   expect(models[0]).toEqual({ slug: 'gpt-known', context_window: 272_000, kept: { as: 'is' } })
   expect(models[1]).toMatchObject({ context_window: 1_000_000, max_context_window: 1_000_000 })
   expect(models[2]).toMatchObject({ context_window: CODEX_ROUTE_CONTEXT, max_context_window: CODEX_ROUTE_CONTEXT })
+  // Only the added entries turn on client tool search; Codex's own stay as they are.
+  expect(models.slice(1).map(model => (model as { supports_search_tool?: boolean }).supports_search_tool)).toEqual([true, true])
 })
 
 it('builds nothing when Codex knows every model or printed something else', () => {

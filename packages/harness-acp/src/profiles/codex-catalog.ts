@@ -14,8 +14,8 @@ const bundled = z.object({ models: z.array(z.looseObject({ slug: z.string().min(
  * not know, the session's own first. Codex holds a model it has no entry for to 272,000 tokens whatever the thread
  * says, and a catalog replaces the bundled one, so the bundled entries are kept as they are. An added entry is Codex's
  * own fallback (instructions, tools, truncation) with the window the person or the service gave, else
- * Latch's default for the ID (`routeContextTokens`: 1M for a 1M variant, else 512K). Undefined: the output is not a
- * catalog, or nothing is to add.
+ * Latch's default for the ID (`routeContextTokens`: 1M for a 1M variant, else 512K), and with client tool search on.
+ * Undefined: the output is not a catalog, or nothing is to add.
  */
 export function codexRouteCatalog(
   stdout: string,
@@ -52,6 +52,9 @@ export function codexRouteCatalog(
         max_context_window: window,
         effective_context_window_percent: 95,
         experimental_supported_tools: [],
+        // Deferred tools (MCP servers, multi-agent) stay out of each request behind Codex's client tool search, which the
+        // gateway offers a service as a plain function: some services refuse a request with hundreds of functions.
+        supports_search_tool: true,
       }
     })
   if (!added.length) return undefined

@@ -166,7 +166,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | 助手身份、工作电脑与原回执 | `agent-routes.test.ts` 检查绑定、拒绝来源、发送前改绑、重启后重试；`automations.test.ts` 检查定时授权；`e2e/multi-host-list.e2e.ts` 用两台临时 Host 验证目标运行与失效路径；`e2e/helper-chat.e2e.ts` 核对身份草稿和技能、工具选择。原生对应 `native-swift.test.ts` 与 `e2e/ios-screens.e2e.ts`。 |
 | ACP 进程：环境白名单、启动指纹、权限模式、子 Agent | `packages/harness-acp/test/` 的 `acp.test.ts`、`subagents.test.ts`、`replay.test.ts`；Cursor 的 SDK 路线是 `cursor-sdk.test.ts`（假 SDK 模块 `fixtures/fake-cursor-sdk.mjs`，从不连 Cursor） |
 | Antigravity 工具免询问 | `acp.test.ts` 在同一会话切回默认档，检查测试工具只在批准后写入文件。`e2e/harness-launch-options.e2e.ts` 在三种宽度选择档位，核对启动参数和界面标注 |
-| 模型服务、密钥与网关 | `providers.test.ts`、`config.test.ts`、`model-gateway.test.ts`；定义变量里的密钥是 `agent-env-secrets.test.ts` |
+| 模型服务、密钥与网关 | `providers.test.ts`、`config.test.ts`、`model-gateway.test.ts`、`gateway-tool-search.test.ts`（客户端工具搜索）；定义变量里的密钥是 `agent-env-secrets.test.ts` |
 | Git 受限运行器、工作树与交付 | `changes-git.test.ts`、`worktrees.test.ts`、`git-delivery.test.ts`、`git-hunks.test.ts`、`git-pr.test.ts`、`git-routes.test.ts`、`git-sync.test.ts`（获取、拉取、中止）、`git-clone.test.ts`（克隆，经假 `ssh`）、`branch-switch.test.ts` 与 `branch-routes.test.ts`（切换分支；`e2e/branch-switch.e2e.ts`）、`native.test.ts`（PR 自动续办的原生验证窗口与会话引用限制） |
 | 待办投递、来源与证据 | `work-threads.test.ts`（原请求、同轮提问与私有范围）、`native.test.ts`（正文窗口、PR 评论响应字节预算）、`apps/web/test/workbench-evidence.test.ts`（SHA）、`e2e/task-flow.e2e.ts`（浏览器、假 ACP 与假 GitHub CLI） |
 | 会话文件与预览 | `files.test.ts`、`file-content.test.ts`、`file-outside.test.ts`、`file-tree.test.ts` |
@@ -201,7 +201,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 
 | 变量 | 用例 |
 | --- | --- |
-| `LATCH_CODEX_GATEWAY_BINARY` | `codex-chat-gateway.live.test.ts`、`codex-catalog.live.test.ts`、`codex-anthropic-gateway.live.test.ts`、`e2e/codex-model-gateway.e2e.ts`（不设时用假 app-server）；`packages/harness-acp/test/codex-no-turn.live.test.ts`：临时 `CODEX_HOME`、不登录、不发一轮，在 Latch 的服务上开一个 thread，经线删除，图片随之删掉、旁边的别的文件留下 |
+| `LATCH_CODEX_GATEWAY_BINARY` | `codex-chat-gateway.live.test.ts`、`codex-catalog.live.test.ts`、`codex-tool-search.live.test.ts`（临时 `CODEX_HOME` 里 600 个工具的 stdio MCP 服务器，Responses 与 Chat 服务各一轮：服务只看到十来个工具，搜索找到多 Agent 工具与天气工具，找到的工具的调用回到 Codex；没有目录条目时 600 个以上都发出）、`codex-anthropic-gateway.live.test.ts`、`e2e/codex-model-gateway.e2e.ts`（不设时用假 app-server）；`packages/harness-acp/test/codex-no-turn.live.test.ts`：临时 `CODEX_HOME`、不登录、不发一轮，在 Latch 的服务上开一个 thread，经线删除，图片随之删掉、旁边的别的文件留下 |
 | `LATCH_CLAUDE_GATEWAY_BINARY` | `claude-gateway.live.test.ts`、`claude-gateway-thinking.live.test.ts`、`e2e/claude-model-gateway.e2e.ts`：指向 `claude` 时走 Agent SDK 线，指向 `claude-agent-acp` 时走适配器 |
 | `LATCH_CLAUDE_DIRECT_BINARY`（本机已登录的 `claude`） | `claude-direct.live.test.ts`：一个词的回复、读一个文件、一次被拒的写入（只有一次性选项）、一次取消、一次带差异的编辑、一道提问、一个子 Agent、计划里选「继续规划」、Host 重启后在记下的模式、模型与思考上恢复同一会话；再加 `LATCH_CLAUDE_ADAPTER_BINARY` 时 `packages/harness-acp/test/claude-resume.live.test.ts` 在直连上恢复适配器开的会话。都是真实的小提示 |
 | `LATCH_CLAUDE_STORE_LIVE`（本机已登录的 `claude`） | `packages/harness-acp/test/claude-store.live.test.ts`：Claude 自己的存储。临时项目里一条真实的短提示，按第一条消息原生分叉，列出（Latch 与 SDK 的会话不列出）、重放，再真删除两份转录并确认不在。只打印数量与布尔值（加 `--silent=false` 看到这一行），不打印标题与文字 |

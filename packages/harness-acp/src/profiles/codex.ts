@@ -130,7 +130,8 @@ export const codexProfile: HarnessProfile = {
   // 2: Codex's reviews and refusals reach the session, the wire's own refusals are said and recorded. 3: sessions on a
   // Responses service through the gateway. 9: modes this computer's Codex policy refuses are greyed and never sent, and a
   // gateway session is refused before its thread when the policy or the person's own config would change its provider
-  // (`codex-policy.ts`).
+  // (`codex-policy.ts`). Unchanged by the catalog (default windows, client tool search): a version changes every
+  // definition's fingerprint, which stops existing sessions taking input, and is kept for what widens a session.
   version: 8,
   wire: 'codex',
   accountSwitch: true,

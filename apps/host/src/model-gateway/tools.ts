@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { SEARCH_TOOL } from './tool-search.ts'
 import { invalidRequest, invalidReply, toolKey, type GatewayTool, type ToolIdentity, type GatewayRequest } from './ir.ts'
 
 export interface NamedTool extends GatewayTool {
@@ -29,6 +30,18 @@ export function assertToolSelection(
     throw invalidReply('模型调用了本次请求没有选择的工具')
 }
 
+/**
+ * The name a tool goes by at a service that takes plain function names. Our prefix is reserved even for literal names,
+ * avoiding collisions with shortened or namespaced names; the one literal it keeps is the gateway's own search function,
+ * which no hashed name can equal.
+ */
+export function wireNameOf(tool: ToolIdentity): string {
+  if (!tool.namespace && tool.kind === 'function' && tool.name === SEARCH_TOOL) return SEARCH_TOOL
+  return !tool.namespace && /^[A-Za-z0-9_-]{1,64}$/u.test(tool.name) && !tool.name.startsWith('latch_')
+    ? tool.name
+    : `latch_${createHash('sha256').update(toolKey(tool)).digest('hex').slice(0, 56)}`
+}
+
 /** Names are deterministic across history and requests; namespace and custom/function identity cannot collide. */
 export class ToolNames {
   readonly all: NamedTool[] = []
@@ -50,11 +63,7 @@ export class ToolNames {
     const key = toolKey(tool)
     const found = this.byKey.get(key)
     if (found) return found
-    // Reserve our prefix even for literal names, avoiding collisions with shortened or namespaced names.
-    const wireName =
-      !tool.namespace && /^[A-Za-z0-9_-]{1,64}$/u.test(tool.name) && !tool.name.startsWith('latch_')
-        ? tool.name
-        : `latch_${createHash('sha256').update(key).digest('hex').slice(0, 56)}`
+    const wireName = wireNameOf(tool)
     if (this.byWire.has(wireName)) throw invalidRequest('工具名称无法无歧义地转换')
     const named = { ...tool, wireName }
     this.byKey.set(key, named)

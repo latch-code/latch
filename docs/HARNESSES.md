@@ -433,6 +433,7 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 - 凭据只由 runtime 注入 profile 允许的环境变量；profile 写出的私有文件 0600、原子替换、不含凭据；写出没列在 `envNames` 里的变量时拒绝启动。
 - 受管的临时根、会话目录与网关子目录有链接、属主或权限不对时拒绝写入与启动；清理不沿已有的链接删到外面。
 - 启动指纹不含临时端口与凭据；全部异步准备之后再复查命令、项目与授权，准备失败撤销已建的凭据。版本无法确认或低于最低版本时在发凭据之前拒绝，自定义包装命令不能靠跳过版本查询绕过。
+- **Codex 直连的模型目录。** 服务的模型里 Codex 不认识的（不在 `codex debug models --bundled` 里），Latch 用 Codex 自己的后备条目加进 `model_catalog_json`，并打开 `supports_search_tool`：MCP 与多 Agent 等延后的工具不随每个请求发出，由 Codex 的客户端工具搜索按需载入，网关把它作为普通函数交给服务（[ARCHITECTURE](ARCHITECTURE.md#模型网关)）；有的服务拒收几百个函数。Codex 自己的条目不改。
 - **Codex 直连。** `config/read` 的 `origins` 里 `model_providers.latch.*` 有一个键、或 `model_provider` 不来自启动参数（`sessionFlags`），或管理策略指定了别的 provider 时拒绝开线程：否则人的请求头、查询参数或凭据会跟着发往网关。命令环境的过滤规则畸形或读取失败也拒绝；不写 Codex 的文件。
 - **Claude Agent。** 其他 provider 开关、API key、OAuth token 与自定义头清空；子进程的 scrub 可被设置文件覆盖，不能据此说用户自己配置的秘密都被清除。
 - **goose。** 关掉工具垫片（`GOOSE_TOOLSHIM=false`：它会把回复发给本机的解释模型），`provider` 选项隐藏并拒绝设置。

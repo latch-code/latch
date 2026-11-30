@@ -60,6 +60,8 @@ export interface GatewayRequest {
    * An upstream that caches only marked prefixes gets its marks from this.
    */
   cache?: { key: string; retention?: string }
+  /** The harness's client tool search is offered as the function `SEARCH_TOOL`: its calls go back as Codex's own items. */
+  search?: true
   dropped: GatewayLoss[]
 }
 

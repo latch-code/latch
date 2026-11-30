@@ -16,6 +16,7 @@ import {
 } from '../ir.ts'
 import { assertToolSelection, safeToolIdentity, type ToolNames } from '../tools.ts'
 import { checkedArguments, exactJson } from '../json.ts'
+import { SEARCH_TOOL, searchCall } from '../tool-search.ts'
 
 const requestSchema = z
   .object({
@@ -437,6 +438,10 @@ export class ResponsesOutput {
       if (tool.kind === 'custom' && (typeof fields.content !== 'string' || Object.keys(fields).length !== 1))
         throw invalidReply('自定义工具必须只返回 content 文字')
       const item = this.items[call.output]!
+      if (this.request.search && tool.kind === 'function' && !tool.namespace && tool.name === SEARCH_TOOL) {
+        Object.assign(item, searchCall({ type: 'function_call', call_id: call.id, name: SEARCH_TOOL, arguments: json }, true))
+        continue
+      }
       Object.assign(item, {
         type: tool.kind === 'custom' ? 'custom_tool_call' : 'function_call',
         call_id: call.id,
@@ -475,6 +480,9 @@ export class ResponsesOutput {
         item.status = this.status === 'incomplete' ? 'incomplete' : 'completed'
         events.push(this.event('response.output_text.done', { output_index, item_id: item.id, content_index: 0, text }))
         events.push(this.event('response.content_part.done', { output_index, item_id: item.id, content_index: 0, part }))
+      } else if (item.type === 'tool_search_call') {
+        // Codex runs the search from the finished item; its arguments are an object and have no events of their own.
+        events.push(this.event('response.output_item.added', { output_index, item: { ...item, status: 'in_progress' } }))
       } else {
         const custom = item.type === 'custom_tool_call'
         const field = custom ? 'input' : 'arguments'

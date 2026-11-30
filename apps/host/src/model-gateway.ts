@@ -39,7 +39,8 @@ import { decodeResponsesReply, decodeResponsesStream } from './model-gateway/out
 import { encodeAnthropic } from './model-gateway/out/anthropic.ts'
 import { decodeAnthropicReply, decodeAnthropicStream } from './model-gateway/out/anthropic-reply.ts'
 import type { GatewayRequest, GatewayDelta, GatewayReasoning } from './model-gateway/ir.ts'
-import type { ToolNames } from './model-gateway/tools.ts'
+import { wireNameOf, type ToolNames } from './model-gateway/tools.ts'
+import { SearchReply, searchAsFunction, usesClientSearch } from './model-gateway/tool-search.ts'
 import { exactJson } from './model-gateway/json.ts'
 import { CONTEXT_OVERFLOW, claudeOverflow, overflowed, serviceMessage } from './model-gateway/errors.ts'
 import { addSpend, type ModelMeter } from './model-budgets.ts'
@@ -90,6 +91,8 @@ interface Candidate {
 interface Prepared {
   body: Buffer
   translated?: { request: GatewayRequest; tools: ToolNames }
+  /** Passed through with its client tool search put as a function: the reply's calls of it go back as Codex's items. */
+  search?: true
 }
 
 /** An answer the gateway writes itself, complete: a refusal, or a service's error with the key taken out. */
@@ -421,6 +424,7 @@ function runsOnService(fields: Record<string, unknown>): boolean {
   return tools.some(item => {
     if (typeof item !== 'object' || item === null) return false
     const tool = item as Record<string, unknown>
+    if (tool.type === 'tool_search' && tool.execution === 'client') return false
     if (typeof tool.type === 'string') return !CLIENT_TOOL_TYPES.has(tool.type) && !ANTHROPIC_CLIENT_TOOLS.test(tool.type)
     // Anthropic's own tool declaration has no type, only a name and an input schema: the harness runs it. Every tool the
     // Anthropic service runs itself names its type.
@@ -768,18 +772,25 @@ export class ModelGatewayServer implements ModelGateway {
     asked: { model: string; body: Buffer; fields: Record<string, unknown> },
   ): Prepared {
     const first = candidate.providerId === binding.providerId && candidate.model === asked.model
+    // Codex's client tool search is a tool type few services know: it goes as a plain function, in either case.
+    const search = binding.entry === 'responses' && usesClientSearch(asked.fields)
     if (binding.entry === candidate.upstream) {
-      if (first) return { body: asked.body }
-      const exact = exactJson(asked.body.toString('utf8')) as Record<string, unknown>
+      if (first && !search) return { body: asked.body }
+      let exact = exactJson(asked.body.toString('utf8')) as Record<string, unknown>
+      if (search) exact = searchAsFunction(exact)
       exact.model = candidate.model
-      return { body: Buffer.from(JSON.stringify(exact)) }
+      return { body: Buffer.from(JSON.stringify(exact)), ...(search ? { search: true as const } : {}) }
     }
     const scope = { providerId: candidate.providerId, model: candidate.model, wire: candidate.upstream }
     const openReasoning = (value: string) => this.reasoning.open(scope, value)
-    const converted =
-      binding.entry === 'anthropic-messages'
-        ? decodeAnthropic(asked.body.toString('utf8'), openReasoning)
-        : decodeResponses(asked.fields, openReasoning, asked.body.toString('utf8'))
+    let converted: GatewayRequest
+    if (binding.entry === 'anthropic-messages') converted = decodeAnthropic(asked.body.toString('utf8'), openReasoning)
+    else if (search) {
+      // The search's results name the found tools as this service will see them.
+      const source = JSON.stringify(searchAsFunction(exactJson(asked.body.toString('utf8')) as Record<string, unknown>, wireNameOf))
+      converted = decodeResponses(JSON.parse(source), openReasoning, source)
+      converted.search = true
+    } else converted = decodeResponses(asked.fields, openReasoning, asked.body.toString('utf8'))
     converted.model = candidate.model
     const allowed = service.modelCapabilities?.[candidate.model]?.thinking
     if (converted.effort && !allowed?.includes(converted.effort)) {
@@ -1290,6 +1301,8 @@ export class ModelGatewayServer implements ModelGateway {
         signal,
         metered,
       )
+    const streamed = response.headers.get('content-type')?.includes('text/event-stream') === true
+    if (opened.prepared.search && !streamed) return this.relaySearchBody(res, binding, opened, request, signal, metered)
     res.writeHead(response.status, returned)
     const reply = replyReader(binding.entry, response.headers.get('content-type'))
     if (request) request.reply = reply
@@ -1300,6 +1313,10 @@ export class ModelGatewayServer implements ModelGateway {
       return 'complete'
     }
     const redactor = replyRedactor(service.apiKey)
+    const search = opened.prepared.search ? new SearchReply(true) : undefined
+    const encoder = new TextEncoder()
+    /** The reply had a call of the search function that is not one: nothing after it is given as the service's. */
+    let unconverted = false
     let complete = false
     let ended = false
     try {
@@ -1314,7 +1331,13 @@ export class ModelGatewayServer implements ModelGateway {
           chunk = next.value
         }
         reply.feed(chunk)
-        const safe = redactor.feed(chunk)
+        let safe: string
+        try {
+          safe = redactor.feed(search ? encoder.encode(search.feed(chunk)) : chunk)
+        } catch (error) {
+          unconverted = true
+          throw error
+        }
         chunk = undefined
         if (safe && !res.write(safe)) await new Promise<void>(resolve => res.once('drain', resolve).once('close', resolve))
         if (res.destroyed) break
@@ -1324,16 +1347,66 @@ export class ModelGatewayServer implements ModelGateway {
     } finally {
       // Read before the reply ends, so the turn that waits on it finds it counted. A reply that said it is over counts
       // as such though the stream broke after: the harness may stop reading once it has the last event.
+      let rest = ''
+      if (search && !unconverted)
+        try {
+          rest = redactor.feed(encoder.encode(search.end()))
+        } catch {
+          unconverted = true
+        }
       const facts = (metered.facts = reply.end())
-      ended = complete || facts.ended === true
+      ended = !unconverted && (complete || facts.ended === true)
       finish(request, ended ? facts : undefined, facts)
       await reader.cancel().catch(() => {})
-      const tail = redactor.end()
+      const tail = `${rest}${redactor.end()}`
       // Never a silent end: a stream that broke says so in the harness's own protocol, and nothing is sent again.
-      const broke = !ended && !gone() && response.headers.get('content-type')?.includes('text/event-stream')
-      res.end(broke ? `${tail}${streamError(binding.entry, '模型服务的回复中断了，这一轮没有完成。')}` : tail)
+      const broke = !ended && !gone() && streamed
+      const said = unconverted ? '模型回复未完整转换，本轮没有确认完成' : '模型服务的回复中断了，这一轮没有完成。'
+      res.end(broke ? `${tail}${streamError(binding.entry, said)}` : tail)
     }
     return ended ? 'complete' : gone() ? 'aborted' : 'broken'
+  }
+
+  /** A whole passed-through reply whose calls of the search function go back as Codex's items: read, then given. */
+  private async relaySearchBody(
+    res: ServerResponse,
+    binding: Binding,
+    opened: Opened,
+    request: OpenRequest | undefined,
+    signal: AbortSignal,
+    metered: Metered,
+  ): Promise<'complete' | 'broken' | 'aborted'> {
+    const { service, response, returned, reader } = opened
+    const reply = replyReader(binding.entry, response.headers.get('content-type'))
+    if (request) request.reply = reply
+    metered.reply = reply
+    const search = new SearchReply(false)
+    let body: string
+    try {
+      for (let chunk = opened.first; reader;) {
+        if (chunk) {
+          reply.feed(chunk)
+          search.feed(chunk)
+        }
+        signal.throwIfAborted()
+        const next = await reader.read()
+        if (next.done) break
+        chunk = next.value
+      }
+      body = search.end()
+    } catch (error) {
+      metered.facts = reply.facts()
+      finish(request, undefined, metered.facts)
+      await reader?.cancel().catch(() => {})
+      if (res.destroyed || signal.aborted) return 'aborted'
+      const message = error instanceof AppError ? withoutKey(error.message, service.apiKey) : '模型服务的回复中断了，这一轮没有完成。'
+      refuse(res, 502, error instanceof AppError ? error.code : 'gateway-upstream', message)
+      return 'broken'
+    }
+    finish(request, (metered.facts = reply.end()))
+    res.writeHead(response.status, returned)
+    res.end(withoutKey(body, service.apiKey))
+    return 'complete'
   }
 
   private async translateReply(
