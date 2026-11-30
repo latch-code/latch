@@ -464,7 +464,7 @@ export function Composer({
   const defaultQueue = !steerable || (chooseDelivery && followUpDefault === 'queue')
   useShortcutBindings()
   const desktop = clientKind() === 'desktop'
-  const chords = queueDraft && followUpShortcuts(followUpDefault, desktop)
+  const chords = queueDraft && followUpShortcuts(followUpDefault, desktop, { sendKey, coarse })
   const submit = () => {
     if (answer) answer.onSubmit()
     else if (typedAction) {
@@ -586,11 +586,14 @@ export function Composer({
         shiftKey: event.shiftKey,
         typing: true,
       }
-      const named = (['steer', 'queue'] as const).find(action => shortcutChordMatches(stroke, chords[action]))
+      const named = (['steer', 'queue'] as const).find(action => {
+        if (!(action === 'steer' ? steerable : queueable)) return false
+        return shortcutChordMatches(stroke, chords[action])
+      })
       if (named) {
         if (!event.repeat) {
-          if (named === 'steer' && steerable) onSubmit()
-          if (named === 'queue' && queueable) onQueue?.()
+          if (named === 'steer') onSubmit()
+          if (named === 'queue') onQueue?.()
         }
         event.preventDefault()
         return
@@ -598,7 +601,8 @@ export function Composer({
     }
     if (event.key !== 'Enter' || event.altKey || event.shiftKey || (event.metaKey && event.ctrlKey)) return
     const explicit = event.metaKey || event.ctrlKey
-    if (!explicit && (coarse || sendKey !== 'enter')) return
+    const primaryUsesMod = coarse || sendKey !== 'enter'
+    if (chooseDelivery || answer ? explicit !== primaryUsesMod : !explicit && primaryUsesMod) return
     event.preventDefault()
     if (sendable && !event.repeat) submit()
   }

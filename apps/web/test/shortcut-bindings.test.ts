@@ -15,7 +15,9 @@ afterEach(() => {
 describe('rebinding a shortcut', () => {
   it('keeps send and queue on their named keys when the primary action changes', () => {
     const bindings = vi.spyOn(shortcutBindings, 'bindings').mockReturnValue({})
-    expect(followUpShortcuts('queue', false)).toEqual({ queue: null, steer: 'Mod+Shift+Enter' })
+    expect(followUpShortcuts('queue', false)).toEqual({ queue: null, steer: 'Mod+Enter' })
+    expect(followUpShortcuts('queue', false, { sendKey: 'mod-enter' })).toEqual({ queue: null, steer: 'Mod+Shift+Enter' })
+    expect(followUpShortcuts('steer', true)).toEqual({ steer: null, queue: 'Mod+Enter' })
     bindings.mockReturnValue({ 'send-now': 'Mod+Alt+KeyG', 'queue-message': 'Mod+Shift+KeyM' })
     const rows = (followUpDefault: 'queue' | 'steer') =>
       shortcutRows(false, false, { followUpDefault })
@@ -27,7 +29,7 @@ describe('rebinding a shortcut', () => {
 
   it('preserves chords already assigned to other actions when choosing a secondary send shortcut', () => {
     vi.spyOn(shortcutBindings, 'bindings').mockReturnValue({ palette: 'Mod+Shift+Enter', usage: 'Mod+Alt+Enter' })
-    expect(followUpShortcuts('steer', false)).toEqual({ steer: null, queue: 'Mod+Alt+Shift+Enter' })
+    expect(followUpShortcuts('steer', false, { sendKey: 'mod-enter' })).toEqual({ steer: null, queue: 'Mod+Alt+Shift+Enter' })
   })
 
   it('keeps the keys every client had before anyone rebinds one', () => {

@@ -471,15 +471,25 @@ export function followUpKeyLabels(primary: string | null, chord: ShortcutChord |
 }
 
 /** The default action already has the composer's send key. Keep each explicit binding on its named action. */
-export function followUpShortcuts(defaultAction: FollowUpDefault, desktop: boolean): Record<FollowUpDefault, ShortcutChord | null> {
+export function followUpShortcuts(
+  defaultAction: FollowUpDefault,
+  desktop: boolean,
+  { sendKey = 'enter', coarse = false }: { sendKey?: SendKey; coarse?: boolean } = {},
+): Record<FollowUpDefault, ShortcutChord | null> {
   const client = desktop ? 'desktop' : 'browser'
   const bindings = client === clientKind() ? shortcutBindings.bindings() : {}
   const keys = { steer: bindings['send-now'] ?? null, queue: bindings['queue-message'] ?? null }
   const other = defaultAction === 'steer' ? 'queue' : 'steer'
   const action = other === 'queue' ? 'queue-message' : 'send-now'
-  // A saved global shortcut may already own one of these chords, including on devices set up before this feature.
-  keys[other] ??=
-    ['Mod+Shift+Enter', 'Mod+Alt+Enter', 'Mod+Alt+Shift+Enter'].find(chord => !shortcutRefusal(client, bindings, action, chord)) ?? null
+  if (keys[other] === null) {
+    // When bare Enter sends the default action, Mod+Enter takes the alternate one inside the composer (approving only
+    // listens inside the approval card). When primary send already uses Mod+Enter, step up to Mod+Shift+Enter.
+    keys[other] =
+      sendKey === 'enter' && !coarse
+        ? 'Mod+Enter'
+        : (['Mod+Shift+Enter', 'Mod+Alt+Enter', 'Mod+Alt+Shift+Enter'].find(chord => !shortcutRefusal(client, bindings, action, chord))
+          ?? null)
+  }
   return keys
 }
 
@@ -506,7 +516,7 @@ export function shortcutRows(
     coarse = false,
   }: { spaces?: boolean; delegate?: boolean; followUpDefault?: FollowUpDefault; sendKey?: SendKey; coarse?: boolean } = {},
 ): Array<{ id: ShortcutId; label: string; keys: string }> {
-  const followUps = followUpShortcuts(followUpDefault, desktop)
+  const followUps = followUpShortcuts(followUpDefault, desktop, { sendKey, coarse })
   return SHORTCUTS.flatMap(({ id, label: named }) => {
     if (!spaces && SPACE_SHORTCUTS.has(id)) return []
     // In 我的 Agent the same key is 新对话…, said only where this device can start one.

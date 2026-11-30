@@ -548,13 +548,13 @@ describe('queued follow-ups', () => {
       await attach()
       await input.fill(earlier)
       await send.hover()
-      expect(await menuKeys()).toEqual(['Enter', mac ? '⇧⌘⏎' : 'Ctrl Shift Enter'])
+      expect(await menuKeys()).toEqual(['Enter', mac ? '⌘⏎' : 'Ctrl Enter'])
       await queueChoice.click()
       await expect.poll(async () => (await detail()).queue?.map(item => [item.text, item.attachmentCount])).toEqual([[earlier, 1]])
       await input.fill(now)
       await queueByDefault(page)
       await queue.hover()
-      expect(await menuKeys()).toEqual([mac ? '⇧⌘⏎' : 'Ctrl Shift Enter', 'Enter'])
+      expect(await menuKeys()).toEqual([mac ? '⌘⏎' : 'Ctrl Enter', 'Enter'])
       const menuBox = (await menu.boundingBox())!
       const trigger = (await queue.boundingBox())!
       await page.screenshot({
