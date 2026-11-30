@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot } from '@latch-code/protocol'
 import { FAKE_PI_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { noHorizontalOverflow, permissionControl } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/pi-history'
 
@@ -120,10 +120,32 @@ describe('pi sessions brought in from its own files', () => {
   }
   const shot = (page: Page, name: string) => page.screenshot({ path: `${OUTPUT}/${name}.png`, animations: 'disabled' })
   const trace = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean)
+  const parsed = (lines: string[]) => lines.map(item => JSON.parse(item) as { pid: number; event: string; type?: string; cwd?: string })
+  /** pi started for a catalogue read: in a private empty folder the Host made, never a session folder. */
+  const catalogueReads = (lines: string[]) =>
+    parsed(lines).filter(entry => entry.event === 'start' && basename(entry.cwd ?? '').startsWith('catalogue-'))
   const tasks = async () => (await owner.json<AppSnapshot>('snapshot')).tasks
+  const pi = async () => (await owner.json<AppSnapshot>('snapshot')).catalog?.harnesses.find(item => item.id === 'pi')
 
   it('lists and previews pi’s sessions without starting pi, imports one and continues it there', async () => {
+    const before = await readFile(earlier, 'utf8')
     const page = await open(1440, 'light')
+    // Showing the draft reads pi's lists once per definition, in a private empty folder (HARNESSES「预取照常启动 CLI」).
+    // Let it end, so what follows is listing and previewing alone.
+    await expect
+      .poll(
+        async () => {
+          const read = (await pi())?.catalogueRead
+          return read?.last?.ok === true && !read.running
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(true)
+    const prefetched = await trace()
+    expect(catalogueReads(prefetched)).toHaveLength(1)
+    expect(new Set(parsed(prefetched).map(entry => entry.pid)).size).toBe(1)
+    expect(parsed(prefetched).some(entry => entry.type === 'switch_session')).toBe(false)
+    expect(prefetched.join('\n')).not.toContain(store)
     await page.getByRole('button', { name: '接入已有会话', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '接入已有会话', exact: true })
     await dialog.locator('.history-row').first().waitFor()
@@ -136,8 +158,7 @@ describe('pi sessions brought in from its own files', () => {
     expect(text).toContain('Why does the build fail?')
     expect(text).toContain('The alias points nowhere.')
     await shot(page, 'preview-1440-light')
-    expect(await trace()).toEqual([])
-    const before = await readFile(earlier, 'utf8')
+    expect(await trace()).toEqual(prefetched)
     await dialog.getByRole('button', { name: '接入', exact: true }).click()
     await dialog.waitFor({ state: 'detached' })
     await page.locator('.topbar-imported', { hasText: '已接入' }).waitFor()
@@ -148,7 +169,7 @@ describe('pi sessions brought in from its own files', () => {
     await page.locator('.transcript').getByText('echo: go on', { exact: true }).waitFor()
     expect((await trace()).some(entry => entry.includes('"type":"switch_session"') && entry.includes(earlier))).toBe(true)
     // What pi's own settings decide beside the mode: its trust in this project's .pi.
-    await page.locator('.composer-permission').click()
+    await permissionControl(page).click()
     await page.locator('.permission-in-effect').getByText('.pi 已信任：会加载', { exact: true }).waitFor()
     await shot(page, 'permission-1440-light')
     await page.context().close()
@@ -164,7 +185,7 @@ describe('pi sessions brought in from its own files', () => {
     // The row of a session brought in opens it.
     await dialog.locator('.history-row[data-imported]').click()
     await dialog.waitFor({ state: 'detached' })
-    await page.locator('.composer-permission').click()
+    await permissionControl(page).click()
     await page.locator('.permission-in-effect').getByText('.pi 已信任：会加载', { exact: true }).waitFor()
     await noHorizontalOverflow(page)
     await shot(page, 'permission-390-dark')
@@ -186,11 +207,13 @@ describe('pi sessions brought in from its own files', () => {
       await shot(page, `list-${width}-${theme}`)
       await dialog.locator('.history-row[data-imported]').click()
       await dialog.waitFor({ state: 'detached' })
-      await page.locator('.composer-permission').click()
+      await permissionControl(page).click()
       await page.locator('.permission-in-effect').getByText('.pi 已信任：会加载', { exact: true }).waitFor()
       await noHorizontalOverflow(page)
       await shot(page, `permission-${width}-${theme}`)
       await page.context().close()
     }
+    // Every later draft found pi's lists and own commands known, so the first draft's read stayed the only one.
+    expect(catalogueReads(await trace())).toHaveLength(1)
   })
 })
