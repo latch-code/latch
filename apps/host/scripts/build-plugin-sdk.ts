@@ -48,6 +48,9 @@ async function declarations(out: string): Promise<void> {
           strict: true,
           skipLibCheck: true,
           allowImportingTsExtensions: true,
+          // Not through node_modules: tsc then counts the protocol files as an external library, and depending on the
+          // order its threads load them it emits types.d.ts without the modules it re-exports.
+          paths: { '@latch-code/protocol/types': [join(REPOSITORY_ROOT, 'packages/protocol/src/types.ts')] },
           declaration: true,
           emitDeclarationOnly: true,
           rootDir: join(REPOSITORY_ROOT, 'packages'),
