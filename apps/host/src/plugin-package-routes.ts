@@ -452,7 +452,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
   async function wiringFor(caller: Caller, id: string, bundle: PluginPackageBundle, confirmed: WiringPlan | undefined) {
     const fresh = options.wiring?.plan(id, bundle.manifest)
     assertSamePlan(confirmed, fresh)
-    if (fresh?.narrows || fresh?.widens) await options.wiring!.assertIdle(id, fresh.wiring)
+    if (fresh?.narrows || fresh?.widens || fresh?.remounts) await options.wiring!.assertIdle(id, fresh.wiring)
     if (fresh?.widens) await options.wiring!.audit(caller, id, fresh)
     return fresh?.wiring
   }

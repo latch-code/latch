@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { Context, type Fiber } from 'cordis'
-import { APP_METHOD_NAME, PROVIDER_KINDS, type PluginInfo, type SkillInfo, type UiPanelInfo } from '@latch-code/protocol'
+import {
+  APP_METHOD_NAME,
+  PROVIDER_KINDS,
+  validHarnessQueueMeta,
+  type PluginInfo,
+  type SkillInfo,
+  type UiPanelInfo,
+} from '@latch-code/protocol'
 import {
   AppError,
   type PluginMethodContext,
@@ -68,6 +75,7 @@ export const harnessOfferSchema = z.strictObject({
   args: z.array(harnessOfferArg).max(32),
   login: z.strictObject({ args: z.array(harnessOfferArg).max(32) }).optional(),
   install: z.string().max(240).optional(),
+  queue: z.strictObject({ meta: z.string().max(260).refine(validHarnessQueueMeta) }).optional(),
 })
 
 const METHOD_TIMEOUT_MS = 30_000

@@ -46,6 +46,19 @@ describe('scoped text delta encoding', () => {
     expect(encoder.encode(first).type).toBe('task-state')
     expect(encoder.encode(next).type).toBe('task-state')
   })
+  it("sends a full state when the Harness's queue changes, so a client never keeps an old place", () => {
+    const encoder = stream()
+    const queued = state()
+    queued.detail.summary.live!.harnessQueue = { position: 309, message: 'wait' }
+    expect(encoder.encode(queued).type).toBe('task-state')
+    const moved = state('正文🙂', 2)
+    moved.detail.summary.live!.harnessQueue = { position: 12, message: 'wait' }
+    const sent = encoder.encode(moved)
+    expect(sent.type).toBe('task-state')
+    expect(sent.type === 'task-state' && sent.detail.summary.live?.harnessQueue).toEqual({ position: 12, message: 'wait' })
+    expect(encoder.encode(state('正文🙂', 3)).type).toBe('task-state')
+  })
+
   it('uses exact UTF-8 offsets and carries all changing clocks without retaining history in the delta', () => {
     const encoder = stream()
     const full = encoder.encode(state())

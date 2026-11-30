@@ -869,6 +869,7 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 | `configOptions`，或旧式 `models` / `modes` | `TaskDetail.config`（只保留下拉选项）；`setConfig` 调用 `session/set_config_option`、`set_model` 或 `set_mode` |
 | `current_mode_update` / `config_option_update` | 更新记录的模式；被放宽时见「权限模式」 |
 | `session_info_update.title` | 会话标题（用户重命名优先） |
+| `session_info_update._meta.<queue.meta>` | 定义来自声明了 `queue` 的插件 Harness 提供时（[PLUGIN-DEVELOPMENT](PLUGIN-DEVELOPMENT.md#提供-harness)），本会话这一轮的 `live.harnessQueue`：只在内存，值变了才通知，有输出、结束或停止时清掉；子会话与其他路径不读 |
 | `PromptResponse.usage` | 会话与这一轮的用量，按 profile 的 `usageScope`（见「通知与压缩」的用量） |
 | `usage_update` | `TaskDetail.usageReport`：上下文已用、窗口大小与费用，整体替换；不算可见输出，不计入 tokens。经网关的会话没报窗口大小时，用服务为当前模型声明的上下文长度。能归属某轮的已用量、来源与窗口分段标记另记入该轮的 `turn.contextWindow`，供逐轮窗口趋势使用 |
 

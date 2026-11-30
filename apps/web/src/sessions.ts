@@ -212,7 +212,12 @@ const ACTIVITY_WORDS: Partial<Record<RunLive['activity'], string>> = {
 export const activityWords = (live: RunLive | undefined): string =>
   // A model request waiting for a free place says which service it waits for, whatever the run was doing before.
   // The service is named only while its own place is what the request waits for.
-  live?.queuedFor ? COPY.queuedFor(live.queuedFor) : live?.queued ? COPY.queued : ((live && ACTIVITY_WORDS[live.activity]) ?? COPY.running)
+  // A Harness whose own service holds the turn in a queue says 排队 too.
+  live?.queuedFor
+    ? COPY.queuedFor(live.queuedFor)
+    : live?.queued || live?.harnessQueue
+      ? COPY.queued
+      : ((live && ACTIVITY_WORDS[live.activity]) ?? COPY.running)
 
 /** 在跑命令 1:12, or the words alone when the Host did not say when the run began. */
 export function runningWords(live: RunLive | undefined, hostNow: number): string {

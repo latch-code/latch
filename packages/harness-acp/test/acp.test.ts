@@ -3748,6 +3748,52 @@ describe('what a turn is really doing', () => {
     expect((await bridge.detail(sessionId)).summary.live).toBeUndefined()
   })
 
+  it('shows the queue a Harness reports where its offer says, on the live turn only, until the turn writes', async () => {
+    const bridge = await (await setup({}, {}, { queue: { meta: 'example.queueStatus' } })).open()
+    const { sessionId } = await bridge.createTask({ prompt: 'queue 400', requestId: rid() })
+    const queued = await until(bridge, sessionId, item => item.summary.live?.harnessQueue?.position === 309)
+    // Malformed reports and another key changed nothing; the program's words come on one plain line.
+    expect(queued.summary.live?.harnessQueue).toEqual({
+      position: 309,
+      message: 'Too many current requests. Your queue position is 309.',
+    })
+    expect((await bridge.listTasks()).find(task => task.id === sessionId)?.live?.harnessQueue).toBeDefined()
+    expect(JSON.stringify(queued.messages)).not.toContain('queue position')
+    const writing = await until(bridge, sessionId, item => item.liveText === 'done')
+    expect(writing.summary.live?.harnessQueue).toBeUndefined()
+    const ended = await settled(bridge, sessionId)
+    expect(ended.summary.live).toBeUndefined()
+    expect(JSON.stringify(ended)).not.toContain('queue position')
+  })
+
+  it('drops the queue when the Harness says it moved on, and when the turn is stopped', async () => {
+    const bridge = await (await setup({}, {}, { queue: { meta: 'example.queueStatus' } })).open()
+    const moved = (await bridge.createTask({ prompt: 'queue 300 end', requestId: rid() })).sessionId
+    await until(bridge, moved, item => item.summary.live?.harnessQueue?.position === 309)
+    const running = await until(bridge, moved, item => item.summary.status === 'running' && !item.summary.live?.harnessQueue)
+    expect(running.liveText).toBe('')
+    await settled(bridge, moved)
+    const stopped = (await bridge.createTask({ prompt: 'queue 60000', requestId: rid() })).sessionId
+    await until(bridge, stopped, item => item.summary.live?.harnessQueue !== undefined)
+    await bridge.cancel(stopped)
+    expect((await bridge.detail(stopped)).summary.live?.harnessQueue).toBeUndefined()
+  })
+
+  it('reads no queue for a Harness whose offer declares none, or another path', async () => {
+    for (const overrides of [{}, { queue: { meta: 'other.queueStatus.inner' } }]) {
+      const bridge = await (await setup({}, {}, overrides)).open()
+      const { sessionId } = await bridge.createTask({ prompt: 'queue 200', requestId: rid() })
+      const seen: unknown[] = []
+      const writing = await until(bridge, sessionId, item => {
+        seen.push(item.summary.live?.harnessQueue)
+        return item.liveText === 'done'
+      })
+      expect(writing.summary.live).toBeDefined()
+      expect(seen.every(value => value === undefined)).toBe(true)
+      await settled(bridge, sessionId)
+    }
+  })
+
   it('puts a command on one line, preferring what it was given', () => {
     const state = { id: 'x', content: [], locations: [], awaiting: 0 }
     expect(commandName({ ...state, rawInput: { command: 'pnpm test\n--watch=false\u202e' } })).toBe('pnpm test --watch=false')

@@ -2,6 +2,7 @@
 // rules as `harnessOfferSchema` in @latch-code/core's registry, which checks each one again when it is registered; kept apart
 // so `latch-plugin check` bundles only this with the manifest schema, not the registry.
 import { z } from 'zod'
+import { validHarnessQueueMeta } from '@latch-code/protocol'
 
 const MAX_OFFERS = 8
 const VALUE_BYTES = 1024
@@ -18,6 +19,8 @@ const offerSchema = z.strictObject({
   args: z.array(arg).max(32),
   login: z.strictObject({ args: z.array(arg).max(32) }).optional(),
   install: z.string().max(240).optional(),
+  // Where the program reports its service's queue (PluginHarnessOffer.queue): a dotted path into an update's `_meta`.
+  queue: z.strictObject({ meta: z.string().max(260).refine(validHarnessQueueMeta, 'invalid') }).optional(),
 })
 
 export const pluginHarnessOffersSchema = z

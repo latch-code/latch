@@ -18,6 +18,7 @@ import type {
   PluginServiceView,
   PluginSettingsView,
   ProviderSettings,
+  TaskDetail,
 } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { pluginManifestSchema } from '../src/plugin-packages.ts'
@@ -195,6 +196,26 @@ describe('model services in latch-plugin.json', () => {
     ]
     expect(pluginManifestSchema.safeParse({ ...base, services: services('token') }).success).toBe(true)
     expect(pluginManifestSchema.safeParse({ ...base, services: services('port') }).success).toBe(false)
+  })
+
+  it('takes where a Harness reports its queue as a short dotted path into `_meta`, and nothing else', () => {
+    const withQueue = (queue: unknown) => ({ ...base, harnesses: [{ ...HARNESS, queue }, MISSING] })
+    for (const meta of ['example.queueStatus', 'queue', 'a.b.c.d', 'vendor_x.queue-status'])
+      expect(pluginManifestSchema.safeParse(withQueue({ meta })).success, meta).toBe(true)
+    for (const queue of [
+      { meta: '' },
+      { meta: 'a.b.c.d.e' },
+      { meta: 'example..queueStatus' },
+      { meta: '.queueStatus' },
+      { meta: 'example/queue' },
+      { meta: '1example.queueStatus' },
+      { meta: 'example.__proto__' },
+      { meta: 'constructor' },
+      { meta: `${'a'.repeat(65)}.queueStatus` },
+      { meta: 'example.queueStatus', state: 'queued' },
+      'example.queueStatus',
+    ])
+      expect(pluginManifestSchema.safeParse(withQueue(queue)).success, JSON.stringify(queue)).toBe(false)
   })
 
   it('refuses an apply whose plan changed after the confirmation', () => {
@@ -457,6 +478,51 @@ describe('installing a plugin that offers model services and Harnesses', () => {
       expect(text).not.toContain(program)
       expect(text).not.toContain('"wiring"')
     }
+  })
+
+  it("shows the queue its Harness reports on the running turn, the place only in the session's detail", async () => {
+    const { host, owner, service } = await fixture()
+    const value = manifest(service.port, { harnesses: [{ ...HARNESS, queue: { meta: 'example.queueStatus' } }, MISSING] })
+    const preview = await apply(host, owner, await create(owner, bundleOf(value)))
+    // The confirmation names the program; where it reports its queue changes only what a turn shows.
+    expect(JSON.stringify(preview)).not.toContain('queueStatus')
+    const [agent] = await agents(owner)
+    await expect
+      .poll(async () => (await owner.json<AppSnapshot>('snapshot')).catalog?.harnesses.find(item => item.id === agent!.id)?.status, {
+        timeout: 10_000,
+      })
+      .toBe('ready')
+    const { sessionId } = await owner.confirmedJson<{ sessionId: string }>('tasks', {
+      body: { harnessId: agent!.id, prompt: 'queue 60000', requestId: randomUUID() },
+    })
+    const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+    await expect
+      .poll(async () => (await detail()).summary.live?.harnessQueue, { timeout: 10_000 })
+      .toEqual({
+        position: 309,
+        message: 'Too many current requests. Your queue position is 309.',
+      })
+    // The list says only that it waits in a queue.
+    const listed = (await owner.json<AppSnapshot>('snapshot')).tasks.find(task => task.id === sessionId)
+    expect(listed?.live?.harnessQueue).toEqual({})
+
+    // Another path in an update needs no confirmation, but mounts the Harness again: not while a session runs on it.
+    const moved = await saveDraft(
+      owner,
+      (await owner.json<{ package: PluginPackageDetail }>(`plugin-packages/${PLUGIN}`)).package,
+      bundleOf({ ...value, version: '1.0.1', harnesses: [{ ...HARNESS, queue: { meta: 'example.queue' } }, MISSING] }),
+    )
+    const busy = await owner.confirmed(`plugin-packages/${PLUGIN}/apply`, { body: { requestId: randomUUID(), revision: moved.revision } })
+    expect(busy.status).toBe(409)
+    expect(await errorOf(busy)).toBe('plugin-in-use')
+    await owner.json(`tasks/${sessionId}/cancel`, { method: 'POST', body: { requestId: randomUUID() } })
+    await expect.poll(async () => (await detail()).summary.status, { timeout: 10_000 }).not.toBe('running')
+    expect(JSON.stringify(await detail())).not.toContain('queue position')
+    expect(await apply(host, owner, moved)).toBeUndefined()
+    const saved = JSON.parse(await readFile(join(host.dataDir, 'settings.json'), 'utf8')) as {
+      agents: Array<{ id: string; queue?: unknown }>
+    }
+    expect(saved.agents.find(item => item.id === agent!.id)?.queue).toEqual({ meta: 'example.queue' })
   })
 
   it('keeps what it wired across a restart, unavailable while the plugin is off', async () => {

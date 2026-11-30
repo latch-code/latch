@@ -13,6 +13,7 @@ import {
   PROVIDER_KINDS,
   PROVIDER_PRESETS,
   RETIRED_PROVIDER_KINDS,
+  validHarnessQueueMeta,
   type AgentRecord,
   type ModelCapabilities,
   type ModelFallback,
@@ -448,6 +449,7 @@ const agentSchema = z.object({
         .max(64),
     })
     .optional(),
+  queue: z.strictObject({ meta: z.string().max(260).refine(validHarnessQueueMeta) }).optional(),
   startedHash: z
     .string()
     .regex(/^[0-9a-f]{64}$/u)

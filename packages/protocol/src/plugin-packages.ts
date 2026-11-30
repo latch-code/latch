@@ -98,7 +98,19 @@ export interface PluginHarnessOffer {
   login?: { args: string[] }
   /** Plain text shown while the program is not found, e.g. how to install it. */
   install?: string
+  /**
+   * Where the program reports that the person waits in its service's queue before a turn starts: a dotted path into the
+   * `_meta` of its ACP `session_info_update`, e.g. `example.queueStatus` (`HARNESS_QUEUE_META`). The object there reads
+   * `state` (`queued` or `waiting`; anything else is not queued), `position` and `message`.
+   */
+  queue?: { meta: string }
 }
+
+/** 1–4 segments of `A–Z a–z 0–9 _ -`, each starting with a letter or `_`, joined by `.`. */
+export const HARNESS_QUEUE_META = /^[A-Za-z_][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_-]{0,63}){0,3}$/u
+/** Whether `path` is a queue path a Harness offer may declare: `HARNESS_QUEUE_META`, no segment an object's own key. */
+export const validHarnessQueueMeta = (path: string): boolean =>
+  HARNESS_QUEUE_META.test(path) && !path.split('.').some(part => part === '__proto__' || part === 'constructor' || part === 'prototype')
 
 /**
  * A JavaScript file of the package the Host runs with its own Node, on a loopback port it picks and keeps. `args` and

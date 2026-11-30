@@ -403,7 +403,7 @@ iOS 在团队关系到达前展示可读的会话摘要。点选缓存行时，�
 - 每次运行（创建或一次输入触发）有自己的 `TaskSummary.runId`，由 Driver 在运行开始时写入会话并持久化；不记录运行的外部 Driver 不提供它。
 - `activity` 是 `starting / model / tool / approval / cancelling`，`since` 只在阶段变化时更新；它不是百分比进度。`plan` 是 Harness 报告的最新计划（整体替换），`config` 是 Harness 允许修改的会话选项。
 - 已有会话的下一条在恢复会话期间还没有记录时，摘要也投影为 `running` 与 `starting`，带这一轮新的 `runId`，不带上一轮的 `runOutcome` 与 `runEnd`。所以这时停止能停到这一轮，记为已发送、在送到 Agent 之前停止的一轮。
-- 桌面端把「思考中」放在本轮提问的回复位置。新提问尚未到达时，上一轮保留原来的回复和结束信息。正在输出的推理或回答会接替占位。工具运行后仍在等模型回答时，等待提示跟在本轮工具记录后。
+- 桌面端把「思考中」放在本轮提问的回复位置。新提问尚未到达时，上一轮保留原来的回复和结束信息。正在输出的推理或回答会接替占位。工具运行后仍在等模型回答时，等待提示跟在本轮工具记录后。带 `harnessQueue` 时这一行写「排队中」，有位置时写「排队中 · 第 N 位」，悬停看程序原话；列表行写「排队」。
 - **取消等真实结算。** 取消请求 Provider 与工具中止，等实际结束与状态提交后才确认；只是网络请求失败时，界面不能说已取消。
 
 经 `api.ts` 发出的请求在 `429 rate-limited` 且 `retryAfter` 不超过 5 秒时自动等待并重试一次：被限速的请求没有执行，重试是安全的。
@@ -623,6 +623,7 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 | `commandName` | `command` 与 `tool` 时运行的是什么，一行、已脱敏；**只在会话详情里** |
 | `since` | 这项活动开始的时间 |
 | `queued`、`queuedFor` | 这次运行的模型请求在等空位；等某个服务的空位时 `queuedFor` 是它的名称。只由 Host 设置 |
+| `harnessQueue` | Harness 说它的服务把这一轮排在队里：`position`（从 0 起，说了才有）与 `message`（程序原话，一行纯文本，去掉控制字符，至多 200 字，已脱敏；**只在会话详情里**）。只读插件 Harness 提供声明的 `queue.meta` 路径（[PLUGIN-DEVELOPMENT](PLUGIN-DEVELOPMENT.md#提供-harness)）。这一轮有任何输出（回答、推理、工具调用、计划）、结束或停止时消失 |
 | `runStartedAt`、`runWaitMs`、`runWaitingSince` | 整次运行的时钟，与详情里的同名字段一致；`since` 随活动重新开始，所以整次运行读这三项 |
 | `lastEventAt` | 最后的动静：Harness 为这个会话发来的任何东西，或一项活动的开始（如审批刚被答复）。Agent 的 stderr 不算：它不属于任何一次运行 |
 | `lastOutputAt` | 可见输出最后一次变化 |
@@ -632,7 +633,7 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 - **谁写。** Driver 报告除 `silenceThresholdMs`、`silent` 以外的各项；这两项只由 Host 计算，Driver 写了会被丢弃。
 - **Standard。** `lastEventAt` 随 Provider 的每个事件前进；工具的 `kind: 'execute'` 算命令，名称是工具的标题。
 - **ACP。** `lastEventAt` 随该会话的每个 `session/update` 与请求前进；`kind: 'execute'` 算命令，名称优先取 `rawInput.command`。同时运行几个调用时，一个结束后活动仍是还在运行的那个。
-- **列表不带正文。** 快照的 `live` 不含 `commandName`、`unrecognized.method` 与 `messageId`，因为原生客户端在正文窗口之外也能读列表。
+- **列表不带正文。** 快照的 `live` 不含 `commandName`、`unrecognized.method` 与 `messageId`，`harnessQueue` 只是 `{}`，因为原生客户端在正文窗口之外也能读列表。
 
 **阈值与沉默。** 模型（含 `starting`）2 分钟，命令与工具 10 分钟；等人与停止中没有阈值。`silent` 表示 `lastEventAt` 距今超过阈值，每次读取时计算，所以读不到过期的答案。电脑睡眠的时间也算沉默。
 

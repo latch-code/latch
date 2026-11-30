@@ -903,6 +903,7 @@ const agentUpdateSchema = z.object({
   // Set by the Host alone, when a definition is added from a plugin's offer.
   offer: z.never().optional(),
   login: z.never().optional(),
+  queue: z.never().optional(),
   presetId: z.unknown().optional(),
   name: z.string().trim().min(1).max(80).optional(),
   command: z.string().trim().min(1).max(1024).optional(),
@@ -6583,6 +6584,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         .settings()
         .agents.find(agent => agent.offer?.owned && agent.offer.pluginId === pluginId && agent.offer.id === item.id)
       const login = item.login ? { login: { args: [...item.login.args] } } : {}
+      const queue = item.queue ? { queue: { meta: item.queue.meta } } : {}
       if (!existing) {
         const taken = takenHarnessIds()
         let id = availableId(item.id, taken)
@@ -6598,6 +6600,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           startedHash: null,
           offer: { pluginId, id: item.id, owned: true },
           ...login,
+          ...queue,
           confirmedCommand: item.path,
           routeKept: true,
         }
@@ -6611,15 +6614,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || existing.confirmedCommand !== item.path
         || canonicalJson(existing.login ?? null) !== canonicalJson(item.login ?? null)
       ) {
-        const { login: _login, lastProbe: _probe, probedDefinitionHash: _hash, ...rest } = existing
+        const { login: _login, queue: _queue, lastProbe: _probe, probedDefinitionHash: _hash, ...rest } = existing
         const next: AgentRecord = {
           ...rest,
           command: item.command,
           args: [...item.args],
           ...login,
+          ...queue,
           confirmedCommand: item.path,
           startedHash: null,
         }
+        checkAgent(next)
+        await saveAgentAs(WIRING_ACTOR, () => {}, next, false)
+        return
+      }
+      // Only where it reports its queue changed: the same program, so nothing it started is checked again.
+      if ((existing.queue?.meta ?? null) !== (item.queue?.meta ?? null)) {
+        const { queue: _queue, ...rest } = existing
+        const next: AgentRecord = { ...rest, ...queue }
         checkAgent(next)
         await saveAgentAs(WIRING_ACTOR, () => {}, next, false)
         return
@@ -14439,6 +14451,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           startedHash: null,
           ...(offered ? { offer: { pluginId: offered.pluginId, id: offered.offer.id } } : {}),
           ...(offered?.offer.login ? { login: { args: [...offered.offer.login.args] } } : {}),
+          ...(offered?.offer.queue ? { queue: { meta: offered.offer.queue.meta } } : {}),
         }
         let hash = checkAgent(next)
         // Choosing a Harness is the moment its version is read, once: one too old for its preset is refused before
@@ -14479,7 +14492,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // Still offered as confirmed, and still not added, after the confirmation round trip.
           if (input.offer) {
             const latest = harnessOfferFor(input.offer, input)
-            if (canonicalJson(latest.offer.login ?? null) !== canonicalJson(next.login ?? null))
+            if (
+              canonicalJson(latest.offer.login ?? null) !== canonicalJson(next.login ?? null)
+              || (latest.offer.queue?.meta ?? null) !== (next.queue?.meta ?? null)
+            )
               throw new AppError(409, 'agent-offer-changed', '插件提供的 Harness 已改变，请重新打开 设置 › Harness 再试。')
           }
           const sharedNow = await sharedHome()
@@ -14994,6 +15010,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (next.command !== current.command || canonicalJson(next.args) !== canonicalJson(current.args)) {
           delete next.offer
           delete next.login
+          delete next.queue
         }
         requireDedicatedCursorRoute(next)
         const changed = definitionHash(next) !== definitionHash(current)

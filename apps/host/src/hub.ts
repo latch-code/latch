@@ -222,10 +222,15 @@ export function runEndOutline({ reason, at, unknownResults, unknownResultsTrunca
 function listed(task: TaskSummary): TaskSummary {
   const entry = task.runEnd ? { ...task, runEnd: runEndOutline(task.runEnd) } : task
   if (!entry.live) return entry
-  const { commandName: _commandName, unrecognized, ...live } = entry.live
+  const { commandName: _commandName, unrecognized, harnessQueue, ...live } = entry.live
   return {
     ...entry,
-    live: { ...live, ...(unrecognized ? { unrecognized: { count: unrecognized.count, at: unrecognized.at } } : {}) },
+    live: {
+      ...live,
+      ...(unrecognized ? { unrecognized: { count: unrecognized.count, at: unrecognized.at } } : {}),
+      // The program's words and its place are the session's: the list says only that it waits in a queue.
+      ...(harnessQueue ? { harnessQueue: {} } : {}),
+    },
   }
 }
 
@@ -236,13 +241,14 @@ function listed(task: TaskSummary): TaskSummary {
  */
 export function listSignature({ live, ...summary }: TaskSummary): unknown {
   if (!live) return summary
-  const { activity, runId, silenceThresholdMs, silent, unrecognized, lastEventAt, queued, queuedFor } = live
+  const { activity, runId, silenceThresholdMs, silent, unrecognized, lastEventAt, queued, queuedFor, harnessQueue } = live
   return {
     ...summary,
     live: {
       activity,
       queued,
       queuedFor,
+      harnessQueue: harnessQueue !== undefined,
       runId,
       silenceThresholdMs,
       silent,

@@ -75,5 +75,7 @@ describe('a run whose model request waits for a place', () => {
     expect(activityWords({ ...live, queued: true, queuedFor: 'DeepSeek' })).toBe('排队：DeepSeek')
     // Waiting for the Host's own limit names no service.
     expect(activityWords({ ...live, queued: true })).toBe('排队')
+    // A Harness whose own service holds the turn says so in the list too, without its place.
+    expect(activityWords({ ...live, harnessQueue: {} })).toBe('排队')
   })
 })

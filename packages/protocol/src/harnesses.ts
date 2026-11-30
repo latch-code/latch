@@ -410,6 +410,8 @@ export interface AgentRecord {
   offer?: HarnessOfferRef
   /** Set by the Host alone, from the offer: the program's own login, run as `<confirmed command> <args>`. */
   login?: { args: string[] }
+  /** Set by the Host alone, from the offer (`PluginHarnessOffer.queue`): where the program reports its service's queue. */
+  queue?: { meta: string }
 }
 
 export interface HarnessOfferRef {

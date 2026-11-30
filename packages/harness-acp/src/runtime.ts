@@ -224,6 +224,7 @@ import {
   contentBlock,
   availableCommand,
   SESSION_COMMAND_LIMIT,
+  harnessQueueStatus,
   infoUpdate,
   initializeResult,
   modeUpdate,
@@ -309,6 +310,9 @@ const STEER_TIMEOUT_MS = 30_000
 const MAX_CUSTOM_MODELS = 32
 const MAX_CUSTOM_MODEL = 256
 const COMMAND_NAME_LIMIT = 200
+const QUEUE_MESSAGE_LIMIT = 200
+/** Updates that are the turn's output: the request they answer has left the Harness's queue. */
+const QUEUE_ENDS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'])
 const UNRECOGNIZED_METHOD_LIMIT = 200
 const UNRECOGNIZED_METHODS = 8
 const UNRECOGNIZED_PARAMS_LIMIT = 2000
@@ -492,6 +496,8 @@ interface Run {
    * live: the row goes after that reply, once the agent drops it to generate it again or it settles.
    */
   retry?: { id: string; interrupted: boolean; pending?: boolean; reason?: string; attempt?: { attempt: number; of: number } }
+  /** The Harness says the person waits in its service's queue (`RunLive.harnessQueue`); gone at the turn's first output. */
+  queue?: { position?: number; message?: string }
   /** The session's tokens before this turn, and this turn's as the Harness reported them (`TurnStats.usage`). */
   tokens?: {
     base?: TokenUsage
@@ -1246,6 +1252,7 @@ export class AgentRuntime implements Bridge {
       lastEventAt: isoTime(Math.max(run.lastEventAt, run.lastOutputAt ?? 0)),
       ...(run.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
       ...(run.unrecognized ? { unrecognized: run.unrecognized } : {}),
+      ...(run.queue ? { harnessQueue: { ...run.queue } } : {}),
     }
   }
 
@@ -7385,6 +7392,7 @@ export class AgentRuntime implements Bridge {
   private requestCancel(run: Run, withGrace: boolean): void {
     if (!run.cancelRequested) {
       run.cancelRequested = true
+      run.queue = undefined
       this.phase(run, 'cancelling', run.activity.toolName)
       if (run.sent && run.live && run.acpSessionId) run.live.wire.notify('session/cancel', { sessionId: run.acpSessionId })
       // Nothing reached the agent yet: withdraw the session setup instead of waiting for it.
@@ -9362,6 +9370,8 @@ export class AgentRuntime implements Bridge {
     if (run) run.lastEventAt = this.clock()
     const call = run ? this.selection.profile?.callUsage?.(update) : undefined
     if (run && call && run.calls !== 'unknown') run.calls = addCallTokens(run.calls, call) ?? 'unknown'
+    // Anything the turn writes means its request left the queue.
+    if (run?.queue && QUEUE_ENDS.has(update.sessionUpdate)) run.queue = undefined
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
       case 'agent_thought_chunk': {
@@ -9443,9 +9453,14 @@ export class AgentRuntime implements Bridge {
         break
       }
       case 'session_info_update': {
+        // Sent many times a turn: only a change of what the turn shows is announced, and nothing of it is stored.
+        const queueChanged = this.readQueue(run, envelope.data.sessionId, update)
         const parsed = infoUpdate.safeParse(update)
         const title = parsed.success ? parsed.data.title?.trim().replace(/\s+/g, ' ') : undefined
-        if (!title) return
+        if (!title) {
+          if (queueChanged) this.notify(taskId)
+          return
+        }
         task.summary.title = clip(title, 200)
         break
       }
@@ -9581,6 +9596,40 @@ export class AgentRuntime implements Bridge {
     this.touch(task)
     this.mark()
     this.notify(taskId)
+  }
+
+  /**
+   * The queue the Harness reports at the path its plugin's offer declares, for the turn's own session only; whether what
+   * the turn shows changed. A report without that path, or with no string `state`, leaves it as it was.
+   */
+  private readQueue(run: Run | undefined, sessionId: string, update: object): boolean {
+    const path = this.agent.queue?.meta
+    if (!path || !run || run.cancelRequested || run.acpSessionId !== sessionId) return false
+    let value: unknown = Reflect.get(update, '_meta')
+    for (const key of path.split('.')) {
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, key)) return false
+      value = Reflect.get(value, key)
+    }
+    const status = harnessQueueStatus.safeParse(value)
+    if (!status.success) return false
+    const { state, position, message } = status.data
+    // The program's own words: plain text on one line, masked, never markup.
+    const words = message
+      ? truncateUnits(
+          this.redact(message.slice(0, 2000))
+            .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ')
+            .replace(/\s+/gu, ' ')
+            .trim(),
+          QUEUE_MESSAGE_LIMIT,
+        )
+      : ''
+    const next =
+      state === 'queued' || state === 'waiting'
+        ? { ...(typeof position === 'number' ? { position } : {}), ...(words ? { message: words } : {}) }
+        : undefined
+    if (isDeepStrictEqual(run.queue, next)) return false
+    run.queue = next
+    return true
   }
 
   /**

@@ -1205,6 +1205,48 @@ describe('a settled turn', () => {
     expect(turn('idle', '')).not.toContain('thinking-line')
   })
 
+  it("says where the Harness's service holds the turn in its queue, its own words only on hover", () => {
+    vi.useFakeTimers({ now: Date.parse('2026-11-11T10:01:12Z'), toFake: ['Date'] })
+    const render = (harnessQueue: RunLive['harnessQueue'], speaker = false) =>
+      renderToStaticMarkup(
+        createElement(Transcript, {
+          detail: {
+            ...detail([user('u')], { liveText: '', liveMessageId: 'live' }, 'running'),
+            summary: {
+              harnessId: 'example',
+              id: 's',
+              title: 't',
+              status: 'running',
+              updatedAt: '',
+              live: {
+                runId: 'r',
+                activity: 'model',
+                since: '2026-11-11T10:01:00Z',
+                runStartedAt: '2026-11-11T10:00:00Z',
+                lastEventAt: '2026-11-11T10:01:10Z',
+                ...(harnessQueue ? { harnessQueue } : {}),
+              },
+            },
+          },
+          approvals: [],
+          harnessName: 'Example',
+          active: true,
+          ...(speaker ? { speaker: { name: '晨报', avatar: 'general' as const } } : {}),
+        }),
+      )
+    const line = (html: string) => /<div class="thinking-line"[^>]*>(.*?)<\/div>/su.exec(html)?.[1]
+    const placed = line(render({ position: 309, message: 'Too many current requests. Your queue position is 309.' }))
+    expect(placed).toContain('title="Too many current requests. Your queue position is 309."')
+    expect(placed?.replace(/<[^>]+>/gu, ' ')).toMatch(/^\s*排队中 · 第 309 位\s+1:12\s*$/u)
+    expect(placed).not.toContain('思考中')
+    const unplaced = line(render({}))
+    expect(unplaced).not.toContain('title=')
+    expect(unplaced?.replace(/<[^>]+>/gu, ' ')).toMatch(/^\s*排队中\s+1:12\s*$/u)
+    // 我的 Agent says it too, rather than 在想.
+    expect(line(render({ position: 0 }, true))?.replace(/<[^>]+>/gu, ' ')).toMatch(/^\s*排队中 · 第 0 位\s+1:12\s*$/u)
+    expect(line(render(undefined))).toContain('思考中')
+  })
+
   it('keeps a resumed run off the previous reply until its own prompt is recorded', () => {
     const live: RunLive = { runId: 'next', activity: 'starting', since: at(100), lastEventAt: at(100) }
     const render = (messages: Message[], stream: Partial<TaskDetail> = {}) =>

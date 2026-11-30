@@ -14,6 +14,8 @@ const COPY = defineCopy(
   {
     stopping: '正在停止',
     thinking: '思考中',
+    queued: '排队中',
+    queuedAt: (position: number) => `排队中 · 第 ${position} 位`,
     waiting: '等你处理',
     failed: '失败',
     fresh: '有新内容',
@@ -25,6 +27,8 @@ const COPY = defineCopy(
   {
     stopping: 'Stopping',
     thinking: 'Thinking',
+    queued: 'Queued',
+    queuedAt: (position: number) => `Queued · #${position}`,
     waiting: 'Needs you',
     failed: 'Failed',
     fresh: 'New content',
@@ -49,14 +53,24 @@ export function RunningWords({ live, person = false }: { live: RunLive | undefin
 /**
  * The live turn before its words arrive, where they will be: a small grey turning ring and how long it has run. It says nothing of what the Harness waits on; a tool's own row says that when there is one.
  * 我的 Agent says what it is doing as a person does (在准备, 在想, 在跑命令), never 思考中.
+ * While the Harness says its service holds the turn in a queue, it says so, with the place when there is one; the
+ * program's own words only on hover.
  */
 export function ThinkingLine({ live, person = false }: { live: RunLive | undefined; person?: boolean }) {
   useTicker('second')
   const ms = live && runElapsed(live, hostNow())
+  const queue = live?.harnessQueue
+  const words = queue
+    ? queue.position === undefined
+      ? COPY.queued
+      : COPY.queuedAt(queue.position)
+    : person
+      ? (personActivity(live)?.words ?? THOUGHT_WORDS.live)
+      : COPY.thinking
   return (
     <div className="thinking-line" role="status">
       <Spinner size={12} />
-      <span>{person ? (personActivity(live)?.words ?? THOUGHT_WORDS.live) : COPY.thinking}</span>
+      <span {...(queue?.message ? { title: queue.message } : {})}>{words}</span>
       {ms !== undefined && <span className="thinking-clock">{runClock(ms)}</span>}
     </div>
   )

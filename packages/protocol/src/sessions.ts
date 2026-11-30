@@ -373,6 +373,12 @@ export interface RunLive {
   /** With `queued`, when it waits for a place of one service: that service, by name. Absent while it waits for the Host's own limit. */
   queuedFor?: string
   /**
+   * The Harness says the person waits in its service's queue, where its plugin's offer declares it reports that
+   * (`PluginHarnessOffer.queue`). Set by the driver; gone once the turn writes anything, ends or is stopped. `position`
+   * from 0, when it says one. `message`: the program's own words, plain and clipped; session detail only.
+   */
+  harnessQueue?: { position?: number; message?: string }
+  /**
    * When the run began, with the time it has spent waiting on a person: `since` restarts with each activity, so a clock
    * for the whole run reads these. Absent from drivers that do not report them.
    */

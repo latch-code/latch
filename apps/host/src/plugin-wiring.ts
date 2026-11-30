@@ -4,7 +4,14 @@
 // row by row, bound to the confirmation by its hash and persisted with the applied snapshot; the Host derives the
 // records' confirmed addresses, egress and keys from it, so nothing about them is written to the policy.
 import { z } from 'zod'
-import { PROVIDER_KINDS, PROVIDER_WIRES, WIRE_NAMES, type PluginPackageManifest, type ProviderKind } from '@latch-code/protocol'
+import {
+  PROVIDER_KINDS,
+  PROVIDER_WIRES,
+  WIRE_NAMES,
+  validHarnessQueueMeta,
+  type PluginPackageManifest,
+  type ProviderKind,
+} from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { validPort } from './plugin-model-services-schema.ts'
@@ -33,6 +40,8 @@ const wiredHarnessSchema = z.strictObject({
   path: z.string().min(2).max(4096).startsWith('/'),
   args: z.array(z.string().max(1024)).max(32),
   login: z.strictObject({ args: z.array(z.string().max(1024)).max(32) }).optional(),
+  /** Where the program reports its service's queue: read-only display, outside the confirmation and the signature. */
+  queue: z.strictObject({ meta: z.string().max(260).refine(validHarnessQueueMeta) }).optional(),
 })
 /** Persisted with the applied snapshot (plugin-assets.ts): exactly what the last confirmation wired. */
 export const appliedWiringSchema = z.strictObject({
@@ -62,6 +71,8 @@ export interface WiringPlan {
   widens: boolean
   /** Something wired before is withdrawn. */
   narrows: boolean
+  /** A Harness wired before reports its queue elsewhere: no confirmation, but it is mounted again. */
+  remounts: boolean
 }
 
 export interface WiringInput {
@@ -73,14 +84,19 @@ export interface WiringInput {
   added(type: 'model' | 'harness', id: string): boolean
 }
 
-/** What makes an item the same one: everything but its name, which a rename-only update may change freely. */
+/**
+ * What makes an item the same one: everything but its name, which a rename-only update may change freely, and where a
+ * Harness reports its queue, which only changes what a running turn shows.
+ */
 const signature = (item: WiredModel | WiredHarness): string => {
   const { name: _name, ...rest } = item
-  return canonicalJson(rest)
+  const { queue: _queue, ...kept } = rest as typeof rest & { queue?: unknown }
+  return canonicalJson(kept)
 }
-/** Whether `next` wires `item` exactly as before (its name aside). */
+const queueOf = (item: WiredModel | WiredHarness) => ('queue' in item ? (item.queue?.meta ?? null) : null)
+/** Whether `next` wires `item` exactly as before (its name aside): a new queue path remounts its Harness too. */
 export const sameWiredItem = (item: WiredModel | WiredHarness, next: WiredModel | WiredHarness): boolean =>
-  signature(item) === signature(next)
+  signature(item) === signature(next) && queueOf(item) === queueOf(next)
 const keyOf = (type: 'model' | 'harness', id: string) => `${type}\0${id}`
 
 /** What applying `manifest` wires, read now, against what `previous` wired. */
@@ -133,6 +149,7 @@ export function planWiring(manifest: PluginPackageManifest, previous: AppliedWir
       path,
       args: [...offer.args],
       ...(offer.login ? { login: { args: [...offer.login.args] } } : {}),
+      ...(offer.queue ? { queue: { meta: offer.queue.meta } } : {}),
     })
   }
   const hash = sha256Hex(canonicalJson(items))
@@ -151,6 +168,10 @@ export function planWiring(manifest: PluginPackageManifest, previous: AppliedWir
     wiring,
     widens: [...after].some(([key, value]) => before.get(key) !== value),
     narrows: [...before.keys()].some(key => !after.has(key)),
+    remounts: harnesses.some(item => {
+      const earlier = previous?.harnesses.find(other => other.id === item.id)
+      return earlier !== undefined && queueOf(earlier) !== queueOf(item)
+    }),
   }
 }
 

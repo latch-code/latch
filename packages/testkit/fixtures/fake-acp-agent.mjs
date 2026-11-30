@@ -2288,6 +2288,30 @@ const scenarios = {
     tool({ toolCallId: 'call_1', status: 'completed' }, 'tool_call_update')
     return END
   },
+  // A service that holds the turn in its queue, reported as some agents do under a vendor key of `_meta`
+  // (`example.queueStatus`). `queue <ms>` waits that long (or until cancelled) between steps: queued, then the answer,
+  // then the end; `queue <ms> end` reports a state that is not a queue before answering. Malformed reports and another
+  // key come first and say nothing.
+  queue: async ({ sessionId, input, argument, say }) => {
+    const report = (queueStatus, key = 'example') =>
+      update(sessionId, { sessionUpdate: 'session_info_update', _meta: { [key]: { queueStatus } } })
+    const wait = async () => {
+      await Promise.race([delay(Number(argument ?? 0)), waitCancel(sessionId)])
+      return cancelled.has(sessionId)
+    }
+    report({ state: 'waiting', position: 7 }, 'other')
+    report({ state: 7, position: 1 })
+    report({ state: 'queued', position: null, message: null })
+    report({ state: 'waiting', position: 309, message: 'Too many current requests.\u0007\nYour queue position is 309.' })
+    if (await wait()) return { stopReason: 'cancelled' }
+    if (input.trim().split(/\s+/)[2] === 'end') {
+      report({ state: 'running', position: null, message: null })
+      if (await wait()) return { stopReason: 'cancelled' }
+    }
+    say('done')
+    if (await wait()) return { stopReason: 'cancelled' }
+    return END
+  },
   hang: async ({ say, tool }) => {
     say('working')
     tool({ toolCallId: 'call_1', title: 'Stuck job', kind: 'execute', status: 'in_progress' })

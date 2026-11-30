@@ -628,16 +628,18 @@ interface ModelServiceOffer {
     "command": "vendor-cli",
     "args": ["acp"],
     "login": { "args": ["auth", "login"] },
-    "install": "先按厂商说明安装 vendor-cli"
+    "install": "先按厂商说明安装 vendor-cli",
+    "queue": { "meta": "vendor.queueStatus" }
   }
 ]
 ```
 
 - **声明。** 至多 8 个，strict，不写就没有这一项、包修订与执行摘要不变。`id` 同其他标识且不重复，`name` 1–80 字，`description` 与 `install` 至多 240 字（纯文本）；`command` 是程序名，不能带路径分隔符或空白；`args` 与 `login.args` 至多 32 个，每个至多 1024 字节，不能有 `{…}` 占位符（没有东西会替换它）。没有环境变量：需要的变量由人在添加时填写。
 - **找到程序。** Host 像自定义命令一样在 PATH 与安装目录里找 `command`（`GET /link/api/harness-offers` 的 `found`）；找不到时显示「未安装」，悬停看 `install`，不能添加。
-- **添加。** 只在这台 Mac 上，有 `admin`。`POST /link/api/agents` 带 `offer: { pluginId, id }`：提供必须属于已启用的插件，命令与参数必须和提供完全一致（否则 409 `agent-offer-changed`），不能带预设或账号目录，每个提供只能添加一个定义（409 `agent-offer-added`）。之后与自定义命令一样经本机确认 `harness.command.apply`：确认单列出解析出的路径、参数、变量名，声明了登录时多一行登录命令。定义上的 `offer` 与 `login` 只由 Host 设置，客户端改不了。
+- **添加。** 只在这台 Mac 上，有 `admin`。`POST /link/api/agents` 带 `offer: { pluginId, id }`：提供必须属于已启用的插件，命令与参数必须和提供完全一致（否则 409 `agent-offer-changed`），不能带预设或账号目录，每个提供只能添加一个定义（409 `agent-offer-added`）。之后与自定义命令一样经本机确认 `harness.command.apply`：确认单列出解析出的路径、参数、变量名，声明了登录时多一行登录命令。定义上的 `offer`、`login` 与 `queue` 只由 Host 设置，客户端改不了。
+- **排队。** 有的程序在一轮开始前让人在它的服务里排队，用 `session_info_update` 的 `_meta` 报告。`queue.meta` 写报告所在的路径：1–4 段、以 `.` 连接，每段是字母或 `_` 开头的 `A–Z a–z 0–9 _ -`，至多 64 个字符，不能是 `__proto__`、`constructor`、`prototype`。那里的对象读 `state`（`queued` 或 `waiting` 是在排队，其他值不是）、`position`（非负整数或 `null`）与 `message`（字符串或 `null`，当作不可信的纯文本）；`state` 不是字符串的报告不读，`position`、`message` 格式不对就单独丢掉。运行中的一轮显示位置，规则见 [STREAMING](STREAMING.md#运行的真实状态)。它只改显示，不进确认单和执行摘要：只改这一项的更新应用时不要确认，在这个插件的 Harness 有会话运行时拒绝（409 `plugin-in-use`），因为要重新挂载。清单是 strict 的，不认识这个字段的旧 Host 拒绝整个插件。
 - **登录。** 定义没有预设的登录时，「登录」在 Latch 的登录终端（或系统终端）里运行 `<确认的路径> <login.args>`，规则同其他登录：只在这台电脑、需要 `run`、先审计 `agent.login.opened`，变量不写进脚本；命令解析到别的程序时不运行。登录状态检查尚未实现：Latch 不知道这个程序怎样报告登录。
-- **之后。** 人添加的是普通的自定义 Harness：可以改名、开关、删除；改命令或参数就不再关联这个提供，登录参数一起丢掉，提供又可以添加。插件停用或删除时定义留着，照常运行；删除后定义旁显示插件 ID。安装时接好的归插件，随它停用与删除（见「安装时接好」）。
+- **之后。** 人添加的是普通的自定义 Harness：可以改名、开关、删除；改命令或参数就不再关联这个提供，登录参数与排队路径一起丢掉，提供又可以添加。插件停用或删除时定义留着，照常运行；删除后定义旁显示插件 ID。安装时接好的归插件，随它停用与删除（见「安装时接好」）。
 - **信任。** 命令是这台电脑上的程序，以你的账户权限运行，不是沙箱。提供本身只是数据，不进执行摘要；运行它的那一刻是应用插件或人添加时的本机确认。
 
 ## 安装时接好

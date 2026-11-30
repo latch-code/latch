@@ -234,6 +234,15 @@ export const planUpdate = z.object({
 export const modeUpdate = z.object({ currentModeId: z.string() })
 export const configUpdate = z.object({ configOptions: z.array(z.unknown()) })
 export const infoUpdate = z.object({ title: optionalText })
+/**
+ * What a Harness says of its service's queue, at the `_meta` path its plugin's offer declares (`AgentRecord.queue`).
+ * A malformed `position` or `message` is dropped on its own; without a string `state` the report is ignored.
+ */
+export const harnessQueueStatus = z.object({
+  state: z.string().max(64),
+  position: z.number().int().nonnegative().max(1_000_000_000).nullish().catch(undefined),
+  message: z.string().nullish().catch(undefined),
+})
 /** The agent's context window and, when it knows, its cost; fields it leaves out or sends malformed are dropped. */
 export const usageUpdate = z.object({
   used: z.number().nonnegative().finite().optional().catch(undefined),

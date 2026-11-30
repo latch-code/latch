@@ -25,6 +25,7 @@ const OFFER = {
   args: ['--acp'],
   login: { args: ['auth', 'login'] },
   install: 'Install vendor-acp first.',
+  queue: { meta: 'example.queueStatus' },
 }
 const MISSING = { id: 'missing', name: 'Missing Agent', command: 'no-such-program-zz9', args: [], install: 'Not here.' }
 const REF = { pluginId: 'vendor-tools', id: 'vendor' }
@@ -107,6 +108,10 @@ describe('a Harness offer in latch-plugin.json', () => {
       [{ ...OFFER, description: 'x'.repeat(241) }],
       [{ ...OFFER, install: 'x'.repeat(241) }],
       [{ ...OFFER, env: { A: 'b' } }],
+      [{ ...OFFER, queue: { meta: 'example.__proto__' } }],
+      [{ ...OFFER, queue: { meta: 'a.b.c.d.e' } }],
+      [{ ...OFFER, queue: { meta: 'example/queue' } }],
+      [{ ...OFFER, queue: { meta: 'example.queueStatus', extra: true } }],
       [OFFER, { ...OFFER }],
       Array.from({ length: 9 }, (_, index) => ({ ...OFFER, id: `vendor-${index}` })),
     ]) {
@@ -140,7 +145,7 @@ describe('a Harness offer in latch-plugin.json', () => {
 describe('adding a Harness a plugin offers', () => {
   it('lists offers with what this Host finds of their commands', async () => {
     const { t, owner } = await fixture()
-    const { login: _login, ...listed } = OFFER
+    const { login: _login, queue: _queue, ...listed } = OFFER
     expect((await owner.json<HarnessOffersResponse>('harness-offers')).offers).toEqual([
       { pluginId: 'vendor-tools', pluginName: 'Vendor tools', ...listed, found: true },
       { pluginId: 'vendor-tools', pluginName: 'Vendor tools', ...MISSING, found: false },
@@ -188,11 +193,12 @@ describe('adding a Harness a plugin offers', () => {
     const offers = (await owner.json<HarnessOffersResponse>('harness-offers')).offers
     expect(offers.find(offer => offer.id === 'vendor')?.agentId).toBe(saved.agent.id)
     const settings = JSON.parse(await readFile(join(t.dataDir, 'settings.json'), 'utf8')) as {
-      agents: Array<{ id: string; offer?: unknown; login?: unknown; confirmedCommand?: string }>
+      agents: Array<{ id: string; offer?: unknown; login?: unknown; queue?: unknown; confirmedCommand?: string }>
     }
     expect(settings.agents.find(agent => agent.id === saved.agent.id)).toMatchObject({
       offer: REF,
       login: { args: ['auth', 'login'] },
+      queue: { meta: 'example.queueStatus' },
       confirmedCommand: program,
     })
 
@@ -204,7 +210,7 @@ describe('adding a Harness a plugin offers', () => {
   it('keeps the link the Host set: a client cannot set it, and another command drops it', async () => {
     const { t, owner } = await fixture()
     const { agent } = await owner.confirmedJson<{ agent: AgentSettings }>('agents', { method: 'POST', body: body() })
-    for (const change of [{ offer: { pluginId: 'x', id: 'y' } }, { login: { args: ['steal'] } }]) {
+    for (const change of [{ offer: { pluginId: 'x', id: 'y' } }, { login: { args: ['steal'] } }, { queue: { meta: 'other.queue' } }]) {
       expect((await owner.request(`agents/${agent.id}`, { method: 'PUT', body: change })).status).toBe(400)
     }
     // A new name or switching it off keeps the link.
@@ -223,6 +229,7 @@ describe('adding a Harness a plugin offers', () => {
     const record = stored.agents.find(item => item.id === agent.id)
     expect(record).not.toHaveProperty('offer')
     expect(record).not.toHaveProperty('login')
+    expect(record).not.toHaveProperty('queue')
     expect((await owner.request(`harnesses/${agent.id}/login-terminal`, { body: {} })).status).toBe(404)
     // Unlinked, the offer can be added again.
     const offers = (await owner.json<HarnessOffersResponse>('harness-offers')).offers
