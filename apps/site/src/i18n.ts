@@ -14,7 +14,7 @@ const en = {
   marketplace: {
     title1: 'Plugins for the way you work,',
     title2: 'reviewed before anything runs.',
-    lede: 'Skills, tools, session panels and app pages for Latch. Some come with it, and you can make your own.',
+    lede: 'Skills, tools, panels, isolated pages, managed services and model offers for Latch — wired in one confirmation on your Mac.',
     publish: 'Publish a plugin',
     detail: {
       back: 'All plugins',
@@ -26,7 +26,7 @@ const en = {
       steps: [
         'In Latch on your Mac, open Plugin marketplace in the sidebar.',
         'Choose {name} and review its source, files and access.',
-        'Apply it. Trusted code and page capabilities are confirmed on the Mac.',
+        'Apply it. Trusted code, page capabilities and model or Harness offers are confirmed once on the Mac.',
       ],
       byFile: 'Or download the plugin bundle and open it from Settings › Plugins › Import file… on the Mac.',
       facts: 'Plugin facts',
@@ -64,6 +64,10 @@ const en = {
       startSome: 'Start sessions in {n} projects',
       continue: 'Continue sessions it started',
       readOwn: 'Read replies from sessions it started',
+      pluginMethods: 'Call this plugin’s own Host methods',
+      pluginSettings: 'Edit this plugin’s non-secret options',
+      serviceRestart: 'Restart this plugin’s managed services',
+      login: 'Start native sign-in on this Mac',
       storage: 'Storage: {scopes}',
       scopes: { plugin: 'plugin', project: 'project', session: 'session' },
       join: ', ',
@@ -73,15 +77,15 @@ const en = {
       items: [
         { title: 'From the marketplace', body: 'Open Plugin marketplace in the Mac app’s sidebar and save a featured plugin as a draft.' },
         {
-          title: 'From npm, GitHub or a folder',
-          body: 'Enter an npm package from a registry you confirmed on the Mac, a public GitHub repository, or a folder on the Mac.',
+          title: 'From npm, Git or a folder',
+          body: 'Enter an npm package from any registry, an HTTPS or SSH Git repository (read with your own ssh), or a folder on the Mac.',
         },
         {
           title: 'From a bundle file',
           body: 'Download a .latch-plugin.json bundle, then open it from Settings › Plugins › Import file… on the Mac.',
         },
       ],
-      note: 'Every route saves a draft first and shows its files and capability changes. Nothing runs until you apply it, and code or wider page capabilities are confirmed on the Mac.',
+      note: 'Every route saves a draft first — with line-by-line diffs on updates — and wires declared services, model offers and Harnesses in one confirmation on your Mac. Author and check packages with @latch-code/plugin-sdk and @latch-code/plugin-cli.',
     },
     create: {
       title: 'Describe it. The agent drafts it.',
@@ -116,14 +120,14 @@ const en = {
       request: (n: number) => `Request ${n}`,
       toolSchemas: 'Tool definitions',
     },
-    metaTitle: 'Latch plugins: skills, panels and app pages',
+    metaTitle: 'Latch plugins: skills, panels, services and pages',
     metaDescription:
-      'Skills, tools, session panels and app pages for Latch. See what each plugin adds, where to use it and what it can access, then add it on your Mac.',
+      'Skills, tools, panels, pages, managed services and model offers for Latch. Review each plugin’s files and access, then wire it in one step on your Mac.',
   },
   meta: {
     homeTitle: 'Latch | One workbench for the agents on your computer',
     homeDescription:
-      'Latch runs Codex, Claude Code and other coding agents on your Mac as one team, extended by plugins. Your iPhone and iPad follow and approve the next step.',
+      'Run Codex, Claude Code and other agents on your Mac across subscriptions or as a team, extended by plugins. Follow and approve from iPhone or iPad.',
     dlTitle: 'Download Latch for Mac, iPhone and iPad',
     dlDescription: 'Download Latch for Mac, iPhone and iPad. Windows, Linux and Android are coming later.',
     notFoundTitle: 'Page not found | Latch',
@@ -176,9 +180,9 @@ const en = {
     items: {
       team: {
         tab: 'Team',
-        title: 'One conversation runs a team.',
-        body: 'Split a job across Codex, Claude Code and the built-in agent. Each member can work in its own Git worktree, and every result comes back to the lead.',
-        alt: 'A Latch conversation splits a review across three members from different Harnesses; they run in parallel and hand their results back.',
+        title: 'Run a team with scopes, order and merge checks.',
+        body: 'Start in Team mode or split mid-chat: pick a lead agent, set acceptance criteria, and assign owned file paths and After… dependencies across Git worktrees. Latch test-merges all branches for conflicts before handing results back.',
+        alt: 'A Latch team session with Codex as lead, three members in separate Git worktrees with owned file scopes and dependencies, and merged results returned to the lead.',
       },
       board: {
         tab: 'Board',
@@ -187,15 +191,15 @@ const en = {
         alt: 'The Board view: columns for Needs you, In progress, Ready to deliver and Ended, filled with session cards.',
       },
       models: {
-        tab: 'Models',
-        title: 'Pick the agent, then the model.',
-        body: 'The Harness and the model are separate choices, and any model service you add is on the list. Thinking level and permissions sit right in the composer.',
-        alt: 'The composer’s model menu open on a local model service, with three models and the thinking level, next to the Harness and permission controls.',
+        tab: 'Accounts & models',
+        title: 'Multiple subscriptions, one thread.',
+        body: 'Add work and personal accounts per Harness, watch each plan’s limits, and switch Codex or Claude Code accounts mid-conversation on shared session history — or route turns through Ollama and any model service.',
+        alt: 'The composer’s model board showing personal and work Codex accounts with shared session history alongside an Ollama service.',
       },
       handoff: {
         tab: 'Handoff',
         title: 'Hand the thread to another agent.',
-        body: 'Let Codex find the cause, then hand the fix to Claude Code with the conversation’s record. Quote a reply, let an agent read another conversation, or queue screenshots for the next turn.',
+        body: 'Let Codex find the cause, then hand the fix to Claude Code with the conversation’s record. Quote a reply, reference an earlier conversation so the agent reads it automatically, steer a live turn, or queue screenshots.',
         alt: 'Codex explains why a note opens slowly, the conversation passes to Claude Agent with the record of one turn, and Claude Agent adds the cache and a test.',
       },
       review: {
@@ -242,19 +246,19 @@ const en = {
       },
       plugins: {
         tab: 'Plugins',
-        title: 'Add plugins, or make your own.',
-        body: 'Skills, tools, session panels and app pages from the plugin marketplace. Every plugin is saved as a draft and reviewed before it runs.',
-        alt: 'The plugin marketplace with the bundled plugins.',
+        title: 'Plugins, managed services and auto-wiring.',
+        body: 'Add skills, tools, panels, isolated pages, settings, loopback services, model offers and Harnesses from the marketplace, npm or HTTPS/SSH Git — reviewed first and wired in one confirmation.',
+        alt: 'Installing a Git plugin in Latch, reviewing its service source and permissions, and viewing its running service and wired models in Settings.',
       },
     },
   },
   phone: {
     title: 'Leave the desk. The team keeps going.',
-    body: 'Closing the window leaves the agents running on your Mac. Open the same conversation on iPhone or iPad.',
+    body: 'Closing the window leaves the agents running on your Mac. Open the same conversation, switch accounts or check plan limits on iPhone or iPad.',
     f1: 'Pair once: scan a QR code, confirm on the Mac.',
     f2: 'On the same network, the phone connects directly.',
-    f3: 'Away from home, it goes through a relay you run, which can’t read your sessions.',
-    f4: 'One of your agents can work on another paired computer; the Mac app opens that computer in its own window.',
+    f3: 'Away from home, it goes through a relay you run (Linux or Cloudflare), which can’t read your sessions.',
+    f4: 'Switch Harness accounts, mention @ team members, or open work on another paired Mac.',
     f5: 'With an Apple push key configured for your Host, a waiting approval can show on the lock screen and in the Dynamic Island.',
     alts: [
       'On iPhone: the team card with all three members running.',
@@ -334,7 +338,7 @@ const zh: Copy = {
   marketplace: {
     title1: '让工作台\u200b按你的方式干活，',
     title2: '每个插件\u200b先审阅，\u200b再运行。',
-    lede: '给 Latch 加上技能、工具、会话面板和应用页面。一部分随 Latch 附带，\u200b也可以自己做。',
+    lede: '给 Latch 加上技能、工具、会话面板、隔离页面、托管服务与模型提供——在 Mac 上一次确认即可自动接好。',
     publish: '发布插件',
     detail: {
       back: '全部插件',
@@ -346,7 +350,7 @@ const zh: Copy = {
       steps: [
         '在 Mac 的 Latch 侧栏打开「插件市场」。',
         '选择「{name}」，审阅它的来源、文件和权限。',
-        '应用。可信代码和页面能力要在 Mac 上确认。',
+        '应用。可信代码、页面能力以及声明的模型服务与 Harness 在 Mac 上一次确认接好。',
       ],
       byFile: '也可以下载插件包，在 Mac 的「设置 › 插件 › 导入文件…」打开。',
       facts: '插件信息',
@@ -384,6 +388,10 @@ const zh: Copy = {
       startSome: '在 {n} 个项目开始会话',
       continue: '继续它开始的会话',
       readOwn: '读取它开始的会话的回复',
+      pluginMethods: '调用本插件自己的 Host 方法',
+      pluginSettings: '修改本插件的非秘密选项',
+      serviceRestart: '重启本插件的托管服务',
+      login: '在这台 Mac 上发起原生登录',
       storage: '存储：{scopes}',
       scopes: { plugin: '插件', project: '项目', session: '会话' },
       join: '、',
@@ -392,10 +400,10 @@ const zh: Copy = {
       title: '添加插件的\u200b三种方式。',
       items: [
         { title: '从插件市场', body: '在 Mac 桌面端的侧栏打开「插件市场」，把精选插件存为草稿。' },
-        { title: '从 npm、GitHub 或文件夹', body: '输入在 Mac 上确认过的 npm 源里的包名、公开的 GitHub 仓库，或 Mac 上的文件夹。' },
+        { title: '从 npm、Git 仓库或文件夹', body: '输入任意 npm 源的包名、HTTPS 或 SSH Git 仓库（经本机 ssh 读取），或 Mac 上的文件夹。' },
         { title: '从插件包文件', body: '下载 .latch-plugin.json 插件包，在 Mac 的「设置 › 插件 › 导入文件…」打开。' },
       ],
-      note: '每种方式都先存为草稿，列出文件和能力的变化。应用之前什么都不运行；代码和更宽的页面能力要在 Mac 上确认。',
+      note: '每种方式都先存为草稿（更新时逐行比对 diff），并在 Mac 上一次确认接好托管服务、模型提供与 Harness；可用 @latch-code/plugin-sdk 与 @latch-code/plugin-cli 开发检查。',
     },
     create: {
       title: '说出想要的，\u200bAgent 写出草稿。',
@@ -430,13 +438,12 @@ const zh: Copy = {
       request: (n: number) => `第 ${n} 次请求`,
       toolSchemas: '工具定义',
     },
-    metaTitle: 'Latch 插件：技能、面板与应用页面',
-    metaDescription: '给 Latch 加上技能、工具、会话面板和应用页面。看清每个插件添加什么、在哪里用、能访问什么，再在 Mac 上添加。',
+    metaTitle: 'Latch 插件：技能、面板、托管服务与页面',
+    metaDescription: '给 Latch 加上技能、工具、面板、页面、托管服务与模型提供。先看清源码和权限，再在 Mac 上一次确认自动接好。',
   },
   meta: {
     homeTitle: 'Latch | 把电脑上的 Agent 放进同一个工作台',
-    homeDescription:
-      'Latch 在你的 Mac 上让 Codex、Claude Code 等编程 Agent 组队干活，插件扩展工作台，iPhone 和 iPad 打开同一段对话，随时查看与批准。',
+    homeDescription: 'Latch 在 Mac 上支持多账号订阅运行 Codex、Claude Code 等编程 Agent 并组队分工，插件扩展工作台，手机随时查看与批准。',
     dlTitle: '下载 Latch：Mac、iPhone 与 iPad 版',
     dlDescription: '下载 Latch 的 Mac、iPhone 与 iPad 版。Windows、Linux 与 Android 版稍后推出。',
     notFoundTitle: '找不到这个页面 | Latch',
@@ -489,9 +496,9 @@ const zh: Copy = {
     items: {
       team: {
         tab: '团队',
-        title: '一段对话带起一个团队。',
-        body: '把一项工作分给 Codex、Claude Code 和内置 Agent。成员可以在各自的 Git 工作树里干活，结果都交回带队的那一个。',
-        alt: 'Latch 的一段对话把审阅分给三个不同 Harness 的成员，它们并行干活，再把结果交回。',
+        title: '按范围与先后组队分工，\u200b试合并后再交回。',
+        body: '从新建会话或对话中途发起：选带队 Agent、写验收要求，为各成员指定负责文件范围与「在…之后」依赖。成员在各自 Git 工作树完成后，Latch 先试合并检查冲突与越界，再交回带队。',
+        alt: 'Latch 团队会话：Codex 带队，三个成员在独立 Git 工作树按各自范围与依赖完成后试合并无冲突并交回结果。',
       },
       board: {
         tab: '看板',
@@ -500,15 +507,15 @@ const zh: Copy = {
         alt: '看板视图：等你处理、进行中、待交付和已结束几列，摆满会话卡片。',
       },
       models: {
-        tab: '模型',
-        title: '先选 Agent，再选模型。',
-        body: 'Harness 和模型分开选，你加的模型服务都在列表里。思考强度和权限就在输入框里。',
-        alt: '输入框的模型菜单打开在一个本地模型服务上，列出三个模型和思考强度，旁边是 Harness 与权限控件。',
+        tab: '账号与模型',
+        title: '多账号订阅，\u200b同一线程切换。',
+        body: '为各 Harness 添加工作与个人账号，查看每个账号的套餐窗口；Codex 与 Claude Code 共用会话记录时，额度快用完可在同一线程中途换号，也可切到 Ollama 等模型服务。',
+        alt: '输入框的模型面板同时列出共用会话记录的 Codex 个人与工作账号，以及本机 Ollama 模型服务。',
       },
       handoff: {
         tab: '交接',
         title: '换一个 Agent 接着做。',
-        body: '让 Codex 找原因，再带着对话记录交给 Claude Code 去修。也可以引用一段回复、让 Agent 查阅另一段对话，或把截图排到下一轮。',
+        body: '让 Codex 找原因，再带着对话记录交给 Claude Code 去修。也可以引用一段回复、直接引用过往会话让 Agent 自动查阅、引导当前轮，或把截图排进下一轮队列。',
         alt: 'Codex 解释笔记打开慢的原因，对话带着 1 轮记录交给 Claude Agent，Claude Agent 加上缓存和测试。',
       },
       review: {
@@ -555,24 +562,24 @@ const zh: Copy = {
       },
       plugins: {
         tab: '插件',
-        title: '装插件，\u200b也能自己做。',
-        body: '从插件市场加上技能、工具、会话面板和应用页面。每个插件先存为草稿，审阅后才运行。',
-        alt: '插件市场与随附的插件。',
+        title: '插件、托管服务与\u200b自动接线。',
+        body: '从市场、任意 npm 源或 HTTPS/SSH Git 仓库添加技能、工具、面板、隔离页、托管回环服务与模型提供——先审阅源码，一次确认自动接好。',
+        alt: '在插件市场从 Git 仓库安装本地模型路由插件，审阅服务源码与权限，并在设置页查看运行中的服务和已接好的模型。',
       },
     },
   },
   phone: {
     title: '人离开桌子，​团队照常干活。',
-    body: '关掉窗口，Agent 仍在 Mac 上运行。在 iPhone 或 iPad 上打开同一段对话。',
+    body: '关掉窗口，Agent 仍在 Mac 上运行。在 iPhone 或 iPad 上打开同一段对话，随时切换账号或查看套餐额度。',
     f1: '扫码配对一次，在 Mac 上确认。',
     f2: '同一网络下，手机直接连到 Mac。',
-    f3: '不在一个网络时，经你自己运行的中继连回，中继看不到会话内容。',
-    f4: '我的 Agent 可以在另一台已配对的电脑上工作，桌面端为那台电脑单独开一个窗口。',
+    f3: '不在一个网络时，经你自己运行的中继（Linux 一键部署或 Cloudflare）连回，中继看不到会话内容。',
+    f4: '在手机上切换各 Harness 订阅账号、@ 提及团队成员，或查看另一台已配对电脑上的工作。',
     f5: '为自己的 Host 配置 Apple 推送后，等待中的审批可以出现在锁屏和灵动岛。',
     alts: [
-      'iPhone App 的会话列表：等你处理的会话排在最前，下面按项目分组。',
+      'iPhone App 的团队分工卡片：五个成员按各自状态运行、等待批准、完成或未开始，支持全部停下与加成员。',
       'iPhone App 里，Codex 请求修改一个文件，下面是更多、拒绝与允许。',
-      'iPhone 的额度与用量页显示 Claude Agent 和 Codex 已用的额度与重置时间。Antigravity 提示由于 agy 自动化限制，暂时不支持查询额度。',
+      'iPhone 的额度与用量页显示 Claude Agent、Codex 等各账号已用的套餐窗口百分比与重置时间。',
     ],
   },
   trust: {
@@ -684,6 +691,7 @@ export const AGENTS: Agent[] = [
     src: 'cursor-light.svg',
     dark: 'cursor-dark.svg',
     tile: true,
+    install: 'curl https://cursor.com/install -fsS | bash',
     docs: 'https://cursor.com/docs/cli/acp',
     runs: 'cursor-agent acp',
   },
@@ -692,6 +700,7 @@ export const AGENTS: Agent[] = [
     name: 'Antigravity',
     src: 'antigravity.svg',
     margin: true,
+    install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
     docs: 'https://antigravity.google/docs/ide/extensions/acp/',
     runs: 'agy acp …',
   },
@@ -707,6 +716,7 @@ export const AGENTS: Agent[] = [
 ]
 
 export const FEATURES = [
+  'team',
   'board',
   'models',
   'handoff',

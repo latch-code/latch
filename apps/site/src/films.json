@@ -1,46 +1,46 @@
 {
   "plugin-market": {
     "zh": {
-      "mp4": "plugin-market-zh.c7bd5b50.mp4",
-      "mp4Small": "plugin-market-zh-sm.234c4100.mp4",
-      "poster": "plugin-market-zh.655b1f6f.webp",
-      "posterAvif": "plugin-market-zh.655b1f6f.avif",
+      "mp4": "plugin-market-zh.c768968d.mp4",
+      "mp4Small": "plugin-market-zh-sm.3c6ee316.mp4",
+      "poster": "plugin-market-zh.53119ab7.webp",
+      "posterAvif": "plugin-market-zh.53119ab7.avif",
       "width": 1920,
       "height": 1200,
-      "duration": 13.97,
-      "alt": "在 Latch 工作台从侧栏打开插件市场，打开「发布清单面板」，审阅并安装后在同一对话框查看代码在哪里运行、带语法高亮的源码和运行风险，点「应用」经本机确认后安装完成。"
+      "duration": 12.97,
+      "alt": "在插件市场切换到「添加插件」，填入外部 Git 仓库地址查找「本地模型路由」，审阅运行位置、源码与风险并经一次本机确认安装，随后打开插件设置查看自动接好的 2 个模型、插件选项与运行中的本机服务。"
     },
     "en": {
-      "mp4": "plugin-market-en.ee075e19.mp4",
-      "mp4Small": "plugin-market-en-sm.7d9b2b2e.mp4",
-      "poster": "plugin-market-en.7ed2175a.webp",
-      "posterAvif": "plugin-market-en.7ed2175a.avif",
+      "mp4": "plugin-market-en.60e66576.mp4",
+      "mp4Small": "plugin-market-en-sm.a053e71a.mp4",
+      "poster": "plugin-market-en.3bc66ca0.webp",
+      "posterAvif": "plugin-market-en.3bc66ca0.avif",
       "width": 1920,
       "height": 1200,
-      "duration": 6.4,
-      "alt": "The Latch workbench opens the plugin marketplace from the sidebar and moves across the bundled plugins."
+      "duration": 12.97,
+      "alt": "Open Add plugin in the marketplace, fetch Local Model Router from an external Git repository, review its execution reach and source, install with one local confirmation, and inspect its wired models, options, and running service in plugin settings."
     }
   },
   "context-panel": {
     "zh": {
-      "mp4": "context-panel-zh.7d9a8207.mp4",
-      "mp4Small": "context-panel-zh-sm.efc7f9de.mp4",
-      "poster": "context-panel-zh.91b2ee9d.webp",
-      "posterAvif": "context-panel-zh.91b2ee9d.avif",
+      "mp4": "context-panel-zh.04221ee4.mp4",
+      "mp4Small": "context-panel-zh-sm.7a838a88.mp4",
+      "poster": "context-panel-zh.8129a78b.webp",
+      "posterAvif": "context-panel-zh.8129a78b.avif",
       "width": 1920,
       "height": 1200,
-      "duration": 12.7,
+      "duration": 10.9,
       "alt": "在会话旁打开「上下文」面板，逐次查看请求，组成条随之变化，再跳到并展开造成变化的工具结果。"
     },
     "en": {
-      "mp4": "context-panel-en.536d1a6a.mp4",
-      "mp4Small": "context-panel-en-sm.0f6df6e7.mp4",
-      "poster": "context-panel-en.d354683a.webp",
-      "posterAvif": "context-panel-en.d354683a.avif",
+      "mp4": "context-panel-en.d641bc44.mp4",
+      "mp4Small": "context-panel-en-sm.22bfb872.mp4",
+      "poster": "context-panel-en.064401a2.webp",
+      "posterAvif": "context-panel-en.064401a2.avif",
       "width": 1920,
       "height": 1200,
-      "duration": 7.6,
-      "alt": "The Context panel beside a session steps through requests as the composition bars change, down to the largest tool result."
+      "duration": 10.9,
+      "alt": "The Context panel beside a session steps through requests as the composition bars change, then jumps to and opens the tool result behind the change."
     }
   },
   "pr-follow": {
@@ -119,6 +119,72 @@
       "height": 1696,
       "duration": 8.03,
       "alt": "iPhone 模拟器锁屏上的 Latch 待审批实时活动，解锁后在灵动岛展开「编辑 Package.swift」的预览，点「批准」打开 App 里的审批卡（活动由模拟器本机启动，未经 APNs）。"
+    }
+  },
+  "conversation-reference": {
+    "zh": {
+      "mp4": "conversation-reference-zh.f997eb36.mp4",
+      "mp4Small": "conversation-reference-zh-sm.54051f8d.mp4",
+      "poster": "conversation-reference-zh.822ad758.webp",
+      "posterAvif": "conversation-reference-zh.822ad758.avif",
+      "width": 1920,
+      "height": 1200,
+      "duration": 8.07,
+      "alt": "在输入框选择上周的会话「重连丢失排队的编辑」作为引用并发送，Agent 自动调用 read_conversation_reference 读取记录后对照回答。"
+    },
+    "en": {
+      "mp4": "conversation-reference-en.a49330f5.mp4",
+      "mp4Small": "conversation-reference-en-sm.0dad87c1.mp4",
+      "poster": "conversation-reference-en.25e8292a.webp",
+      "posterAvif": "conversation-reference-en.25e8292a.avif",
+      "width": 1920,
+      "height": 1200,
+      "duration": 8.07,
+      "alt": "Pick last week’s conversation “Reconnect drops queued edits” as a reference in the composer and send; the agent reads it with read_conversation_reference and answers against it."
+    }
+  },
+  "team-workflow": {
+    "zh": {
+      "mp4": "team-workflow-zh.42620084.mp4",
+      "mp4Small": "team-workflow-zh-sm.6afd58fd.mp4",
+      "poster": "team-workflow-zh.4a48e059.webp",
+      "posterAvif": "team-workflow-zh.4a48e059.avif",
+      "width": 1920,
+      "height": 1200,
+      "duration": 13.37,
+      "alt": "在新建会话切换到「团队」模式，选择带队 Codex、填写验收要求，并把草稿恢复、同步队列与回归测试分配给三个成员（各自负责范围，第 3 项在第 1 项之后开始）；各成员在独立工作树完成后试合并无冲突并交回结果。"
+    },
+    "en": {
+      "mp4": "team-workflow-en.40151315.mp4",
+      "mp4Small": "team-workflow-en-sm.95d78182.mp4",
+      "poster": "team-workflow-en.7dbd0a04.webp",
+      "posterAvif": "team-workflow-en.7dbd0a04.avif",
+      "width": 1920,
+      "height": 1200,
+      "duration": 13.37,
+      "alt": "Switch New session to Team mode, pick Codex as lead with acceptance criteria, assign three tasks with owned file scopes and task 3 waiting after task 1; members finish in separate Git worktrees, pass the merge check, and hand results back."
+    }
+  },
+  "multi-account": {
+    "zh": {
+      "mp4": "multi-account-zh.7fe7ac47.mp4",
+      "mp4Small": "multi-account-zh-sm.5ab2daa6.mp4",
+      "poster": "multi-account-zh.0842e76b.webp",
+      "posterAvif": "multi-account-zh.0842e76b.avif",
+      "width": 1920,
+      "height": 1200,
+      "duration": 11.57,
+      "alt": "在会话中打开「额度与用量」查看个人与工作两个 Codex 账号的套餐窗口（已用 96% 与已用 14%），再从输入框模型面板切换到共用会话记录的「Codex · 工作」账号，在同一条会话线程上继续修改代码。"
+    },
+    "en": {
+      "mp4": "multi-account-en.3ed55697.mp4",
+      "mp4Small": "multi-account-en-sm.e3f3c842.mp4",
+      "poster": "multi-account-en.06b8b139.webp",
+      "posterAvif": "multi-account-en.06b8b139.avif",
+      "width": 1920,
+      "height": 1200,
+      "duration": 11.57,
+      "alt": "Open Limits and usage to compare Personal and Work Codex subscriptions (96% vs 14%), then switch to the shared-history Codex · Work account in the composer and continue on the same thread."
     }
   }
 }

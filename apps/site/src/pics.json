@@ -77,15 +77,15 @@
     "height": 1964
   },
   "feat-models": {
-    "file": "feat-models.aa40e4ce",
+    "file": "feat-models.d4d7be23",
     "widths": [
       960,
       1400,
       1920,
       2560
     ],
-    "width": 3024,
-    "height": 1964
+    "width": 2880,
+    "height": 1800
   },
   "feat-handoff": {
     "file": "feat-handoff.6acdfeeb",
@@ -194,7 +194,7 @@
     "height": 2532
   },
   "phone-zh-a": {
-    "file": "phone-zh-a.61e944ec",
+    "file": "phone-zh-a.ba6efe39",
     "widths": [
       360,
       540,
@@ -214,7 +214,7 @@
     "height": 2622
   },
   "phone-zh-c": {
-    "file": "phone-zh-c.b4eb0e89",
+    "file": "phone-zh-c.31d16bb7",
     "widths": [
       360,
       540,
@@ -233,5 +233,16 @@
     ],
     "width": 3024,
     "height": 1964
+  },
+  "feat-team": {
+    "file": "feat-team.5f4df6ec",
+    "widths": [
+      960,
+      1400,
+      1920,
+      2560
+    ],
+    "width": 2880,
+    "height": 1800
   }
 }

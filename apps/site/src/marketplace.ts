@@ -8,7 +8,7 @@ export const FACETS: Facet[] = ['skill', 'panel', 'app', 'tool']
 // over a trusted panel, and a package with only skills or data panels runs no code at all (docs/PLUGIN-DEVELOPMENT.md).
 export type Tier = 'text' | 'host' | 'panel' | 'page'
 export type Capability =
-  | { kind: 'read' | 'continue' | 'readOwn' }
+  | { kind: 'read' | 'continue' | 'readOwn' | 'pluginMethods' | 'pluginSettings' | 'serviceRestart' | 'login' }
   | { kind: 'start'; projects: 'any' | number }
   | { kind: 'storage'; scopes: string[] }
 
@@ -16,12 +16,16 @@ interface Manifest {
   id: string
   version: string
   host?: unknown[]
+  services?: unknown[]
+  modelServices?: unknown[]
+  harnesses?: unknown[]
   panels?: unknown[]
   apps?: { capabilities?: Record<string, unknown> }[]
 }
 
 function access(manifest: Manifest): { tier: Tier; confirm: boolean; capabilities: Capability[] } {
-  const host = (manifest.host?.length ?? 0) > 0
+  const host = (manifest.host?.length ?? 0) > 0 || (manifest.services?.length ?? 0) > 0
+  const wiring = (manifest.modelServices?.length ?? 0) > 0 || (manifest.harnesses?.length ?? 0) > 0
   const panels = (manifest.panels?.length ?? 0) > 0
   const apps = manifest.apps ?? []
   const capabilities: Capability[] = []
@@ -30,6 +34,10 @@ function access(manifest: Manifest): { tier: Tier; confirm: boolean; capabilitie
       if (name === 'tasks.read' && value) capabilities.push({ kind: 'read' })
       else if (name === 'tasks.continue' && value) capabilities.push({ kind: 'continue' })
       else if (name === 'tasks.readOwn' && value) capabilities.push({ kind: 'readOwn' })
+      else if (name === 'plugin.methods' && value) capabilities.push({ kind: 'pluginMethods' })
+      else if (name === 'plugin.settings' && value) capabilities.push({ kind: 'pluginSettings' })
+      else if (name === 'services.restart' && value) capabilities.push({ kind: 'serviceRestart' })
+      else if (name === 'login' && value) capabilities.push({ kind: 'login' })
       else if (name === 'tasks.start' && value) {
         const projects = (value as { projects?: unknown }).projects
         capabilities.push({ kind: 'start', projects: Array.isArray(projects) ? projects.length : 'any' })
@@ -38,7 +46,7 @@ function access(manifest: Manifest): { tier: Tier; confirm: boolean; capabilitie
     }
   }
   const tier: Tier = host ? 'host' : panels ? 'panel' : apps.length ? 'page' : 'text'
-  return { tier, confirm: host || panels || apps.length > 0, capabilities }
+  return { tier, confirm: host || wiring || panels || apps.length > 0, capabilities }
 }
 
 // The URL pins the actual bytes of the package. The index can change without changing existing download URLs.

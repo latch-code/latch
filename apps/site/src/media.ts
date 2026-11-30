@@ -6,6 +6,8 @@ export type MediaLang = 'en' | 'zh'
 
 // Slots on the pages that can carry a film. An id with no entry for the page's language shows the slot's still.
 const FILM_IDS = [
+  'team-workflow',
+  'multi-account',
   'plugin-market',
   'plugin-create',
   'context-panel',

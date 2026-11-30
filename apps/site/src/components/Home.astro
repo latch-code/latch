@@ -31,6 +31,8 @@ const video = (m: { mp4: string; mp4Small?: string }) => ({ src: `${base}video/$
 const SEGMENTS = TIMELINE.segments.map((s) => ({ from: s.from, to: s.to, mac: video(s.mac), phone: video(s.phone) }))
 // Films for the feature panels; each falls back to the panel's own still.
 const FEATURE_FILMS: Partial<Record<Feature, FilmId>> = {
+  team: 'team-workflow',
+  models: 'multi-account',
   handoff: 'conversation-reference',
   ship: 'pr-follow',
   tools: 'terminal-error',
@@ -45,6 +47,7 @@ const download = '<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d=
 
 // Line icons for the feature tabs, drawn on the app's 16px grid.
 const ICONS: Record<Feature, string> = {
+  team: '<circle cx="5.25" cy="5.5" r="2"/><circle cx="11" cy="6.25" r="1.75"/><path d="M1.75 13c.4-2.1 1.75-3.25 3.5-3.25S8.35 10.9 8.75 13M8.75 13c.3-1.6 1.25-2.5 2.5-2.5 1.15 0 2.05.8 2.4 2.5"/>',
   browser: '<circle cx="8" cy="8" r="6.25"/><path d="M1.75 8h12.5M8 1.75c1.7 1.75 2.55 3.83 2.55 6.25S9.7 12.5 8 14.25C6.3 12.5 5.45 10.42 5.45 8S6.3 3.5 8 1.75"/>',
   simulator: '<rect x="4.25" y="1.75" width="7.5" height="12.5" rx="1.75"/><path d="M7 11.75h2"/>',
   computer: '<path d="M3.5 2.5l3.6 10 1.55-4.1 4.1-1.55z"/><path d="M9.2 9.2l3.3 3.3"/>',
