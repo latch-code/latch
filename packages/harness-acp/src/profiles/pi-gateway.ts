@@ -1,6 +1,7 @@
 import { AppError } from '@latch-code/sdk'
 import type { GatewayPlace, GatewayLaunch } from './types.ts'
 import type { ModelRoute } from '@latch-code/sdk'
+import { routeContextTokens } from './route-window.ts'
 
 const CONTEXT = 'PI_GATEWAY_CONTEXT_TOKENS'
 const OUTPUT = 'PI_GATEWAY_OUTPUT_TOKENS'
@@ -62,10 +63,11 @@ export default function (pi) {
     const known = catalog.filter(model => model.id === item.id && model.api === data.api);
     const bounds = new Map(known.map(model => [model.contextWindow + '/' + model.maxTokens, model]));
     const exact = bounds.size === 1 ? [...bounds.values()][0] : undefined;
-    // The service's own declaration comes before pi's catalogue; with no output bound from either, pi's documented default.
+    // The service's own declaration comes before pi's catalogue, and Latch's default window (1M for a 1M variant, else
+    // 512K) after both; with no output bound from pi's catalogue, pi's documented default.
     const declared = item.capabilities?.contextTokens;
-    const contextWindow = data.budget?.contextTokens ?? declared ?? exact?.contextWindow;
-    const maxTokens = data.budget?.outputTokens ?? exact?.maxTokens ?? (declared ? Math.min(16384, declared) : undefined);
+    const contextWindow = data.budget?.contextTokens ?? declared ?? exact?.contextWindow ?? data.windows?.[item.id];
+    const maxTokens = data.budget?.outputTokens ?? exact?.maxTokens ?? (contextWindow ? Math.min(16384, contextWindow) : undefined);
     if (!Number.isSafeInteger(contextWindow) || !Number.isSafeInteger(maxTokens) || contextWindow < 1 || maxTokens < 1 || maxTokens > contextWindow) {
       if (item.id === data.selected) throw new Error('${MISSING}');
       continue;
@@ -117,7 +119,14 @@ export function deliverPiGateway(place: GatewayPlace, route: ModelRoute): Gatewa
     args: ['-e', place.file(EXTENSION), '--provider', PI_GATEWAY_PROVIDER, '--model', route.model],
     files: {
       [EXTENSION]: SOURCE,
-      [DATA]: `${JSON.stringify({ api: APIS[route.wire], baseURL: place.baseURL, selected: route.model, models: place.models, ...(place.budget ? { budget: place.budget } : {}) })}\n`,
+      [DATA]: `${JSON.stringify({
+        api: APIS[route.wire],
+        baseURL: place.baseURL,
+        selected: route.model,
+        models: place.models,
+        windows: Object.fromEntries(place.models.map(model => [model.id, routeContextTokens(model.id)])),
+        ...(place.budget ? { budget: place.budget } : {}),
+      })}\n`,
     },
   }
 }

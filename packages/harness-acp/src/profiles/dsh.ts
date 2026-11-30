@@ -2,6 +2,7 @@ import { bareVersion } from '../version-line.ts'
 import type { HarnessProfile } from './types.ts'
 import { DSH_MODES, prepareDshMode, readDshMode } from './dsh-mode.ts'
 import { pairedModels } from './gateway-model.ts'
+import { routeContextTokens } from './route-window.ts'
 
 const GATEWAY_PROVIDER = 'latch-gateway'
 const GATEWAY_MODELS = pairedModels(GATEWAY_PROVIDER)
@@ -73,11 +74,10 @@ export const dshProfile: HarnessProfile = {
                   id,
                   name: id,
                   input: capabilities?.vision ? ['text', 'image'] : ['text'],
-                  // llm-pi-ai's own model fields; without them the provider's `defaultContextWindow` (1,000,000) and
-                  // `defaultMaxTokens` (128,000) apply.
-                  ...(capabilities?.contextTokens
-                    ? { contextWindow: capabilities.contextTokens, maxTokens: dshWindowBudget(capabilities.contextTokens).maxTokens }
-                    : {}),
+                  // llm-pi-ai's own model fields: the service's window when it names one, else Latch's default for the ID,
+                  // instead of the provider's `defaultContextWindow` (1,000,000) for every model.
+                  contextWindow: routeContextTokens(id, capabilities?.contextTokens),
+                  maxTokens: dshWindowBudget(routeContextTokens(id, capabilities?.contextTokens)).maxTokens,
                   reasoningEfforts: capabilities?.thinking?.length
                     ? Object.fromEntries(capabilities.thinking.map(level => [level, level === 'off' ? null : level]))
                     : false,
@@ -90,11 +90,11 @@ export const dshProfile: HarnessProfile = {
           id: 'compaction-basic',
           disabled: false,
           config: {
-            modelPolicies: place.models.flatMap(({ id, capabilities }) =>
-              capabilities?.contextTokens
-                ? [{ provider, model: id, headroomTokens: dshWindowBudget(capabilities.contextTokens).headroomTokens }]
-                : [],
-            ),
+            modelPolicies: place.models.map(({ id, capabilities }) => ({
+              provider,
+              model: id,
+              headroomTokens: dshWindowBudget(routeContextTokens(id, capabilities?.contextTokens)).headroomTokens,
+            })),
           },
         },
         { id: 'acp', disabled: false, config: selection },

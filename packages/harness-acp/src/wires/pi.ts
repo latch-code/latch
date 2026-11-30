@@ -573,11 +573,7 @@ export class PiWire implements AgentWire {
     this.models = this.models.slice(0, MAX_MODELS)
     // pi with no model to use has no login or key for any provider: it cannot answer anything.
     if (!this.models.length) {
-      if (this.routed)
-        throw new RpcError(
-          RPC.invalidParams,
-          'Pi 没有可用的网关模型。未知模型需在高级环境中设置 PI_GATEWAY_CONTEXT_TOKENS 和 PI_GATEWAY_OUTPUT_TOKENS；已知模型请检查扩展加载。',
-        )
+      if (this.routed) throw new RpcError(RPC.invalidParams, 'Pi 没有可用的网关模型，请检查 Pi 的扩展是否加载。')
       throw new RpcError(RPC.authRequired, 'pi has no model it can use')
     }
     if (this.sessionId !== read.sessionFile) this.compactionId = undefined

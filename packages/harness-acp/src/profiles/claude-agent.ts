@@ -2,6 +2,7 @@ import { QUOTA_READ_METHOD } from '../protocol.ts'
 import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../quota.ts'
 import type { ModelRoute } from '@latch-code/sdk'
 import type { GatewayPlace, HarnessProfile, LoginCheck, SessionUpdate, ToolDenial } from './types.ts'
+import { routeContextTokens } from './route-window.ts'
 
 const DAY_MS = 24 * 60 * 60_000
 
@@ -102,10 +103,11 @@ function readClaudeDenial(update: SessionUpdate): ToolDenial | undefined {
  * window"). `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is the window of an ID Claude Code does not know, which it otherwise takes
  * for 1M (2.1.327; the adapter's own Claude Code may assume less); it does nothing for an ID Claude Code knows.
  * `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is when to compact, for any ID, but only from 100,000 to 1,000,000 and never above the
- * window Claude Code assumes. With nothing declared Claude Code's own window stays.
+ * window Claude Code assumes. With nothing declared, Latch's default window for the ID applies (1M for a 1M variant, else
+ * 512K), which again changes nothing for an ID Claude Code knows.
  */
-function claudeWindow(declared: number | undefined): Record<string, string> {
-  if (!declared) return {}
+function claudeWindow(id: string, declared: number | undefined): Record<string, string> {
+  declared = routeContextTokens(id, declared)
   return {
     CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(declared),
     ...(declared >= 100_000 && declared <= 1_000_000 ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(declared) } : {}),
@@ -121,7 +123,7 @@ function claudeGatewayDeliver(place: GatewayPlace, route: ModelRoute) {
       ...(route.upstream && route.upstream !== route.wire ? { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1' } : {}),
       ...Object.fromEntries(GATEWAY_MODEL_NAMES.map(name => [name, route.model])),
       // Per process, like the model above: a model changed inside the session takes its window at the next start.
-      ...claudeWindow(place.models.find(model => model.id === route.model)?.capabilities?.contextTokens),
+      ...claudeWindow(route.model, place.models.find(model => model.id === route.model)?.capabilities?.contextTokens),
     },
     sessionMeta: {
       claudeCode: {

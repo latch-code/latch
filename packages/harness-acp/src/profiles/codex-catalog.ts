@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import { CODEX_FALLBACK_INSTRUCTIONS } from './codex-fallback.ts'
+import { ROUTE_CONTEXT_DEFAULT, routeContextTokens } from './route-window.ts'
 
-/** The context window a routed session tells Codex when neither the person nor the service gave the model's. */
-export const CODEX_ROUTE_CONTEXT = 512_000
+/** The context window a routed session tells Codex for an ordinary model when neither the person nor the service gave one. */
+export const CODEX_ROUTE_CONTEXT = ROUTE_CONTEXT_DEFAULT
 /** Entries added for a service's models: each repeats the instructions, so a long list is cut to the first ones. */
 const MAX_ADDED = 32
 
@@ -13,7 +14,8 @@ const bundled = z.object({ models: z.array(z.looseObject({ slug: z.string().min(
  * not know, the session's own first. Codex holds a model it has no entry for to 272,000 tokens whatever the thread
  * says, and a catalog replaces the bundled one, so the bundled entries are kept as they are. An added entry is Codex's
  * own fallback (instructions, tools, truncation) with the window the person or the service gave, else
- * `CODEX_ROUTE_CONTEXT`. Undefined: the output is not a catalog, or nothing is to add.
+ * Latch's default for the ID (`routeContextTokens`: 1M for a 1M variant, else 512K). Undefined: the output is not a
+ * catalog, or nothing is to add.
  */
 export function codexRouteCatalog(
   stdout: string,
@@ -34,7 +36,7 @@ export function codexRouteCatalog(
     .filter(model => !known.has(model.id))
     .slice(0, MAX_ADDED)
     .map(model => {
-      const window = model.contextTokens ?? CODEX_ROUTE_CONTEXT
+      const window = routeContextTokens(model.id, model.contextTokens)
       return {
         slug: model.id,
         display_name: model.id,

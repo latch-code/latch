@@ -157,6 +157,7 @@ it('sizes a model the catalogue does not know by its declared window, with pi’
           { id: 'declared', capabilities: { contextTokens: 64_000 } },
           { id: 'tiny', capabilities: { contextTokens: 8_192 } },
           { id: 'unknown' },
+          { id: 'unknown[1m]' },
         ],
       },
       { providerId: 'service', model: 'declared', wire: 'chat-completions', origin: 'https://example.invalid' },
@@ -169,10 +170,12 @@ it('sizes a model the catalogue does not know by its declared window, with pi’
     extension.default({ registerProvider })
     const models = (registerProvider.mock.calls[0]![1] as { models: Array<{ id: string; contextWindow: number; maxTokens: number }> })
       .models
-    // A model with neither a declaration nor a catalogue entry is left out, as before.
+    // A model with neither a declaration nor a catalogue entry takes Latch's default window: 1M for a 1M variant, else 512K.
     expect(models.map(({ id, contextWindow, maxTokens }) => ({ id, contextWindow, maxTokens }))).toEqual([
       { id: 'declared', contextWindow: 64_000, maxTokens: 16_384 },
       { id: 'tiny', contextWindow: 8_192, maxTokens: 8_192 },
+      { id: 'unknown', contextWindow: 512_000, maxTokens: 16_384 },
+      { id: 'unknown[1m]', contextWindow: 1_000_000, maxTokens: 16_384 },
     ])
   } finally {
     vi.unstubAllEnvs()

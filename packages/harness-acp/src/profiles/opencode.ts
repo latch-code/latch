@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import { bareVersion } from '../version-line.ts'
 import { prefixedModels } from './gateway-model.ts'
 import type { HarnessProfile, ProjectedChild } from './types.ts'
+import { routeContextTokens } from './route-window.ts'
 
 /**
  * Every tool asks except reading, which skips `.env` files. Subagents: 1.x's ACP drops a subagent's requests unanswered,
@@ -201,8 +202,9 @@ export const opencodeAcpProfile: HarnessProfile = {
                     output: ['text'],
                     reasoning: capabilities?.thinking?.length ? { supported: true, effort: capabilities.thinking } : { supported: false },
                   },
-                  // 2.x `Config.Model.Limit`: the window its compaction works against for a model it has no catalogue entry for.
-                  ...(capabilities?.contextTokens ? { limit: { context: capabilities.contextTokens } } : {}),
+                  // 2.x `Config.Model.Limit`: the window its compaction works against for a model it has no catalogue entry for,
+                  // the service's when it names one, else Latch's default for the ID.
+                  limit: { context: routeContextTokens(id, capabilities?.contextTokens) },
                 },
               ]),
             ),

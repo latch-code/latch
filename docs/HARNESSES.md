@@ -414,11 +414,13 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 | OpenCode | Chat、Responses、Anthropic | 2.2.6 | `OPENCODE_CONFIG_CONTENT` 里的私有 provider 与私有插件 | 插件把工具子进程里的令牌值清空 |
 | DeepSeek Harness | Chat、Responses、Anthropic | 0.2.2-rc.1 | 私有 `--patch` 的 provider `latch-gateway` | 这条路线关掉它的会话日志与包清单遥测插件 |
 | Claude Agent | Anthropic（Chat、Responses 服务经实验性转换） | 直连 Claude Code 2.1.322，适配器上 2.1.318 | 官方环境变量与会话的 `modelPicker` | 只按精确的模型 ID |
-| pi | Chat、Responses、Anthropic | 1.5.0 | 私有扩展注册 provider，只在当前进程 | 模型要有上下文与输出上限：取运行预算、服务声明的上下文长度或 pi 自己目录里精确匹配的数值，都没有时不注册（所选模型缺少时拒绝开始）；高级环境可写 `PI_GATEWAY_CONTEXT_TOKENS` 与 `PI_GATEWAY_OUTPUT_TOKENS` |
+| pi | Chat、Responses、Anthropic | 1.5.0 | 私有扩展注册 provider，只在当前进程 | 上下文与输出上限依次取运行预算、服务声明的上下文长度、pi 自己目录里精确匹配的数值，都没有时用下文的默认窗口、输出 16,384；高级环境可写 `PI_GATEWAY_CONTEXT_TOKENS` 与 `PI_GATEWAY_OUTPUT_TOKENS` |
 | Qwen Code | Chat、Responses、Anthropic，实验性 | 0.26.8 | `QWEN_CODE_SYSTEM_SETTINGS_PATH` 指向 0600 的会话私有系统设置 | 没有子 Agent；凭据被工具子进程继承 |
 | goose | Chat、Responses、Anthropic，实验性 | 1.57.0 | 只有环境变量；凭据在 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` | `provider` 选项不提供；`delegate` 子 Agent 固定不了服务；凭据被继承 |
 | Grok Build | Chat、Responses、Anthropic，实验性 | 1.0.77 | `GROK_HOME` 指向会话私有的家目录，其中 0600 的 `config.toml` 给每个服务模型写一个自定义模型，并关掉 Claude Code、Cursor 配置里的 MCP 服务器、插件与钩子 | 这个家里没有用户的 Grok 登录、钩子、插件与 MCP，也不启动 Claude Code、Cursor 配置里的 MCP 服务器与钩子；凭据被继承（见下） |
 | Antigravity、Cursor | 不支持（`ownModelsOnly`） | — | — | Cursor 的推理走它自己的后端。Antigravity 1.5.x 的更新说明与设置文档写了 Gemini API key 路线（`modelProvider: "gemini"`、`GEMINI_API_KEY`，另一地址经 `GOOGLE_GEMINI_BASE_URL`，后者只见于更新说明，请求是否真发到那里未核对），网关没有 Gemini 协议，尚未接；模型菜单不给它们列服务 |
+
+**默认窗口。** 服务的模型列表没有给出上下文长度（`context_length`、`context_window`、`max_model_len`）时，经网关的 Harness 按模型 ID 取默认：ID 里有独立的 `1m`（如 `[1m]`、`-1m`）的按 1,000,000，其余按 512,000。Codex 的私有目录、OpenCode 的 `limit.context`、DeepSeek Harness 的 `contextWindow`、Claude 的 `CLAUDE_CODE_MAX_CONTEXT_TOKENS`（只对它不认识的 ID 起作用）与 pi 都用它（`profiles/route-window.ts`）。窗口给大了，超出时由网关回答的上下文过长错误触发 Harness 自己的压缩。
 
 **凭据被工具子进程继承（`credentialInherited`）。** Qwen Code、goose 与 Grok Build 没有清理工具子进程环境的官方开关：它们运行的命令、钩子与 stdio MCP 服务器读得到网关凭据。经网关的会话里，Latch 经 ACP 交给 Harness 的自己的 MCP 服务器（技能、浏览器、`latch-mcp` 桥）都把凭据变量设为空。Grok Build 另按它的文档用 `[shell_environment_policy] exclude` 不让 bash 工具与终端拿到凭据，但没有真实的工具调用核对过，所以仍标继承。
 
