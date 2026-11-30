@@ -9,6 +9,7 @@ import {
   APP_RUNTIME_MODULES,
   APP_SDK_MODULES,
   APP_SDK_VERSION,
+  type AppFrameAppearance,
   type AppFrameInit,
   type AppFrameMessage,
   type AppHostInfo,
@@ -41,8 +42,26 @@ function isInit(value: unknown, nonce: string): value is AppFrameInit {
   )
 }
 
+const PALETTES = new Set(['mono', 'graphite', 'cool', 'warm'])
+const ACCENTS = new Set(['navy', 'teal', 'iris'])
+
 function applyTheme(info: AppHostInfo) {
   document.documentElement.dataset.theme = info.theme === 'dark' ? 'dark' : 'light'
+}
+
+function applyAppearance(appearance: AppFrameAppearance | undefined) {
+  if (!appearance) return
+  const { dataset } = document.documentElement
+  if (appearance.palette && PALETTES.has(appearance.palette)) dataset.palette = appearance.palette
+  else delete dataset.palette
+  if (appearance.accent && ACCENTS.has(appearance.accent)) dataset.deviceAccent = appearance.accent
+  else delete dataset.deviceAccent
+  if (appearance.density === 'compact') dataset.density = 'compact'
+  else delete dataset.density
+  if (appearance.motion === 'reduce') dataset.motion = 'reduce'
+  else delete dataset.motion
+  if (appearance.workbench) dataset.workbench = ''
+  else delete dataset.workbench
 }
 
 class Boundary extends Component<{ ui: AppUi; onError: (cause: unknown) => void; children: ReactNode }, { failed: boolean }> {
@@ -166,12 +185,14 @@ export function startRuntime(primitives: AppPrimitives): void {
 
 async function boot(init: AppFrameInit, port: MessagePort, send: (message: AppFrameMessage) => void, ui: AppUi): Promise<void> {
   applyTheme(init.info)
+  applyAppearance(init.appearance)
   document.title = init.title
   const { latch, receive } = createBridge(send, { info: init.info, view: init.view })
   port.onmessage = event => {
     receive(event.data)
-    const data = event.data as { t?: unknown; name?: unknown; info?: AppHostInfo }
+    const data = event.data as { t?: unknown; name?: unknown; info?: AppHostInfo; appearance?: AppFrameAppearance }
     if (data?.t === 'event' && data.name === 'host' && data.info) applyTheme(data.info)
+    else if (data?.t === 'event' && data.name === 'appearance' && data.appearance) applyAppearance(data.appearance)
   }
   port.start()
   const bytes = new Uint8Array(init.module)

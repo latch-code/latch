@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { AppFrameAppearance } from '@latch-code/protocol'
 
 /** The page's theme: the shell's own choice, else the system's. */
 export function shellTheme(): 'light' | 'dark' {
@@ -26,4 +27,41 @@ export function useShellTheme(): 'light' | 'dark' {
     }
   }, [])
   return theme
+}
+
+const PALETTES = new Set<NonNullable<AppFrameAppearance['palette']>>(['mono', 'graphite', 'cool', 'warm'])
+const ACCENTS = new Set<NonNullable<AppFrameAppearance['accent']>>(['workbench', 'navy', 'teal', 'iris'])
+
+export function shellAppearance(workbench: boolean): AppFrameAppearance {
+  if (typeof document === 'undefined') return workbench ? { workbench: true } : {}
+  const { dataset } = document.documentElement
+  const palette = dataset.palette as AppFrameAppearance['palette']
+  const accent = dataset.deviceAccent as AppFrameAppearance['accent']
+  return {
+    ...(palette && PALETTES.has(palette) ? { palette } : {}),
+    ...(accent && ACCENTS.has(accent) ? { accent } : {}),
+    ...(dataset.density === 'compact' ? { density: 'compact' as const } : {}),
+    ...(dataset.motion === 'reduce' ? { motion: 'reduce' as const } : {}),
+    ...(workbench ? { workbench: true } : {}),
+  }
+}
+
+/** The shell's palette, accent, density and motion attributes as they change, so a page frame blends into its surface. */
+export function useShellAppearance(workbench = false): AppFrameAppearance {
+  const [appearance, setAppearance] = useState(() => shellAppearance(workbench))
+  useEffect(() => {
+    const update = () => {
+      setAppearance(shellAppearance(workbench))
+    }
+    update()
+    const observer = new MutationObserver(update)
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-palette', 'data-device-accent', 'data-density', 'data-motion'],
+    })
+    return () => {
+      observer.disconnect()
+    }
+  }, [workbench])
+  return appearance
 }

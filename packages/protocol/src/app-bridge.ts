@@ -154,12 +154,22 @@ export type AppFrameMessage =
   | { t: 'migrated'; documents: Array<{ scope: string; key: string; value: unknown }> }
   | { t: 'migrate-failed'; message: string }
 
+export interface AppFrameAppearance {
+  palette?: 'mono' | 'graphite' | 'cool' | 'warm'
+  accent?: 'workbench' | 'navy' | 'teal' | 'iris'
+  density?: 'standard' | 'compact'
+  motion?: 'system' | 'reduce'
+  /** Set when the frame sits in the workbench shell (`AppsPage`), so its surfaces take the workbench tokens. */
+  workbench?: boolean
+}
+
 export type AppShellMessage =
   | { t: 'result'; id: number; ok: true; value: unknown }
   | { t: 'result'; id: number; ok: false; code: AppErrorCode; requestId?: string; version?: number; message?: string }
   | { t: 'event'; name: 'tasks'; subscription: number; offline: boolean; tasks: AppTask[] }
   | { t: 'event'; name: 'storage'; scope: string; key: string; version: number }
   | { t: 'event'; name: 'host'; info: AppHostInfo }
+  | { t: 'event'; name: 'appearance'; appearance: AppFrameAppearance }
 
 /** The init message a frame gets once it said `ready`; the port and the module bytes are transferred with it. */
 export interface AppFrameInit {
@@ -171,6 +181,7 @@ export interface AppFrameInit {
   bundleHash: string
   title: string
   info: AppHostInfo
+  appearance?: AppFrameAppearance
   view: unknown
   /** Present when the stored data is older than the code: the runtime runs the page's `migrate` and answers `migrated`. */
   migrate?: { from: number; to: number; documents: AppStorageDocument[] }
@@ -249,6 +260,7 @@ export function isAppShellMessage(value: unknown): value is AppShellMessage {
     )
   if (value.name === 'storage')
     return exactly(value, ['t', 'name', 'scope', 'key', 'version']) && typeof value.scope === 'string' && typeof value.key === 'string'
+  if (value.name === 'appearance') return exactly(value, ['t', 'name', 'appearance']) && plain(value.appearance)
   return value.name === 'host' && exactly(value, ['t', 'name', 'info']) && plain(value.info)
 }
 

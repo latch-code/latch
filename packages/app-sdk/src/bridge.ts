@@ -158,7 +158,7 @@ export function createBridge(
       else if (early.size < 16) early.set(value.subscription, update)
     } else if (value.name === 'storage')
       for (const listener of storageListeners) listener({ scope: value.scope, key: value.key, version: value.version })
-    else {
+    else if (value.name === 'host') {
       info = value.info
       for (const listener of hostListeners) listener(info)
     }

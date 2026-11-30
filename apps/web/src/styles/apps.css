@@ -121,7 +121,7 @@
   width: 100%;
   min-height: 0;
   border: 0;
-  background: var(--canvas);
+  background: transparent;
 }
 /* Until the page says it is drawn, the frame waits under the loading line. */
 .app-page:not([data-phase='ready']) .app-frame {

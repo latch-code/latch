@@ -108,6 +108,8 @@ describe('the bridge client in the frame', () => {
     expect(isAppShellMessage({ t: 'result', id: 1, ok: false, code: 'forbidden' })).toBe(true)
     expect(isAppShellMessage({ t: 'result', id: 1, ok: false, code: 'Host 原文' })).toBe(false)
     expect(isAppShellMessage({ t: 'event', name: 'tasks', subscription: 1, offline: false, tasks: [], more: 1 })).toBe(false)
+    expect(isAppShellMessage({ t: 'event', name: 'appearance', appearance: { palette: 'mono', workbench: true } })).toBe(true)
+    expect(isAppShellMessage({ t: 'event', name: 'appearance', appearance: null })).toBe(false)
     expect(isAppFrameMessage({ t: 'call', id: 1, method: 'approvals.allow', params: {} })).toBe(false)
     expect(isAppFrameMessage({ t: 'key', key: 'k', code: 'KeyK', meta: true, ctrl: false, shift: false, alt: false })).toBe(true)
   })

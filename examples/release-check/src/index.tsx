@@ -39,6 +39,13 @@ const PENDING = 'pending'
 const CHECKLIST = 'checklist'
 const RUN_PREFIX = 'runs/'
 
+const STARTER_ITEMS: ReadonlyArray<{ title: string; where: string }> = [
+  { title: '版本号已更新', where: 'package.json' },
+  { title: '发布记录已补充这一版', where: 'CHANGELOG.md' },
+  { title: '类型检查与测试全部通过', where: 'package.json' },
+  { title: '没有遗留调试或敏感配置', where: 'git status' },
+]
+
 const codeOf = (cause: unknown): string =>
   typeof cause === 'object' && cause !== null && typeof (cause as { code?: unknown }).code === 'string'
     ? (cause as { code: string }).code
@@ -49,6 +56,7 @@ const versionOf = (cause: unknown): number | undefined => {
 }
 const newId = (): string => crypto.randomUUID()
 const shortId = () => crypto.randomUUID().slice(0, 8)
+const padIndex = (index: number) => String(index + 1).padStart(2, '0')
 
 const REFUSED: Record<string, string> = {
   forbidden: '这台设备不能开始会话',
@@ -64,6 +72,20 @@ const FINISHED = new Set(['failed', 'cancelled', 'interrupted'])
 /** A session this page follows is done once its run has an outcome. */
 const settled = (task: AppTask | undefined) =>
   task !== undefined && !task.running && (task.runOutcome !== undefined || FINISHED.has(task.status))
+
+function readinessSubtitle(items: readonly CheckItem[], latest: Run | undefined, activity: Activity): string {
+  if (activity.kind === 'starting') return '正在发起检查会话…'
+  if (activity.kind === 'running') return '检查会话正在逐项核对清单…'
+  if (!items.length) return '尚无检查项 · 先添加发布前需要核对的条件'
+  if (!latest) return `共 ${items.length} 项待检查 · 尚未运行过记录`
+  const time = when(latest.finishedAt)
+  if (latest.outcome !== 'completed') return `上次检查未完成${time ? ` · ${time}` : ''}`
+  if (!latest.structured) return `上次检查无结构化结果${time ? ` · ${time}` : ''}`
+  const counts = tally(latest.items)
+  if (counts.fail === 0 && counts.other === 0) return `上次检查全部通过（${counts.pass}/${latest.items.length}）${time ? ` · ${time}` : ''}`
+  if (counts.fail > 0) return `上次检查有 ${counts.fail} 项没通过${time ? ` · ${time}` : ''}`
+  return `上次检查 ${counts.pass} 项通过，${counts.other} 项待确认${time ? ` · ${time}` : ''}`
+}
 
 function Page({ latch, ui }: PageProps) {
   const saved = useRef<ViewState>(latch.view.getState<ViewState>() ?? {})
@@ -402,56 +424,80 @@ function Page({ latch, ui }: PageProps) {
     activity.kind === 'unknown' ? (
       <ui.Button
         variant="primary"
+        size="md"
         loading={activity.checking}
         disabled={offline}
         onClick={() => settle(activity.pending, pending?.version)}>
         查询结果
       </ui.Button>
     ) : editing ? null : (
-      <ui.Button variant="primary" loading={busy} disabled={busy || !items.length || !canWrite} onClick={() => start()}>
+      <ui.Button variant="primary" size="md" loading={busy} disabled={busy || !items.length || !canWrite} onClick={() => start()}>
         {startLabel}
       </ui.Button>
     )
 
+  const pastRuns = runs.slice(1, 9)
+
   return (
     <div className="rc">
-      <header className="rc-head">
-        <div className="rc-title">
-          <h2>发布检查</h2>
-          <p className="rc-sub">{project.name}</p>
-        </div>
-        {primary}
-      </header>
+      <section className="rc-deck" aria-label="检查范围">
+        <header className="rc-head">
+          <div className="rc-title">
+            <div className="rc-heading-row">
+              <h2>{project.name}</h2>
+              {info.preview ? <ui.Badge>预览</ui.Badge> : !offline && !info.canRun ? <ui.Badge>这台设备只能查看</ui.Badge> : null}
+            </div>
+            <p className="rc-sub">{readinessSubtitle(items, latest, activity)}</p>
+          </div>
+          {primary ? <div className="rc-primary">{primary}</div> : null}
+        </header>
 
-      <div className="rc-target">
-        <span className="rc-muted">在</span>
-        {projects.length > 1 ? (
-          <ui.Segmented
-            label="项目"
-            value={project.id}
-            options={projectOptions.map(item => ({ value: item.id, label: item.name }))}
-            onChange={choose}
-            disabled={busy || editing}
-          />
-        ) : (
-          <ui.Badge>{project.name}</ui.Badge>
-        )}
-        {harnesses.length > 1 ? (
-          <ui.Segmented
-            label="Harness"
-            value={harness ?? ''}
-            options={harnesses.map(id => ({ value: id, label: harnessLabel(id) }))}
-            onChange={id => {
-              setHarnessChoice(id)
-              remember({ harnessId: id })
-            }}
-            disabled={busy}
-          />
-        ) : harness ? (
-          <ui.Badge>{harnessLabel(harness)}</ui.Badge>
-        ) : null}
-        <ui.Hint label="开一个真实会话">检查作为这个项目里的一个普通会话运行，用项目的默认权限；结果与意见存在插件数据里。</ui.Hint>
-      </div>
+        <div className="rc-target">
+          <div className="rc-target-row">
+            <span className="rc-target-label">项目</span>
+            <div className="rc-target-controls">
+              {projects.length > 1 ? (
+                <ui.Segmented
+                  label="项目"
+                  value={project.id}
+                  options={projectOptions.map(item => ({ value: item.id, label: item.name }))}
+                  onChange={choose}
+                  disabled={busy || editing}
+                />
+              ) : (
+                <ui.Badge>{project.name}</ui.Badge>
+              )}
+            </div>
+          </div>
+
+          <div className="rc-target-row">
+            <span className="rc-target-label">Harness</span>
+            <div className="rc-target-controls">
+              {harnesses.length > 1 ? (
+                <ui.Segmented
+                  label="Harness"
+                  value={harness ?? ''}
+                  options={harnesses.map(id => ({ value: id, label: harnessLabel(id) }))}
+                  onChange={id => {
+                    setHarnessChoice(id)
+                    remember({ harnessId: id })
+                  }}
+                  disabled={busy}
+                />
+              ) : harness ? (
+                <ui.Badge>{harnessLabel(harness)}</ui.Badge>
+              ) : (
+                <span className="rc-muted">默认</span>
+              )}
+              <div className="rc-target-hint">
+                <ui.Hint label="开一个真实会话">检查作为这个项目里的一个普通会话运行，用项目的默认权限；结果与意见存在插件数据里。</ui.Hint>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {offline ? <ui.Notice tone="warn" title="离线 · 清单只能看，连上后才能检查" /> : null}
 
       {activity.kind === 'unknown' ? (
         <ui.Notice
@@ -503,32 +549,59 @@ function Page({ latch, ui }: PageProps) {
         />
       ) : items.length ? (
         <ui.Group
-          title="清单"
+          title={
+            <span className="rc-group-title">
+              <span>清单</span>
+              <ui.Count value={items.length} />
+            </span>
+          }
           action={
             <ui.Button variant="ghost" size="xs" disabled={!canWrite || busy} onClick={() => editDraft(items.map(item => ({ ...item })))}>
               编辑
             </ui.Button>
           }>
-          {items.map(item => (
-            <Item key={item.id} ui={ui} item={item} result={results.get(item.id)} />
+          {items.map((item, index) => (
+            <Item key={item.id} ui={ui} index={index} item={item} result={results.get(item.id)} />
           ))}
         </ui.Group>
       ) : (
         <ui.Group title="清单">
-          <ui.Empty
-            title="还没有检查项"
-            action={
-              <ui.Button disabled={!canWrite} onClick={() => editDraft([{ id: shortId(), title: '', where: '' }])}>
-                添加第一项
-              </ui.Button>
-            }
-          />
+          <div className="rc-empty-wrap">
+            <ui.Empty
+              title="还没有检查项"
+              description="添加发布前要核对的条件与位置，新会话会只读核实并逐项返回依据。"
+              action={
+                <div className="rc-empty-actions">
+                  <ui.Button variant="outline" disabled={!canWrite} onClick={() => editDraft([{ id: shortId(), title: '', where: '' }])}>
+                    添加第一项
+                  </ui.Button>
+                  <ui.Button
+                    variant="ghost"
+                    disabled={!canWrite}
+                    onClick={() => editDraft(STARTER_ITEMS.map(item => ({ id: shortId(), title: item.title, where: item.where })))}>
+                    填入常用清单
+                  </ui.Button>
+                </div>
+              }
+            />
+            <div className="rc-empty-samples" aria-hidden="true">
+              <span className="rc-sample-label">示例</span>
+              {STARTER_ITEMS.slice(0, 3).map(sample => (
+                <span className="rc-sample-pill" key={sample.title}>
+                  <span>{sample.title}</span>
+                  <code>{sample.where}</code>
+                </span>
+              ))}
+            </div>
+          </div>
         </ui.Group>
       )}
 
       {activity.kind === 'running' || activity.kind === 'starting' ? (
-        <div className="rc-session">
-          <ui.Progress active label="检查会话运行中" />
+        <ui.Group title="当前检查">
+          <div className="rc-live-progress">
+            <ui.Progress active label="检查会话运行中" />
+          </div>
           <ui.Row title="检查会话" description={activity.kind === 'starting' ? '正在开始' : '运行中'}>
             {activity.kind === 'running' && tasks.some(item => item.id === activity.sessionId) ? (
               <ui.Button variant="ghost" size="xs" onClick={() => latch.nav.openSession(activity.sessionId).catch(() => {})}>
@@ -536,7 +609,7 @@ function Page({ latch, ui }: PageProps) {
               </ui.Button>
             ) : null}
           </ui.Row>
-        </div>
+        </ui.Group>
       ) : null}
 
       {latest && !busy && activity.kind !== 'unknown' ? (
@@ -548,23 +621,17 @@ function Page({ latch, ui }: PageProps) {
           canWrite={canWrite}
           scope={scope}
           tasks={tasks}
+          harnessLabel={harnessLabel}
         />
       ) : null}
 
-      {offline ? (
-        <p className="rc-offline">离线 · 清单只能看，连上后才能检查</p>
-      ) : info.preview ? (
-        <ui.Badge>预览</ui.Badge>
-      ) : !info.canRun ? (
-        <p className="rc-muted">这台设备只能查看</p>
-      ) : null}
+      {pastRuns.length > 0 && !editing ? <History ui={ui} latch={latch} runs={pastRuns} tasks={tasks} harnessLabel={harnessLabel} /> : null}
     </div>
   )
 }
 
-function Item({ ui, item, result }: { ui: PageProps['ui']; item: CheckItem; result: ItemResult | undefined }) {
+function Item({ ui, index, item, result }: { ui: PageProps['ui']; index: number; item: CheckItem; result: ItemResult | undefined }) {
   const evidence = result?.evidence ?? ''
-  const description = [item.where, evidence].filter(Boolean).join(' · ')
   const mark =
     result?.status === 'pass' ? (
       <ui.Status tone="ok">通过</ui.Status>
@@ -575,7 +642,19 @@ function Item({ ui, item, result }: { ui: PageProps['ui']; item: CheckItem; resu
     ) : result?.status === 'missing' ? (
       <ui.Status>没有结果</ui.Status>
     ) : undefined
-  return <ui.Row title={item.title} {...(description ? { description } : {})} {...(mark ? { children: mark } : {})} />
+  const title = (
+    <span className="rc-item-head">
+      <span className="rc-index">{padIndex(index)}</span>
+      <span className="rc-item-title">{item.title}</span>
+      {item.where ? <code className="rc-where">{item.where}</code> : null}
+    </span>
+  )
+  const description = evidence ? (
+    <span className="rc-evidence" data-verdict={result?.status}>
+      {evidence}
+    </span>
+  ) : undefined
+  return <ui.Row title={title} {...(description ? { description } : {})} {...(mark ? { children: mark } : {})} />
 }
 
 function Editor(props: {
@@ -594,9 +673,26 @@ function Editor(props: {
     props.onChange(draft.map((item, at) => (at === index ? { ...item, ...patch } : item)))
   const saving = state.state === 'saving'
   return (
-    <ui.Group title="编辑清单">
+    <ui.Group
+      title={
+        <span className="rc-group-title">
+          <span>编辑清单</span>
+          <span className="rc-count-meta">
+            {draft.length}/{LIMITS.items}
+          </span>
+        </span>
+      }>
+      <div className="rc-edit-cols" aria-hidden="true">
+        <span>#</span>
+        <span>检查项</span>
+        <span>看哪里（文件或命令，选填）</span>
+        <span />
+      </div>
       {draft.map((item, index) => (
         <div className="rc-edit" key={item.id}>
+          <span className="rc-edit-num" aria-hidden="true">
+            {padIndex(index)}
+          </span>
           <ui.TextField
             label={`第 ${index + 1} 项`}
             value={item.title}
@@ -642,6 +738,7 @@ function Editor(props: {
       {state.state === 'failed' ? <ui.Notice tone="error" title="没有保存" /> : null}
       <div className="rc-actions">
         <ui.Button
+          variant="outline"
           disabled={disabled || saving || draft.length >= LIMITS.items}
           onClick={() => props.onChange([...draft, { id: crypto.randomUUID().slice(0, 8), title: '', where: '' }])}>
           添加一项
@@ -658,7 +755,7 @@ function Editor(props: {
   )
 }
 
-/** The latest run: its summary, the reply when it had no block, and the note (saved as it is typed). */
+/** The latest run: its readiness meter, summary, the reply when it had no block, and the note (saved as it is typed). */
 function Outcome(props: {
   ui: PageProps['ui']
   latch: Latch
@@ -667,8 +764,9 @@ function Outcome(props: {
   canWrite: boolean
   scope: string
   tasks: AppTask[]
+  harnessLabel: (id: string) => string
 }) {
-  const { ui, latch, run, fresh, canWrite, scope, tasks } = props
+  const { ui, latch, run, fresh, canWrite, scope, tasks, harnessLabel } = props
   const value = run.value
   const key = RUN_PREFIX + value.sessionId
   const [note, setNote] = useState(value.note)
@@ -728,6 +826,7 @@ function Outcome(props: {
   }
 
   const counts = tally(value.items)
+  const total = value.items.length
   const failed = value.outcome !== 'completed'
   const summary = value.structured
     ? `${counts.pass} 项通过，${counts.fail} 项没通过${counts.other ? `，${counts.other} 项不确定` : ''}`
@@ -747,65 +846,139 @@ function Outcome(props: {
     <ui.Button variant="ghost" size="xs" onClick={() => void latch.nav.openSession(value.sessionId).catch(() => {})}>
       打开会话
     </ui.Button>
-  ) : null
+  ) : undefined
   if (failed)
     return (
-      <ui.Notice tone="error" title="检查没有完成" action={open}>
+      <ui.Notice tone="error" title="检查没有完成" {...(open ? { action: open } : {})}>
         检查会话{value.outcome === 'cancelled' ? '被取消了' : value.outcome === 'interrupted' ? '中断了' : '失败了'} ·{' '}
         {when(value.finishedAt)}
       </ui.Notice>
     )
   return (
-    <>
-      <div className="rc-summary">
-        <span className="rc-muted">
-          {fresh ? '刚刚完成' : `上次检查 · ${when(value.finishedAt)}`} · {summary}
-        </span>
-        <span className="rc-grow" />
-        {open}
+    <ui.Group title="检查结论" {...(open ? { action: open } : {})}>
+      <div className="rc-verdict">
+        {value.structured && total > 0 ? (
+          <div className="rc-meter" aria-hidden="true">
+            {counts.pass > 0 ? <span className="rc-meter-seg" data-kind="pass" style={{ flexGrow: counts.pass }} /> : null}
+            {counts.fail > 0 ? <span className="rc-meter-seg" data-kind="fail" style={{ flexGrow: counts.fail }} /> : null}
+            {counts.other > 0 ? <span className="rc-meter-seg" data-kind="other" style={{ flexGrow: counts.other }} /> : null}
+          </div>
+        ) : null}
+        <div className="rc-summary">
+          <span className="rc-summary-text">
+            {fresh ? '刚刚完成' : `上次检查 · ${when(value.finishedAt)}`} · {summary}
+          </span>
+          <span className="rc-grow" />
+          {value.harnessId ? <ui.Badge>{harnessLabel(value.harnessId)}</ui.Badge> : null}
+        </div>
       </div>
       {!value.structured && value.reply ? (
-        <ui.Group title="回复" action={<ui.Status tone="warn">没有结构化结果</ui.Status>}>
+        <div className="rc-reply-block">
+          <div className="rc-reply-head">
+            <span className="rc-muted">会话回复</span>
+            <ui.Status tone="warn">没有结构化结果</ui.Status>
+          </div>
           <pre className="rc-reply">{value.reply}</pre>
-        </ui.Group>
-      ) : null}
-      <ui.TextArea
-        label="意见"
-        value={note}
-        rows={3}
-        maxLength={LIMITS.note}
-        placeholder="补完 CHANGELOG 再发"
-        disabled={!canWrite}
-        hint={status}
-        onChange={text => {
-          setNote(text)
-          setState('dirty')
-        }}
-      />
-      {state === 'conflict' ? (
-        <ui.Notice
-          tone="warn"
-          title="意见在别处改过"
-          action={
-            <>
-              <ui.Button variant="ghost" onClick={() => void takeTheirs().catch(() => setState('failed'))}>
-                用那边的
-              </ui.Button>
-              <ui.Button variant="ghost" onClick={() => void keepMine().catch(() => setState('failed'))}>
-                保留我的
-              </ui.Button>
-            </>
-          }
-        />
-      ) : null}
-      {state === 'unknown' || state === 'failed' ? (
-        <div className="rc-actions">
-          <ui.Button variant="ghost" size="xs" disabled={!canWrite} onClick={() => void save(note, true)}>
-            重试
-          </ui.Button>
         </div>
       ) : null}
-    </>
+      <div className="rc-note">
+        <ui.TextArea
+          label="意见"
+          value={note}
+          rows={3}
+          maxLength={LIMITS.note}
+          placeholder="补完 CHANGELOG 再发"
+          disabled={!canWrite}
+          hint={status}
+          onChange={text => {
+            setNote(text)
+            setState('dirty')
+          }}
+        />
+        {state === 'conflict' ? (
+          <ui.Notice
+            tone="warn"
+            title="意见在别处改过"
+            action={
+              <>
+                <ui.Button variant="ghost" onClick={() => void takeTheirs().catch(() => setState('failed'))}>
+                  用那边的
+                </ui.Button>
+                <ui.Button variant="ghost" onClick={() => void keepMine().catch(() => setState('failed'))}>
+                  保留我的
+                </ui.Button>
+              </>
+            }
+          />
+        ) : null}
+        {state === 'unknown' || state === 'failed' ? (
+          <div className="rc-actions">
+            <ui.Button variant="ghost" size="xs" disabled={!canWrite} onClick={() => void save(note, state === 'unknown')}>
+              {state === 'unknown' ? '重试保存' : '再存一次'}
+            </ui.Button>
+          </div>
+        ) : null}
+      </div>
+    </ui.Group>
+  )
+}
+
+function History({
+  ui,
+  latch,
+  runs,
+  tasks,
+  harnessLabel,
+}: {
+  ui: PageProps['ui']
+  latch: Latch
+  runs: ReadonlyArray<Doc<Run>>
+  tasks: AppTask[]
+  harnessLabel: (id: string) => string
+}) {
+  return (
+    <ui.Group
+      title={
+        <span className="rc-group-title">
+          <span>历史记录</span>
+          <ui.Count value={runs.length} />
+        </span>
+      }>
+      {runs.map(({ value }) => {
+        const counts = tally(value.items)
+        const visible = tasks.some(task => task.id === value.sessionId)
+        const verdict =
+          value.outcome !== 'completed' ? (
+            <ui.Status tone="err">未完成</ui.Status>
+          ) : !value.structured ? (
+            <ui.Status tone="warn">无结构化</ui.Status>
+          ) : counts.fail > 0 ? (
+            <ui.Status tone="err">有未通过</ui.Status>
+          ) : counts.other > 0 ? (
+            <ui.Status>待确认</ui.Status>
+          ) : (
+            <ui.Status tone="ok">全部通过</ui.Status>
+          )
+        const label =
+          value.outcome !== 'completed' ? '会话未完成' : !value.structured ? '仅文本回复' : `通过 ${counts.pass}/${value.items.length}`
+        return (
+          <div className="rc-history-row" key={value.sessionId}>
+            <span className="rc-history-time">{when(value.finishedAt)}</span>
+            <div className="rc-history-body">
+              <span className="rc-history-tally">{label}</span>
+              {value.harnessId ? <ui.Badge>{harnessLabel(value.harnessId)}</ui.Badge> : null}
+              {value.note ? <span className="rc-history-note">{value.note}</span> : null}
+            </div>
+            {verdict}
+            {visible ? (
+              <ui.Button variant="ghost" size="xs" onClick={() => void latch.nav.openSession(value.sessionId).catch(() => {})}>
+                会话
+              </ui.Button>
+            ) : null}
+          </div>
+        )
+      })}
+    </ui.Group>
   )
 }
 

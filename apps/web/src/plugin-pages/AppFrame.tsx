@@ -20,6 +20,7 @@ import { PluginSettingsGroup } from '../settings/PluginSettingsGroup.tsx'
 import { pluginSettingsSaved } from '../settings/pluginSettingsChanges.ts'
 import { onAppData } from '../core/appEvents.ts'
 import { currentShell, shellFrameUrl } from '../core/shell.ts'
+import { useShellAppearance } from '../hooks/useShellTheme.ts'
 import { acceptFrameKey, appRef, storageDocument } from './model.ts'
 import { createParentBridge, type ParentBridge } from './parentBridge.ts'
 import { createPreviewBridge } from './previewBridge.ts'
@@ -93,6 +94,8 @@ interface FrameProps {
   local?: boolean
   /** The Host offers this device Latch terminals: a login runs in one. */
   terminals?: boolean
+  /** Set when the frame fills the workbench panel (`AppsPage`), so its surfaces match the workbench canvas. */
+  workbench?: boolean
 }
 
 /**
@@ -116,9 +119,12 @@ export function AppFrame({
   preview,
   local = false,
   terminals = false,
+  workbench = false,
 }: FrameProps) {
   const frame = useRef<HTMLIFrameElement>(null)
   const bridge = useRef<ParentBridge | null>(null)
+  const portRef = useRef<MessagePort | null>(null)
+  const appearance = useShellAppearance(workbench)
   /** The option a page asked Latch's own editor for; answered once the editor closes. */
   const [editing, setEditing] = useState<{ key: string; done: (saved: boolean) => void } | null>(null)
   const editor = useRef<{ key: string; done: (saved: boolean) => void } | null>(null)
@@ -126,6 +132,7 @@ export function AppFrame({
     snapshot,
     online,
     info,
+    appearance,
     onOutcome,
     onOpenSession,
     onShortcut,
@@ -141,6 +148,7 @@ export function AppFrame({
     snapshot,
     online,
     info,
+    appearance,
     onOutcome,
     onOpenSession,
     onShortcut,
@@ -177,6 +185,7 @@ export function AppFrame({
       channel.port1.onmessage = null
       channel.port1.close()
       channel.port2.close()
+      portRef.current = null
       bridge.current?.dispose()
       bridge.current = null
     }
@@ -325,6 +334,7 @@ export function AppFrame({
         finish({ kind: 'failed', source: 'runtime', message: '页面消息无法读取' })
       }
       channel.port1.start()
+      portRef.current = channel.port1
       const init: AppFrameInit = {
         type: 'init',
         protocol: APP_PROTOCOL,
@@ -333,6 +343,7 @@ export function AppFrame({
         bundleHash: page.bundleHash,
         title: page.title,
         info: latest.current.info,
+        appearance: latest.current.appearance,
         view: views.get(key) ?? null,
         ...(lease ? { migrate: { from: lease.fromVersion, to: lease.toVersion, documents: lease.documents.map(storageDocument) } } : {}),
       }
@@ -356,6 +367,9 @@ export function AppFrame({
   useEffect(() => {
     bridge.current?.hostChanged()
   }, [info.theme, info.offline, info.canRun, info.local, JSON.stringify(info.harnesses), info.preview])
+  useEffect(() => {
+    portRef.current?.postMessage({ t: 'event', name: 'appearance', appearance })
+  }, [appearance.palette, appearance.accent, appearance.density, appearance.motion, appearance.workbench])
 
   // A frame that goes away answers an editor still open: nothing was saved for it.
   useEffect(
