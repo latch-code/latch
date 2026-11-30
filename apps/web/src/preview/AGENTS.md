@@ -18,7 +18,6 @@ The UI in this directory is browser code. `office-frame.ts` is a separate IIFE e
 - Keep Markdown URL/depth rules and the math DOM allowlist. Render, zoom and download only lexer-validated diagram images; touch and WebKit render on demand. Never use HTML string sinks or a default Trusted Types policy.
 - HTML DOMParser stays in `html-frame.ts`. Static mode strips document scripts; `html-script` is only offered by a desktop shell that declares network restrictions. Never pass a secret, session state or another file to either variant. `html-canvas.ts`: frame-only.
 - Dependency versions live in the catalog. Preserve distributed licenses and corresponding-source links in `public/licenses/` and its `README.txt`.
-
-Retain unsaved edits and unanswered saves when evicting clean tabs.
+- Retain unsaved edits and unanswered saves when evicting clean tabs.
 
 Focused coverage: `apps/web/test/preview-data.test.ts` and `e2e/preview-renderers.e2e.ts` (temporary Vite fixture).

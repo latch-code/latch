@@ -14,4 +14,4 @@
 - 假 ACP 的 `FAKE_ACP_SETUP_COMMANDS=1` 在会话建立时上报命令；`interleaved` 另模拟同次写入的回复和通知。
 - 改向量前读根 `AGENTS.md`「共享安全编码」。
 
-改动后运行 `pnpm test` 与 `pnpm test:e2e`。用法见 [docs/TESTING.md](../../docs/TESTING.md#测试辅助)。
+要跑什么按 `pnpm check -- --plan`。用法见 [docs/TESTING.md](../../docs/TESTING.md#测试辅助)。

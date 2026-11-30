@@ -25,6 +25,8 @@ Vitest 驱动浏览器、Electron 与原生。剪贴板用隔离夹具，Host �
 
 `stream-delta.e2e.ts` 验证增量与修复；`streaming-render.e2e.ts` 检查长历史定位。
 
+`helper-home.e2e.ts`：假 ACP，家/默认项/人工任务，三宽深浅、权限失败与平板定时片；跨断点同表单/焦点/未知请求。
+
 静置、跨页和流式基准见 TESTING「性能测量」。
 node 环境；Host、protocol、sdk、testkit、relay、link-client、link-wire、Playwright、Vite 只写 devDependencies；Vitest 使用根项目的版本，本项目不重复声明。
 
@@ -37,5 +39,3 @@ node 环境；Host、protocol、sdk、testkit、relay、link-client、link-wire�
 - 视觉截图每次运行结果相同：时钟、名称、内容与项目路径固定，画面中没有随机值。截图冻结用 `data-capture`，独立于 `data-motion`。改截取的状态或稳定措施前读 [docs/TESTING.md](../docs/TESTING.md#视觉截图)「视觉截图」。
 
 改动前读 [TESTING](../docs/TESTING.md#浏览器-e2e) 的验收规则。
-
-`helper-home.e2e.ts`：假 ACP，家/默认项/人工任务，三宽深浅、权限失败与平板定时片；跨断点同表单/焦点/未知请求。
