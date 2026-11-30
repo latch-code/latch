@@ -8,20 +8,20 @@
 
 electron-main：CommonJS，禁 TS；只依赖 `@latch-code/protocol`。
 
-- 应用页无网络与凭据。顶层 `latch:`，固定文档用无凭据的 `latch-frame:`。仅本来源顶层可 `clipboard-sanitized-write`（`h-` 页需 5 秒内真实手势）；`execCommand` 复制不经权限。
-- 每个 webContents 加载前禁用非代理 WebRTC UDP；应用 session 用实际监听的回环黑洞代理并关隐式回环绕过。HTML 脚本开关只由有此二限的壳声明。
-- 页面限 `latch://app/` 或所属 `latch://h-<hostId>/`（独立分区、凭据与证书）。主窗口切页保留各自状态，隐藏本机浏览器标签并拒 Agent 输入。会话可单开。本机真实点击直开网页、邮件与本地网络设置，远程和脚本外链先确认，其他协议拒绝。`latch://app/about` 禁脚本、取前台配色。
-- preload 仅暴露 `latchShell`。IPC 限顶层；远端只到电脑列表、窗口操作与当前页是否选中、spaces、设置菜单、全屏及关于配色（ARCHITECTURE）。电脑写入、打开与切换需前台页一秒内真实手势。生命周期只收布尔。`/pairings` 仅 macOS 主进程申请，链接不进页面或日志。
-- 工作电脑限本机顶层真实手势，复核身份权限；原生菜单仅给助手 ID。跨机待办原生确认目标与原文。
-- 通知只读 Host 状态，取消/中断不冒充完成；首个后台结束时开通知；偏好串行存，标题默认隐藏。
-- 主进程只按 `desktop-launch.json` 启动 `dist/start.js`。包内启动器先用自带 Node，重启核对并记录实际 Node，打包关闭三个 Node 入口。`--disable-sigusr1` 在前，环境白名单。主进程报告睡眠与停止（页面 403）。包内 CLI 路径只给本机顶层页（ARCHITECTURE）。
+- 页面无自有网络与凭据：顶层只走本电脑 `latch:`，固定文档用无凭据 `latch-frame:`。仅本来源顶层可 `clipboard-sanitized-write`（`h-` 页需 5 秒内真实手势）；`execCommand` 复制不经权限。
+- 每个 webContents 加载前禁非代理 WebRTC UDP；应用 session 用实际监听的回环黑洞代理并关隐式回环绕过。有这两项限制的壳才可声明 HTML 预览脚本开关。
+- [其他电脑](../../docs/ARCHITECTURE.md#桌面端与其他电脑)：页面限 `latch://app/` 或所属 `latch://h-<hostId>/`；切走时隐藏本机浏览器标签并拒 Agent 输入。远程页 IPC 只到电脑列表、窗口操作与当前页是否选中、spaces、设置菜单、全屏及关于配色。电脑写入、打开与切换要前台页一秒内真实手势；工作电脑限本机顶层真实手势并复核身份权限，原生菜单只回助手 ID；跨机待办原生确认目标与原文。
+- 本机真实点击直开网页、邮件与本地网络设置；远程页与脚本外链只开 https 且先确认；其他协议拒绝。`latch://app/about` 禁脚本。
+- preload 仅暴露 `latchShell`，IPC 限顶层；生命周期只收布尔。`/pairings` 仅 macOS 主进程申请，链接不进页面或日志。
+- 通知只读 Host 状态，取消或中断不报完成；首个后台结束时开通知；偏好串行写，标题默认隐藏。
+- 主进程只按 `desktop-launch.json` 启动 `dist/start.js`，`--disable-sigusr1` 在首位、环境白名单；睡眠与停止只由主进程报（页面 403）。[包内](../../docs/ARCHITECTURE.md#应用包与命令行)重启核对并记录实际 Node，打包关三个 Node 入口，包内 CLI 路径只给本机顶层页。
 - 设备密钥与凭据只在主进程，safeStorage 加密存 0600 文件，无安全存储不存。
 - `folders.protocolVersion: 1`。主窗口顶层有焦点才弹窗。项目路径取自面板、确认拖入或会话，主进程签 nonce，页面写 403。访达用 `showItemInFolder`；Agent 家凭 ID 核对 owner、可用性和真实路径。选账号目录需本机 admin 与真实手势，只回填表单。
-- 文件操作只收顶层页会话引用或句柄（v2 含项目/Harness），经 Host 授权与审计。主进程查类型、文件头，仅 `openPath`、`previewFile`、`showItemInFolder` 或白名单编辑器（真实手势、固定模板、无 shell），不开目录。页面限 resolve/search/grep/list、句柄 GET/meta/PUT，拒 `Origin:null`（ARCHITECTURE）。
+- [文件操作](../../docs/ARCHITECTURE.md#会话文件)只收顶层页会话引用或句柄（v2 含项目/Harness），经 Host 授权与审计；主进程查类型、文件头，仅 `openPath`、`previewFile`、`showItemInFolder` 或白名单编辑器（真实手势、固定模板、无 shell），不开目录。页面文件请求限 resolve/search/grep/list、句柄 GET/meta/PUT，拒 `Origin:null`。
 - 只经 `host.json` + `host.sock` 找到并核对 Host，URL 与凭据不经环境变量或参数。`host.cjs` 与 `host-state.ts` 同改。
 - 主进程不显示、不批准本机确认（`PresenceService`），页面只读与取消票据。
-- 预览标签（`browser.cjs`）不可信，到不了 Host 与模型网关，重载只隐藏。主进程经 host.sock 签名登记为浏览器提供者（页面请求 403）；Agent 动作（`browser-agent.cjs`）是与页面接口分开的固定白名单，只用显示着的本机标签；其输入不算手势，它用过的标签本轮不离本机（[规则](../../docs/ARCHITECTURE.md#设备与浏览器)）。
-- 更新只经 `updater.cjs`（[规则](../../docs/ARCHITECTURE.md#桌面端更新与通知)）：源与公钥只来自 `update-source.cjs`，页面只得视图，`update-window` 仅主进程。
+- [预览标签](../../docs/ARCHITECTURE.md#设备与浏览器)（`browser.cjs`）不可信，到不了 Host 与模型网关，重载只隐藏。主进程经 host.sock 签名登记为浏览器提供者（页面请求 403）；Agent 动作（`browser-agent.cjs`）是与页面接口分开的固定白名单，只用显示着的本机标签；其输入不算手势，它用过的标签本轮不离本机。
+- [更新](../../docs/ARCHITECTURE.md#桌面端更新与通知)只经 `updater.cjs`：源与公钥只来自 `update-source.cjs`，页面只得视图，`update-window` 仅主进程。
+- 仅 `POST /link/api/attachments` 有界流式上传，主进程不缓存字节；JSON 限 1 MiB，插件草稿 8 MiB + 64 KiB。
 
 先读 [STREAMING](../../docs/STREAMING.md)。
-- 仅 `POST /link/api/attachments` 有界流式上传，主进程不缓存字节；JSON 限 1 MiB，插件草稿 8 MiB + 64 KiB。

@@ -30,27 +30,27 @@ Latch 是跨电脑与手机的 AI Agent 工作台。Node Host（`apps/host`）�
 | `scripts/` | 仓库工具：检查、文档与技能、安全扫描、依赖边界、供应链、工作流 |
 | `native/` | macOS 本机确认与目录组件；`ios/` 含独立 Swift 核心、iPhone/iPad App 与互操作夹具 |
 | `docs/`、`examples/` | 机制文档；插件示例 |
-| `tsconfig.*.json`、`.oxlintrc.json`、`.oxfmtrc.json`、`knip.json`、`lefthook.yml` | 类型检查的各运行环境、lint、格式、依赖检查、Git 钩子 |
 
 依赖只向下：`apps/host` → `harness-acp` → `core` → `sdk` → `protocol`；`apps/web` 运行时只用 `protocol`、`ui` 与 `app-sdk`，`apps/desktop` 只用 `protocol`；`testkit` 与 `e2e` 只能写在 devDependencies。矩阵在 `scripts/boundaries.ts` 的 `PROJECTS`，由 `check:boundaries`、`knip` 与 `lint` 执行；违规在边界修，不加例外。
 
 ## 命令
 
-需要 Node.js 24.22.1（`.node-version`；`engines` 拒收缺修复的版本）与 pnpm 11.28.6（`packageManager` 固定版本），构建原生组件需要 Go 1.26.10（`.go-version`）。
+需要 Node.js 24.22.1（`.node-version`；`engines` 拒收缺修复的版本）与 pnpm 11.28.6（`packageManager` 固定版本），构建原生组件需要 Go 1.26.10（`.go-version`）与 Xcode 命令行工具（缺 `swiftc` 时跳过确认组件）。
 
 ```sh
 pnpm install
+pnpm check -- --plan # 按改动列出该跑的检查，照它跑；--base <ref> 指定比较的提交
 pnpm check:quick     # fmt:check、lint、typecheck、check:boundaries、check:agents
-pnpm check           # check:quick 加 knip 与 test，逐项汇报
-pnpm check -- --plan # 按改动列出该跑的检查；--full 全量；--base <ref> 指定比较的提交
 pnpm exec vitest run --config vitest.config.ts <目录>/<name>.test.ts
-pnpm build           # 含 host、web 与 presence；e2e 用 dist/web
-LATCH_BROWSER_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' pnpm test:e2e
+pnpm build           # host、web、presence 与 relay；e2e 与桌面端用 dist/
+pnpm exec vitest run --config e2e/vitest.config.ts e2e/<name>.e2e.ts
 pnpm latch --help    # 列出子命令；都加 --data-dir <临时目录>
 pnpm start:demo -- --port 0 --data-dir <临时数据目录> --workspace <临时工作区>
 pnpm stop -- --data-dir <同一数据目录>
 LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 /link/ 地址
 ```
+
+人自己用 Latch：`pnpm install`、`pnpm build`、`pnpm desktop`（见 README）。它用默认数据目录与钥匙串，可能重启旧构建的 Host：只在人明确要求构建并运行时执行，不用来验证改动。
 
 每个克隆运行一次 `pnpm exec lefthook install` 与 `git config blame.ignoreRevsFile .git-blame-ignore-revs`；Git 已设置 `core.hooksPath` 时不加 `--force` 或 `--reset-hooks-path`，见 [TESTING](docs/TESTING.md#git-钩子)。
 
@@ -91,7 +91,7 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 - 只停自己启动的节点：`pnpm stop -- --data-dir <目录>` 经 `host.sock` 核对后才发 SIGTERM，有运行中或待审批的会话时拒绝（`--force` 仍停止）。不删其他节点的 `host.lock` 与 `.host-lock-*`（[文档](docs/ARCHITECTURE.md#hostjson-与数据目录锁)）。
 - 不运行 `git clean -x`、`git clean -X` 与 `git stash -a`：被忽略的目录里有用户数据，后者还会把它们写进对象库。
 - 审阅外部 PR 时，在独立 worktree 检出，每个 git 命令都带 `-c core.hooksPath=/dev/null`，因为已装的钩子执行检出的 `lefthook.yml`。该目录里不运行 `pnpm install`、任何 `pnpm` 脚本、测试、构建或 Agent：PR 能改包脚本、依赖、安装策略、构建测试配置和 Agent 指令，运行任一项都执行 PR 作者的代码。改这类文件的 PR 由所有者审阅（`.github/CODEOWNERS`）。
-- 测试与调试只用临时目录、端口 0、本地假模型服务与假 ACP Agent。不调付费模型，不向真实 Agent CLI 发提示。桌面测试用 Electron e2e。普通桌面启动入口（如 `pnpm desktop`）会用钥匙串与用户数据，测试禁用。
+- 测试与调试只用临时目录、端口 0、本地假模型服务与假 ACP Agent。不调付费模型，不向真实 Agent CLI 发提示。桌面测试用 Electron e2e。`pnpm desktop` 用钥匙串与用户数据，测试禁用。
 - `pnpm build` 会更新 `dist/web`，运行中的旧 Host 直接给新页面。上线前不为旧 Host 写降级：Host 字段变了要重启 Host 并告知用户。改 `LatchPresence.swift` 后构建会换确认组件签名，运行中 Host 的本机确认失效：告知用户停止 Host 后运行 `pnpm latch presence repin`。
 
 ## 改动前先读
