@@ -51,13 +51,13 @@ sources:
 | `@latch-code/plugin-sdk/testing` | [testing.ts](../packages/sdk/src/testing.ts)，与平台无关，运行时没有导入 |
 | `@latch-code/plugin-sdk/node` | [node/](../packages/sdk/src/node/)，只用 Node 自带模块，由作者的构建打进插件；公开类型不提 Node 的类型，不装 `@types/node` 也能检查 |
 
-签名以这些文件为准，本文只写签名说不出的规则。`@latch-code/sdk` 与 `@latch-code/protocol` 只在本仓库的 workspace 中使用；仓库外的工程用下文「插件工程」里的 `@latch-code/plugin-sdk`，它尚未发布到 npm。本地插件编译为 ESM `.mjs`。内置模型协议的 HTTP 辅助（[providers/http.ts](../apps/host/src/plugins/providers/http.ts)）不属于 SDK。
+签名以这些文件为准，本文只写签名说不出的规则。`@latch-code/sdk` 与 `@latch-code/protocol` 只在本仓库的 workspace 中使用；仓库外的工程用 npm 上的 `@latch-code/plugin-sdk`，见下文「插件工程」。本地插件编译为 ESM `.mjs`。内置模型协议的 HTTP 辅助（[providers/http.ts](../apps/host/src/plugins/providers/http.ts)）不属于 SDK。
 
 「设置 › 扩展」把只有技能与数据面板的插件列为「Latch 提供」的数据；含 Host 模块、托管服务、工具、面板模块、Provider、Harness 或连接载体的插件只列在折叠的「这台 Mac 上的开发者」里，标「可信的本地代码」，不隔离（[HARNESSES.md](HARNESSES.md#扩展)）。
 
 ## 插件工程
 
-仓库外的插件可以像普通 TypeScript 库一样开发：类型来自 `@latch-code/plugin-sdk`，命令行 `latch-plugin`（`@latch-code/plugin-cli`）负责脚手架、检查、打包与目录清单。两个包都**尚未发布**到 npm；发布前在本仓库运行 `pnpm build:plugin-sdk` 与 `pnpm build:plugin-cli`，用 `dist/npm/` 下的 `.tgz` 安装（`npm install <路径>.tgz`）。包名与版本只写在 [npm-packages.ts](../apps/host/src/plugin-cli/npm-packages.ts)，暂存脚本与脚手架都从这里读取。
+仓库外的插件可以像普通 TypeScript 库一样开发：类型来自 `@latch-code/plugin-sdk`，命令行 `latch-plugin`（`@latch-code/plugin-cli`）负责脚手架、检查、打包与目录清单。两个包都在 npm 上：新工程用 `npx @latch-code/plugin-cli init <目录>`，已有工程用 `npm install -D @latch-code/plugin-sdk @latch-code/plugin-cli`。要试本仓库还没发布的改动，运行 `pnpm build:plugin-sdk` 与 `pnpm build:plugin-cli`，用 `dist/npm/` 下的 `.tgz` 安装（`npm install <路径>.tgz`）。包名与版本只写在 [npm-packages.ts](../apps/host/src/plugin-cli/npm-packages.ts)，暂存脚本与脚手架都从这里读取。
 
 | 命令 | 做什么 |
 | --- | --- |
@@ -90,7 +90,7 @@ sources:
 2. 在 [npm-packages.ts](../apps/host/src/plugin-cli/npm-packages.ts) 改版本。脚手架写入的 devDependencies 读同一个常量，esbuild 与 TypeScript 版本必须等于 `pnpm-workspace.yaml` 的 catalog（`build:plugin-cli` 核对）。
 3. 运行 `pnpm build:plugin-sdk` 与 `pnpm build:plugin-cli`，生成 `dist/npm/plugin-sdk/`、`dist/npm/plugin-cli/` 与它们旁边的 `.tgz`；运行 `pnpm exec vitest run --config vitest.config.ts apps/host/test/plugin-npm-staging.test.ts`。
 4. 在每个目录运行 `npm pack --dry-run`，核对只有 `package.json`、`README.md`、`LICENSE` 与 SDK 的 `index.js`、`testing.js`、`node.js`、`page.d.ts`、`types/`，或 CLI 的 `latch-plugin.mjs`。暂存时核对：声明不引用 workspace 包与 `node:` 模块，`index.js`、`testing.js` 没有任何导入，`node.js` 只导入 `node:` 模块。
-5. 在每个目录运行 `npm publish --ignore-scripts --access public`。
+5. 先 SDK 后 CLI（脚手架依赖同版本的 SDK），在每个目录运行 `npm publish --ignore-scripts --access public --registry https://registry.npmjs.org/`，免得用户配置的镜像接到发布。
 
 ## 创造模式与插件市场
 
