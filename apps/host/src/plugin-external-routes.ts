@@ -28,7 +28,13 @@ import {
   externalUpdate,
   externalUpdateError,
 } from './plugin-external-source.ts'
-import { findExternalPluginSource, listExternalPlugins, readExternalPlugin, refreshExternalPluginSource } from './plugin-external-reader.ts'
+import {
+  type AuthorizeGit,
+  findExternalPluginSource,
+  listExternalPlugins,
+  readExternalPlugin,
+  refreshExternalPluginSource,
+} from './plugin-external-reader.ts'
 
 type ReadOptions = Omit<Parameters<typeof findExternalPluginSource>[1], 'check'>
 type Checked = Awaited<ReturnType<typeof readExternalPlugin>>
@@ -137,7 +143,7 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
     routePath: string,
     method: string,
     reply: (result: PluginAssetMutation, status: number) => Promise<void>,
-    authorizeGit: (repository: string, ref: string) => Promise<void>,
+    authorizeGit: AuthorizeGit,
   ): Promise<boolean> {
     const route = /^\/link\/api\/plugin-packages\/external\/(find|preview|stage)$/u.exec(routePath)
     if (!route) return false

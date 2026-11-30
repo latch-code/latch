@@ -262,22 +262,34 @@ export async function refreshExternalPluginSource(
   return current
 }
 
+/**
+ * Confirms reading a typed repository address. What it returns, when anything, takes back what the confirmation allowed
+ * (an outbound allowance) and is called when the read fails.
+ */
+export type AuthorizeGit = (repository: string, ref: string) => Promise<(() => Promise<void>) | undefined>
+
 export async function findExternalPluginSource(
   input: string,
   options: ExternalReaderOptions,
-  authorizeGit?: (repository: string, ref: string) => Promise<void>,
+  authorizeGit?: AuthorizeGit,
 ): Promise<{ source: PluginExternalSource; packages: PluginExternalEntry[] }> {
   const text = input.trim()
   const github = /^https:\/\/github\.com\/[^/]+\/[^/]+\/tree\//iu.test(text) ? parseGithubSource(text) : undefined
   const repository = github?.repository ?? parseGitRepository(text)
-  let source: PluginExternalSource
-  if (repository) {
-    const ref = github?.ref ?? 'HEAD'
-    if (!authorizeGit) throw invalidSource()
-    await authorizeGit(repository, ref)
-    source = { kind: 'git', repository, ref, commit: await resolveGitCommit({ repository, ref }, options) }
-  } else source = await resolveLocalSource(text, options)
-  return { source, packages: await listExternalPlugins(source, options) }
+  if (!repository) {
+    const source = await resolveLocalSource(text, options)
+    return { source, packages: await listExternalPlugins(source, options) }
+  }
+  const ref = github?.ref ?? 'HEAD'
+  if (!authorizeGit) throw invalidSource()
+  const takeBack = await authorizeGit(repository, ref)
+  try {
+    const source: PluginExternalSource = { kind: 'git', repository, ref, commit: await resolveGitCommit({ repository, ref }, options) }
+    return { source, packages: await listExternalPlugins(source, options) }
+  } catch (error) {
+    await takeBack?.()
+    throw error
+  }
 }
 
 export async function listExternalPlugins(source: PluginExternalSource, options: ExternalReaderOptions): Promise<PluginExternalEntry[]> {

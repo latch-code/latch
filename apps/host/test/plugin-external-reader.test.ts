@@ -8,6 +8,7 @@ import { setKnownSecrets } from '@latch-code/core/node-kit'
 import { serveGitHttp } from '@latch-code/testkit'
 import type { FetchLike } from '../src/egress.ts'
 import {
+  type AuthorizeGit,
   findExternalPluginSource,
   listExternalPlugins,
   readExternalPlugin,
@@ -211,7 +212,7 @@ it('reads saved GitHub sources and new GitHub shortcuts through the same standar
     return serveGitHttp(directory, new URL(input), init)
   })
   const http = { ...options, fetch }
-  const authorize = vi.fn(async () => {})
+  const authorize = vi.fn<AuthorizeGit>(async () => undefined)
   const branch = await findExternalPluginSource(`${repositoryUrl}/tree/feature/new`, http, authorize)
   expect(branch.source).toEqual({ kind: 'git', repository: repositoryUrl, ref: 'feature/new', commit: first })
   expect(authorize).toHaveBeenCalledWith(repositoryUrl, 'feature/new')

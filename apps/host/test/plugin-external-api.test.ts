@@ -183,6 +183,56 @@ it('joins the same in-flight stage after its preview expires and rejects a diffe
   expect((await stage(owner, stageInput(update))).package.external).toMatchObject({ source: update.source, version: '1.1.0' })
 })
 
+it('reads a repository on the local network only with the allowance its confirmation lists, and takes it back when the read fails', async () => {
+  const repository = 'https://git.lan.example.test/team/plugins.git'
+  let directory = ''
+  let served = false
+  const { owner, root, host } = await fixture({
+    egressLookup: (hostname, _options, callback) =>
+      callback(null, [{ address: hostname === 'metadata.example.test' ? '169.254.169.254' : '10.20.30.40', family: 4 }]),
+    async pluginRegistryFetch(input, init) {
+      return served ? serveGitHttp(directory, new URL(input), init) : new Response('', { status: 404 })
+    },
+  })
+  directory = join(root, 'served')
+  await mkdir(directory)
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], {
+      cwd: directory,
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    })
+  git('init', '-b', 'main')
+  await writeBundle(join(directory, 'latch-plugin.json'), '1.0.0')
+  git('add', 'latch-plugin.json')
+  git('-c', 'user.name=Latch Test', '-c', 'user.email=latch@example.test', 'commit', '-m', 'first')
+  const allowed = async () => (await owner.json<{ policy: { hostEgressAllow: string[] } }>('policy')).policy.hostEgressAllow
+  const allowance = { label: '出站许可', value: '允许 Host 访问 git.lan.example.test:443（局域网或私网地址）' }
+
+  // Unreadable: the confirmation lists the allowance, and the failed read leaves nothing allowed.
+  const asked = host.presence.requests.length
+  const failed = await owner.confirmed(`${routes}/find`, { body: { input: repository } })
+  expect(failed.status).toBe(404)
+  expect(host.presence.requests).toHaveLength(asked + 1)
+  expect(host.presence.requests.at(-1)?.preview.lines).toContainEqual(allowance)
+  expect(await allowed()).toEqual([])
+
+  served = true
+  expect((await preview(owner, { input: repository })).source).toMatchObject({ kind: 'git', repository })
+  expect(host.presence.requests.at(-1)?.preview.lines).toContainEqual(allowance)
+  expect(await allowed()).toEqual(['git.lan.example.test:443'])
+  // Allowed now: the next confirmation is for the address alone.
+  await preview(owner, { input: repository })
+  expect(host.presence.requests.at(-1)?.preview.lines).not.toContainEqual(expect.objectContaining({ label: '出站许可' }))
+
+  const metadata = host.presence.requests.length
+  await refusal(
+    await owner.request(`${routes}/find`, { body: { input: 'https://metadata.example.test/plugins.git' } }),
+    403,
+    'egress-denied',
+  )
+  expect(host.presence.requests).toHaveLength(metadata)
+})
+
 function apply(owner: TestDevice, record: PluginPackageDetail) {
   return owner.request(`plugin-packages/${record.id}/apply`, { body: { requestId: randomUUID(), revision: record.revision } })
 }

@@ -8811,22 +8811,38 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         async authorizeGit(req, caller, actor, repository, ref) {
           const repositoryHash = sha256Hex(repository)
           const target = new URL(repository)
+          // A repository on this computer or the local network is read only with the outbound allowance it needs, granted
+          // by this same confirmation, as a model service's or MCP server's is; a cloud metadata address never is.
+          const need = await inspectEgress(repository)
+          if (need.allowance === 'never') throw egressDenied(need.target)
+          const egress =
+            need.allowance === 'needed' && !policy.get().hostEgressAllow.includes(need.target) && !egressExtra.includes(need.target)
+              ? need.target
+              : undefined
+          const onThisComputer = need.allowance === 'needed' && (need.reason === 'loopback' || need.reason === 'local-interface')
           const stepup = await confirm(
             req,
             caller,
             'policy.change',
-            { purpose: 'plugin-source.read', repositoryHash, ref },
+            { purpose: 'plugin-source.read', repositoryHash, ref, ...(egress ? { egress } : {}) },
             { form: 'origin.confirm', slots: { target: target.host } },
             [
               { label: '插件 Git 仓库', value: repository },
               { label: 'Git 引用', value: ref },
+              ...(egress
+                ? [{ label: '出站许可', value: `允许 Host 访问 ${egress}（${onThisComputer ? '这台电脑上的地址' : '局域网或私网地址'}）` }]
+                : []),
             ],
             [],
             `${target.hostname}:${target.port || '443'}`,
           )
-          await serial(caller, 'admin', async () => {
+          return serial(caller, 'admin', async () => {
             actor.authorize()
             await audited({ action: 'plugin.source.read', actor: actor.actor, stepup, detail: { repositoryHash } })
+            if (!egress) return undefined
+            const undo = await addDestination(caller, { origin: '', address: '', hostPort: egress, addAddress: false, egress }, stepup)
+            // A read that fails takes the allowance back, so a mistyped or unreadable repository leaves nothing allowed.
+            return () => undo({ headersSent: true, setHeader: () => {} } as unknown as ServerResponse)
           })
         },
       },

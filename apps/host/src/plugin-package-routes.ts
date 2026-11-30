@@ -47,6 +47,7 @@ import type { DraftKind, ImportedDraft } from './app-import.ts'
 import { readNpmPlugin } from './plugin-npm.ts'
 import { npmPreviewSchema, npmRegistryChanged, npmRegistryUpdateSchema, npmRegistryUrl, npmStageSchema } from './npm-source.ts'
 import type { FetchLike } from './egress.ts'
+import type { AuthorizeGit } from './plugin-external-reader.ts'
 import { catalogUpdate } from './plugin-catalog.ts'
 import { createOfficialCatalog } from './plugin-official-catalog.ts'
 import { pluginReviewSource, reviewPluginPackage } from './plugin-package-review.ts'
@@ -126,7 +127,7 @@ interface Options<Caller> {
     dataDir: string
     home: string
     protectedPaths: readonly string[]
-    authorizeGit(req: IncomingMessage, caller: Caller, actor: PluginAssetActor, repository: string, ref: string): Promise<void>
+    authorizeGit(req: IncomingMessage, caller: Caller, actor: PluginAssetActor, repository: string, ref: string): ReturnType<AuthorizeGit>
   }
   npm: {
     fetch: FetchLike
