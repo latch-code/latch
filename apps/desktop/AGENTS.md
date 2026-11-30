@@ -14,7 +14,7 @@ electron-main：CommonJS，禁 TS；只依赖 `@latch-code/protocol`。
 - preload 仅暴露 `latchShell`。IPC 限顶层；远端只到电脑列表、窗口操作与当前页是否选中、spaces、设置菜单、全屏及关于配色（ARCHITECTURE）。电脑写入、打开与切换需前台页一秒内真实手势。生命周期只收布尔。`/pairings` 仅 macOS 主进程申请，链接不进页面或日志。
 - 工作电脑限本机顶层真实手势，复核身份权限；原生菜单仅给助手 ID。跨机待办原生确认目标与原文。
 - 通知只读 Host 状态，取消/中断不冒充完成；首个后台结束时开通知；偏好串行存，标题默认隐藏。
-- 主进程只按 `desktop-launch.json` 启动 `dist/start.js`。包内重启核对并记录实际 Node，打包关闭三个 Node 入口。`--disable-sigusr1` 在前，环境白名单。主进程报告睡眠与停止（页面 403）。包内 CLI 路径只给本机顶层页（ARCHITECTURE）。
+- 主进程只按 `desktop-launch.json` 启动 `dist/start.js`。包内启动器先用自带 Node，重启核对并记录实际 Node，打包关闭三个 Node 入口。`--disable-sigusr1` 在前，环境白名单。主进程报告睡眠与停止（页面 403）。包内 CLI 路径只给本机顶层页（ARCHITECTURE）。
 - 设备密钥与凭据只在主进程，safeStorage 加密存 0600 文件，无安全存储不存。
 - `folders.protocolVersion: 1`。主窗口顶层有焦点才弹窗。项目路径取自面板、确认拖入或会话，主进程签 nonce，页面写 403。访达用 `showItemInFolder`；Agent 家凭 ID 核对 owner、可用性和真实路径。选账号目录需本机 admin 与真实手势，只回填表单。
 - 文件操作只收顶层页会话引用或句柄（v2 含项目/Harness），经 Host 授权与审计。主进程查类型、文件头，仅 `openPath`、`previewFile`、`showItemInFolder` 或白名单编辑器（真实手势、固定模板、无 shell），不开目录。页面限 resolve/search/grep/list、句柄 GET/meta/PUT，拒 `Origin:null`（ARCHITECTURE）。
