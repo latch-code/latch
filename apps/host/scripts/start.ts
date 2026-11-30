@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
@@ -280,6 +280,15 @@ async function main(): Promise<void> {
     cliUsage: { home: homedir() },
     // Whether a newer release of a found Harness is out: npm or Homebrew, and Claude's update channel (harness-updates.ts).
     harnessUpdates: { home: homedir() },
+    // Plugin Git sources with SSH addresses, read with the person's own ssh and ~/.ssh/config (plugin-git-source.ts): the
+    // agent the Host was given (macOS's own, for a Dock launch) and the login shell's PATH, for a ProxyCommand's tools.
+    pluginGitSsh: {
+      program: '/usr/bin/ssh',
+      env: {
+        PATH: personPathDirectories().join(delimiter),
+        ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
+      },
+    },
     // CLI stores read through each session's own environment: Claude Code's (claude-store.ts), pi's session files and
     // project trust (pi-store.ts), goose's, DeepSeek Harness's and Qwen Code's (cli-stores.ts): for 接入已有会话, real
     // deletion, settings, the permission panel and guarding what a session opened again would do.

@@ -25,6 +25,11 @@ export interface ExternalReaderOptions {
   protectedPaths?: readonly string[]
   check?: () => void
   signal?: AbortSignal
+  /**
+   * How a repository with an SSH address is read: this `ssh` program, with your SSH agent, PATH and home taken from
+   * `env` (the Host's environment). Without it, SSH addresses are refused.
+   */
+  ssh?: { program: string; env: NodeJS.ProcessEnv }
 }
 
 export interface ExternalPluginFiles {
@@ -34,7 +39,7 @@ export interface ExternalPluginFiles {
 }
 
 export const invalidSource = () =>
-  new AppError(400, 'plugin-external-source-invalid', '请输入 Git 仓库的 HTTPS 地址，或在这台 Mac 上选择插件文件夹或插件文件。')
+  new AppError(400, 'plugin-external-source-invalid', '请输入 Git 仓库的 HTTPS 或 SSH 地址，或在这台 Mac 上选择插件文件夹或插件文件。')
 export const invalidContent = () => new AppError(400, 'plugin-external-content-invalid', '来源里的 Latch 目录清单、插件声明或文件无效。')
 export const externalLimit = () => new AppError(413, 'plugin-external-limit', '来源里的目录或插件超过了可读取的大小或数量。')
 const prohibitedPath = () => new AppError(403, 'plugin-external-path', '来源中有受保护的路径或链接。请选择正常的插件目录和文件。')

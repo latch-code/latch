@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage } from 'node:http'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { GIT_PLUGIN_OID } from '@latch-code/protocol'
+import { GIT_PLUGIN_OID, gitPluginSshAddress } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { blobId, findGit } from './changes/git.ts'
 import { EgressDenied } from './egress-denied.ts'
@@ -44,6 +45,24 @@ const gitInvalid = () => new AppError(502, 'plugin-external-git-invalid', '无�
 const gitUnreachable = () => new AppError(502, 'plugin-external-git-unreachable', '暂时无法连接 Git 仓库，请稍后重试。')
 const prohibitedPath = () => new AppError(403, 'plugin-external-path', '来源中有受保护的路径或链接。请选择正常的插件目录和文件。')
 const changedCommit = () => new AppError(409, 'plugin-external-changed', '无法读取已选的 Git 提交，请重新检查来源。')
+const sshHostKey = () =>
+  new AppError(409, 'plugin-external-ssh-host-key', '这台 Mac 不认识这个 SSH 主机，或它的主机密钥变了。先在终端用 ssh 连接一次并确认。')
+const sshDenied = () => new AppError(403, 'plugin-external-ssh-denied', '你的 SSH 密钥不能读取这个仓库，或密钥不在 ssh-agent 里。')
+const sshUnavailable = () => new AppError(404, 'plugin-external-ssh-unavailable', 'SSH 仓库或版本不存在，或你的 SSH 密钥不能读取它。')
+export const sshMissing = () => new AppError(503, 'plugin-external-ssh-missing', '这台 Mac 上没有可用的 ssh。')
+
+/**
+ * What the one network command of a read uses to reach the repository: its extra configuration and environment, the
+ * largest file it may write (`ulimit -f`, which bash, macOS's /bin/sh, counts in KiB; a shell counting 512-byte blocks
+ * is only stricter), and, for a transport whose program reports on standard error, the fixed reason for a failure.
+ * Standard error is only classified, never returned or logged.
+ */
+interface Transport {
+  config: string[]
+  env: Record<string, string>
+  fileLimit?: number
+  failure?: (stderr: string) => AppError
+}
 
 function gitBinary(): string {
   const binary = findGit()
@@ -85,16 +104,17 @@ const SAFE_CONFIG = [
 ]
 
 /**
- * The Git binary sees only private, temporary directories. Its only network command is allowed to reach the
- * bridge using HTTP, and only that command can read the bridge's authorization header.
+ * The Git binary sees only private, temporary directories. Its only network command is given a transport: the bridge
+ * over HTTP, whose authorization header only that command can read, or your `ssh`.
  */
 function runGit(
   binary: string,
   home: string,
   args: string[],
-  { signal, limit = 4096, authFile, cwd = home }: { signal: AbortSignal; limit?: number; authFile?: string; cwd?: string },
+  { signal, limit = 4096, transport, cwd = home }: { signal: AbortSignal; limit?: number; transport?: Transport; cwd?: string },
 ): Promise<Buffer> {
   if (signal.aborted) throw gitUnreachable()
+  const fileLimit = transport?.fileLimit ?? 65536
   return new Promise((resolve, reject) => {
     // A pack remains compressed on disk. Git's allocation limit also covers reconstructed deltas, while the kernel
     // limits CPU and individual file writes and the parent limits elapsed time.
@@ -102,11 +122,11 @@ function runGit(
       '/bin/sh',
       [
         '-c',
-        'ulimit -c 0 && ulimit -t 8 && ulimit -f 65536 && exec "$@"',
+        `ulimit -c 0 && ulimit -t 8 && ulimit -f ${fileLimit} && exec "$@"`,
         'latch-plugin-git',
         binary,
         ...SAFE_CONFIG,
-        ...(authFile ? ['-c', 'protocol.http.allow=always'] : []),
+        ...(transport?.config ?? []),
         ...args,
       ],
       {
@@ -117,19 +137,22 @@ function runGit(
           XDG_CONFIG_HOME: home,
           LC_ALL: 'C',
           GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: authFile ?? '/dev/null',
+          GIT_CONFIG_GLOBAL: '/dev/null',
           // Even ls-remote (before repo exists) cannot discover an ancestor repository of TMPDIR.
           GIT_DIR: join(home, 'repo'),
           GIT_TERMINAL_PROMPT: '0',
           GIT_NO_REPLACE_OBJECTS: '1',
           GIT_NO_LAZY_FETCH: '1',
           GIT_ALLOC_LIMIT: String(32 * 1024 * 1024),
+          ...transport?.env,
         },
         detached: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
+        stdio: ['ignore', 'pipe', transport?.failure ? 'pipe' : 'ignore'],
       },
     )
     const chunks: Buffer[] = []
+    const errors: Buffer[] = []
+    let errorBytes = 0
     let bytes = 0
     let failure: AppError | undefined
     const stop = (cause: AppError) => {
@@ -143,25 +166,30 @@ function runGit(
     const abort = () => stop(gitUnreachable())
     signal.addEventListener('abort', abort, { once: true })
     if (signal.aborted) abort()
-    child.stdout.on('data', (part: Buffer) => {
+    child.stdout?.on('data', (part: Buffer) => {
       bytes += part.length
       if (bytes > limit) stop(externalLimit())
       else chunks.push(part)
+    })
+    child.stderr?.on('data', (part: Buffer) => {
+      if (errorBytes >= 16 * 1024) return
+      errorBytes += part.length
+      errors.push(part)
     })
     child.on('error', () => {
       failure ??= gitInvalid()
     })
     child.on('close', code => {
       signal.removeEventListener('abort', abort)
+      if (!failure && code !== 0 && transport?.failure) failure = transport.failure(Buffer.concat(errors).toString('utf8'))
       if (failure || code !== 0) reject(failure ?? gitInvalid())
       else resolve(Buffer.concat(chunks))
     })
   })
 }
 
-function repoUrl(repository: string): URL {
+function checkedRepository(repository: string): void {
   if (parseGitRepository(repository) !== repository) throw invalidSource()
-  return new URL(repository)
 }
 
 async function packRequest(req: IncomingMessage): Promise<Uint8Array<ArrayBuffer>> {
@@ -185,9 +213,10 @@ async function withGitRemote<T>(
   directory: string,
   options: ExternalReaderOptions,
   signal: AbortSignal,
-  action: (url: string, authFile: string) => Promise<T>,
+  action: (url: string, transport: Transport) => Promise<T>,
 ): Promise<T> {
-  const upstream = repoUrl(repository)
+  checkedRepository(repository)
+  const upstream = new URL(repository)
   const token = randomBytes(32).toString('hex')
   let host = ''
   let failure: AppError | undefined
@@ -286,7 +315,7 @@ async function withGitRemote<T>(
       flag: 'wx',
       mode: 0o600,
     })
-    const result = await action(local + HTTP_PATH, authFile)
+    const result = await action(local + HTTP_PATH, { config: ['-c', 'protocol.http.allow=always'], env: { GIT_CONFIG_GLOBAL: authFile } })
     if (failure) throw failure
     options.check?.()
     return result
@@ -297,11 +326,105 @@ async function withGitRemote<T>(
   }
 }
 
+// Nothing from your configuration that would wait for a person, forward anything, run a local command or keep a
+// connection open after the read: what is left is how you reach the host (keys, agent, proxy, user, port).
+const SSH_OPTIONS = [
+  'BatchMode=yes',
+  'StrictHostKeyChecking=yes',
+  'UpdateHostKeys=no',
+  'ForwardAgent=no',
+  'ForwardX11=no',
+  'ClearAllForwardings=yes',
+  'PermitLocalCommand=no',
+  'RemoteCommand=none',
+  'RequestTTY=no',
+  'ControlMaster=no',
+  'ConnectTimeout=10',
+  'LogLevel=ERROR',
+]
+const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`
+
+/** OpenSSH's and Git's own wording, mapped to fixed reasons; anything else after connecting reads as unavailable. */
+function sshFailure(stderr: string): AppError {
+  // index-pack is only ended by this reader's own limits: the size of the pack file it writes, or its CPU time.
+  if (/invalid index-pack output|died of signal|file size limit/iu.test(stderr)) return externalLimit()
+  if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No \S+ host key is known/iu.test(stderr)) return sshHostKey()
+  if (/Permission denied \(|Too many authentication failures|sign_and_send_pubkey|agent refused operation/iu.test(stderr))
+    return sshDenied()
+  if (
+    /Could not resolve hostname|Connection timed out|Operation timed out|Connection refused|Network is unreachable|No route to host|Connection (?:closed|reset) by|kex_exchange_identification/iu.test(
+      stderr,
+    )
+  )
+    return gitUnreachable()
+  if (/fsck|bad object|did not send all necessary objects|index-pack failed|unpack-objects failed/iu.test(stderr)) return gitInvalid()
+  return sshUnavailable()
+}
+
+/**
+ * Your `ssh` for the one network command: through a private wrapper that keeps Git's own environment out of it and
+ * gives it your agent, PATH and home, so your keys, `~/.ssh/config` and known hosts apply. Latch never reads a key.
+ * Only SSH is allowed as the transport, and the fetched pack is bounded by the size of the file it may write.
+ */
+async function withSshRemote<T>(
+  repository: string,
+  directory: string,
+  options: ExternalReaderOptions,
+  action: (url: string, transport: Transport) => Promise<T>,
+): Promise<T> {
+  checkedRepository(repository)
+  const ssh = options.ssh
+  if (!ssh) throw sshMissing()
+  try {
+    await access(ssh.program, constants.X_OK)
+  } catch {
+    throw sshMissing()
+  }
+  const env: Record<string, string> = {
+    HOME: options.home ?? homedir(),
+    PATH: ssh.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin',
+    ...(ssh.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: ssh.env.SSH_AUTH_SOCK } : {}),
+    SSH_ASKPASS_REQUIRE: 'never',
+  }
+  const wrapper = join(directory, 'ssh')
+  await writeFile(
+    wrapper,
+    [
+      '#!/bin/sh',
+      ...Object.entries(env).map(([name, value]) => `export ${name}=${shellQuote(value)}`),
+      'unset DISPLAY SSH_ASKPASS',
+      `exec ${shellQuote(ssh.program)} ${SSH_OPTIONS.map(option => `-o ${option}`).join(' ')} "$@"`,
+      '',
+    ].join('\n'),
+    { flag: 'wx', mode: 0o700 },
+  )
+  const result = await action(repository, {
+    config: ['-c', 'protocol.ssh.allow=always', '-c', 'ssh.variant=ssh'],
+    env: { GIT_SSH: wrapper, GIT_ALLOW_PROTOCOL: 'ssh' },
+    fileLimit: TRANSFER_BYTES / 1024,
+    failure: sshFailure,
+  })
+  options.check?.()
+  return result
+}
+
+function withRemote<T>(
+  repository: string,
+  directory: string,
+  options: ExternalReaderOptions,
+  signal: AbortSignal,
+  action: (url: string, transport: Transport) => Promise<T>,
+): Promise<T> {
+  return gitPluginSshAddress(repository)
+    ? withSshRemote(repository, directory, options, action)
+    : withGitRemote(repository, directory, options, signal, action)
+}
+
 export async function resolveGitCommit(
   { repository, ref }: { repository: string; ref: string },
   options: ExternalReaderOptions,
 ): Promise<string> {
-  repoUrl(repository)
+  checkedRepository(repository)
   options.check?.()
   if (GIT_PLUGIN_OID.test(ref)) return ref
   if (!REF.test(ref) || ref.includes('..') || ref.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock')))
@@ -316,8 +439,8 @@ export async function resolveGitCommit(
         ? [`${ref}^{}`, ref]
         : [`refs/heads/${ref}`, `refs/tags/${ref}^{}`, `refs/tags/${ref}`]
   try {
-    const result = await withGitRemote(repository, directory, options, signal, (url, authFile) =>
-      runGit(binary, directory, ['ls-remote', '--', url, ...names], { signal, authFile, limit: 256 * 1024 }),
+    const result = await withRemote(repository, directory, options, signal, (url, transport) =>
+      runGit(binary, directory, ['ls-remote', '--', url, ...names], { signal, transport, limit: 256 * 1024 }),
     )
     const refs = new Map<string, string>()
     for (const line of result.toString('ascii').trimEnd().split('\n')) {
@@ -328,7 +451,7 @@ export async function resolveGitCommit(
       refs.set(name, oid)
     }
     const commit = names.map(name => refs.get(name)).find(Boolean)
-    if (!commit) throw gitUnavailable()
+    if (!commit) throw gitPluginSshAddress(repository) ? sshUnavailable() : gitUnavailable()
     return commit
   } finally {
     await rm(directory, { recursive: true, force: true })
@@ -384,7 +507,7 @@ export async function gitPluginFiles(
   options: ExternalReaderOptions,
 ): Promise<ExternalPluginFiles> {
   if (!GIT_PLUGIN_OID.test(commit)) throw invalidSource()
-  repoUrl(repository)
+  checkedRepository(repository)
   options.check?.()
   const binary = gitBinary()
   const signal = operationSignal(options)
@@ -400,12 +523,12 @@ export async function gitPluginFiles(
   }
   try {
     await runGit(binary, directory, ['init', '--bare', '--quiet', '--template=', `--object-format=${format}`, cwd], { signal })
-    await withGitRemote(repository, directory, options, signal, (url, authFile) =>
+    await withRemote(repository, directory, options, signal, (url, transport) =>
       runGit(
         binary,
         directory,
         ['fetch', '--depth=1', '--no-auto-maintenance', '--no-tags', '--no-recurse-submodules', '--quiet', '--', url, commit],
-        { signal, cwd, authFile },
+        { signal, cwd, transport },
       ),
     )
     const actual = await git(['rev-parse', '--verify', '--end-of-options', 'FETCH_HEAD^{commit}'])

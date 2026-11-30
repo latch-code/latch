@@ -79,3 +79,21 @@ it('routes the shared input by its source while preserving exact npm versions an
   ])
     expect(pluginAddInput(input)).toBeUndefined()
 })
+
+it('takes an SSH Git address as typed and never as an npm name', () => {
+  for (const input of [
+    'git@git.example.test:team/plugins.git',
+    'git.example.test:team/plugins',
+    'ssh://git@git.example.test:2222/team/plugins.git',
+    'deploy@host-alias:team/plugins.git',
+  ])
+    expect(pluginAddInput(` ${input} `)).toEqual({ kind: 'external', input })
+  for (const input of [
+    'git@git.example.test:team/../plugins.git',
+    'git@-oProxyCommand=x:team/plugins.git',
+    'ssh://git:secret@git.example.test/team/plugins.git',
+    'host-alias:team/plugins.git',
+    'mailto:team@example.test',
+  ])
+    expect(pluginAddInput(input)).toBeUndefined()
+})

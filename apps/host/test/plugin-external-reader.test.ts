@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -267,4 +267,137 @@ it('preserves encoded repository paths and checks decoded text before accepting 
   } finally {
     setKnownSecrets('external-git-test', [])
   }
+})
+
+describe('SSH plugin sources', () => {
+  const address = 'git@git.example.test:team/plugins.git'
+
+  /**
+   * A stand-in for ssh: it records its arguments and environment, then serves `served` with Git's own upload-pack, or
+   * answers as a host that refuses the key or whose key is unknown.
+   */
+  async function sshFixture(behaviour: 'serve' | 'denied' | 'host-key' = 'serve') {
+    const { directory: served, options } = await local()
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], {
+        cwd: served,
+        env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+      })
+        .toString('utf8')
+        .trim()
+    git('init', '-b', 'main')
+    await write(served, 'latch-plugin.json', JSON.stringify(manifest))
+    await write(served, 'SKILL.md', 'Over SSH.')
+    git('add', 'latch-plugin.json', 'SKILL.md')
+    git('-c', 'user.name=Latch Test', '-c', 'user.email=latch@example.test', 'commit', '-m', 'first')
+    const log = join(options.dataDir, 'ssh')
+    const program = join(options.home, 'fake-ssh')
+    const refuse = {
+      serve: '',
+      denied: `echo 'git@git.example.test: Permission denied (publickey).' >&2; exit 255`,
+      'host-key': `echo 'Host key verification failed.' >&2; exit 255`,
+    }[behaviour]
+    await writeFile(
+      program,
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$@" > '${log}.args'`,
+        `env > '${log}.env'`,
+        refuse,
+        // Git's remote command is the last argument: git-upload-pack '<path>'.
+        'for last; do :; done',
+        `case "$last" in "git-upload-pack 'team/plugins.git'") ;; *) exit 97 ;; esac`,
+        'unset GIT_DIR',
+        `exec git upload-pack '${served}'`,
+        '',
+      ].join('\n'),
+      { mode: 0o700 },
+    )
+    const ssh = { program, env: { PATH: process.env.PATH, SSH_AUTH_SOCK: join(options.home, 'agent.sock'), LATCH_API_KEY: 'not-for-ssh' } }
+    const lines = async (suffix: string) => (await readFile(`${log}.${suffix}`, 'utf8')).trimEnd().split('\n')
+    return { served, git, options: { ...options, ssh }, args: () => lines('args'), env: () => lines('env') }
+  }
+
+  it('reads with your ssh through fixed options, your agent and home, and never the outbound fetch', async () => {
+    const { git, options, args, env } = await sshFixture()
+    const authorize = vi.fn<AuthorizeGit>(async () => undefined)
+    const found = await findExternalPluginSource(` ${address} `, options, authorize)
+    expect(authorize).toHaveBeenCalledWith(address, 'HEAD')
+    expect(found.source).toEqual({ kind: 'git', repository: address, ref: 'HEAD', commit: git('rev-parse', 'HEAD') })
+    expect(found.packages[0]?.version).toBe('1.0.0')
+    expect((await readExternalPlugin(found.source, '', options)).bundle.files[0]?.content).toBe('Over SSH.')
+    const given = await args()
+    for (const option of [
+      'BatchMode=yes',
+      'StrictHostKeyChecking=yes',
+      'ForwardAgent=no',
+      'ClearAllForwardings=yes',
+      'PermitLocalCommand=no',
+    ])
+      expect(given.join(' ')).toContain(`-o ${option}`)
+    expect(given.slice(-2)).toEqual(['git@git.example.test', "git-upload-pack 'team/plugins.git'"])
+    const environment = await env()
+    expect(environment).toContain(`SSH_AUTH_SOCK=${options.ssh.env.SSH_AUTH_SOCK}`)
+    expect(environment).toContain(`HOME=${options.home}`)
+    expect(environment).toContain('SSH_ASKPASS_REQUIRE=never')
+    expect(environment.some(line => line.startsWith('LATCH_API_KEY='))).toBe(false)
+    expect(noNetwork).not.toHaveBeenCalled()
+  })
+
+  it('gives fixed reasons for a refused key and an unknown host key, and refuses SSH without the system ssh', async () => {
+    const denied = await sshFixture('denied')
+    await expect(findExternalPluginSource(address, denied.options, async () => undefined)).rejects.toMatchObject({
+      code: 'plugin-external-ssh-denied',
+    })
+    const unknown = await sshFixture('host-key')
+    await expect(findExternalPluginSource(address, unknown.options, async () => undefined)).rejects.toMatchObject({
+      code: 'plugin-external-ssh-host-key',
+    })
+    const { ssh: _, ...withoutSsh } = denied.options
+    await expect(findExternalPluginSource(address, withoutSsh, async () => undefined)).rejects.toMatchObject({
+      code: 'plugin-external-ssh-missing',
+    })
+    await expect(
+      findExternalPluginSource(
+        address,
+        { ...denied.options, ssh: { ...denied.options.ssh, program: join(denied.options.home, 'missing') } },
+        async () => undefined,
+      ),
+    ).rejects.toMatchObject({ code: 'plugin-external-ssh-missing' })
+  })
+
+  it('stops a fetch whose pack is larger than the transfer limit', { timeout: 60_000 }, async () => {
+    const { served, git, options } = await sshFixture()
+    // Each file is under the 16 MiB object limit and both under the 64 MiB expanded limit: only the pack is too large.
+    await write(served, 'large-1.bin', randomBytes(9 * 1024 * 1024))
+    await write(served, 'large-2.bin', randomBytes(9 * 1024 * 1024))
+    git('add', 'large-1.bin', 'large-2.bin')
+    git('-c', 'user.name=Latch Test', '-c', 'user.email=latch@example.test', 'commit', '-m', 'large')
+    const source = { kind: 'git', repository: address, ref: 'HEAD', commit: git('rev-parse', 'HEAD') } as const
+    await expect(readExternalPlugin(source, '', options)).rejects.toMatchObject({ code: 'plugin-external-limit' })
+  })
+
+  it('keeps an SSH address as typed and refuses option-like, traversing or secret-looking ones', () => {
+    for (const value of [
+      address,
+      'ssh://git@git.example.test:2222/team/plugins.git',
+      'git.example.test:team/plugins',
+      'deploy@host-alias:插件/仓库.git',
+    ])
+      expect(parseGitRepository(value)).toBe(value)
+    for (const value of [
+      '-oProxyCommand=touch@git.example.test:team/plugins.git',
+      'git@-oProxyCommand=x:team/plugins.git',
+      'git@git.example.test:-u/plugins.git',
+      'git@git.example.test:team/../plugins.git',
+      "git@git.example.test:team/plu'gins.git",
+      'git@git.example.test:team/plu gins.git',
+      'git@git.example.test:team/%2e%2e/plugins.git',
+      'ssh://git:password@git.example.test/team/plugins.git',
+      'ssh://git@git.example.test:0/team/plugins.git',
+      'name:value',
+      `git@git.example.test:team/sk-${'x'.repeat(24)}.git`,
+    ])
+      expect(parseGitRepository(value)).toBeUndefined()
+  })
 })

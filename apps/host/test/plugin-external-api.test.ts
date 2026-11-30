@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -231,6 +231,62 @@ it('reads a repository on the local network only with the allowance its confirma
     'egress-denied',
   )
   expect(host.presence.requests).toHaveLength(metadata)
+})
+
+it('reads an SSH address with your ssh after a confirmation that says so, without the outbound policy', async () => {
+  const address = 'git@git.example.test:team/plugins.git'
+  const looked: string[] = []
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-ssh-')))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const served = join(root, 'served')
+  await mkdir(served)
+  // A stand-in for ssh that counts its runs and serves the repository with Git's own upload-pack.
+  const program = join(root, 'fake-ssh')
+  const runs = join(root, 'ssh-runs')
+  await writeFile(program, `#!/bin/sh\necho run >> '${runs}'\nunset GIT_DIR\nexec git upload-pack '${served}'\n`, { mode: 0o700 })
+  const ran = async () => (await readFile(runs, 'utf8').catch(() => '')).split('\n').filter(Boolean).length
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], {
+      cwd: served,
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    })
+  git('init', '-b', 'main')
+  await writeBundle(join(served, 'latch-plugin.json'), '1.0.0')
+  git('add', 'latch-plugin.json')
+  git('-c', 'user.name=Latch Test', '-c', 'user.email=latch@example.test', 'commit', '-m', 'first')
+
+  const without = await fixture()
+  const asked = without.host.presence.requests.length
+  await refusal(await without.owner.request(`${routes}/find`, { body: { input: address } }), 503, 'plugin-external-ssh-missing')
+  expect(without.host.presence.requests).toHaveLength(asked)
+
+  const { owner, host } = await fixture({
+    pluginGitSsh: { program, env: { PATH: process.env.PATH } },
+    egressLookup: (hostname, _options, callback) => {
+      looked.push(hostname)
+      callback(Object.assign(new Error('no network in tests'), { code: 'ENOTFOUND' }), [])
+    },
+  })
+  const viewed = await preview(owner, { input: address })
+  expect(viewed.source).toMatchObject({ kind: 'git', repository: address, ref: 'HEAD' })
+  expect(host.presence.requests.at(-1)?.preview.lines).toContainEqual({
+    label: '读取方式',
+    value: '用这台 Mac 上你的 ssh、SSH 密钥与 ~/.ssh/config，不经 Host 的出站策略',
+  })
+  expect((await stage(owner, stageInput(viewed))).package.external).toMatchObject({ source: viewed.source, version: '1.0.0' })
+  await writeBundle(join(served, 'latch-plugin.json'), '1.1.0')
+  git('add', 'latch-plugin.json')
+  git('-c', 'user.name=Latch Test', '-c', 'user.email=latch@example.test', 'commit', '-m', 'update')
+  // Your keys are used only for a device on this Mac: another admin device cannot make the Host check for an update.
+  const remote = await host.enroll({ scopes: ['view', 'run', 'admin'] })
+  const before = await ran()
+  expect((await remote.request(`${routes}/find`, { body: { pluginId } })).status).toBe(403)
+  expect(await ran()).toBe(before)
+  const confirmations = host.presence.requests.length
+  expect(await preview(owner, { pluginId })).toMatchObject({ source: { kind: 'git', repository: address }, updateAvailable: true })
+  expect(await ran()).toBeGreaterThan(before)
+  expect(host.presence.requests).toHaveLength(confirmations)
+  expect(looked).toEqual([])
 })
 
 function apply(owner: TestDevice, record: PluginPackageDetail) {

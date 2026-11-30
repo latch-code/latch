@@ -250,7 +250,7 @@ import { UsageLedger } from './model-usage.ts'
 import { TurnLog, turnLine } from './turn-usage.ts'
 import { createModelUsageRoutes } from './model-usage-routes.ts'
 import { scheduledProvider, scheduledRequest, type ProviderCandidate } from './scheduled-provider.ts'
-import { readHarnessPluginReport, readSessionSkills, type SessionSkill } from '@latch-code/protocol'
+import { gitPluginSshAddress, readHarnessPluginReport, readSessionSkills, type SessionSkill } from '@latch-code/protocol'
 import type { ExtensionsResponse, HarnessExtensionReport } from '@latch-code/protocol'
 import {
   DENY_READ_HOME_PATHS,
@@ -492,6 +492,7 @@ import { APP_GUIDE, APP_SDK_DTS, appSkeleton } from './app-sdk-types.ts'
 import { writePluginAuthoring } from './plugin-authoring.ts'
 import { capabilityLines, capabilitySummary } from './app-capabilities.ts'
 import { createPluginPackageRoutes, installedAssetPlugin } from './plugin-package-routes.ts'
+import { sshMissing } from './plugin-git-source.ts'
 import { NPM_MIRROR_CDN, NPM_MIRROR_REGISTRY, npmRegistryChanged } from './npm-source.ts'
 import { createRoutes } from './routes/index.ts'
 import type { GitRouteOptions } from './routes/git.ts'
@@ -1092,6 +1093,12 @@ export interface ServerOptions {
   harnessUpdates?: { home: string; fetch?: FetchLike; claudeDir?: string }
   /** Tests only: replaces the transport for npm registries and public Git plugin sources. */
   pluginRegistryFetch?: FetchLike
+  /**
+   * The `ssh` that reads plugin Git sources with SSH addresses, with the environment its agent, PATH and home come from.
+   * The start script passes the system's `ssh` and the Host's environment; left out, as in tests, SSH addresses are
+   * refused and no real `ssh` runs.
+   */
+  pluginGitSsh?: { program: string; env: NodeJS.ProcessEnv }
   /**
    * The home directory whose DeepSeek Harness session logs the Host may read for the token counts of turns it ran
    * there (`cli-usage.ts`). The start script passes the person's home; left out, as in tests, no CLI record is read.
@@ -8808,8 +8815,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         dataDir,
         home,
         protectedPaths: guardedPaths,
+        ...(options.pluginGitSsh ? { ssh: options.pluginGitSsh } : {}),
         async authorizeGit(req, caller, actor, repository, ref) {
           const repositoryHash = sha256Hex(repository)
+          const ssh = gitPluginSshAddress(repository)
+          if (ssh) {
+            if (!options.pluginGitSsh) throw sshMissing()
+            // Your ssh connects, with your keys and ~/.ssh/config, not the Host's outbound fetch: the confirmation says so.
+            const stepup = await confirm(
+              req,
+              caller,
+              'policy.change',
+              { purpose: 'plugin-source.read', repositoryHash, ref, transport: 'ssh' },
+              { form: 'origin.confirm', slots: { target: ssh.host } },
+              [
+                { label: '插件 Git 仓库', value: repository },
+                { label: 'Git 引用', value: ref },
+                { label: '读取方式', value: '用这台 Mac 上你的 ssh、SSH 密钥与 ~/.ssh/config，不经 Host 的出站策略' },
+              ],
+              [],
+              `${ssh.host}:${ssh.port ?? 22}`,
+            )
+            await serial(caller, 'admin', async () => {
+              actor.authorize()
+              await audited({ action: 'plugin.source.read', actor: actor.actor, stepup, detail: { repositoryHash } })
+            })
+            return undefined
+          }
           const target = new URL(repository)
           // A repository on this computer or the local network is read only with the outbound allowance it needs, granted
           // by this same confirmation, as a model service's or MCP server's is; a cloud metadata address never is.

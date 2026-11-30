@@ -1,6 +1,6 @@
 import { isAbsolute, normalize } from 'node:path'
 import type { PluginCatalogUpdateStatus, PluginExternalRelease, PluginExternalStage } from '@latch-code/protocol'
-import { GIT_PLUGIN_OID, gitPluginRepositoryAddress } from '@latch-code/protocol'
+import { GIT_PLUGIN_OID, gitPluginRepositoryAddress, gitPluginSshAddress } from '@latch-code/protocol'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import { z } from 'zod'
@@ -9,7 +9,10 @@ import { compareReleaseVersions, releaseVersionSchema } from './npm-source.ts'
 const hash = z.string().regex(/^[a-f0-9]{64}$/u)
 const safeText = (value: string) => !/[\p{Cc}\p{Cf}]/u.test(value) && redactKnownSecrets(value) === value
 
+/** The repository address as stored and read: an SSH address as typed, or the normalised HTTPS URL. */
 export function parseGitRepository(input: string): string | undefined {
+  const ssh = gitPluginSshAddress(input)
+  if (ssh) return safeText(ssh.address) ? ssh.address : undefined
   const address = gitPluginRepositoryAddress(input)
   if (!address || !safeText(address.decoded) || !safeText(address.encoded)) return undefined
   const url = URL.parse(address.encoded)
