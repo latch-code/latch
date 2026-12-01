@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
-import { ModeStrip, PickerBoard, Popover, ValuePicker, type MenuTriggerProps } from '../src/index.ts'
+import { ModeStrip, PickerBoard, Popover, Tooltip, ValuePicker, type MenuTriggerProps } from '../src/index.ts'
 import { GALLERY_MODES, GALLERY_SOURCES, galleryLevels } from './gallery/Boards.tsx'
 import { press } from './helpers.ts'
 
@@ -621,5 +621,45 @@ describe('the picker board', () => {
       return value
     }
     expect(await left('second')).toBe(await left('first'))
+  })
+
+  it('keeps one desktop height whether a model adds a foot setting or not, and hides a trigger tooltip while its popover is open', async () => {
+    function DynamicFoot() {
+      const [foot, setFoot] = useState(true)
+      return (
+        <Popover
+          label="模型"
+          size="lg"
+          trigger={props => (
+            <Tooltip content="悬浮说明">
+              <button {...props} type="button">
+                模型入口
+              </button>
+            </Tooltip>
+          )}>
+          <PickerBoard
+            label="模型"
+            levelsLabel="思考"
+            keepOpen
+            sources={GALLERY_SOURCES}
+            value="lab/beta"
+            levels={galleryLevels}
+            foot={foot ? <div>速度设置</div> : undefined}
+            onItem={() => setFoot(current => !current)}
+            onLevel={() => {}}
+          />
+        </Popover>
+      )
+    }
+    const screen = await render(<DynamicFoot />)
+    const trigger = screen.getByRole('button', { name: '模型入口' })
+    await trigger.click()
+    await expect.poll(() => board()?.getBoundingClientRect().height).toBe(400)
+    expect(document.querySelector('.ui-tooltip:popover-open')).toBeNull()
+    await userEvent.hover(trigger)
+    expect(document.querySelector('.ui-tooltip:popover-open')).toBeNull()
+    await screen.getByRole('menuitemradio', { name: 'alpha' }).click()
+    await expect.poll(() => board().hasAttribute('data-foot')).toBe(false)
+    expect(board().getBoundingClientRect().height).toBe(400)
   })
 })

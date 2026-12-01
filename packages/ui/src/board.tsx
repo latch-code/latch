@@ -417,6 +417,11 @@ export function PickerBoard<T extends string, L extends string>({
   const close = useLayerClose()
   const home = sources.find(source => itemsOf(source).some(item => item.value === value))?.id ?? sources[0]?.id
   const [viewed, setViewed] = useState(home)
+  const [seenHome, setSeenHome] = useState(home)
+  if (home !== seenHome) {
+    setSeenHome(home)
+    if (open && home !== undefined) setViewed(home)
+  }
   const [query, setQuery] = useState(request?.query ?? '')
   const [highlighted, setHighlighted] = useState<T | undefined>(value)
   // Where focus goes after the next render: each request a new object, so asking twice for the same place still moves it.

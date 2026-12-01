@@ -61,7 +61,7 @@ export function ComposerPermission({ permission }: { permission: ComposerPermiss
         if (open) permission.onOpen?.()
       }}
       trigger={props => (
-        <Tooltip content={permissionControlTip(view)}>
+        <Tooltip side="bottom" content={permissionControlTip(view)}>
           <button
             {...props}
             type="button"

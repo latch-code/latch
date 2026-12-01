@@ -196,17 +196,14 @@
   grid-template-columns: var(--board-rail) minmax(0, 1fr) var(--board-levels);
 }
 /*
- * With a foot: the columns keep a fixed block over it, and the foot runs across the whole board on a hairline, so the
- * layer's size never changes with the highlight.
+ * With a foot: the columns keep the remaining height over it, and the foot runs across the whole board on a hairline, so
+ * the layer's size never changes when a model adds or drops a foot setting.
  */
 .ui-board[data-foot] {
-  --board-main: 352px;
-  grid-template-rows: minmax(0, var(--board-main)) auto;
-  height: auto;
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 .ui-board[data-compact] {
   --board-height: 288px;
-  --board-main: 240px;
 }
 .ui-board[data-inline-level] {
   grid-template-columns: minmax(0, 1fr);

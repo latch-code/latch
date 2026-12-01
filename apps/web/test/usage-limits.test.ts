@@ -154,16 +154,59 @@ describe('the tightest window, which the composer stands for', () => {
       observedAt,
     }
     expect(chipWords(harnessLimits(claude, NOW)!)).toBe('5 小时 20% · 周 Opus 100%')
-    // Windows of another model group are not mixed in: the tightest one's group only.
+    // Windows of another model group are not mixed in: without a model, the tightest one's group; with a model, its own group.
     const grouped: HarnessQuota = {
       windows: [
-        { kind: 'five-hour', group: 'gemini', usedPercent: 10, resetsAt: at(2 * HOUR) },
-        { kind: 'five-hour', group: 'claude-gpt', usedPercent: 85, resetsAt: at(3 * HOUR) },
+        { kind: 'five-hour', group: 'gemini', usedPercent: 27, resetsAt: at(3 * HOUR) },
+        { kind: 'weekly', group: 'gemini', usedPercent: 7, resetsAt: at(166 * HOUR) },
+        { kind: 'five-hour', group: 'claude-gpt', usedPercent: 0, resetsAt: at(5 * HOUR) },
+        { kind: 'weekly', group: 'claude-gpt', usedPercent: 50, resetsAt: at(150 * HOUR) },
       ],
-      state: 'near',
+      state: 'ok',
       observedAt,
     }
-    expect(chipWords(harnessLimits(grouped, NOW)!)).toBe('5 小时 85%')
+    expect(chipWords(harnessLimits(grouped, NOW)!)).toBe('5 小时 0% · 周 50%')
+    expect(chipWords(harnessLimits(grouped, NOW, 'Gemini 4 Carbon')!)).toBe('5 小时 27% · 周 7%')
+    expect(chipWords(harnessLimits(grouped, NOW, 'claude-sonnet-4-6')!)).toBe('5 小时 0% · 周 50%')
+    // Another group's exhausted window does not mark a calm selected group as an account-wide exhaustion.
+    const oneGroupExhausted: HarnessQuota = {
+      windows: [
+        { kind: 'five-hour', group: 'gemini', usedPercent: 27, resetsAt: at(3 * HOUR) },
+        { kind: 'weekly', group: 'claude-gpt', usedPercent: 100, resetsAt: at(150 * HOUR) },
+      ],
+      state: 'limited',
+      observedAt,
+    }
+    expect(harnessLimits(oneGroupExhausted, NOW, 'gemini-4-carbon')).toMatchObject({ state: 'ok', account: false })
+    expect(chipWords(harnessLimits(oneGroupExhausted, NOW, 'gemini-4-carbon')!)).toBe('5 小时 27%')
+    expect(harnessLimits(oneGroupExhausted, NOW, 'gpt-5')).toMatchObject({ state: 'limited', account: false })
+    // Per-family weekly windows apply only to their own model family once the model is known.
+    expect(chipWords(harnessLimits(claude, NOW, 'claude-sonnet-4-6')!)).toBe('5 小时 20% · 周 30%')
+    expect(chipWords(harnessLimits(claude, NOW, 'claude-opus-4-6')!)).toBe('5 小时 20% · 周 Opus 100%')
+    const liveNow = Date.now()
+    const liveGrouped: HarnessQuota = {
+      ...grouped,
+      observedAt: new Date(liveNow).toISOString(),
+      windows: [
+        { kind: 'five-hour', group: 'gemini', usedPercent: 27, resetsAt: new Date(liveNow + 3 * HOUR).toISOString() },
+        { kind: 'weekly', group: 'gemini', usedPercent: 7, resetsAt: new Date(liveNow + 166 * HOUR).toISOString() },
+        { kind: 'five-hour', group: 'claude-gpt', usedPercent: 0, resetsAt: new Date(liveNow + 5 * HOUR).toISOString() },
+        { kind: 'weekly', group: 'claude-gpt', usedPercent: 50, resetsAt: new Date(liveNow + 150 * HOUR).toISOString() },
+      ],
+    }
+    const chipHtml = renderToStaticMarkup(
+      createElement(HarnessLimitChip, {
+        harness: {
+          id: 'antigravity',
+          capabilities: { display: { label: 'Antigravity' }, models: { quota: true } },
+          quota: liveGrouped,
+        } as never,
+        model: 'Gemini 4 Carbon',
+      }),
+    )
+    expect(chipHtml).toContain('5 小时 27%')
+    expect(chipHtml).toContain('周 7%')
+    expect(chipHtml).toContain('Gemini 模型 · 5 小时 已用 27%')
   })
 
   it('says it is the limit when the Harness gave a warning without a figure, or the account is at one no window shows', () => {

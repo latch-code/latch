@@ -4683,9 +4683,6 @@ export class AgentRuntime implements Bridge {
           : []
       if (kept.length + ownChoice.length) acp.startConfig = [...kept, ...ownChoice]
       else delete acp.startConfig
-      if (target) task.summary.modelRoute = routeSummary(target)
-      else delete task.summary.modelRoute
-      this.touch(task)
       this.mark()
       reach.sent = true
       await this.attach(id)
@@ -4698,7 +4695,12 @@ export class AgentRuntime implements Bridge {
         ? now === undefined || this.serviceModelOf(current, now.currentValue) === target.model
         : choice.kind !== 'own' || (choice.value ? now?.currentValue === choice.value : now === undefined || now.currentValue !== leftValue)
       if (!landed) throw new AppError(409, 'model-unverified', `${name} 没有换到所选模型。`)
-      const shown = target ? target.model : (now?.options.find(item => item.value === now.currentValue)?.name ?? now?.currentValue)
+      if (target) current.summary.modelRoute = routeSummary(current.acp.route ?? target)
+      else delete current.summary.modelRoute
+      this.applyModel(current)
+      const shown = target
+        ? (current.acp.route?.model ?? target.model)
+        : (now?.options.find(item => item.value === now.currentValue)?.name ?? now?.currentValue)
       const service = target && options.routeName ? ` · ${clip(this.redact(options.routeName), 64)}` : ''
       current.messages.push({
         id: randomUUID(),
@@ -4960,7 +4962,6 @@ export class AgentRuntime implements Bridge {
         delete acp.route
         delete acp.routeModelSet
         delete acp.routeThinking
-        delete task.summary.modelRoute
       }
       if (toAccount) acp.account = toAccount
       else delete acp.account
@@ -5020,9 +5021,6 @@ export class AgentRuntime implements Bridge {
         : []
       if (kept.length + modelChoice.length) acp.startConfig = [...kept, ...modelChoice]
       else delete acp.startConfig
-      if (toAccount) task.summary.account = toAccount
-      else delete task.summary.account
-      this.touch(task)
       this.mark()
       reach.sent = true
       await this.attach(id)
@@ -5034,6 +5032,10 @@ export class AgentRuntime implements Bridge {
       if (!landed) throw new AppError(409, 'model-unverified', `${toName} 没有换到所选模型。`)
       if (sameStore && !carry && current.acp.acpSessionId !== before.acpSessionId)
         throw new AppError(409, 'harness-session-lost', `${toName} 没有接上原来的会话。`)
+      if (leaving) delete current.summary.modelRoute
+      if (toAccount) current.summary.account = toAccount
+      else delete current.summary.account
+      this.applyModel(current)
       const seeded = !sameStore && move.seed ? ' · 带文字记录' : ''
       current.messages.push({
         id: randomUUID(),
@@ -8283,6 +8285,10 @@ export class AgentRuntime implements Bridge {
       // The old route cannot open the agent's new session: from here the move stands, with this write.
       delete target.acp.routeMove
       delete target.acp.accountMove
+      if (target.acp.route) target.summary.modelRoute = routeSummary(target.acp.route)
+      else delete target.summary.modelRoute
+      if (target.acp.account) target.summary.account = target.acp.account
+      else delete target.summary.account
     }
     target.acp.deletable = live.capabilities.delete
     if (facts) target.acp.permissionFacts = facts
@@ -10823,14 +10829,21 @@ export class AgentRuntime implements Bridge {
   private applyModel(task: AcpTask): void {
     const model = modelName(task.config)
     if (model) task.summary.model = clip(model, 200)
-    // The route's summary names the model the session runs on now, which a change within the service moves.
+    // The route's summary and stored target name the model the session runs on now, which a change within the service moves.
     const route = task.acp.route
+    const gateway = this.selection.profile?.gateway
     const value = task.config?.find(option => option.category === 'model')?.currentValue
     const lease = this.lives.get(task.summary.id)?.gateway
     const id = route && value !== undefined && lease ? this.serviceModelOf(task, value) : undefined
-    if (route && id !== undefined && lease?.models.includes(id) && task.summary.modelRoute?.model !== id) {
-      const bypassed = task.summary.modelRoute?.bypassed
-      task.summary.modelRoute = { ...routeSummary({ ...route, model: id }), ...(bypassed ? { bypassed } : {}) }
+    const initialPending =
+      (gateway?.via === 'providers' || gateway?.models !== undefined)
+      && (!task.acp.routeModelSet || task.acp.startConfig?.some(choice => choice.category === 'model') === true)
+    if (route && id !== undefined && lease?.models.includes(id) && !initialPending) {
+      if (route.model !== id) route.model = id
+      if (task.summary.modelRoute && task.summary.modelRoute.model !== id) {
+        const bypassed = task.summary.modelRoute.bypassed
+        task.summary.modelRoute = { ...routeSummary(route), ...(bypassed ? { bypassed } : {}) }
+      }
     }
   }
 }

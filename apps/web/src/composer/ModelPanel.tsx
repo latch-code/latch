@@ -377,7 +377,7 @@ function BoardChip({ board, kind, withLevel = false }: { board: Board; kind: 'mo
         anchor={besideModel}
         // The input box's entry ends its line: the panel lines its end up with it, on the side of it with more room, so a
         // short window never cuts it off (the board gives way inside the layer).
-        {...(withLevel ? { align: 'end' as const, side: 'auto' as const } : {})}
+        {...(withLevel ? { align: 'end' as const, side: 'auto' as const, tipSide: 'bottom' as const } : {})}
         width={board.panel || inlineLevel ? 'md' : 'lg'}
         pending={face.pending === true || level?.pending === true}
         {...((face.pendingLabel ?? level?.pendingLabel) ? { pendingLabel: (face.pendingLabel ?? level?.pendingLabel)! } : {})}

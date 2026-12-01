@@ -10,7 +10,7 @@ import { AttachmentButton, AttachmentDrafts, pasteAttachments, dropAttachments }
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AtSign, ListPlus, Slash } from 'lucide-react'
 import type { PromptTemplate, SessionCommand, SessionSkill } from '@latch-code/protocol'
-import type { PendingSubmission } from '../core/api.ts'
+import { fromInput, type PendingSubmission } from '../core/api.ts'
 import type { FollowUpDefault, SendKey } from '../preferences.ts'
 import { clientKind, useShortcutBindings } from '../core/shortcutBindings.ts'
 import { followUpKeyLabels, followUpShortcuts, primarySendKeys, shortcutChordMatches } from '../workbenchShortcuts.ts'
@@ -184,6 +184,7 @@ export function Composer({
   onDraft,
   pending,
   pendingInTranscript = false,
+  outgoingInTranscript = false,
   onOpenPending,
   sending,
   error,
@@ -274,6 +275,8 @@ export function Composer({
   pending: PendingSubmission | null
   /** The new-session transcript already shows this submission. Keep the retry actions below it. */
   pendingInTranscript?: boolean
+  /** The open session's transcript already renders this outgoing submission (`SendingBubble`). */
+  outgoingInTranscript?: boolean
   /** The pending submission belongs to another session or to 新会话: this input is held for it, and this opens it. */
   onOpenPending?: () => void
   sending: boolean
@@ -429,14 +432,20 @@ export function Composer({
   // One unconfirmed write per device: nothing else is sent meanwhile, but only the input that holds its text is held.
   const textLocked =
     sending || roundSending || peerHeld || (pending !== null && onOpenPending === undefined) || attachments?.preparing === true
-  const empty = draft.trim().length === 0 && !attachments?.items.length
-  const typedAction = !addressed && answer === undefined ? latchActionOf(draft) : undefined
+  // Once an input submission is in flight (or shown in the session transcript), clear its visual copy from the editor;
+  // `draft` keeps the text until acceptance so definite refusals and 放弃 restore it intact.
+  const sendingFromInput =
+    !pendingInTranscript && onOpenPending === undefined && pending !== null && fromInput(pending) && (sending || outgoingInTranscript)
+  const shownDraft = sendingFromInput ? '' : draft
+  const empty = shownDraft.trim().length === 0 && (!attachments?.items.length || sendingFromInput)
+  const typedAction = !addressed && answer === undefined ? latchActionOf(shownDraft) : undefined
   // Members named in the draft: it goes to them as a round, whether or not this session is at work.
   const round = answer === undefined && typedAction === undefined ? members?.round : undefined
   const rounding = round !== undefined || addressed
-  const lengthError = !rounding && !typedAction && !answer && readOnly === undefined ? promptLengthError(draft) : undefined
+  const lengthError = !rounding && !typedAction && !answer && readOnly === undefined ? promptLengthError(shownDraft) : undefined
   const queueDraft =
-    !rounding
+    !sending
+    && !rounding
     && !!run
     && (queueable || steerable)
     && !empty
@@ -619,7 +628,7 @@ export function Composer({
   // The toolbar has one action slot. A draft replaces Stop with its send action until it is cleared.
   const answering = answer?.kind === 'question' && !empty
   const choosing = typedAction !== undefined
-  const stopInSlot = !!run && !queueDraft && !answering && !choosing && !rounding
+  const stopInSlot = !!run && !sending && !queueDraft && !answering && !choosing && !rounding
   const slot = attachments?.preparing
     ? 'cancel-prepare'
     : stopInSlot
@@ -645,7 +654,7 @@ export function Composer({
   const editor = (
     <PromptEditor
       inputRef={textareaRef}
-      value={draft}
+      value={shownDraft}
       onChange={(value, caret) => {
         setCompletion({ draft: value, at: caret })
         onDraft(value)
@@ -733,6 +742,7 @@ export function Composer({
         />
       ) : readOnly !== undefined ? null : (
         <Tooltip
+          side="bottom"
           content={sendTip ?? (choosing ? COPY.runAction : addressed ? peerLabel : rounding ? members!.sendLabel : COPY.send)}
           shortcut={sendTip === undefined ? shortcut : undefined}
           describe={sendTip !== undefined}>
@@ -806,7 +816,7 @@ export function Composer({
       {lengthError && <InlineNotice>{lengthError}</InlineNotice>}
       {queueTray}
       {!locked && readOnly === undefined && mentions.menu}
-      {attachments && (
+      {attachments && !sendingFromInput && (
         <AttachmentDrafts
           controller={attachments}
           locked={locked}
@@ -1010,7 +1020,10 @@ function FollowUpButton({
   )
   if (!choices || !sendable)
     return (
-      <Tooltip content={tip ?? (defaultQueue ? COPY.sendAfterTurn : COPY.steerHint)} shortcut={sendable ? shortcut : undefined}>
+      <Tooltip
+        side="bottom"
+        content={tip ?? (defaultQueue ? COPY.sendAfterTurn : COPY.steerHint)}
+        shortcut={sendable ? shortcut : undefined}>
         {button()}
       </Tooltip>
     )
@@ -1062,7 +1075,7 @@ function FollowUpButton({
 function StopButton({ run, stepBack }: { run: RunState; stepBack: boolean }) {
   const cancelling = run.cancel === 'cancelling'
   return (
-    <Tooltip content={cancelling ? COPY.stopping : COPY.stop} shortcut={cancelling ? undefined : 'Esc Esc'} describe={false}>
+    <Tooltip side="bottom" content={cancelling ? COPY.stopping : COPY.stop} shortcut={cancelling ? undefined : 'Esc Esc'} describe={false}>
       <button
         type="button"
         className="send-button stop-button"

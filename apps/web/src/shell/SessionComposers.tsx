@@ -56,10 +56,10 @@ import { canSwitchBranch } from '../composer/BranchSwitch.tsx'
 import { FolderControl, ProjectBranch } from '../composer/FolderControl.tsx'
 import { ComposerStatus, FolderSegment, statusRoute } from '../composer/ComposerStatus.tsx'
 import { SessionVitalsLine } from '../composer/VitalsStrip.tsx'
-import { DraftHarnessControl, forkBusy, SessionHarnessControl, type SessionFork } from '../composer/ModelControl.tsx'
+import { defaultModelOf, DraftHarnessControl, forkBusy, SessionHarnessControl, type SessionFork } from '../composer/ModelControl.tsx'
 import { DraftModelControl, SessionModelControl } from '../composer/ModelPanel.tsx'
 import { ComposerPermission, type ComposerPermissionState } from '../composer/ComposerPermission.tsx'
-import { ConfigFeedback } from '../composer/ThinkingControl.tsx'
+import { ConfigFeedback, useSlowWrite } from '../composer/ThinkingControl.tsx'
 import { composerOptions, configUnknownBar, ownModelName } from '../composer/modelReasoning.ts'
 import { draftPermission, draftRead, permissionView } from '../composer/permission.ts'
 import { helperPermissionBlocked } from '../agents/personWords.ts'
@@ -550,14 +550,17 @@ export function SessionComposer({
   // The permission is a control of its own, right after the Harness: its glyph on the line, its modes in its popover.
   const configRequest = selectedId === null ? undefined : shell.configRequests.current.get(selectedId)
   const modeId = configRequest?.permission ? configRequest.configId : permission?.option?.id
-  const permissionPending = selectedId !== null && modeId !== undefined && configBusy.get(selectedId) === modeId
+  const permissionWriting = selectedId !== null && modeId !== undefined && configBusy.get(selectedId) === modeId
+  const slowPermission = useSlowWrite(permissionWriting)
+  const slowConfig = useSlowWrite(selectedId !== null && configBusy.has(selectedId))
+  const permissionPending = slowPermission
   const composerPermission: ComposerPermissionState | undefined =
     permission && catalog && (selectedId === null || summary)
       ? {
-          // While another of the session's settings is being written, the other modes wait for it, with why; a choice is
-          // never dropped unsaid.
+          // While another of the session's settings keeps waiting, the other modes wait for it, with why; a fast write
+          // settles without flashing every segment disabled.
           view:
-            selectedId !== null && configBusy.has(selectedId) && permission.rows
+            selectedId !== null && slowConfig && permission.rows
               ? {
                   ...permission,
                   rows: permission.rows.map(row =>
@@ -721,7 +724,7 @@ export function SessionComposer({
         sessionId={selectedId}
         items={current.queue}
         canSend={gate.kind === 'open' && sessionBlock === undefined && !submission.pending && shell.connection === 'connected'}
-        deliveryBlocked={permissionPending ? COMPOSER_COPY.busy : permissionBlocked ? SHELL_COPY.unverified : undefined}
+        deliveryBlocked={permissionWriting ? COMPOSER_COPY.busy : permissionBlocked ? SHELL_COPY.unverified : undefined}
         canRemove={access.scopes.has('run') && shell.connection === 'connected'}
         queueControl={catalog?.features?.queueControl === true}
         steerRunId={steer ? current.summary.runId : undefined}
@@ -815,8 +818,15 @@ export function SessionComposer({
       ? undefined
       : (summary.modelRoute?.providerId ?? (harnessInfo?.capabilities.models.owner === 'latch' ? summary.providerId : undefined))
   const serviceId = draftService?.providerId ?? sessionService
-  // A session's limits are the account it runs as.
+  // A session's limits are the account it runs as, scoped to the model in use when the Harness groups limits by model.
   const ownLogin = selectedId === null ? (draftService ? undefined : chosenHarness) : summary && !serviceId ? runningInfo : undefined
+  const draftOwnConfig = selectedId === null ? draftConfig(chosenHarness, choice.config)?.config : undefined
+  const ownModel =
+    selectedId === null
+      ? (draftOwnConfig?.find(option => option.category === 'model')?.currentValue
+        ?? ownModelName(draftOwnConfig)
+        ?? defaultModelOf(chosenHarness))
+      : (current?.config?.find(option => option.category === 'model')?.currentValue ?? ownModelName(current?.config) ?? summary?.model)
   const usageChip = !catalog ? undefined : serviceId ? (
     <ServiceBudgetChip
       providerId={serviceId}
@@ -824,7 +834,7 @@ export function SessionComposer({
       revision={current?.messages.length}
     />
   ) : ownLogin && ownLogin.capabilities.models.owner === 'harness' ? (
-    <HarnessLimitChip harness={ownLogin} />
+    <HarnessLimitChip harness={ownLogin} model={ownModel} />
   ) : undefined
   // Where in the project the new session starts, one quiet line under the input: the computer, then the project folder
   // or a new worktree, then the branch. The project itself is the headline's.
@@ -1076,6 +1086,7 @@ export function SessionComposer({
         onDraft={setSubmissionDraft}
         pending={submission.pending}
         pendingInTranscript={pendingInTranscript}
+        outgoingInTranscript={shell.sendingView !== null}
         {...(pendingHome === undefined || pendingHome === selectedId
           ? {}
           : {
@@ -1085,7 +1096,7 @@ export function SessionComposer({
                 })
               },
             })}
-        sending={submission.sending}
+        sending={submission.sending || shell.preparingSend}
         error={
           noteComposer?.error
           || refusal
