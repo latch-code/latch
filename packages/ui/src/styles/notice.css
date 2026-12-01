@@ -103,7 +103,7 @@
   align-items: center;
   gap: var(--sp-6);
   min-height: 24px;
-  max-width: var(--layer-sm);
+  max-width: min(var(--layer-sm), calc(100vw - var(--sp-16)));
   padding: var(--sp-4) var(--sp-8);
   border-radius: var(--tip-radius);
   background: var(--tip-bg);
@@ -115,6 +115,7 @@
   font-weight: 400;
   line-height: var(--lh-caption);
   white-space: normal;
+  overflow-wrap: anywhere;
   pointer-events: none;
 }
 .ui-tooltip[popover] {
@@ -134,11 +135,16 @@
     left var(--m-micro) var(--e-micro),
     top var(--m-micro) var(--e-micro);
 }
+.ui-tooltip > span:first-child {
+  min-width: 0;
+}
 /* A key inside the tooltip is the words' own line, 标签 (⌘X), in the tooltip's ink at a lower strength. */
 .ui-tooltip kbd {
   all: unset;
 }
 .ui-tooltip > span:last-child:not(:first-child) {
+  flex: none;
+  white-space: nowrap;
   color: color-mix(in srgb, var(--tip-ink) 64%, transparent);
   font-variant-numeric: tabular-nums;
 }

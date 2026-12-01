@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import {
   Button,
   CopyButton,
@@ -53,6 +53,51 @@ describe('keyGlyphs and the tooltip words', () => {
     }
     await expect.poll(() => tooltip()?.matches(':popover-open')).toBe(true)
     expect(tooltip()?.textContent).toBe('侧边面板(⌘B)')
+  })
+
+  it('wraps an unbroken URL inside its own box without pushing a shortcut onto multiple lines', async () => {
+    const content =
+      '请结合代码以及 https://example.com/docs/abcdefghijklmnopqrstuvwxyz01234567890123456789 和说明 · Codex · gpt-5 · feat/long-branch-name'
+    const screen = await render(
+      <>
+        <Tooltip content={content} describe={false}>
+          <button type="button">会话</button>
+        </Tooltip>
+        <Tooltip content={content} shortcut="⌘K" describe={false}>
+          <button type="button">操作</button>
+        </Tooltip>
+      </>,
+    )
+    await userEvent.tab()
+    const tip = screen.getByRole('tooltip').element()
+    await expect.poll(() => tip.matches(':popover-open')).toBe(true)
+    const tipBox = tip.getBoundingClientRect()
+    const textBox = tip.firstElementChild!.getBoundingClientRect()
+    expect(tipBox.width).toBeLessThanOrEqual(320.5)
+    expect(tip.scrollWidth).toBeLessThanOrEqual(tip.clientWidth + 1)
+    expect(textBox.right).toBeLessThanOrEqual(tipBox.right + 0.5)
+
+    await userEvent.tab()
+    const withShortcut = screen.getByRole('tooltip').element()
+    await expect.poll(() => withShortcut.matches(':popover-open')).toBe(true)
+    const box = withShortcut.getBoundingClientRect()
+    const labelBox = withShortcut.children[0].getBoundingClientRect()
+    const shortcutBox = withShortcut.children[1].getBoundingClientRect()
+    expect(box.width).toBeLessThanOrEqual(320.5)
+    expect(withShortcut.scrollWidth).toBeLessThanOrEqual(withShortcut.clientWidth + 1)
+    expect(labelBox.right).toBeLessThanOrEqual(box.right + 0.5)
+    expect(shortcutBox.right).toBeLessThanOrEqual(box.right + 0.5)
+    // The shortcut stays one line beside the wrapped label.
+    expect(shortcutBox.height).toBeLessThanOrEqual(20)
+
+    await page.viewport(280, 600)
+    try {
+      await expect.poll(() => withShortcut.getBoundingClientRect().width).toBeLessThanOrEqual(264.5)
+      expect(withShortcut.scrollWidth).toBeLessThanOrEqual(withShortcut.clientWidth + 1)
+      expect(withShortcut.getBoundingClientRect().right).toBeLessThanOrEqual(280)
+    } finally {
+      await page.viewport(1280, 800)
+    }
   })
 })
 
