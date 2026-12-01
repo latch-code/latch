@@ -56,20 +56,6 @@ describe('what a driver can say about itself', () => {
     ).not.toHaveProperty('ownOnly')
   })
 
-  it('forwards an allow-listed quotaUnsupported reason only when quota is not declared', () => {
-    expect(
-      facts('acp', { models: { owner: 'harness', catalogue: 'session-check', wires: [], quotaUnsupported: 'automation-limit' } }).models,
-    ).toMatchObject({ quotaUnsupported: 'automation-limit' })
-    expect(
-      facts('acp', {
-        models: { owner: 'harness', catalogue: 'session-check', wires: [], quota: true, quotaUnsupported: 'automation-limit' },
-      }).models,
-    ).not.toHaveProperty('quotaUnsupported')
-    expect(
-      facts('plugin', { models: { owner: 'harness', catalogue: 'none', wires: [], quotaUnsupported: 'free text' as never } }).models,
-    ).not.toHaveProperty('quotaUnsupported')
-  })
-
   it('cannot read as safer than Latch can vouch for: only the built-in driver can say it runs no commands', () => {
     expect(strongest('builtin').tools.shell).toBe(false)
     expect(strongest('acp').tools.shell).toBe(true)

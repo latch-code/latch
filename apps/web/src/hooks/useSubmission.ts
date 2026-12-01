@@ -73,6 +73,10 @@ export type ForkDraft = { taskId: string; upToMessageId?: string } & {
   source?: ForkSource
 }
 
+/** Past the Host's own process start, session setup and steer bounds, so the Host's definitive answer arrives first. */
+const SUBMISSION_TIMEOUT_MS = 150_000
+const FLIGHT_RENEW_MS = 10_000
+
 const restoredChoice = (pending: PendingSubmission): Partial<ComposerChoice> => ({
   ...(pending.mode ? { mode: pending.mode } : {}),
   ...(pending.harnessId ? { harnessId: pending.harnessId } : {}),
@@ -499,6 +503,9 @@ export function useSubmission({
     }
     sendingRef.current = true
     markFlight(pendingKey, submission.requestId)
+    const flightTimer = setInterval(() => {
+      if (sendingRef.current) markFlight(pendingKey, submission.requestId)
+    }, FLIGHT_RENEW_MS)
     setSending(true)
     setPending(submission)
     setSendingMessage(
@@ -517,6 +524,7 @@ export function useSubmission({
           {
             method: 'POST',
             body,
+            timeoutMs: SUBMISSION_TIMEOUT_MS,
             ...(confirmation ? { confirmation } : {}),
           },
         )
@@ -569,6 +577,10 @@ export function useSubmission({
           return next
         })
       if (submission.freshContext) setClearing(previous => without(previous, sessionId))
+      clearInterval(flightTimer)
+      endFlight(pendingKey, submission.requestId)
+      sendingRef.current = false
+      setSending(false)
       await refresh()
       return true
     } catch (cause) {
@@ -606,6 +618,7 @@ export function useSubmission({
       refuse(cause, uncertain || handled ? '' : inlineError(cause))
       return false
     } finally {
+      clearInterval(flightTimer)
       endFlight(pendingKey, submission.requestId)
       sendingRef.current = false
       setSending(false)

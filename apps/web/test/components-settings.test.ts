@@ -12,7 +12,7 @@ import {
   type HarnessInfo,
 } from '@latch-code/protocol'
 import { AboutSettings } from '../src/settings/AboutSettings.tsx'
-import { AccountGroupRow, AgentRow, engineGroups, missingText, settingsEngines } from '../src/settings/AgentsSettings.tsx'
+import { AccountGroupRow, AgentPage, AgentRow, engineGroups, missingText, settingsEngines } from '../src/settings/AgentsSettings.tsx'
 import { PresetGrid, protocolChoices, ProviderAddForm } from '../src/settings/ProvidersSettings.tsx'
 import { ProviderSetupPanel } from '../src/components/SetupPanels.tsx'
 import { SERVICE_FORM } from '../src/core/providerSetup.ts'
@@ -186,6 +186,43 @@ describe('engine rows', () => {
     expect(html.indexOf('默认账号')).toBeLessThan(html.indexOf('Codex · 工作'))
     expect(html).toContain('title="/Users/me/.codex"')
     expect(html).not.toContain('默认启动方式')
+  })
+
+  it('offers the preset’s install command on an agent’s page only while its command is missing', () => {
+    const preset = AGENT_PRESETS.find(item => item.id === 'codex')!
+    const page = (detected: AgentSettings['detected']) =>
+      renderToStaticMarkup(
+        createElement(AgentPage, {
+          agent: agent({ id: 'codex', name: 'Codex', presetId: 'codex', command: 'codex', envKeys: [], detected }),
+          preset,
+          checking: false,
+          probe: false,
+          onRecheck: noop,
+          onSaved: async () => {},
+          onDeleted: noop,
+          on: '这台 Mac 上',
+          local: true,
+        }),
+      )
+
+    const missingHtml = page({ found: false })
+    expect(missingHtml).toContain('安装命令')
+    expect(missingHtml).toContain(preset.install!)
+
+    // Found: never offers `npm i -g …` as an install row, even when an update's own command is unknown.
+    for (const detected of [
+      { found: true, path: '/Users/me/.local/bin/codex' },
+      { found: true, path: '/Users/me/.volta/bin/codex', update: { current: '0.171.0', latest: '0.172.0' } },
+      {
+        found: true,
+        path: '/Users/me/.local/bin/codex',
+        update: { current: '0.171.0', latest: '0.172.0', command: 'codex update' },
+      },
+    ] satisfies Array<AgentSettings['detected']>) {
+      const html = page(detected)
+      expect(html).not.toContain('安装命令')
+      expect(html).toContain('项目主页')
+    }
   })
 })
 

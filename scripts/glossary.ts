@@ -166,13 +166,6 @@ export const GLOSSARY_SCOPE = { directories: ['apps/web/src'] } as const
 
 export const GLOSSARY_ALLOWANCES: readonly GlossaryAllowance[] = [
   {
-    file: 'apps/web/src/usage/UsageSurface.tsx',
-    key: 'COPY.automationLimit',
-    words: ['自动化'],
-    text: '由于 agy 自动化限制，暂时不支持',
-    why: 'Names the agy CLI restriction that prevents reading quota.',
-  },
-  {
     file: 'apps/web/src/settings/PluginsSettings.tsx',
     key: 'BUILTIN_NAMES.browser.description',
     words: ['本机'],

@@ -1,5 +1,5 @@
 import { codexRouteCatalog } from './codex-catalog.ts'
-import type { ExtensionRequest, GatewayPlace, HarnessProfile, ProjectedChild, SessionUpdate, ToolDenial } from './types.ts'
+import type { ExtensionRequest, GatewayPlace, HarnessProfile, ProjectedChild, ReleaseSource, SessionUpdate, ToolDenial } from './types.ts'
 
 /**
  * The four modes, as the adapter route names them, and what each sends to Codex with every turn and thread: its approval
@@ -96,6 +96,14 @@ const DECLINED: Readonly<Record<string, ExtensionRequest>> = {
 /** The provider ID a session on a route runs on: Latch's own, since Codex refuses to override its built-in ones. */
 export const CODEX_GATEWAY_PROVIDER = 'latch'
 const readVersion = (output: string) => /\bcodex-cli (\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b/u.exec(output)?.[1]
+const CODEX_SOURCE: ReleaseSource = {
+  npm: '@openai/codex',
+  brew: ['codex'],
+  native: {
+    matches: file => /\/packages\/standalone\/.+\/bin\/codex(?:\.exe)?$/iu.test(file),
+    command: 'codex update',
+  },
+}
 
 /**
  * Through the gateway: a model provider of Latch's own, chosen for the whole process at launch, since Codex 0.167
@@ -177,7 +185,7 @@ export const codexProfile: HarnessProfile = {
       read: readVersion,
       minimum: '0.167.0',
       upgrade: 'npm i -g @openai/codex@latest',
-      source: { npm: '@openai/codex', brew: ['codex'] },
+      source: CODEX_SOURCE,
     },
     // Codex holds a model it has no entry for to 272,000 tokens: a private catalog names the service's models with
     // their windows. Its own bundled entries stay; nothing of Codex's is written.
@@ -207,7 +215,7 @@ export const codexProfile: HarnessProfile = {
     read: readVersion,
     minimum: '0.156.0',
     upgrade: 'npm i -g @openai/codex@latest',
-    source: { npm: '@openai/codex', brew: ['codex'] },
+    source: CODEX_SOURCE,
   },
   loginStatus: {
     args: ['login', 'status'],

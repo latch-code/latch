@@ -979,6 +979,8 @@ export interface ValuePickerProps<T extends string> extends LayerPlacement {
   disabledReason?: string
   /** The tooltip of an enabled one: a fact about its value that the menu does not spell out (a few lines at most). */
   hint?: ReactNode
+  /** Preferred side for the trigger's tooltip (`top` by default; `bottom` under an input box). */
+  tipSide?: 'top' | 'bottom'
   /** row: the phone row of a settings sheet (label, value, arrow) that opens a single-choice sheet. */
   variant?: 'inline' | 'row'
   className?: string
@@ -1033,6 +1035,7 @@ export function ValuePicker<T extends string>({
   disabled = false,
   disabledReason,
   hint,
+  tipSide,
   variant = 'inline',
   align,
   side = 'bottom',
@@ -1233,7 +1236,11 @@ export function ValuePicker<T extends string>({
       <Icon icon={menuChevron ? ChevronDownGlyph : UpDownGlyph} size={variant === 'row' ? 16 : 12} className="ui-value-picker-chevron" />
     </button>
   )
-  const trigger = <Tooltip content={disabled ? disabledReason : hint}>{button}</Tooltip>
+  const trigger = (
+    <Tooltip content={disabled ? disabledReason : hint} {...(tipSide ? { side: tipSide } : {})}>
+      {button}
+    </Tooltip>
+  )
 
   if (sheet) {
     return (

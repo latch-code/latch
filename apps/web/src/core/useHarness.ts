@@ -291,9 +291,20 @@ export function useHarness(startAtHome = false) {
             }
             const unlisted = guard.current.retain(next)
             if (unlisted !== null) publishRemoval(unlisted, next.device.dataScope === 'all')
-            publishSnapshot(mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail), currentResync)
             const id = guard.current.sessionId
             const listed = id !== null && next.tasks.some(task => task.id === id)
+            const activeDetail = latestDetail.current.cached ? null : latestDetail.current.detail
+            // When the open session's summary moved ahead of its already-shown detail, hold the listing until the matching
+            // detail arrives so summary and config/messages commit in one render instead of a split frame.
+            const holdForDetail =
+              currentMode !== 'list'
+              && unlisted === null
+              && sameAuthority
+              && listed
+              && activeDetail !== null
+              && activeDetail.summary.id === id
+              && !detailOwnsSummary(next, activeDetail)
+            if (!holdForDetail) publishSnapshot(mergeTaskSnapshot(next, activeDetail), currentResync)
             // An incomplete or older listing still leaves the detail to confirm the selection.
             if (currentMode === 'list' && id !== null && !listed) pending.current = 'all'
             if (currentMode !== 'list') {
@@ -327,14 +338,29 @@ export function useHarness(startAtHome = false) {
                 const early = earlyDetail && guard.current.current(ticket) ? await earlyDetail : null
                 if (controller.signal.aborted || !guard.current.current(detailTicket)) continue
                 // Older Hosts, an earlier revision, a missing task, or changed authority need a read after the listing.
-                const nextDetail =
-                  early && detailOwnsSummary(next, early) && listed
-                    ? early
-                    : await readTaskDetail(detailTicket.sessionId, controller.signal)
+                let nextDetail: TaskDetail | null
+                try {
+                  nextDetail =
+                    early && detailOwnsSummary(next, early) && listed
+                      ? early
+                      : await readTaskDetail(detailTicket.sessionId, controller.signal)
+                } catch (cause) {
+                  if (holdForDetail && alive.current && guard.current.current(detailTicket))
+                    publishSnapshot(
+                      mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
+                      currentResync,
+                    )
+                  throw cause
+                }
                 if (!alive.current || !guard.current.current(detailTicket)) continue
                 // Missing while a Harness is off, starting or failed to list is not a deletion: only a whole listing
                 // proves the session is gone. Until then it stays selected with what was last read.
                 if (nextDetail === null) {
+                  if (holdForDetail)
+                    publishSnapshot(
+                      mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
+                      currentResync,
+                    )
                   if (missingMeansDeleted(next)) {
                     guard.current.forget(detailTicket.sessionId)
                     guard.current.select(null)
@@ -343,9 +369,15 @@ export function useHarness(startAtHome = false) {
                 } else if (guard.current.accept(detailTicket, nextDetail)) {
                   publishDetail(nextDetail)
                   setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
-                  if (latestSnapshot.current) publishSnapshot(mergeTaskSnapshot(latestSnapshot.current, nextDetail), currentResync)
+                  publishSnapshot(mergeTaskSnapshot(holdForDetail ? next : (latestSnapshot.current ?? next), nextDetail), currentResync)
+                } else if (holdForDetail) {
+                  publishSnapshot(mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail), currentResync)
                 }
-              } else if (detailTicket.sessionId === null) publishDetail(null)
+              } else {
+                if (holdForDetail)
+                  publishSnapshot(mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail), currentResync)
+                if (detailTicket.sessionId === null) publishDetail(null)
+              }
               synchronized = true
               const active = activeStream.current
               if (active && guard.current.current(active.ticket) && active.stream.open && navigator.onLine) setConnection('connected')

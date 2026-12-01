@@ -572,9 +572,7 @@ describe('the login command', () => {
     await expect(assertCommandVersion(account)).resolves.toBeUndefined()
     expect(loginTerminalScript(account)).toBeUndefined()
     expect(selectProfile(account).profile?.quota).toBeUndefined()
-    expect(selectProfile(account).profile?.quotaUnsupported).toBeUndefined()
-    expect(selectProfile(original).profile?.quota).toBeUndefined()
-    expect(selectProfile(original).profile?.quotaUnsupported).toBe('automation-limit')
+    expect(selectProfile(original).profile?.quota).toBeDefined()
   })
 
   it('runs named Qwen only on a known version, with login in the account home and project dotenv confined to the project', async () => {

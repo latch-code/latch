@@ -1,6 +1,6 @@
 import { chromium, type Browser, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
@@ -24,9 +24,8 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
   let owner: TestDevice
   let browser: Browser
   let pushed = ''
-  let agySeen = ''
   let started = 0
-  const sessions = { codex: '', claude: '', agy: '', other: '' }
+  const sessions = { codex: '', claude: '', other: '' }
 
   const window = (usedPercent: number, minutes: number, ahead: number) => ({
     usedPercent,
@@ -153,34 +152,10 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
         env: { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,acceptEdits,plan,auto,bypassPermissions', FAKE_ACP_VERSION: '0.101.0' },
       },
     })
-    agySeen = join(host.root, 'agy-seen')
-    const agyCommand = join(bin, 'agy')
-    await writeFile(
-      agyCommand,
-      [
-        '#!/bin/sh',
-        'if [ "$1" = --version ]; then echo 1.5.17; exit 0; fi',
-        `if [ "$1" = -p ]; then printf '%s\\n' "$*" >> '${agySeen}'; exit 1; fi`,
-        `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
-        '',
-      ].join('\n'),
-    )
-    await chmod(agyCommand, 0o755)
-    await owner.confirmedJson('agents', {
-      body: {
-        id: 'antigravity',
-        name: 'Antigravity',
-        presetId: 'antigravity',
-        command: agyCommand,
-        args: ['acp'],
-        env: { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto,plan' },
-      },
-    })
     await owner.confirmedJson('agents', {
       body: { id: 'other', name: 'Other', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
     })
     sessions.codex = await begin('codex', 'echo hi')
-    sessions.agy = await begin('antigravity', 'echo hi')
     sessions.other = await begin('other', 'echo hi')
     const warning = { status: 'allowed_warning', rateLimitType: 'five_hour', resetsAt: seconds(Date.now() + 2.5 * HOUR), utilization: 0.93 }
     sessions.claude = await begin('claude', `limit ${JSON.stringify(warning)}`)
@@ -473,19 +448,11 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
       const silent = surface(page).locator('.usage-silent')
       await silent.getByText('不报告额度', { exact: true }).waitFor()
       expect(await silent.textContent()).toContain('Other')
-      expect(await silent.textContent()).not.toContain('Antigravity')
       expect(await surface(page).getByRole('region', { name: 'Other', exact: true }).count()).toBe(0)
-      await surface(page)
-        .getByRole('region', { name: 'Antigravity', exact: true })
-        .getByText('由于 agy 自动化限制，暂时不支持', { exact: true })
-        .waitFor()
-      await expect(readFile(agySeen, 'utf8')).rejects.toThrow()
       await page.screenshot({ path: `${OUTPUT}/none-panel--1440-light.png`, animations: 'disabled' })
     } finally {
       await page.context().close()
     }
-    expect(await quota('antigravity')).toBeUndefined()
-    await capture('agy-unsupported', sessions.agy, undefined)
   })
 
   it('says a warning Claude gave without a figure is the limit, with its reset time and no bar', async () => {
@@ -544,10 +511,6 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
             .waitFor()
           // One line: the window, then its state and when it resets; no bar.
           await claude.getByText(/^将用尽 · 2 小时 2\d 分钟后重置$/u).waitFor()
-          await surface(page)
-            .getByRole('region', { name: 'Antigravity', exact: true })
-            .getByText('由于 agy 自动化限制，暂时不支持', { exact: true })
-            .waitFor()
           expect(await surface(page).locator('.usage-silent').textContent()).toBe('不报告额度Other')
           expect(await claude.getByRole('meter').count()).toBe(0)
           expect(await surface(page).getByRole('meter').count()).toBe(2)

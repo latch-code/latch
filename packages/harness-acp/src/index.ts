@@ -283,7 +283,6 @@ function agentFacts(
   claudeStore = false,
 ): HarnessCapabilities {
   const gateway = profile?.gateway
-  const reportsQuota = Boolean(profile?.quota || profile?.wire === 'codex' || hostQuota)
   return {
     models: {
       owner: 'harness',
@@ -302,7 +301,7 @@ function agentFacts(
       ...(profile?.accountSwitch ? { accountSwitch: true as const } : {}),
       // Codex's app-server reports its limits on its own wire; another profile through its own quota source, or the Host
       // reads them for it (`readQuota`).
-      ...(reportsQuota ? { quota: true as const } : profile?.quotaUnsupported ? { quotaUnsupported: profile.quotaUnsupported } : {}),
+      ...(profile?.quota || profile?.wire === 'codex' || hostQuota ? { quota: true as const } : {}),
     },
     permission: { enforcement: profile?.permission.approvals === 'prompts' ? 'harness' : 'none', rejectionNote: false },
     tools: { shell: true, fileMentions: true },
@@ -318,6 +317,9 @@ function agentFacts(
 const skillsOf = (presetId: string | undefined): Pick<HarnessDriver, 'skills'> =>
   AGENT_PRESETS.find(item => item.id === presetId)?.skillServer === false ? {} : { skills: 'server' }
 
+const extensionPresetOf = (presetId: string | undefined): string | undefined =>
+  presetId === 'dsh' || presetId === 'antigravity' ? presetId : undefined
+
 /**
  * A preset found on this computer as a session draft sees it before its definition exists: what its driver would declare.
  * Describing it starts nothing and saves nothing.
@@ -326,7 +328,7 @@ export function presetOffer(preset: AgentPreset): HarnessInfo {
   const record = presetRoute(preset.id)!
   const { profile } = selectProfile(record)
   const wire = profile?.wire
-  const { reports, plugins } = extensionProfile(wire ?? (preset.id === 'dsh' ? 'dsh' : undefined))
+  const { reports, plugins } = extensionProfile(wire ?? extensionPresetOf(preset.id))
   const login = harnessLogin(record)
   const folders = folderDeclaration(profile)
   const outdated = outdatedLine(record, resolveCommand(record.command))
@@ -383,7 +385,7 @@ export function createAcpAgentPlugin(agent: AgentRecord, options: AcpAgentOption
   const retired = isRetiredAgentPreset(record.presetId)
   const selection = selectProfile(record)
   const wire = selection.profile?.wire
-  const { reports, plugins } = extensionProfile(wire ?? (selection.preset?.id === 'dsh' ? 'dsh' : undefined))
+  const { reports, plugins } = extensionProfile(wire ?? extensionPresetOf(selection.preset?.id))
   const protocol =
     wire === 'pi' ? 'pi 的 RPC 模式' : wire === 'codex' ? 'Codex 的 app-server' : wire === 'claude' ? 'Claude Agent SDK' : 'ACP'
   const description =

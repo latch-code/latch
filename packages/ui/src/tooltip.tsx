@@ -44,6 +44,7 @@ export function Tooltip({
   const active = content !== undefined
   const id = useId()
   const [open, setOpen] = useState(false)
+  if (!active && open) setOpen(false)
   const layer = useRef<HTMLSpanElement>(null)
   // Shown because a neighbour's tooltip had just gone: it glides from where that one stood.
   const glide = useRef(false)
@@ -51,22 +52,24 @@ export function Tooltip({
   // Shown before it is placed: a hidden popover has no size to measure.
   useLayoutEffect(() => {
     const element = layer.current
-    setPopover(element, open)
     const anchor = element?.previousElementSibling
-    if (!open || !element || !anchor) return undefined
+    const shown = open && active && anchor?.getAttribute('aria-expanded') !== 'true'
+    setPopover(element, shown)
+    if (!shown || !element || !anchor) return undefined
     if (glide.current) {
       element.dataset.glide = ''
       element.style.left = `${warm.left}px`
       element.style.top = `${warm.top}px`
       // Laid out where the last one stood, so placing it next to its own trigger transitions from there.
       void element.offsetWidth
+      glide.current = false
     }
     const unpin = pinLayer(anchor, element, { align: 'center', side, gap: 6 })
     return () => {
       unpin()
       delete element.dataset.glide
     }
-  }, [open, side])
+  }, [open, active, side, content, shortcut])
 
   useEffect(() => {
     const element = layer.current
@@ -80,11 +83,12 @@ export function Tooltip({
     let held = false
     const show = (immediate: boolean) => {
       clearTimeout(timer)
+      if (anchor.getAttribute('aria-expanded') === 'true') return
       glide.current = !immediate && isWarm()
       if (immediate || glide.current) setOpen(true)
       else
         timer = setTimeout(() => {
-          setOpen(true)
+          if (anchor.getAttribute('aria-expanded') !== 'true') setOpen(true)
         }, HOVER_DELAY)
     }
     const hide = () => {
@@ -93,6 +97,10 @@ export function Tooltip({
       setOpen(false)
       stopDismissing()
     }
+    const expanded = new MutationObserver(() => {
+      if (anchor.getAttribute('aria-expanded') === 'true') hide()
+    })
+    expanded.observe(anchor, { attributes: true, attributeFilter: ['aria-expanded'] })
     const enter = (event: PointerEvent) => {
       if (event.pointerType !== 'touch') show(false)
     }
@@ -163,6 +171,7 @@ export function Tooltip({
     anchor.addEventListener('blur', blur)
     anchor.addEventListener('keydown', key)
     return () => {
+      expanded.disconnect()
       clearTimeout(timer)
       cancelHold()
       stopDismissing()

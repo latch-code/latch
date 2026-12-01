@@ -374,6 +374,7 @@ export function DraftHarnessControl({
       leading={harness ? <HarnessTile harness={harness} size={16} /> : HarnessGlyph}
       className="harness-picker"
       menuChevron
+      tipSide="bottom"
       disabled={disabled}
       {...(boundary ? { hint: boundary } : {})}
       onOpenChange={open => {
@@ -460,6 +461,7 @@ export function SessionHarnessControl({
       side="top"
       trigger={props => (
         <Tooltip
+          side="bottom"
           content={
             <>
               {boundary ? COPY.fixedHarnessDetail(boundary) : COPY.fixedHarness}

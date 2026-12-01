@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
-import { ModeStrip, PickerBoard, Popover, ValuePicker, type MenuTriggerProps } from '../src/index.ts'
+import { ModeStrip, PickerBoard, Popover, Tooltip, ValuePicker, type MenuTriggerProps } from '../src/index.ts'
 import { GALLERY_MODES, GALLERY_SOURCES, galleryLevels } from './gallery/Boards.tsx'
 import { press } from './helpers.ts'
 
@@ -379,6 +379,214 @@ describe('the picker board', () => {
     expect(Array.from(document.querySelectorAll('.ui-board-section'), section => section.getAttribute('aria-label'))).toEqual(['Relay'])
   })
 
+  it('folds and unfolds groups in a multi-group source, renumbers visible shortcuts, and expands matches while searching', async () => {
+    const onItem = vi.fn()
+    const multiSources = [
+      { id: 'own', label: 'Harness', icon: null, items: [{ value: 'own', label: '默认模型' }] },
+      {
+        id: 'gateway',
+        label: 'Latch 网关',
+        icon: null,
+        groups: [
+          {
+            id: 'deepseek',
+            label: 'DeepSeek',
+            tag: <span className="ui-badge">实验性</span>,
+            hint: '由 Latch 转发',
+            items: [
+              { value: 'd/flash', label: 'deepseek-flash' },
+              { value: 'd/pro', label: 'deepseek-v4-pro' },
+            ],
+          },
+          {
+            id: 'openai',
+            label: 'OpenAI',
+            items: [
+              { value: 'o/sol', label: 'gpt-6.2-sol' },
+              { value: 'o/astra', label: 'gpt-6.2-astra' },
+            ],
+          },
+          {
+            id: 'anthropic',
+            label: 'Anthropic',
+            items: [{ value: 'a/sonnet', label: 'claude-sonnet' }],
+          },
+        ],
+      },
+    ]
+    function MultiGroup() {
+      const [value, setValue] = useState('o/astra')
+      return (
+        <ValuePicker
+          label="模型"
+          value="face"
+          options={[{ value: 'face', label: value }]}
+          onValueChange={() => {}}
+          width="lg"
+          panel={
+            <PickerBoard
+              keepOpen
+              label="模型"
+              levelsLabel="思考"
+              sources={multiSources}
+              value={value}
+              levels={() => ({ value: 'default', options: [{ value: 'default', label: '默认' }] })}
+              onItem={next => {
+                setValue(next)
+                onItem(next)
+              }}
+              onLevel={() => {}}
+              keyCaps={index => `⌘${index + 1}`}
+              pickIndex={event => (event.metaKey && /^Digit[1-9]$/u.test(event.code) ? Number(event.code.slice(5)) - 1 : undefined)}
+            />
+          }
+        />
+      )
+    }
+    const screen = await render(<MultiGroup />)
+    await screen.getByRole('button', { name: /^模型/u }).click()
+    await expect.element(screen.getByRole('menuitemradio', { name: 'gpt-6.2-astra' })).toHaveFocus()
+    // Folding DeepSeek hides its rows, shows its count, and shifts shortcuts onto the remaining visible rows.
+    const deepseek = screen.getByRole('button', { name: /DeepSeek/u })
+    await expect.element(deepseek).toHaveAttribute('aria-expanded', 'true')
+    await deepseek.click()
+    await expect.element(deepseek).toHaveAttribute('aria-expanded', 'false')
+    expect(deepseek.element().querySelector('.ui-board-heading-meta')?.textContent).toBe('2')
+    await expect.poll(() => document.querySelector<HTMLElement>('[data-value="d/flash"]')?.checkVisibility()).toBeFalsy()
+    expect(
+      Array.from(document.querySelectorAll('.ui-board-section:not([data-folded]) .ui-board-item .ui-kbd'), kbd => kbd.textContent),
+    ).toEqual(['⌘1', '⌘2', '⌘3'])
+    await userEvent.keyboard('{Meta>}1{/Meta}')
+    expect(onItem).toHaveBeenCalledWith('o/sol')
+    // Folding the group that holds the chosen model marks its heading as current and shows its check and count.
+    const openai = screen.getByRole('button', { name: /OpenAI/u })
+    await openai.click()
+    await expect.element(openai).toHaveAttribute('aria-expanded', 'false')
+    expect(openai.element().hasAttribute('data-current')).toBe(true)
+    expect(openai.element().querySelector('.ui-board-heading-check')).not.toBeNull()
+    expect(openai.element().querySelector('.ui-board-heading-meta')?.textContent).toBe('2')
+    // Folding every group never shows the empty-list fallback, and keyboard navigation steps cleanly across headings.
+    const anthropic = screen.getByRole('button', { name: /Anthropic/u })
+    await anthropic.click()
+    await expect.element(anthropic).toHaveAttribute('aria-expanded', 'false')
+    expect(document.querySelector('.ui-board-empty')).toBeNull()
+    await userEvent.keyboard('{ArrowUp}')
+    await expect.element(openai).toHaveFocus()
+    await userEvent.keyboard('{Enter}')
+    await expect.element(openai).toHaveAttribute('aria-expanded', 'true')
+    await userEvent.keyboard('{ArrowDown}')
+    await expect.element(screen.getByRole('menuitemradio', { name: 'gpt-6.2-sol' })).toHaveFocus()
+    // Typing searches across folded groups and reveals matches, then Escape restores the folded state.
+    await userEvent.keyboard('flash')
+    const flash = screen.getByRole('menuitemradio', { name: 'deepseek-flash' })
+    await expect.element(flash).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+    await expect.element(screen.getByRole('button', { name: /DeepSeek/u })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('keeps folding and the group note separate on a phone when a source has several groups', async () => {
+    const screen = await render(
+      <PickerBoard
+        label="模型"
+        levelsLabel="思考"
+        layout="sheet"
+        sources={[
+          {
+            id: 'gateway',
+            label: 'Latch 网关',
+            icon: null,
+            groups: [
+              {
+                id: 'deepseek',
+                label: 'DeepSeek',
+                hint: '请求由 Latch 转发。',
+                note: { lead: '请求由 Latch 转发。协议转换，实验性。', fold: { label: '略去或受限', items: ['音频'] } },
+                items: [{ value: 'd/1', label: 'deepseek-chat' }],
+              },
+              {
+                id: 'openai',
+                label: 'OpenAI',
+                hint: '请求由 Latch 转发。',
+                items: [{ value: 'o/1', label: 'gpt-6' }],
+              },
+            ],
+          },
+        ]}
+        value="o/1"
+        levels={() => ({ value: 'default', options: [{ value: 'default', label: '默认' }] })}
+        onItem={() => {}}
+        onLevel={() => {}}
+      />,
+    )
+    const fold = screen.getByRole('button', { name: /^DeepSeek(?:\s+\d+)?$/u })
+    const info = screen.getByRole('button', { name: 'DeepSeek · 说明' })
+    await fold.click()
+    await expect.element(fold).toHaveAttribute('aria-expanded', 'false')
+    expect(document.querySelector('.ui-board-hint')).toBeNull()
+    await info.click()
+    await expect.element(info).toHaveAttribute('aria-expanded', 'true')
+    expect(document.querySelector('.ui-board-hint p')?.textContent).toBe('请求由 Latch 转发。协议转换，实验性。')
+    await fold.click()
+    await expect.element(fold).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('supports controlled foldedGroups and focuses the folded group holding the chosen item on open', async () => {
+    const onGroupFold = vi.fn()
+    function Controlled() {
+      const [folded, setFolded] = useState<string[]>(['openai'])
+      return (
+        <ValuePicker
+          label="模型"
+          value="face"
+          options={[{ value: 'face', label: 'gpt-6.2-astra' }]}
+          onValueChange={() => {}}
+          width="lg"
+          panel={
+            <PickerBoard
+              label="模型"
+              levelsLabel="思考"
+              sources={[
+                {
+                  id: 'gateway',
+                  label: 'Latch 网关',
+                  icon: null,
+                  groups: [
+                    { id: 'deepseek', label: 'DeepSeek', items: [{ value: 'd/1', label: 'deepseek-chat' }] },
+                    { id: 'openai', label: 'OpenAI', items: [{ value: 'o/astra', label: 'gpt-6.2-astra' }] },
+                  ],
+                },
+              ]}
+              foldedGroups={folded}
+              onGroupFold={(id, next) => {
+                onGroupFold(id, next)
+                setFolded(current => (next ? [...current, id] : current.filter(item => item !== id)))
+              }}
+              value="o/astra"
+              levels={() => ({
+                value: 'high',
+                options: [
+                  { value: 'default', label: '默认' },
+                  { value: 'high', label: '高' },
+                ],
+              })}
+              onItem={() => {}}
+              onLevel={() => {}}
+            />
+          }
+        />
+      )
+    }
+    const screen = await render(<Controlled />)
+    await screen.getByRole('button', { name: /^模型/u }).click()
+    const openai = screen.getByRole('button', { name: /OpenAI/u })
+    await expect.element(openai).toHaveFocus()
+    await expect.element(openai).toHaveAttribute('aria-expanded', 'false')
+    expect(levelNames()).toEqual(['默认', '高'])
+    await userEvent.keyboard('{Enter}')
+    expect(onGroupFold).toHaveBeenCalledWith('openai', false)
+    await expect.element(openai).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('shows a long note on a phone as its lead, with its list folded behind one row', async () => {
     const screen = await render(
       <PickerBoard
@@ -621,5 +829,45 @@ describe('the picker board', () => {
       return value
     }
     expect(await left('second')).toBe(await left('first'))
+  })
+
+  it('keeps one desktop height whether a model adds a foot setting or not, and hides a trigger tooltip while its popover is open', async () => {
+    function DynamicFoot() {
+      const [foot, setFoot] = useState(true)
+      return (
+        <Popover
+          label="模型"
+          size="lg"
+          trigger={props => (
+            <Tooltip content="悬浮说明">
+              <button {...props} type="button">
+                模型入口
+              </button>
+            </Tooltip>
+          )}>
+          <PickerBoard
+            label="模型"
+            levelsLabel="思考"
+            keepOpen
+            sources={GALLERY_SOURCES}
+            value="lab/beta"
+            levels={galleryLevels}
+            foot={foot ? <div>速度设置</div> : undefined}
+            onItem={() => setFoot(current => !current)}
+            onLevel={() => {}}
+          />
+        </Popover>
+      )
+    }
+    const screen = await render(<DynamicFoot />)
+    const trigger = screen.getByRole('button', { name: '模型入口' })
+    await trigger.click()
+    await expect.poll(() => board()?.getBoundingClientRect().height).toBe(400)
+    expect(document.querySelector('.ui-tooltip:popover-open')).toBeNull()
+    await userEvent.hover(trigger)
+    expect(document.querySelector('.ui-tooltip:popover-open')).toBeNull()
+    await screen.getByRole('menuitemradio', { name: 'alpha' }).click()
+    await expect.poll(() => board().hasAttribute('data-foot')).toBe(false)
+    expect(board().getBoundingClientRect().height).toBe(400)
   })
 })

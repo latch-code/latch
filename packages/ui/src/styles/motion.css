@@ -9,6 +9,7 @@
  * the exit curve. */
 .ui-collapse {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 0fr;
   min-width: 0;
   transition: grid-template-rows calc(var(--m-panel) * 0.7) var(--e-exit);

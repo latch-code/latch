@@ -46,7 +46,7 @@ import {
   withTypedModels,
   type ComposerChoice,
 } from '../composerChoice.ts'
-import { fuzzyModelMatch, modelKey, rememberModel, useModelPreferences } from '../modelPreferences.ts'
+import { foldModelGroup, fuzzyModelMatch, modelKey, rememberModel, useModelPreferences } from '../modelPreferences.ts'
 import { HarnessTile, ModelTile, ProviderTile } from '../components/BrandTile.tsx'
 import { modelArt } from '../brands.ts'
 import { BrandMark } from '../components/ui.tsx'
@@ -290,6 +290,7 @@ const LONG_NAME = 24
  */
 function BoardChip({ board, kind, withLevel = false }: { board: Board; kind: 'model' | 'thinking'; withLevel?: boolean }) {
   const face = board[kind]
+  const preferences = useModelPreferences()
   // The input box has one entry for both: the model's name, then its level after a glyph, on the one panel's chip.
   const level = withLevel && kind === 'model' ? board.thinking : undefined
   const entry = withLevel && kind === 'model'
@@ -377,7 +378,7 @@ function BoardChip({ board, kind, withLevel = false }: { board: Board; kind: 'mo
         anchor={besideModel}
         // The input box's entry ends its line: the panel lines its end up with it, on the side of it with more room, so a
         // short window never cuts it off (the board gives way inside the layer).
-        {...(withLevel ? { align: 'end' as const, side: 'auto' as const } : {})}
+        {...(withLevel ? { align: 'end' as const, side: 'auto' as const, tipSide: 'bottom' as const } : {})}
         width={board.panel || inlineLevel ? 'md' : 'lg'}
         pending={face.pending === true || level?.pending === true}
         {...((face.pendingLabel ?? level?.pendingLabel) ? { pendingLabel: (face.pendingLabel ?? level?.pendingLabel)! } : {})}
@@ -401,6 +402,8 @@ function BoardChip({ board, kind, withLevel = false }: { board: Board; kind: 'mo
               sources={sources}
               sourceLabels={board.onSourceChange !== undefined}
               onSourceChange={board.onSourceChange}
+              foldedGroups={preferences.folded}
+              onGroupFold={foldModelGroup}
               value={board.value}
               levels={levels}
               onItem={board.onModel}

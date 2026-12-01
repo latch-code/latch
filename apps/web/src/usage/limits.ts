@@ -235,6 +235,30 @@ const GROUPS: Record<QuotaGroup, string> = {
   },
 }
 
+/**
+ * Which reported model group a model name or ID belongs to, when unambiguous; undefined leaves every group in play.
+ */
+export function modelQuotaGroup(model: string | undefined): QuotaGroup | undefined {
+  if (!model) return undefined
+  if (/\bgemini\b/iu.test(model)) return 'gemini'
+  if (/\b(?:claude|opus|sonnet|haiku|gpt|o[134](?:-\w+)?)\b/iu.test(model)) return 'claude-gpt'
+  return undefined
+}
+
+function modelWindows(windows: readonly QuotaWindow[], model: string | undefined): readonly QuotaWindow[] {
+  if (!model || !windows.length) return windows
+  const group = modelQuotaGroup(model)
+  const byGroup =
+    group && windows.some(window => window.group === group)
+      ? windows.filter(window => window.group === group || window.group === undefined)
+      : windows
+  // Per-family weekly windows apply only to that family when the model is known; general windows still apply to all.
+  const family = /\bopus\b/iu.test(model) ? 'opus' : /\b(?:sonnet|haiku)\b/iu.test(model) ? 'sonnet' : undefined
+  if (family === 'opus') return byGroup.filter(window => window.kind !== 'weekly-sonnet')
+  if (family === 'sonnet') return byGroup.filter(window => window.kind !== 'weekly-opus')
+  return byGroup
+}
+
 function windowView(window: QuotaWindow, now: number): LimitView {
   const state = quotaWindowState(window)
   const reset = windowReset(window, now)
@@ -270,16 +294,20 @@ export interface HarnessLimits {
   who?: string
 }
 
-export function harnessLimits(quota: HarnessQuota | undefined, now: number): HarnessLimits | undefined {
+export function harnessLimits(quota: HarnessQuota | undefined, now: number, model?: string): HarnessLimits | undefined {
   const held = quota && currentQuota(quota, now)
-  const lead = held && leadingQuotaWindow(held.windows)
+  const scoped = held ? modelWindows(held.windows, model) : undefined
+  const lead = scoped && leadingQuotaWindow(scoped)
   if (!held || (!lead && held.balanceCents === undefined)) return undefined
+  const anyWindowLimited = held.windows.some(window => quotaWindowState(window) === 'limited')
+  const account = held.state === 'limited' && !anyWindowLimited
+  const state: QuotaState = account ? 'limited' : lead ? quotaWindowState(lead) : held.state
   return {
-    state: held.state,
+    state,
     windows: held.windows.map(window => windowView(window, now)),
     ...(lead ? { tightest: windowView(lead, now) } : {}),
-    shown: lead ? markWindows(held.windows, lead).map(window => windowView(window, now)) : [],
-    account: held.state === 'limited' && (!lead || quotaWindowState(lead) !== 'limited'),
+    shown: lead && scoped ? markWindows(scoped, lead).map(window => windowView(window, now)) : [],
+    account,
     ...(held.account ? { who: held.account } : {}),
     facts: [
       ...(held.plan ? [PLANS[held.plan]] : []),

@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MAX_SESSION_SKILLS_BYTES, readSessionSkills, type DriverTaskDetail } from '@latch-code/protocol'
+import { MAX_SESSION_SKILLS_BYTES, readSessionSkills, serviceChoice, type DriverTaskDetail } from '@latch-code/protocol'
 import type {
   Bridge,
   HarnessDriver,
@@ -569,7 +569,7 @@ describe('Codex over its app-server', () => {
             token: `lmg1.${'t'.repeat(43)}`,
             requests: () => models.requests.length,
             takeTurn: () => ({ requests: 0, models: [] }),
-            models: ['fake-model'],
+            models: ['fake-model', 'plain'],
             modelCapabilities: capabilities,
             setThinking: (model, effort) => void thinking.push([model, effort]),
             active: () => !closed,
@@ -637,6 +637,45 @@ describe('Codex over its app-server', () => {
       expect(detail.messages.find(message => message.role === 'user')?.text).toBe('echo hi')
       expect(sent(await t.log(), 'turn/start')).toEqual([])
       expect(models.requests).toEqual([])
+    })
+
+    it('keeps a model switched within a gateway service across an idle process restart, and updates summary.modelRoute atomically with config', async () => {
+      const { t, models, route } = await onService()
+      const snapshots: Array<{ routed: boolean; options: string[] }> = []
+      const bridge = await t.open()
+      bridge.subscribe?.(sessionId => {
+        if (!sessionId) return
+        void bridge.detail(sessionId).then(
+          detail => {
+            const options = detail.config?.find(option => option.category === 'model')?.options.map(item => item.value) ?? []
+            snapshots.push({ routed: detail.summary.modelRoute !== undefined, options })
+          },
+          () => {},
+        )
+      })
+      const id = await start(bridge, t.main, 'echo own')
+      await settled(bridge, id)
+      snapshots.length = 0
+      await bridge.setConfig!(id, 'model', serviceChoice({ providerId: route.providerId, model: route.model }), {
+        route,
+        routeName: 'Svc',
+      })
+      const switched = await bridge.detail(id)
+      expect(switched.summary.modelRoute).toMatchObject({ providerId: 'svc', model: 'fake-model' })
+      for (const item of snapshots) {
+        if (item.routed && item.options.length > 0) expect(item.options).toEqual(['fake-model', 'plain'])
+      }
+      await bridge.setConfig!(id, 'model', 'plain')
+      expect((await bridge.detail(id)).summary.modelRoute).toMatchObject({ providerId: 'svc', model: 'plain' })
+      // Restart the bridge so the next turn attaches a fresh Codex process from the saved route record.
+      await bridge.close()
+      const reopened = await t.open()
+      await reopened.prompt(id, 'echo after restart', rid())
+      const after = await settled(reopened, id)
+      expect(after.summary.status).toBe('idle')
+      expect(after.summary.modelRoute).toMatchObject({ providerId: 'svc', model: 'plain' })
+      expect(after.config?.find(option => option.category === 'model')?.currentValue).toBe('plain')
+      expect(models.requests.at(-1)?.body).toMatchObject({ model: 'plain' })
     })
   })
 

@@ -673,6 +673,8 @@ export function useSessionController({
     setProjectNotice(notice)
     setProjectRequest(request => request + 1)
   }
+  const [preparingSend, setPreparingSend] = useState(false)
+  const preparingSendRef = useRef(false)
   // A setting picked a moment before sending goes first, or the session would refuse it and run the turn on the old one.
   const settingsLanded = async (id: string | null | undefined) => {
     if (!id) return true
@@ -681,6 +683,7 @@ export function useSessionController({
     return !configRequests.current.get(id)?.permission
   }
   const sendDraft = async (queueForLater = false) => {
+    if (preparingSendRef.current || submission.sending) return
     if (creating && creatorBlocked) {
       submission.setError(COPY.creatorUnavailable)
       return
@@ -689,16 +692,23 @@ export function useSessionController({
       submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn)
       return
     }
-    if (!(await settingsLanded(inputId))) return
-    const draft = { sessionId: inputId, permissionFailed: false }
-    draftsWaitingForFiles.current.add(draft)
+    preparingSendRef.current = true
+    setPreparingSend(true)
     let ids: string[] | undefined
     try {
-      ids = await attachmentDraft.wait()
-      // A permission change may have started or already failed while the uploads were finishing.
-      if (!ids || !(await settingsLanded(inputId)) || draft.permissionFailed) return
+      if (!(await settingsLanded(inputId))) return
+      const draft = { sessionId: inputId, permissionFailed: false }
+      draftsWaitingForFiles.current.add(draft)
+      try {
+        ids = await attachmentDraft.wait()
+        // A permission change may have started or already failed while the uploads were finishing.
+        if (!ids || !(await settingsLanded(inputId)) || draft.permissionFailed) return
+      } finally {
+        draftsWaitingForFiles.current.delete(draft)
+      }
     } finally {
-      draftsWaitingForFiles.current.delete(draft)
+      preparingSendRef.current = false
+      setPreparingSend(false)
     }
     if (inputId !== null) clearUnverified(inputId)
     const followUp =
@@ -2029,6 +2039,7 @@ export function useSessionController({
     setSubmissionDraft,
     mentionChoice,
     sendDraft,
+    preparingSend,
     sendSplitDraft,
     retryDraft,
     abandonPending,

@@ -251,6 +251,27 @@ describe('disclosures', () => {
     )
     expect(lazy.container.textContent).not.toContain('heavy')
   })
+
+  it('constrains its grid column to the parent width so long unbreakable children cannot overflow', async () => {
+    const screen = await render(
+      <div style={{ width: 240 }}>
+        <Collapse open>
+          <div style={{ display: 'flex', minWidth: 0 }}>
+            <span
+              data-testid="long"
+              style={{ display: 'inline-block', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {'/very/long/path/'.repeat(12)}file.png
+            </span>
+          </div>
+        </Collapse>
+      </div>,
+    )
+    const box = screen.container.querySelector<HTMLElement>('.ui-collapse')!
+    const long = screen.getByTestId('long').element() as HTMLElement
+    expect(box.getBoundingClientRect().width).toBeLessThanOrEqual(241)
+    expect(long.getBoundingClientRect().right).toBeLessThanOrEqual(box.getBoundingClientRect().right + 1)
+    expect(long.scrollWidth).toBeGreaterThan(long.clientWidth)
+  })
 })
 
 describe('swaps and presence', () => {

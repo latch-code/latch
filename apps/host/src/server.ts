@@ -1086,8 +1086,8 @@ export interface ServerOptions {
   cliQuota?: { home: string; fetch?: FetchLike }
   /**
    * Lets the agent settings say a newer release of a preset's own program is out (`harness-updates.ts`): asked where it
-   * was installed from, the fixed origins `registry.npmjs.org` (dist-tags), `formulae.brew.sh` (formula, cask) or `pi.dev`
-   * (pi's own installer), and Claude Code's `autoUpdatesChannel` from its settings
+   * was installed from, the fixed origins `registry.npmjs.org` (dist-tags), `formulae.brew.sh` (formula, cask), `pi.dev`
+   * (pi's own installer) or Antigravity's standalone updater manifest, and Claude Code's `autoUpdatesChannel` from its settings
    * in this home (or `CLAUDE_CONFIG_DIR`). The start script passes the person's home; left out, as in tests, nothing is
    * asked and nothing is read. `fetch` and `claudeDir` replace the outbound fetch and Claude's directory, for tests only.
    */
@@ -14815,7 +14815,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (!projectCurrent) return empty
             const report = publicCommandCatalogue.safeParse(found.catalogue)
             if (!report.success || report.data.source !== 'previous-session') return empty
-            const plugins = harness.extensionSupport?.plugins === 'command-sources' ? readHarnessPluginReport(found.plugins) : undefined
+            const plugins =
+              harness.extensionSupport?.plugins === 'command-sources' || harness.extensionSupport?.plugins === 'installed'
+                ? readHarnessPluginReport(found.plugins)
+                : undefined
             const names = plugins?.names.filter(name => redactKnownSecrets(name) === name)
             return (): HarnessExtensionReport => {
               // A report may have changed while a different Harness or its project was being read.

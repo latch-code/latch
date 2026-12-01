@@ -4,9 +4,10 @@ import { storageGet, storageSet } from './preferences.ts'
 export interface ModelPreferences {
   recent: string[]
   hidden: string[]
+  folded: string[]
 }
 const KEY = 'latch.model-preferences',
-  EMPTY: ModelPreferences = { recent: [], hidden: [] }
+  EMPTY: ModelPreferences = { recent: [], hidden: [], folded: [] }
 export const modelKey = (model: ModelRef) => `${model.providerId}\u0000${model.model}`
 export function parseModelPreferences(raw: string | null): ModelPreferences {
   try {
@@ -17,7 +18,7 @@ export function parseModelPreferences(raw: string | null): ModelPreferences {
       Array.isArray(entry)
         ? [...new Set(entry.filter((key): key is string => typeof key === 'string' && key.length > 0 && key.length <= 1024))].slice(0, max)
         : []
-    return { recent: list(item.recent, 5), hidden: list(item.hidden, 500) }
+    return { recent: list(item.recent, 5), hidden: list(item.hidden, 500), folded: list(item.folded, 256) }
   } catch {
     return EMPTY
   }
@@ -38,6 +39,10 @@ export function rememberModel(key: string) {
 export function hideModel(key: string, hidden: boolean) {
   const value = snapshot()
   write({ ...value, hidden: hidden ? [...new Set([...value.hidden, key])].slice(-500) : value.hidden.filter(item => item !== key) })
+}
+export function foldModelGroup(id: string, folded: boolean) {
+  const value = snapshot()
+  write({ ...value, folded: folded ? [...new Set([...value.folded, id])].slice(-256) : value.folded.filter(item => item !== id) })
 }
 export function useModelPreferences(): ModelPreferences {
   return useSyncExternalStore(

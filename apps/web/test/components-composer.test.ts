@@ -1033,6 +1033,42 @@ describe('composer', () => {
     expect(phone).not.toContain('composer-chips')
   })
 
+  it('clears the editor copy and holds the send slot steady while an input submission is in flight, restoring on refusal', () => {
+    const outgoing = { requestId: 'r1', prompt: 'x'.repeat(33_000), sessionId: 's' }
+    const inFlight = renderToStaticMarkup(
+      createElement(Composer, {
+        ...base,
+        draft: outgoing.prompt,
+        variant: 'session',
+        sending: true,
+        pending: outgoing,
+        outgoingInTranscript: true,
+        queueable: true,
+        steerable: true,
+        run: { id: 'run-1', cancel: 'idle', onCancel: noop },
+      }),
+    )
+    // While in flight, shownDraft is cleared (so even an oversized length warning is suppressed) and the slot stays on send.
+    expect(inFlight).not.toContain('请缩短')
+    expect(inFlight).toContain('aria-label="发送"')
+    expect(inFlight).toContain('aria-busy="true"')
+    expect(inFlight).not.toContain('aria-label="停止"')
+    expect(inFlight).not.toContain('立即发送')
+    expect(inFlight).not.toContain('排队')
+    // Once a definite refusal settles sending and clears pending, the draft is restored and ready to send again.
+    const refused = renderToStaticMarkup(
+      createElement(Composer, {
+        ...base,
+        variant: 'session',
+        sending: false,
+        pending: null,
+        error: 'Harness 未能启动，消息没有发出。',
+      }),
+    )
+    expect(refused).not.toMatch(/aria-label="发送"[^>]*aria-disabled="true"/u)
+    expect(refused).not.toContain('先写要发的内容')
+  })
+
   it('shows a device that may only watch a dashed frame with the reason instead of the input', () => {
     const html = renderToStaticMarkup(createElement(Composer, { ...base, variant: 'session', readOnly: '这台设备不能发送消息' }))
     expect(html).toContain('data-variant="read-only"')

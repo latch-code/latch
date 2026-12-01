@@ -9260,6 +9260,55 @@ describe('sessions on a model service through the gateway', () => {
     expect(await cliTree(originalHome)).toEqual(original)
   })
 
+  it.skipIf(process.platform === 'win32')(
+    'tightens a session TMPDIR whose mode a child tool widened, while still refusing symlinks and a widened tmpRoot',
+    async () => {
+      const fixture = await setup({ FAKE_ACP_CAPS: 'resume' })
+      let bridge = await fixture.open()
+      const { sessionId } = await bridge.createTask({ prompt: 'echo one', requestId: rid() })
+      expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
+      await bridge.close()
+
+      const sessionTmp = join(fixture.tmpRoot, sha256Hex(sessionId).slice(0, 16))
+      await chmod(sessionTmp, 0o755)
+
+      bridge = await fixture.open()
+      await bridge.prompt(sessionId, 'echo two', rid())
+      const resumed = await settled(bridge, sessionId)
+      expect(resumed.summary.status).toBe('idle')
+      expect(assistants(resumed).at(-1)?.text).toBe('echo: echo two')
+      expect((await stat(sessionTmp)).mode & 0o777).toBe(0o700)
+      await bridge.close()
+
+      // A symlink at the session TMPDIR path is never followed or chmodded, and its refusal is logged.
+      const external = join(fixture.root, 'external-dir')
+      await mkdir(external, { mode: 0o755 })
+      await chmod(external, 0o755)
+      await rm(sessionTmp, { recursive: true })
+      await symlink(external, sessionTmp)
+      bridge = await fixture.open()
+      await expect(bridge.prompt(sessionId, 'must not follow link', rid())).rejects.toMatchObject({
+        code: 'agent-start-failed',
+        message: expect.stringContaining('会话临时目录的属主或权限不安全'),
+      })
+      expect((await stat(external)).mode & 0o777).toBe(0o755)
+      expect(fixture.diagnostics.join('\n')).toContain('会话临时目录的属主或权限不安全')
+      await bridge.close()
+
+      // The parent tmpRoot itself is never auto-tightened.
+      await rm(sessionTmp)
+      await chmod(fixture.tmpRoot, 0o755)
+      bridge = await fixture.open()
+      await expect(bridge.prompt(sessionId, 'must not accept wide root', rid())).rejects.toMatchObject({
+        code: 'agent-start-failed',
+        message: expect.stringContaining('会话临时根目录的属主或权限不安全'),
+      })
+      expect((await stat(fixture.tmpRoot)).mode & 0o777).toBe(0o755)
+      expect(fixture.diagnostics.join('\n')).toContain('会话临时根目录的属主或权限不安全')
+      await bridge.close()
+    },
+  )
+
   it('does not ask Grok Build for its billing on a model service, where it runs in a home with no login', async () => {
     const billing = JSON.stringify({ config: { creditUsagePercent: 82 }, subscriptionTier: 'SuperGrok' })
     const { fixture, route } = await routed(

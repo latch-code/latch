@@ -45,8 +45,8 @@ it.each(cases)('$id launch settings keep their provenance in a $width $theme men
     ...(id === 'cursor' ? { FAKE_CURSOR_STARTUP: '1' } : {}),
   }
   const command = join(bin, preset.command)
-  // agy's version probe expects plain semver.
-  const probes = id === 'antigravity' ? ['if [ "$1" = --version ]; then echo 1.5.17; exit 0; fi'] : []
+  // agy's version probe expects plain semver; its quota command runs alongside the session.
+  const probes = id === 'antigravity' ? ['if [ "$1" = --version ]; then echo 1.5.17; exit 0; fi', 'if [ "$1" = -p ]; then exit 0; fi'] : []
   await writeFile(
     command,
     [

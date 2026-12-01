@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,7 +14,15 @@ import {
   writeFakeHistory,
   type FakeHistorySession,
 } from '@latch-code/testkit'
-import { createAcpAgentPlugin, forgetCommandLookups, setCommandSearch, type AcpAgentOptions, type AgentRecord } from '../src/index.ts'
+import {
+  createAcpAgentPlugin,
+  forgetCommandLookups,
+  resolveCommand,
+  setCommandSearch,
+  setLoginPrograms,
+  type AcpAgentOptions,
+  type AgentRecord,
+} from '../src/index.ts'
 import { adoptedMessages, CAPTURE_MESSAGES } from '../src/history.ts'
 import { sessionList } from '../src/protocol.ts'
 
@@ -30,6 +38,7 @@ const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
   setCommandSearch(undefined)
+  setLoginPrograms(undefined)
   forgetCommandLookups()
 })
 
@@ -661,6 +670,85 @@ describe('bringing in an earlier OpenCode session', () => {
     await vi.waitFor(async () => expect(received(await test.log(), '_x.ai/session/delete').length).toBeGreaterThan(0))
     await bridge.close()
     expect(received(await test.log(), '_x.ai/session/delete').map(entry => entry.params?.sessionId)).toEqual([fresh])
+  })
+
+  it('lists and loads Antigravity 1.5.20+ sessions, cleans empty catalogue and removed UUID sessions via `agy conversations clean --yes`, and keeps imported originals unless asked', async () => {
+    const agyEnv = {
+      FAKE_ACP_CONFIG: 'options',
+      FAKE_ACP_MODES: 'default,accept-edits,auto,plan',
+      FAKE_ACP_INITIAL_MODE: 'default',
+      FAKE_ACP_CAPS: 'list,load,resume,close,dirs',
+      FAKE_ACP_DSH_LOG: '1',
+    }
+    const AS_AGY: Partial<AgentRecord> = { presetId: 'antigravity', id: 'antigravity', name: 'Antigravity' }
+    const older = await fixture({ ...agyEnv, FAKE_ACP_VERSION: '1.5.19' }, AS_AGY)
+    expect(older.driver.historyImport).toBe(true)
+    expect(older.driver.historyDelete).toBe(true)
+    await expect((await older.open()).listExternalSessions!()).rejects.toMatchObject({ status: 409, code: 'history-not-supported' })
+    expect(received(await older.log(), 'session/list')).toEqual([])
+
+    const importedUuid = '550e8400-e29b-41d4-a716-446655440000'
+    const test = await fixture({ ...agyEnv, FAKE_ACP_VERSION: '1.5.20' }, AS_AGY, ({ main }) => [
+      { sessionId: importedUuid, cwd: main, title: 'Desktop CLI session', updates: fakeConversation() },
+    ])
+    const bin = join(test.main, '..', 'agy-bin')
+    const cleaned = join(test.main, '..', 'agy-cleaned')
+    await mkdir(bin, { recursive: true })
+    await writeFile(
+      join(bin, 'agy'),
+      [
+        '#!/bin/sh',
+        'if [ "$1" = --version ]; then echo 1.5.20; exit 0; fi',
+        'if [ "$1" = -p ]; then exit 1; fi',
+        `if [ "$1" = conversations ]; then printf '%s|%s\\n' "$*" "$AGY_CLI_DISABLE_AUTO_UPDATE" >> '${cleaned}'; exit 0; fi`,
+        'exit 1',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    setCommandSearch(() => [bin])
+    setLoginPrograms(resolveCommand)
+
+    const bridge = await test.open()
+    await bridge.readCatalogue!({ auto: false })
+    const readClean = (await readFile(cleaned, 'utf8')).trim().split('\n')
+    expect(readClean).toHaveLength(1)
+    expect(readClean[0]).toMatch(/^conversations clean --yes [0-9a-f-]{36}\|true$/u)
+
+    expect((await bridge.listExternalSessions!()).sessions.map(row => row.agentSessionId)).toContain(importedUuid)
+    const load = await bridge.loadExternalSession!(test.place(importedUuid))
+    expect(load.useUnknown).toBe(true)
+
+    // Non-UUID session IDs are never passed to `agy conversations clean` (which matches prefixes).
+    const prefixLoad = await bridge.loadExternalSession!(test.place('ext-main'))
+    const prefixTask = newId()
+    await bridge.adoptExternalSession!({ ...test.place('ext-main'), sessionId: prefixTask, loadId: prefixLoad.loadId, title: 'Prefix' })
+    await bridge.remove!(prefixTask, { original: true })
+
+    // Default removal deletes only sessions Latch opened (`freshContext`), keeping the imported original.
+    const keptTask = newId()
+    await bridge.adoptExternalSession!({ ...test.place(importedUuid), sessionId: keptTask, loadId: load.loadId, title: 'Kept' })
+    await bridge.prompt(keptTask, 'echo fresh', `request-${randomUUID()}`, { freshContext: true })
+    await settled(bridge, keptTask)
+    const freshUuid = (
+      JSON.parse(await readFile(join(test.dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: { acpSessionId: string } }> }
+    ).tasks[keptTask]!.acp.acpSessionId
+    await bridge.remove!(keptTask)
+    await vi.waitFor(async () => expect(await readFile(cleaned, 'utf8')).toContain(`conversations clean --yes ${freshUuid}|true`))
+    expect(await readFile(cleaned, 'utf8')).not.toContain(importedUuid)
+
+    // Opt-in `original: true` deletes the imported UUID too.
+    const loadAgain = await bridge.loadExternalSession!(test.place(importedUuid))
+    const deletedTask = newId()
+    await bridge.adoptExternalSession!({
+      ...test.place(importedUuid),
+      sessionId: deletedTask,
+      loadId: loadAgain.loadId,
+      title: 'Delete original',
+    })
+    await bridge.remove!(deletedTask, { original: true })
+    await vi.waitFor(async () => expect(await readFile(cleaned, 'utf8')).toContain(`conversations clean --yes ${importedUuid}|true`))
+    expect(await readFile(cleaned, 'utf8')).not.toContain('ext-main')
   })
 
   it('takes a refusal that names a lock or a session in use as held elsewhere, and does not retry', async () => {

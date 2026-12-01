@@ -81,7 +81,7 @@ describe('browser storage keys from before the rename', () => {
     vi.stubGlobal('localStorage', local)
     vi.stubGlobal('sessionStorage', session)
     expect(parsePreferences(storageGet('latch.preferences'))).toMatchObject({ theme: 'dark', sendKey: 'mod-enter' })
-    expect(parseModelPreferences(storageGet('latch.model-preferences'))).toEqual({ recent: ['p\u0000m'], hidden: [] })
+    expect(parseModelPreferences(storageGet('latch.model-preferences'))).toEqual({ recent: ['p\u0000m'], hidden: [], folded: [] })
     expect(readSeen(`latch.seen.${ORIGIN}.dev_1`)).toMatchObject({ baseline: '2026-10-01T00:00:00.000Z', seen: { s1: 'a' } })
     expect(readChoice('dev_1')).toEqual({ mode: 'chat', harnessId: 'codex' })
     expect(readStorage('sessionStorage', `latch.selected.${ORIGIN}.dev_1`)).toBe('task_1')

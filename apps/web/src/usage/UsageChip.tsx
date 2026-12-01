@@ -113,11 +113,14 @@ function LimitChip({
   )
 }
 
-/** A window's line in the mark's tooltip: 「每周 已用 68%」, then 「5 天 23 小时后重置」. */
-const tipLine = (view: LimitView) => ({ words: `${view.name} ${usedWords(view)}`, reset: view.reset })
+/** A window's line in the mark's tooltip: 「每周 已用 68%」（带模型分组时前置分组名）, then 「5 天 23 小时后重置」. */
+const tipLine = (view: LimitView) => ({
+  words: view.group ? `${view.group} · ${view.name} ${usedWords(view)}` : `${view.name} ${usedWords(view)}`,
+  reset: view.reset,
+})
 
 /** A Harness on its own login: what its own program last said about its subscription; nothing when it said nothing. */
-export function HarnessLimitChip({ harness }: { harness: HarnessInfo }) {
+export function HarnessLimitChip({ harness, model }: { harness: HarnessInfo; model?: string | undefined }) {
   useLocale()
   const now = useTicker(harness.quota ? 'minute' : false)
   // Choosing a Harness is looking at it: its limits are asked for when missing or old.
@@ -125,7 +128,7 @@ export function HarnessLimitChip({ harness }: { harness: HarnessInfo }) {
   useEffect(() => {
     if (reports) void refreshLimits([harness.id])
   }, [reports, harness.id])
-  const limits = harnessLimits(harness.quota, now)
+  const limits = harnessLimits(harness.quota, now, model)
   // A balance alone is not a limit: the composer says something only once the account cannot be used.
   if (!limits || (!limits.tightest && !limits.account)) return null
   const parts = markParts(limits)

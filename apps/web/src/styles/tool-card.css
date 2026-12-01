@@ -97,6 +97,7 @@
  * column allows. */
 .tool-card-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-6);
   min-width: 0;
   padding: var(--sp-4) 0 var(--sp-8) var(--sp-24);
@@ -221,6 +222,7 @@
  * until the reader scrolls up inside it. Settled, a long one shows a dozen lines until 展开全部. */
 .tool-output-box {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 .tool-output-scroll {
@@ -292,7 +294,9 @@
 }
 .argument-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-6);
+  min-width: 0;
 }
 .argument-list > div {
   display: grid;
@@ -340,6 +344,7 @@
  */
 .command-evidence {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-6);
   min-width: 0;
   padding: var(--sp-8) var(--sp-12) var(--sp-4);
