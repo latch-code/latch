@@ -1807,6 +1807,23 @@ export class OpencodeWire implements AgentWire {
           content: { type: 'text', text: str(data.delta) ?? '' },
         })
         return
+      case 'todo.updated': {
+        if (child || !Array.isArray(data.todos)) return
+        const entries = data.todos.flatMap(item => {
+          if (!isRecord(item)) return []
+          const content = str(item.content)?.trim() ?? str(item.title)?.trim() ?? ''
+          if (!content) return []
+          return [
+            {
+              content: clip(content, 2000),
+              status: str(item.status) ?? 'pending',
+              ...(typeof item.priority === 'string' ? { priority: item.priority } : {}),
+            },
+          ]
+        })
+        send({ sessionUpdate: 'plan', entries })
+        return
+      }
       case 'session.tool.input.started': {
         const started = { sessionID, id: str(data.id) ?? '', name: str(data.name) ?? 'tool', input: {}, metadata: {} }
         turn.tools.set(key, started)

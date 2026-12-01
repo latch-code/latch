@@ -36,7 +36,7 @@ import {
 } from './skills-server.ts'
 import { browserServer } from './browser-server.ts'
 import { mcpBridgeServer } from './mcp-bridge.ts'
-import type { AttachmentRef, ModelCapabilities, QuestionResult } from '@latch-code/protocol'
+import type { AttachmentRef, ModelCapabilities, PlanEntry, QuestionResult } from '@latch-code/protocol'
 import {
   CURSOR_DECLINE_REPLY,
   CURSOR_QUESTION_METHOD,
@@ -181,6 +181,7 @@ import {
   modelName,
   thinkingName,
   planEntries,
+  toolPlanEntries,
   pretty,
   mayHaveRun,
   settleAskedTool,
@@ -7383,6 +7384,7 @@ export class AgentRuntime implements Bridge {
         prompt.turn = {
           ...run.clock.turn(),
           ...(prompt.turn?.contextWindow ? { contextWindow: prompt.turn.contextWindow } : {}),
+          ...(prompt.turn?.plan ? { plan: prompt.turn.plan } : {}),
           ...('requests' in routed ? { routed } : {}),
           ...(run.tokens?.turn ? { usage: run.tokens.turn } : {}),
           ...(run.tokens?.stream ? { stream: run.tokens.stream } : {}),
@@ -9576,7 +9578,7 @@ export class AgentRuntime implements Bridge {
       case 'plan': {
         const parsed = planUpdate.safeParse(update)
         if (!parsed.success) return
-        task.plan = planEntries(parsed.data.entries)
+        this.recordPlan(task, run, planEntries(parsed.data.entries))
         if (run) run.lastOutputAt = this.clock()
         break
       }
@@ -10032,11 +10034,29 @@ export class AgentRuntime implements Bridge {
     return true
   }
 
+  private recordPlan(task: AcpTask, run: Run | undefined, entries: PlanEntry[]): void {
+    if (entries.length) task.plan = entries
+    else delete task.plan
+    const prompt = run?.userMessageId
+      ? task.messages.findLast(message => message.id === run.userMessageId)
+      : task.messages.findLast(message => message.role === 'user' && !message.steered)
+    if (!prompt) return
+    if (entries.length) prompt.turn = { ...prompt.turn, plan: structuredClone(entries) }
+    else if (prompt.turn?.plan) {
+      const { plan: _removed, ...rest } = prompt.turn
+      prompt.turn = Object.keys(rest).length ? rest : undefined
+    }
+  }
+
   private applyTool(task: AcpTask, run: Run | undefined, fields: ToolFields, created: boolean, denial?: ToolDenial): void {
     if (created && run?.segment) this.settleSegment(run, task, 'completed')
     const state = this.toolState(task, fields.toolCallId)
     mergeTool(state, fields, this.now())
     this.judge(task, state, fields.toolCallId, denial)
+    if (!state.blocked && state.status !== 'failed' && state.awaiting === 0) {
+      const plan = toolPlanEntries(state.name, state.rawInput)
+      if (plan !== undefined) this.recordPlan(task, run, plan)
+    }
     this.upsert(task, toolMessage(state))
     if ((task.acp.proposals || task.acp.workProposals) && (state.status === 'completed' || state.status === 'failed')) {
       this.collectProposals(task.summary.id)

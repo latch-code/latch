@@ -41,6 +41,8 @@ import type {
   Message,
   MessageOrigin,
   ModelRef,
+  PlanEntry,
+  PlanStepStatus,
   AgentExecutionContext,
   RiskLevel,
   RequestContextStep,
@@ -990,6 +992,7 @@ class HarnessRuntime implements Bridge {
       ...(run?.activity ? { activity: run.activity } : {}),
       ...(run ? run.clock.live() : {}),
       ...(run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
+      ...(task.plan?.length ? { plan: task.plan } : {}),
       ...(run && this.steerable(run) ? { steer: true as const } : {}),
       clearContext: true,
       ...this.permissionDetail(task),
@@ -1355,6 +1358,7 @@ class HarnessRuntime implements Bridge {
         if (fresh) {
           delete task.requestContext
           delete task.leadContext
+          delete task.plan
           task.contextResetPending = true
           task.history = []
           // What the model read before is gone from its context, so its later proposals are not marked for it.
@@ -2107,8 +2111,21 @@ class HarnessRuntime implements Bridge {
     }
     // A completed result remains true even if cancellation raced its completion.
     const images = await this.toolImages(run, call, result)
+    const plan = risk === 'R0' ? readBuiltinPlanEntries(call) : undefined
     this.output(run)
-    await this.change(run.sessionId, task =>
+    await this.change(run.sessionId, task => {
+      if (plan !== undefined) {
+        if (plan.length) task.plan = plan
+        else delete task.plan
+        const prompt = task.messages.find(message => message.id === run.userMessageId)
+        if (prompt) {
+          if (plan.length) prompt.turn = { ...prompt.turn, plan: structuredClone(plan) }
+          else if (prompt.turn?.plan) {
+            const { plan: _removed, ...rest } = prompt.turn
+            prompt.turn = rest
+          }
+        }
+      }
       recordResult(
         task,
         call,
@@ -2119,8 +2136,8 @@ class HarnessRuntime implements Bridge {
         false,
         images,
         typeof result.textWithoutFiles === 'string' ? result.textWithoutFiles : undefined,
-      ),
-    )
+      )
+    })
     await tool.resultCommitted?.({ sessionId: run.sessionId, callId: call.id, state: 'completed' })
   }
 
@@ -2509,7 +2526,12 @@ class HarnessRuntime implements Bridge {
             })
           const prompt = task.messages.find(message => message.id === run.userMessageId)
           if (prompt) {
-            prompt.turn = { ...run.clock.turn(), ...(run.routed ? { routed: run.routed } : {}), ...(run.spend ? { spend: run.spend } : {}) }
+            prompt.turn = {
+              ...(prompt.turn?.plan ? { plan: prompt.turn.plan } : {}),
+              ...run.clock.turn(),
+              ...(run.routed ? { routed: run.routed } : {}),
+              ...(run.spend ? { spend: run.spend } : {}),
+            }
             this.reportTurn(task, run, prompt)
           }
           const result = this.fileTracking.capture(run.id)
@@ -2995,4 +3017,42 @@ function proposeScheduleTool(run: Run, propose: NonNullable<RuntimeOptions['prop
       return { text: 'Proposed. The user opens it and decides whether to save it; nothing is scheduled yet.' }
     },
   }
+}
+
+const BUILTIN_PLAN_STATUSES: ReadonlyMap<string, PlanStepStatus> = new Map<string, PlanStepStatus>([
+  ['pending', 'pending'],
+  ['in_progress', 'in_progress'],
+  ['completed', 'completed'],
+  ['done', 'completed'],
+  ['skipped', 'skipped'],
+  ['cancelled', 'skipped'],
+  ['canceled', 'skipped'],
+  ['failed', 'failed'],
+])
+const BUILTIN_PLAN_PRIORITIES: ReadonlySet<string> = new Set(['high', 'medium', 'low'])
+
+function readBuiltinPlanEntries(call: ToolCall): PlanEntry[] | undefined {
+  if (call.name !== 'update_plan' && call.name !== 'agent-plan:update_plan') return undefined
+  const steps = call.arguments.steps
+  if (!Array.isArray(steps)) return undefined
+  const entries: PlanEntry[] = []
+  for (const item of steps.slice(0, 200)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const raw = item as Record<string, unknown>
+    const title = typeof raw.title === 'string' ? raw.title.trim() : typeof raw.content === 'string' ? raw.content.trim() : ''
+    if (!title) continue
+    const status = typeof raw.status === 'string' ? (BUILTIN_PLAN_STATUSES.get(raw.status) ?? 'pending') : 'pending'
+    const priority =
+      typeof raw.priority === 'string' && BUILTIN_PLAN_PRIORITIES.has(raw.priority)
+        ? (raw.priority as NonNullable<PlanEntry['priority']>)
+        : undefined
+    const note = typeof raw.note === 'string' && raw.note.trim() ? raw.note.trim().slice(0, 500) : undefined
+    entries.push({
+      content: title.slice(0, 4000),
+      status,
+      ...(priority ? { priority } : {}),
+      ...(note ? { note } : {}),
+    })
+  }
+  return entries
 }

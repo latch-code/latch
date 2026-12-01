@@ -75,6 +75,7 @@ import {
 } from './conversation-references.ts'
 import { PromptQueues, queueUploads, type QueueActor } from './prompt-queues.ts'
 import { Questions } from './questions.ts'
+import { createPlanPlugin } from './plugins/tools/plan/index.ts'
 import { createQuestionsPlugin } from './plugins/tools/questions/index.ts'
 import { forkSeed, relaySeed } from './forks.ts'
 import { createFileTrackingService } from './files/output-tracker.ts'
@@ -2661,6 +2662,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => questions.close())
     registry.register(createQuestionsPlugin(questions), { managed: 'core', revision: executionBuildRevision('user-questions') })
     await registry.enable('user-questions')
+    registry.register(createPlanPlugin(), { managed: 'core', revision: executionBuildRevision('agent-plan') })
+    await registry.enable('agent-plan')
     // The built-in harness's browser tools reach the desktop app's tabs on this Mac through the broker.
     const browserBroker = new BrowserBroker({
       async auditCall(detail) {

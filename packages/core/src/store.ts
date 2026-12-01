@@ -14,6 +14,7 @@ import {
   type AttachmentRef,
   type Approval,
   type Message,
+  type PlanEntry,
   type DriverTaskSummary,
   type RequestContext,
   type RequestContextStep,
@@ -31,6 +32,7 @@ export interface StoredTask {
   summary: DriverTaskSummary
   messages: Message[]
   history: StoredHistory[]
+  plan?: PlanEntry[]
   requestContext?: RequestContext
   contextSteps?: RequestContextStep[]
   /** Crash marker. It becomes a public observation only after dispatch, or when recovery finds the outcome unknown. */
@@ -136,10 +138,17 @@ const contextStep = requestContext.extend({
   durationMs: count.optional(),
   freshContext: z.literal(true).optional(),
 })
+const planEntrySchema = z.object({
+  content: z.string().max(4000),
+  status: z.enum(['pending', 'in_progress', 'completed', 'skipped', 'failed']),
+  priority: z.enum(['high', 'medium', 'low']).optional(),
+  note: z.string().max(1000).optional(),
+})
 const turnSchema = z.object({
   endedAt: z.string().optional(),
   activeMs: z.number().nonnegative().optional(),
   waitMs: z.number().nonnegative().optional(),
+  plan: z.array(planEntrySchema).max(200).optional(),
   // Only the steps a 「出错时改用」 service answered: its ID and model, never content.
   routed: z
     .object({
@@ -277,6 +286,7 @@ const stateSchema = z.object({
       }),
       messages: z.array(messageSchema),
       history: z.array(historySchema),
+      plan: z.array(planEntrySchema).max(200).optional(),
       skillContext: z.string().optional(),
       requestContext: requestContext.optional(),
       contextSteps: z.array(contextStep).max(CONTEXT_STEP_LIMIT).optional(),

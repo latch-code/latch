@@ -14,6 +14,7 @@ import { returnOf } from '../teams/model.ts'
 import {
   deliveryWords,
   foldWords,
+  planStepActivity,
   quietGroupWords,
   rowKind,
   isBlocked,
@@ -486,14 +487,14 @@ const TurnView = memo(function TurnView({
   onChangesError,
   contextToolMessageId,
 }: TurnViewProps) {
-  useLocale()
+  const locale = useLocale()
   const [tapped, setTapped] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [foldChoice, setFoldChoice] = useState<boolean | null>(null)
   // 工作过程, this device's choice: what always shows (approvals, failures, unknown results) is never among what it hides.
   const workDisplay = usePreferences().workDisplay
   const level = contextToolMessageId && workDisplay === 'failures' ? 'folded' : workDisplay
-  const blocks = useMemo(() => turnBlocks(turn, level), [turn, level])
+  const blocks = useMemo(() => turnBlocks(turn, level, contextToolMessageId), [turn, level, contextToolMessageId])
   // What the turn's generated pictures measure, so the reply's 「下载原图」 to the same file is not shown again.
   const pictured = useMemo(
     () =>
@@ -520,7 +521,9 @@ const TurnView = memo(function TurnView({
   )
   const outputs = recorded && !recorded.outputsPending ? recorded : undefined
   const hasOutputs = !!(recorded?.outputs?.length || recorded?.outputsTruncated || recorded?.outputsUnavailable)
-  const hasReply = turn.replies.length > 0 || trailingLive || hasOutputs
+  const hasReply = turn.replies.length > 0 || trailingLive || hasOutputs || Boolean(plan?.length)
+  const planActive = trailingLive && !rowContext.frozen
+  const planActivity = useMemo(() => planStepActivity(turn, planActive), [turn, planActive, locale])
   // The reply's author line and first block fade in when the page saw them appear, not after a load or a switch.
   const replyBefore = useLivePrevious(hasReply)
   const replyArrived = hasReply && (arrived || replyBefore === false)
@@ -603,7 +606,6 @@ const TurnView = memo(function TurnView({
               <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
             </button>
           )}
-          {plan && plan.length > 0 && <PlanRow plan={plan} active={trailingLive} />}
           {/* The turn's pictures share one viewer, stepping from one to the next. */}
           <PictureGroup>
             {blocks.map(block => {
@@ -669,6 +671,9 @@ const TurnView = memo(function TurnView({
               )
             })}
           </PictureGroup>
+          {plan && plan.length > 0 && (
+            <PlanRow plan={plan} active={planActive} defaultOpen={trailingLive || latest} activity={planActivity} />
+          )}
           {thinking && <ThinkingLine live={thinking} person={speaker !== undefined} />}
           {!trailingLive && (
             <TurnCards
@@ -968,6 +973,7 @@ export function Transcript(props: TranscriptProps) {
     ...(frozenAt !== undefined ? { frozenAt } : {}),
     ...(onReveal ? { onView: onReveal } : {}),
   }
+  const hasTurnPlan = projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0)
   const renderTurn = (turn: Turn, index: number, latest: boolean) => {
     // A resumed run is announced before its prompt is recorded. Its predecessor keeps its settled reply and footer.
     const runId = detail.summary.runId ?? detail.summary.live?.runId
@@ -1002,6 +1008,11 @@ export function Transcript(props: TranscriptProps) {
     const hasChangeRecord = changes?.enabled === true && record !== undefined
     const teamReturn = turn.user && !speaker ? returnOf(turn.user, teams) : false
     const insert = inserts?.get(turn.key)
+    const turnPlan = turn.user?.turn?.plan?.length
+      ? turn.user.turn.plan
+      : latest && !hasTurnPlan && detail.plan?.length
+        ? detail.plan
+        : undefined
     return (
       <Fragment key={turn.key}>
         <TurnView
@@ -1041,7 +1052,7 @@ export function Transcript(props: TranscriptProps) {
           {...(trailingLive ? { status: statusProps } : {})}
           {...(delivery ? { delivery } : {})}
           {...(latest ? { summary: detail.summary } : {})}
-          {...(latest && detail.plan?.length ? { plan: detail.plan } : {})}
+          {...(turnPlan ? { plan: turnPlan } : {})}
           retry={resend}
           reportedContext={latest ? detail.usageReport?.contextUsed : undefined}
           onForkFrom={!trailingLive && onFork ? forkFrom : undefined}

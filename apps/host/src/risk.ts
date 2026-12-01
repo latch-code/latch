@@ -56,6 +56,7 @@ export const R0_TOOLS: readonly string[] = [
   'workspace-files:list_files',
   'workspace-files:read_file',
   'user-questions:ask_user',
+  'agent-plan:update_plan',
 ]
 /**
  * The Host's own tool that reads a conversation the person referenced in this turn's message. No plugin owns it; the

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import type { ToolDefinition } from '@latch-code/sdk'
+import { createPlanPlugin } from '../src/plugins/tools/plan/index.ts'
 import { DEMO_TOOLS, R0_TOOLS, classifyStandardCall, type CallFolder, type StandardCallInput } from '../src/risk.ts'
 
 const PRIMARY: CallFolder = { id: 'app', root: '/Users/me/projects/app', codeRoot: false }
@@ -24,12 +26,53 @@ describe('classifyStandardCall', () => {
       'workspace-files:list_files',
       'workspace-files:read_file',
       'user-questions:ask_user',
+      'agent-plan:update_plan',
     ])
     expect(classifyStandardCall(call('workspace-files', 'list_folders'))).toEqual({ risk: 'R0' })
     expect(classifyStandardCall(call('workspace-files', 'list_files', { path: '.' }))).toEqual({ risk: 'R0' })
     expect(classifyStandardCall(call('workspace-files', 'read_file', { path: '.git/config' }))).toEqual({ risk: 'R0' })
     expect(classifyStandardCall(call('user-questions', 'ask_user'))).toEqual({ risk: 'R0' })
+    expect(classifyStandardCall(call('agent-plan', 'update_plan', { steps: [] }))).toEqual({ risk: 'R0' })
     expect(classifyStandardCall(call('third-party', 'ask_user'))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+    expect(classifyStandardCall(call('third-party', 'update_plan'))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+  })
+
+  it('validates update_plan steps strictly in the built-in plan plugin', async () => {
+    let registered: ToolDefinition | undefined
+    await createPlanPlugin().activate({
+      registerTool(tool: ToolDefinition) {
+        registered = tool
+      },
+      registerProvider() {},
+      registerHarness() {},
+      registerSkill() {},
+      registerPanel() {},
+      registerTransport() {},
+    } as never)
+    expect(registered?.name).toBe('update_plan')
+    const ctx = {
+      sessionId: 's1',
+      callId: 'c1',
+      workspaceRoot: '/Users/me/projects/app',
+      workspaceFolders: [],
+      signal: new AbortController().signal,
+      waitForUser: () => () => {},
+    }
+    await expect(
+      registered!.execute(
+        {
+          steps: [
+            { title: 'Inspect protocol', status: 'completed', priority: 'high' },
+            { title: 'Render inline card', status: 'in_progress', note: 'Checking mobile viewport' },
+            { title: 'Skip legacy path', status: 'skipped' },
+          ],
+        },
+        ctx,
+      ),
+    ).resolves.toEqual({ text: 'OK' })
+    await expect(registered!.execute({ steps: [{ title: '', status: 'pending' }] }, ctx)).rejects.toThrow(/title/u)
+    await expect(registered!.execute({ steps: [{ title: 'Step', status: 'unknown' }] }, ctx)).rejects.toThrow(/status/u)
+    await expect(registered!.execute({ steps: [{ title: 'Step', status: 'pending', extra: true }] }, ctx)).rejects.toThrow(/unknown field/u)
   })
 
   it.each([

@@ -10,6 +10,7 @@ const TITLES: Readonly<Record<string, readonly [recorded: string, en: string]>> 
   read_file: ['读取文件', 'Read file'],
   write_file: ['写入文件', 'Write file'],
   ask_user: ['向你提问', 'Ask you'],
+  update_plan: ['更新任务清单', 'Update checklist'],
   write_report: ['写入报告', 'Write report'],
   long_task: ['运行长任务', 'Run long task'],
   read_conversation_reference: ['读取引用的会话', 'Read referenced conversation'],

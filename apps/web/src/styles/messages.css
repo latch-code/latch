@@ -722,7 +722,7 @@
     transform var(--m-panel) var(--e-panel),
     opacity var(--m-micro) var(--e-micro);
 }
-:is(.process-row, .tool-card-header, .work-fold)[aria-expanded='true'] > .process-chevron {
+:is(.process-row, .tool-card-header, .work-fold, .plan-card-head)[aria-expanded='true'] > .process-chevron {
   transform: rotate(90deg);
 }
 /* A tool row is read, not operated: its chevron waits for the pointer or the focus, unless the row is open. */
@@ -928,11 +928,73 @@
   padding: var(--sp-2) 0 var(--sp-2) var(--sp-16);
   box-shadow: inset 1px 0 0 var(--line);
 }
-.plan-row-body {
+/* The agent's inline checklist card inside a turn: open while active or on the latest turn, foldable on earlier turns. */
+.plan-card {
+  overflow: hidden;
+  min-width: 0;
+  margin-top: var(--sp-8);
+  border-radius: var(--r-12);
+  background: var(--canvas);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.plan-card-head {
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-2) 0 var(--sp-4) 24px;
+  align-items: center;
+  gap: var(--sp-8);
+  width: 100%;
+  min-height: 36px;
+  padding: var(--sp-6) var(--sp-12);
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro);
+}
+.plan-card-head:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+.plan-card-head:active {
+  background: var(--press);
+}
+.plan-card-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (max-width: 767.98px) {
+  .plan-card-head {
+    min-height: var(--touch);
+  }
+}
+.plan-card-glyph {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.plan-card-title {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.plan-card-count {
+  margin-right: auto;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+  line-height: var(--lh-mono);
+  font-variant-numeric: tabular-nums;
+}
+.plan-card-head > .process-chevron {
+  margin-left: var(--sp-8);
+}
+.plan-card-body {
+  padding: var(--sp-4) var(--sp-12) var(--sp-10);
+  border-top: 1px solid var(--line);
 }
 
 /* 「已工作 2 分 13 秒 ›」: the turn's work on one line, over a hairline. Prose stays where it is whether it is open or not. */

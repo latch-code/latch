@@ -524,10 +524,13 @@
 }
 
 /* The plan's steps. Nearer to now reads stronger: the step in progress is in ink at 500, steps to come are secondary ink,
- * done steps the faintest. No progress bar. */
+ * done and skipped steps the faintest. No progress bar. */
 .plan-list {
   list-style: none;
   display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
 }
 .plan-entry {
   display: flex;
@@ -550,12 +553,38 @@
   flex-shrink: 0;
   color: var(--muted);
 }
+.plan-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  flex: 1;
+}
+.plan-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-4) var(--sp-8);
+  min-width: 0;
+}
+.plan-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plan-step-meta {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
 .plan-in_progress {
   color: var(--ink);
   font-weight: 500;
 }
 .plan-in_progress .plan-icon {
   color: var(--ink);
+}
+.plan-in_progress .plan-step-meta {
+  font-weight: 400;
 }
 .plan-list.is-settled .plan-in_progress {
   color: var(--ink-2);
@@ -566,6 +595,20 @@
 }
 .plan-completed .plan-text {
   color: var(--muted);
+}
+.plan-skipped .plan-icon,
+.plan-skipped .plan-text {
+  color: var(--faint);
+}
+.plan-failed .plan-icon,
+.plan-failed-word {
+  color: var(--red);
+}
+.plan-failed-word {
+  flex-shrink: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
 }
 
 /*

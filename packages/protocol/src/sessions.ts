@@ -81,6 +81,8 @@ export interface TurnStats {
    * own times: the turn's speed. Absent when the Harness reports no such times.
    */
   stream?: { outputTokens: number; ms: number }
+  /** Latest checklist or plan reported during this turn, updated while it runs and retained once settled. */
+  plan?: PlanEntry[]
 }
 
 /**
@@ -769,10 +771,14 @@ export interface Approval {
   plan?: string
 }
 
+export type PlanStepStatus = 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed'
+
 export interface PlanEntry {
   content: string
-  status: 'pending' | 'in_progress' | 'completed'
+  status: PlanStepStatus
   priority?: 'high' | 'medium' | 'low'
+  /** Optional short status or progress note reported for this step. */
+  note?: string
 }
 
 /** A per-session option that the harness exposes, such as an agent's model or mode. */

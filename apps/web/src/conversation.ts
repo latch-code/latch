@@ -95,6 +95,9 @@ const COPY = defineCopy(
     signedIn: '已登录',
     signIn: (harness: string) => `${harness} 还没登录 · 登录后重试`,
     turnEnded: (harness: string, uncertain: string) => `${harness} 结束了这一轮${uncertain}`,
+    subagentsWorking: (count: number) => `${count} 个子 Agent 运行中`,
+    subagentsWaiting: (count: number) => `${count} 个子 Agent 等你处理`,
+    subagentsMixed: (running: number, waiting: number) => `${running} 个子 Agent 运行中 · ${waiting} 个等你处理`,
   },
   {
     times: (note: string, count: number) => `${note} · ${count} times`,
@@ -173,6 +176,10 @@ const COPY = defineCopy(
     signedIn: 'Signed in',
     signIn: (harness: string) => `${harness} isn’t signed in · Sign in and retry`,
     turnEnded: (harness: string, uncertain: string) => `${harness} ended this turn${uncertain}`,
+    subagentsWorking: (count: number) => plural(count, { one: '{n} subagent working', other: '{n} subagents working' }),
+    subagentsWaiting: (count: number) => plural(count, { one: '{n} subagent waiting', other: '{n} subagents waiting' }),
+    subagentsMixed: (running: number, waiting: number) =>
+      `${plural(running, { one: '{n} subagent working', other: '{n} subagents working' })} · ${waiting} waiting`,
   },
 )
 
@@ -1100,13 +1107,64 @@ function joinQuiet(items: WorkItem[]): WorkItem[] {
   return out
 }
 
+const CHECKLIST_TOOL_NAMES = new Set([
+  'update_plan',
+  'agent-plan:update_plan',
+  'update_steps',
+  'todo_write',
+  'write_todos',
+  'todowrite',
+  'TodoWrite',
+])
+
+/**
+ * A checklist-only tool call whose state is already represented by the turn's plan card. Failed, blocked, judged or
+ * approval-bearing calls still render as ordinary tool rows so no error, ask or verdict is hidden.
+ */
+export function isChecklistRow(message: Message): boolean {
+  return (
+    message.role === 'tool'
+    && !message.subagent
+    && message.state !== 'failed'
+    && message.state !== 'awaiting-approval'
+    && !message.tool?.decision
+    && !message.tool?.blocked
+    && !message.tool?.judged
+    && message.toolName !== undefined
+    && CHECKLIST_TOOL_NAMES.has(message.toolName)
+  )
+}
+
+/**
+ * Live activity summary shown beneath the active (`in_progress`) step of a running turn's checklist: derived strictly
+ * from Host-reported subagent states or the currently running tool row.
+ */
+export function planStepActivity(turn: Turn, active: boolean): string | undefined {
+  if (!active) return undefined
+  let runningSubagents = 0
+  let waitingSubagents = 0
+  for (const message of turn.replies) {
+    const status = message.subagent?.status
+    if (status === 'running') runningSubagents++
+    else if (status === 'waiting') waitingSubagents++
+  }
+  if (runningSubagents > 0 && waitingSubagents > 0) return COPY.subagentsMixed(runningSubagents, waitingSubagents)
+  if (waitingSubagents > 0) return COPY.subagentsWaiting(waitingSubagents)
+  if (runningSubagents > 0) return COPY.subagentsWorking(runningSubagents)
+  const runningTool = turn.replies.findLast(
+    message => message.role === 'tool' && !message.subagent && !isChecklistRow(message) && message.state === 'running',
+  )
+  if (runningTool) return toolHeading(runningTool.tool, runningTool.toolName)
+  return undefined
+}
+
 /**
  * The turn's blocks. Three or more consecutive finished quiet steps are one row, 「读取 4 个文件」, in a running turn as
  * in a settled one: the step still running stays below it and joins it once it finishes. The group is keyed by its
  * first step, so it keeps its place and whether it is open while it grows. `level` then leaves every row, only the rows
  * that always show (`alwaysShown`), or those with the rest folded between them; a block it leaves nothing of is gone.
  */
-export function turnBlocks(turn: Turn, level: WorkLevel = 'all'): TurnBlock[] {
+export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string): TurnBlock[] {
   const blocks: TurnBlock[] = []
   let work: WorkItem[] = []
   const flush = () => {
@@ -1122,6 +1180,7 @@ export function turnBlocks(turn: Turn, level: WorkLevel = 'all'): TurnBlock[] {
       continue
     }
     if (message.role === 'tool' && !isQuestion(message)) {
+      if (isChecklistRow(message) && message.id !== keepMessageId) continue
       work.push({ kind: 'tool', message })
       continue
     }
@@ -1146,7 +1205,7 @@ export function turnBlocks(turn: Turn, level: WorkLevel = 'all'): TurnBlock[] {
 export function workFolds(turn: Turn, outcome: TurnOutcome | undefined): boolean {
   if (outcome !== 'completed') return false
   return (
-    turn.replies.some(message => message.role === 'tool' && !isQuestion(message) && !isPictureRow(message))
+    turn.replies.some(message => message.role === 'tool' && !isQuestion(message) && !isPictureRow(message) && !isChecklistRow(message))
     && turnText(turn).trim().length > 0
   )
 }
@@ -1202,7 +1261,7 @@ export function failureReason(message: Pick<Message, 'state' | 'tool' | 'text'>)
 /** The answer's delivery under the person's latest bubble, until anything of the answer shows (text, thought or tool row). */
 export function deliveryWords(detail: TaskDetail, turn: Turn): string | undefined {
   const activity = detail.summary.live?.activity
-  if (activity === undefined || isLive(detail) || turn.replies.length > 0) return undefined
+  if (activity === undefined || isLive(detail) || turn.replies.length > 0 || (turn.user?.turn?.plan?.length ?? 0) > 0) return undefined
   return activity === 'starting' ? COPY.received : COPY.harnessStarted
 }
 

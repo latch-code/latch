@@ -367,6 +367,12 @@ const toolDetail = z.object({
     .optional(),
   imageGeneration: z.literal(true).optional(),
 })
+const planEntry = z.object({
+  content: z.string(),
+  status: z.enum(['pending', 'in_progress', 'completed', 'skipped', 'failed']),
+  priority: z.enum(['high', 'medium', 'low']).optional(),
+  note: z.string().max(1000).optional(),
+})
 const agentBrief = z.object({ segments: z.array(z.object({ source: z.enum(['latch', 'user', 'material']), text: z.string() })) })
 // Its steps are messages, and may hold its own subagents.
 const subagent: z.ZodType = z.lazy(() =>
@@ -438,6 +444,7 @@ const message = z.object({
       routed: routedTurn.optional(),
       usage: usage.optional(),
       stream: z.object({ outputTokens: z.number().positive(), ms: z.number().positive() }).optional(),
+      plan: z.array(planEntry).max(200).optional(),
     })
     .optional(),
   turnId: z.string().max(128).optional(),
@@ -568,15 +575,7 @@ const stateSchema = z.object({
           .optional(),
       }),
       messages: z.array(message),
-      plan: z
-        .array(
-          z.object({
-            content: z.string(),
-            status: z.enum(['pending', 'in_progress', 'completed']),
-            priority: z.enum(['high', 'medium', 'low']).optional(),
-          }),
-        )
-        .optional(),
+      plan: z.array(planEntry).max(200).optional(),
       config: z.array(configOption).optional(),
       skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),
       skillsTruncated: z.literal(true).optional(),

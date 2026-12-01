@@ -220,6 +220,38 @@ describe('Markdown export', () => {
     expect(markdown).toContain('- 项目：``/w`d``')
   })
 
+  it('exports per-turn checklist steps and omits quiet checklist tool calls', () => {
+    const base = detail()
+    const markdown = transcriptMarkdown({
+      ...base,
+      messages: [
+        {
+          id: 'u1',
+          role: 'user',
+          text: '执行计划',
+          turn: {
+            plan: [
+              { content: '第一步', status: 'completed' },
+              { content: '第二步', status: 'in_progress', note: '核对中' },
+              { content: '第三步', status: 'skipped' },
+            ],
+          },
+        },
+        {
+          id: 't-plan',
+          role: 'tool',
+          toolName: 'update_plan',
+          text: 'OK',
+          state: 'completed',
+          tool: { title: 'update_plan', input: '{"steps":[]}', output: 'OK' },
+        },
+        { id: 'a1', role: 'assistant', text: '正在推进。', state: 'completed' },
+      ],
+    })
+    expect(markdown).not.toContain('update_plan')
+    expect(markdown).toContain('### 计划\n\n- [x] 第一步\n- [ ] 第二步（进行中） — 核对中\n- [ ] 第三步（已跳过）')
+  })
+
   it('derives a safe file name from the title', () => {
     expect(exportFileName('修复: 登录/注册 *问题*?')).toBe('修复- 登录-注册 -问题.md')
     expect(exportFileName('   ')).toBe('latch-session.md')
