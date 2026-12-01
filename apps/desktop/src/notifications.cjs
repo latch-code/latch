@@ -7,23 +7,67 @@ const { defineCopy } = require('./locale.cjs')
 const COPY = defineCopy(
   {
     approval: '有一个请求等你处理。',
+    approvalElevated: '有一个高风险操作等你确认。',
+    planApproval: '实现方案已就绪，等你确认。',
     question: '有一个问题等你回答。',
+    proposalReady: '团队分工草案已就绪，等你确认。',
+    stuck: '一个会话遇到阻塞，等你处理。',
     failure: '一个会话失败了。',
+    unknownOutcome: '一个会话中断，有结果未知待核对。',
+    schedulePaused: '一个定时任务已暂停，需要你检查。',
     completion: '一个会话已完成。',
+    teamReady: '团队本轮工作已完成汇总。',
+    scheduleResult: '一个定时任务已完成。',
+    prFeedback: '跟进的 PR 有新评审或检查反馈。',
     untitled: '未命名会话',
     otherComputer: '另一台电脑',
   },
   {
     approval: 'A request needs your attention.',
+    approvalElevated: 'A high-risk request needs your confirmation.',
+    planApproval: 'A plan is ready for your review.',
     question: 'A question needs an answer.',
+    proposalReady: 'A team proposal is ready for your review.',
+    stuck: 'A session is blocked and needs you.',
     failure: 'A session failed.',
+    unknownOutcome: 'A session ended with unverified actions.',
+    schedulePaused: 'A scheduled run paused and needs attention.',
     completion: 'A session finished.',
+    teamReady: 'A team round finished.',
+    scheduleResult: 'A scheduled run finished.',
+    prFeedback: 'A followed PR has new feedback.',
     untitled: 'Untitled session',
     otherComputer: 'Another computer',
   },
 )
 const DEFAULTS = Object.freeze({ completion: false, approval: false, title: false })
 const CONSENTS = new Set(['unasked', 'accepted', 'declined'])
+const FEED_KINDS = new Set([
+  'approval',
+  'plan-approval',
+  'question',
+  'proposal-ready',
+  'stuck',
+  'completed',
+  'team-ready',
+  'schedule-result',
+  'pr-feedback',
+  'unknown-outcome',
+  'failed',
+  'schedule-paused',
+])
+const STATEFUL_FEED_KINDS = new Set([
+  'approval',
+  'plan-approval',
+  'question',
+  'proposal-ready',
+  'stuck',
+  'unknown-outcome',
+  'failed',
+  'schedule-paused',
+])
+const FEED_CATEGORIES = new Set(['decision', 'ready', 'problem'])
+const BURST_WINDOW_MS = 2_000
 const fresh = () => ({ version: 1, preferences: { ...DEFAULTS }, consent: 'unasked' })
 function validPreferences(value) {
   return (
@@ -211,8 +255,8 @@ function sessionsOf(snapshot, { limit = SESSION_LIMIT } = {}) {
 /** The per-Agent switch each kind of notification answers to (CustomAgent.notifications). */
 const AGENT_SETTING = Object.freeze({ completion: 'completed', failure: 'failed', approval: 'waiting', question: 'waiting' })
 /**
- * Whether an Agent turned this kind of notification off, from the same authenticated snapshot: a session is the Agent's
- * when it is one of its topics, or a run of one of its schedules. Anything not shaped as expected leaves it on.
+ * Whether an Agent or schedule turned this kind of notification off, from the same authenticated snapshot: a session is
+ * the Agent's when it is one of its topics, or a run of one of its schedules. Anything not shaped as expected leaves it on.
  */
 function agentSilenced(snapshot) {
   const listed = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -220,10 +264,14 @@ function agentSilenced(snapshot) {
   for (const agent of Array.isArray(snapshot?.customAgents) ? snapshot.customAgents : [])
     if (listed(agent) && typeof agent.id === 'string' && listed(agent.notifications)) settings.set(agent.id, agent.notifications)
   const owners = new Map()
+  const scheduleNotify = new Map()
   for (const automation of Array.isArray(snapshot?.automations) ? snapshot.automations : [])
-    if (listed(automation) && typeof automation.id === 'string' && typeof automation.customAgentId === 'string')
-      owners.set(automation.id, automation.customAgentId)
+    if (listed(automation) && typeof automation.id === 'string') {
+      if (typeof automation.customAgentId === 'string') owners.set(automation.id, automation.customAgentId)
+      if (typeof automation.notify === 'boolean') scheduleNotify.set(automation.id, automation.notify)
+    }
   return (task, kind) => {
+    if (kind === 'completion' && typeof task.automationId === 'string' && scheduleNotify.get(task.automationId) === false) return true
     const own = listed(task.agent) && typeof task.agent.customAgentId === 'string' ? task.agent.customAgentId : undefined
     const owner = own ?? (typeof task.automationId === 'string' ? owners.get(task.automationId) : undefined)
     const setting = owner === undefined ? undefined : settings.get(owner)
@@ -238,18 +286,65 @@ function sameName(value) {
 function waitingCount(snapshot) {
   return attentionOf(snapshot, { limit: 0 }).count
 }
+
+function feedBody(item) {
+  switch (item.kind) {
+    case 'approval':
+      return COPY.approval
+    case 'plan-approval':
+      return COPY.planApproval
+    case 'question':
+      return COPY.question
+    case 'proposal-ready':
+      return COPY.proposalReady
+    case 'stuck':
+      return COPY.stuck
+    case 'team-ready':
+      return COPY.teamReady
+    case 'schedule-result':
+      return COPY.scheduleResult
+    case 'pr-feedback':
+      return COPY.prFeedback
+    case 'unknown-outcome':
+      return COPY.unknownOutcome
+    case 'failed':
+      return COPY.failure
+    case 'schedule-paused':
+      return COPY.schedulePaused
+    default:
+      return COPY.completion
+  }
+}
+
+function validFeed(feed) {
+  return (
+    feed !== null
+    && typeof feed === 'object'
+    && Number.isSafeInteger(feed.sequence)
+    && feed.sequence >= 0
+    && Array.isArray(feed.activeIds)
+    && Array.isArray(feed.items)
+  )
+}
+
 /**
  * Only authenticated Host snapshots decide notification contents; the renderer never supplies text. This Mac's Host is
- * read by `poll`; another computer's snapshots arrive through `observeRemote` (computers.cjs reads them), each compared
- * with that computer's own previous one, under the same preferences, with its name before the title.
+ * read by `poll` (driven immediately by SSE hints and backed by a periodic safety timer); another computer's snapshots
+ * arrive through `observeRemote` (computers.cjs reads them), each compared with that computer's own previous one, under
+ * the same preferences, with its name before the title.
  */
 function createNotifications(options) {
   let polling = false,
+    pollAgain = false,
     closed = false,
     state = fresh(),
     writes = Promise.resolve()
-  /** The previous snapshot of each source: `local`, or a remote computer's hostId. */
+  /** The previous snapshot of each legacy source: `local`, or a remote computer's hostId. */
   const previous = new Map()
+  /** Per-source `HostNotificationsView` sequence watermark when the Host supplies `snapshot.notifications`. */
+  const watermarks = new Map()
+  /** Open OS notification handles by `${sourceKey}\0${eventId}`, retracted when the Host resolves or removes them. */
+  const activeHandles = new Map()
   const last = new Map(),
     now = options.now ?? Date.now
   const view = () => ({
@@ -280,7 +375,54 @@ function createNotifications(options) {
     )
     return pending
   }
-  const notify = (source, task, kind, silenced) => {
+  // Turns both switches on at the first background event (decision or ending) while consent is unasked.
+  const ensureOptIn = async () => {
+    if (!options.focused() && options.supported() && state.consent === 'unasked') {
+      await change(value =>
+        value.consent === 'unasked'
+          ? { ...value, preferences: { ...value.preferences, completion: true, approval: true }, consent: 'accepted' }
+          : value,
+      )
+    }
+  }
+  const storeHandle = (sourceKey, eventId, handle) => {
+    if (!handle || typeof handle.close !== 'function') return
+    const key = `${sourceKey}\u0000${eventId}`
+    activeHandles.get(key)?.close()
+    activeHandles.set(key, handle)
+    if (activeHandles.size > 256) {
+      const first = activeHandles.keys().next().value
+      if (first !== undefined) activeHandles.delete(first)
+    }
+  }
+  const retractMissing = (sourceKey, keepIds) => {
+    const prefix = `${sourceKey}\u0000`
+    for (const [key, handle] of activeHandles) {
+      if (!key.startsWith(prefix)) continue
+      if (!keepIds.has(key.slice(prefix.length))) {
+        activeHandles.delete(key)
+        try {
+          handle.close()
+        } catch {
+          /* Closing an already-dismissed OS notification is a no-op. */
+        }
+      }
+    }
+  }
+  const showFormatted = (source, sessionTitle, body, sessionId, eventId) => {
+    const named = state.preferences.title ? attentionTitle(sessionTitle, 120) || COPY.untitled : 'Latch'
+    const title = source.name ? `${source.name} · ${named}` : named
+    const validSession = typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? sessionId : undefined
+    const handle = options.show({
+      title,
+      body,
+      onClick: () => {
+        if (validSession) source.open(validSession)
+      },
+    })
+    if (eventId) storeHandle(source.key, eventId, handle)
+  }
+  const notifyLegacy = (source, task, kind, silenced, eventId) => {
     if (silenced(task, kind)) return
     const setting = kind === 'failure' ? 'completion' : kind === 'question' ? 'approval' : kind
     const key = `${source.key}\u0000${task.id}`
@@ -288,17 +430,63 @@ function createNotifications(options) {
       return
     last.set(key, now())
     const body = kind === 'approval' || kind === 'question' || kind === 'failure' ? COPY[kind] : COPY.completion
-    // Nothing invisible survives (a bidi override could make one computer's line read as another's).
-    const named = state.preferences.title ? attentionTitle(task.title, 120) || COPY.untitled : 'Latch'
-    // Another computer's name leads the title; this Mac's notifications have none.
-    const title = source.name ? `${source.name} · ${named}` : named
-    options.show({ title, body, onClick: () => source.open(task.id) })
+    const retractableId = kind === 'approval' || kind === 'question' ? eventId : undefined
+    showFormatted(source, task.title, body, task.id, retractableId)
+  }
+  async function observeFeed(source, snapshot) {
+    const feed = snapshot.notifications
+    const activeIds = new Set(feed.activeIds.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 320))
+    retractMissing(source.key, activeIds)
+    const prevWatermark = watermarks.get(source.key)
+    if (prevWatermark === undefined || feed.sequence < prevWatermark) {
+      watermarks.set(source.key, feed.sequence)
+      return
+    }
+    watermarks.set(source.key, Math.max(prevWatermark, feed.sequence))
+    for (const item of feed.items) {
+      if (
+        !item
+        || typeof item !== 'object'
+        || !Number.isSafeInteger(item.seq)
+        || item.seq <= prevWatermark
+        || typeof item.eventId !== 'string'
+        || !FEED_KINDS.has(item.kind)
+        || !FEED_CATEGORIES.has(item.category)
+      )
+        continue
+      const stateful = STATEFUL_FEED_KINDS.has(item.kind)
+      if (!item.active && stateful) continue
+      await ensureOptIn()
+      const setting = item.category === 'decision' ? 'approval' : 'completion'
+      const burstKey = `${source.key}\u0000${item.sessionId ?? item.eventId}\u0000${item.category}`
+      if (
+        closed
+        || options.focused()
+        || !options.supported()
+        || !state.preferences[setting]
+        || now() - (last.get(burstKey) ?? -Infinity) < BURST_WINDOW_MS
+      )
+        continue
+      last.set(burstKey, now())
+      showFormatted(source, item.sessionTitle, feedBody(item), item.sessionId, stateful ? item.eventId : undefined)
+    }
   }
   /** Compares a source's snapshot with its previous one; the first only sets the baseline. */
   async function observe(source, snapshot) {
+    if (validFeed(snapshot.notifications)) {
+      await observeFeed(source, snapshot)
+      return
+    }
     const current = new Map(snapshot.tasks.map(task => [task.id, { ...task }]))
     const before = previous.get(source.key)
     const silenced = agentSilenced(snapshot)
+    const keepLegacyIds = new Set()
+    for (const approval of snapshot.approvals) if (typeof approval.id === 'string') keepLegacyIds.add(`apr:${approval.id}`)
+    for (const task of snapshot.tasks) {
+      if ((Number.isSafeInteger(task.pendingQuestions) ? task.pendingQuestions : 0) > 0) keepLegacyIds.add(`qst:${task.id}`)
+      if (task.status === 'idle' || task.status === 'failed') keepLegacyIds.add(`end:${task.id}`)
+    }
+    retractMissing(source.key, keepLegacyIds)
     if (before) {
       for (const task of snapshot.tasks) {
         const earlier = before.tasks.get(task.id)
@@ -310,30 +498,35 @@ function createNotifications(options) {
               ? 'completion'
               : undefined
         if (!outcome || silenced(task, outcome)) continue
-        // The first real ending seen in the background turns notifications on; the OS asks on the first one shown.
-        if (!options.focused() && options.supported() && state.consent === 'unasked')
-          await change(value =>
-            value.consent === 'unasked'
-              ? { ...value, preferences: { ...value.preferences, completion: true, approval: true }, consent: 'accepted' }
-              : value,
-          )
-        notify(source, task, outcome, silenced)
+        await ensureOptIn()
+        notifyLegacy(source, task, outcome, silenced, `end:${task.id}`)
       }
       for (const approval of snapshot.approvals)
         if (!before.approvals.has(approval.id)) {
           const task = current.get(approval.sessionId)
-          if (task) notify(source, task, 'approval', silenced)
+          if (task && !silenced(task, 'approval')) {
+            await ensureOptIn()
+            notifyLegacy(source, task, 'approval', silenced, typeof approval.id === 'string' ? `apr:${approval.id}` : undefined)
+          }
         }
       // A new question from the agent waits for the person as a request does; the list says only how many there are.
       for (const task of snapshot.tasks) {
         const asked = Number.isSafeInteger(task.pendingQuestions) ? task.pendingQuestions : 0
         const earlier = before.tasks.get(task.id)?.pendingQuestions
-        if (asked > (Number.isSafeInteger(earlier) ? earlier : 0)) notify(source, task, 'question', silenced)
+        if (asked > (Number.isSafeInteger(earlier) ? earlier : 0) && !silenced(task, 'question')) {
+          await ensureOptIn()
+          notifyLegacy(source, task, 'question', silenced, `qst:${task.id}`)
+        }
       }
     }
     previous.set(source.key, { tasks: current, approvals: new Set(snapshot.approvals.map(item => item.id)) })
     const prefix = `${source.key}\u0000`
-    for (const key of last.keys()) if (key.startsWith(prefix) && !current.has(key.slice(prefix.length))) last.delete(key)
+    for (const key of last.keys()) {
+      if (!key.startsWith(prefix)) continue
+      const rest = key.slice(prefix.length)
+      const sessionId = rest.split('\u0000')[0]
+      if (!current.has(sessionId)) last.delete(key)
+    }
   }
   const valid = snapshot =>
     snapshot
@@ -359,13 +552,20 @@ function createNotifications(options) {
       }))
     },
     async poll() {
-      if (polling || closed) return
+      if (closed) return
+      if (polling) {
+        pollAgain = true
+        return
+      }
       polling = true
       try {
-        const snapshot = await options.snapshot()
-        if (closed || !valid(snapshot)) return
-        options.badge?.(waitingCount(snapshot))
-        await observe({ key: 'local', open: id => options.open(id) }, snapshot)
+        do {
+          pollAgain = false
+          const snapshot = await options.snapshot()
+          if (closed || !valid(snapshot)) break
+          options.badge?.(waitingCount(snapshot))
+          await observe({ key: 'local', open: id => options.open(id) }, snapshot)
+        } while (pollAgain && !closed)
       } catch {
         /* A disconnected Host or failed preference write cannot authorize a new notification. */
       } finally {
@@ -389,14 +589,102 @@ function createNotifications(options) {
     forgetRemote(hostId) {
       const key = `h-${hostId}`
       previous.delete(key)
+      watermarks.delete(key)
+      retractMissing(key, new Set())
       for (const id of last.keys()) if (id.startsWith(`${key}\u0000`)) last.delete(id)
     },
     async close() {
       closed = true
+      for (const handle of activeHandles.values()) {
+        try {
+          handle.close()
+        } catch {
+          /* Ignore already-closed OS notification handles. */
+        }
+      }
+      activeHandles.clear()
       await writes
     },
   }
 }
+
+/**
+ * Subscribes to a Host's `/link/api/events` stream so `notifications.poll()` runs within ~40ms of any session change
+ * instead of waiting for the 5-second timer. Reconnects with bounded backoff until `close()` is called.
+ */
+function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000, maxDelayMs = 15_000 }) {
+  let closed = false,
+    attempt = 0
+  /** @type {AbortController | null} */
+  let activeAbort = null
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let retryTimer = null
+
+  /** @param {number} ms */
+  const wait = ms =>
+    new Promise(resolve => {
+      const timer = setTimeout(() => {
+        retryTimer = null
+        resolve(undefined)
+      }, ms)
+      timer.unref?.()
+      retryTimer = timer
+    })
+
+  void (async () => {
+    while (!closed) {
+      const controller = new AbortController()
+      activeAbort = controller
+      let reader
+      try {
+        const response = await openStream(controller.signal)
+        if (!closed && response?.ok && response.body) {
+          attempt = 0
+          reader = response.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = '',
+            eventName = ''
+          while (!closed && !controller.signal.aborted) {
+            const { value, done } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            let newline
+            while ((newline = buffer.indexOf('\n')) !== -1) {
+              const rawLine = buffer.slice(0, newline)
+              buffer = buffer.slice(newline + 1)
+              const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+              if (line === '') {
+                if (eventName === 'refresh' || eventName === 'tasks-invalidated') onSignal()
+                eventName = ''
+              } else if (line.startsWith('event:')) {
+                eventName = line.slice(6).trim()
+              }
+            }
+          }
+        }
+      } catch {
+        /* Reconnect after backoff while the desktop app stays open. */
+      } finally {
+        controller.abort()
+        void reader?.cancel().catch(() => {})
+        if (activeAbort === controller) activeAbort = null
+      }
+      if (closed) break
+      const delay = Math.min(maxDelayMs, initialDelayMs * 2 ** Math.min(attempt++, 6))
+      await wait(delay)
+    }
+  })()
+
+  return {
+    close() {
+      closed = true
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = null
+      activeAbort?.abort()
+    },
+  }
+}
+
 /** No notification IPC accepts text, paths, arbitrary IDs or a secondary-frame sender. */
 function handleNotificationRequests({ ipcMain, trusted, controller }) {
   ipcMain.handle('latch:notifications:get', event => (trusted(event) ? controller.view() : undefined))
@@ -404,6 +692,7 @@ function handleNotificationRequests({ ipcMain, trusted, controller }) {
 }
 module.exports = {
   createNotifications,
+  watchNotificationEvents,
   readPreferences,
   writePreferences,
   validPreferences,

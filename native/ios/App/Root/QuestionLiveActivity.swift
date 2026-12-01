@@ -2,10 +2,10 @@ import ActivityKit
 import LatchNativeCore
 import SwiftUI
 
-/** A single public indicator; the matching sessions and the answer flow stay in the app. */
+/** A single public companion indicator; matching sessions and decisions stay in the app. */
 @MainActor private final class QuestionLiveActivity: ObservableObject {
     typealias Live = Activity<LatchQuestionAttributes>
-    private var requestedFor: String?
+    private var requestedKey: String?
     private var ending = Set<String>()
     private var updating: String?
 
@@ -14,27 +14,39 @@ import SwiftUI
         // The model withdraws its data while suspended. The last generic reminder goes stale on its own.
         guard active || !permitted else { return }
         let activities = Live.activities.filter { $0.attributes.route == nil && !ending.contains($0.id) }
-        guard permitted, let attention, !attention.entries.isEmpty else {
-            requestedFor = nil
+        let hasRemotePushActivity = Live.activities.contains { $0.attributes.route != nil && !ending.contains($0.id) }
+        let phase: String? = {
+            guard permitted, !hasRemotePushActivity, let attention else { return nil }
+            if !attention.entries.isEmpty { return "question" }
+            if !attention.approvalSessions.isEmpty { return "approval" }
+            if !attention.runningSessions.isEmpty { return "running" }
+            return nil
+        }()
+        guard let attention, let phase else {
+            requestedKey = nil
             for activity in activities { end(activity) }
             return
         }
-        let content = ActivityContent(state: LatchQuestionAttributes.ContentState(), staleDate: Date().addingTimeInterval(120))
+        let targetKey = "\(attention.computer):\(phase)"
+        let state = LatchQuestionAttributes.ContentState(companionPhase: phase)
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(120))
         if let existing = activities.first {
             for extra in activities.dropFirst() { end(extra) }
-            requestedFor = attention.computer
+            requestedKey = targetKey
             let id = existing.id
-            if (existing.content.staleDate?.timeIntervalSinceNow ?? 0) < 60, updating != id {
+            let phaseChanged = existing.content.state.companionPhase != phase
+            if (phaseChanged || (existing.content.staleDate?.timeIntervalSinceNow ?? 0) < 60), updating != id {
                 updating = id
                 Task {
                     await Self.refresh(id: id, content: content)
                     if updating == id { updating = nil }
                 }
             }
-        } else if requestedFor != attention.computer {
-            // A person may have dismissed it. Let the same uninterrupted wait stay dismissed.
-            if (try? Live.request(attributes: .init(), content: content, pushType: nil)) != nil {
-                requestedFor = attention.computer
+        } else if requestedKey != targetKey {
+            // A person may have dismissed it. Let the same uninterrupted state stay dismissed until it changes.
+            let attributes = LatchQuestionAttributes(approval: phase == "approval" ? true : nil)
+            if (try? Live.request(attributes: attributes, content: content, pushType: nil)) != nil {
+                requestedKey = targetKey
             }
         }
     }

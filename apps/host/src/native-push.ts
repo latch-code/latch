@@ -26,18 +26,58 @@ const previewKey = z
     const bytes = Buffer.from(key, 'base64')
     return bytes.length === 32 && bytes.toString('base64') === key
   })
-const enable = z.strictObject({ route: pushRoute, token: pushToken, start: pushToken.optional(), previewKey: previewKey.optional() })
+const enable = z.strictObject({
+  route: pushRoute,
+  token: pushToken,
+  start: pushToken.optional(),
+  previewKey: previewKey.optional(),
+  completions: z.boolean().optional(),
+})
 const activity = z.strictObject({ route: pushRoute, ticket: pushTicket, update: pushToken })
 const lookup = z.strictObject({ route: pushRoute, ticket: pushTicket })
+export const pushActivity = activity
 export const pushChange = z.union([enable, activity, z.strictObject({ disabled: z.literal(true) })])
 export const pushLookup = lookup
-const saved = enable.extend({ current: pushTicket.optional(), update: pushToken.optional() })
+const slotRecord = z.strictObject({ update: pushToken.optional() })
+const settledTicketRecord = z.strictObject({
+  ticket: pushTicket,
+  sessionId: z.string().min(1).max(256),
+  id: z.string().min(1).max(320),
+  kind: z.enum(['completed', 'failed']),
+  at: z.number(),
+})
+const saved = enable.extend({
+  current: pushTicket.optional(),
+  update: pushToken.optional(),
+  active: z.record(pushTicket, slotRecord).optional(),
+  settledTickets: z.array(settledTicketRecord).max(16).optional(),
+  settlementWatermark: z.int().nonnegative().optional(),
+})
 const records = z.record(z.string().min(1).max(256), saved)
 type Subscription = z.infer<typeof saved>
+const MAX_ACTIVE_SLOTS = 8
+const SETTLED_TICKET_TTL_MS = 24 * 60 * 60 * 1000
 export interface PendingPush {
   sessionId: string
   id: string
   kind: 'approval' | 'question'
+  private: boolean
+  scope: DeviceScope
+  approvalPreview?: ApprovalPreview
+  sessionPreview?: { title: string; fileName?: string | undefined }
+}
+export interface SettlementPush {
+  seq: number
+  eventId: string
+  sessionId: string
+  kind: 'completed' | 'failed'
+  private: boolean
+  scope: DeviceScope
+}
+export interface ResolvedPushTarget {
+  sessionId: string
+  id: string
+  kind: 'approval' | 'question' | 'completed' | 'failed'
   private: boolean
   scope: DeviceScope
   approvalPreview?: ApprovalPreview
@@ -48,6 +88,7 @@ interface PushOptions {
   privateNow?(sessionId: string): boolean
   settledApproval(id: string): boolean
   pending(): Promise<PendingPush[]>
+  settlements?(): { sequence: number; items: SettlementPush[] }
 }
 const refused = () => new AppError(409, 'push-unavailable', '这台电脑未配置 Apple 推送，或推送登记暂时不可用。')
 
@@ -302,11 +343,33 @@ export class NativePush {
     }
   }
 
-  private ticket(deviceId: string, route: string, item: PendingPush): string {
+  private ticket(
+    deviceId: string,
+    route: string,
+    item: Pick<PendingPush, 'sessionId' | 'kind' | 'id'> | { sessionId: string; kind: 'completed' | 'failed'; id: string },
+  ): string {
     return createHmac('sha256', this.key)
       .update(JSON.stringify([deviceId, route, item.sessionId, item.kind, item.id]))
       .digest('hex')
       .slice(0, 32)
+  }
+  private getSlots(sub: Subscription): Record<string, { update?: string }> {
+    const slots: Record<string, { update?: string }> = {}
+    if (sub.active) {
+      for (const [ticket, slot] of Object.entries(sub.active)) {
+        slots[ticket] = slot.update ? { update: slot.update } : {}
+      }
+    }
+    if (sub.current && !(sub.current in slots)) {
+      slots[sub.current] = sub.update ? { update: sub.update } : {}
+    }
+    return slots
+  }
+  private setSlots(sub: Subscription, slots: Record<string, { update?: string }>): void {
+    delete sub.current
+    delete sub.update
+    if (Object.keys(slots).length > 0) sub.active = slots
+    else delete sub.active
   }
   private visible(deviceId: string, all: PendingPush[]) {
     const access = this.options.active(deviceId)
@@ -319,6 +382,12 @@ export class NativePush {
             && (item.kind !== 'approval' || !this.options.settledApproval(item.id)),
         )
       : []
+  }
+  private visibleSettlement(deviceId: string, item: SettlementPush): boolean {
+    const access = this.options.active(deviceId)
+    if (!access) return false
+    const priv = item.private || this.options.privateNow?.(item.sessionId) === true
+    return access.scopes.includes(item.scope) && (access.private || !priv)
   }
   private isPrivate(item: PendingPush): boolean {
     return item.private || this.options.privateNow?.(item.sessionId) === true
@@ -339,18 +408,32 @@ export class NativePush {
     if (!this.options.active(deviceId)) throw refused()
     const old = this.entries[deviceId]
     if ('update' in input) {
-      if (!old || old.route !== input.route || old.current !== input.ticket) throw refused()
-      this.entries[deviceId] = { ...old, update: input.update }
+      if (!old || old.route !== input.route) throw refused()
+      const slots = this.getSlots(old)
+      if (!(input.ticket in slots)) throw refused()
+      const next: Subscription = structuredClone(old)
+      slots[input.ticket] = { update: input.update }
+      this.setSlots(next, slots)
+      this.entries[deviceId] = next
     } else {
       if (Object.values(this.entries).some(entry => entry !== old && (entry.route === input.route || entry.token === input.token)))
         throw refused()
       const same = old?.route === input.route
       if (old && (!same || old.previewKey !== input.previewKey)) this.sending.get(deviceId)?.abort.abort()
-      this.entries[deviceId] = {
+      const preservedSlots = same && old ? this.getSlots(old) : {}
+      const initialWatermark =
+        same && old?.settlementWatermark !== undefined
+          ? old.settlementWatermark
+          : input.completions
+            ? (this.options.settlements?.().sequence ?? 0)
+            : undefined
+      const next: Subscription = {
         ...input,
-        ...(same && old.current ? { current: old.current } : {}),
-        ...(same && old.update ? { update: old.update } : {}),
+        ...(same && old?.settledTickets?.length ? { settledTickets: old.settledTickets } : {}),
+        ...(initialWatermark !== undefined ? { settlementWatermark: initialWatermark } : {}),
       }
+      this.setSlots(next, preservedSlots)
+      this.entries[deviceId] = next
     }
     const next = this.entries[deviceId]
     this.changing.add(deviceId)
@@ -376,14 +459,27 @@ export class NativePush {
     this.delayedUntil.delete(deviceId)
     await this.persist()
   }
-  async resolve(deviceId: string, hint: z.infer<typeof lookup>, authorize: () => void) {
+  async resolve(deviceId: string, hint: z.infer<typeof lookup>, authorize: () => void): Promise<ResolvedPushTarget | undefined> {
     authorize()
     const sub = this.entries[deviceId]
     if (sub?.route !== hint.route || !this.options.active(deviceId)) return undefined
     const all = await this.options.pending()
     authorize()
     if (this.entries[deviceId] !== sub || this.changing.has(deviceId)) return undefined
-    return this.visible(deviceId, all).find(item => this.ticket(deviceId, sub.route, item) === hint.ticket)
+    const decision = this.visible(deviceId, all).find(item => this.ticket(deviceId, sub.route, item) === hint.ticket)
+    if (decision) return decision
+    const settled = sub.settledTickets?.find(entry => entry.ticket === hint.ticket && Date.now() - entry.at <= SETTLED_TICKET_TTL_MS)
+    if (!settled) return undefined
+    const access = this.options.active(deviceId)
+    const priv = this.options.privateNow?.(settled.sessionId) === true
+    if (!access || !access.scopes.includes('view') || (!access.private && priv)) return undefined
+    return {
+      sessionId: settled.sessionId,
+      id: settled.id,
+      kind: settled.kind,
+      private: priv,
+      scope: 'view',
+    }
   }
   schedule() {
     for (const [id, flight] of this.sending) {
@@ -419,61 +515,181 @@ export class NativePush {
         if (this.closed) break
         if (this.changing.has(id) || !this.options.active(id) || this.entries[id] !== sub || (this.delayedUntil.get(id) ?? 0) > Date.now())
           continue
+        const slots = this.getSlots(sub)
         const visible = this.visible(id, all)
-        if (sub.current && visible.some(item => this.ticket(id, sub.route, item) === sub.current)) continue
-        const candidate = visible[0]
-        const ending = sub.current && sub.update
-        if (!ending && !candidate && !sub.current) continue
-        if (!ending && !candidate) {
-          delete sub.current
-          await this.persist()
+        const visibleByTicket = new Map(visible.map(item => [this.ticket(id, sub.route, item), item]))
+
+        let dirty = sub.current !== undefined || sub.update !== undefined
+        for (const [ticket, slot] of Object.entries(slots)) {
+          if (!visibleByTicket.has(ticket) && !slot.update) {
+            delete slots[ticket]
+            dirty = true
+          }
+        }
+
+        // 1. End any settled Live Activity that registered an `update` token.
+        const endingEntry = Object.entries(slots).find(([ticket, slot]) => !visibleByTicket.has(ticket) && Boolean(slot.update))
+        if (endingEntry) {
+          const [endingTicket, endingSlot] = endingEntry
+          const abort = new AbortController()
+          this.sending.set(id, { abort, publicPreview: false })
+          try {
+            const outcome = await this.send(
+              {
+                kind: 'end',
+                token: endingSlot.update!,
+                route: sub.route,
+                ticket: endingTicket,
+                attention: 'approval',
+              },
+              abort.signal,
+            )
+            if (abort.signal.aborted || this.entries[id] !== sub) continue
+            if (outcome === 'retry') {
+              this.delayedUntil.set(id, Date.now() + 30_000)
+              continue
+            }
+            delete slots[endingTicket]
+            this.setSlots(sub, slots)
+            await this.persist()
+            this.again = true
+          } finally {
+            this.sending.delete(id)
+          }
           continue
         }
-        const ticket = ending ? sub.current! : this.ticket(id, sub.route, candidate!)
-        const token = ending || sub.start || sub.token
-        const kind = ending ? 'end' : sub.start ? 'start' : 'alert'
-        const publicApproval = kind === 'start' && candidate?.kind === 'approval' && !this.isPrivate(candidate) ? candidate : undefined
-        const preview = publicApproval?.approvalPreview
-        const session =
-          sub.previewKey && publicApproval?.sessionPreview
-            ? sealSessionPreview(sub.previewKey, sub.route, ticket, publicApproval.sessionPreview)
-            : undefined
-        const abort = new AbortController()
-        this.sending.set(id, { abort, ...(!ending && candidate ? { item: candidate } : {}), publicPreview: !!(preview || session) })
-        try {
-          const outcome = await this.send(
-            {
-              kind,
-              token,
-              route: sub.route,
-              ticket,
-              attention: candidate?.kind ?? 'approval',
-              approvalPreview: preview,
-              approvalSession: session,
-            },
-            abort.signal,
-          )
-          if (abort.signal.aborted || this.entries[id] !== sub) continue
-          if (outcome === 'retry') {
-            this.delayedUntil.set(id, Date.now() + 30_000)
+
+        // 2. Start / alert the next unpushed decision (`approval` or `question`) up to MAX_ACTIVE_SLOTS concurrent tickets.
+        const candidate =
+          Object.keys(slots).length < MAX_ACTIVE_SLOTS ? visible.find(item => !(this.ticket(id, sub.route, item) in slots)) : undefined
+        if (candidate) {
+          const ticket = this.ticket(id, sub.route, candidate)
+          const token = sub.start || sub.token
+          const kind = sub.start ? 'start' : 'alert'
+          const publicApproval = kind === 'start' && candidate.kind === 'approval' && !this.isPrivate(candidate) ? candidate : undefined
+          const preview = publicApproval?.approvalPreview
+          const session =
+            sub.previewKey && publicApproval?.sessionPreview
+              ? sealSessionPreview(sub.previewKey, sub.route, ticket, publicApproval.sessionPreview)
+              : undefined
+          const abort = new AbortController()
+          this.sending.set(id, { abort, item: candidate, publicPreview: !!(preview || session) })
+          try {
+            const outcome = await this.send(
+              {
+                kind,
+                token,
+                route: sub.route,
+                ticket,
+                attention: candidate.kind,
+                approvalPreview: preview,
+                approvalSession: session,
+              },
+              abort.signal,
+            )
+            if (abort.signal.aborted || this.entries[id] !== sub) continue
+            if (outcome === 'retry') {
+              this.delayedUntil.set(id, Date.now() + 30_000)
+              continue
+            }
+            if (outcome === 'accepted') {
+              slots[ticket] = {}
+              this.setSlots(sub, slots)
+            } else if (sub.start) {
+              delete sub.start
+              this.setSlots(sub, slots)
+            } else {
+              delete this.entries[id]
+            }
+            await this.persist()
+            this.again = true
+          } finally {
+            this.sending.delete(id)
+          }
+          continue
+        }
+
+        // 3. Deliver edge-triggered `Session Ready` and failure APNs alerts when the phone opted into `completions`.
+        if (sub.completions && this.options.settlements) {
+          const feed = this.options.settlements()
+          const now = Date.now()
+          if (sub.settledTickets?.some(entry => now - entry.at > SETTLED_TICKET_TTL_MS)) {
+            sub.settledTickets = sub.settledTickets.filter(entry => now - entry.at <= SETTLED_TICKET_TTL_MS)
+            dirty = true
+          }
+          if (sub.settlementWatermark === undefined || feed.sequence < sub.settlementWatermark) {
+            sub.settlementWatermark = feed.sequence
+            this.setSlots(sub, slots)
+            await this.persist()
             continue
           }
-          if (ending) {
-            delete sub.current
-            delete sub.update
-          } else if (outcome === 'accepted') {
-            sub.current = ticket
-            delete sub.update
-          } else if (sub.start) {
-            delete sub.start
-            delete sub.current
-          } else {
-            delete this.entries[id]
+          let watermark = sub.settlementWatermark
+          let nextSettlement: SettlementPush | undefined
+          for (const item of feed.items) {
+            if (item.seq <= watermark) continue
+            if (this.visibleSettlement(id, item)) {
+              nextSettlement = item
+              break
+            }
+            watermark = item.seq
+            dirty = true
           }
+          if (nextSettlement) {
+            const ticket = this.ticket(id, sub.route, {
+              sessionId: nextSettlement.sessionId,
+              kind: nextSettlement.kind,
+              id: nextSettlement.eventId,
+            })
+            const abort = new AbortController()
+            this.sending.set(id, { abort, publicPreview: false })
+            try {
+              const outcome = await this.send(
+                {
+                  kind: 'alert',
+                  token: sub.token,
+                  route: sub.route,
+                  ticket,
+                  attention: nextSettlement.kind,
+                },
+                abort.signal,
+              )
+              if (abort.signal.aborted || this.entries[id] !== sub) continue
+              if (outcome === 'retry') {
+                this.delayedUntil.set(id, Date.now() + 30_000)
+                continue
+              }
+              if (outcome === 'accepted') {
+                sub.settlementWatermark = nextSettlement.seq
+                sub.settledTickets = [
+                  ...(sub.settledTickets ?? []).filter(entry => entry.ticket !== ticket),
+                  {
+                    ticket,
+                    sessionId: nextSettlement.sessionId,
+                    id: nextSettlement.eventId,
+                    kind: nextSettlement.kind,
+                    at: Date.now(),
+                  },
+                ].slice(-16)
+                this.setSlots(sub, slots)
+              } else {
+                delete this.entries[id]
+              }
+              await this.persist()
+              this.again = true
+            } finally {
+              this.sending.delete(id)
+            }
+            continue
+          }
+          if (sub.settlementWatermark !== watermark) {
+            sub.settlementWatermark = watermark
+            dirty = true
+          }
+        }
+
+        if (dirty) {
+          this.setSlots(sub, slots)
           await this.persist()
-          this.again = true
-        } finally {
-          this.sending.delete(id)
         }
       }
       this.failed = 0

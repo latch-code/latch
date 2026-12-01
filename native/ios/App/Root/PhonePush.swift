@@ -23,9 +23,17 @@ import UserNotifications
     private var opening = false
     private var retryAfter: Date = .distantPast
     private static let preferences = "LatchBackgroundAttentionRoutes"
+    static let completionsKey = "LatchBackgroundAttentionCompletions"
+    @Published private(set) var completions: Bool = (UserDefaults.standard.object(forKey: PhonePush.completionsKey) as? Bool) ?? true
     private var routes: [String: String] { UserDefaults.standard.dictionary(forKey: Self.preferences) as? [String: String] ?? [:] }
     private func key(_ host: RegisteredHost) -> String { LinkBytes.hex(Data(SHA256.hash(data: Data(host.id.utf8)))) }
     func route(_ host: RegisteredHost?) -> String? { host.flatMap { routes[key($0)] } }
+    func setCompletions(_ next: Bool) {
+        guard completions != next else { return }
+        completions = next
+        UserDefaults.standard.set(next, forKey: Self.completionsKey)
+        changed()
+    }
     private func remember(_ route: String?, for host: RegisteredHost) {
         var values = routes; values[key(host)] = route
         UserDefaults.standard.set(values, forKey: Self.preferences)
@@ -109,7 +117,28 @@ import UserNotifications
         await Activity<LatchQuestionAttributes>.activities.first { $0.id == id }?.end(nil, dismissalPolicy: .immediate)
     }
     func confirmed(_ host: RegisteredHost?) -> Bool { host.flatMap { acknowledged[$0.id] } != nil }
+    /** Registers Live Activity `update` tokens on the authenticated link even without an open Face ID content window. */
+    func syncActivities(_ model: PhoneModel) async {
+        guard !updating, !opening, model.connected,
+              let host = model.selectedHost, let route = route(host), let workspace = model.workspace else { return }
+        for item in Live.activities where item.attributes.route == route {
+            guard let ticket = item.attributes.ticket, let update = item.pushToken,
+                  let hint = PhonePushHint(route: route, ticket: ticket) else { continue }
+            let marker = item.id + "." + LinkBytes.hex(update)
+            if acknowledged[item.id] == marker { continue }
+            do {
+                if model.hasContentWindow, try await workspace.attentionTarget(hint) == nil {
+                    await item.end(nil, dismissalPolicy: .immediate); continue
+                }
+                try await workspace.setAttentionActivity(.object(["route": .string(route), "ticket": .string(ticket), "update": .string(LinkBytes.hex(update))]))
+                acknowledged[item.id] = marker
+            } catch {
+                continue
+            }
+        }
+    }
     func sync(_ model: PhoneModel) async {
+        await syncActivities(model)
         guard Date() >= retryAfter, !updating, !opening, model.connected, model.hasContentWindow, UIApplication.shared.applicationState == .active,
               let host = model.selectedHost, let route = route(host), let workspace = model.workspace, let token,
               model.snapshot["host"]["native"]["attentionPush"].bool else { return }
@@ -118,27 +147,20 @@ import UserNotifications
         let previewKey = liveStart != nil && model.snapshot["host"]["native"]["attentionPreview"].bool
             ? ApprovalSessionPreview.key(route: route, create: true) : nil
         let previewSignature = previewKey.map { LinkBytes.hex(Data(SHA256.hash(data: $0))) } ?? ""
-        let signature = device + "-" + (liveStart ?? "") + "-" + previewSignature
+        let signature = device + "-" + (liveStart ?? "") + "-" + previewSignature + "-" + (completions ? "1" : "0")
         do {
             if acknowledged[host.id] != signature {
-                var value: [String: NativeJSON] = ["route": .string(route), "token": .string(device)]
+                var value: [String: NativeJSON] = [
+                    "route": .string(route),
+                    "token": .string(device),
+                    "completions": .bool(completions),
+                ]
                 if let liveStart { value["start"] = .string(liveStart) }
                 if let previewKey { value["previewKey"] = .string(previewKey.base64EncodedString()) }
                 try await workspace.setAttentionSubscription(.object(value))
                 guard self.route(host) == route, model.workspace === workspace else { return }
                 acknowledged[host.id] = signature
                 changed()
-            }
-            for item in Live.activities where item.attributes.route == route {
-                guard let ticket = item.attributes.ticket, let update = item.pushToken,
-                      let hint = PhonePushHint(route: route, ticket: ticket) else { continue }
-                let marker = item.id + "." + LinkBytes.hex(update)
-                if acknowledged[item.id] == marker { continue }
-                if try await workspace.attentionTarget(hint) == nil {
-                    await item.end(nil, dismissalPolicy: .immediate); continue
-                }
-                try await workspace.setAttentionSubscription(.object(["route": .string(route), "ticket": .string(ticket), "update": .string(LinkBytes.hex(update))]))
-                acknowledged[item.id] = marker
             }
         } catch {
             if model.connected && model.hasContentWindow && model.workspace === workspace {
@@ -166,7 +188,7 @@ import UserNotifications
             guard self.hint == hint, route(host) == hint.route, model.workspace === workspace, model.hasContentWindow else { return }
             self.hint = nil
             guard let target, let row = model.snapshot["tasks"].array.first(where: { $0["id"].string == target.session }) else {
-                message = "这条审批或提问已处理，或这台设备已无法查看。"; return
+                message = "这条提醒对应的会话已处理或这台设备无法查看。"; return
             }
             model.showWorkItems(false); model.reviewTarget = nil
             if PhoneSpaces.split(model.snapshot), let owner = PhoneAgentChat.owner(row) {
@@ -175,9 +197,14 @@ import UserNotifications
             await model.openSession(target.session)
             guard self.hint == nil, model.workspace === workspace, model.sessionId == target.session, model.hasContentWindow, !model.detailCached,
                   target.record(in: model.detail) != nil else {
-                message = "这条审批或提问的状态已变化，请查看电脑的最新状态。"; return
+                if !target.isSettlement {
+                    message = "这条审批或提问的状态已变化，请查看电脑的最新状态。"
+                }
+                return
             }
-            model.pushFocus = (target, hint.reject)
+            if !target.isSettlement {
+                model.pushFocus = (target, hint.reject)
+            }
         } catch {
             if self.hint == hint { self.hint = nil; message = "暂时无法从电脑核对这条提醒，请重连后再打开。" }
         }

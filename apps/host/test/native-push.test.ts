@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { approvalPresentation, NativePush, pushChange, type PendingPush } from '../src/native-push.ts'
+import { approvalPresentation, NativePush, pushChange, type PendingPush, type SettlementPush } from '../src/native-push.ts'
 import { appleSender, applePayload, type AppleMessage, type AppleSend } from '../src/apple-push.ts'
 import type { DeviceScope, FileDiff } from '@latch-code/protocol'
 
@@ -48,12 +48,15 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
       ),
     },
   ]
+  const settlements: SettlementPush[] = []
+  let settlementSeq = 0
   const push = new NativePush(
     {
       pending: async () => pending,
       active: id => access.get(id),
       privateNow: id => privateNow.has(id),
       settledApproval: id => settled.has(id),
+      settlements: () => ({ sequence: settlementSeq, items: settlements }),
     },
     async (message, signal) => {
       messages.push(message)
@@ -66,8 +69,24 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
   instances.push(push)
   const token = randomBytes(32).toString('hex'),
     start = randomBytes(32).toString('hex')
-  const register = (previewKey?: string) => push.change('phone', { route, token, start, ...(previewKey ? { previewKey } : {}) }, () => {})
-  return { push, access, pending, privateNow, settled, route, messages, register, token, start }
+  const register = (previewKey?: string, completions?: boolean) =>
+    push.change(
+      'phone',
+      {
+        route,
+        token,
+        start,
+        ...(previewKey ? { previewKey } : {}),
+        ...(completions !== undefined ? { completions } : {}),
+      },
+      () => {},
+    )
+  const addSettlement = (entry: Omit<SettlementPush, 'seq'>) => {
+    const record: SettlementPush = { ...entry, seq: ++settlementSeq }
+    settlements.push(record)
+    return record
+  }
+  return { push, access, pending, settlements, addSettlement, privateNow, settled, route, messages, register, token, start }
 }
 
 it('projects only known operations and names a known manifest only for a single structured target', () => {
@@ -573,4 +592,96 @@ it('backs off a temporary Apple failure and rechecks that the decision still exi
   } finally {
     clock.mockRestore()
   }
+})
+
+it('pushes concurrent decisions across sessions independently without head-of-line blocking and ends only settled slots', async () => {
+  const s = scenario()
+  s.pending.push({
+    sessionId: 'second-session',
+    kind: 'question',
+    id: 'question-B',
+    private: false,
+    scope: 'run',
+  })
+  await s.register()
+  await s.push.flush()
+  await s.push.flush()
+  expect(s.messages).toHaveLength(2)
+  const [first, second] = s.messages
+  expect(first!.attention).toBe('approval')
+  expect(second!.attention).toBe('question')
+  expect(first!.ticket).not.toBe(second!.ticket)
+
+  const updateA = randomBytes(32).toString('hex')
+  const updateB = randomBytes(32).toString('hex')
+  await s.push.change('phone', { route: s.route, ticket: first!.ticket, update: updateA }, () => {})
+  await s.push.change('phone', { route: s.route, ticket: second!.ticket, update: updateB }, () => {})
+
+  // Settle ONLY Session 1's approval on Mac; Session 2's question stays live!
+  s.settled.add('decision-A')
+  await s.push.flush()
+  expect(s.messages).toHaveLength(3)
+  expect(s.messages[2]).toMatchObject({ kind: 'end', token: updateA, ticket: first!.ticket })
+  expect(await s.push.resolve('phone', { route: s.route, ticket: first!.ticket }, () => {})).toBeUndefined()
+  expect(await s.push.resolve('phone', { route: s.route, ticket: second!.ticket }, () => {})).toMatchObject({
+    sessionId: 'second-session',
+    id: 'question-B',
+    kind: 'question',
+  })
+})
+
+it('delivers privacy-preserving Session Ready and failure alerts when completions are enabled and rechecks privacy on tap', async () => {
+  const s = scenario()
+  // Historical settlement before opt-in must not replay.
+  s.addSettlement({
+    eventId: 'cmp:old:r0',
+    sessionId: 'old-session',
+    kind: 'completed',
+    private: false,
+    scope: 'view',
+  })
+  await s.register(undefined, true)
+  s.pending.length = 0
+  await s.push.flush()
+  expect(s.messages).toHaveLength(0)
+
+  s.addSettlement({
+    eventId: 'cmp:ready-session:r1',
+    sessionId: 'ready-session',
+    kind: 'completed',
+    private: false,
+    scope: 'view',
+  })
+  s.addSettlement({
+    eventId: 'fld:failed-session',
+    sessionId: 'failed-session',
+    kind: 'failed',
+    private: false,
+    scope: 'view',
+  })
+  await s.push.flush()
+  await s.push.flush()
+  expect(s.messages).toHaveLength(2)
+  expect(s.messages[0]).toMatchObject({ kind: 'alert', token: s.token, attention: 'completed' })
+  expect(s.messages[1]).toMatchObject({ kind: 'alert', token: s.token, attention: 'failed' })
+  expect(applePayload(s.messages[0]!, 100)).toEqual({
+    aps: { alert: { title: 'Latch', body: '一个会话已完成，点按查看结果。' }, sound: 'default' },
+    route: s.route,
+    ticket: s.messages[0]!.ticket,
+  })
+  expect(applePayload(s.messages[1]!, 100)).toEqual({
+    aps: { alert: { title: 'Latch', body: '一个会话需要你查看。' }, sound: 'default' },
+    route: s.route,
+    ticket: s.messages[1]!.ticket,
+  })
+
+  expect(await s.push.resolve('phone', { route: s.route, ticket: s.messages[0]!.ticket }, () => {})).toMatchObject({
+    sessionId: 'ready-session',
+    id: 'cmp:ready-session:r1',
+    kind: 'completed',
+  })
+
+  // If the session turns private and the phone lacks private dataScope, resolving the ticket refuses to disclose it.
+  s.privateNow.add('ready-session')
+  expect(await s.push.resolve('phone', { route: s.route, ticket: s.messages[0]!.ticket }, () => {})).toBeUndefined()
 })

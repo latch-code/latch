@@ -16,67 +16,101 @@ struct PhoneQuestionReminders: ViewModifier {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @AppStorage(Self.enabledKey) private var enabled = true
-    @State private var visibleSession: String?
-    @State private var reminder: Reminder?
+    @State private var drawerSession: String?
+    @State private var feed = PhoneForegroundFeed()
+    @State private var reminder: PhoneForegroundFeed.Banner?
 
-    private struct Reminder: Equatable {
-        let computer: String
-        let session: String
-        let count: Int
+    private var activeVisibleSession: String? {
+        if let drawerSession { return drawerSession }
+        if model.hasContentWindow, !model.workItemsShown, model.reviewTarget == nil,
+           (model.tab == .code || model.tab == .agents) {
+            return model.sessionId
+        }
+        return nil
+    }
+
+    private func reconcile() {
+        guard enabled, phase == .active, model.connected else {
+            reminder = nil
+            if !model.connected { feed.reset() }
+            return
+        }
+        reminder = feed.observe(
+            computer: model.selectedHost?.id,
+            snapshot: model.snapshot,
+            visibleSession: activeVisibleSession,
+            currentBanner: reminder
+        )
     }
 
     func body(content: Content) -> some View {
         content
-            .onPreferenceChange(VisibleQuestionSession.self) { visibleSession = $0 }
-            .onChange(of: model.questionAttention) { old, new in
-                guard enabled, phase == .active, let new else { reminder = nil; return }
-                if let entry = new.newlyWaiting(since: old, excluding: visibleSession) {
-                    reminder = Reminder(computer: new.computer, session: entry.session, count: entry.count)
-                } else if let reminder, reminder.computer != new.computer || !new.sessions.contains(reminder.session) {
-                    self.reminder = nil
-                }
+            .onPreferenceChange(VisibleQuestionSession.self) { next in
+                drawerSession = next
+                if let next, reminder?.session == next { reminder = nil }
             }
-            .onChange(of: visibleSession) { _, session in
-                if reminder?.session == session { reminder = nil }
+            .onChange(of: model.lastConfirmed, initial: true) { _, _ in reconcile() }
+            .onChange(of: model.questionAttention) { _, _ in reconcile() }
+            .onChange(of: model.sessionId) { _, _ in reconcile() }
+            .onChange(of: model.tab) { _, _ in reconcile() }
+            .onChange(of: model.hasContentWindow) { _, _ in reconcile() }
+            .onChange(of: phase) { _, next in
+                if next != .active { reminder = nil }
+                else { reconcile() }
             }
-            .onChange(of: phase) { _, next in if next != .active { reminder = nil } }
-            .onChange(of: enabled) { _, on in if !on { reminder = nil } }
+            .onChange(of: enabled) { _, on in
+                if !on { reminder = nil }
+                else { reconcile() }
+            }
             .overlay(alignment: .top) {
-                if enabled, phase == .active, let reminder, let attention = model.questionAttention,
-                   attention.computer == reminder.computer, attention.sessions.contains(reminder.session), reminder.session != visibleSession {
+                if enabled, phase == .active, let reminder, reminder.session != activeVisibleSession {
                     banner(reminder)
-                        .task(id: reminder) {
+                        .task(id: reminder.eventId) {
                             if voiceOver {
-                                UIAccessibility.post(notification: .announcement, argument: "有问题等你回答")
+                                UIAccessibility.post(notification: .announcement, argument: copy(for: reminder.kind).title)
                                 return
                             }
                             do { try await Task.sleep(for: .seconds(8)) } catch { return }
-                            if self.reminder == reminder { self.reminder = nil }
+                            if self.reminder?.eventId == reminder.eventId { self.reminder = nil }
                         }
                 }
             }
     }
 
-    private func banner(_ target: Reminder) -> some View {
-        HStack(spacing: 0) {
+    private func copy(for kind: PhoneForegroundFeed.Kind) -> (icon: String, tint: Color, title: String, action: String, closeLabel: String) {
+        switch kind {
+        case .approval:
+            ("hand.raised.fill", PhoneTheme.amberIcon, "有审批等你处理", "去处理", "关闭审批提醒")
+        case .question:
+            ("questionmark.bubble.fill", PhoneTheme.amberIcon, "有问题等你回答", "去回答", "关闭提问提醒")
+        case .completed:
+            ("checkmark.circle.fill", PhoneTheme.accent, "另一个会话已完成", "查看", "关闭完成提醒")
+        case .failed:
+            ("exclamationmark.circle.fill", PhoneTheme.red, "另一个会话需要你查看", "查看", "关闭异常提醒")
+        }
+    }
+
+    private func banner(_ target: PhoneForegroundFeed.Banner) -> some View {
+        let words = copy(for: target.kind)
+        return HStack(spacing: 0) {
             Button {
                 reminder = nil
-                Task { await model.requestPendingQuestion(computer: target.computer, session: target.session) }
+                Task { await model.openNotifiedSession(computer: target.computer, session: target.session) }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "questionmark.bubble.fill").foregroundStyle(PhoneTheme.amberIcon)
-                    Text("有问题等你回答").font(.subheadline.weight(.medium))
+                    Image(systemName: words.icon).foregroundStyle(words.tint)
+                    Text(words.title).font(.subheadline.weight(.medium))
                     Spacer(minLength: 4)
-                    Text("去回答").font(.subheadline).foregroundStyle(PhoneTheme.accent)
+                    Text(words.action).font(.subheadline).foregroundStyle(PhoneTheme.accent)
                 }
                 .padding(.leading, 14).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
             }
-            .accessibilityLabel("有问题等你回答，去回答")
+            .accessibilityLabel("\(words.title)，\(words.action)")
             Button { reminder = nil } label: {
                 Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .accessibilityLabel("关闭提问提醒")
+            .accessibilityLabel(words.closeLabel)
         }
         .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
         .background {

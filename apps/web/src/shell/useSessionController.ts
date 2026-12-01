@@ -2,7 +2,16 @@ import { shortcutMatches } from '../workbenchShortcuts.ts'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { isPersonalChat, personalChatModel, topicOwner } from '../agents/chat.ts'
 import { sessionAgent } from '../agents/model.ts'
-import { parseModelChoice, readsProjectFiles, type AppSnapshot } from '@latch-code/protocol'
+import {
+  advanceNotificationFeed,
+  isStatefulNotificationKind,
+  parseModelChoice,
+  readsProjectFiles,
+  type AppSnapshot,
+  type HostNotificationItem,
+  type NotificationCategory,
+  type NotificationKind,
+} from '@latch-code/protocol'
 import type { useHarness } from '../core/useHarness.ts'
 import { hasFileMention } from '../fileMentions.ts'
 import type { AttachmentRef, FileMention } from '@latch-code/protocol'
@@ -216,6 +225,31 @@ export interface SessionSelectionIntent {
   appendDraft?: string
 }
 
+export interface AttentionToast {
+  sessionId: string
+  eventId: string
+  category: NotificationCategory
+  kind: NotificationKind
+  approvalId?: string
+}
+
+const CATEGORY_RANK: Record<NotificationCategory, number> = {
+  decision: 3,
+  problem: 2,
+  ready: 1,
+}
+
+function pickFreshAttention(items: readonly HostNotificationItem[], visibleSessionId: string | null): HostNotificationItem | undefined {
+  let chosen: HostNotificationItem | undefined
+  for (const item of items) {
+    if (!item.sessionId || item.sessionId === visibleSessionId) continue
+    if (!chosen || CATEGORY_RANK[item.category] >= CATEGORY_RANK[chosen.category]) {
+      chosen = item
+    }
+  }
+  return chosen
+}
+
 const without = <T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> => {
   const next = new Set(set)
   next.delete(value)
@@ -230,6 +264,7 @@ export function useSessionController({
   harness,
   snapshot,
   inputTarget = 'session',
+  inFront = true,
   board,
   atStart,
   onBeforeSelect,
@@ -239,6 +274,8 @@ export function useSessionController({
   snapshot: AppSnapshot
   /** The home edits a new draft while the selected conversation stays mounted and subscribed. */
   inputTarget?: 'session' | 'new'
+  /** Whether `selectedId` is actually shown in front (not covered by 新会话, 应用, 我的 Agent, 看板 or 设置). */
+  inFront?: boolean
   board: boolean
   atStart: () => boolean
   /** Runs as the selection changes, for what the shell keeps per open session. */
@@ -900,9 +937,6 @@ export function useSessionController({
   }, [])
   const waiting = waitingCount(snapshot)
   useEffect(() => {
-    document.title = waiting ? `(${waiting}) Latch` : 'Latch'
-  }, [waiting])
-  useEffect(() => {
     if (!toast) return
     const timer = setTimeout(() => {
       setToast(null)
@@ -917,6 +951,13 @@ export function useSessionController({
 
   // Per-device read markers; the selected session is read while it is open.
   const { seen, seenKey, setSeen, unread } = useReadMarkers(snapshot.device.id, snapshot.tasks, current?.summary)
+  const hasUnreadReady = useMemo(
+    () => snapshot.tasks.some(task => !task.archived && task.status === 'idle' && unread(task)),
+    [snapshot.tasks, unread],
+  )
+  useEffect(() => {
+    document.title = waiting ? `(${waiting}) Latch` : hasUnreadReady ? '• Latch' : 'Latch'
+  }, [waiting, hasUnreadReady])
 
   useEffect(() => {
     // The list can pass over a settlement: a newer run is not the one being stopped.
@@ -1061,25 +1102,65 @@ export function useSessionController({
     if (next) choose(next.id)
   }
 
+  const visibleSessionId = inFront ? selectedId : null
   const previousApprovals = useRef(new Set(snapshot.approvals.map(item => item.id)))
-  const [approvalToast, setApprovalToast] = useState<{ sessionId: string; id: string } | null>(null)
+  const feedWatermark = useRef<number | undefined>(snapshot.notifications?.sequence)
+  const [approvalToast, setApprovalToast] = useState<AttentionToast | null>(null)
   useEffect(() => {
-    const other = snapshot.approvals.find(item => !previousApprovals.current.has(item.id) && item.sessionId !== selectedId)
+    const pageVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
+    if (snapshot.notifications) {
+      const step = advanceNotificationFeed(feedWatermark.current, snapshot.notifications)
+      feedWatermark.current = step.watermark
+      previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
+      if (!pageVisible) return
+      const chosen = pickFreshAttention(step.fresh, visibleSessionId)
+      if (chosen?.sessionId) {
+        setApprovalToast(previous => {
+          if (previous && CATEGORY_RANK[previous.category] > CATEGORY_RANK[chosen.category]) return previous
+          return {
+            sessionId: chosen.sessionId!,
+            eventId: chosen.eventId,
+            category: chosen.category,
+            kind: chosen.kind,
+            ...((chosen.kind === 'approval' || chosen.kind === 'plan-approval') && chosen.targetId ? { approvalId: chosen.targetId } : {}),
+          }
+        })
+      }
+      return
+    }
+    const other = snapshot.approvals.find(item => !previousApprovals.current.has(item.id) && item.sessionId !== visibleSessionId)
     previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
-    if (other) setApprovalToast({ sessionId: other.sessionId, id: other.id })
-  }, [snapshot.approvals, selectedId])
+    if (other && pageVisible) {
+      setApprovalToast({
+        sessionId: other.sessionId,
+        eventId: `apr:${other.id}`,
+        category: 'decision',
+        kind: 'approval',
+        approvalId: other.id,
+      })
+    }
+  }, [snapshot.notifications, snapshot.approvals, visibleSessionId])
   // Opened by any way, or decided anywhere: it is no longer another session waiting, and the toast must not hide what
   // this one says.
-  const toastAnswered = approvalToast !== null && !snapshot.approvals.some(item => item.id === approvalToast.id)
+  const activeFeedIds = useMemo(
+    () => (snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined),
+    [snapshot.notifications],
+  )
+  const toastAnswered =
+    approvalToast !== null
+    && (!snapshot.tasks.some(item => item.id === approvalToast.sessionId)
+      || (approvalToast.approvalId !== undefined && !snapshot.approvals.some(item => item.id === approvalToast.approvalId))
+      || (activeFeedIds !== undefined && isStatefulNotificationKind(approvalToast.kind) && !activeFeedIds.has(approvalToast.eventId)))
   useEffect(() => {
-    if (approvalToast && (approvalToast.sessionId === selectedId || toastAnswered)) setApprovalToast(null)
-  }, [approvalToast, selectedId, toastAnswered])
-  // Its six seconds run from when it appeared; moving between sessions does not start them again.
+    if (approvalToast && (approvalToast.sessionId === visibleSessionId || toastAnswered)) setApprovalToast(null)
+  }, [approvalToast, visibleSessionId, toastAnswered])
+  // Its six seconds run from when that event appeared; moving between sessions does not start them again.
+  const toastEventId = approvalToast?.eventId
   useEffect(() => {
-    if (!approvalToast) return
+    if (!toastEventId) return
     const timer = setTimeout(() => setApprovalToast(null), 6000)
     return () => clearTimeout(timer)
-  }, [approvalToast])
+  }, [toastEventId])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()

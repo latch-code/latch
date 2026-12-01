@@ -92,8 +92,13 @@ extension PhoneModel {
         watchDiscoveries = [:]
         if forget {
             watcher = nil; computerDesk = PhoneComputerDesk(); otherOpening = nil
-            // Nothing posted stays on the lock screen or in the list once the App has gone.
-            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            // Only remove foreground notices posted for other computers; leave APNs Lock Screen alerts untouched.
+            let identifiers = PhoneComputerNotices.forgetAll()
+            if !identifiers.isEmpty {
+                let center = UNUserNotificationCenter.current()
+                center.removePendingNotificationRequests(withIdentifiers: identifiers)
+                center.removeDeliveredNotifications(withIdentifiers: identifiers)
+            }
         }
     }
     /** A computer gone from this phone: its notifications go too. */
@@ -169,6 +174,7 @@ extension PhoneModel {
     }
     static func target(_ id: String) -> (computer: String, session: String)? { targets.take(id) }
     static func forget(computer: String) -> [String] { targets.forget(computer: computer) }
+    static func forgetAll() -> [String] { targets.forgetAll() }
 }
 
 extension Notification.Name {

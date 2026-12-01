@@ -68,11 +68,17 @@ struct PhoneSettingsView: View {
                         Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { push.route(model.selectedHost) != nil }, set: { next in
                             Task { await push.toggle(next, model: model) }
                         })).disabled(push.changing || !model.connected)
+                        if push.route(model.selectedHost) != nil {
+                            Toggle("会话完成或异常时锁屏提醒", isOn: Binding(get: { push.completions }, set: { next in
+                                push.setCompletions(next)
+                                Task { await push.sync(model) }
+                            })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
+                        }
                         if push.route(model.selectedHost) != nil && !push.confirmed(model.selectedHost) {
                             Button("等待电脑确认 · 重试登记") { Task { await push.toggle(true, model: model) } }
                         }
                     }
-                    Toggle("Agent 提问提醒", isOn: $questionReminders).tint(PhoneTheme.accent)
+                    Toggle("前台会话提醒", isOn: $questionReminders).tint(PhoneTheme.accent)
                     Toggle("其他电脑等你处理时通知", isOn: Binding(get: { notifyOthers }, set: { next in
                         changingNotices = true; noticesRefused = false
                         Task {
@@ -83,9 +89,9 @@ struct PhoneSettingsView: View {
                 } header: { Text("通知") } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         if noticesRefused { Text("系统设置里没有允许 Latch 发通知。") }
-                        else { Text("使用 Latch 时提醒你回答新问题。支持实时活动的设备也会显示待回答状态。") }
+                        else { Text("使用 Latch 时以顶部横幅提醒其他会话的审批、提问、完成或异常。支持实时活动的设备也会在灵动岛显示状态。") }
                         if model.snapshot["host"]["native"]["attentionPreview"].bool {
-                            Text("展开灵动岛可以看到工作会话名称和待审批操作。私有会话只显示提醒。")
+                            Text("展开灵动岛可以看到工作会话名称和待审批操作。私有会话只显示通用提醒。")
                         }
                     }
                 }

@@ -1,0 +1,333 @@
+import { describe, expect, it } from 'vitest'
+import {
+  advanceNotificationFeed,
+  decideNotificationPresentation,
+  type Approval,
+  type AutomationSummary,
+  type CustomAgentSummary,
+  type TaskSummary,
+  type TeamSummary,
+  type WorkProposalSummary,
+} from '@latch-code/protocol'
+import { HostNotificationHub, type HostNotificationInput, type PendingQuestionSummary } from '../src/notifications.ts'
+
+function makeTask(overrides: Partial<TaskSummary> & { id: string }): TaskSummary {
+  return {
+    harnessId: 'standard',
+    title: 'Fix notification flow',
+    status: 'running',
+    updatedAt: '2026-12-01T12:00:00.000Z',
+    runId: 'run-1',
+    ...overrides,
+  }
+}
+
+function makeInput(partial: Partial<HostNotificationInput> = {}): HostNotificationInput {
+  return {
+    tasks: [],
+    approvals: [],
+    questions: () => [],
+    hasQueuedNext: () => false,
+    workProposals: [],
+    isProposalPrivate: () => false,
+    teams: [],
+    isTeamPrivate: () => false,
+    automations: [],
+    customAgents: [],
+    prNotices: [],
+    isPrivateSession: task => Boolean(task.agent || task.agentPrivate || task.automationId),
+    settledApproval: () => false,
+    nowIso: () => '2026-12-01T12:00:10.000Z',
+    ...partial,
+  }
+}
+
+describe('HostNotificationHub and notification protocol helpers', () => {
+  it('seeds existing items silently, emits distinct decision and ready events without swallowing fast transitions, and retracts resolved decisions', () => {
+    const privateNow = new Set<string>()
+    const hub = new HostNotificationHub(id => privateNow.has(id))
+    const existingApproval: Approval = {
+      id: 'ap-seed',
+      sessionId: 'seeded',
+      toolName: 'write_file',
+      reason: 'write',
+      requestedAt: '2026-12-01T11:59:00.000Z',
+    }
+    const seededTask = makeTask({ id: 'seeded', status: 'waiting-approval' })
+    const runningTask = makeTask({ id: 'live-1', title: 'Build\u202E sk-1234567890abcdefghijklmnop', status: 'running' })
+
+    // Initial seed emits nothing.
+    expect(hub.reconcile(makeInput({ tasks: [seededTask, runningTask], approvals: [existingApproval] }))).toBe(false)
+    const initialView = hub.viewFor({ dataScope: 'all' })
+    expect(initialView.items).toEqual([])
+    const step0 = advanceNotificationFeed(undefined, initialView)
+    expect(step0.fresh).toEqual([])
+
+    // Plan approval arrives on live-1.
+    const planApproval: Approval = {
+      id: 'ap-plan',
+      sessionId: 'live-1',
+      toolName: 'ExitPlanMode',
+      reason: 'plan',
+      plan: '# Plan',
+      requestedAt: '2026-12-01T12:00:05.000Z',
+    }
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [seededTask, { ...runningTask, status: 'waiting-approval' }],
+          approvals: [existingApproval, planApproval],
+        }),
+      ),
+    ).toBe(true)
+
+    const step1 = advanceNotificationFeed(step0.watermark, hub.viewFor({ dataScope: 'all' }))
+    expect(step1.fresh).toHaveLength(1)
+    expect(step1.fresh[0]).toMatchObject({
+      eventId: 'apr:ap-plan',
+      category: 'decision',
+      kind: 'plan-approval',
+      active: true,
+      sessionId: 'live-1',
+      targetId: 'ap-plan',
+    })
+    // Secret and bidi override stripped from title.
+    expect(step1.fresh[0]!.sessionTitle).not.toContain('\u202E')
+    expect(step1.fresh[0]!.sessionTitle).not.toContain('sk-123456')
+
+    // 1 second later, plan is approved on another device AND the turn finishes (`completed`).
+    // Neither is swallowed by a per-session cooldown, and `apr:ap-plan` flips inactive (`activeIds` retracts it).
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [seededTask, { ...runningTask, status: 'idle', runOutcome: 'completed', updatedAt: '2026-12-01T12:00:06.000Z' }],
+          approvals: [existingApproval],
+        }),
+      ),
+    ).toBe(true)
+
+    const step2 = advanceNotificationFeed(step1.watermark, hub.viewFor({ dataScope: 'all' }))
+    expect(step2.fresh.map(item => item.kind)).toEqual(['completed'])
+    expect(step2.activeIds?.has('apr:ap-plan')).toBe(false)
+    expect(step2.activeIds?.has('rdy:live-1:run-1')).toBe(true)
+  })
+
+  it('suppresses intermediate queued turns and team-member completions while keeping member decisions and team-ready summary', () => {
+    const hub = new HostNotificationHub(() => false)
+    const queuedTask = makeTask({ id: 'queued-1', status: 'running', runId: 'r1' })
+    const lead = makeTask({ id: 'lead-1', title: 'Refactor auth', status: 'idle', runOutcome: 'completed', runId: 'r0' })
+    const member = makeTask({
+      id: 'member-1',
+      title: 'Subtask A',
+      status: 'running',
+      runId: 'm1',
+      teamOf: { teamId: 'tem_1', leadSessionId: 'lead-1' },
+    })
+    hub.reconcile(makeInput({ tasks: [queuedTask, lead, member] }))
+
+    // Queued session finishes r1 while another prompt waits in the queue -> no premature Session Ready.
+    let hasQueued = true
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [{ ...queuedTask, status: 'idle', runOutcome: 'completed' }, lead, member],
+          hasQueuedNext: id => id === 'queued-1' && hasQueued,
+        }),
+      ),
+    ).toBe(false)
+
+    // Next queued turn r2 runs and drains queue -> emits completed!
+    hub.reconcile(makeInput({ tasks: [{ ...queuedTask, status: 'running', runId: 'r2' }, lead, member] }))
+    hasQueued = false
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [{ ...queuedTask, status: 'idle', runId: 'r2', runOutcome: 'completed' }, lead, member],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).items.map(i => i.eventId)).toEqual(['rdy:queued-1:r2'])
+
+    // Team member finishes -> suppressed!
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [
+            { ...queuedTask, status: 'idle', runId: 'r2', runOutcome: 'completed' },
+            { ...lead, status: 'running', runId: 'lead-r2' },
+            { ...member, status: 'idle', runOutcome: 'completed' },
+          ],
+        }),
+      ),
+    ).toBe(false)
+
+    // Team returns and lead finishes its review turn -> emits `team-ready`!
+    const team: TeamSummary = {
+      id: 'tem_1',
+      leadSessionId: 'lead-1',
+      state: 'returned',
+      members: [{ itemId: 'w_1', sessionId: 'member-1', title: 'Subtask A', name: 'Subtask A', harnessId: 'standard', state: 'done' }],
+      createdAt: '2026-12-01T12:00:00.000Z',
+      updatedAt: '2026-12-01T12:01:00.000Z',
+    }
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [
+            { ...queuedTask, status: 'idle', runId: 'r2', runOutcome: 'completed' },
+            { ...lead, status: 'idle', runId: 'lead-r2', runOutcome: 'completed' },
+            { ...member, status: 'idle', runOutcome: 'completed' },
+          ],
+          teams: [team],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).items.at(-1)).toMatchObject({
+      kind: 'team-ready',
+      sessionId: 'lead-1',
+    })
+  })
+
+  it('honors Automation.notify, CustomAgent.notifications, unknown-outcome checks, proposals, and strict privacy filtering', () => {
+    const dynamicPrivate = new Set<string>()
+    const hub = new HostNotificationHub(id => dynamicPrivate.has(id))
+    const agentId = 'agt_00000000-0000-4000-8000-000000000001'
+    const agents: Array<Pick<CustomAgentSummary, 'id' | 'notifications'>> = [
+      { id: agentId, notifications: { completed: true, failed: true, waiting: false } },
+    ]
+    const autoSilent: AutomationSummary = {
+      id: 'auto-silent',
+      revision: 1,
+      name: 'Quiet Cron',
+      customAgentId: agentId,
+      schedule: { kind: 'daily', time: '09:00' },
+      notify: false,
+      enabled: true,
+      state: 'running',
+    }
+    const autoLoud: AutomationSummary = {
+      ...autoSilent,
+      id: 'auto-loud',
+      name: 'Morning Digest',
+      notify: true,
+    }
+    const runSilent = makeTask({ id: 's-silent', status: 'running', runId: 'rs1', automationId: 'auto-silent' })
+    const runLoud = makeTask({ id: 's-loud', status: 'running', runId: 'rl1', automationId: 'auto-loud' })
+    const risky = makeTask({ id: 's-unknown', status: 'running', runId: 'ru1' })
+    const proposer = makeTask({ id: 's-prop', status: 'running', runId: 'rp1' })
+
+    hub.reconcile(
+      makeInput({
+        tasks: [runSilent, runLoud, risky, proposer],
+        automations: [autoSilent, autoLoud],
+        customAgents: agents,
+      }),
+    )
+
+    const questions = new Map<string, PendingQuestionSummary[]>([['s-loud', [{ id: 'q-muted', state: 'pending' }]]])
+    const proposals: WorkProposalSummary[] = [
+      {
+        id: 'wpp_1',
+        kind: 'todo',
+        revision: 1,
+        createdAt: '2026-12-01T12:00:05.000Z',
+        updatedAt: '2026-12-01T12:00:05.000Z',
+        from: { sessionId: 's-prop' },
+        goal: 'Split into 3 modules',
+        entries: [{ index: 0, title: 'Part 1', state: 'pending' }],
+      },
+    ]
+
+    // Question on agent with `waiting: false` is silenced; `auto-silent` (`notify: false`) is silenced;
+    // `auto-loud` (`notify: true`) emits `schedule-result`; `s-unknown` emits `unknown-outcome`; `s-prop` emits `proposal-ready`.
+    hub.reconcile(
+      makeInput({
+        tasks: [
+          { ...runSilent, status: 'idle', runOutcome: 'completed' },
+          { ...runLoud, status: 'idle', runOutcome: 'completed' },
+          {
+            ...risky,
+            status: 'interrupted',
+            runOutcome: 'interrupted',
+            runEnd: { reason: 'forced-stop', at: '2026-12-01T12:00:09.000Z', unknownResultCount: 2 },
+            board: { group: 'attention', reason: 'unknown', settle: 'ru1' },
+          },
+          { ...proposer, status: 'idle', runOutcome: 'completed' },
+        ],
+        questions: id => questions.get(id) ?? [],
+        workProposals: proposals,
+        automations: [
+          { ...autoSilent, state: 'ready' },
+          { ...autoLoud, state: 'paused' },
+        ],
+        customAgents: agents,
+      }),
+    )
+
+    const allView = hub.viewFor({ dataScope: 'all' })
+    expect(allView.items.map(i => `${i.kind}:${i.sessionId ?? i.automationId}`)).toEqual([
+      'proposal-ready:s-prop',
+      'schedule-paused:auto-loud',
+      'schedule-result:s-loud',
+      'unknown-outcome:s-unknown',
+      'completed:s-prop',
+    ])
+
+    // A `work` scope device never sees private schedule items (`schedule-result`, `schedule-paused`),
+    // and windowless native reads hide proposals and private items too.
+    const workView = hub.viewFor({ dataScope: 'work' })
+    expect(workView.items.map(i => i.kind)).toEqual(['proposal-ready', 'unknown-outcome', 'completed'])
+    const windowlessNative = hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true })
+    expect(windowlessNative.items.map(i => i.kind)).toEqual(['unknown-outcome', 'completed'])
+
+    // Once `s-unknown` becomes private dynamically, `work` no longer sees it; once checked on board, it retracts.
+    dynamicPrivate.add('s-unknown')
+    expect(hub.viewFor({ dataScope: 'work' }).items.some(i => i.sessionId === 's-unknown')).toBe(false)
+    hub.reconcile(
+      makeInput({
+        tasks: [
+          {
+            ...risky,
+            status: 'interrupted',
+            runOutcome: 'interrupted',
+            runEnd: { reason: 'forced-stop', at: '2026-12-01T12:00:09.000Z', unknownResultCount: 2 },
+            board: { group: 'done', settle: 'ru1' },
+          },
+        ],
+      }),
+    )
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).not.toContain('unk:s-unknown:ru1')
+  })
+
+  it('routes notifications between none, in-app capsule, and OS system alert according to focus context', () => {
+    const decision = { category: 'decision' as const, sessionId: 'session-b' }
+    const ready = { category: 'ready' as const, sessionId: 'session-b' }
+    const prefs = { approval: true, completion: false }
+
+    // Focused on another session -> always in-app capsule (no OS system alert).
+    expect(
+      decideNotificationPresentation(decision, { appFocused: true, workspaceActive: true, visibleSessionId: 'session-a' }, prefs),
+    ).toBe('in-app')
+    expect(decideNotificationPresentation(ready, { appFocused: true, workspaceActive: true, visibleSessionId: 'session-a' }, prefs)).toBe(
+      'in-app',
+    )
+
+    // Focused on the exact same session in active workspace -> none.
+    expect(
+      decideNotificationPresentation(decision, { appFocused: true, workspaceActive: true, visibleSessionId: 'session-b' }, prefs),
+    ).toBe('none')
+
+    // Focused on another computer's workspace -> in-app capsule even if session IDs match.
+    expect(
+      decideNotificationPresentation(decision, { appFocused: true, workspaceActive: false, visibleSessionId: 'session-b' }, prefs),
+    ).toBe('in-app')
+
+    // App unfocused -> OS system alert governed by preference switch.
+    expect(
+      decideNotificationPresentation(decision, { appFocused: false, workspaceActive: true, visibleSessionId: 'session-b' }, prefs),
+    ).toBe('system')
+    expect(decideNotificationPresentation(ready, { appFocused: false, workspaceActive: true, visibleSessionId: 'session-b' }, prefs)).toBe(
+      'none',
+    )
+  })
+})

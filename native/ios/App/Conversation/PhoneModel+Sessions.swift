@@ -86,7 +86,15 @@ extension PhoneModel {
             let applied = try await readSelectedBody(id, workspace: workspace)
             guard stillReading() else { return }
             try lease.requireValid()
-            if applied { startEvents() }
+            if applied {
+                startEvents()
+                let summary = detail["summary"]
+                let status = summary["status"].string
+                let failed = status == "failed" || (status == "idle" && summary["runOutcome"].string == "failed")
+                if failed, summary["board"]["group"].string == "attention", let settle = summary["board"]["settle"].string, !settle.isEmpty {
+                    Task { await workspace.attendOpened(sessionId: id, settle: settle) }
+                }
+            }
         } catch {
             guard stillReading() else { return }
             if wentAway(error) {

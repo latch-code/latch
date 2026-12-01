@@ -93,8 +93,11 @@ struct PhoneRootView: View {
         #endif
     }
     private func pushChanged() {
-        guard pushPhase == .active else { return }
-        Task { await push.open(model); await push.sync(model) }
+        if pushPhase == .active {
+            Task { await push.open(model); await push.sync(model) }
+        } else {
+            Task { await push.syncActivities(model) }
+        }
     }
 
 }

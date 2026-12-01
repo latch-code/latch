@@ -1,0 +1,238 @@
+import { describe, expect, it } from 'vitest'
+import { decideNotificationPresentation, type HostNotificationsView } from '@latch-code/protocol'
+import { createBrowserNotifications, type BrowserNotificationEnv } from '../src/core/browserNotifications.ts'
+
+function createHarness(initialPermission: NotificationPermission = 'granted') {
+  let permission: NotificationPermission = initialPermission
+  let clock = 1_000
+  const storage = new Map<string, string>()
+  const shown: Array<{
+    id: string
+    title: string
+    body: string
+    closed: boolean
+    click: () => void
+  }> = []
+  let requestCalls = 0
+  let nextPermissionResult: NotificationPermission = 'granted'
+
+  const env: BrowserNotificationEnv = {
+    supported: () => true,
+    permission: () => permission,
+    requestPermission: async () => {
+      requestCalls += 1
+      permission = nextPermissionResult
+      return permission
+    },
+    show: ({ id, title, body, onClick }) => {
+      const record = { id, title, body, closed: false, click: onClick }
+      shown.push(record)
+      return {
+        close: () => {
+          record.closed = true
+        },
+      }
+    },
+    read: key => storage.get(key) ?? null,
+    write: (key, value) => {
+      storage.set(key, value)
+    },
+    now: () => clock,
+  }
+
+  return {
+    env,
+    shown,
+    storage,
+    advance: (ms: number) => {
+      clock += ms
+    },
+    setPermission: (next: NotificationPermission) => {
+      permission = next
+    },
+    setRequestOutcome: (next: NotificationPermission) => {
+      nextPermissionResult = next
+    },
+    requestCalls: () => requestCalls,
+  }
+}
+
+describe('browser notifications', () => {
+  it('requests browser permission on explicit opt-in and reflects denied permissions accurately', async () => {
+    const harness = createHarness('default')
+    harness.setRequestOutcome('granted')
+    const controller = createBrowserNotifications('latch.test.notifications', harness.env)
+
+    const granted = await controller.set({ approval: true, completion: false, title: true })
+    expect(harness.requestCalls()).toBe(1)
+    expect(granted).toEqual({
+      approval: true,
+      completion: false,
+      title: true,
+      supported: true,
+      consent: 'accepted',
+      permission: 'granted',
+    })
+
+    const deniedHarness = createHarness('default')
+    deniedHarness.setRequestOutcome('denied')
+    const deniedController = createBrowserNotifications('latch.test.denied', deniedHarness.env)
+    const denied = await deniedController.set({ approval: true, completion: true, title: false })
+    expect(denied).toEqual({
+      approval: false,
+      completion: false,
+      title: false,
+      supported: true,
+      consent: 'declined',
+      permission: 'denied',
+    })
+  })
+
+  it('auto-enables both switches on first background decision or completion, suppresses focused window duplicates, and retracts resolved stateful items without closing completions early', async () => {
+    const harness = createHarness('granted')
+    const controller = createBrowserNotifications('latch.test.feed', harness.env)
+    const opened: string[] = []
+    controller.subscribe(id => opened.push(id))
+
+    const initial: HostNotificationsView = {
+      sequence: 1,
+      activeIds: [],
+      items: [],
+    }
+    controller.observe({ notifications: initial }, { appFocused: true, visibleSessionId: null })
+    expect(harness.shown).toHaveLength(0)
+
+    // Focused window: only the in-app capsule notifies, never a duplicate OS notification.
+    const focusedApproval: HostNotificationsView = {
+      sequence: 2,
+      activeIds: ['apr:a1'],
+      items: [
+        {
+          seq: 2,
+          eventId: 'apr:a1',
+          category: 'decision',
+          kind: 'approval',
+          at: '2026-12-01T10:00:00.000Z',
+          active: true,
+          sessionId: 'sess-focused',
+          targetId: 'a1',
+          sessionTitle: '前台会话',
+        },
+      ],
+    }
+    controller.observe({ notifications: focusedApproval }, { appFocused: true, visibleSessionId: 'other-sess' })
+    expect(harness.shown).toHaveLength(0)
+
+    // Background window: first approval turns on both switches (`approval` and `completion`) and shows an OS notification.
+    const backgroundApproval: HostNotificationsView = {
+      sequence: 3,
+      activeIds: ['apr:a2'],
+      items: [
+        {
+          seq: 3,
+          eventId: 'apr:a2',
+          category: 'decision',
+          kind: 'plan-approval',
+          at: '2026-12-01T10:01:00.000Z',
+          active: true,
+          sessionId: 'sess-bg',
+          targetId: 'a2',
+          sessionTitle: '重构通知系统',
+        },
+      ],
+    }
+    controller.observe({ notifications: backgroundApproval }, { appFocused: false, visibleSessionId: null })
+    expect(harness.shown).toHaveLength(1)
+    expect(harness.shown[0]).toMatchObject({
+      id: 'apr:a2',
+      title: 'Latch',
+      body: '实现方案已就绪，等你确认。',
+      closed: false,
+    })
+    expect(await controller.get()).toMatchObject({
+      approval: true,
+      completion: true,
+      consent: 'accepted',
+    })
+
+    // Enable session titles; approval resolves on another device AND session finishes in the same snapshot!
+    await controller.set({ approval: true, completion: true, title: true })
+    const approvedAndDone: HostNotificationsView = {
+      sequence: 4,
+      activeIds: [],
+      items: [
+        {
+          seq: 4,
+          eventId: 'cmp:sess-bg:run-1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-01T10:02:00.000Z',
+          active: false,
+          sessionId: 'sess-bg',
+          sessionTitle: '重构通知系统',
+        },
+      ],
+    }
+    controller.observe({ notifications: approvedAndDone }, { appFocused: false, visibleSessionId: null })
+    // Stateful approval notification retracted immediately; completion notification shown with sanitized title!
+    expect(harness.shown[0]!.closed).toBe(true)
+    expect(harness.shown).toHaveLength(2)
+    expect(harness.shown[1]).toMatchObject({
+      id: 'cmp:sess-bg:run-1',
+      title: '重构通知系统',
+      body: '一个会话已完成。',
+      closed: false,
+    })
+
+    // Subsequent background snapshot poll does NOT prematurely close the edge-triggered completion notification!
+    controller.observe({ notifications: { sequence: 5, activeIds: [], items: [] } }, { appFocused: false, visibleSessionId: null })
+    expect(harness.shown[1]!.closed).toBe(false)
+
+    // Clicking the notification dispatches the session ID, and viewing that session in foreground retracts it.
+    harness.shown[1]!.click()
+    expect(opened).toEqual(['sess-bg'])
+    controller.observe({ notifications: { sequence: 5, activeIds: [], items: [] } }, { appFocused: true, visibleSessionId: 'sess-bg' })
+    expect(harness.shown[1]!.closed).toBe(true)
+  })
+
+  it('routes presentation between system notification and non-modal in-app capsule without duplication', () => {
+    const decisionItem = { category: 'decision' as const, sessionId: 'sess-2' }
+    const prefs = { approval: true, completion: true }
+    // Focused & viewing another session -> in-app capsule only.
+    expect(
+      decideNotificationPresentation(
+        decisionItem,
+        {
+          appFocused: true,
+          workspaceActive: true,
+          visibleSessionId: 'sess-1',
+        },
+        prefs,
+      ),
+    ).toBe('in-app')
+    // Focused & already viewing that exact session -> none.
+    expect(
+      decideNotificationPresentation(
+        decisionItem,
+        {
+          appFocused: true,
+          workspaceActive: true,
+          visibleSessionId: 'sess-2',
+        },
+        prefs,
+      ),
+    ).toBe('none')
+    // Unfocused / backgrounded -> OS system notification only.
+    expect(
+      decideNotificationPresentation(
+        decisionItem,
+        {
+          appFocused: false,
+          workspaceActive: true,
+          visibleSessionId: 'sess-2',
+        },
+        prefs,
+      ),
+    ).toBe('system')
+  })
+})
