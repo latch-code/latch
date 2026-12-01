@@ -182,15 +182,19 @@ describe('buttons', () => {
   })
 
   it('shows a tooltip after 400ms of hover, glides it to a neighbour at once, and hides it on leaving', async () => {
-    const screen = await render(
+    const screen = await render(<div>别处</div>)
+    // Park the pointer away from where the buttons will mount, then wait out any warm window from an earlier test.
+    await userEvent.hover(screen.getByText('别处'))
+    await wait(350)
+    await screen.rerender(
       <div>
-        <IconButton label="设置" icon={SettingsGlyph} />
-        <IconButton label="添加" icon={PlusGlyph} />
-        <span>别处</span>
+        <div>别处</div>
+        <div>
+          <IconButton label="设置" icon={SettingsGlyph} />
+          <IconButton label="添加" icon={PlusGlyph} />
+        </div>
       </div>,
     )
-    // A tooltip hidden by an earlier test would make the next one appear at once.
-    await wait(350)
     const settings = screen.getByRole('button', { name: '设置' })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

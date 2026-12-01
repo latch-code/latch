@@ -33,14 +33,19 @@ describe('keyGlyphs and the tooltip words', () => {
   })
 
   it('reads 标签 (⌘X) after a 400ms wait', async () => {
-    const screen = await render(
-      <Tooltip content="侧边面板" shortcut="⌘B" describe={false}>
-        <button type="button">面板</button>
-      </Tooltip>,
+    const screen = await render(<div>别处</div>)
+    // Park the pointer away from where the button will mount, then wait out any warm window from an earlier test.
+    await screen.getByText('别处').hover()
+    await new Promise(resolve => setTimeout(resolve, 350))
+    await screen.rerender(
+      <div>
+        <div>别处</div>
+        <Tooltip content="侧边面板" shortcut="⌘B" describe={false}>
+          <button type="button">面板</button>
+        </Tooltip>
+      </div>,
     )
     const tooltip = () => screen.container.querySelector('[role="tooltip"]')
-    // A tooltip hidden moments ago would make this one appear at once.
-    await new Promise(resolve => setTimeout(resolve, 350))
     // Fake timers, so a hover that takes longer than the wait on a busy machine does not open it early.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
