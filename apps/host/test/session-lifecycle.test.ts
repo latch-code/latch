@@ -437,6 +437,27 @@ describe('runs open when the Host stops', () => {
     expect(events.map(item => item.event)).toEqual(['runStarted', 'hostStopping'])
   })
 
+  it('records a held run stopped by host shutdown as interrupted, never user-cancelled', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-lifecycle-stop-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const directories = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+    const fixture = modelHost(async () => {}, { ...directories, lifecycleBounds: { runStarted: 60_000 } })
+    const first = await fixture.start()
+    const events = record(first)
+    first.host.lifecycle.on('runStarted', () => new Promise<void>(() => {}))
+    // Keeps the driver open while the held run settles so it runs before runtime.close() sets closed.
+    first.host.lifecycle.on('hostStopping', () => delay(200).then(() => {}))
+    const owner = await first.enroll({ listener: 'unix' })
+    const sessionId = await create(owner, 'Held')
+    await expect.poll(() => events.length, SLOW).toBe(1)
+    await first.close()
+    expect(fixture.prompts).toEqual([])
+
+    const second = await modelHost(async () => {}, directories).start()
+    const after = await summary(second, sessionId)
+    expect(after).toMatchObject({ status: 'interrupted', runOutcome: 'interrupted', runEnd: { reason: 'host-stopped' } })
+  })
+
   it('ends a run already at its engine without a runSettled', async () => {
     let streaming: () => void = () => {}
     const started = new Promise<void>(resolve => {

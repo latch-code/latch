@@ -371,6 +371,8 @@ interface Run {
   outside?: boolean
   /** Calls that answered the Host's own stop: they stopped, but what they did before is unknown. */
   interrupted?: UnknownResult[]
+  /** Ended because the Host itself is stopping (before `close()` runs), never a person's cancel. */
+  hostStopped?: true
 }
 /** Streamed, not yet committed output of the current step. */
 interface LiveStep {
@@ -1668,9 +1670,13 @@ class HarnessRuntime implements Bridge {
     const run = this.runs.get(sessionId)
     // Checked before anything awaits, so a run that starts after this point is never the one aborted.
     if (!run || (options.runId !== undefined && run.id !== options.runId)) return false
-    this.phase(run, { phase: 'cancelling', ...(run.activity?.toolName ? { toolName: run.activity.toolName } : {}) })
-    this.notify(sessionId)
-    run.controller.abort(new Error('User cancelled'))
+    const hostStopping = options.reason === 'host-stopping'
+    if (hostStopping && !run.controller.signal.aborted) run.hostStopped = true
+    if (!hostStopping) {
+      this.phase(run, { phase: 'cancelling', ...(run.activity?.toolName ? { toolName: run.activity.toolName } : {}) })
+      this.notify(sessionId)
+    }
+    run.controller.abort(new Error(hostStopping ? 'Host stopping' : 'User cancelled'))
     // The result is acknowledged only after the provider/tool actually settles.
     await run.done
     if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
@@ -2075,7 +2081,7 @@ class HarnessRuntime implements Bridge {
       if (!result || typeof result.text !== 'string') throw new Error('Tool returned an invalid result')
     } catch (error) {
       // The Host's own stop is no cancel by anyone: the call stopped, and what it did before is unknown.
-      const stopped = signal.aborted && this.closed
+      const stopped = signal.aborted && (this.closed || run.hostStopped === true)
       const text = stopped
         ? `TOOL_OUTCOME_UNKNOWN: ${HOST_STOPPED}。工具已停止，但它停下前做了什么无法确认，请核对。Latch 不会自动重做。`
         : signal.aborted
@@ -2456,7 +2462,7 @@ class HarnessRuntime implements Bridge {
         const at = this.now()
         const reasoningMs = partial?.reasoningTimer.end()
         // The Host's own stop ended this run: nobody cancelled it, so it reads as interrupted, never as stopped or done.
-        const stopped = signal.aborted && this.closed
+        const stopped = signal.aborted && (this.closed || run.hostStopped === true)
         const unfinished = run.contextStep?.status === 'running' ? run.contextStep : undefined
         if (unfinished) {
           unfinished.status = stopped ? 'interrupted' : signal.aborted ? 'cancelled' : 'failed'
@@ -2466,7 +2472,7 @@ class HarnessRuntime implements Bridge {
           if (unfinished) recordContextStep(task, unfinished)
           else delete task.pendingContextStep
           const unknown = [...(stopped ? (run.interrupted ?? []) : []), ...closeBatch(task, signal.aborted && !stopped, at, stopped)]
-          if (unknown.length || stopped) task.summary.runEnd = runEndRecord(this.closed ? 'host-stopped' : 'turn-ended', at, unknown)
+          if (unknown.length || stopped) task.summary.runEnd = runEndRecord(stopped ? 'host-stopped' : 'turn-ended', at, unknown)
           delete task.approval
           if (partial && (partial.text || partial.reasoning) && !task.messages.some(message => message.id === partial.id)) {
             this.recordSteers(task, sentSteers)

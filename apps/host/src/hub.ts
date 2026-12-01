@@ -1420,9 +1420,10 @@ export class HarnessHub implements Bridge {
   }
 
   /** Asks a run's own driver to cancel it, without waiting for the run to settle. */
-  cancelRun(harnessId: string, sessionId: string, runId: string): void {
+  cancelRun(harnessId: string, sessionId: string, runId: string, reason?: CancelOptions['reason']): void {
+    const effective = reason ?? (this.options.lifecycle?.stopping ? 'host-stopping' : undefined)
     void this.member(harnessId)
-      ?.bridge.cancel(sessionId, { runId })
+      ?.bridge.cancel(sessionId, { runId, ...(effective ? { reason: effective } : {}) })
       .catch(error => this.log(`会话 ${sessionId} 的运行未能取消：${message(error)}`))
   }
 

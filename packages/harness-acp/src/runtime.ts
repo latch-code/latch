@@ -514,6 +514,8 @@ interface Run {
   calls?: TurnTokens | 'unknown'
   /** What the Harness said the session's login had cost when the turn began, for the turn's own part. */
   costBase?: { amount: number; currency: string }
+  /** Ended because the Host itself is stopping (before `close()` runs), never a person's cancel. */
+  hostStopped?: true
   done: Promise<void>
   resolveDone(): void
 }
@@ -3717,7 +3719,9 @@ export class AgentRuntime implements Bridge {
     }
     // Checked before anything awaits, so a turn that starts after this point is never the one cancelled.
     if (options.runId !== undefined && run.id !== options.runId) return false
-    this.requestCancel(run, true)
+    const hostStopping = options.reason === 'host-stopping'
+    if (hostStopping && !run.cancelRequested) run.hostStopped = true
+    this.requestCancel(run, !hostStopping)
     // Acknowledged only once the agent settled the turn, or its process was stopped.
     await run.done
     if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
@@ -7113,7 +7117,7 @@ export class AgentRuntime implements Bridge {
     this.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, this.promptAnswerTokens(result)))
     const stopReason = parsed.success ? parsed.data.stopReason : undefined
     // The Host's own stop is no cancel by anyone: the turn was interrupted, whatever the agent answered.
-    if (run.cancelRequested && this.closed && run.sent) {
+    if (run.cancelRequested && (this.closed || run.hostStopped) && run.sent) {
       run.end = 'host-stopped'
       return 'interrupted'
     }
@@ -7181,13 +7185,14 @@ export class AgentRuntime implements Bridge {
       return status
     }
     if (run.cancelRequested) {
-      if (this.closed && run.sent) {
+      const hostStopped = this.closed || run.hostStopped === true
+      if (hostStopped && run.sent) {
         run.end = 'host-stopped'
         return 'interrupted'
       }
       // Before session/prompt nothing ran, so how the abandoned setup ended is not worth reporting.
       if (!run.sent) {
-        if (this.closed) notes.push(`Latch 关闭时本轮尚未发送给 ${this.agent.name}，已取消。`)
+        if (hostStopped) notes.push(`Latch 关闭时本轮尚未发送给 ${this.agent.name}，已取消。`)
         return 'cancelled'
       }
       if (!(error instanceof RpcError && error.code === RPC.cancelled))
@@ -7439,7 +7444,7 @@ export class AgentRuntime implements Bridge {
       else if (!run.sent)
         this.attaching
           .get(run.taskId)
-          ?.controller.abort(this.closed ? new AppError(503, 'runtime-closed', '运行节点已关闭') : cancelledBeforeSend())
+          ?.controller.abort(this.closed || run.hostStopped ? new AppError(503, 'runtime-closed', '运行节点已关闭') : cancelledBeforeSend())
       for (const permission of [...this.permissions.values()]) {
         if (permission.taskId === run.taskId) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
       }

@@ -223,6 +223,11 @@ export interface CancelOptions {
    * the same step that starts the cancel, so a run that began afterwards keeps running.
    */
   runId?: string
+  /**
+   * Set by the Host when it stops the run because the Host itself is stopping (before `close()` runs), rather than a
+   * person cancelling it.
+   */
+  reason?: 'host-stopping'
 }
 
 export interface SetConfigOptions {
