@@ -7,7 +7,7 @@
 不变量：
 
 - 子进程环境只来自 `agentEnvironment`：白名单加代理、CA 文件和 profile 的 `inheritEnv`，移除 `NODE_OPTIONS`、`LATCH_*`、`npm_*`、`DYLD_*`、`LD_*`（不区分大小写，`test/acp.test.ts`）；opencode 线另加口令。`inheritEnv` 不点名秘密（`test/login.test.ts`）。
-- 账号绑定目录供启动、登录、探测、模型、额度与历史共用，计入指纹；目录失效（缺失、被链接改向）即拒，不回退默认目录。会话进程、存储与推送随执行账号。Qwen ≥0.27.4 用作 HOME。重启只清 agy 旧额度。
+- 账号绑定目录供启动、登录、探测、模型、额度与历史共用，计入指纹；目录失效（缺失、被链接改向）即拒，不回退默认目录。会话进程、存储与推送随执行账号。Qwen ≥0.27.4 用作 HOME。
 - 登录 shell 只读点名变量。`loginPrograms` 启用登录与版本命令，状态输出留在 `read`。
 - 启动须匹配会话的 `launchHash`，覆盖命令、参数、环境定义、预设、profile 版本及项目配置、`inheritEnv` 名称和 `programEnv` 路径。
 - 只有 profile 声明 `folders` 的预设收到其他文件夹（Codex 经 ACP `additionalDirectories`，须 Agent 声明；Qwen Code 经 `--include-directories`），计入 `launchHash`，没有时指纹不变（`test/acp.test.ts`）。

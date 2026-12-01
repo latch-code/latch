@@ -161,6 +161,8 @@ import {
 import { hooksReport } from './wires/codex-hooks.ts'
 import { COMPACT as CODEX_COMPACT } from './wires/codex.ts'
 import { buildGatewayCatalog } from './gateway-catalog.ts'
+import { readQuotaCommand, runPresetProgram } from './login.ts'
+import type { QuotaCommandOutcome } from './profiles/index.ts'
 import { commandMoved, commandUnconfirmed, harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
 import { ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo } from './wires/process.ts'
@@ -1288,20 +1290,13 @@ export class AgentRuntime implements Bridge {
     if (this.closed) return Promise.reject(new AppError(503, 'runtime-closed', '运行节点已关闭'))
     return (this.started ??= (async () => {
       this.state = await this.store.load()
-      let changed = false
       if (this.state.quota) {
-        const profile = this.selection.profile
-        // Discard the retired agy /usage result. Other accounts keep their last report across restarts.
-        if (profile?.presetId === 'antigravity' && profile.quotaUnsupported && !this.limits.readQuota) {
-          delete this.state.quota
-          changed = true
-        } else {
-          this.quotaDefinition = this.state.quota.definitionHash
-          this.quotaFacts.restore(this.state.quota.value)
-        }
+        this.quotaDefinition = this.state.quota.definitionHash
+        this.quotaFacts.restore(this.state.quota.value)
       }
       await Promise.all([this.commandCache.load(), this.extensionReports.load()])
       this.loaded = true
+      let changed = false
       for (const task of Object.values(this.state.tasks)) {
         // A restart can interrupt a flag change after ACP reported but before the chosen launch was committed.
         if (this.restoreLaunchFlag(task)) {
@@ -1943,10 +1938,14 @@ export class AgentRuntime implements Bridge {
     return this.selection.profile?.wire === 'codex'
   }
 
-  /** Whether this harness reports its own MCP servers over its protocol: Codex's app-server does; ACP does not. */
+  /** Whether this harness reports its own MCP servers over its protocol or a read-only CLI list (`ownMcpCommand`). */
   private reportsOwnMcp(): boolean {
-    // Codex's app-server, and Claude's SDK (`mcpServerStatus`) on its direct wire.
-    return this.selection.profile?.wire === 'codex' || this.selection.profile?.wire === 'claude'
+    // Codex's app-server, Claude's SDK (`mcpServerStatus`), and CLI-listed servers (`agy mcp list`).
+    return (
+      this.selection.profile?.wire === 'codex'
+      || this.selection.profile?.wire === 'claude'
+      || this.selection.profile?.ownMcpCommand !== undefined
+    )
   }
 
   /** Its own MCP servers as it last reported them for its current definition; undefined when it never reports them. */
@@ -1991,14 +1990,14 @@ export class AgentRuntime implements Bridge {
 
   /**
    * Asks the harness for its limits where its profile names a way that runs no turn: a request on `live`, a process that
-   * already runs a session, or the Host's own read. At most once in `QUOTA_ASK_FLOOR_MS`, and never on a timer:
-   * only as a session opens and as a turn ends. A failure says nothing and is not reported.
+   * already runs a session, the program's own command, or the Host's own read. At most once in `QUOTA_ASK_FLOOR_MS`, and
+   * never on a timer: only as a session opens and as a turn ends. A failure says nothing and is not reported.
    */
   private askQuota(live: Live | undefined, turnEnded = false): void {
-    const request = this.selection.profile?.quota?.request
+    const quota = this.selection.profile?.quota
     // The Host's own read (`readQuota`) is asked only as a turn ends, never as a session opens.
-    const hostRead = !request && turnEnded ? this.limits.readQuota : undefined
-    if (!request && !hostRead) return
+    const hostRead = !quota?.request && !quota?.command && turnEnded ? this.limits.readQuota : undefined
+    if (!quota?.request && !quota?.command && !hostRead) return
     if (!live?.initialized || live.wire.stopping || this.lives.get(live.key) !== live || this.closed) return
     if (live.account !== undefined) return
     // A session on a model service runs without the harness's own login: there is no subscription to ask about.
@@ -2020,12 +2019,15 @@ export class AgentRuntime implements Bridge {
       )
       return
     }
-    const asked = live.wire
-      .request(request!.method, {}, QUOTA_ASK_TIMEOUT_MS, this.lifetime.signal)
-      .then(result => request!.read(result, this.clock()))
+    const { request, command } = quota!
+    const asked = request
+      ? live.wire.request(request.method, {}, QUOTA_ASK_TIMEOUT_MS, this.lifetime.signal).then(result => request.read(result, this.clock()))
+      : readQuotaCommand(this.agent, command!, this.clock(), { signal: this.lifetime.signal })
     void asked.then(
       report => {
-        if (!this.closed) this.noteQuota(live, report)
+        if (this.closed) return
+        if (report === null && command) this.forgetQuota()
+        else if (report && report !== 'login') this.noteQuota(live, report)
       },
       () => {},
     )
@@ -2033,12 +2035,13 @@ export class AgentRuntime implements Bridge {
 
   /**
    * How someone looking can have the limits asked for without a model turn: `request` on a process of the harness (a
-   * session's, or one started for it), or `host` the Host's own read. Undefined: none, so they arrive only as its turns
-   * run, or never.
+   * session's, or one started for it), `command` its own program's command, or `host` the Host's own read. Undefined:
+   * none, so they arrive only as its turns run, or never.
    */
-  private quotaLookRoute(): 'request' | 'host' | undefined {
+  private quotaLookRoute(): 'request' | 'command' | 'host' | undefined {
     const profile = this.selection.profile
     if (profile?.wire === 'codex' || (profile?.quota?.request && !profile.quota.request.openOnly)) return 'request'
+    if (profile?.quota?.command) return 'command'
     return this.limits.readQuota ? 'host' : undefined
   }
 
@@ -2089,7 +2092,9 @@ export class AgentRuntime implements Bridge {
       let report: QuotaReport | null | undefined
       let reason: QuotaReadFailure = 'failed'
       try {
-        report = await this.lookForQuota(route, definitionHash, signal)
+        const outcome = await this.lookForQuota(route, definitionHash, signal)
+        if (outcome === 'login') reason = 'login'
+        else report = outcome
       } catch (error) {
         if (error instanceof RpcError && error.code === RPC.authRequired) reason = 'login'
         // A program without the request has nothing to say outside a turn: not a failure.
@@ -2097,7 +2102,8 @@ export class AgentRuntime implements Bridge {
       }
       if (this.closed || this.definitionNow() !== definitionHash) return
       if (report) return this.noteQuota(this.lookQuotaSource, report)
-      if (report === null && route === 'request') {
+      if (report === null && (route === 'request' || route === 'command')) {
+        if (route === 'command') this.forgetQuota()
         delete this.quotaLookFailed
         this.quotaLookNone = { definitionHash, at: this.clock() }
         return
@@ -2123,16 +2129,17 @@ export class AgentRuntime implements Bridge {
 
   /**
    * One read for someone looking. `undefined`: it did not finish; `null`: nothing to report (the Host's read: no key it
-   * may use; a request: no plan limits apply to this login).
+   * may use; a request or command: no plan limits apply to this login); `'login'`: a command refused for want of login.
    */
   private async lookForQuota(
-    route: 'request' | 'host',
+    route: 'request' | 'command' | 'host',
     definitionHash: string,
     signal: AbortSignal,
-  ): Promise<QuotaReport | null | undefined> {
+  ): Promise<QuotaCommandOutcome> {
     if (this.agent.accountDirectory !== undefined) accountEnvironment(this.agent)
     const quota = this.selection.profile?.quota
     if (route === 'host') return this.limits.readQuota!({ signal })
+    if (route === 'command') return readQuotaCommand(this.agent, quota!.command!, this.clock(), { signal })
     const codex = this.selection.profile?.wire === 'codex'
     const method = codex ? QUOTA_READ_METHOD : quota!.request!.method
     const read = (answer: unknown): QuotaReport | null | undefined => {
@@ -2220,6 +2227,33 @@ export class AgentRuntime implements Bridge {
       this.assertOpen()
       if (!this.reportsOwnMcp()) throw new AppError(409, 'mcp-not-reported', `${this.agent.name} 不报告自己的 MCP`)
       const { definitionHash } = this.currentLaunch()
+      const ownCommand = this.selection.profile?.ownMcpCommand
+      if (ownCommand) {
+        await options.before?.()
+        this.notify()
+        try {
+          const result = await runPresetProgram(this.agent, ownCommand.args, {
+            timeoutMs: Math.min(MCP_READ_MS, ownCommand.timeoutMs),
+            maxOutput: 256 * 1024,
+            ...(ownCommand.env ? { env: ownCommand.env } : {}),
+            signal: this.lifetime.signal,
+          })
+          const parsed = result?.code === 0 ? ownCommand.read(result.stdout) : undefined
+          if (!parsed || !ownMcpStatus.safeParse(parsed).success)
+            throw new AppError(502, 'agent-protocol', `${this.agent.name} 的 MCP 状态无效`)
+          if (this.definitionNow(true) !== definitionHash) return
+          this.noteOwnMcp(parsed, 'read')
+        } catch (error) {
+          if (this.definitionNow(true) === definitionHash)
+            this.ownMcpState = {
+              ...(this.ownMcpState?.definitionHash === definitionHash ? this.ownMcpState : {}),
+              definitionHash,
+              failed: { at: this.now(), message: clip(this.publicError(error, undefined).message, 300) },
+            }
+          throw error
+        }
+        return
+      }
       await options.before?.()
       // One deadline for the whole read, the process's start included.
       const deadline = Date.now() + MCP_READ_MS
@@ -2918,8 +2952,11 @@ export class AgentRuntime implements Bridge {
       )
     } finally {
       await this.discardProcess(key)
-      // A harness that cannot delete one keeps even this empty session in its history: the Host removes it.
-      if (sessionId) await this.removeOwnSessions([sessionId], cwd).catch(() => {})
+      // A harness that cannot delete one over ACP keeps even this empty session in its history: remove it after exit.
+      if (sessionId) {
+        await this.removeOwnSessions([sessionId], cwd).catch(() => {})
+        await this.deleteByCommand([sessionId], undefined, true).catch(() => {})
+      }
       await this.removeTemporaryDirectory(cwd).catch(() => {})
     }
   }
@@ -4065,6 +4102,7 @@ export class AgentRuntime implements Bridge {
       !privateHome
         && (deletable === true
           || profile?.deleteMethod !== undefined
+          || profile?.deleteCommand !== undefined
           || this.deletesWithoutStart()
           || (original && task.acp.imported !== undefined)),
       confirmedOf(recorded.acp),
@@ -8867,6 +8905,11 @@ export class AgentRuntime implements Bridge {
           await this.deletePrivately(acpSessionIds, own(confirmed.account))
           return
         }
+        if (this.selection.profile?.deleteCommand) {
+          if (live) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
+          if (deletable) await this.deleteByCommand(acpSessionIds, own(confirmed.account))
+          return
+        }
         // Removed from the record after the process is gone, below; no process is started for it.
         if (this.selection.profile?.removesOwnSessions) return
         if (
@@ -8944,7 +8987,43 @@ export class AgentRuntime implements Bridge {
       }
       return
     }
+    if (this.selection.profile?.deleteCommand) {
+      await this.deleteByCommand(ids, binding?.id)
+      return
+    }
     if (privately) await this.deletePrivately(ids, binding?.id)
+  }
+
+  private recordForAccount(binding: AccountBindingRecord | undefined): AgentRecord {
+    if (!binding) return this.agent
+    const { accountDirectory: _dir, sharedSessions: _shared, ...rest } = this.agent
+    return {
+      ...rest,
+      id: binding.id,
+      name: binding.name,
+      presetId: binding.presetId,
+      ...(binding.accountDirectory !== undefined ? { accountDirectory: binding.accountDirectory } : {}),
+      ...(binding.sharedSessions !== undefined ? { sharedSessions: binding.sharedSessions } : {}),
+    }
+  }
+
+  /** Deletes sessions through `HarnessProfile.deleteCommand` in `tmpdir()`, without starting an ACP process in `cwd`. */
+  private async deleteByCommand(ids: readonly string[], accountId?: string, quiet = false): Promise<void> {
+    const command = this.selection.profile?.deleteCommand
+    if (!command || !ids.length) return
+    const record = this.recordForAccount(this.bindingOf(accountId))
+    for (const id of ids) {
+      const args = command.args(id)
+      if (!args) continue
+      const result = await runPresetProgram(record, args, {
+        timeoutMs: command.timeoutMs,
+        maxOutput: 16 * 1024,
+        ...(command.env ? { env: command.env } : {}),
+      })
+      if (!quiet && result && result.code !== 0) {
+        this.limits.log(`已删除 ${this.agent.name} 会话在 Latch 中的记录；${this.agent.name} 自己保存的一份会话副本没有删除。`)
+      }
+    }
   }
 
   /** The agent's sessions deleted by a process of the current definition in a private empty folder, then stopped. */
@@ -10641,12 +10720,35 @@ export class AgentRuntime implements Bridge {
       this.commandCache.remember(record)
       const project = this.options.extensionReportProject?.(task.summary.id)
       if (project !== undefined) {
+        let reportedPlugins = plugins
+        const pluginCommand = this.selection.profile?.pluginCommand
+        if (!reportedPlugins && pluginCommand) {
+          const result = await runPresetProgram(this.agent, pluginCommand.args, {
+            timeoutMs: pluginCommand.timeoutMs,
+            maxOutput: 256 * 1024,
+            cwd: task.acp.cwd,
+            ...(pluginCommand.env ? { env: pluginCommand.env } : {}),
+            signal: this.lifetime.signal,
+          })
+          if (result?.code === 0) reportedPlugins = pluginCommand.read(result.stdout)
+          if (
+            this.closed
+            || this.lives.get(live.key) !== live
+            || live.wire.stopping
+            || cache.ordinal !== ordinal
+            || this.state.tasks[task.summary.id] !== task
+            || (await commandDirectory(task.acp.cwd)) !== directory
+            || this.definitionNow(true) !== launch.definitionHash
+          )
+            return
+          if (reportedPlugins) cache.plugins = reportedPlugins
+        }
         this.extensionReports.retainDefinition(launch.definitionHash)
         this.extensionReports.remember({
           ...record,
           scope: commandScope(cache.directory, project),
           order: reportOrder,
-          ...(plugins ? { plugins } : {}),
+          ...(reportedPlugins ? { plugins: reportedPlugins } : {}),
         })
       }
     })()

@@ -4,14 +4,17 @@
  */
 import type { ReleaseSource } from './profiles/types.ts'
 
+export type AntigravityReleasePlatform = 'darwin_arm64' | 'darwin_amd64' | 'linux_arm64' | 'linux_amd64'
+
 /**
- * Where a newer release of an install is asked: npm's dist-tags, Homebrew's own entry for its formula or cask, or the
- * release pi's own installer updates to (`pi update` asks pi.dev, not npm).
+ * Where a newer release of an install is asked: npm's dist-tags, Homebrew's own entry for its formula or cask, pi's own
+ * installer (`pi update` asks pi.dev, not npm), or Antigravity's standalone updater manifest (`agy update`).
  */
 export type ReleaseLookup =
   | { registry: 'npm'; name: string }
   | { registry: 'homebrew'; kind: 'formula' | 'cask'; name: string }
   | { registry: 'pi' }
+  | { registry: 'antigravity'; platform: AntigravityReleasePlatform }
 
 const BREW_PATH = /\/(Cellar|Caskroom)\/([^/]+)\//u
 

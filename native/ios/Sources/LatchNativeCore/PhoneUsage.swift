@@ -236,9 +236,6 @@ public enum PhoneUsage {
     }
 
     private static func note(_ harness: NativeJSON) -> (String, Bool) {
-        if harness["capabilities"]["models"]["quotaUnsupported"].string == "automation-limit" {
-            return ("由于 agy 自动化限制，暂时不支持", false)
-        }
         let read = harness["quotaRead"]
         switch read["failed"]["reason"].string {
         case "login": return ("未登录", false)
@@ -252,26 +249,24 @@ public enum PhoneUsage {
     }
 
     /**
-     * `limitHarnesses`: those on their own login that are ready, and any that reported limits. Those that can report or
-     * carry an explicit unsupported reason are listed, the ones with figures first; those that never do are named in one
-     * line.
+     * `limitHarnesses`: those on their own login that are ready, and any that reported limits. Those that can report are
+     * listed, the ones with figures first; those that never do are named in one line.
      */
     public static func quotaPage(_ catalog: NativeJSON, now: Date, timeZone: TimeZone = .current) -> PhoneQuotaPage {
         let own = catalog["harnesses"].array.filter { harness in
             harness["quota"] != .null || (harness["capabilities"]["models"]["owner"].string == "harness" && harness["status"].string == "ready")
         }
-        var blocks: [(rank: Int, block: PhoneQuotaBlock)] = [], silent: [String] = []
+        var blocks: [PhoneQuotaBlock] = [], silent: [String] = []
         for harness in own {
             guard let id = harness["id"].string else { continue }
             let name = PhoneStart.engineName(harness)
-            let unsupported = harness["capabilities"]["models"]["quotaUnsupported"].string == "automation-limit"
-            guard harness["quota"] != .null || harness["capabilities"]["models"]["quota"].bool || unsupported else { silent.append(name); continue }
-            let quota = harness["quota"], held = unsupported ? nil : current(quota, now: now)
-            let running = !unsupported && harness["quotaRead"]["running"].bool
+            guard harness["quota"] != .null || harness["capabilities"]["models"]["quota"].bool else { silent.append(name); continue }
+            let quota = harness["quota"], held = current(quota, now: now)
+            let running = harness["quotaRead"]["running"].bool
             guard let held else {
                 let (words, retry) = note(harness)
-                blocks.append((unsupported ? 2 : 1, PhoneQuotaBlock(id: id, name: name, mark: PhoneStart.mark(harness), state: nil, windows: [], accountLimited: false,
-                    facts: [], balance: nil, reading: running, note: running ? nil : words, retryable: !running && retry, observed: nil)))
+                blocks.append(PhoneQuotaBlock(id: id, name: name, mark: PhoneStart.mark(harness), state: nil, windows: [], accountLimited: false,
+                    facts: [], balance: nil, reading: running, note: running ? nil : words, retryable: !running && retry, observed: nil))
                 continue
             }
             let windows = held.windows.map { window($0, now: now, timeZone: timeZone) }
@@ -279,13 +274,13 @@ public enum PhoneUsage {
             let cents = number(quota["balanceCents"])
             // A balance beside windows shows only with money in it; a balance reported alone always shows.
             let balance = cents.flatMap { $0 > 0 || windows.isEmpty ? "余额 " + money($0 / 100, currency: quota["currency"].string ?? "USD", fraction: 2) : nil }
-            blocks.append((0, PhoneQuotaBlock(id: id, name: name, mark: PhoneStart.mark(harness), state: held.state, windows: windows,
+            blocks.append(PhoneQuotaBlock(id: id, name: name, mark: PhoneStart.mark(harness), state: held.state, windows: windows,
                 accountLimited: held.state == .limited && !windows.contains { $0.state == .limited }, facts: facts, balance: balance,
-                reading: running, note: nil, retryable: false, observed: PhoneTime.parse(quota["observedAt"]).map { observedWords($0, now: now) })))
+                reading: running, note: nil, retryable: false, observed: PhoneTime.parse(quota["observedAt"]).map { observedWords($0, now: now) }))
         }
         let ordered = blocks.enumerated().sorted { a, b in
-            (a.element.rank, a.offset) < (b.element.rank, b.offset)
-        }.map(\.element.block)
+            (a.element.state == nil ? 1 : 0, a.offset) < (b.element.state == nil ? 1 : 0, b.offset)
+        }.map(\.element)
         return PhoneQuotaPage(blocks: ordered, silent: silent)
     }
 

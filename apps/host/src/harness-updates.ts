@@ -20,6 +20,9 @@ const NPM_REGISTRY_ORIGIN = 'https://registry.npmjs.org'
 const HOMEBREW_API_ORIGIN = 'https://formulae.brew.sh'
 /** The release pi's installer and `pi update` take: `{ version, packageName }`. */
 export const PI_LATEST_URL = 'https://pi.dev/api/latest-version'
+/** The manifest `agy` (`install.sh` and `agy update`) reads per OS/arch: `{ version, url, sha512 }`. */
+export const ANTIGRAVITY_MANIFEST_ORIGIN = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app'
+const ANTIGRAVITY_PLATFORMS = new Set(['darwin_arm64', 'darwin_amd64', 'linux_arm64', 'linux_amd64'])
 const FOUND_TTL_MS = 6 * 60 * 60_000
 /** A failed lookup is not asked again for this long, so a page read on every focus does not keep asking. */
 const FAILED_TTL_MS = 10 * 60_000
@@ -60,6 +63,11 @@ export function distTagsUrl(pkg: string): string | undefined {
 /** The Homebrew API document of one formula or cask. */
 export function homebrewUrl(kind: 'formula' | 'cask', name: string): string | undefined {
   return BREW_NAME.test(name) ? `${HOMEBREW_API_ORIGIN}/api/${kind}/${name}.json` : undefined
+}
+
+/** Antigravity's standalone updater manifest URL for a known OS/arch target. */
+export function antigravityManifestUrl(platform: string): string | undefined {
+  return ANTIGRAVITY_PLATFORMS.has(platform) ? `${ANTIGRAVITY_MANIFEST_ORIGIN}/manifests/${platform}.json` : undefined
 }
 
 /**
@@ -155,9 +163,15 @@ async function boundedJson(response: Response, limit: number): Promise<unknown> 
   }
 }
 
-/** The key a lookup is kept under: one per package, formula or cask, and one for pi.dev. */
+/** The key a lookup is kept under: one per package, formula or cask, one for pi.dev, and one per Antigravity platform. */
 const keyOf = (lookup: ReleaseLookup) =>
-  lookup.registry === 'npm' ? `npm:${lookup.name}` : lookup.registry === 'pi' ? 'pi' : `homebrew:${lookup.kind}:${lookup.name}`
+  lookup.registry === 'npm'
+    ? `npm:${lookup.name}`
+    : lookup.registry === 'pi'
+      ? 'pi'
+      : lookup.registry === 'antigravity'
+        ? `antigravity:${lookup.platform}`
+        : `homebrew:${lookup.kind}:${lookup.name}`
 
 /**
  * The tags one lookup found (`latest`, and `stable` where npm has it), or undefined when it failed or answered in
@@ -173,6 +187,15 @@ async function fetchRelease(lookup: ReleaseLookup, fetch: FetchLike): Promise<Re
       const latest = readPiRelease(value)
       return latest ? { latest } : undefined
     })
+  if (lookup.registry === 'antigravity') {
+    const url = antigravityManifestUrl(lookup.platform)
+    return url
+      ? fetchJson(url, fetch, MAX_PI_BYTES, value => {
+          const latest = readPiRelease(value)
+          return latest ? { latest } : undefined
+        })
+      : undefined
+  }
   const url = homebrewUrl(lookup.kind, lookup.name)
   if (!url) return undefined
   return fetchJson(url, fetch, MAX_HOMEBREW_BYTES, value => {

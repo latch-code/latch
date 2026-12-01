@@ -201,14 +201,14 @@ export function harnessKinds(
       }))
     }
     if (kind === 'plugins') {
-      if (support?.plugins === 'command-sources') {
+      if (support?.plugins === 'command-sources' || support?.plugins === 'installed') {
         const plugins = report?.plugins
         view.status = plugins ? 'reported' : report ? 'unread' : 'not-yet'
         if (plugins) {
           view.own = plugins.names.map(name => ({ key: `plugin:${name}`, name }))
           if (plugins.truncated) view.truncated = true
         }
-        view.empty = EXTENSION_COPY.noExtensionCommands
+        if (support.plugins === 'command-sources') view.empty = EXTENSION_COPY.noExtensionCommands
       } else if (support?.plugins === 'requires-sync') {
         view.status = 'not-implemented'
         view.reason = EXTENSION_COPY.codexPluginReason

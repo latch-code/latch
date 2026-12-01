@@ -1,4 +1,12 @@
-import type { ModeGlyph, ModeTier, ModelCapabilities, ModelWire, QuotaUnsupportedReason, SessionConfigOption } from '@latch-code/protocol'
+import type {
+  HarnessMcpServer,
+  HarnessPluginReport,
+  ModeGlyph,
+  ModeTier,
+  ModelCapabilities,
+  ModelWire,
+  SessionConfigOption,
+} from '@latch-code/protocol'
 import type { ModelRoute } from '@latch-code/sdk'
 import type { QuotaReport } from '../quota.ts'
 import type { TurnTokens } from '../protocol.ts'
@@ -290,10 +298,56 @@ export interface HistoryImportRule {
    */
   readonly useUnknown?: true
   /**
-   * Its `session/delete` deletes the agent's own record of a session. The person may then choose, per deletion, to delete
-   * an imported session's original with it (off by default); the Host audits that choice first.
+   * Its `session/delete` or `deleteCommand` deletes the agent's own record of a session. The person may then choose, per
+   * deletion, to delete an imported session's original with it (off by default); the Host audits that choice first.
    */
   readonly deletes?: true
+}
+
+/**
+ * A command of the harness's own program that deletes one of its sessions (`runPresetProgram`), run after any live
+ * process for the session has stopped, for a harness whose ACP server offers no `session/delete` (Antigravity's
+ * `agy conversations clean --yes <uuid>`).
+ */
+export interface DeleteCommand {
+  /** Arguments after the preset's command, or undefined when `sessionId` does not match the exact single-session ID format. */
+  args(sessionId: string): readonly string[] | undefined
+  readonly env?: Readonly<Record<string, string>>
+  readonly timeoutMs: number
+}
+
+/** A command of the harness's own program that lists its configured MCP servers without starting them (`agy mcp list`). */
+export interface OwnMcpCommand {
+  readonly args: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly timeoutMs: number
+  read(stdout: string): { servers: HarnessMcpServer[]; truncated?: true } | undefined
+}
+
+/** A command of the harness's own program that lists its enabled plugins in a session's folder (`agy plugin list --json`). */
+export interface PluginReportCommand {
+  readonly args: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly timeoutMs: number
+  read(stdout: string): HarnessPluginReport | undefined
+}
+
+export type QuotaCommandOutcome = QuotaReport | null | 'login' | undefined
+
+/** A command of the harness's own program that prints its limits and exits: no prompt, no model turn, no session. */
+export interface QuotaCommand {
+  /** After the preset's command. Never a secret: arguments are visible to every process of this person. */
+  readonly args: readonly string[]
+  /** Set for this run only, over the harness's environment. */
+  readonly env?: Readonly<Record<string, string>>
+  readonly timeoutMs: number
+  /** Standard output of a run that exited 0. Anything but the exact shape it knows is undefined. */
+  read(stdout: string, now: number): QuotaReport | undefined
+  /**
+   * Non-zero exit of the command: `null` when the program answered that no plan limits apply to this login (an API key),
+   * `'login'` when it refused for want of a login, `undefined` for any other failure.
+   */
+  readError?(result: { code: number | null; stdout: string; output: string }): null | 'login' | undefined
 }
 
 interface ProfileQuota {
@@ -312,6 +366,7 @@ interface ProfileQuota {
      */
     readonly openOnly?: true
   }
+  readonly command?: QuotaCommand
 }
 
 /**
@@ -551,6 +606,15 @@ export interface HarnessProfile {
    * `session/delete`: Latch uses it where it would use that, checked against the real program.
    */
   readonly deleteMethod?: string
+  /**
+   * The harness's own CLI subcommand that deletes one of its sessions after its process has stopped, where its ACP
+   * server offers no delete method.
+   */
+  readonly deleteCommand?: DeleteCommand
+  /** The harness's own CLI subcommand that lists its configured MCP servers for 读取 in 设置 › 扩展. */
+  readonly ownMcpCommand?: OwnMcpCommand
+  /** The harness's own CLI subcommand that lists its enabled plugins in a session's folder for 设置 › 扩展. */
+  readonly pluginCommand?: PluginReportCommand
   readonly gateway?: ProfileGateway
   /**
    * `_meta` sent with every `session/set_config_option` for the model, where the harness reads there that the choice is
@@ -560,14 +624,10 @@ export interface HarnessProfile {
   readonly modelSetMeta?: Readonly<Record<string, unknown>>
   /**
    * How the harness's own program reports the limits of its subscription (docs/HARNESSES.md#额度). Latch only listens
-   * to a process it already runs for a session; it changes nothing that runs, so the version stays.
+   * to a process it already runs for a session, or runs the profile's own status command; it changes nothing in a
+   * session, so the version stays.
    */
   readonly quota?: ProfileQuota
-  /**
-   * Why Latch does not read this harness's subscription limits (`HarnessCapabilities.models.quotaUnsupported`). Display
-   * only: it changes nothing that runs, so the version stays.
-   */
-  readonly quotaUnsupported?: QuotaUnsupportedReason
   /**
    * What the token counts the harness reports cover: the whole session (the default) or the turn they end. Checked
    * against the real program; it changes nothing that runs, so the version stays. `none`: what it reports is neither

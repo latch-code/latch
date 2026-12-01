@@ -10,8 +10,11 @@ export type ExtensionKind = 'skills' | 'commands' | 'mcp' | 'plugins'
 /** What the mounted adapter can report for the extension settings. Its MCP report has its own state. */
 export interface HarnessExtensionSupport {
   reports: readonly ('skills' | 'commands')[]
-  /** Command sources list extensions that register commands. An installed-bundle sync is unavailable here. */
-  plugins?: 'command-sources' | 'requires-sync'
+  /**
+   * `command-sources`: extensions that register commands (pi). `installed`: installed plugins listed by the CLI
+   * (Antigravity). `requires-sync`: an installed-bundle sync is unavailable here (Codex).
+   */
+  plugins?: 'command-sources' | 'installed' | 'requires-sync'
 }
 
 /** Public labels only. No CLI paths, plugin sources or executable selectors. */
@@ -136,9 +139,10 @@ export const HARNESS_EXTENSIONS: Readonly<Record<string, HarnessExtensionProfile
   },
   antigravity: {
     reports: ACP_ONLY,
+    plugins: 'installed',
     commands: {
       mcp: { install: 'agy mcp add ', remove: 'agy mcp remove ', source: 'agy mcp --help' },
-      plugins: { install: 'agy plugin install ', remove: 'agy plugin uninstall ', source: 'agy plugin --help' },
+      plugins: { install: 'agy plugin install ', remove: 'agy plugin uninstall ', source: 'agy plugin help' },
     },
   },
 }

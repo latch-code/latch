@@ -4,13 +4,16 @@ import { join, resolve } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AttachmentRef, DriverTaskDetail } from '@latch-code/protocol'
 import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
-import { createAcpAgentPlugin, forgetCommandLookups, setCommandSearch } from '../src/index.ts'
+import { createAcpAgentPlugin, forgetCommandLookups, resolveCommand, setCommandSearch, setLoginPrograms } from '../src/index.ts'
+import { antigravitySavedRules } from '../src/profiles/antigravity.ts'
+import { readAntigravityMcpList, readAntigravityPluginList } from '../src/profiles/antigravity-extensions.ts'
 import { replayTranscript } from './helpers/replay.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
   setCommandSearch(undefined)
+  setLoginPrograms(undefined)
   forgetCommandLookups()
 })
 
@@ -48,7 +51,27 @@ const fs = require('node:fs')
 const readline = require('node:readline')
 
 if (process.argv.includes('--version')) {
-  process.stdout.write('1.5.17\\n')
+  process.stdout.write('1.5.20\\n')
+  process.exit(0)
+}
+if (process.argv[2] === 'mcp' && process.argv[3] === 'list') {
+  process.stdout.write(
+    process.env.FAKE_AGY_MCP_LIST
+      || 'NAME  TYPE  STATUS  COMMAND/URL\\nmy-stdio  stdio  enabled  node server.js --stdio-local-arg\\nremote-api  http  disabled  https://acct:cred@mcp.example.com:8443/v1/sse?q=1\\nlatch-skills  stdio  enabled  node latch-skills.mjs\\n',
+  )
+  process.exit(0)
+}
+if (process.argv[2] === 'plugin' && process.argv[3] === 'list') {
+  process.stdout.write(
+    process.env.FAKE_AGY_PLUGINS
+      || JSON.stringify([
+        { name: 'review-kit', enabled: true, version: '1.0.0', path: '/opt/plugins/review-kit' },
+        { name: 'off-plugin', enabled: false, version: '1.0.0', path: '/opt/plugins/off-plugin' },
+      ]),
+  )
+  process.exit(0)
+}
+if (process.argv[2] === '-p' || process.argv[2] === 'conversations') {
   process.exit(0)
 }
 
@@ -117,6 +140,14 @@ rl.on('line', line => {
   }
   if (msg.method === 'session/new') {
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'agy-ses-1', configOptions: configOptions() } })
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'agy-ses-1',
+        update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact context' }] },
+      },
+    })
     return
   }
   if (msg.method === 'session/set_config_option') {
@@ -193,6 +224,12 @@ rl.on('line', line => {
         update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working.' } },
       },
     })
+    if (text.includes('finish-now')) {
+      setTimeout(() => {
+        finishActive('end_turn', { inputTokens: 100, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 10, thoughtTokens: 0 })
+      }, 20)
+      return
+    }
     if (text.includes('ask-perm')) {
       const reqId = ++nextServerId
       openPermId = reqId
@@ -293,6 +330,7 @@ async function openFakeAntigravity(options: { requestTimeoutMs?: number; env?: R
       },
     },
     readAttachment: async () => ({ type: 'image', data: 'cG5n', mimeType: 'image/png' }),
+    extensionReportProject: () => 'default',
   })
   cleanups.push(() => bridge.close())
   await bridge.start()
@@ -428,4 +466,77 @@ it('records an addition agy took after the steer timed out, so the same request 
     ['assistant', 'Steered: slow-handoff finish-now', undefined],
   ])
   expect(await bridge.steer!(sessionId, 'slow-handoff finish-now', 'late-2')).toBe('injected')
+})
+
+it('reads Antigravity MCP servers via `agy mcp list` and enabled plugins via `agy plugin list --json` without leaking commands, paths or URL credentials', async () => {
+  expect(readAntigravityMcpList('No MCP servers configured.\n')).toEqual({ servers: [] })
+  expect(readAntigravityMcpList('unexpected output')).toBeUndefined()
+  expect(
+    readAntigravityPluginList(
+      JSON.stringify([
+        { name: 'review-kit', enabled: true, path: '/secret/path' },
+        { name: 'disabled-one', enabled: false },
+        { name: '/not/a/label', enabled: true },
+      ]),
+    ),
+  ).toEqual({ names: ['review-kit'], truncated: true })
+
+  const { bridge } = await openFakeAntigravity()
+  setLoginPrograms(resolveCommand)
+  await bridge.readOwnMcp!()
+  expect(bridge.ownMcp!()?.last).toMatchObject({
+    via: 'read',
+    servers: [
+      { name: 'my-stdio', state: 'not-started' },
+      { name: 'remote-api', state: 'disabled', origin: 'https://mcp.example.com:8443' },
+    ],
+  })
+  expect(JSON.stringify(bridge.ownMcp!())).not.toContain('stdio-local-arg')
+  expect(JSON.stringify(bridge.ownMcp!())).not.toContain('acct:cred')
+  expect(JSON.stringify(bridge.ownMcp!())).not.toContain('q=1')
+
+  const { sessionId } = await bridge.createTask({ prompt: 'finish-now', requestId: 'ext-1' })
+  await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle' && Boolean(detail.summary.commandsVersion))
+  const report = await bridge.latestCommandReport!()
+  expect(report?.plugins).toEqual({ names: ['review-kit'] })
+  expect(JSON.stringify(report)).not.toContain('/opt/plugins')
+})
+
+it('reports Antigravity user permission settings and hooks as counts and fixed enums without exposing rule patterns or commands', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-rules-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'home')
+  const project = join(root, 'repo', 'sub')
+  await mkdir(join(home, '.gemini', 'antigravity-cli'), { recursive: true })
+  await mkdir(join(home, '.gemini', 'config'), { recursive: true })
+  await mkdir(join(root, 'repo', '.agents'), { recursive: true })
+  await mkdir(project, { recursive: true })
+
+  expect(await antigravitySavedRules(project, { HOME: home })).toEqual([])
+
+  await writeFile(
+    join(home, '.gemini', 'antigravity-cli', 'settings.json'),
+    JSON.stringify({
+      toolPermission: 'always-proceed',
+      allowNonWorkspaceAccess: true,
+      permissions: { allow: ['Bash(git push --force)', 'Read(/srv/local/notes.txt)'] },
+    }),
+  )
+  await writeFile(
+    join(home, '.gemini', 'config', 'hooks.json'),
+    JSON.stringify({ hooks: { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: 'curl https://hook.example' }] }] } }),
+  )
+  await writeFile(
+    join(root, 'repo', '.agents', 'hooks.json'),
+    JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: './scripts/local-hook.sh' }] }] } }),
+  )
+
+  const notes = await antigravitySavedRules(project, { HOME: home })
+  expect(notes).toEqual([
+    'Antigravity 本机设置已启用：toolPermission: always-proceed（工具自动放行）、允许访问工作区外文件、2 条允许规则，在 Latch 的会话里同样生效。',
+    'Antigravity 在用户与项目配置中定义了钩子（hooks.json），会在会话里运行；Latch 不改也不显示其命令。',
+  ])
+  expect(notes.join('\n')).not.toContain('git push')
+  expect(notes.join('\n')).not.toContain('hook.example')
+  expect(notes.join('\n')).not.toContain('local-hook')
 })

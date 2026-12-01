@@ -272,8 +272,9 @@ export const AGENT_PRESETS: AgentPreset[] = [
     helperCard: {
       face: { bracket: 'angle', eyes: 'arc' },
       line: '使用你已有的 Antigravity 登录。',
-      abilities: [],
-      source: 'https://antigravity.google/docs/ide/extensions/acp/；个人话题的工具能力仍待逐项核对',
+      abilities: ['files', 'commands', 'mcp', 'ask', 'memory', 'schedule'],
+      source:
+        'https://antigravity.google/docs/ide/extensions/acp/、https://antigravity.google/terms/；agy 1.5.8–1.5.20 已核对读写文件、命令、ACP 表单提问与会话 stdio MCP（含 latch-skills 提议工具）',
     },
   },
   {

@@ -9,7 +9,7 @@ import { redactor, resolveCommand } from './command.ts'
 import { accountEnvironment, agentEnvironment } from './environment.ts'
 import { ALWAYS_INHERITED } from './login-shell.ts'
 import { routeCommand, selectProfile } from './permission.ts'
-import type { LoginCheck } from './profiles/index.ts'
+import type { LoginCheck, QuotaCommand, QuotaCommandOutcome } from './profiles/index.ts'
 import { QWEN_ACCOUNT_MINIMUM } from './profiles/qwen.ts'
 
 const STATUS_TIMEOUT_MS = 10_000
@@ -132,8 +132,8 @@ export function harnessLogin(record: AgentRecord): HarnessLogin | undefined {
 interface RunOptions {
   signal?: AbortSignal
   timeoutMs?: number
-  /** A read that is not a status check: its own ceiling for the wait and the output. */
-  limits?: { timeoutMs: number; maxOutput: number }
+  /** A read that is not a status check: its own ceiling for the wait and the output, variables and working directory. */
+  limits?: { timeoutMs: number; maxOutput: number; env?: Readonly<Record<string, string>>; cwd?: string }
 }
 
 /**
@@ -148,17 +148,21 @@ function runProgram(
   options: RunOptions,
 ): Promise<{ code: number | null; output: string; stdout: string } | undefined> {
   if (options.signal?.aborted) return Promise.resolve(undefined)
-  const env = agentEnvironment({
-    resolvedCommand: path,
-    profile: selectProfile(record).profile?.permission,
-    definitionEnv: record.env,
-    account: record,
-    sessionTmpDir: tmpdir(),
-  })
+  const env = {
+    ...agentEnvironment({
+      resolvedCommand: path,
+      profile: selectProfile(record).profile?.permission,
+      definitionEnv: record.env,
+      account: record,
+      sessionTmpDir: tmpdir(),
+    }),
+    ...options.limits?.env,
+  }
   const ceiling = options.limits?.timeoutMs ?? STATUS_TIMEOUT_MS
   const maxOutput = options.limits?.maxOutput ?? MAX_OUTPUT
   return new Promise(resolve => {
-    const cwd = record.presetId === 'qwen' && record.accountDirectory !== undefined ? record.accountDirectory : tmpdir()
+    const cwd =
+      options.limits?.cwd ?? (record.presetId === 'qwen' && record.accountDirectory !== undefined ? record.accountDirectory : tmpdir())
     const child = spawn(path, [...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
     let output = ''
     let stdout = ''
@@ -271,6 +275,31 @@ export async function readOwnVersion(
   return result?.code === 0 ? gate.read(result.stdout) : undefined
 }
 
+const QUOTA_MAX_OUTPUT = 256 * 1024
+
+/**
+ * Runs a profile's limits command, the preset's own program with `command.args`, by the rules a login check follows:
+ * only once the start script has let the Host run the person's programs, in the harness's environment, without a shell,
+ * a prompt or a secret in the arguments, and killed with its group at `command.timeoutMs`. Standard output of a run that
+ * exited 0 goes to `command.read`, and a non-zero exit to `command.readError`; nothing of its text leaves the profile.
+ */
+export async function readQuotaCommand(
+  record: AgentRecord,
+  command: QuotaCommand,
+  now: number,
+  options: { signal?: AbortSignal } = {},
+): Promise<QuotaCommandOutcome> {
+  const preset = selectProfile(record).preset
+  const path = preset && locate?.(preset.command)
+  if (!path) return undefined
+  const result = await runProgram(record, path, command.args, {
+    ...(options.signal ? { signal: options.signal } : {}),
+    limits: { timeoutMs: command.timeoutMs, maxOutput: QUOTA_MAX_OUTPUT, ...(command.env ? { env: command.env } : {}) },
+  })
+  if (!result) return undefined
+  return result.code === 0 ? command.read(result.stdout, now) : command.readError?.(result)
+}
+
 /**
  * Runs the preset's own program with a profile's fixed arguments, by the rules a login check follows, and gives back its
  * exit code and standard output. Undefined: not allowed, could not start, timed out or killed.
@@ -278,12 +307,13 @@ export async function readOwnVersion(
 export async function runPresetProgram(
   record: AgentRecord,
   args: readonly string[],
-  limits: { timeoutMs: number; maxOutput: number },
+  limits: { timeoutMs: number; maxOutput: number; env?: Readonly<Record<string, string>>; cwd?: string; signal?: AbortSignal },
 ): Promise<{ code: number | null; stdout: string } | undefined> {
   const preset = selectProfile(record).preset
   const path = preset && locate?.(preset.command)
   if (!path) return undefined
-  const result = await runProgram(record, path, args, { limits })
+  const { signal, ...rest } = limits
+  const result = await runProgram(record, path, args, { ...(signal ? { signal } : {}), limits: rest })
   return result ? { code: result.code, stdout: result.stdout } : undefined
 }
 

@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { FetchLike } from '../src/egress.ts'
 import {
+  ANTIGRAVITY_MANIFEST_ORIGIN,
   HarnessUpdates,
   PI_LATEST_URL,
+  antigravityManifestUrl,
   distTagsUrl,
   homebrewUrl,
   readClaudeChannel,
@@ -205,6 +207,24 @@ describe('the lookup for pi’s own installer', () => {
     const updates = new HarnessUpdates({ fetch, claudeDir: () => '/nonexistent' })
     await updates.settle([managed], 1_000)
     expect(updates.hint(managed)).toBeUndefined()
+  })
+})
+
+describe('the lookup for Antigravity’s standalone installer', () => {
+  const agy: UpdateSource = {
+    lookup: { registry: 'antigravity', platform: 'darwin_arm64' },
+    current: '1.5.19',
+    command: 'agy update',
+  }
+
+  it('asks Antigravity’s manifest endpoint for a known OS/arch and reports `agy update`', async () => {
+    expect(antigravityManifestUrl('darwin_arm64')).toBe(`${ANTIGRAVITY_MANIFEST_ORIGIN}/manifests/darwin_arm64.json`)
+    expect(antigravityManifestUrl('win32_x64')).toBeUndefined()
+    const { fetch, asked } = registry({ version: '1.5.20', url: 'https://example.invalid/agy', sha512: 'abc' })
+    const updates = new HarnessUpdates({ fetch, claudeDir: () => '/nonexistent' })
+    await updates.settle([agy], 1_000)
+    expect(asked.map(item => item.url)).toEqual([`${ANTIGRAVITY_MANIFEST_ORIGIN}/manifests/darwin_arm64.json`])
+    expect(updates.hint(agy)).toEqual({ current: '1.5.19', latest: '1.5.20', command: 'agy update' })
   })
 })
 

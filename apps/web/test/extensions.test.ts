@@ -114,6 +114,14 @@ describe('设置 › 扩展 model', () => {
     const piEmpty = kind(harnessKinds(pi, { ...report, plugins: { names: [] } }, {}), 'plugins')
     expect(piEmpty).toMatchObject({ status: 'reported', own: [], empty: '没有扩展命令' })
 
+    const agy = harness({ extensionSupport: { reports: ['commands'], plugins: 'installed' } }, 'antigravity')
+    expect(kind(harnessKinds(agy, undefined, {}), 'plugins').status).toBe('not-yet')
+    expect(kind(harnessKinds(agy, report, {}), 'plugins').status).toBe('unread')
+    const agyPlugins = kind(harnessKinds(agy, { ...report, plugins: { names: ['my-plugin'] } }, {}), 'plugins')
+    expect(agyPlugins).toMatchObject({ status: 'reported', own: [{ key: 'plugin:my-plugin', name: 'my-plugin' }] })
+    expect(agyPlugins.empty).toBeUndefined()
+    expect(agyPlugins.commands).toMatchObject({ install: 'agy plugin install ', remove: 'agy plugin uninstall ' })
+
     const dsh = harnessKinds(harness({}, 'dsh'), undefined, {})
     expect(harnessSummary(dsh)).toBe(EXTENSION_COPY.notReported)
     expect(kind(dsh, 'commands').status).toBe('not-reported')

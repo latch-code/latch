@@ -20,6 +20,8 @@ export type {
   LoginStatus,
   ProjectConfigManaged,
   ProjectedChild,
+  QuotaCommand,
+  QuotaCommandOutcome,
   RetryReport,
   ToolDenial,
 } from './types.ts'

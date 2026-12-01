@@ -215,6 +215,12 @@ describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
     expect(by('fake-agent')).toMatchObject({ abilities: [], unasked: false })
     expect(by('fake-agent').card).toBeUndefined()
     expect(helperCard(catalog(), codex)?.face).toEqual({ bracket: 'square', eyes: 'dot' })
+    const agy = {
+      ...codex,
+      id: 'antigravity',
+      capabilities: { ...codex.capabilities, display: { label: 'Antigravity', mark: 'antigravity' } },
+    }
+    expect(helperCandidates(catalog([agy])).ready[0]?.abilities).toEqual(['files', 'commands', 'mcp', 'ask', 'memory', 'schedule'])
   })
 
   it('starts the face from the card, in a hue no other Agent wears', () => {

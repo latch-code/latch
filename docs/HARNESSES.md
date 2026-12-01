@@ -163,8 +163,8 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 
 设置里 Harness 的「检测」与管理设备的工作台「检查更新」在版本够新、但有更新的发布时提示「有新版本」：最新版本、当前版本，能看出安装方式时附更新命令（复制或填入终端），也可跳到该 Harness 的设置页。Latch 从不运行升级命令。
 
-- 范围：profile 的 `minimumVersion.source` 写了来源的预设，只看它自己的程序。npm 包：Claude 直连 `@anthropic-ai/claude-code`、Codex `@openai/codex`、OpenCode 直连 `@opencode/cli`、pi `@earendil-works/pi-coding-agent`、DeepSeek Harness `@deepseek-ai/dsh`；Homebrew：Claude cask `claude-code` 与 `claude-code@latest`、Codex cask `codex`、OpenCode formula `opencode`、goose formula `block-goose-cli`。goose 没有版本门槛，profile 的 `releases` 只为此读 `goose --version`（门槛 `0.0.0`，从不拒绝，启动不等它）。Grok Build、Antigravity、Qwen Code 与适配器没有。当前版本只用版本门槛（或 `releases`）已读出的那次结果。
-- 来源随安装方式：Homebrew 的 `Cellar/<formula>/` 或 `Caskroom/<cask>/` 下、且是 profile 列出的名称，问 `https://formulae.brew.sh/api/<formula|cask>/<名称>.json`（formula 取 `versions.stable`，cask 取 `version` 逗号前的部分）；Homebrew 的构建比 npm 晚几小时，不拿 npm 比。未列出的 Homebrew 安装不问。pi 官方安装器的安装问 `https://pi.dev/api/latest-version`（取 `version`），这是 `pi update` 自己取的版本，npm 发布得更早时也不提示。其他布局在 profile 写了 npm 包时问 `https://registry.npmjs.org/-/package/<包>/dist-tags`，否则不问（goose 自己的安装器没有来源）。见 [ARCHITECTURE](ARCHITECTURE.md#各功能的安全规则)。结果只在内存，每个包、formula、cask 或 pi.dev 6 小时；失败或形状不对不提示，10 分钟内不再问。只在管理设备读取 Agent 设置（`GET /link/api/agents`；工作台首次加载有已启用外部 Harness 时用 `?recheck=0` 复用已读版本，点开「检查更新」或「重新检测」时重读命令版本）时问，不定时；已启用定义的 `update` 与 `outdated` 只投影给有 `admin` 的设备的 `catalog.harnesses`。只有启动脚本传入 `startServer({ harnessUpdates })` 时开启，测试 Host 不发请求。
+- 范围：profile 的 `minimumVersion.source` 写了来源的预设，只看它自己的程序。npm 包：Claude 直连 `@anthropic-ai/claude-code`、Codex `@openai/codex`、OpenCode 直连 `@opencode/cli`、pi `@earendil-works/pi-coding-agent`、DeepSeek Harness `@deepseek-ai/dsh`；Homebrew：Claude cask `claude-code` 与 `claude-code@latest`、Codex cask `codex`、OpenCode formula `opencode`、goose formula `block-goose-cli`；独立安装器：pi 官方安装器与 Antigravity 的 `~/.local/bin/agy`。goose 没有版本门槛，profile 的 `releases` 只为此读 `goose --version`（门槛 `0.0.0`，从不拒绝，启动不等它）。Grok Build、Qwen Code 与适配器没有。当前版本只用版本门槛（或 `releases`）已读出的那次结果。
+- 来源随安装方式：Homebrew 的 `Cellar/<formula>/` 或 `Caskroom/<cask>/` 下、且是 profile 列出的名称，问 `https://formulae.brew.sh/api/<formula|cask>/<名称>.json`（formula 取 `versions.stable`，cask 取 `version` 逗号前的部分）；Homebrew 的构建比 npm 晚几小时，不拿 npm 比。未列出的 Homebrew 安装不问。pi 官方安装器的安装问 `https://pi.dev/api/latest-version`（取 `version`），这是 `pi update` 自己取的版本，npm 发布得更早时也不提示。Antigravity 官方 `install.sh` 装在 `/.local/bin/agy` 的独立版问 `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<平台>.json`（`darwin_arm64`、`darwin_amd64`、`linux_arm64`、`linux_amd64`，取 `version`）；桌面端应用包内的 `agy` 不提示独立更新命令。其他布局在 profile 写了 npm 包时问 `https://registry.npmjs.org/-/package/<包>/dist-tags`，否则不问（goose 自己的安装器没有来源）。见 [ARCHITECTURE](ARCHITECTURE.md#各功能的安全规则)。结果只在内存，每个包、formula、cask、pi.dev 或 Antigravity 平台 6 小时；失败或形状不对不提示，10 分钟内不再问。只在管理设备读取 Agent 设置（`GET /link/api/agents`；工作台首次加载有已启用外部 Harness 时用 `?recheck=0` 复用已读版本，点开「检查更新」或「重新检测」时重读命令版本）时问，不定时；已启用定义的 `update` 与 `outdated` 只投影给有 `admin` 的设备的 `catalog.harnesses`。只有启动脚本传入 `startServer({ harnessUpdates })` 时开启，测试 Host 不发请求。
 - Claude 的通道（只用于 npm 来源）：读 Claude 配置目录（`CLAUDE_CONFIG_DIR`，否则 `~/.claude`）里 `settings.json` 的 `autoUpdatesChannel` 这一个键（不跟随链接，最多 1 MiB）；`stable` 取 `stable` 标签，缺失或其他值取 `latest`；那个标签不存在就不提示。不读登录与凭据。
 - 比较：当前版本严格低于该标签才提示；比较不了、相同或本机预发布版更高都不提示。已有 `outdated` 时不另提示，那一行已带命令。
 - 命令按找到的路径、`realpath` 与安装布局选择，不运行 `npm prefix`、`brew --prefix` 或版本管理器：
@@ -174,6 +174,7 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
   - Codex 独立安装器布局（`packages/standalone/…/bin/codex`）：`codex update`；
   - OpenCode 安装脚本布局（`/.opencode/bin/opencode`）：`opencode upgrade`；
   - pi 官方安装器的 `bin/pi` 旁有 `install/managed-install.json`，用 `pi update --self` 更新。之后按「重新检测」读取同一入口现在运行的版本。版本提示问 pi.dev，见上面的来源。[Pi 命令行文档](https://docs.pi.dev/latest/cli#update-pi-or-packages)
+  - Antigravity 独立安装脚本布局（`/.local/bin/agy`）：`agy update`；
   - 其他：只显示版本，不给命令。
 - 低于门槛时 `outdated.upgrade` 与拒绝文字用同一规则，看不出安装方式时才回落到 profile 的 `upgrade`。
 - 没有开关；v1 只覆盖上面这些预设。
@@ -241,7 +242,8 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 - 用 `session/resume` 恢复。恢复后 CLI 报告的模型与思考回到它的默认值（`resumeResetsOptions`）：下一条消息发出前 Latch 按会话原先显示的值重设并逐项读回（先模型、后思考），CLI 不再提供或没有采用时这条消息不发出。所以这两项的「核对」不重新打开会话，结果保持未知；权限模式照常核对。
 - 服务端拒绝一轮时 CLI 只发一段固定正文并以 `end_turn` 结束，不报告原因。profile 的 `terminatedReplies` 记下这段正文：一轮的全部回复正好是它（首尾空白除外）时记为失败，那条回复沿用原消息 ID 并标为失败；只是包含这段文字的仍是普通回复。只对 Antigravity 生效。
 - 运行中追加走并发的 `session/prompt`（`promptSteer`，1.5.8 文档与 1.5.17 二进制核对，1.5.18 真实一轮核对：`steering.live.test.ts`）：`agy acp` 不声明 `_meta.steering`，但一轮运行中再发 `session/prompt`（含图片与嵌入上下文）会把补充加入当前轮，前一个 `session/prompt` 立即以 `end_turn` 返回，后一个接管这一轮余下部分。正在进行的模型步骤照常写完，下一步才读到补充，中间没有标记，所以这段剩余输出显示在追加之后。1.5.18 的前一个回答不带用量，最后一个回答带整轮用量；带用量的版本由 Latch 把同一轮被接管的各次 `usage` 相加记为本轮用量。前一个请求的回答与追加的回复可能在同一次读取里到达，所以回复在线报告这个回答时（`onResult`）就分段，不等 promise。前一个请求若不是以 `end_turn` 结束（出错、`max_tokens` 等），`agy` 仍会运行追加，这一轮继续，那段回复标为失败并附说明；恰好自然结束的前一个请求分辨不出，`agy` 把追加当作新的一轮运行，仍在这一轮 Latch 里回答。追加超时（30 秒）后结果未知，但接管仍在进行：之后接管完成就补记这条追加，被拒绝就撤销回执，同一 `requestId` 可以重发。等待权限审批或提问回答期间 `agy` 拒绝并发 `session/prompt`，此时 Latch 暂停本轮引导入口，答复后恢复。
-- 创建空会话可能加载扩展，所以模型列表只在人请求时读取。
+- 创建空会话可能加载扩展，所以草稿首次选中定义时预读一次（`catalogueRead.when === 'select'`），空会话在进程退出后经 `agy conversations clean --yes <uuid>` 清理。
+- 会话绑定时只读检查 `~/.gemini/antigravity-cli/settings.json`（只取已知枚举 `toolPermission`、布尔 `allowNonWorkspaceAccess` 与 `permissions.allow` 的条数，不读规则内容或凭据）以及用户或项目向上各级 `.agents/hooks.json`（含 `.agent`、`_agents`、`_agent`）是否配置了钩子，作为权限说明展示（`savedRules`）。
 
 **Grok Build。** stdio 模式是独立的 Agent 进程，不连接终端用的共享 leader；Latch 不运行 `grok leader kill`，只停自己启动的进程。继承 `GROK_HOME` 的名字与路径，不读其中的登录文件；会话经它自己的 ACP 列出与载入（见「接入已有会话」）。
 
@@ -763,7 +765,7 @@ Harness 用自己的订阅登录时，Latch 显示它自己的程序报告的额
 | Codex 经 codex-acp | 适配器不转发 | 不显示 |
 | Claude Agent | 直连：有人看时与会话打开时问 Claude 自己的 `get_usage`（见上面「Claude 的 Agent SDK 线」的「不经一轮的额度」），不起模型轮次、不留转录。适配器与直连在一轮里：`usage_update._meta["_claude/rateLimit"]` 的限额事件（Claude Code 在限额信息变化时发出，适配器只在本轮有模型回答之后转发；2026-11-16 用 0.101.0 核对，一次只答一句的轮次也带 `unifiedWindows`），与一轮因限额失败时错误 `data` 里的 `rateLimit`。适配器上有人看时不问，从没有数字时「额度」写「只在对话中报告」：适配器的 `/usage` 只经 `session/prompt`，要在人的 Claude 历史里开一个会话并发一条提示，答的是 Markdown | `unifiedWindows` 里每个窗口的 `utilization`（0 到 1，已与 Claude Code 自己的 `/usage` 对过）乘 100 是已用比例，带重置时间与 `allowed_warning`/`rejected` 状态；没有 `unifiedWindows` 时只取所报窗口的状态，这个窗口上次的数字（与读到的时间）留着，直到下一个数字或重置。只认 `five_hour`、`seven_day`、`seven_day_opus`、`seven_day_sonnet`。不发 `/usage` |
 | Grok Build | ACP 扩展请求 `_x.ai/billing`，不需要会话（1.0.x 核对过）：有人看时在已在跑的、用自己登录的进程上发，没有就在私有空目录起一个只 `initialize` 的进程，问完停掉；会话接上进程时与每轮结束时也发，这两处至少隔 5 分钟 | 本计费周期一行（`creditUsagePercent`、`currentPeriod.end`）；已知的 `subscriptionTier`；`prepaidBalance` 大于零时显示为余额 |
-| Antigravity | 由于 `agy` 自动化限制，暂时不支持（不运行 `agy -p /usage`）。升级后驱动首次打开个人账号时，清除旧命令留下的额度 | 输入框不显示；「额度与用量」中在 Antigravity 项下提示「由于 agy 自动化限制，暂时不支持」（`capabilities.models.quotaUnsupported: 'automation-limit'`） |
+| Antigravity | 无头状态命令 `agy -p /usage --output-format json`（`AGY_CLI_DISABLE_AUTO_UPDATE=true`，20 秒超时，不带会话，要求 `num_turns: 0`）：有人看时直接跑，不开 ACP 进程；会话接上进程时与每轮结束时在后台跑，至少隔 5 分钟。企业 ADC 实例不查 | 两个通用模型组（`Gemini Models` → `gemini`、`Claude and GPT models` → `claude-gpt`）的 5 小时与每周窗口已用比例与重置时间；单模型的组不显示。Gemini API 密钥登录返回无套餐额度时标为 `afterTurn`（「只在对话中报告」），未登录时标为 `login`（「未登录」） |
 | DeepSeek Harness | Host 自己读（`apps/host/src/cli-quota.ts`），不起进程：有人看时与一轮结束时，两者合起来至少隔 5 分钟（重试也一样），15 秒超时 | DeepSeek 账户余额与币种（`balanceCents`、`currency`，没有窗口）；`is_available` 为假时是 `limited`。只有余额时输入框不显示，账户不能用时显示「额度已用尽」。没有可用的密钥时「额度」写「无 API 密钥」 |
 | Cursor、OpenCode、Qwen Code、goose、pi | 程序不报告订阅额度 | 输入框不显示；「额度与用量」末尾一行「不报告额度」 |
 
@@ -1106,8 +1108,9 @@ Latch 只处理 Agent 发来的 `session/request_permission` 与上一节的提�
 - **删除会话**删除 Latch 的记录、结束进程并清理临时目录。只有 Agent 声明支持时才调用 `session/delete`，从新到旧：清空过上下文或换过路线的会话，之前的 Agent 会话也一并删除（`earlierSessionIds`），分叉的历史可能引用它分叉自的那一条，先删新的才删得掉。Agent 拒绝删除时只删 Latch 的记录，Host 日志写明它留下了什么与它的原话（脱敏）。
   - Grok Build 不声明 `session/delete`（-32601），但它自己的 `_x.ai/session/delete` 回答 `{ success: true }` 并删掉会话文件夹，没发过消息的也一样（1.0.89 核对）：profile 的 `deleteMethod` 让 Latch 在用 `session/delete` 的地方改用它，包括读模型列表时开的空会话。记下这个能力之前绑定的会话同样删除。经网关的 Grok 会话记录在它私有的家里，随会话删除，不为它启动进程。只剩空的 `<编码的目录>/` 分组文件夹；`session_search.sqlite` 的索引行是否随之清掉没有核对。
   - Cursor 的 ACP 没有删除与关闭：它把每个会话存在 `acp-sessions/<会话 ID>/`（`meta.json` 与 `store.db`，在 `CURSOR_CONFIG_DIR`，否则 `$XDG_CONFIG_HOME/cursor`，否则 `~/.cursor` 下，按定义的变量与 `HOME` 找）。删除 Latch 开的 Cursor 会话时，进程停止后删掉这个文件夹：只限这个会话记下的 ID（单段名字），只在这个根目录正下方、不是链接，且 `meta.json`（schema 1）的 `cwd` 就是会话的目录。接入的会话与别的客户端的会话不碰。依据是 cursor-agent 2026.11.19 包里的代码，没有运行 Cursor 核对。
+  - Antigravity 的 `agy acp` 不声明 `session/delete`（-32601），1.5.19 起 CLI 提供 `agy conversations clean --yes <id>` 删除会话及其子会话记录：进程退出后由 profile 的 `deleteCommand` 在 `tmpdir()` 运行，仅接受完整标准 UUID（避免前缀匹配误删），预读目录开的空会话同样清理。
   - Agent 声明支持时调用 `session/delete`；Qwen Code 不声明，用它自己的 `deleteSession { sessionId, cwd }`（profile 的 `deleteMethod`，它的 VS Code 伴侣也这样删，会一并清掉它挂在会话上的文件）。goose 的子 Agent 会话不随主会话删除，Host 从它的记录里找出来先删（`childSessionsInRecord`）。DeepSeek Harness 没有删除接口，由 Host 删除它的记录（`removesOwnSessions`，不为此启动进程）。清空过上下文的会话，每次清空前的 Agent 会话也一并删除（`earlierSessionIds`）。接入的会话的原会话从不删除。后两项见「CLI 自己的存储」。
-- **接入的会话的原会话**默认保留。profile 的 `HistoryImportRule.deletes` 说它的 `session/delete` 删的是 Agent 自己的记录时（Claude 的两条路线），Driver 声明 `historyDelete`、Harness 带 `history.deleteOriginal`，删除对话框给一个默认不勾的「同时删除 … 里的原会话」，只对这一次删除有效。勾选后 `DELETE /tasks/:id?original=1`：Host 先确认会话是原样接入的、Harness 能删，再写审计 `history.original.deleted`（会话与 Harness 的 ID），写不进就不删；然后运行时把原会话 ID 一并交给 `session/delete`。批量删除不提供。
+- **接入的会话的原会话**默认保留。profile 的 `HistoryImportRule.deletes` 说它的 `session/delete` 或 `deleteCommand` 删的是 Agent 自己的记录时（Claude 的两条路线与 Antigravity），Driver 声明 `historyDelete`、Harness 带 `history.deleteOriginal`，删除对话框给一个默认不勾的「同时删除 … 里的原会话」，只对这一次删除有效。勾选后 `DELETE /tasks/:id?original=1`：Host 先确认会话是原样接入的、Harness 能删，再写审计 `history.original.deleted`（会话与 Harness 的 ID），写不进就不删；然后运行时把原会话 ID 一并交给删除路径。批量删除不提供。
 - 进程已退出时，只有项目目录仍在 Host 的项目列表中才会为删除启动进程（Agent 启动时可能运行工作目录里的代码）；否则只删 Latch 的记录，并在 Host 日志里注明。Claude 的直连线删除不起 `claude`，不受这道门限制。Codex 直连例外：删除不开 thread、不读项目，所以在 Host 临时目录的空文件夹里用当前定义起一个进程删除（与「读取」「接入」同样起进程），项目已移除、启动配置或 profile 变了也删得掉；当前定义的 Codex 不认识这个 thread（例如换了 `CODEX_HOME`）时什么也不删。
 
 **分叉。** 由 Host 以一条背景文本加新输入开启新会话，仍是新的启动；ACP 不需要私有分叉方法。pi、Codex 与 Claude 的直连线（`cliStore` 打开时）用它们自己的记录分叉，见各自的小节。
@@ -1150,7 +1153,7 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 
 **范围与权限。**
 
-- 只对 profile 声明 `historyImport` 的预设开放：Codex（直连经 `thread/list` 与 `thread/read`；经 codex-acp 时 `session/list` 给元数据、`session/load` 重放）、OpenCode 2.x、Claude Agent、Grok Build 1.0.89，以及 Host 有 `cliStore` 时的 pi（都见下）。
+- 只对 profile 声明 `historyImport` 的预设开放：Codex（直连经 `thread/list` 与 `thread/read`；经 codex-acp 时 `session/list` 给元数据、`session/load` 重放）、OpenCode 2.x、Claude Agent、Grok Build 1.0.89、Antigravity 1.5.20+，以及 Host 有 `cliStore` 时的 pi（都见下）。
 - Codex 直连列两次再按 ID 合并、按更新时间倒序：一次不带 `sourceKinds`（Codex 默认的交互来源：终端、编辑器与 app-server 客户端，包括 Latch 自己，以及显式写 `sourceKinds` 时会漏掉的 `atlas`、`chatgpt`），一次 `sourceKinds: ["exec"]`（`codex exec` 跑的会话，只有这样才列得出）。两次都带 `sortKey: "updated_at"` 与 `modelProviders: []`；翻页的游标同时记两次各自的位置。不认 `exec` 的旧 Codex 只给第一次的。
 - 运行中的 Agent 没有同时声明 `sessionCapabilities.list` 与 `loadSession` 时返回 409 `history-not-supported`，不发 `session/list`。
 - 每一步都要 `run` 与数据范围 `all`，不弹确认。`catalog.features.historyImport` 只对这样的设备出现。
@@ -1190,6 +1193,12 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 - 载入按记录重放，停在计划模式的会话回来仍在计划模式（核对过）；Latch 读不回 Grok 的其他档位，所以接入后它可能比 Latch 显示的更严。always-approve 是否随会话保存没有核对（要发提示）。
 - 它不报告会话是否正在别处使用，也没有 Latch 看得见的锁：终端里正开着的会话同样能载入，预览带 `useUnknown`。`grok sessions list --all` 另查云端会话，ACP 列表只有本机的。
 - 列出用人自己的登录启动（经网关的私有家里没有人的会话）。接入的原会话从不删除；之后在 Latch 里开的会话删除时经 `_x.ai/session/delete` 删除（见「持久化与恢复」）。
+
+**Antigravity 1.5.20+ 的规则。**
+
+- 要求 `agentInfo.version` 为 1.5.20 或更高：1.5.15 修复了 `session/load` 历史重放截断与缺失会话错误码，1.5.19 修复了工具输出重放并加入 `agy conversations clean --yes <id>`，1.5.20 修复了 `session/list` 隐藏非 CLI 会话并在加载不支持的桌面会话时直接返回 `-32002`。更早版本在列出前返回 409 `history-not-supported`。
+- `session/load` 没有跨进程写锁，终端或 IDE 正打开同一会话时也能加载，预览带 `useUnknown`。
+- 默认保留接入的原会话，只清理之后在 Latch 里新建的会话；勾选「同时删除 Antigravity 里的原会话」时经 `agy conversations clean --yes <uuid>` 一并删除。
 
 **步骤。**
 
@@ -1235,7 +1244,7 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 - pi：项目 `.pi/settings.json` 另指的会话目录不找；v1、v2 格式的会话不列出。
 - OpenCode 1.x：ACP 没有 `session/list`。
 - Qwen Code、goose：源码声明了列出与加载，但加载对原会话的影响（恢复旧模式、写回设置等）没有读完，也没有用真实程序核对。
-- Antigravity：没有核对。Cursor 不开放。
+- Cursor 不开放。
 - Claude：压缩之前的历史不带上（要按原始条目自己接回，未做）；子 Agent 里面的消息不重放。
 - iPhone/iPad 的列表与预览不显示「未列出」的数量与「看不出是否在别处使用」；停止行没有「在新会话中继续」。
 
@@ -1294,6 +1303,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | --- | --- |
 | Codex 直连 | 命令（`/compact`）、技能（`skills/list`）、MCP（`mcpServerStatus/list`）、钩子（`hooks/list`） |
 | pi | 命令、技能与注册过命令的扩展（`get_commands`） |
+| Antigravity | 命令（`available_commands_update`）、MCP（`agy mcp list`，读取时不启动 MCP 服务器，远程地址只保留 `http(s)` origin）、已启用的插件名（`agy plugin list --json`，不含路径） |
 | DeepSeek Harness、Cursor SDK 直连 | 当前接入方式没有命令目录。Cursor 通过 `cursor-agent acp` 连接时可接收 ACP 命令报告 |
 | 其他 ACP Harness（含 Codex ACP） | 收到的命令（`available_commands_update`）。有些 Harness 把技能作为命令报告 |
 
@@ -1359,7 +1369,6 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | Qwen Code 经 Latch 时的思考档位与子 Agent | 思考只提供它自己经 ACP 报告的选项；子 Agent 关掉，直到 Qwen Code 能把子 Agent 的模型限制在指定的服务上 |
 | goose 固定 `delegate` 子 Agent 的服务 | goose 没有文档化的设置能固定或关掉它 |
 | Antigravity、Cursor 经 Latch 使用模型服务 | Cursor 做不了：推理走它的后端。Antigravity 有 Gemini API key 路线（见「经 Latch 使用模型服务」），要先有网关的 Gemini 协议，地址是否生效未核对 |
-| Antigravity 接入已有会话 | 有内容的会话要发提示才造得出，列出与加载没有核对 |
 | Grok Build 的权限档位菜单 | 1.0.89 的 ACP 不报告模式；`plan` 能设能读回，`auto` 与 always-approve 只能在建会话、载入或恢复时经 `_meta` 设，设了读不回。要做成「重启并恢复会话」的启动设置，运行时还没有为不报告模式的 Harness 合成档位的路径 |
 | Grok Build 的扩展页（`grok inspect --json` 的 MCP、技能、插件与钩子） | 没有接：它不开会话就能列出，但 MCP 的 `target` 可能带令牌，要先定脱敏；没有核对它在人自己的家里的耗时 |
 | Grok Build 记住的回答的内容 | `permission*.toml` 的格式没有文档，只说有没有 |

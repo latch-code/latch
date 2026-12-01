@@ -1,11 +1,130 @@
-import type { HarnessProfile } from './types.ts'
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { dirname, isAbsolute, join } from 'node:path'
+import type { AntigravityReleasePlatform } from '../update-command.ts'
+import { antigravityOwnMcpCommand, antigravityPluginCommand } from './antigravity-extensions.ts'
+import { antigravityQuotaCommand } from './antigravity-quota.ts'
+import type { HarnessProfile, ReleaseSource } from './types.ts'
+
+const MAX_CONFIG_BYTES = 1024 * 1024
+const HOOK_DIRS = ['.agents', '.agent', '_agents', '_agent'] as const
+const TOOL_PERMISSIONS: Readonly<Record<string, string>> = {
+  'always-proceed': 'always-proceed（工具自动放行）',
+  'proceed-in-sandbox': 'proceed-in-sandbox',
+  strict: 'strict',
+}
+
+async function readSafeJson(path: string): Promise<Record<string, unknown> | undefined> {
+  let handle
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch {
+    return undefined
+  }
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || info.size === 0 || info.size > MAX_CONFIG_BYTES) return undefined
+    const parsed: unknown = JSON.parse(await handle.readFile('utf8'))
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined
+  } catch {
+    return undefined
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+function hasConfiguredHooks(doc: Record<string, unknown> | undefined): boolean {
+  const hooks = doc?.hooks
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return false
+  return Object.values(hooks as Record<string, unknown>).some(entry => Array.isArray(entry) && entry.length > 0)
+}
+
+/**
+ * Reads Antigravity's own user permission settings (`~/.gemini/antigravity-cli/settings.json`) and whether user or
+ * project hooks (`hooks.json`) are configured for `cwd`: counts and fixed enum names only, never rule patterns, commands
+ * or paths.
+ */
+export async function antigravitySavedRules(cwd: string, env: Readonly<Record<string, string>>): Promise<string[]> {
+  const notes: string[] = []
+  const home = env.HOME
+  if (home && isAbsolute(home)) {
+    const settings = await readSafeJson(join(home, '.gemini', 'antigravity-cli', 'settings.json'))
+    if (settings) {
+      const parts: string[] = []
+      const tp =
+        typeof settings.toolPermission === 'string' && Object.hasOwn(TOOL_PERMISSIONS, settings.toolPermission)
+          ? TOOL_PERMISSIONS[settings.toolPermission]
+          : undefined
+      if (tp) parts.push(`toolPermission: ${tp}`)
+      if (settings.allowNonWorkspaceAccess === true) parts.push('允许访问工作区外文件')
+      const permissions =
+        settings.permissions && typeof settings.permissions === 'object' && !Array.isArray(settings.permissions)
+          ? (settings.permissions as Record<string, unknown>)
+          : undefined
+      const allowCount = Array.isArray(permissions?.allow) ? permissions.allow.length : 0
+      if (allowCount > 0) parts.push(`${allowCount} 条允许规则`)
+      if (parts.length > 0) {
+        notes.push(`Antigravity 本机设置已启用：${parts.join('、')}，在 Latch 的会话里同样生效。`)
+      }
+    }
+  }
+  const hookScopes: string[] = []
+  if (home && isAbsolute(home) && hasConfiguredHooks(await readSafeJson(join(home, '.gemini', 'config', 'hooks.json')))) {
+    hookScopes.push('用户')
+  }
+  if (isAbsolute(cwd)) {
+    let projectHook = false
+    for (let at = cwd; !projectHook; at = dirname(at)) {
+      for (const dir of HOOK_DIRS) {
+        if (hasConfiguredHooks(await readSafeJson(join(at, dir, 'hooks.json')))) {
+          projectHook = true
+          break
+        }
+      }
+      if (dirname(at) === at) break
+    }
+    if (projectHook) hookScopes.push('项目')
+  }
+  if (hookScopes.length > 0) {
+    notes.push(`Antigravity 在${hookScopes.join('与')}配置中定义了钩子（hooks.json），会在会话里运行；Latch 不改也不显示其命令。`)
+  }
+  return notes
+}
+
+export function antigravityPlatform(
+  platform: NodeJS.Platform = process.platform,
+  arch: NodeJS.Architecture = process.arch,
+): AntigravityReleasePlatform | undefined {
+  const os = platform === 'darwin' ? 'darwin' : platform === 'linux' ? 'linux' : undefined
+  const cpu = arch === 'arm64' ? 'arm64' : arch === 'x64' ? 'amd64' : undefined
+  return os && cpu ? `${os}_${cpu}` : undefined
+}
+
+export function antigravityReleaseSource(platform = antigravityPlatform()): ReleaseSource {
+  return {
+    native: {
+      // `install.sh` installs the standalone `agy` binary into `~/.local/bin/agy`, which `agy update` updates in place.
+      matches: file => file.includes('/.local/bin/agy'),
+      command: 'agy update',
+      ...(platform ? { release: { registry: 'antigravity', platform } } : {}),
+    },
+  }
+}
 
 const CUSTOMIZATIONS = ['.agents', '.agent', '_agents', '_agent', '.gemini/config.json'] as const
 const SKIP = '--dangerously-skip-permissions'
+const AGY_SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+/**
+ * 1.5.20+: 1.5.15 fixed `session/load` replay truncation and missing-session `-32002`; 1.5.19 fixed MCP/read tool
+ * output replay and added `agy conversations clean --yes <id>`; 1.5.20 fixed `session/list` hiding non-CLI desktop
+ * conversations and rejects loading them upfront with `-32002`.
+ */
+const AGY_HISTORY_IMPORT_VERSION =
+  '^(?:1\\.(?:5\\.(?:[2-9]\\d|[1-9]\\d{2,})|(?:[6-9]|[1-9]\\d+)\\.\\d+)|(?:[2-9]|[1-9]\\d+)\\.\\d+\\.\\d+)(?:[-+].*)?$'
 
 export const antigravityProfile: HarnessProfile = {
   presetId: 'antigravity',
-  version: 5,
+  version: 6,
   processMode: {
     only: 'turbo',
     prepare: (_directory, mode) => Promise.resolve({ args: mode === 'turbo' ? [SKIP] : [], env: {} }),
@@ -20,8 +139,8 @@ export const antigravityProfile: HarnessProfile = {
       }
     },
   },
-  // Latch does not invoke `agy -p /usage` because of agy automation restrictions.
-  quotaUnsupported: 'automation-limit',
+  // Its own `/usage`, run in headless mode beside a session: it starts no turn (checked on 1.5.8–1.5.20) and nothing waits for it.
+  quota: { command: antigravityQuotaCommand },
   // Opening a session can load the person's hooks and plugins, even in the read's empty folder; a draft still
   // prefetches once per definition, with no prompt and no MCP servers of Latch's.
   catalogueRead: { when: 'select' },
@@ -52,6 +171,17 @@ export const antigravityProfile: HarnessProfile = {
   ownModelsOnly: true,
   folders: { via: 'acp', configPaths: CUSTOMIZATIONS },
   projectConfigPaths: CUSTOMIZATIONS,
+  // `session/load` holds no cross-process lock, so a terminal or IDE may open the conversation too (`useUnknown`).
+  historyImport: { version: AGY_HISTORY_IMPORT_VERSION, useUnknown: true, deletes: true },
+  // `agy acp` offers no `session/delete`, and `agy conversations clean` matches ID prefixes: only a full UUID is passed.
+  deleteCommand: {
+    args: sessionId => (AGY_SESSION_UUID.test(sessionId) ? ['conversations', 'clean', '--yes', sessionId] : undefined),
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+    timeoutMs: 15_000,
+  },
+  ownMcpCommand: antigravityOwnMcpCommand,
+  pluginCommand: antigravityPluginCommand,
+  savedRules: antigravitySavedRules,
   // 1.5.8 answers session/resume with its default model and thinking level (recorded 2026-11-15).
   resumeResetsOptions: true,
   // Sending session/prompt during an active turn steers that turn and supersedes the prior session/prompt (1.5.8 docs, 1.5.17 binary).
@@ -66,11 +196,12 @@ export const antigravityProfile: HarnessProfile = {
     read: output => /^\s*(\d+\.\d+\.\d+)\s*$/u.exec(output)?.[1],
     minimum: '1.5.8',
     upgrade: 'agy update',
+    source: antigravityReleaseSource(),
   },
 }
 
-/** Enterprise ADC has no personal plan limits or keyring login/logout. Its minimum version predates our ACP minimum (1.5.8). */
-export const antigravityAdcProfile: HarnessProfile = { ...antigravityProfile, version: 6, quotaUnsupported: undefined }
+/** Enterprise ADC has no personal plan /usage or keyring login/logout. Its minimum version predates our ACP minimum (1.5.8). */
+export const antigravityAdcProfile: HarnessProfile = { ...antigravityProfile, version: 7, quota: undefined }
 
 /** agy's Go boolean flag: the last occurrence before the end of options wins. An invalid value is refused by agy. */
 export function antigravitySkipsPermissions(args: readonly string[]): boolean {

@@ -18,7 +18,8 @@ import {
   type AgentRecord,
 } from '../src/index.ts'
 import { setProcessLister } from '../src/wires/process.ts'
-import type { AcpState } from '../src/store.ts'
+import { readQuotaCommand } from '../src/login.ts'
+import { antigravityQuotaCommand, readAntigravityUsage, readAntigravityUsageError } from '../src/profiles/antigravity-quota.ts'
 import {
   QuotaFacts,
   claudeErrorQuota,
@@ -275,11 +276,70 @@ describe('Grok Build', () => {
   })
 })
 
-/** `agy` in `bin`: the fake ACP agent, recording any `-p` invocation so tests can assert none happen. */
-async function agy(root: string, env: Record<string, string> = {}): Promise<{ bin: string; seen: string }> {
+/**
+ * The output of `agy -p /usage --output-format json`, recorded from agy 1.5.8–1.5.20: its structure and field names as
+ * printed; the texts, fractions and times are placeholders.
+ */
+const agyUsage = (now: number, change: (groups: Array<Record<string, unknown>>) => unknown = groups => groups) => {
+  const bucket = (id: string, window: string, left: number, ahead: number, extra: Record<string, unknown> = {}) => ({
+    id,
+    name: 'Limit Remaining',
+    ...extra,
+    window,
+    remaining_fraction: left,
+    reset_time: iso(now + ahead),
+  })
+  return JSON.stringify({
+    conversation_id: '',
+    status: 'SUCCESS',
+    response: 'The same report as text',
+    duration_seconds: 0,
+    num_turns: 0,
+    usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+    command: {
+      name: 'usage',
+      data: {
+        description: 'A description',
+        groups: change([
+          {
+            name: 'Gemini Models',
+            description: 'A description',
+            buckets: [bucket('gemini-weekly', 'weekly', 1, 100 * HOUR), bucket('gemini-5h', '5h', 0.75, 2 * HOUR)],
+          },
+          {
+            name: 'Claude and GPT models',
+            description: 'A description',
+            buckets: [bucket('3p-weekly', 'weekly', 0.4, 100 * HOUR), bucket('3p-5h', '5h', 0.1, 3 * HOUR)],
+          },
+          {
+            name: 'Gemini 4 Argon',
+            description: 'A description',
+            buckets: [bucket('gemini-argon-wtu-weekly', 'weekly', 0.02, 100 * HOUR, { description: 'A description' })],
+          },
+        ]),
+      },
+    },
+  })
+}
+
+const agyError = (error: string) =>
+  JSON.stringify({
+    conversation_id: '',
+    status: 'ERROR',
+    response: '',
+    error,
+    duration_seconds: 0,
+    num_turns: 0,
+    usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+  })
+
+/** `agy` in `bin`: the fake ACP agent, except that `-p /usage` prints `output` and `--version` a version. */
+async function agy(root: string, output: string, env: Record<string, string> = {}, exitCode = 0): Promise<{ bin: string; seen: string }> {
   const bin = join(root, 'bin')
   await mkdir(bin, { recursive: true })
   const seen = join(root, 'seen')
+  const payload = join(root, 'agy-usage.txt')
+  await writeFile(payload, output)
   const exports = Object.entries(env)
     .map(([name, value]) => `export ${name}='${value}'`)
     .join('\n')
@@ -287,8 +347,8 @@ async function agy(root: string, env: Record<string, string> = {}): Promise<{ bi
     join(bin, 'agy'),
     [
       '#!/bin/sh',
-      `if [ "$1" = --version ]; then printf '1.5.8\\n'; exit 0; fi`,
-      `if [ "$1" = -p ]; then printf '%s\\n' "$*" >> '${seen}'; exit 1; fi`,
+      `if [ "$1" = --version ]; then printf '1.5.20\\n'; exit 0; fi`,
+      `if [ "$1" = -p ]; then printf '%s|%s\\n' "$*" "$AGY_CLI_DISABLE_AUTO_UPDATE" >> '${seen}'; printf 'a notice on stderr\\n' >&2; cat '${payload}'; exit ${exitCode}; fi`,
       exports,
       `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
       '',
@@ -299,52 +359,121 @@ async function agy(root: string, env: Record<string, string> = {}): Promise<{ bi
 }
 
 describe('Antigravity', () => {
-  it('declares quotaUnsupported without quota and never runs `agy -p /usage`', async () => {
-    const preset = AGENT_PRESETS.find(item => item.id === 'antigravity')!
-    expect(presetOffer(preset).capabilities.models.quota).toBeUndefined()
-    expect(presetOffer(preset).capabilities.models.quotaUnsupported).toBe('automation-limit')
-
-    const t = await computer('agy', 'antigravity', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto' }, root =>
-      agy(root),
-    )
-    expect(t.driver.capabilities?.models?.quota).toBeUndefined()
-    expect(t.driver.capabilities?.models?.quotaUnsupported).toBe('automation-limit')
-    expect(t.bridge.quota?.()).toBeUndefined()
-    expect(t.bridge.quotaRead?.()).toBeUndefined()
-
-    const first = await t.start('echo hi')
-    expect(first.summary.status).toBe('idle')
-    await t.send(first.summary.id, 'echo again')
-    await t.bridge.refreshQuota?.()
-    expect(t.bridge.quota?.()).toBeUndefined()
-    expect(t.bridge.quotaRead?.()).toBeUndefined()
-    await expect(readFile(join(t.root, 'seen'), 'utf8')).rejects.toThrow()
+  it('reads what is used of each window of the two general groups, and leaves out a group it has no name for', () => {
+    expect(presetOffer(AGENT_PRESETS.find(item => item.id === 'antigravity')!).capabilities.models.quota).toBe(true)
+    expect(readAntigravityUsage(agyUsage(NOW), NOW)).toEqual({
+      windows: [
+        { kind: 'weekly', group: 'gemini', usedPercent: 0, resetsAt: iso(NOW + 100 * HOUR) },
+        { kind: 'five-hour', group: 'gemini', usedPercent: 25, resetsAt: iso(NOW + 2 * HOUR) },
+        { kind: 'weekly', group: 'claude-gpt', usedPercent: 60, resetsAt: iso(NOW + 100 * HOUR) },
+        { kind: 'five-hour', group: 'claude-gpt', usedPercent: 90, resetsAt: iso(NOW + 3 * HOUR) },
+      ],
+      whole: true,
+    })
+    // One model's own group is 98% used; its name is the vendor's, so neither it nor its figure is shown.
+    expect(JSON.stringify(readAntigravityUsage(agyUsage(NOW), NOW))).not.toContain('98')
   })
 
-  it('discards stale persisted Antigravity quota from acp.json on startup', async () => {
+  it('leaves out a window it does not know, and is nothing when no known group is left', () => {
+    const odd = agyUsage(NOW, groups => [{ ...groups[0], buckets: [{ window: 'monthly', remaining_fraction: 0.5 }] }])
+    expect(readAntigravityUsage(odd, NOW)).toBeUndefined()
+    expect(
+      readAntigravityUsage(
+        agyUsage(NOW, groups => [groups[2]]),
+        NOW,
+      ),
+    ).toBeUndefined()
+  })
+
+  it('refuses any other shape whole, and a run that started a turn', () => {
+    const recorded = JSON.parse(agyUsage(NOW)) as Record<string, unknown> & {
+      command: { data: { groups: Array<Record<string, unknown>> } }
+    }
+    expect(readAntigravityUsage('Usage: 25% of your 5-hour limit', NOW)).toBeUndefined()
+    expect(readAntigravityUsage(JSON.stringify({ ...recorded, num_turns: 1 }), NOW)).toBeUndefined()
+    expect(readAntigravityUsage(JSON.stringify({ ...recorded, command: { ...recorded.command, name: 'model' } }), NOW)).toBeUndefined()
+    expect(readAntigravityUsage(JSON.stringify({ groups: recorded.command.data.groups }), NOW)).toBeUndefined()
+    const percent = agyUsage(NOW, groups => [{ ...groups[0], buckets: [{ window: 'weekly', remaining_fraction: 75 }] }])
+    expect(readAntigravityUsage(percent, NOW)).toBeUndefined()
+  })
+
+  it('distinguishes Gemini API key logins and unauthenticated errors from generic failures without passing vendor text', () => {
+    const geminiKey = agyError(
+      "/usage failed: not available with a Gemini API key; see https://aistudio.google.com/usage for the key's usage",
+    )
+    expect(readAntigravityUsageError({ code: 2, stdout: geminiKey, output: geminiKey })).toBeNull()
+    const signedOut = agyError('authentication required: run agy login')
+    expect(readAntigravityUsageError({ code: 1, stdout: signedOut, output: signedOut })).toBe('login')
+    expect(readAntigravityUsageError({ code: 1, stdout: '', output: 'Error: authentication required\n' })).toBe('login')
+    expect(readAntigravityUsageError({ code: 1, stdout: agyError('upstream timeout'), output: '' })).toBeUndefined()
+    expect(
+      readAntigravityUsageError({
+        code: 1,
+        stdout: JSON.stringify({ num_turns: 1, status: 'ERROR', error: 'authentication required' }),
+        output: '',
+      }),
+    ).toBeUndefined()
+  })
+
+  it('runs as a status command does: only once the Host may run programs, without a secret in the arguments, and reads standard output alone', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-quota-cmd-')))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const now = Date.now()
+    const { bin, seen } = await agy(root, agyUsage(now))
+    setCommandSearch(() => [bin])
+    forgetCommandLookups()
+    const record: AgentRecord = {
+      id: 'agy',
+      name: 'Antigravity',
+      presetId: 'antigravity',
+      command: 'agy',
+      args: [],
+      env: {},
+      enabled: true,
+    }
+    // A test Host may not run the person's programs.
+    expect(await readQuotaCommand(record, antigravityQuotaCommand, now)).toBeUndefined()
+    await expect(readFile(seen, 'utf8')).rejects.toThrow()
+    setLoginPrograms(resolveCommand)
+    const outcome = await readQuotaCommand(record, antigravityQuotaCommand, now)
+    expect(outcome && outcome !== 'login' ? outcome.windows : []).toHaveLength(4)
+    expect(await readFile(seen, 'utf8')).toBe('-p /usage --output-format json|true\n')
+    expect(antigravityQuotaCommand.timeoutMs).toBe(20_000)
+  })
+
+  it('is run beside a session when it opens and no more than once in five minutes, without holding the turn', async () => {
+    const now = Date.now()
     const t = await computer('agy', 'antigravity', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto' }, root =>
-      agy(root),
+      agy(root, agyUsage(now)),
+    )
+    expect(t.driver.capabilities?.models?.quota).toBe(true)
+    expect(t.bridge.quota?.()).toBeUndefined()
+    const first = await t.start('echo hi')
+    expect(first.summary.status).toBe('idle')
+    await vi.waitFor(() => expect(t.bridge.quota?.()).toBeDefined())
+    expect(t.bridge.quota!()).toMatchObject({
+      windows: [
+        { kind: 'five-hour', group: 'gemini', usedPercent: 25 },
+        { kind: 'weekly', group: 'gemini', usedPercent: 0 },
+        { kind: 'five-hour', group: 'claude-gpt', usedPercent: 90 },
+        { kind: 'weekly', group: 'claude-gpt', usedPercent: 60 },
+      ],
+      state: 'near',
+    })
+    await t.send(first.summary.id, 'echo again')
+    await t.send(first.summary.id, 'echo once more')
+    expect((await readFile(join(t.root, 'seen'), 'utf8')).trim().split('\n')).toHaveLength(1)
+  })
+
+  it('says nothing, and fails nothing, when the command fails beside a session', async () => {
+    const t = await computer('agy', 'antigravity', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto' }, root =>
+      agy(root, 'authentication required', {}, 1),
     )
     const first = await t.start('echo hi')
     expect(first.summary.status).toBe('idle')
-    await t.bridge.close()
-    const storePath = join(t.dataDir, 'acp.json')
-    const saved = JSON.parse(await readFile(storePath, 'utf8')) as AcpState
-    const definitionHash = saved.tasks[first.summary.id]!.acp.definitionHash!
-    expect(definitionHash).toMatch(/^[0-9a-f]{64}$/u)
-    const future = new Date(Date.now() + 2 * HOUR).toISOString()
-    saved.quota = {
-      definitionHash,
-      value: {
-        windows: [{ kind: 'five-hour', group: 'gemini', usedPercent: 25, resetsAt: future }],
-        state: 'ok',
-        observedAt: new Date().toISOString(),
-      },
-    }
-    await writeFile(storePath, JSON.stringify(saved))
-    const reopened = await t.open()
-    expect(reopened.quota?.()).toBeUndefined()
-    expect(JSON.parse(await readFile(storePath, 'utf8'))).not.toHaveProperty('quota')
+    await vi.waitFor(async () => expect(await readFile(join(t.root, 'seen'), 'utf8')).toContain('/usage'))
+    expect(t.bridge.quota?.()).toBeUndefined()
+    expect(JSON.stringify(first.messages)).not.toContain('authentication')
   })
 })
 
@@ -952,15 +1081,36 @@ describe('when someone looks', () => {
     await vi.waitFor(async () => expect(events(await t.log(), 'exit')).toHaveLength(1))
   }, 20_000)
 
-  it('asks Antigravity nothing because agy automation restrictions disable quota reads', async () => {
+  it('runs Antigravity’s own command with no process of the harness, and classifies Gemini API keys and signed-out runs', async () => {
+    const now = Date.now()
     const t = await computer('agy', 'antigravity', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto' }, root =>
-      agy(root),
+      agy(root, agyUsage(now)),
     )
     await t.bridge.refreshQuota!()
-    expect(t.bridge.quota?.()).toBeUndefined()
-    expect(t.bridge.quotaRead?.()).toBeUndefined()
-    await expect(readFile(join(t.root, 'seen'), 'utf8')).rejects.toThrow()
+    expect(t.bridge.quota?.()?.windows).toHaveLength(4)
+    expect((await readFile(join(t.root, 'seen'), 'utf8')).trim().split('\n')).toEqual(['-p /usage --output-format json|true'])
     expect(events(await t.log(), 'start')).toHaveLength(0)
+
+    const apiKey = await computer('agy', 'antigravity', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto' }, root =>
+      agy(
+        root,
+        agyError("/usage failed: not available with a Gemini API key; see https://aistudio.google.com/usage for the key's usage"),
+        {},
+        2,
+      ),
+    )
+    await apiKey.bridge.refreshQuota!()
+    expect(apiKey.bridge.quota?.()).toBeUndefined()
+    expect(apiKey.bridge.quotaRead?.()).toEqual({ afterTurn: true })
+
+    const signedOut = await computer(
+      'agy',
+      'antigravity',
+      { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto' },
+      root => agy(root, agyError('authentication required'), {}, 1),
+    )
+    await signedOut.bridge.refreshQuota!()
+    expect(signedOut.bridge.quotaRead?.()).toEqual({ failed: { at: expect.any(String), reason: 'login' } })
   })
 
   it('asks Claude Agent nothing: its limits come with its turns', async () => {

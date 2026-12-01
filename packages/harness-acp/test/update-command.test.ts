@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { releaseLookup, updateCommand } from '../src/update-command.ts'
 import { releaseGate, upgradeCommand } from '../src/version.ts'
+import { antigravityPlatform, antigravityReleaseSource } from '../src/profiles/antigravity.ts'
 import { HARNESS_PROFILES } from '../src/profiles/index.ts'
 
 const claude = {
@@ -86,6 +87,18 @@ describe('the update command a found program gets, by its install layout', () =>
       )
       expect(updateCommand('/usr/local/bin/opencode', '/usr/local/bin/opencode', source)).toBeUndefined()
     }
+
+    const agySource = antigravityReleaseSource('darwin_arm64')
+    expect(antigravityPlatform('darwin', 'arm64')).toBe('darwin_arm64')
+    expect(antigravityPlatform('linux', 'x64')).toBe('linux_amd64')
+    expect(antigravityPlatform('win32', 'x64')).toBeUndefined()
+    expect(updateCommand('/Users/a/.local/bin/agy', '/Users/a/.local/bin/agy', agySource)).toBe('agy update')
+    expect(updateCommand('/Applications/Antigravity.app/Contents/Resources/app/bin/agy', undefined, agySource)).toBeUndefined()
+    expect(releaseLookup('/Users/a/.local/bin/agy', '/Users/a/.local/bin/agy', agySource)).toEqual({
+      registry: 'antigravity',
+      platform: 'darwin_arm64',
+    })
+    expect(releaseLookup('/Applications/Antigravity.app/Contents/Resources/app/bin/agy', undefined, agySource)).toBeUndefined()
   })
 
   it('updates managed Pi with its own updater, and distinguishes a global npm install', async () => {
