@@ -10,3 +10,188 @@ export interface DesktopNotificationState extends DesktopNotificationPreferences
   /** Absent on older desktop shells. */
   consent?: DesktopNotificationConsent
 }
+
+export type NotificationCategory = 'decision' | 'ready' | 'problem'
+
+export type NotificationKind =
+  | 'approval'
+  | 'plan-approval'
+  | 'question'
+  | 'proposal-ready'
+  | 'stuck'
+  | 'completed'
+  | 'team-ready'
+  | 'schedule-result'
+  | 'pr-feedback'
+  | 'unknown-outcome'
+  | 'failed'
+  | 'schedule-paused'
+
+export const NOTIFICATION_KINDS: readonly NotificationKind[] = [
+  'approval',
+  'plan-approval',
+  'question',
+  'proposal-ready',
+  'stuck',
+  'completed',
+  'team-ready',
+  'schedule-result',
+  'pr-feedback',
+  'unknown-outcome',
+  'failed',
+  'schedule-paused',
+]
+
+const STATEFUL_NOTIFICATION_KINDS = new Set<NotificationKind>([
+  'approval',
+  'plan-approval',
+  'question',
+  'proposal-ready',
+  'stuck',
+  'unknown-outcome',
+  'failed',
+  'schedule-paused',
+])
+
+export function isStatefulNotificationKind(kind: NotificationKind): boolean {
+  return STATEFUL_NOTIFICATION_KINDS.has(kind)
+}
+
+export function notificationCategoryOf(kind: NotificationKind): NotificationCategory {
+  switch (kind) {
+    case 'approval':
+    case 'plan-approval':
+    case 'question':
+    case 'proposal-ready':
+    case 'stuck':
+      return 'decision'
+    case 'completed':
+    case 'team-ready':
+    case 'schedule-result':
+    case 'pr-feedback':
+      return 'ready'
+    case 'unknown-outcome':
+    case 'failed':
+    case 'schedule-paused':
+      return 'problem'
+  }
+}
+
+/** Maps a notification category to the user preference switch that governs it (`approval`: decisions; `completion`: ready & problem). */
+export function notificationPreferenceKey(category: NotificationCategory): 'approval' | 'completion' {
+  return category === 'decision' ? 'approval' : 'completion'
+}
+
+/** One Host-derived notification signal, already filtered to what the caller may read and stripped of paths, arguments and secrets. */
+export interface HostNotificationItem {
+  /** Monotonic sequence within this Host instance, starting at 1. */
+  seq: number
+  /** Deterministic idempotency key (`apr:<id>`, `qst:<id>`, `run:<sessionId>:<settle>:<kind>`, ...). */
+  eventId: string
+  category: NotificationCategory
+  kind: NotificationKind
+  at: string
+  /** True while the underlying item remains open for user action or review; false once resolved, opened or superseded. */
+  active: boolean
+  sessionId?: string
+  itemId?: string
+  teamId?: string
+  automationId?: string
+  /** Approval ID, Question ID or Proposal ID when applicable. */
+  targetId?: string
+  risk?: 'elevated'
+  /** Sanitized, secret-redacted, one-line session or schedule title (at most 80 code points). */
+  sessionTitle?: string
+}
+
+/** Bounded notification feed included in an authenticated `AppSnapshot`. */
+export interface HostNotificationsView {
+  /** Highest `seq` emitted in this Host instance. */
+  sequence: number
+  /** Every `eventId` currently active and visible to this caller, used to retract resolved banners across devices. */
+  activeIds: string[]
+  /** Recent items visible to this caller, oldest first (at most 64). */
+  items: HostNotificationItem[]
+}
+
+const INVISIBLE_TITLE_CHARS = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu
+
+/** Cleans an untrusted title to one visible line of at most `limit` code points without bidi overrides or control characters. */
+export function cleanNotificationTitle(value: unknown, limit = 80): string {
+  if (typeof value !== 'string') return ''
+  return [...value.replace(INVISIBLE_TITLE_CHARS, '')].slice(0, limit).join('').trim()
+}
+
+export interface NotificationFeedStep {
+  watermark: number | undefined
+  /** Newly arrived items since `previousWatermark` that have not already been retracted before observation. */
+  fresh: HostNotificationItem[]
+  /** Currently active `eventId`s when the Host provided a valid feed; undefined otherwise. */
+  activeIds: ReadonlySet<string> | undefined
+}
+
+/**
+ * Advances a client's per-Host notification watermark against a fresh snapshot's `notifications` view.
+ * The first observation (`previousWatermark === undefined`) establishes the baseline without emitting historical popups.
+ */
+export function advanceNotificationFeed(
+  previousWatermark: number | undefined,
+  view: HostNotificationsView | undefined,
+): NotificationFeedStep {
+  if (
+    !view
+    || typeof view !== 'object'
+    || !Number.isSafeInteger(view.sequence)
+    || view.sequence < 0
+    || !Array.isArray(view.activeIds)
+    || !Array.isArray(view.items)
+  ) {
+    return { watermark: previousWatermark, fresh: [], activeIds: undefined }
+  }
+  const activeIds = new Set(view.activeIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 320))
+  // If the Host restarted with a fresh sequence lower than our watermark, treat this snapshot as the new baseline.
+  if (previousWatermark === undefined || view.sequence < previousWatermark) {
+    return { watermark: view.sequence, fresh: [], activeIds }
+  }
+  const fresh: HostNotificationItem[] = []
+  for (const item of view.items) {
+    if (!item || typeof item !== 'object' || !Number.isSafeInteger(item.seq) || item.seq <= previousWatermark) continue
+    if (typeof item.eventId !== 'string' || !NOTIFICATION_KINDS.includes(item.kind)) continue
+    // A stateful decision that was already answered before this client read the snapshot should not flash and vanish.
+    if (!item.active && isStatefulNotificationKind(item.kind)) continue
+    fresh.push(item)
+  }
+  return { watermark: Math.max(previousWatermark, view.sequence), fresh, activeIds }
+}
+
+export type AttentionPresentation = 'none' | 'in-app' | 'system'
+
+export interface ClientFocusContext {
+  /** Whether this client window / app is currently focused and visible to the user. */
+  appFocused: boolean
+  /** Whether this workspace (computer) is the active one in a multi-computer shell. */
+  workspaceActive: boolean
+  /** The session ID currently open and visible in the main conversation pane, if any. */
+  visibleSessionId?: string | null
+}
+
+/**
+ * Decides where a fresh notification should appear:
+ * - Unfocused / hidden app -> OS `system` notification (if that preference category is enabled).
+ * - Focused app on a different session, space, settings page, board or computer -> non-modal `in-app` capsule.
+ * - Focused app already viewing the target session in the active workspace -> `none` (the inline UI already shows it).
+ */
+export function decideNotificationPresentation(
+  item: Pick<HostNotificationItem, 'category' | 'sessionId'>,
+  focus: ClientFocusContext,
+  preferences: Pick<DesktopNotificationPreferences, 'approval' | 'completion'>,
+): AttentionPresentation {
+  if (!focus.appFocused) {
+    const key = notificationPreferenceKey(item.category)
+    return preferences[key] ? 'system' : 'none'
+  }
+  if (focus.workspaceActive && item.sessionId !== undefined && focus.visibleSessionId === item.sessionId) {
+    return 'none'
+  }
+  return 'in-app'
+}

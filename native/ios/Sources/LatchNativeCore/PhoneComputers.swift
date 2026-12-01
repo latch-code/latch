@@ -194,4 +194,11 @@ public struct PhoneNoticeTargets: Sendable {
         order.removeAll { targets[$0] == nil }
         return removed
     }
+    /** Clears every in-memory foreground notice ID without touching APNs notifications from the Lock Screen. */
+    public mutating func forgetAll() -> [String] {
+        let removed = order
+        order.removeAll()
+        targets.removeAll()
+        return removed
+    }
 }

@@ -60,6 +60,7 @@ const {
 } = require('./folders.cjs')
 const {
   createNotifications,
+  watchNotificationEvents,
   readPreferences: readNotificationPreferences,
   writePreferences: writeNotificationPreferences,
   handleNotificationRequests,
@@ -1943,7 +1944,9 @@ async function start() {
         const item = new Notification({ title, body })
         item.on('click', onClick)
         item.show()
+        return { close: () => item.close?.() }
       }
+      return undefined
     },
     open: openLocalSession,
     openRemote: (hostId, sessionId) => void reach?.openComputer(hostId, sessionId),
@@ -1959,8 +1962,21 @@ async function start() {
   })
   notifications.configure(await readNotificationPreferences(app.getPath('userData')))
   handleNotificationRequests({ ipcMain, trusted, controller: notifications })
+  const notificationEvents = watchNotificationEvents({
+    openStream: signal =>
+      proxy.handle(
+        new Request('latch://app/link/api/events', {
+          method: 'GET',
+          headers: { accept: 'text/event-stream' },
+          signal,
+        }),
+        { shell: true },
+      ),
+    onSignal: () => void notifications.poll(),
+  })
   const notificationTimer = setInterval(() => void notifications.poll(), CHECK_INTERVAL_MS)
   app.on('will-quit', () => {
+    notificationEvents.close()
     clearInterval(notificationTimer)
     void notifications.close()
   })

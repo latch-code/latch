@@ -15,6 +15,12 @@ func phoneComputersFixture(_ input: [String: Any]) throws -> [String: Any] {
     guard target.record(in: pushDetail("same-session", ["other", "exact-approval"]))?["id"].string == "exact-approval",
           target.record(in: pushDetail("same-session", ["other"])) == nil,
           target.record(in: pushDetail("other-session", ["exact-approval"])) == nil else { throw NativeFailure.invalidRecord }
+    let settledTarget = PhonePushTarget(.object(["session": .string("ready-session"), "kind": .string("completed"), "id": .string("cmp:ready-session:r1")]))
+    guard settledTarget?.isSettlement == true,
+          settledTarget?.approval == false,
+          settledTarget?.record(in: pushDetail("ready-session", []))?["id"].string == "ready-session",
+          settledTarget?.record(in: pushDetail("other-session", [])) == nil else { throw NativeFailure.invalidRecord }
+    try checkForegroundFeed()
     let snapshot = value["snapshot"]
     let items = PhoneComputers.attention(snapshot)
     let sessions = PhoneSessions.shelves(tasks: snapshot["tasks"].array, workspaces: []).first { $0.id == "waiting" }?.tasks.compactMap { $0["id"].string } ?? []
@@ -71,6 +77,48 @@ private func checkQuestionAttention() throws {
           next.newlyWaiting(since: first, excluding: nil)?.count == 2,
           PhoneQuestionAttention(computer: "mac", snapshot: list(1, complete: false)) == nil,
           PhoneQuestionAttention(computer: "mac", snapshot: list(1, scope: "manage")) == nil else { throw NativeFailure.invalidRecord }
+}
+
+private func checkForegroundFeed() throws {
+    func snap(seq: Int, activeIds: [String], items: [NativeJSON]) -> NativeJSON {
+        .object([
+            "device": .object(["status": .string("active"), "scopes": .array([.string("view"), .string("run")])]),
+            "tasksComplete": .bool(true),
+            "tasks": .array([
+                .object(["id": .string("s-one"), "status": .string("running"), "archived": .bool(false)]),
+                .object(["id": .string("s-two"), "status": .string("idle"), "archived": .bool(false)]),
+            ]),
+            "notifications": .object([
+                "sequence": .number(Double(seq)),
+                "activeIds": .array(activeIds.map(NativeJSON.string)),
+                "items": .array(items),
+            ]),
+        ])
+    }
+    var feed = PhoneForegroundFeed()
+    // Initial snapshot establishes watermark silently.
+    guard feed.observe(computer: "mac", snapshot: snap(seq: 1, activeIds: [], items: []), visibleSession: nil, currentBanner: nil) == nil else {
+        throw NativeFailure.invalidRecord
+    }
+    let approvalItem = NativeJSON.object([
+        "seq": .number(2), "eventId": .string("apr:1"), "category": .string("decision"),
+        "kind": .string("approval"), "active": .bool(true), "sessionId": .string("s-one"),
+    ])
+    let banner = feed.observe(computer: "mac", snapshot: snap(seq: 2, activeIds: ["apr:1"], items: [approvalItem]), visibleSession: "s-two", currentBanner: nil)
+    guard banner?.kind == .approval, banner?.session == "s-one" else { throw NativeFailure.invalidRecord }
+    // Retracts when `apr:1` leaves `activeIds`, and surfaces a new completion without retracting it on subsequent empty `activeIds`.
+    let readyItem = NativeJSON.object([
+        "seq": .number(3), "eventId": .string("cmp:s-two:r1"), "category": .string("ready"),
+        "kind": .string("completed"), "active": .bool(false), "sessionId": .string("s-two"),
+    ])
+    let readyBanner = feed.observe(computer: "mac", snapshot: snap(seq: 3, activeIds: [], items: [readyItem]), visibleSession: nil, currentBanner: banner)
+    guard readyBanner?.kind == .completed, readyBanner?.session == "s-two" else { throw NativeFailure.invalidRecord }
+    let keptReady = feed.observe(computer: "mac", snapshot: snap(seq: 4, activeIds: [], items: []), visibleSession: nil, currentBanner: readyBanner)
+    guard keptReady == readyBanner else { throw NativeFailure.invalidRecord }
+    // Opening `s-two` dismisses the banner immediately.
+    guard feed.observe(computer: "mac", snapshot: snap(seq: 4, activeIds: [], items: []), visibleSession: "s-two", currentBanner: keptReady) == nil else {
+        throw NativeFailure.invalidRecord
+    }
 }
 
 /** The App's guards on readings: token, selected and watched computers, baselines, and what a switch forgets. */

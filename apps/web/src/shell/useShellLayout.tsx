@@ -90,6 +90,7 @@ import { deviceAccess } from '../core/permissions.ts'
 import { hostIsOlder, oldHostWords } from '../core/build.ts'
 import { hostLine, useShellLifecycle } from '../core/shellLifecycle.ts'
 import { currentShell, shellBrowser, shellFolders } from '../core/shell.ts'
+import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
 import { useRevealedLogin } from '../panel/terminal/loginRuns.ts'
@@ -264,6 +265,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const [settings, setSettings] = useState<Pick<ShellRoute, 'section' | 'pluginId' | 'agent'> | null>(null)
   const closeSettings = useCallback(() => setSettings(null), [])
   const [projectEditor, setProjectEditor] = useState<{ id: string } | null>(null)
+  /** The panel as a page in the conversation's place: on phones, and on tablets too narrow for the column. */
+  const [infoPage, setInfoPage] = useState(false)
   routeRef.current = route
   // Where Code was left: its start screen or the open session. A page over it (设置, 应用) returns there, and a reload of
   // this tab finds the start screen again when that was what showed.
@@ -304,11 +307,13 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
     [hasStart, closeMarketplace],
   )
+  const sessionInFront = route.entry === 'sessions' && !hasStart && !board && settings === null && !infoPage
   const session = useSessionController({
     board: keepBoard,
     harness,
     snapshot,
     inputTarget: hasStart ? 'new' : 'session',
+    inFront: sessionInFront,
     atStart: () => {
       const place = routeRef.current
       return place.entry === 'sessions' && place.start === true
@@ -381,8 +386,6 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
   const [sidebarDrag, setSidebarDrag] = useState<{ collapsed: boolean } | null>(null)
-  /** The panel as a page in the conversation's place: on phones, and on tablets too narrow for the column. */
-  const [infoPage, setInfoPage] = useState(false)
   /** Phones: the search row under the list's header. */
   const [phoneSearching, setPhoneSearching] = useState(false)
   /** Phones: the open session slides back to the list; it is let go once the slide ends. */
@@ -1371,15 +1374,68 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       })
     }
     const shell = currentShell()
+    const browserNotifications = browserNotificationsFor(snapshot.device.id)
     // Another computer's window: main asks it to open a session of its own Host (from this Mac's 等你处理 or a notification).
     const stops = [
       shell?.notifications?.subscribe(open),
+      browserNotifications?.subscribe(open),
       shell?.computers?.subscribeSession?.((id, messageId) => open(id, shell.remote ? messageId : undefined)),
     ]
     return () => {
       for (const stop of stops) stop?.()
     }
-  }, [refresh])
+  }, [refresh, snapshot.device.id])
+  const [appFocused, setAppFocused] = useState(
+    () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
+  )
+  useEffect(() => {
+    const syncFocus = () => {
+      setAppFocused(document.visibilityState === 'visible' && document.hasFocus())
+    }
+    window.addEventListener('focus', syncFocus)
+    window.addEventListener('blur', syncFocus)
+    document.addEventListener('visibilitychange', syncFocus)
+    return () => {
+      window.removeEventListener('focus', syncFocus)
+      window.removeEventListener('blur', syncFocus)
+      document.removeEventListener('visibilitychange', syncFocus)
+    }
+  }, [])
+  useEffect(() => {
+    browserNotificationsFor(snapshot.device.id)?.observe(snapshot, {
+      appFocused,
+      visibleSessionId: sessionInFront ? selectedId : null,
+    })
+  }, [snapshot, appFocused, sessionInFront, selectedId])
+  // The ?sessionId= stream updates `current` directly without fetching a full snapshot; pull one snapshot when a hidden or
+  // covered selected session settles or asks for input so the Host notification feed catches up at once.
+  const selectedFeedKey =
+    current?.summary.id === selectedId
+      ? `${current.summary.id}:${current.summary.status}:${current.summary.runOutcome ?? ''}:${current.approvals.length}:${current.summary.pendingQuestions ?? 0}`
+      : ''
+  const previousSelectedFeedKey = useRef(selectedFeedKey)
+  useEffect(() => {
+    const previous = previousSelectedFeedKey.current
+    previousSelectedFeedKey.current = selectedFeedKey
+    if (!selectedFeedKey || !previous || previous === selectedFeedKey || !current || current.summary.id !== selectedId) return
+    const prevId = previous.split(':', 1)[0]
+    if (prevId !== current.summary.id) return
+    const settledOrWaiting =
+      current.summary.status === 'idle'
+      || current.summary.status === 'failed'
+      || current.summary.status === 'waiting-approval'
+      || current.approvals.length > 0
+      || (current.summary.pendingQuestions ?? 0) > 0
+    if (!settledOrWaiting) return
+    const browserGranted =
+      !currentShell()?.notifications
+      && typeof window !== 'undefined'
+      && 'Notification' in window
+      && window.Notification.permission === 'granted'
+    if (!sessionInFront || (!appFocused && browserGranted)) {
+      void refresh()
+    }
+  }, [selectedFeedKey, current, selectedId, sessionInFront, appFocused, refresh])
   useEffect(() => {
     if (notified === null || !snapshot.tasks.some(task => task.id === notified.id)) return
     if (notified.messageId) {

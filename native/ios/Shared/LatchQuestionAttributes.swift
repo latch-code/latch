@@ -14,6 +14,7 @@ struct LatchQuestionAttributes: ActivityAttributes {
         var approvalRisk: String? = nil
         var approvalOutsideSandbox: Bool? = nil
         var approvalSession: String? = nil
+        var companionPhase: String? = nil
 
         private static let manifests: Set<String> = ["package.json", "Package.swift", "pyproject.toml", "Cargo.toml", "go.mod"]
         private static let commands: Set<String> = [

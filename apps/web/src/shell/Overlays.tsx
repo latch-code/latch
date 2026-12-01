@@ -184,10 +184,29 @@ export function Overlays({ shell }: { shell: ShellState }) {
     && !shell.phone
     && snapshot.customAgents !== undefined
     && approvalToast !== null
-    && agentsOverview(snapshot.tasks, shell.stopping)
-      .attention.slice(0, OVERVIEW_ROWS)
-      .some(task => task.id === approvalToast.sessionId)
-  const shownApprovalToast = approvalToast && !shell.board && !(onAgentsHome && toastSpace === 'agents') ? approvalToast : null
+    && (approvalToast.category === 'ready'
+      || agentsOverview(snapshot.tasks, shell.stopping)
+        .attention.slice(0, OVERVIEW_ROWS)
+        .some(task => task.id === approvalToast.sessionId))
+  // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
+  const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
+  const maskedByActionToast = toast !== null && approvalToast?.category !== 'decision'
+  const shownApprovalToast =
+    approvalToast && !shell.board && !(onAgentsHome && toastSpace === 'agents') && !onAppsNonDecision && !maskedByActionToast
+      ? approvalToast
+      : null
+  const toastWords =
+    shownApprovalToast?.category === 'ready'
+      ? toastSpace === 'agents'
+        ? SHELL_COPY.otherTopicReady
+        : SHELL_COPY.otherSessionReady
+      : shownApprovalToast?.category === 'problem'
+        ? toastSpace === 'agents'
+          ? SHELL_COPY.otherTopicFailed
+          : SHELL_COPY.otherSessionFailed
+        : toastSpace === 'agents'
+          ? SHELL_COPY.otherTopic
+          : SHELL_COPY.otherSession
   return (
     <>
       {commandOpen && <ShellPalette shell={shell} />}
@@ -317,12 +336,14 @@ export function Overlays({ shell }: { shell: ShellState }) {
       {(shownApprovalToast || toast) && <ToastClearance />}
       {shownApprovalToast && (
         <Toast className="toast" duration={null}>
-          <span>{toastSpace === 'agents' ? SHELL_COPY.otherTopic : SHELL_COPY.otherSession}</span>
+          <span>{toastWords}</span>
           <Button
             variant="ghost"
             onClick={() => {
               choose(shownApprovalToast.sessionId)
-              const target = snapshot.approvals.find(item => item.id === shownApprovalToast.id)
+              const target = shownApprovalToast.approvalId
+                ? snapshot.approvals.find(item => item.id === shownApprovalToast.approvalId)
+                : undefined
               if (target) reading.show(target.sessionId, toolRowId(target))
               setApprovalToast(null)
             }}>

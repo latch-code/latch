@@ -81,13 +81,16 @@ async function pairPhone(t: TestHost) {
       const completed = await pairing.request('POST', `/link/api/enrollments/${enrollment.id}/complete`, { signature })
       expect(completed.status).toBe(200)
       const deviceId = (completed.body as { device: { id: string } }).device.id
-      const phone = await open({
-        rootSpki,
-        knockKey: await nodeCrypto.hash(await nativeKnockSecret(nodeCrypto, knockKey, device.spki, verificationSpki)),
-        certificate: device.cert,
-        key: device.key,
-      })
-      return { phone, deviceId, verificationKey: verification.privateKey }
+      const phoneKnockKey = await nodeCrypto.hash(await nativeKnockSecret(nodeCrypto, knockKey, device.spki, verificationSpki))
+      const reopen = () =>
+        open({
+          rootSpki,
+          knockKey: phoneKnockKey,
+          certificate: device.cert,
+          key: device.key,
+        })
+      const phone = await reopen()
+      return { phone, reopen, deviceId, verificationKey: verification.privateKey }
     },
   }
 }
@@ -111,7 +114,7 @@ describe('route guards', () => {
     const t = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     cleanups.push(() => t.close())
     const owner = await t.enroll({ listener: 'unix' })
-    const { phone, deviceId, verificationKey } = await (await pairPhone(t)).enroll()
+    const { phone, reopen, deviceId, verificationKey } = await (await pairPhone(t)).enroll()
     const registration = { route: randomUUID(), token: randomBytes(32).toString('hex') }
     const subscriptions = '/link/api/native/attention-subscription',
       targets = '/link/api/native/attention-target'
@@ -149,13 +152,46 @@ describe('route guards', () => {
     const acted = await phone.request('POST', '/link/api/approvals/' + exact.id, { decision: 'allow', requestId: randomUUID() })
     expect(acted.status).toBe(200)
     expect((await phone.request('POST', targets, freshHint)).body).toEqual({ target: null })
+
+    // A background-woken Live Activity without an open content window may register ONLY its `update` token so deciding
+    // on Mac dismisses the Lock Screen Live Activity, while subscription changes still require the verification window.
+    const third = await t.host.bridge.createTask({ prompt: '后台灵动岛审批闭环', requestId: randomUUID() })
+    const thirdApproval = await readyApproval(third.sessionId, 3)
+    const thirdTicket = delivered[2]!.ticket
+    const backgroundPhone = await reopen()
+    const updateToken = randomBytes(32).toString('hex')
+    expect((await backgroundPhone.request('POST', subscriptions, { disabled: true })).status).toBe(403)
+    expect((await backgroundPhone.request('POST', '/link/api/native/attention-activity', { disabled: true })).status).toBe(400)
+    expect(
+      (
+        await backgroundPhone.request('POST', '/link/api/native/attention-activity', {
+          route: registration.route,
+          ticket: thirdTicket,
+          update: updateToken,
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await owner.request('approvals/' + thirdApproval.id, {
+          method: 'POST',
+          body: { decision: 'allow', requestId: randomUUID() },
+        })
+      ).status,
+    ).toBe(200)
+    await vi.waitFor(() => {
+      expect(delivered).toHaveLength(4)
+      expect(delivered[3]).toMatchObject({ kind: 'end', token: updateToken, ticket: thirdTicket })
+    })
+    await backgroundPhone.close()
+
     expect((await phone.request('POST', subscriptions, { disabled: true })).status).toBe(200)
   }, 20000)
 
   it('keeps every terminal route from a verified phone on the native entry', async () => {
     const t = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     cleanups.push(() => t.close())
-    const { phone, deviceId, verificationKey } = await (await pairPhone(t)).enroll()
+    const { phone, reopen, deviceId, verificationKey } = await (await pairPhone(t)).enroll()
     await verifyPhone(t, phone, deviceId, verificationKey)
     const base = '/link/api/tasks/session/terminals'
     const routes: Array<[Method, string, unknown?]> = [

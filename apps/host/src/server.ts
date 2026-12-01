@@ -1,4 +1,5 @@
-import { approvalPresentation, NativePush, pushChange, pushLookup, type PendingPush } from './native-push.ts'
+import { approvalPresentation, NativePush, pushActivity, pushChange, pushLookup, type PendingPush } from './native-push.ts'
+import { HostNotificationHub } from './notifications.ts'
 import { ConfigRequests, notSentConfig, type ConfigBegin } from './config-requests.ts'
 import {
   HeldPlugins,
@@ -11055,6 +11056,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         for (const [sessionId] of tasks)
           void promptQueues.changed(sessionId).catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
+        if (await reconcileNotifications()) nativePush?.schedule()
         if (fallback && !global) {
           const event = nativeReplay.publish({
             type: 'refresh',
@@ -11110,6 +11112,64 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A private 待办's change touches no visible session: those are not refreshed, so their streams hear nothing of it.
       for (const id of sessionIds) if (!isPrivate || hub!.agentPrivate(id)) refresh(id)
     }
+    const notificationHub = new HostNotificationHub(id => harnessHub.agentPrivate(id))
+    async function reconcileNotifications(preloadedTasks?: readonly TaskSummary[]): Promise<boolean> {
+      try {
+        const listedTasks = preloadedTasks ?? (await harnessHub.listTasksProven()).tasks.map(questionSummary)
+        const rawApprovals = [...harnessHub.approvals()]
+        const reported = new Set(rawApprovals.map(approval => approval.sessionId))
+        for (const task of listedTasks) {
+          if (task.archived || task.status !== 'waiting-approval' || reported.has(task.id) || questions.view(task.id).length) continue
+          try {
+            const detail = await harnessHub.detail(task.id)
+            rawApprovals.push(...detail.approvals.filter(approval => approval.sessionId === task.id))
+          } catch {
+            /* Driver unreadable right now; reconciled on next pass. */
+          }
+        }
+        const approvals = await decorateAll(rawApprovals, [...listedTasks])
+        const proposalRows = new Map(workItems.proposals().map(row => [row.id, row]))
+        const prNotices = harnessHub.followedPrs().flatMap(sessionId => {
+          const follow = harnessHub.prFollow(sessionId)
+          if (!follow?.enabled || !follow.notice) return []
+          return [
+            {
+              sessionId,
+              at: follow.notice.at,
+              ...(follow.notice.outcome ? { outcome: follow.notice.outcome } : {}),
+            },
+          ]
+        })
+        return notificationHub.reconcile({
+          tasks: listedTasks,
+          approvals,
+          questions: id => questions.view(id),
+          hasQueuedNext: id => promptQueues.view(id).some(item => item.state === 'waiting' || item.delivery === 'sending'),
+          workProposals: workProposalRoutes.summaries('all'),
+          isProposalPrivate: id => {
+            const row = proposalRows.get(id)
+            return row ? workProposalRoutes.isPrivate(row) : false
+          },
+          teams: teamRoutes.summaries('all'),
+          isTeamPrivate: id => {
+            const record = teams.get(id)
+            return record ? teamRoutes.isPrivate(record) : false
+          },
+          automations: automations.hasPending() ? [] : automations.list().map(automationSummary),
+          customAgents: customAgents.hasPending() ? [] : customAgents.list().map(agent => agentPlans.summary(agent, listedTasks)),
+          prNotices,
+          isPrivateSession: task => privateSession(task) || harnessHub.agentPrivate(task.id),
+          settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
+          nowIso: hostTime,
+        })
+      } catch {
+        return false
+      }
+    }
+    await reconcileNotifications()
+    lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
+      notificationHub.sessionDeleted(sessionId)
+    })
     nativePush = await NativePush.open(dataDir, {
       active(id) {
         const device = devices.get(id)
@@ -11137,9 +11197,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           listed.push(...detail.approvals.filter(approval => approval.sessionId === task.id))
         }
         const approvals = await decorateAll(listed, tasks)
+        const agentWaitingMuted = new Map<string, boolean>()
+        if (!customAgents.hasPending()) {
+          for (const custom of customAgents.list()) {
+            if (custom.notifications?.waiting === false) agentWaitingMuted.set(custom.id, true)
+          }
+        }
+        const automationOwners = new Map<string, string>()
+        if (!automations.hasPending()) {
+          for (const automation of automations.list()) {
+            if (automation.customAgentId) automationOwners.set(automation.id, automation.customAgentId)
+          }
+        }
         const items: PendingPush[] = []
         for (const task of tasks) {
           if (task.archived || !ACTIVE_STATUSES.has(task.status)) continue
+          const customOwnerId = task.agent?.customAgentId ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
+          if (customOwnerId && agentWaitingMuted.get(customOwnerId)) continue
           const owner = { sessionId: task.id, private: privateSession(task) || harnessHub.agentPrivate(task.id) }
           const agent = !owner.private && config.settings().agents.find(record => record.id === task.harnessId)
           const preset = agent && agent.enabled && agent.confirmedCommand && runsPresetCommand(agent) ? agent.presetId : undefined
@@ -11161,6 +11235,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (q.state === 'pending') items.push({ ...owner, id: q.id, kind: 'question', scope: 'run' })
         }
         return items
+      },
+      settlements() {
+        return {
+          sequence: notificationHub.currentSequence(),
+          items: notificationHub.settlementItems().flatMap(item => {
+            if (!item.sessionId) return []
+            return [
+              {
+                seq: item.seq,
+                eventId: item.eventId,
+                sessionId: item.sessionId,
+                kind: item.category === 'problem' ? ('failed' as const) : ('completed' as const),
+                private: item.private,
+                scope: item.requiredScope,
+              },
+            ]
+          }),
+        }
       },
     }).catch(() => {
       log('Apple 推送配置或登记文件无法使用，后台通知已停用。')
@@ -15352,7 +15444,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (hub!.agentPrivate(taskId)) agentAccess(caller)
       }
       if (await routes.route(authenticated)) return
-      if ((path === '/link/api/native/attention-subscription' || path === '/link/api/native/attention-target') && method === 'POST') {
+      if (
+        (path === '/link/api/native/attention-subscription'
+          || path === '/link/api/native/attention-activity'
+          || path === '/link/api/native/attention-target')
+        && method === 'POST'
+      ) {
         requireScope(caller, 'view')
         if (!nativeOpening || nativeOpening.pairing || nativeOpening.deviceId !== caller.device.id)
           throw new AppError(403, 'native-push-device', '请在已配对的 iPhone 或 iPad 上设置通知。')
@@ -15368,7 +15465,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const target = await nativePush.resolve(caller.device.id, pushLookup.parse(input), verify)
           json(res, { target: target ? { session: target.sessionId, id: target.id, kind: target.kind } : null })
         } else {
-          const change = pushChange.parse(input)
+          const change = path.endsWith('-activity') ? pushActivity.parse(input) : pushChange.parse(input)
           const seq = await audited(
             {
               action: 'native.push.changed',
@@ -15497,6 +15594,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const teamSummaries = hasBodyWindow() ? teamRoutes.summaries(scope) : []
         if (teamSummaries.length) snapshot.teams = teamSummaries
         if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, ...task }) => task)
+        if (await reconcileNotifications(listing.tasks.map(questionSummary))) nativePush?.schedule()
+        snapshot.notifications = notificationHub.viewFor({ dataScope: scope, nativeWithoutWindow: !hasBodyWindow() })
         traffic.response('snapshot', json(res, snapshot))
         return
       }

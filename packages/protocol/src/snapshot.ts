@@ -12,6 +12,7 @@ import type { HarnessInfo } from './harnesses.ts'
 import type { ProviderSummary, SessionDefaults, UnusableProvider, WorkspaceInfo } from './settings.ts'
 import type { TaskStreamStamp } from './task-delta.ts'
 import type { CustomizationState } from './customization.ts'
+import type { HostNotificationsView } from './notifications.ts'
 import type { WorkItemSummary } from './work-items.ts'
 import type { WorkProposalSummary } from './work-proposals.ts'
 
@@ -103,6 +104,8 @@ export interface AppSnapshot {
   teams?: TeamSummary[]
   /** Line feedback counts of sessions among `tasks` that have any; the notes themselves need data scope `all`. */
   reviewNotes?: ReviewNoteCounts[]
+  /** Host-derived notification feed filtered to what this caller may read; absent on older Hosts. */
+  notifications?: HostNotificationsView
   /** The Host's customisation in force (docs/CUSTOMIZATION.md); absent on older Hosts. */
   customization?: CustomizationState
   version?: string

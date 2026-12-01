@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const require = createRequire(import.meta.url)
 const {
   createNotifications,
+  watchNotificationEvents,
   validPreferences,
   readPreferences,
   writePreferences,
@@ -488,6 +489,127 @@ describe('Host-authorized notifications', () => {
     await controller.poll()
     expect(show).toHaveBeenCalledTimes(1)
     expect(controller.view()).toMatchObject({ consent: 'accepted', completion: true, approval: true, title: false })
+  })
+
+  it('opts in both switches at the first background approval, delivers rapid approval-then-ready from Host feed, and retracts settled banners', async () => {
+    const closedIds: string[] = []
+    const show = vi.fn(({ body }: { body: string }) => ({ close: () => closedIds.push(body) }))
+    let time = 10_000
+    let feed = {
+      sequence: 0,
+      activeIds: [] as string[],
+      items: [] as Array<Record<string, unknown>>,
+    }
+    const snapshot = {
+      tasks: [{ id: 's1', title: 'Refactor router', status: 'running' }],
+      approvals: [] as Array<Record<string, unknown>>,
+      get notifications() {
+        return feed
+      },
+    }
+    const controller = createNotifications({
+      snapshot: async () => snapshot,
+      focused: () => false,
+      supported: () => true,
+      show,
+      open: vi.fn(),
+      now: () => time,
+    })
+    cleanup.push(() => controller.close())
+
+    // Initial baseline.
+    await controller.poll()
+    expect(controller.view().consent).toBe('unasked')
+
+    // First background event ever is a plan approval -> turns both switches on and displays banner.
+    feed = {
+      sequence: 1,
+      activeIds: ['apr:p1'],
+      items: [
+        {
+          seq: 1,
+          eventId: 'apr:p1',
+          category: 'decision',
+          kind: 'plan-approval',
+          at: '2026-12-01T12:00:01.000Z',
+          active: true,
+          sessionId: 's1',
+          sessionTitle: 'Refactor router',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(controller.view()).toMatchObject({ consent: 'accepted', completion: true, approval: true })
+    expect(show).toHaveBeenCalledTimes(1)
+    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Latch', body: '实现方案已就绪，等你确认。' }))
+
+    // 500ms later (well inside 2s/10s!), user approves on iPhone and the turn finishes (`completed`).
+    // The plan banner is retracted via `.close()`, and the completion banner still fires immediately.
+    time += 500
+    feed = {
+      sequence: 2,
+      activeIds: ['rdy:s1:r1'],
+      items: [
+        ...feed.items.map(item => ({ ...item, active: false })),
+        {
+          seq: 2,
+          eventId: 'rdy:s1:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-01T12:00:02.000Z',
+          active: true,
+          sessionId: 's1',
+          sessionTitle: 'Refactor router',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(closedIds).toEqual(['实现方案已就绪，等你确认。'])
+    expect(show).toHaveBeenCalledTimes(2)
+    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Latch', body: '一个会话已完成。' }))
+  })
+
+  it('triggers immediate poll on SSE refresh/tasks-invalidated and coalesces overlapping polls', async () => {
+    let releaseFirst: () => void = () => {}
+    let calls = 0
+    const controller = createNotifications({
+      snapshot: async () => {
+        calls++
+        if (calls === 1) await new Promise<void>(done => (releaseFirst = done))
+        return { tasks: [], approvals: [] }
+      },
+      focused: () => true,
+      supported: () => true,
+      show: vi.fn(),
+      open: vi.fn(),
+    })
+    cleanup.push(() => controller.close())
+    const first = controller.poll()
+    const second = controller.poll()
+    releaseFirst()
+    await Promise.all([first, second])
+    expect(calls).toBe(2)
+
+    let signaled = 0
+    const encoder = new TextEncoder()
+    const watcher = watchNotificationEvents({
+      openStream: async () =>
+        new Response(
+          new ReadableStream({
+            start(streamController) {
+              streamController.enqueue(encoder.encode('event: tasks-invalidated\ndata: {"type":"tasks-invalidated"}\n\n'))
+              streamController.close()
+            },
+          }),
+          { status: 200 },
+        ),
+      onSignal: () => {
+        signaled++
+      },
+      initialDelayMs: 50,
+    })
+    await vi.waitFor(() => expect(signaled).toBe(1))
+    watcher.close()
   })
 })
 

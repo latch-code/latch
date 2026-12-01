@@ -1,0 +1,647 @@
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import {
+  boardSettleOf,
+  cleanNotificationTitle,
+  notificationCategoryOf,
+  waitKindOf,
+  type AgentNotifications,
+  type Approval,
+  type AutomationSummary,
+  type CustomAgentSummary,
+  type DataScope,
+  type DeviceScope,
+  type HostNotificationItem,
+  type HostNotificationsView,
+  type NotificationCategory,
+  type NotificationKind,
+  type TaskSummary,
+  type TeamSummary,
+  type WorkProposalSummary,
+} from '@latch-code/protocol'
+
+const MAX_RETAINED_ITEMS = 64
+const MAX_ACTIVE_ITEMS = 256
+
+export interface PendingQuestionSummary {
+  id: string
+  state: string
+}
+
+export interface PrFollowNoticeInput {
+  sessionId: string
+  at: string
+  outcome?: string
+}
+
+export interface HostNotificationInput {
+  tasks: readonly TaskSummary[]
+  approvals: readonly Approval[]
+  questions: (sessionId: string) => readonly PendingQuestionSummary[]
+  hasQueuedNext: (sessionId: string) => boolean
+  workProposals: readonly WorkProposalSummary[]
+  isProposalPrivate: (proposalId: string) => boolean
+  teams: readonly TeamSummary[]
+  isTeamPrivate: (teamId: string) => boolean
+  automations: readonly AutomationSummary[]
+  customAgents: readonly Pick<CustomAgentSummary, 'id' | 'notifications'>[]
+  prNotices: readonly PrFollowNoticeInput[]
+  isPrivateSession: (task: TaskSummary) => boolean
+  settledApproval: (approvalId: string) => boolean
+  nowIso: () => string
+}
+
+interface StoredNotification extends HostNotificationItem {
+  private: boolean
+  requiredScope: DeviceScope
+}
+
+interface ObservedTask {
+  status: TaskSummary['status']
+  runId?: string
+  settle?: string
+  wasLive: boolean
+  completedSettle?: string
+  problemKey?: string
+}
+
+const isLive = (task: Pick<TaskSummary, 'status'>): boolean => task.status === 'running' || task.status === 'waiting-approval'
+
+function sanitizedTitle(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const cleaned = cleanNotificationTitle(redactKnownSecrets(raw), 80)
+  return cleaned || undefined
+}
+
+function approvalScope(approval: Pick<Approval, 'advisory' | 'risk'>): DeviceScope {
+  if (approval.advisory) return 'run'
+  return approval.risk === 'R2' ? 'approve:elevated' : 'approve:standard'
+}
+
+/**
+ * Authoritative Host-side notification state machine.
+ * Synthesizes stateful user-decision items and edge-triggered session-ready settlements in one place, suppresses
+ * intermediate queued turns and individual team-member completions, enforces per-Agent and per-schedule switches,
+ * and projects strictly scope-filtered views to every client and push adapter.
+ */
+export class HostNotificationHub {
+  private seeded = false
+  private seededAtMs = 0
+  private seq = 0
+  private readonly history: StoredNotification[] = []
+  private readonly byEventId = new Map<string, StoredNotification>()
+  private readonly tasks = new Map<string, ObservedTask>()
+  private readonly baselineApprovals = new Set<string>()
+  private readonly baselineQuestions = new Set<string>()
+  private readonly baselineProposals = new Set<string>()
+  private readonly baselineStuck = new Set<string>()
+  private readonly baselinePaused = new Set<string>()
+  private readonly baselinePrNotices = new Set<string>()
+  private readonly teamSettledRounds = new Set<string>()
+
+  constructor(private readonly isPrivateNow: (sessionId: string) => boolean) {}
+
+  /** Updates the notification ledger from the Host's current authoritative state; returns true if anything changed. */
+  reconcile(input: HostNotificationInput): boolean {
+    const now = input.nowIso()
+    const nowMs = Date.parse(now)
+    const tasksById = new Map(input.tasks.map(task => [task.id, task]))
+    const automationsById = new Map(input.automations.map(item => [item.id, item]))
+    const agentPrefs = new Map<string, AgentNotifications>()
+    for (const agent of input.customAgents) {
+      if (agent.notifications) agentPrefs.set(agent.id, agent.notifications)
+    }
+
+    const silenced = (task: TaskSummary | undefined, automationId: string | undefined, category: NotificationCategory): boolean => {
+      const ownerId = task?.agent?.customAgentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
+      const pref = ownerId ? agentPrefs.get(ownerId) : undefined
+      if (!pref) return false
+      if (category === 'decision') return pref.waiting === false
+      if (category === 'ready') return pref.completed === false
+      return pref.failed === false
+    }
+
+    if (!this.seeded) {
+      this.seed(input, tasksById, Number.isFinite(nowMs) ? nowMs : Date.now())
+      return false
+    }
+
+    let changed = false
+    const stillActive = new Set<string>()
+
+    const upsertStateful = (
+      eventId: string,
+      baseline: Set<string>,
+      build: () => Omit<StoredNotification, 'seq' | 'eventId' | 'category' | 'active'> | undefined,
+    ) => {
+      stillActive.add(eventId)
+      if (baseline.has(eventId)) return
+      const existing = this.byEventId.get(eventId)
+      if (existing) {
+        if (!existing.active) {
+          existing.active = true
+          changed = true
+        }
+        return
+      }
+      const spec = build()
+      if (!spec) return
+      this.append({ ...spec, eventId, category: notificationCategoryOf(spec.kind), active: true })
+      changed = true
+    }
+
+    // 1. Pending approvals (tool/command approvals and plan approvals).
+    for (const approval of input.approvals) {
+      if (input.settledApproval(approval.id)) continue
+      const task = tasksById.get(approval.sessionId)
+      if (!task || task.archived || !isLive(task) || task.live?.activity === 'cancelling') continue
+      const eventId = `apr:${approval.id}`
+      const kind: NotificationKind = approval.plan || approval.tool?.plan ? 'plan-approval' : 'approval'
+      if (silenced(task, task.automationId, 'decision')) continue
+      upsertStateful(eventId, this.baselineApprovals, () => ({
+        kind,
+        at: approval.requestedAt || now,
+        sessionId: task.id,
+        ...(task.itemId ? { itemId: task.itemId } : {}),
+        ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
+        ...(task.automationId ? { automationId: task.automationId } : {}),
+        targetId: approval.id,
+        ...(approval.risk === 'R2' && !approval.advisory ? { risk: 'elevated' as const } : {}),
+        ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+        private: input.isPrivateSession(task),
+        requiredScope: approvalScope(approval),
+      }))
+    }
+
+    // 2. Pending Agent questions.
+    for (const task of input.tasks) {
+      if (task.archived || !isLive(task) || task.live?.activity === 'cancelling') continue
+      for (const question of input.questions(task.id)) {
+        if (question.state !== 'pending') continue
+        const eventId = `qst:${question.id}`
+        if (silenced(task, task.automationId, 'decision')) continue
+        upsertStateful(eventId, this.baselineQuestions, () => ({
+          kind: 'question',
+          at: now,
+          sessionId: task.id,
+          ...(task.itemId ? { itemId: task.itemId } : {}),
+          ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
+          ...(task.automationId ? { automationId: task.automationId } : {}),
+          targetId: question.id,
+          ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+          private: input.isPrivateSession(task),
+          requiredScope: 'run',
+        }))
+      }
+    }
+
+    // 3. Stuck on unrecognized request.
+    for (const task of input.tasks) {
+      if (task.archived) continue
+      const questionsCount = input.questions(task.id).filter(q => q.state === 'pending').length
+      const hasApproval = input.approvals.some(a => a.sessionId === task.id && !input.settledApproval(a.id))
+      if (waitKindOf(task, { questions: questionsCount, approval: hasApproval }) === 'unrecognized') {
+        const askedAt = task.live?.unrecognized?.at ?? task.updatedAt
+        const eventId = `stk:${task.id}:${askedAt}`
+        if (!silenced(task, task.automationId, 'decision')) {
+          upsertStateful(eventId, this.baselineStuck, () => ({
+            kind: 'stuck',
+            at: askedAt || now,
+            sessionId: task.id,
+            ...(task.itemId ? { itemId: task.itemId } : {}),
+            ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
+            ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+            private: input.isPrivateSession(task),
+            requiredScope: 'run',
+          }))
+        }
+      }
+    }
+
+    // 4. Team blockers, held members (when a predecessor failed), and team-ready rounds.
+    const teamReturnedLeads = new Set<string>()
+    for (const team of input.teams) {
+      const lead = tasksById.get(team.leadSessionId)
+      const isPrivate = input.isTeamPrivate(team.id) || (lead ? input.isPrivateSession(lead) : false)
+      const round = team.round ?? 1
+      if (team.state === 'running') {
+        for (const note of team.notes ?? []) {
+          if (note.round !== round || note.kind !== 'blocker') continue
+          const member = team.members.find(m => m.itemId === note.itemId)
+          if (!member || (member.state !== 'running' && member.state !== 'waiting')) continue
+          const targetSessionId = member.sessionId ?? team.leadSessionId
+          const eventId = `stk:team-note:${team.id}:${note.seq}`
+          if (lead && silenced(lead, undefined, 'decision')) continue
+          upsertStateful(eventId, this.baselineStuck, () => ({
+            kind: 'stuck',
+            at: note.at || now,
+            sessionId: targetSessionId,
+            teamId: team.id,
+            ...(sanitizedTitle(member.title || lead?.title) ? { sessionTitle: sanitizedTitle(member.title || lead?.title)! } : {}),
+            private: isPrivate,
+            requiredScope: 'run',
+          }))
+        }
+      }
+      if (team.state === 'returned' || (team.state === 'kept' && team.kept !== 'stopped')) {
+        teamReturnedLeads.add(team.leadSessionId)
+        if (team.state === 'kept' && team.kept !== 'stopped') {
+          const roundKey = `${team.id}:${round}:kept`
+          if (!this.teamSettledRounds.has(roundKey)) {
+            this.teamSettledRounds.add(roundKey)
+            const eventId = `rdy:team:${team.id}:${round}`
+            if (!lead || !silenced(lead, undefined, 'ready')) {
+              this.append({
+                eventId,
+                category: 'ready',
+                kind: 'team-ready',
+                at: team.updatedAt || now,
+                active: true,
+                sessionId: team.leadSessionId,
+                teamId: team.id,
+                ...(sanitizedTitle(lead?.title ?? team.goal) ? { sessionTitle: sanitizedTitle(lead?.title ?? team.goal)! } : {}),
+                private: isPrivate,
+                requiredScope: 'view',
+              })
+              stillActive.add(eventId)
+              changed = true
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Team-split / board proposals waiting for user confirmation after the proposing turn has settled.
+    for (const proposal of input.workProposals) {
+      if (proposal.kind !== 'todo') continue
+      const sourceSessionId = proposal.from.sessionId
+      const sourceTask = sourceSessionId ? tasksById.get(sourceSessionId) : undefined
+      // Notify once the proposing session finishes its turn so we don't interrupt mid-stream drafting.
+      if (sourceTask && isLive(sourceTask)) continue
+      const eventId = `prp:${proposal.id}`
+      if (sourceTask && silenced(sourceTask, sourceTask.automationId, 'decision')) continue
+      upsertStateful(eventId, this.baselineProposals, () => ({
+        kind: 'proposal-ready',
+        at: now,
+        ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
+        targetId: proposal.id,
+        ...(sanitizedTitle(proposal.goal ?? sourceTask?.title)
+          ? { sessionTitle: sanitizedTitle(proposal.goal ?? sourceTask?.title)! }
+          : {}),
+        private: input.isProposalPrivate(proposal.id) || (sourceTask ? input.isPrivateSession(sourceTask) : false),
+        requiredScope: 'run',
+      }))
+    }
+
+    // 6. Paused automations requiring owner attention.
+    for (const automation of input.automations) {
+      if (automation.state !== 'paused') continue
+      const eventId = `aps:${automation.id}:${automation.revision}`
+      if (silenced(undefined, automation.id, 'problem')) continue
+      upsertStateful(eventId, this.baselinePaused, () => ({
+        kind: 'schedule-paused',
+        at: now,
+        automationId: automation.id,
+        ...(automation.lastRun?.sessionId ? { sessionId: automation.lastRun.sessionId } : {}),
+        ...(sanitizedTitle(automation.name) ? { sessionTitle: sanitizedTitle(automation.name)! } : {}),
+        private: true,
+        requiredScope: 'run',
+      }))
+    }
+
+    // 7. Followed PR feedback notices (when not automatically continued).
+    for (const notice of input.prNotices) {
+      if (notice.outcome === 'sent') continue
+      const task = tasksById.get(notice.sessionId)
+      if (!task || task.archived || isLive(task)) continue
+      const eventId = `prf:${notice.sessionId}:${notice.at}`
+      stillActive.add(eventId)
+      if (this.baselinePrNotices.has(eventId) || this.byEventId.has(eventId)) continue
+      if (silenced(task, task.automationId, 'ready')) continue
+      this.append({
+        eventId,
+        category: 'ready',
+        kind: 'pr-feedback',
+        at: notice.at || now,
+        active: true,
+        sessionId: task.id,
+        ...(task.itemId ? { itemId: task.itemId } : {}),
+        ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+        private: input.isPrivateSession(task),
+        requiredScope: 'view',
+      })
+      changed = true
+    }
+
+    // 8. Session run settlements: Session Ready (`completed` / `team-ready` / `schedule-result`) and Problems (`unknown-outcome` / `failed`).
+    for (const task of input.tasks) {
+      const previous = this.tasks.get(task.id)
+      const settle = boardSettleOf(task)
+      const currentlyLive = isLive(task)
+
+      if (currentlyLive) {
+        this.tasks.set(task.id, {
+          status: task.status,
+          ...(task.runId ? { runId: task.runId } : {}),
+          ...(settle ? { settle } : {}),
+          wasLive: true,
+          ...(previous?.completedSettle ? { completedSettle: previous.completedSettle } : {}),
+          ...(previous?.problemKey ? { problemKey: previous.problemKey } : {}),
+        })
+        continue
+      }
+
+      if (task.archived) {
+        this.tasks.delete(task.id)
+        continue
+      }
+
+      // Keep existing unread ready/problem items active while the session stays settled at the same run.
+      const readyEventId = settle ? `rdy:${task.id}:${settle}` : undefined
+      if (readyEventId && this.byEventId.get(readyEventId)?.active) {
+        stillActive.add(readyEventId)
+      }
+      const unknownEventId = settle ? `unk:${task.id}:${settle}` : undefined
+      if (unknownEventId && task.board?.group === 'attention' && task.board.reason === 'unknown') {
+        stillActive.add(unknownEventId)
+      }
+      const failedEventId = settle ? `err:${task.id}:${settle}` : undefined
+      const isFailed = task.status === 'failed' || (task.status === 'idle' && task.runOutcome === 'failed')
+      if (failedEventId && isFailed && (task.board === undefined || task.board.group === 'attention')) {
+        stillActive.add(failedEventId)
+      }
+
+      const createdMs = Date.parse(task.createdAt ?? '')
+      const startedSinceSeed =
+        previous?.wasLive === true
+        || (previous !== undefined && task.runId !== undefined && task.runId !== previous.runId)
+        || (previous === undefined && Number.isFinite(createdMs) && createdMs >= this.seededAtMs)
+
+      const nextObserved: ObservedTask = {
+        status: task.status,
+        ...(task.runId ? { runId: task.runId } : {}),
+        ...(settle ? { settle } : {}),
+        wasLive: false,
+        ...(previous?.completedSettle ? { completedSettle: previous.completedSettle } : {}),
+        ...(previous?.problemKey ? { problemKey: previous.problemKey } : {}),
+      }
+
+      if (startedSinceSeed && settle) {
+        const unknownCount = task.runEnd?.unknownResultCount ?? task.runEnd?.unknownResults?.length ?? 0
+        if (unknownCount > 0 && task.board?.reason === 'unknown') {
+          const problemKey = `unk:${settle}`
+          if (previous?.problemKey !== problemKey && unknownEventId && !this.byEventId.has(unknownEventId)) {
+            nextObserved.problemKey = problemKey
+            if (!silenced(task, task.automationId, 'problem')) {
+              this.append({
+                eventId: unknownEventId,
+                category: 'problem',
+                kind: 'unknown-outcome',
+                at: task.runEnd?.at ?? task.updatedAt ?? now,
+                active: true,
+                sessionId: task.id,
+                ...(task.itemId ? { itemId: task.itemId } : {}),
+                ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
+                ...(task.automationId ? { automationId: task.automationId } : {}),
+                ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+                private: input.isPrivateSession(task),
+                requiredScope: 'run',
+              })
+              stillActive.add(unknownEventId)
+              changed = true
+            }
+          }
+        } else if (isFailed) {
+          const problemKey = `err:${settle}`
+          if (previous?.problemKey !== problemKey && failedEventId && !this.byEventId.has(failedEventId)) {
+            nextObserved.problemKey = problemKey
+            if (!silenced(task, task.automationId, 'problem')) {
+              this.append({
+                eventId: failedEventId,
+                category: 'problem',
+                kind: 'failed',
+                at: task.updatedAt || now,
+                active: task.board === undefined || task.board.group === 'attention',
+                sessionId: task.id,
+                ...(task.itemId ? { itemId: task.itemId } : {}),
+                ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
+                ...(task.automationId ? { automationId: task.automationId } : {}),
+                ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+                private: input.isPrivateSession(task),
+                requiredScope: 'view',
+              })
+              if (task.board === undefined || task.board.group === 'attention') stillActive.add(failedEventId)
+              changed = true
+            }
+          }
+        } else if (
+          task.status === 'idle'
+          && (task.runOutcome === undefined || task.runOutcome === 'completed')
+          && previous?.completedSettle !== settle
+          && readyEventId
+          && !this.byEventId.has(readyEventId)
+        ) {
+          // Suppress intermediate turns when a queued prompt is about to dispatch automatically, and suppress
+          // individual team-member completions in favor of the lead session's summary turn.
+          if (!input.hasQueuedNext(task.id) && task.teamOf === undefined) {
+            nextObserved.completedSettle = settle
+            const automation = task.automationId ? automationsById.get(task.automationId) : undefined
+            const allowAutomation = automation === undefined || automation.notify === true
+            if (allowAutomation && !silenced(task, task.automationId, 'ready')) {
+              const kind: NotificationKind = task.automationId
+                ? 'schedule-result'
+                : teamReturnedLeads.has(task.id)
+                  ? 'team-ready'
+                  : 'completed'
+              const title = automation ? (sanitizedTitle(automation.name) ?? sanitizedTitle(task.title)) : sanitizedTitle(task.title)
+              this.append({
+                eventId: readyEventId,
+                category: 'ready',
+                kind,
+                at: task.updatedAt || now,
+                active: true,
+                sessionId: task.id,
+                ...(task.itemId ? { itemId: task.itemId } : {}),
+                ...(task.automationId ? { automationId: task.automationId } : {}),
+                ...(title ? { sessionTitle: title } : {}),
+                private: input.isPrivateSession(task),
+                requiredScope: 'view',
+              })
+              stillActive.add(readyEventId)
+              changed = true
+            }
+          }
+        }
+      }
+
+      this.tasks.set(task.id, nextObserved)
+    }
+
+    // Prune baseline sets once pre-existing items resolve, and mark any resolved notification inactive.
+    for (const id of [...this.baselineApprovals]) if (!stillActive.has(id)) this.baselineApprovals.delete(id)
+    for (const id of [...this.baselineQuestions]) if (!stillActive.has(id)) this.baselineQuestions.delete(id)
+    for (const id of [...this.baselineProposals]) if (!stillActive.has(id)) this.baselineProposals.delete(id)
+    for (const id of [...this.baselineStuck]) if (!stillActive.has(id)) this.baselineStuck.delete(id)
+    for (const id of [...this.baselinePaused]) if (!stillActive.has(id)) this.baselinePaused.delete(id)
+    for (const id of [...this.baselinePrNotices]) if (!stillActive.has(id)) this.baselinePrNotices.delete(id)
+
+    for (const item of this.byEventId.values()) {
+      if (item.active && !stillActive.has(item.eventId)) {
+        item.active = false
+        changed = true
+      }
+    }
+
+    return changed
+  }
+
+  /** Marks a session's ready notification inactive once a device opens it, or forgets a deleted session. */
+  sessionDeleted(sessionId: string): void {
+    this.tasks.delete(sessionId)
+    for (const item of this.byEventId.values()) {
+      if (item.sessionId === sessionId && item.active) item.active = false
+    }
+  }
+
+  /** Projects the notification feed for one caller, hiding private items from narrower data scopes and windowless native reads. */
+  viewFor(options: { dataScope: DataScope; nativeWithoutWindow?: boolean }): HostNotificationsView {
+    const canSee = (item: StoredNotification): boolean => {
+      const isPrivate = item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId))
+      if (isPrivate && (options.dataScope !== 'all' || options.nativeWithoutWindow)) return false
+      if (options.nativeWithoutWindow && (item.kind === 'proposal-ready' || item.kind === 'team-ready' || item.kind === 'pr-feedback')) {
+        return false
+      }
+      return true
+    }
+
+    const activeIds: string[] = []
+    for (const item of this.byEventId.values()) {
+      if (!item.active || !canSee(item)) continue
+      activeIds.push(item.eventId)
+      if (activeIds.length >= MAX_ACTIVE_ITEMS) break
+    }
+
+    const items = this.history.filter(canSee).slice(-MAX_RETAINED_ITEMS).map(toPublicItem)
+    return {
+      sequence: this.seq,
+      activeIds,
+      items,
+    }
+  }
+
+  currentSequence(): number {
+    return this.seq
+  }
+
+  /** Recent edge-triggered notifications (`ready` and `problem`) for push adapters such as `NativePush`. */
+  settlementItems(): ReadonlyArray<{
+    seq: number
+    eventId: string
+    category: NotificationCategory
+    kind: NotificationKind
+    at: string
+    active: boolean
+    sessionId?: string
+    automationId?: string
+    private: boolean
+    requiredScope: DeviceScope
+    sessionTitle?: string
+  }> {
+    return this.history
+      .filter(item => item.category === 'ready' || item.category === 'problem')
+      .map(item => ({
+        seq: item.seq,
+        eventId: item.eventId,
+        category: item.category,
+        kind: item.kind,
+        at: item.at,
+        active: item.active,
+        ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+        ...(item.automationId ? { automationId: item.automationId } : {}),
+        private: item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId)),
+        requiredScope: item.requiredScope,
+        ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
+      }))
+  }
+
+  private seed(input: HostNotificationInput, tasksById: Map<string, TaskSummary>, seededAtMs: number): void {
+    this.seeded = true
+    this.seededAtMs = seededAtMs
+    for (const task of input.tasks) {
+      const settle = boardSettleOf(task)
+      this.tasks.set(task.id, {
+        status: task.status,
+        ...(task.runId ? { runId: task.runId } : {}),
+        ...(settle ? { settle } : {}),
+        wasLive: isLive(task),
+        ...(!isLive(task) && settle ? { completedSettle: settle, problemKey: `seed:${settle}` } : {}),
+      })
+      const questionsCount = input.questions(task.id).filter(q => q.state === 'pending').length
+      const hasApproval = input.approvals.some(a => a.sessionId === task.id && !input.settledApproval(a.id))
+      if (waitKindOf(task, { questions: questionsCount, approval: hasApproval }) === 'unrecognized') {
+        const askedAt = task.live?.unrecognized?.at ?? task.updatedAt
+        this.baselineStuck.add(`stk:${task.id}:${askedAt}`)
+      }
+    }
+    for (const approval of input.approvals) {
+      if (!input.settledApproval(approval.id)) this.baselineApprovals.add(`apr:${approval.id}`)
+    }
+    for (const task of input.tasks) {
+      for (const question of input.questions(task.id)) {
+        if (question.state === 'pending') this.baselineQuestions.add(`qst:${question.id}`)
+      }
+    }
+    for (const proposal of input.workProposals) {
+      if (proposal.kind === 'todo') this.baselineProposals.add(`prp:${proposal.id}`)
+    }
+    for (const team of input.teams) {
+      const round = team.round ?? 1
+      for (const note of team.notes ?? []) {
+        if (note.kind === 'blocker') this.baselineStuck.add(`stk:team-note:${team.id}:${note.seq}`)
+      }
+      if (team.state === 'kept') this.teamSettledRounds.add(`${team.id}:${round}:kept`)
+      // Ensure existing team leads remain known.
+      void tasksById.get(team.leadSessionId)
+    }
+    for (const automation of input.automations) {
+      if (automation.state === 'paused') this.baselinePaused.add(`aps:${automation.id}:${automation.revision}`)
+    }
+    for (const notice of input.prNotices) {
+      this.baselinePrNotices.add(`prf:${notice.sessionId}:${notice.at}`)
+    }
+  }
+
+  private append(entry: Omit<StoredNotification, 'seq'>): void {
+    const record: StoredNotification = { ...entry, seq: ++this.seq }
+    this.byEventId.set(record.eventId, record)
+    this.history.push(record)
+    while (this.history.length > MAX_RETAINED_ITEMS * 2) {
+      const oldest = this.history.shift()
+      if (oldest && !oldest.active) this.byEventId.delete(oldest.eventId)
+    }
+    // Bound inactive entries in `byEventId` as well.
+    if (this.byEventId.size > MAX_ACTIVE_ITEMS * 2) {
+      for (const [id, item] of this.byEventId) {
+        if (!item.active && !this.history.includes(item)) this.byEventId.delete(id)
+        if (this.byEventId.size <= MAX_ACTIVE_ITEMS) break
+      }
+    }
+  }
+}
+
+function toPublicItem(item: StoredNotification): HostNotificationItem {
+  return {
+    seq: item.seq,
+    eventId: item.eventId,
+    category: item.category,
+    kind: item.kind,
+    at: item.at,
+    active: item.active,
+    ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+    ...(item.itemId ? { itemId: item.itemId } : {}),
+    ...(item.teamId ? { teamId: item.teamId } : {}),
+    ...(item.automationId ? { automationId: item.automationId } : {}),
+    ...(item.targetId ? { targetId: item.targetId } : {}),
+    ...(item.risk ? { risk: item.risk } : {}),
+    ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
+  }
+}
