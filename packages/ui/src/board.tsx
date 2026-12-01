@@ -10,13 +10,13 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
-import { CheckGlyph, BlockedGlyph, SearchGlyph } from './glyphs/index.tsx'
+import { CheckGlyph, BlockedGlyph, ChevronRightGlyph, InfoGlyph, SearchGlyph } from './glyphs/index.tsx'
 import { FoldHeader } from './fold.tsx'
 import { Icon, Spinner, type IconComponent } from './icon.tsx'
 import { cx, nextIndex, PHONE_QUERY, useMediaQuery } from './internal.ts'
 import { InMenu, useLayerClose, useLayerOpen } from './menu.tsx'
 import { Collapse } from './motion.tsx'
-import { Kbd } from './pill.tsx'
+import { Count, Kbd } from './pill.tsx'
 import { Tooltip } from './tooltip.tsx'
 
 // ---- Mode strip ---------------------------------------------------------------------------------------------------
@@ -311,6 +311,10 @@ export interface PickerBoardProps<T extends string, L extends string> {
   /** Show names beside the rail icons when the icons alone cannot distinguish sources. */
   sourceLabels?: boolean
   onSourceChange?: ((id: string) => void) | undefined
+  /** Group IDs folded inside multi-group sources; omit to keep fold state local to the board. */
+  foldedGroups?: ReadonlyArray<string> | ReadonlySet<string> | undefined
+  /** Called when the person folds or unfolds a group inside a multi-group source. */
+  onGroupFold?: ((groupId: string, folded: boolean) => void) | undefined
   /** The chosen item. */
   value: T | undefined
   /** The second column for an item: it follows the highlighted one. */
@@ -349,15 +353,26 @@ export interface PickerBoardProps<T extends string, L extends string> {
 }
 
 const ROW = '[role^="menuitem"]'
+const LIST_ROW = '[role^="menuitem"], .ui-board-heading-fold'
 
-function focusRow(container: HTMLElement | null, which: 'checked' | 'first' | 'last' | HTMLElement | null) {
+function listRows(container: HTMLElement, includeHeadings: boolean): HTMLElement[] {
+  const selector = includeHeadings ? LIST_ROW : ROW
+  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
+    element => element.classList.contains('ui-board-heading-fold') || element.closest('.ui-board-section[data-folded]') === null,
+  )
+}
+
+function focusRow(container: HTMLElement | null, which: 'checked' | 'first' | 'last' | HTMLElement | null, includeHeadings = false) {
   if (!container) return false
-  const rows = Array.from(container.querySelectorAll<HTMLElement>(ROW))
+  const rows = listRows(container, includeHeadings)
   const row =
     which instanceof HTMLElement
       ? which
       : which === 'checked'
-        ? (rows.find(item => item.getAttribute('aria-checked') === 'true') ?? rows[0])
+        ? (rows.find(item => item.getAttribute('aria-checked') === 'true')
+          ?? rows.find(item => item.hasAttribute('data-current'))
+          ?? rows.find(item => item.matches(ROW))
+          ?? rows[0])
         : which === 'last'
           ? rows.at(-1)
           : rows[0]
@@ -366,8 +381,8 @@ function focusRow(container: HTMLElement | null, which: 'checked' | 'first' | 'l
 }
 
 /** ↑/↓, Home and End over a column's rows. */
-function moveInColumn(event: KeyboardEvent<HTMLElement>): boolean {
-  const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(ROW))
+function moveInColumn(event: KeyboardEvent<HTMLElement>, includeHeadings = false): boolean {
+  const rows = listRows(event.currentTarget, includeHeadings)
   const current = rows.findIndex(row => row === document.activeElement)
   const next = nextIndex(event.key, current < 0 ? -1 : current, rows.length, 'vertical', () => true)
   if (next === undefined) return false
@@ -391,6 +406,8 @@ export function PickerBoard<T extends string, L extends string>({
   sources,
   sourceLabels = false,
   onSourceChange,
+  foldedGroups,
+  onGroupFold,
   value,
   levels,
   onItem,
@@ -482,8 +499,8 @@ export function PickerBoard<T extends string, L extends string>({
       }
     }
     if (target.to === 'levels') {
-      if (!focusRow(column.current, 'checked') && !focusRow(list.current, 'checked')) search.current?.focus()
-    } else if (target.to === 'search' || !focusRow(list.current, 'checked')) search.current?.focus()
+      if (!focusRow(column.current, 'checked') && !focusRow(list.current, 'checked', true)) search.current?.focus()
+    } else if (target.to === 'search' || !focusRow(list.current, 'checked', true)) search.current?.focus()
   }, [target])
   // A list that changes while the board is open (a Harness's models read in, a session's switch regrouping them) can
   // remove the focused row, and focus falls to the page, where Escape and the arrows no longer reach the board. Put it
@@ -491,23 +508,41 @@ export function PickerBoard<T extends string, L extends string>({
   const lastFocus = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
     const previous = lastFocus.current
-    if (!open || !previous || previous.isConnected) return
+    if (!open || !previous) return
+    const foldedOut = previous.closest('.ui-board-section[data-folded]') !== null && !previous.classList.contains('ui-board-heading-fold')
+    if (previous.isConnected && !foldedOut) return
     lastFocus.current = null
     const active = document.activeElement
     if (active !== null && active !== document.body) return
     const inLevels = previous.classList.contains('ui-board-level')
     const value = previous.dataset.value
     const same = value === undefined ? null : list.current?.querySelector<HTMLElement>(`[data-value="${CSS.escape(value)}"]`)
-    if (same) same.focus({ preventScroll: true })
+    if (same && same.closest('.ui-board-section[data-folded]') === null) same.focus({ preventScroll: true })
     else if (inLevels && focusRow(column.current, 'checked')) return
-    else if (!focusRow(list.current, 'checked')) search.current?.focus({ preventScroll: true })
+    else if (!focusRow(list.current, 'checked', true)) search.current?.focus({ preventScroll: true })
   })
+
+  const [ownFolded, setOwnFolded] = useState<ReadonlySet<string>>(() => new Set())
+  const foldedSet = foldedGroups === undefined ? ownFolded : foldedGroups instanceof Set ? foldedGroups : new Set(foldedGroups)
+  const setGroupFolded = (groupId: string, next: boolean) => {
+    if (foldedGroups === undefined) {
+      setOwnFolded(current => {
+        if (current.has(groupId) === next) return current
+        const updated = new Set(current)
+        if (next) updated.add(groupId)
+        else updated.delete(groupId)
+        return updated
+      })
+    }
+    onGroupFold?.(groupId, next)
+  }
 
   const shownSource = sources.find(source => source.id === viewed) ?? sources[0]
   const match = (item: BoardItem<T>) =>
     searchMatch ? searchMatch(item, query) : item.label.toLowerCase().includes(query.trim().toLowerCase())
+  const searching = query.trim().length > 0
   // A heading per group: while searching, every source's groups that match, each with its source's mark.
-  const sections = query.trim()
+  const rawSections = searching
     ? sources
         .flatMap(source =>
           groupsOf(source).map(group => ({ key: `${source.id}\u0000${group.id}`, source, group, items: group.items.filter(match) })),
@@ -516,16 +551,30 @@ export function PickerBoard<T extends string, L extends string>({
     : shownSource
       ? groupsOf(shownSource).map(group => ({ key: `${shownSource.id}\u0000${group.id}`, source: shownSource, group, items: group.items }))
       : []
+  // Multiple groups in one source (providers under Latch 网关) can each fold so long catalogues stay quick to reach;
+  // searching always expands every match.
+  const collapsible = !searching && rawSections.length > 1
+  const sections = rawSections.map(section => ({
+    ...section,
+    folded: collapsible && foldedSet.has(section.group.id),
+  }))
   // On a phone, which has no hover: the heading whose note is shown, tapped open.
   const [noted, setNoted] = useState<string | undefined>(undefined)
-  const visible = sections.flatMap(section => section.items)
+  const totalItems = sections.reduce((sum, section) => sum + section.items.length, 0)
+  // Only expanded groups' items are visible to shortcuts, keyboard navigation and highlight previews.
+  const visible = sections.flatMap(section => (section.folded ? [] : section.items))
   const now = highlighted !== undefined && visible.some(item => item.value === highlighted) ? highlighted : value
   const shownLevels = levels(now)
   const fixed = fixedLevelPlacement !== undefined && !hasOtherBoardLevels(shownLevels)
   const inlineLevel = fixedLevelPlacement === 'inline' && fixed
   const fixedLevel = fixed ? shownLevels.options.find(level => level.value === shownLevels.value) : undefined
-  // The list's one tab stop: the highlighted row, or the first one shown.
-  const stop = visible.some(item => item.value === now) ? now : visible[0]?.value
+  // The list's one tab stop: the highlighted visible row, else the folded group holding the chosen item, else the first visible row or fold heading.
+  const hasVisibleNow = visible.some(item => item.value === now)
+  const foldedCurrentKey = !hasVisibleNow
+    ? sections.find(section => section.folded && section.items.some(item => item.value === value))?.key
+    : undefined
+  const stop = foldedCurrentKey === undefined ? (hasVisibleNow ? now : visible[0]?.value) : undefined
+  const foldStop = foldedCurrentKey ?? (stop === undefined && collapsible ? sections[0]?.key : undefined)
   const levelStop = shownLevels.options.some(level => level.value === shownLevels.value) ? shownLevels.value : shownLevels.options[0]?.value
   const withRail = sources.length > 1
 
@@ -567,7 +616,7 @@ export function PickerBoard<T extends string, L extends string>({
     const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
     if (event.key === 'ArrowRight' || event.key === 'Enter') {
       event.preventDefault()
-      focusRow(list.current, 'checked')
+      focusRow(list.current, 'checked', true)
       return
     }
     const current = buttons.findIndex(button => button === document.activeElement)
@@ -579,7 +628,7 @@ export function PickerBoard<T extends string, L extends string>({
     if (sourceId) showSource(sourceId)
   }
   const listKeys = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (moveInColumn(event)) return
+    if (moveInColumn(event, true)) return
     if (event.key === 'ArrowRight' && !fixed) {
       event.preventDefault()
       focusRow(column.current, 'checked')
@@ -594,7 +643,7 @@ export function PickerBoard<T extends string, L extends string>({
   const searchKeys = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault()
-      focusRow(list.current, 'first')
+      focusRow(list.current, 'first', true)
     } else if (event.key === 'Enter') {
       event.preventDefault()
       const first = visible.find(item => item.disabledReason === undefined)
@@ -613,30 +662,131 @@ export function PickerBoard<T extends string, L extends string>({
     if (event.key === 'ArrowLeft') {
       event.preventDefault()
       const row = list.current?.querySelector<HTMLElement>(`[data-value="${CSS.escape(now ?? '')}"]`)
-      focusRow(list.current, row ?? 'checked')
+      const targetRow = row && row.closest('.ui-board-section[data-folded]') === null ? row : null
+      focusRow(list.current, targetRow ?? 'checked', true)
     }
   }
 
-  // Each row's place in the whole list, for the keys printed on the first nine.
-  const offsets = sections.map((_, index) => sections.slice(0, index).reduce((sum, section) => sum + section.items.length, 0))
+  // Each visible row's place in the whole list, for the keys printed on the first nine.
+  const offsets = sections.map((_, index) =>
+    sections.slice(0, index).reduce((sum, section) => sum + (section.folded ? 0 : section.items.length), 0),
+  )
   const items = sections.map((section, sectionIndex) => {
-    const { group } = section
-    const mark = group.media ?? (query.trim() ? section.source.icon : undefined)
+    const { group, folded } = section
+    const bodyId = `${id}-group-${sectionIndex}`
+    const hasSelected = section.items.some(item => item.value === value)
+    const mark = group.media ?? (searching ? section.source.icon : undefined)
     const heading = (
       <>
         {mark}
-        <span>{group.label}</span>
+        <span className="ui-board-heading-label">{group.label}</span>
         {group.tag}
       </>
     )
+    const foldButton = (
+      <button
+        type="button"
+        className="ui-board-heading ui-board-heading-fold"
+        tabIndex={section.key === foldStop ? 0 : -1}
+        aria-expanded={!folded}
+        aria-controls={bodyId}
+        data-current={folded && hasSelected ? '' : undefined}
+        onClick={() => {
+          setGroupFolded(group.id, !folded)
+        }}>
+        <span className="ui-board-heading-chevron" aria-hidden="true">
+          <Icon icon={ChevronRightGlyph} size={12} />
+        </span>
+        {heading}
+        {folded && (
+          <span className="ui-board-heading-meta">
+            {hasSelected && <Icon icon={CheckGlyph} size={12} className="ui-board-heading-check" />}
+            <Count value={section.items.length} />
+          </span>
+        )}
+      </button>
+    )
+    const rows = section.items.map((item, itemIndex) => {
+      const row = (offsets[sectionIndex] ?? 0) + itemIndex
+      const caps = !folded && row < 9 ? keyCaps?.(row) : undefined
+      const disabled = item.disabledReason !== undefined
+      const itemId = `${id}-item-${sectionIndex}-${itemIndex}`
+      return (
+        <Tooltip key={item.value} content={item.disabledReason}>
+          <button
+            type="button"
+            role="menuitemradio"
+            tabIndex={!folded && item.value === stop ? 0 : -1}
+            className="ui-menu-item ui-board-item"
+            data-value={item.value}
+            data-label={item.label}
+            data-media={item.media ? '' : undefined}
+            data-highlight={!folded && item.value === now ? '' : undefined}
+            aria-checked={item.value === value}
+            aria-disabled={disabled || undefined}
+            aria-labelledby={itemId}
+            onFocus={() => {
+              setHighlighted(item.value)
+            }}
+            onMouseDown={
+              phone
+                ? event => {
+                    // Previewing another model can resize the bottom-aligned sheet and move the pressed row.
+                    if (event.button === 0) event.preventDefault()
+                  }
+                : undefined
+            }
+            onClick={event => {
+              if (phone) event.currentTarget.focus({ preventScroll: true })
+              chooseItem(item)
+            }}>
+            <span className="ui-menu-item-lead">
+              {item.value === value && <Icon icon={CheckGlyph} size={14} className="ui-menu-check" />}
+            </span>
+            {item.media && <span className="ui-menu-item-media">{item.media}</span>}
+            <span className="ui-menu-item-text">
+              <span id={itemId} className="ui-menu-item-label">
+                <span className="ui-menu-item-title">{item.label}</span>
+                {item.tag}
+              </span>
+            </span>
+            <span className="ui-menu-item-meta">{disabled ? <Icon icon={BlockedGlyph} size={12} /> : caps && <Kbd>{caps}</Kbd>}</span>
+          </button>
+        </Tooltip>
+      )
+    })
     return (
       <div
         key={section.key}
         className="ui-board-section"
         role="group"
         aria-label={group.label}
+        data-folded={folded ? '' : undefined}
         {...(group.hint ? { 'aria-description': group.hint } : {})}>
-        {phone && group.hint ? (
+        {collapsible ? (
+          phone && group.hint ? (
+            <>
+              <div className="ui-board-heading-row">
+                {foldButton}
+                <button
+                  type="button"
+                  className="ui-board-heading-info"
+                  aria-label={`${group.label} · ${UI_COPY.more}`}
+                  aria-expanded={noted === section.key}
+                  onClick={() => {
+                    setNoted(noted === section.key ? undefined : section.key)
+                  }}>
+                  <Icon icon={InfoGlyph} size={14} />
+                </button>
+              </div>
+              {noted === section.key && (group.note ? <BoardNoteView note={group.note} /> : <p className="ui-board-hint">{group.hint}</p>)}
+            </>
+          ) : (
+            <Tooltip content={phone ? undefined : group.hint} describe={false}>
+              <div className="ui-board-heading-wrap">{foldButton}</div>
+            </Tooltip>
+          )
+        ) : phone && group.hint ? (
           <>
             <button
               type="button"
@@ -656,54 +806,19 @@ export function PickerBoard<T extends string, L extends string>({
             </div>
           </Tooltip>
         )}
-        {section.items.map((item, itemIndex) => {
-          const row = (offsets[sectionIndex] ?? 0) + itemIndex
-          const caps = row < 9 ? keyCaps?.(row) : undefined
-          const disabled = item.disabledReason !== undefined
-          return (
-            <Tooltip key={item.value} content={item.disabledReason}>
-              <button
-                type="button"
-                role="menuitemradio"
-                tabIndex={item.value === stop ? 0 : -1}
-                className="ui-menu-item ui-board-item"
-                data-value={item.value}
-                data-label={item.label}
-                data-media={item.media ? '' : undefined}
-                data-highlight={item.value === now ? '' : undefined}
-                aria-checked={item.value === value}
-                aria-disabled={disabled || undefined}
-                aria-labelledby={`${id}-item-${row}`}
-                onFocus={() => {
-                  setHighlighted(item.value)
-                }}
-                onMouseDown={
-                  phone
-                    ? event => {
-                        // Previewing another model can resize the bottom-aligned sheet and move the pressed row.
-                        if (event.button === 0) event.preventDefault()
-                      }
-                    : undefined
-                }
-                onClick={event => {
-                  if (phone) event.currentTarget.focus({ preventScroll: true })
-                  chooseItem(item)
-                }}>
-                <span className="ui-menu-item-lead">
-                  {item.value === value && <Icon icon={CheckGlyph} size={14} className="ui-menu-check" />}
-                </span>
-                {item.media && <span className="ui-menu-item-media">{item.media}</span>}
-                <span className="ui-menu-item-text">
-                  <span id={`${id}-item-${row}`} className="ui-menu-item-label">
-                    <span className="ui-menu-item-title">{item.label}</span>
-                    {item.tag}
-                  </span>
-                </span>
-                <span className="ui-menu-item-meta">{disabled ? <Icon icon={BlockedGlyph} size={12} /> : caps && <Kbd>{caps}</Kbd>}</span>
-              </button>
-            </Tooltip>
-          )
-        })}
+        {collapsible ? (
+          <Collapse
+            open={!folded}
+            id={bodyId}
+            className="ui-board-group-body"
+            onReveal={() => {
+              setGroupFolded(group.id, false)
+            }}>
+            <div className="ui-board-group-items">{rows}</div>
+          </Collapse>
+        ) : (
+          rows
+        )}
       </div>
     )
   })
@@ -780,7 +895,7 @@ export function PickerBoard<T extends string, L extends string>({
     <div ref={list} className="ui-board-list" role="menu" aria-label={label} onKeyDown={listKeys}>
       <div className="ui-board-rows">
         {items}
-        {visible.length === 0 && (
+        {totalItems === 0 && (
           <p className="ui-board-empty" role="none">
             {query.trim() ? UI_COPY.noMatches : UI_COPY.noChoices}
           </p>

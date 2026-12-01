@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Circle, ListChecks, Scale, Square } from 'lucide-react'
 import {
+  Badge,
   EyeGlyph,
   HistoryGlyph,
   Icon,
@@ -91,6 +92,74 @@ function HintedSheet() {
         />
       </SheetSurface>
     </div>
+  )
+}
+
+/** A multi-group gateway source for the gallery, with one folded group holding the selected item. */
+const GATEWAY_SOURCES: Array<BoardSource<string>> = [
+  GALLERY_SOURCES[0]!,
+  {
+    id: 'gateway',
+    label: 'Latch 网关',
+    tip: 'Latch 网关 · 实验性',
+    icon: <Icon icon={ModelGlyph} size={16} />,
+    groups: [
+      {
+        id: 'deepseek',
+        label: 'DeepSeek',
+        tag: <Badge>实验性</Badge>,
+        hint: '请求由 Latch 在这台 Mac 上转发，用设置里的密钥。',
+        items: [
+          { value: 'deepseek/flash', label: 'deepseek-flash' },
+          { value: 'deepseek/v4-pro', label: 'deepseek-v4-pro' },
+        ],
+      },
+      {
+        id: 'openai',
+        label: 'OpenAI',
+        hint: '请求由 Latch 在这台 Mac 上转发，用设置里的密钥。',
+        items: ['chat-latest', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-image-2.6-sunburst'].map(name => ({
+          value: `openai/${name}`,
+          label: name,
+        })),
+      },
+      {
+        id: 'anthropic',
+        label: 'Anthropic',
+        items: [
+          { value: 'anthropic/sonnet', label: 'claude-sonnet' },
+          { value: 'anthropic/opus', label: 'claude-opus' },
+        ],
+      },
+    ],
+  },
+]
+
+function FoldedGatewayBoard({ layout }: { layout?: 'sheet' }) {
+  const [folded, setFolded] = useState<string[]>(['openai'])
+  const [chosen, setChosen] = useState('openai/gpt-6.2-astra')
+  const toggle = (id: string, next: boolean) => {
+    setFolded(current => (next ? [...new Set([...current, id])] : current.filter(item => item !== id)))
+  }
+  return (
+    <PickerBoard
+      label="模型"
+      levelsLabel="思考"
+      layout={layout}
+      sources={GATEWAY_SOURCES}
+      foldedGroups={folded}
+      onGroupFold={toggle}
+      value={chosen}
+      levels={galleryLevels}
+      onItem={setChosen}
+      onLevel={() => {}}
+      keyCaps={index => `⌘${index + 1}`}
+      footer={
+        <MenuFooterLink icon={ModelGlyph} chevron={false} onClick={() => {}}>
+          管理模型…
+        </MenuFooterLink>
+      }
+    />
   )
 }
 
@@ -260,6 +329,16 @@ export function Boards() {
         </Cell>
         <Cell caption="手机 · 组的说明点开，略去的各项展开">
           <NotedBoard />
+        </Cell>
+        <Cell caption="多服务 · 折叠与展开">
+          <div className="ui-popover" data-size="lg">
+            <FoldedGatewayBoard />
+          </div>
+        </Cell>
+        <Cell caption="手机 · 多服务折叠与说明">
+          <div className="ui-sheet-surface">
+            <FoldedGatewayBoard layout="sheet" />
+          </div>
         </Cell>
         <Cell caption="一个来源 · 搜不到 · 只有默认">
           <div className="ui-popover" data-size="lg">
