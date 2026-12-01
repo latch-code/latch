@@ -21,7 +21,8 @@ const LONG = 'apps/web/src/components/conversation/rows/with/a/folder/path/long/
  * into `lines`; `done` there ends it. It speaks only the few ACP methods a turn needs and sends nothing anywhere else.
  */
 const agentSource = (control: string) => `
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
 const control = ${JSON.stringify(control)}
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n')
@@ -37,7 +38,10 @@ async function turn(sessionId) {
   const tool = (value, kind = 'tool_call') => update(sessionId, { sessionUpdate: kind, ...value })
   say('先看保存逻辑和现有的测试。')
   tool({ toolCallId: 'read_1', title: 'Read store.ts', kind: 'read', status: 'completed', locations: [{ path: cwd + '/src/settings/store.ts' }] })
-  tool({ toolCallId: 'read_2', title: 'Read a long path', kind: 'read', status: 'completed', locations: [{ path: cwd + '/${LONG}' }] })
+  const longPath = cwd + '/${LONG}'
+  mkdirSync(dirname(longPath), { recursive: true })
+  writeFileSync(longPath, 'export const ok = true\\n')
+  tool({ toolCallId: 'read_2', title: 'Read a long path', kind: 'read', status: 'completed', rawInput: { Path: longPath }, locations: [{ path: longPath }], content: [text('Showing binary file of type image/png')] })
   await wait(20)
   say('\\n\\n保存时把省略的密钥字段当成了空字符串。')
   const edited = '/latch-fixture/agent-notes/store.ts'
@@ -258,6 +262,29 @@ describe('tool rows and command blocks', () => {
             expect(await edit.locator('.diff-view').count()).toBe(0)
             await open(width, height, theme, '命令块的会话', wide)
           }
+          // Opening a read row with a long path keeps the file chip, wrapped Path argument and output box inside the card.
+          const wideLong = wide.locator('.tool-card').filter({ hasText: 'ToolRowLayout.tsx' })
+          await wideLong.locator('.tool-card-header').click()
+          const longBody = wideLong.locator('.tool-card-body')
+          await longBody.locator('.tool-files .file-chip').waitFor()
+          const bodyFit = await longBody.evaluate(body => {
+            const box = body.getBoundingClientRect()
+            const chip = body.querySelector<HTMLElement>('.tool-files .file-chip')!
+            const chipName = chip.querySelector<HTMLElement>('.file-chip-name')!
+            const output = body.querySelector<HTMLElement>('.tool-output-scroll')!
+            const arg = body.querySelector<HTMLElement>('.argument-list dd pre')
+            return {
+              chipRight: chip.getBoundingClientRect().right <= box.right + 1,
+              nameWhole: chipName.scrollWidth <= chipName.clientWidth + 1,
+              nameInside: chipName.getBoundingClientRect().right <= chip.getBoundingClientRect().right + 1,
+              outputRight: output.getBoundingClientRect().right <= box.right + 1,
+              argRight: arg ? arg.getBoundingClientRect().right <= box.right + 1 : true,
+            }
+          })
+          expect(bodyFit).toEqual({ chipRight: true, nameWhole: true, nameInside: true, outputRight: true, argRight: true })
+          await noHorizontalOverflow(wide)
+          if (theme === 'dark') await wide.screenshot({ path: `${OUTPUT}/read-long--${width}--${theme}.png`, animations: 'disabled' })
+          await wideLong.locator('.tool-card-header').click()
           const edits = wide.locator('.tool-card[data-kind="edit"]')
           await edits.first().locator('.tool-card-header').click()
           const firstDiff = edits.first().locator('.diff-view')
