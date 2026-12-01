@@ -90,6 +90,7 @@ export class HostNotificationHub {
   private readonly history: StoredNotification[] = []
   private readonly byEventId = new Map<string, StoredNotification>()
   private readonly tasks = new Map<string, ObservedTask>()
+  private readonly startedInInstance = new Set<string>()
   private readonly baselineApprovals = new Set<string>()
   private readonly baselineQuestions = new Set<string>()
   private readonly baselineProposals = new Set<string>()
@@ -99,6 +100,25 @@ export class HostNotificationHub {
   private readonly teamSettledRounds = new Set<string>()
 
   constructor(private readonly isPrivateNow: (sessionId: string) => boolean) {}
+
+  isSeeded(): boolean {
+    return this.seeded
+  }
+
+  /** Records that a session began a run in this Host instance, even before the first lazy reconciliation pass. */
+  noteRunStarted(sessionId: string, runId?: string): void {
+    this.startedInInstance.add(sessionId)
+    if (!this.seeded) return
+    const previous = this.tasks.get(sessionId)
+    this.tasks.set(sessionId, {
+      status: 'running',
+      ...(runId ? { runId } : previous?.runId ? { runId: previous.runId } : {}),
+      ...(previous?.settle ? { settle: previous.settle } : {}),
+      wasLive: true,
+      ...(previous?.completedSettle ? { completedSettle: previous.completedSettle } : {}),
+      ...(previous?.problemKey ? { problemKey: previous.problemKey } : {}),
+    })
+  }
 
   /** Updates the notification ledger from the Host's current authoritative state; returns true if anything changed. */
   reconcile(input: HostNotificationInput): boolean {
@@ -121,8 +141,9 @@ export class HostNotificationHub {
     }
 
     if (!this.seeded) {
+      const hadInstanceRuns = this.startedInInstance.size > 0
       this.seed(input, tasksById, Number.isFinite(nowMs) ? nowMs : Date.now())
-      return false
+      if (!hadInstanceRuns) return false
     }
 
     let changed = false
@@ -497,6 +518,7 @@ export class HostNotificationHub {
   /** Marks a session's ready notification inactive once a device opens it, or forgets a deleted session. */
   sessionDeleted(sessionId: string): void {
     this.tasks.delete(sessionId)
+    this.startedInInstance.delete(sessionId)
     for (const item of this.byEventId.values()) {
       if (item.sessionId === sessionId && item.active) item.active = false
     }
@@ -567,6 +589,14 @@ export class HostNotificationHub {
     this.seeded = true
     this.seededAtMs = seededAtMs
     for (const task of input.tasks) {
+      if (this.startedInInstance.has(task.id)) {
+        this.tasks.set(task.id, {
+          status: 'running',
+          ...(task.runId ? { runId: task.runId } : {}),
+          wasLive: true,
+        })
+        continue
+      }
       const settle = boardSettleOf(task)
       this.tasks.set(task.id, {
         status: task.status,
@@ -583,14 +613,17 @@ export class HostNotificationHub {
       }
     }
     for (const approval of input.approvals) {
+      if (this.startedInInstance.has(approval.sessionId)) continue
       if (!input.settledApproval(approval.id)) this.baselineApprovals.add(`apr:${approval.id}`)
     }
     for (const task of input.tasks) {
+      if (this.startedInInstance.has(task.id)) continue
       for (const question of input.questions(task.id)) {
         if (question.state === 'pending') this.baselineQuestions.add(`qst:${question.id}`)
       }
     }
     for (const proposal of input.workProposals) {
+      if (proposal.from.sessionId && this.startedInInstance.has(proposal.from.sessionId)) continue
       if (proposal.kind === 'todo') this.baselineProposals.add(`prp:${proposal.id}`)
     }
     for (const team of input.teams) {
