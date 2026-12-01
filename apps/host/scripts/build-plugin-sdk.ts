@@ -6,7 +6,7 @@
 import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import { APP_SDK_DTS } from '../src/app-sdk-types.ts'
@@ -48,6 +48,9 @@ async function declarations(out: string): Promise<void> {
           strict: true,
           skipLibCheck: true,
           allowImportingTsExtensions: true,
+          // Map the protocol entry directly instead of through node_modules: otherwise tsc can count re-exported
+          // protocol modules as external library files depending on parallel load order and omit their declarations.
+          paths: { '@latch-code/protocol/types': [join(REPOSITORY_ROOT, 'packages/protocol/src/types.ts')] },
           declaration: true,
           emitDeclarationOnly: true,
           rootDir: join(REPOSITORY_ROOT, 'packages'),
@@ -66,7 +69,9 @@ async function declarations(out: string): Promise<void> {
     await rm(work, { recursive: true, force: true })
   }
   const protocol = join(out, 'types/protocol/src/types.js')
-  for (const file of await files(join(out, 'types'))) {
+  const emitted = await files(join(out, 'types'))
+  const emittedFiles = new Set(emitted.map(file => resolve(file)))
+  for (const file of emitted) {
     const source = await readFile(file, 'utf8')
     let target = relative(dirname(file), protocol).split(sep).join('/')
     if (!target.startsWith('.')) target = `./${target}`
@@ -75,8 +80,15 @@ async function declarations(out: string): Promise<void> {
       .replace(/(['"])(\.{1,2}\/[^'"]*)\.ts\1/gu, '$1$2.js$1')
     if (WORKSPACE_IMPORT.test(rewritten)) throw new Error(`${relative(out, file)} 仍然引用 workspace 包`)
     if (/(['"])\.{1,2}\/[^'"]*\.ts\1/u.test(rewritten)) throw new Error(`${relative(out, file)} 仍然有 .ts 导入`)
+    const specifiers = importsOf(rewritten)
     // A project type-checks the SDK without @types/node, so no declaration names one of Node's modules.
-    if (importsOf(rewritten).some(specifier => specifier.startsWith('node:'))) throw new Error(`${relative(out, file)} 引用了 Node 的类型`)
+    if (specifiers.some(specifier => specifier.startsWith('node:'))) throw new Error(`${relative(out, file)} 引用了 Node 的类型`)
+    for (const specifier of specifiers) {
+      if (!specifier.startsWith('.')) continue
+      if (!emittedFiles.has(resolve(dirname(file), specifier.replace(/\.js$/u, '.d.ts')))) {
+        throw new Error(`${relative(out, file)} 引用了未生成的声明：${specifier}`)
+      }
+    }
     await writeFile(file, rewritten)
   }
 }
