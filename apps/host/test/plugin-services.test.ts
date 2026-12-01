@@ -248,7 +248,7 @@ describe('a service of a --plugin package', () => {
     await expect.poll(async () => (await info(port).catch(() => undefined))?.greeting, { timeout: 10_000 }).toBe('bonjour')
     await gone(running.pid, running.child)
     await expect.poll(() => readFile(running.tokenFile).catch(() => 'gone')).toBe('gone')
-    expect((await gateway(owner)).port).toBe(port)
+    await settle(owner, { state: 'running', port })
 
     // New settings the plugin refuses to start with: the running generation and its service stay as they were.
     const second = await info(port)

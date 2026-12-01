@@ -330,4 +330,49 @@ describe('HostNotificationHub and notification protocol helpers', () => {
       'none',
     )
   })
+
+  it('keeps pre-existing tasks silent on lazy first reconcile while still emitting runs started in this instance', () => {
+    const hub = new HostNotificationHub(() => false)
+    expect(hub.isSeeded()).toBe(false)
+
+    // A run starts and settles before the first snapshot/flush ever reconciles the hub.
+    hub.noteRunStarted('fresh-fast', 'run-fast-1')
+
+    const historicalIdle = makeTask({
+      id: 'historical-idle',
+      status: 'idle',
+      runOutcome: 'completed',
+      runId: 'run-old-1',
+    })
+    const historicalApproval: Approval = {
+      id: 'ap-old',
+      sessionId: 'historical-wait',
+      toolName: 'bash',
+      reason: 'run',
+      requestedAt: '2026-12-01T11:50:00.000Z',
+    }
+    const historicalWaiting = makeTask({
+      id: 'historical-wait',
+      status: 'waiting-approval',
+      runId: 'run-old-2',
+    })
+    const freshSettled = makeTask({
+      id: 'fresh-fast',
+      status: 'idle',
+      runOutcome: 'completed',
+      runId: 'run-fast-1',
+    })
+
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [historicalIdle, historicalWaiting, freshSettled],
+          approvals: [historicalApproval],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.isSeeded()).toBe(true)
+    const view = hub.viewFor({ dataScope: 'all' })
+    expect(view.items.map(item => [item.sessionId, item.kind])).toEqual([['fresh-fast', 'completed']])
+  })
 })

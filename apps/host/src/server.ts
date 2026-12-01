@@ -11053,7 +11053,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         for (const [sessionId] of tasks)
           void promptQueues.changed(sessionId).catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
-        if (await reconcileNotifications()) nativePush?.schedule()
+        if ((tasks.length > 0 || notificationHub.isSeeded()) && (await reconcileNotifications())) nativePush?.schedule()
         if (fallback && !global) {
           const event = nativeReplay.publish({
             type: 'refresh',
@@ -11163,7 +11163,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return false
       }
     }
-    await reconcileNotifications()
+    lifecycleListeners.on('runStarted', ({ sessionId, runId }) => {
+      notificationHub.noteRunStarted(sessionId, runId)
+    })
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
       notificationHub.sessionDeleted(sessionId)
     })
