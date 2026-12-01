@@ -47,12 +47,12 @@ import {
   type AgentAsk,
 } from './questions.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { constants, realpathSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { CommandCache, commandDirectory, commandDirectoryNow, commandScope, type CommandCacheEntry } from './command-cache.ts'
 import { harnessPromptSource } from './prompt-source.ts'
-import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -7431,11 +7431,14 @@ export class AgentRuntime implements Bridge {
     return join(this.tmpRoot(), sha256Hex(key).slice(0, 16))
   }
 
-  /** The session's own TMPDIR: created 0700, and refused when it is a link or someone else's. */
+  /**
+   * The session's own TMPDIR: created 0700, tightened back to 0700 if a child tool widened its permissions, and
+   * refused when it is a link or someone else's.
+   */
   private async prepareTmpDir(key: string): Promise<string> {
     await this.prepareTmpRoot()
     const directory = this.tmpDirFor(key)
-    await this.makePrivateDirectory(directory, '会话临时目录')
+    await this.makePrivateDirectory(directory, '会话临时目录', false, true)
     return directory
   }
 
@@ -7450,11 +7453,30 @@ export class AgentRuntime implements Bridge {
     return realpath(await mkdtemp(join(root, prefix)))
   }
 
-  private async makePrivateDirectory(directory: string, label: string, recursive = false): Promise<void> {
+  private async makePrivateDirectory(directory: string, label: string, recursive = false, tighten = false): Promise<void> {
     await mkdir(directory, { mode: 0o700, recursive }).catch(error => {
       if (codeOf(error) !== 'EEXIST') throw error
     })
+    if (tighten) await this.tightenPrivateDirectory(directory)
     await this.assertPrivateDirectory(directory, label)
+  }
+
+  /** Restores 0700 on an existing owned directory through its own fd so links are never followed. */
+  private async tightenPrivateDirectory(directory: string): Promise<void> {
+    if (process.platform === 'win32') return
+    const handle = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(
+      () => undefined,
+    )
+    if (!handle) return
+    try {
+      const info = await handle.stat()
+      const uid = process.getuid?.()
+      if (info.isDirectory() && (uid === undefined || info.uid === uid) && (info.mode & 0o077) !== 0) {
+        await handle.chmod(0o700).catch(() => {})
+      }
+    } finally {
+      await handle.close()
+    }
   }
 
   private async assertPrivateDirectory(directory: string, label: string): Promise<void> {
@@ -7557,7 +7579,10 @@ export class AgentRuntime implements Bridge {
     const wait = this.health.restartDelay(this.limits.restartDelayMs)
     if (wait) await sleep(wait, undefined, { signal: this.lifetime.signal, ref: false }).catch(() => {})
     this.assertOpen()
-    const sessionTmpDir = await this.prepareTmpDir(key)
+    const sessionTmpDir = await this.prepareTmpDir(key).catch((error: unknown) => {
+      this.noteStartFailure(key, error)
+      throw error
+    })
     // A move to another route starts on the new route's model: the saved one belongs to the route being left.
     const moving = this.routeChanges.has(key)
     const savedValue = moving ? undefined : this.state.tasks[key]?.config?.find(option => option.category === 'model')?.currentValue
@@ -7613,6 +7638,7 @@ export class AgentRuntime implements Bridge {
       if (run?.authorizeConsultation) this.authorizeConsultation(key, run.id)
     } catch (error) {
       gateway?.close()
+      this.noteStartFailure(key, error)
       throw error
     }
     let live!: Live
@@ -7670,7 +7696,10 @@ export class AgentRuntime implements Bridge {
       gateway?.close()
       const detail = clip(this.redact(message(error)), 1000)
       // A warm-up that could not start is not the Harness's status: the next turn tries again and says why.
-      if (!this.warming.has(key) || this.runs.has(key)) this.health.lastError = `无法启动：${clip(detail, 300)}`
+      if (!this.warming.has(key) || this.runs.has(key)) {
+        this.health.lastError = `无法启动：${clip(detail, 300)}`
+        this.limits.log(`${name} 会话 ${key} 启动失败：${clip(detail, 300)}`)
+      }
       throw new AppError(503, 'agent-start-failed', `${name} 启动失败：${detail}`)
     }
     if (gateway) {
@@ -7809,8 +7838,17 @@ export class AgentRuntime implements Bridge {
         1000,
       )
       this.health.lastError = clip(detail, 300)
+      if (!info.stderr) this.limits.log(`${name} 会话 ${key} 启动失败：${clip(detail, 300)}`)
       throw new AppError(503, 'agent-start-failed', `${name} 启动失败：${detail}${info.stderr ? '。错误输出已记入日志。' : ''}`)
     }
+  }
+
+  private noteStartFailure(key: string, error: unknown): void {
+    if (!(error instanceof AppError) || error.code !== 'agent-start-failed') return
+    if (this.warming.has(key) && !this.runs.has(key)) return
+    const shown = clip(this.redact(error.message), 300)
+    this.health.lastError = shown
+    this.limits.log(`${this.agent.name} 会话 ${key}：${shown}`)
   }
 
   private onExit(live: Live, info: ExitInfo): void {
