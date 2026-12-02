@@ -293,7 +293,8 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 
 - **快照与补丁。** 不跟随链接，跳过 Host 受保护的路径；名字像密钥的文件只记元数据，内容含密钥的只记哈希、从不给内容；二进制、过大、像密钥与没有留存的文件不进补丁。改动存储必须是本用户的普通目录（500 `changes-store-insecure`）。
 - **本轮与会话的范围。** 快照跳过依赖与构建目录，包括任意层级的 `.pnpm-store`、`.build`、`.derived-data` 与 `DerivedData`；在 Git 工作树中还遵守 `.gitignore`（已在 Git 索引跟踪的文件除外），非 Git 普通目录不受 `.gitignore` 影响。展示旧记录和计算撤销范围也用这条规则。已留存的历史文件仍按原有保留策略回收。Git 的未提交改动与基线比较仍展示已跟踪文件。
-- **生成文件列表与清理。** `GET /tasks/:id/outputs` 汇总会话各轮新建的文档、媒体与被 `.gitignore` 忽略的新增产物，核对当前磁盘状态与结算时留存的 SHA-256 哈希；`POST /tasks/:id/outputs/cleanup(/preview)` 仅允许删除本会话记录为新建、非密钥且内容哈希自生成后未再变化的普通文件（空出的新建子目录顺带移除，不越出文件夹根），先预览返回 `planHash`、确认时先写 `change.outputs-clean` 审计并支持按 `requestId` 幂等重放。
+- **生成文件列表与清理。** `GET /tasks/:id/outputs` 汇总会话各轮新建的文档、媒体与被 `.gitignore` 忽略的新增产物，核对当前磁盘状态与结算时留存的 SHA-256 哈希。在生成文件面板选择文件时，`POST /tasks/:id/outputs/cleanup(/preview)` 的预览和确认使用同一份路径清单，每次最多 1000 项，每个 JSON 请求体最多 1 MiB。Host 仅允许删除本会话记录为新建、非密钥且内容哈希与留存记录一致的普通文件（空出的子目录顺带移除，不越出文件夹根）。预览返回 `planHash`，确认时先写 `change.outputs-clean` 审计并支持按 `requestId` 幂等重放。
+- **随会话清理临时产物。** 删除单个会话前可向同一预览接口发送 `{ scope: 'temporary' }`。Host 从该会话的新增记录中选取当时被 Git 忽略、有内容哈希、后来没有修改记录，且现在仍未被 Git 跟踪并匹配仓库 `.gitignore` 的普通文件。确认框显示可删数量、总字节数和路径列表。每页最多 200 条，续页带已读数量 `offset` 和同一份清单的 `confirm`，清单已变则重新预览。只有人勾选清理，`DELETE /tasks/:id` 才携带 `{ temporaryOutputs: { confirm, requestId } }`。Host 在删除会话记录前重新检查权限和计划，文件清单变化时要求重新确认。此方式保留项目中的目录。清理中途失败时，`temporaryOutputsPartiallyRemoved` 给出已经删除的数量，剩余文件重新预览。清理完成后删除会话失败时，`temporaryOutputsRemoved` 给出清理结果，可单独重试删除会话。不带清理选项时保留项目文件。
 - **撤销、恢复与丢弃。** 读要 `view` 与数据范围 `files`，写要 `run`、`files` 并过发送消息的检查，读取在返回之前再查一次。只写没再动过的文件（按内容哈希，否则 409 `change-files-changed`，一个文件也不写）；没有留存的不写也不删；像密钥的文件丢弃时不写不删；运行中 409 `change-running`。丢弃全部未提交的改动不可恢复，只在 `host.sock`，先预览再带 `confirm` 与预览的 `planHash` 执行；退回到某一条之前也只按预览的 `planHash` 执行。
 - **行级反馈。** 快照的 `reviewNotes` 只有每个会话的计数与修订号，文字只经列表路由；「修好了」一类状态只由人设定，Host 不推断。
 - **编辑文件。** `PUT /tasks/:id/files/:handle` 带 `baseHash`：在改动记录的锁里重读，哈希不同 409 `file-changed`，一个字节也不写；锁里、写审计 `file.edit` 之后与改名之前各按设备此刻的权限再核对，改名前再核对文件夹、文件身份与哈希。受保护的路径和已选项目中的 Latch 程序代码只给有 `approve:elevated` 的设备（`file-edit-elevated`），混用换行的文件不编辑；有一轮在运行时 409 `file-turn-running`；拒绝不重放；任何客户端都不提供覆盖。
@@ -931,7 +932,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 
 删除会话、项目与 Agent 的确认都取自 `apps/web/src/deletionCopy.ts`，按实际行为写：
 
-- **会话**：删除 Latch 里的对话、附件与改动快照（每条删除路径都经 `removeSessionRecords`）。用 Host 自己的模型服务运行的 Harness（`capabilities.models.owner` 为 `latch`）只有 Latch 这一份；其他 Harness 在 Latch 能启动它（项目仍在、启动方式核对通过）且它声明 `session/delete` 时，Latch 也请它删除自己保存的副本，从新到旧，否则它的副本可能留下（Grok 的私有目录随会话删除；Codex 直连经 `thread/delete` 硬删除，连同子 Agent 的 thread 与它为这些 thread 存的图片，项目已移除时在空文件夹里删，见 [HARNESSES](HARNESSES.md#codex-的-app-server)）；Agent 拒绝时它的副本留下，Host 日志写明原因。接入的原会话从不删除。审计与用量记录保留；已发给模型服务的内容无法撤回。
+- **会话**：删除 Latch 里的对话、附件与改动快照（每条删除路径都经 `removeSessionRecords`）。用 Host 自己的模型服务运行的 Harness（`capabilities.models.owner` 为 `latch`）只有 Latch 这一份；其他 Harness 在 Latch 能启动它（项目仍在、启动方式核对通过）且它声明 `session/delete` 时，Latch 也请它删除自己保存的副本，从新到旧，否则它的副本可能留下（Grok 的私有目录随会话删除；Codex 直连经 `thread/delete` 硬删除，连同子 Agent 的 thread 与它为这些 thread 存的图片，项目已移除时在空文件夹里删，见 [HARNESSES](HARNESSES.md#codex-的-app-server)）；Agent 拒绝时它的副本留下，Host 日志写明原因。接入的原会话默认保留，单次勾选删除原会话时先写审计。项目文件默认保留，勾选清理时只删除本次确认的[临时产物](#改动与文件编辑)。审计与用量记录保留；已发给模型服务的内容无法撤回。
 - **项目**：只从列表移除，文件、会话与快照都保留。
 - **Agent**：记忆、提议与撤销记录删除，家按人的选择先导出再删或永久删除，聊天记录保留；外部 Harness 已收到的上下文留在原会话里。
 - 没有「删除全部数据」：停止 Host 后删除数据目录才是。

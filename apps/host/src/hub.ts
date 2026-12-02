@@ -1487,7 +1487,7 @@ export class HarnessHub implements Bridge {
     return member.driver.historyImport === true && member.driver.historyDelete === true
   }
 
-  async remove(sessionId: string, options: { original?: boolean } = {}): Promise<void> {
+  async remove(sessionId: string, options: { original?: boolean; beforeDelete?: () => Promise<void> } = {}): Promise<void> {
     const member = await this.route(sessionId)
     if (!member.bridge.remove) throw new AppError(409, 'delete-unsupported', `${member.driver.name} 不支持删除会话`)
     if (options.original && !(member.driver.historyImport && member.driver.historyDelete))
@@ -1496,6 +1496,8 @@ export class HarnessHub implements Bridge {
     // Read before the driver and the metadata forget it.
     const projectId = await this.projectFor('sessionDeleted', member, sessionId)
     await this.options.beforeRemove?.(sessionId, this.agentPrivate(sessionId))
+    // Finish the cleanup the person confirmed while the driver's output records are still available.
+    await options.beforeDelete?.()
     await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
     this.routes.delete(sessionId)
     // The session is already gone; a stale overlay entry is harmless, a reported failure would mislead.

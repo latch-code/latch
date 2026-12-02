@@ -782,6 +782,11 @@ const receiptValue = (input: { value: string; account?: string | undefined; rese
     ? input.value
     : `${input.value}\u0000account\u0000${account ?? ''}${input.reseed ? '\u0000reseed' : ''}`
 const requestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
+const sessionDeleteSchema = z.strictObject({
+  // NativePendingWrite also sends its local receipt ID on an ordinary session deletion.
+  requestId: requestIdSchema.optional(),
+  temporaryOutputs: z.strictObject({ confirm: z.string().regex(/^[0-9a-f]{64}$/u), requestId: requestIdSchema }).optional(),
+})
 /** 核对 names what the change asked for; the receipt holds only its hash. */
 const configCheckSchema = z.strictObject({
   configId: configSchema.shape.configId,
@@ -3654,6 +3659,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       audited,
       auditFailed,
     })
+    const removingSessions = new Set<string>()
     /**
      * Everything Latch keeps for a session, removed the same way by every delete (one, or a batch of archived ones): the
      * harness's record (an ACP agent is asked to delete its own copy only where it offers that; an imported session's
@@ -3661,21 +3667,31 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * questions, attachments, file references and the session's summary; `sessionDeleted` then removes its change
      * snapshots, review notes and page data. The worktree stays, marked private.
      */
-    async function removeSessionRecords(id: string, options: { original?: boolean } = {}): Promise<void> {
-      memoryRefusals.delete(id)
-      await keepWorktreePrivacy(id)
-      const owner = sessionOwner(id)
-      if (owner && harnessHub.mayHaveStartedAgentChat(id)) await agentMentions.recordFirstMention(owner, id)
-      await harnessHub.remove(id, options)
-      await agentMentions.forget('session', id)
-      await conversationRefs.forget(id)
-      await promptQueues.forgetSession(id)
-      await questions.forgetSession(id)
-      fileRoutes.forgetSession(id)
-      await attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件'))
-      await fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录'))
-      summaries.delete(id)
-      refresh()
+    async function removeSessionRecords(
+      id: string,
+      options: { original?: boolean; beforeDelete?: () => Promise<void> } = {},
+    ): Promise<void> {
+      // A second deletion must not drop the records while the first is checking or cleaning their files.
+      if (removingSessions.has(id)) throw new AppError(409, 'request-in-progress', '这个会话正在删除，请稍后重试。')
+      removingSessions.add(id)
+      try {
+        memoryRefusals.delete(id)
+        await keepWorktreePrivacy(id)
+        const owner = sessionOwner(id)
+        if (owner && harnessHub.mayHaveStartedAgentChat(id)) await agentMentions.recordFirstMention(owner, id)
+        await harnessHub.remove(id, options)
+        await agentMentions.forget('session', id)
+        await conversationRefs.forget(id)
+        await promptQueues.forgetSession(id)
+        await questions.forgetSession(id)
+        fileRoutes.forgetSession(id)
+        await attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件'))
+        await fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录'))
+        summaries.delete(id)
+        refresh()
+      } finally {
+        removingSessions.delete(id)
+      }
     }
     const sessionRoutes = createSessionRoutes<Caller>({
       templates: templateStore,
@@ -13819,8 +13835,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (method === 'DELETE' && !action) {
         requireScope(caller, 'run')
         await assertSessionAccess(caller, id)
-        restrictChatRemoval(id)
-        terminalRoutes.checkSessionEnd(caller, id)
+        // Some older HTTP/1 clients set a JSON content type even on a DELETE with no body.
+        const empty =
+          req.headers['content-length'] === '0'
+          || (req.httpVersionMajor === 1 && !req.headers['content-length'] && !req.headers['transfer-encoding'])
+        const { temporaryOutputs } = sessionDeleteSchema.parse(empty ? {} : await optionalJsonBody(req))
+        const recheckDeletion = () => {
+          recheck(caller, 'run')
+          checkPrivateSession(caller, id, true)
+          restrictChatRemoval(id)
+          terminalRoutes.checkSessionEnd(caller, id)
+          if (temporaryOutputs && !projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括会话文件夹中的文件')
+          if (temporaryOutputs && changeRoutes.recording(id)) throw new AppError(409, 'change-running', '会话的改动尚未结算，请稍后重试。')
+        }
+        recheckDeletion()
         // The person chose, for this deletion, to delete the imported session's original in its harness too: refused
         // where that cannot be done, and on record before anything is deleted.
         const original = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('original') === '1'
@@ -13839,7 +13867,31 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，没有删除这个会话。')
           }
         }
-        await removeSessionRecords(id, original ? { original: true } : {})
+        let removed: number | undefined
+        const beforeDelete = async () => {
+          recheckDeletion()
+          if (temporaryOutputs) {
+            const result = await changeRoutes.cleanupTemporary(
+              caller,
+              id,
+              temporaryOutputs.confirm,
+              temporaryOutputs.requestId,
+              recheckDeletion,
+            )
+            removed = result.removed
+            recheckDeletion()
+          }
+        }
+        try {
+          await removeSessionRecords(id, { ...(original ? { original: true } : {}), beforeDelete })
+        } catch (cause) {
+          if (removed === undefined) throw cause
+          recheck(caller, 'run')
+          checkPrivateSession(caller, id, true)
+          if (!projectFiles(caller)) throw cause
+          const failure = cause instanceof AppError ? cause : new AppError(500, 'internal-error', '操作未完成，请刷新确认状态后重试')
+          throw new AppError(failure.status, failure.code, failure.message, { ...failure.details, temporaryOutputsRemoved: removed })
+        }
         json(res, { deleted: true })
         return true
       }

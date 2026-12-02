@@ -35,4 +35,4 @@
 - [外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
 - 插件连接仅随原生入口启用。
 
-配置回执、通用旧根缺失、权限、基线、推送见 ARCHITECTURE、GIT-REVIEW、IOS-NOTIFICATIONS；投影、远程 review、正文窗口与真实关闭见 STREAMING。
+配置回执、通用旧根、权限、基线、推送及产物清理见 ARCHITECTURE、GIT-REVIEW、IOS-NOTIFICATIONS；投影、远程审阅、正文窗口与真实关闭见 STREAMING。

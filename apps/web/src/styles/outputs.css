@@ -564,3 +564,18 @@
 .outputs-confirm-more {
   color: var(--muted);
 }
+
+.session-delete-paths {
+  font-size: var(--fs-caption);
+  color: var(--ink-2);
+}
+
+.session-delete-paths summary {
+  width: fit-content;
+  padding-block: var(--sp-4);
+  cursor: pointer;
+}
+
+.session-delete-paths li {
+  overflow-wrap: anywhere;
+}

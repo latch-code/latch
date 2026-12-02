@@ -20,8 +20,10 @@ export const PASSED_ON: Readonly<Record<string, readonly string[]>> = {
   'apps/host/src/agent-mentions.ts': ['item.refusal.code', 'outcome.refusal.code'],
   'apps/host/src/attachment-uploads.ts': ['failed.code'],
   'apps/host/src/config-requests.ts': ['error.code'],
+  // Cleanup progress adds a count to the original error so the client can retry the remaining work.
+  'apps/host/src/routes/changes.ts': ['failure.code'],
   'apps/host/src/routes/work-proposals.ts': ['normalized.problem'],
-  'apps/host/src/server.ts': ['code'],
+  'apps/host/src/server.ts': ['code', 'failure.code'],
   'packages/core/src/runtime.ts': ['error.code'],
   'packages/harness-acp/src/runtime.ts': ['error.code'],
 }

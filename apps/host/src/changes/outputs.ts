@@ -15,6 +15,7 @@ import {
 } from '@latch-code/protocol'
 import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import { canonicalJson } from '@latch-code/core/node-kit'
+import { readGitLayout } from '../branch-reader.ts'
 import { openRootGitIgnore } from '../files/git-ignore-scope.ts'
 import { isIgnoredPath } from '../files/ignore.ts'
 import type { FileRoot, ManagedHomeAccess } from '../files/resolve.ts'
@@ -49,6 +50,8 @@ interface VerifiedStep {
   size: number
   expectedHash: string
 }
+
+export type CleanupSelection = readonly FileMention[] | 'temporary'
 
 export interface OutputsAuditPlan {
   sessionId: string
@@ -140,6 +143,61 @@ async function collectCreations(
   return created
 }
 
+/** For session deletion, require the original ignored creation and its own digest. Any later edit withdraws it. */
+async function temporaryCreations(messages: readonly Message[], roots: readonly FileRoot[], git?: GitReader) {
+  const candidates = new Map<string, FileMention & { sha256: string }>()
+  for (const message of messages) {
+    if (message.outputsPending) throw new AppError(409, 'change-unavailable', '生成文件还在核对，请稍后重试。')
+    for (const output of message.outputs ?? []) {
+      const file = { root: output.root, path: output.path }
+      if (!isFileMention(file) || isIgnoredPath(file.path)) continue
+      const key = fileKey(file.root, file.path)
+      const created = output.change === 'created' || (output.change === 'modified' && output.fresh === true)
+      if (created && output.gitIgnored && output.sha256 && !message.outputsUnavailable) {
+        candidates.set(key, { ...file, sha256: output.sha256 })
+      } else candidates.delete(key)
+    }
+  }
+  const verified = new Map<string, FileMention & { sha256: string }>()
+  for (const root of roots) {
+    const paths = [...candidates.values()].filter(file => file.root === root.id).map(file => file.path)
+    if (!paths.length) continue
+    const layout = await readGitLayout(root.path)
+    if (!layout) continue
+    if (!git) throw new AppError(503, 'change-unavailable', '无法核对 Git 忽略规则，请重试。')
+    // Git checks the index too. Ask only about recorded paths; "./" makes names beginning with ":" literal.
+    for (let at = 0; at < paths.length; at += 512) {
+      const input = paths
+        .slice(at, at + 512)
+        .map(path => `./${path}\0`)
+        .join('')
+      const answer = await git
+        .run(layout, ['-c', 'core.excludesFile=/dev/null', 'check-ignore', '-v', '-z', '--stdin'], {
+          input,
+          maxBytes: 8 * 1024 * 1024,
+          exitCodes: [0, 1],
+        })
+        .catch(() => {
+          throw new AppError(503, 'change-unavailable', '无法核对 Git 忽略规则，请重试。')
+        })
+      const records = answer.toString('utf8').split('\0')
+      for (let i = 0; i + 3 < records.length; i += 4) {
+        const source = records[i]!,
+          pattern = records[i + 2]!,
+          name = records[i + 3]!
+        if (!name.startsWith('./') || pattern.startsWith('!')) continue
+        const path = name.slice(2)
+        // Ignore private Git excludes. Only a .gitignore in the work tree above this file qualifies.
+        if (source !== '.gitignore' && !(source.endsWith('/.gitignore') && path.startsWith(source.slice(0, -'.gitignore'.length)))) continue
+        const key = fileKey(root.id, path)
+        const candidate = candidates.get(key)
+        if (candidate) verified.set(key, candidate)
+      }
+    }
+  }
+  return verified
+}
+
 type DiskState =
   | { status: 'missing' }
   | { status: 'secret' }
@@ -222,7 +280,7 @@ async function buildCleanupPlan(input: {
   sessionId: string
   folders: readonly ProjectFolder[]
   messages: readonly Message[]
-  wanted: readonly FileMention[]
+  wanted: CleanupSelection
   protectedPaths: readonly string[]
   managedHome?: ManagedHomeAccess
   fallbackHashes: ReadonlyMap<string, string>
@@ -236,7 +294,10 @@ async function buildCleanupPlan(input: {
   planHash: string
 }> {
   const { guard, roots } = await openGuard(input.sessionId, input.folders, input.protectedPaths, input.managedHome)
-  const creations = await collectCreations(input.messages, roots, input.fallbackHashes, input.git)
+  const creations =
+    input.wanted === 'temporary'
+      ? await temporaryCreations(input.messages, roots, input.git)
+      : await collectCreations(input.messages, roots, input.fallbackHashes, input.git)
   const seen = new Set<string>()
   const steps: VerifiedStep[] = []
   const notRemoved: OutputsCleanupSkipped[] = []
@@ -244,10 +305,12 @@ async function buildCleanupPlan(input: {
   let bytes = 0
   const skip = (file: FileMention, reason: OutputsCleanupSkipped['reason']) => {
     skipped += 1
+    // The temporary selector never received these names from the device. Return only its verified removals.
+    if (input.wanted === 'temporary') return
     if (notRemoved.length < NAMED_FILE_LIMIT) notRemoved.push({ root: file.root, path: file.path, reason })
   }
 
-  for (const target of input.wanted) {
+  for (const target of input.wanted === 'temporary' ? creations.values() : input.wanted) {
     const key = fileKey(target.root, target.path)
     if (seen.has(key)) continue
     seen.add(key)
@@ -280,8 +343,9 @@ async function buildCleanupPlan(input: {
   }
 
   steps.sort((a, b) => a.root.id.localeCompare(b.root.id) || a.path.localeCompare(b.path))
+  const files = steps.map(step => [step.root.id, step.path, step.expectedHash])
   const planHash = createHash('sha256')
-    .update(canonicalJson(steps.map(step => [step.root.id, step.path, step.expectedHash])))
+    .update(canonicalJson(input.wanted === 'temporary' ? ['temporary', input.sessionId, files] : files))
     .digest('hex')
 
   return { guard, steps, bytes, skipped, notRemoved, planHash }
@@ -308,23 +372,30 @@ async function pruneEmptyParents(steps: readonly VerifiedStep[], guard: Protecte
   }
 }
 
+function checkConfirmation(planHash: string, confirm: string): void {
+  if (planHash !== confirm) throw new AppError(409, 'change-confirm-stale', '这些生成文件已变化，请重新确认。')
+}
+
 export async function previewOutputsCleanup(input: {
   sessionId: string
   folders: readonly ProjectFolder[]
   messages: readonly Message[]
-  wanted: readonly FileMention[]
+  wanted: CleanupSelection
+  page?: { offset: number; confirm: string }
   protectedPaths: readonly string[]
   managedHome?: ManagedHomeAccess
   fallbackHashes: ReadonlyMap<string, string>
   git?: GitReader
 }): Promise<OutputsCleanupPreview> {
   const plan = await buildCleanupPlan(input)
+  if (input.page) checkConfirmation(plan.planHash, input.page.confirm)
+  const offset = input.page?.offset ?? 0
   return {
     remove: plan.steps.length,
     bytes: plan.bytes,
     skipped: plan.skipped,
     planHash: plan.planHash,
-    removes: plan.steps.slice(0, NAMED_FILE_LIMIT).map(step => ({ root: step.root.id, path: step.path })),
+    removes: plan.steps.slice(offset, offset + NAMED_FILE_LIMIT).map(step => ({ root: step.root.id, path: step.path })),
     notRemoved: plan.notRemoved,
   }
 }
@@ -333,16 +404,18 @@ export async function cleanupOutputs(input: {
   sessionId: string
   folders: readonly ProjectFolder[]
   messages: readonly Message[]
-  wanted: readonly FileMention[]
+  wanted: CleanupSelection
   confirm: string
   protectedPaths: readonly string[]
   managedHome?: ManagedHomeAccess
   fallbackHashes: ReadonlyMap<string, string>
   git?: GitReader
   beforeWrite: (plan: OutputsAuditPlan) => Promise<void>
+  recheck?: () => void
+  onRemoved?: (count: number) => void
 }): Promise<OutputsCleanupResult> {
   const plan = await buildCleanupPlan(input)
-  if (plan.planHash !== input.confirm) throw new AppError(409, 'change-confirm-stale', '这些生成文件已变化，请重新确认。')
+  checkConfirmation(plan.planHash, input.confirm)
   await input.beforeWrite({
     sessionId: input.sessionId,
     remove: plan.steps.length,
@@ -352,14 +425,19 @@ export async function cleanupOutputs(input: {
   let removed = 0
   let removedBytes = 0
   for (const step of plan.steps) {
-    await removeFrom(step.root, step.path, plan.guard, async (handle, info) => {
+    const unlinked = await removeFrom(step.root, step.path, plan.guard, async (handle, info) => {
       if (Number(info.size) > HASH_LIMIT) return false
-      return (await hashHandle(handle)) === step.expectedHash
+      const matches = (await hashHandle(handle)) === step.expectedHash
+      input.recheck?.()
+      return matches
     })
+    if (!unlinked && input.wanted === 'temporary') continue
     removed += 1
     removedBytes += step.size
+    input.onRemoved?.(removed)
   }
-  if (plan.steps.length > 0) await pruneEmptyParents(plan.steps, plan.guard)
+  // The temporary preview establishes which files were created; their directories may predate the session.
+  if (plan.steps.length > 0 && input.wanted !== 'temporary') await pruneEmptyParents(plan.steps, plan.guard)
   return {
     removed,
     bytes: removedBytes,

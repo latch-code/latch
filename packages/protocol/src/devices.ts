@@ -474,6 +474,10 @@ export interface ApiFailure {
   blockingTasks?: BlockingTask[]
   /** `file-changed` from a file edit: SHA-256 of the file as it is now. */
   currentHash?: string
+  /** Temporary outputs already removed when the following session deletion failed. */
+  temporaryOutputsRemoved?: number
+  /** Cleanup stopped mid-plan; the session still exists and remaining files need a new preview. */
+  temporaryOutputsPartiallyRemoved?: number
   /** `history-already-imported`: the Latch session that session was brought in as. */
   taskId?: string
   /** `agent-account-bound`: the existing Harness for this exact directory and preset, only to the local administrator. */

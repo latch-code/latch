@@ -16,9 +16,9 @@ import {
 } from '@latch-code/protocol'
 import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import { ChangesEngine, type BeforeWrite, type ChangesSession } from '../changes/engine.ts'
-import { cleanupOutputs, listSessionOutputs, previewOutputsCleanup } from '../changes/outputs.ts'
+import { cleanupOutputs, listSessionOutputs, previewOutputsCleanup, type CleanupSelection } from '../changes/outputs.ts'
 import type { FileEditHooks } from '../files/index.ts'
-import { errorText, json, jsonBody, safeDecode } from '../http-util.ts'
+import { errorText, json, jsonBody, KIB, safeDecode } from '../http-util.ts'
 import { isInsidePath } from '../paths.ts'
 import { projectIdOf } from '../session-lifecycle.ts'
 import type { Caller, CallerRequest, DeviceCaller, RouteContext, RouteModule } from './registry.ts'
@@ -27,6 +27,8 @@ const TASK_PATH = /^\/link\/api\/tasks\/([^/]+)\/changes(?:\/(file|patch|turns|d
 const OUTPUTS_PATH = /^\/link\/api\/tasks\/([^/]+)\/outputs(?:\/(cleanup|cleanup\/preview))?$/u
 const TURN_PATH = /^\/link\/api\/tasks\/([^/]+)\/turns\/([^/]+)\/(undo|redo)$/u
 const ACTIVE_STATUSES = new Set(['running', 'waiting-approval'])
+// Explicit cleanup requests carry the full selection. Match the desktop proxy's ordinary JSON limit.
+const OUTPUTS_CLEANUP_BODY_LIMIT = 1024 * KIB
 
 const fileSchema = z.custom<FileMention>(isFileMention, '文件引用无效。')
 const files = z.array(fileSchema).min(1).max(1000)
@@ -39,11 +41,17 @@ const rewindSchema = z.strictObject({
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
   confirm: z.string().regex(/^[0-9a-f]{64}$/u),
 })
-const outputsPreviewSchema = z.strictObject({ files })
+const confirmHash = z.string().regex(/^[0-9a-f]{64}$/u)
+const temporaryScope = z.strictObject({ scope: z.literal('temporary') })
+const outputsPreviewSchema = z.union([
+  z.strictObject({ files }),
+  temporaryScope,
+  temporaryScope.extend({ offset: z.int().nonnegative(), confirm: confirmHash }),
+])
 const outputsCleanupSchema = z.strictObject({
   files,
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
-  confirm: z.string().regex(/^[0-9a-f]{64}$/u),
+  confirm: confirmHash,
 })
 const discardSchema = z.discriminatedUnion('scope', [
   z.strictObject({ scope: z.literal('turn'), turnId: z.string().min(1).max(256), files }),
@@ -118,6 +126,14 @@ function queryOf(url: string | undefined): { scope: ChangeScope; turnId?: string
 /** The changes routes, and what the person's file edits need from the engine and the open runs. */
 export type ChangeRoutes = RouteModule & {
   edits: Pick<FileEditHooks, 'turnRunning' | 'record'>
+  /** Clean the confirmed temporary outputs while their session's records are still available. */
+  cleanupTemporary(
+    caller: DeviceCaller,
+    sessionId: string,
+    confirm: string,
+    requestId: string,
+    recheckDeletion: () => void,
+  ): Promise<OutputsCleanupResult>
   /**
    * The files a session's own turns changed (session scope, without what changed between its turns), for an Agent's
    * result cards and 资料库; undefined when the record cannot say. The caller has checked the device may see them.
@@ -302,6 +318,65 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     json(res, body)
   }
 
+  async function outputContext(session: ChangesSession, wanted?: CleanupSelection) {
+    const [detail, changes] = await Promise.all([hub.detail(session.id), engine()])
+    return {
+      sessionId: session.id,
+      folders: session.folders,
+      messages: detail.messages,
+      protectedPaths: context.guardedPaths,
+      ...(context.managedHome ? { managedHome: context.managedHome } : {}),
+      fallbackHashes: wanted === 'temporary' ? new Map<string, string>() : await changes.recordedHashes({ session }),
+      ...(changes.gitReader ? { git: changes.gitReader } : {}),
+    }
+  }
+
+  async function clean(
+    caller: DeviceCaller,
+    sessionId: string,
+    wanted: CleanupSelection,
+    confirm: string,
+    requestId: string,
+    recheckDeletion?: () => void,
+  ): Promise<OutputsCleanupResult> {
+    const session = await writable(caller, sessionId)
+    const replayKey = `${sessionId}\n${wanted === 'temporary' ? 'temporary' : 'files'}\n${requestId}\n${confirm}`
+    const cached = cleanupReceipts.get(replayKey)
+    if (cached) return { ...cached, replay: true }
+    const recheck = () => {
+      assertFilesVisible(caller, 'run')
+      recheckDeletion?.()
+    }
+    let removed = 0
+    const result = await cleanupOutputs({
+      ...(await outputContext(session, wanted)),
+      wanted,
+      confirm,
+      beforeWrite: async plan => {
+        recheck()
+        await audited({ action: 'change.outputs-clean', actor: actorOf(caller), target: sessionId, detail: plan })
+      },
+      ...(recheckDeletion
+        ? {
+            recheck,
+            onRemoved: (count: number) => {
+              removed = count
+            },
+          }
+        : {}),
+    }).catch(async (cause: unknown) => {
+      if (!removed) throw cause
+      await context.assertSessionInput(caller, sessionId)
+      assertFilesVisible(caller, 'run')
+      const failure = cause instanceof AppError ? cause : new AppError(500, 'internal-error', '临时文件未全部清理。')
+      throw new AppError(failure.status, failure.code, failure.message, { ...failure.details, temporaryOutputsPartiallyRemoved: removed })
+    })
+    cleanupReceipts.set(replayKey, result)
+    if (cleanupReceipts.size > 512) cleanupReceipts.delete(cleanupReceipts.keys().next().value!)
+    refresh(session.id)
+    return result
+  }
+
   async function route(request: CallerRequest): Promise<boolean> {
     const { req, res, path, method } = request
     const caller: Caller = request.caller
@@ -325,36 +400,21 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
         requireScope(caller, 'view')
         assertFilesVisible(caller, 'view')
         limits.files.take(caller.device.id)
-        const [{ session }, detail, changes] = await Promise.all([sessionOf(sessionId), hub.detail(sessionId), engine()])
-        const fallbackHashes = await changes.recordedHashes({ session })
-        const body = await listSessionOutputs({
-          sessionId,
-          folders: session.folders,
-          messages: detail.messages,
-          protectedPaths: context.guardedPaths,
-          ...(context.managedHome ? { managedHome: context.managedHome } : {}),
-          fallbackHashes,
-          ...(changes.gitReader ? { git: changes.gitReader } : {}),
-        })
+        const { session } = await sessionOf(sessionId)
+        const body = await listSessionOutputs(await outputContext(session))
         assertFilesVisible(caller, 'view')
         json(res, body)
         return true
       }
       if (method === 'POST' && sub === 'cleanup/preview') {
         requireScope(caller, 'run')
-        const input = outputsPreviewSchema.parse(await jsonBody(req))
+        const input = outputsPreviewSchema.parse(await jsonBody(req, OUTPUTS_CLEANUP_BODY_LIMIT))
         const session = await writable(caller, sessionId)
-        const [detail, changes] = await Promise.all([hub.detail(sessionId), engine()])
-        const fallbackHashes = await changes.recordedHashes({ session })
+        const wanted = 'scope' in input ? input.scope : input.files
         const preview = await previewOutputsCleanup({
-          sessionId,
-          folders: session.folders,
-          messages: detail.messages,
-          wanted: input.files,
-          protectedPaths: context.guardedPaths,
-          ...(context.managedHome ? { managedHome: context.managedHome } : {}),
-          fallbackHashes,
-          ...(changes.gitReader ? { git: changes.gitReader } : {}),
+          ...(await outputContext(session, wanted)),
+          wanted,
+          ...('offset' in input ? { page: { offset: input.offset, confirm: input.confirm } } : {}),
         })
         assertFilesVisible(caller, 'run')
         json(res, preview)
@@ -362,40 +422,8 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       }
       if (method === 'POST' && sub === 'cleanup') {
         requireScope(caller, 'run')
-        const input = outputsCleanupSchema.parse(await jsonBody(req))
-        const session = await writable(caller, sessionId)
-        const replayKey = `${sessionId}\n${input.requestId}\n${input.confirm}`
-        const cached = cleanupReceipts.get(replayKey)
-        if (cached) {
-          json(res, { ...cached, replay: true as const })
-          return true
-        }
-        const [detail, changes] = await Promise.all([hub.detail(sessionId), engine()])
-        const fallbackHashes = await changes.recordedHashes({ session })
-        const result = await cleanupOutputs({
-          sessionId,
-          folders: session.folders,
-          messages: detail.messages,
-          wanted: input.files,
-          confirm: input.confirm,
-          protectedPaths: context.guardedPaths,
-          ...(context.managedHome ? { managedHome: context.managedHome } : {}),
-          fallbackHashes,
-          ...(changes.gitReader ? { git: changes.gitReader } : {}),
-          beforeWrite: async plan => {
-            assertFilesVisible(caller, 'run')
-            await audited({
-              action: 'change.outputs-clean',
-              actor: actorOf(caller),
-              target: sessionId,
-              detail: plan,
-            })
-          },
-        })
-        cleanupReceipts.set(replayKey, result)
-        if (cleanupReceipts.size > 512) cleanupReceipts.delete(cleanupReceipts.keys().next().value!)
-        json(res, result)
-        refresh(session.id)
+        const input = outputsCleanupSchema.parse(await jsonBody(req, OUTPUTS_CLEANUP_BODY_LIMIT))
+        json(res, await clean(caller, sessionId, input.files, input.confirm, input.requestId))
         return true
       }
       return false
@@ -557,5 +585,15 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
 
   const recording = (sessionId: string) => open.has(sessionId) || settling.has(sessionId)
 
-  return { route, features: () => ({ changes: true }), edits, sessionFiles, recording, changed, sessionTotals }
+  return {
+    route,
+    features: () => ({ changes: true }),
+    edits,
+    sessionFiles,
+    recording,
+    changed,
+    sessionTotals,
+    cleanupTemporary: (caller, sessionId, confirm, requestId, recheckDeletion) =>
+      clean(caller, sessionId, 'temporary', confirm, requestId, recheckDeletion),
+  }
 }
