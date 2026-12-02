@@ -72,6 +72,7 @@ export function Collapse({
   open,
   onReveal,
   lazy = false,
+  immediate = false,
   className,
   children,
   ...props
@@ -80,6 +81,8 @@ export function Collapse({
   /** The browser's find matched text inside the closed body: the owner should open it. */
   onReveal?: () => void
   lazy?: boolean
+  /** Skip the grid-row transition when an enclosing surface animates the net height across a swap. */
+  immediate?: boolean
   children: ReactNode
 }) {
   const inner = useRef<HTMLDivElement>(null)
@@ -94,9 +97,10 @@ export function Collapse({
     if (open) {
       setMounted(true)
       setPhase('open')
+      if (immediate) setSettled(true)
     } else {
       setSettled(false)
-      setPhase(phase === 'closed' ? 'closed' : 'closing')
+      setPhase(immediate || phase === 'closed' ? 'closed' : 'closing')
     }
   }
   const reveal = useRef(onReveal)
@@ -154,6 +158,7 @@ export function Collapse({
       {...props}
       className={cx('ui-collapse', className)}
       data-state={phase}
+      data-immediate={immediate ? '' : undefined}
       data-settled={settled && phase === 'open' ? '' : undefined}
       onTransitionEnd={event => {
         if (event.target !== event.currentTarget || event.propertyName !== 'grid-template-rows') return

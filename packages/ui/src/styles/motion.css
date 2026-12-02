@@ -12,16 +12,22 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 0fr;
   min-width: 0;
+  /* Clip on the outer grid box: at fractional fr (< 1fr) the track is p² while the grid box is p, so clipping on the
+   * inner item would cut content above the box's bottom edge and create a scroll container. */
+  overflow: clip;
   transition: grid-template-rows calc(var(--m-panel) * 0.7) var(--e-exit);
 }
 .ui-collapse[data-state='open'] {
   grid-template-rows: 1fr;
   transition: grid-template-rows var(--m-panel) var(--e-panel);
 }
+.ui-collapse[data-immediate],
+.ui-collapse[data-immediate][data-state='open'] {
+  transition: none;
+}
 .ui-collapse-inner {
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
   opacity: 0;
   transition: opacity calc(var(--m-panel) * 0.7) var(--e-exit);
 }
@@ -30,7 +36,7 @@
   transition: opacity var(--m-panel) var(--e-panel);
 }
 /* Open and still: focus rings and rows that reach past the column are no longer clipped. */
-.ui-collapse[data-settled] > .ui-collapse-inner {
+.ui-collapse[data-settled] {
   overflow: visible;
 }
 
@@ -184,6 +190,12 @@
 }
 
 /* Reduced motion: a disclosure opens and closes at once while its content fades, and every entrance only fades in. */
+:root[data-motion='reduce'] .ui-collapse,
+:root[data-motion='reduce'] .ui-collapse[data-state='open'],
+:root[data-motion='reduce'] .ui-fold-chevron,
+:root[data-motion='reduce'] .ui-fold-header[aria-expanded='true'] > .ui-fold-chevron {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-collapse,
   .ui-collapse[data-state='open'],
