@@ -809,6 +809,8 @@ interface TranscriptProps {
   demo?: boolean
   /** The session is running; its latest turn is not finished. */
   active?: boolean
+  /** This device's model selection while the Harness applies the first turn's settings. */
+  startingModel?: string | undefined
   /** A stop was requested from this page. */
   cancelling?: boolean
   /** Touch: no hover, so the newest turn's footer stays shown and a tap shows another's. */
@@ -869,6 +871,7 @@ export function Transcript(props: TranscriptProps) {
     harness,
     demo = false,
     active = false,
+    startingModel,
     cancelling = false,
     coarse = false,
     providerName,
@@ -1014,6 +1017,7 @@ export function Transcript(props: TranscriptProps) {
     const ownQuestions = detail.questions?.length ? detail.questions.filter(question => rowIds.has(`tool:${question.toolCallId}`)) : NONE
     const streaming = liveId !== undefined && turn.replies.some(message => message.id === liveId)
     const stamped = turnModel(turn)
+    const liveModel = trailingLive ? (startingModel ?? detail.summary.model) : undefined
     const route = trailingLive ? undefined : turnRoute(turn)
     const providerId = stamped?.model ? stamped.providerId : trailingLive ? detail.summary.providerId : undefined
     const said = trailingLive && !frozen ? deliveryWords(detail, turn) : undefined
@@ -1050,10 +1054,7 @@ export function Transcript(props: TranscriptProps) {
           {...(speaker ? { speaker } : {})}
           login={login}
           harness={harness}
-          model={
-            route?.fallback?.model
-            ?? (route?.differs && !route.direct ? route.answered : (stamped?.model ?? (trailingLive ? detail.summary.model : undefined)))
-          }
+          model={route?.fallback?.model ?? (route?.differs && !route.direct ? route.answered : (stamped?.model ?? liveModel))}
           provider={providerId ? providerName?.(providerId) : undefined}
           {...(route?.differs && !route.fallback && !route.direct ? { chosen: { model: route.chosen!, reported: route.reported } } : {})}
           {...(route?.fallback ? { fallback: providerName?.(route.fallback.providerId) ?? COPY.otherService } : {})}

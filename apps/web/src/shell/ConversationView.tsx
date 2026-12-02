@@ -5,12 +5,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
 import { api, errorMessage } from '../core/api.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
-import { projectFor } from '../composerChoice.ts'
+import { draftConfig, findHarness, harnessName as harnessLabel, projectFor } from '../composerChoice.ts'
+import { ownModelName } from '../composer/modelReasoning.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, computerName, RECOVERY_COPY } from '../core/securityCopy.ts'
 import { FindBar } from '../components/FindBar.tsx'
 import { RebuildLostDialog } from '../history/RebuildLost.tsx'
-import { harnessName as harnessLabel } from '../composerChoice.ts'
 import { Banner } from '../components/Banner.tsx'
 import { JumpLatest } from '../components/JumpLatest.tsx'
 import { ConversationRail } from '../components/ConversationRail.tsx'
@@ -136,6 +136,7 @@ export function ConversationView({
   const {
     current,
     summary,
+    startingChoice,
     composerRef,
     setToast,
     workspaceChanged,
@@ -183,6 +184,12 @@ export function ConversationView({
     owner,
     openSettings,
   } = shell
+  const routedModel = current?.summary.modelRoute?.model
+  const startingModel = useMemo(() => {
+    if (!startingChoice) return undefined
+    const { catalog, choice } = startingChoice
+    return routedModel ?? choice.model?.model ?? ownModelName(draftConfig(findHarness(catalog, choice.harnessId), choice.config)?.config)
+  }, [startingChoice, routedModel])
   // A sent message draws its skills, commands and members as the input does; members only while this session leads a team.
   const leadTeam = current && catalog?.features?.teams ? leadTeamOf(shell.snapshot.teams, current.summary.id) : undefined
   const sentCatalogue = useMemo(
@@ -590,6 +597,7 @@ export function ConversationView({
                                     }
                                     approvals={approvals}
                                     harnessName={harnessName}
+                                    startingModel={startingModel}
                                     {...(speaker ? { speaker } : {})}
                                     login={
                                       runningInfo?.login

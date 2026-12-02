@@ -18,6 +18,7 @@ import {
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import {
   draftConfig,
+  findHarness,
   harnessName,
   nothingInstalled,
   projectFor,
@@ -113,6 +114,7 @@ const COMPOSER_COPY = defineCopy(
     creatorUnsupported: '请选择支持创造模式的 Harness。',
     creatorPrompt: '描述想要的功能、界面或工作方法',
     busy: '正在切换，请稍后。',
+    startingSettings: '显示发送时的选择，正在等待 Harness 确认设置。',
     accountIdle: '会话空闲后才能换账号',
     files: '输入消息 · @ 引用文件',
     commands: '输入消息 · / 选择命令',
@@ -140,6 +142,7 @@ const COMPOSER_COPY = defineCopy(
     creatorUnsupported: 'Choose a Harness that supports creation mode.',
     creatorPrompt: 'Describe the feature, interface or workflow you want',
     busy: 'Switching. Try again in a moment.',
+    startingSettings: 'Showing the submitted choices while the Harness confirms the settings.',
     accountIdle: 'Change accounts once the session is idle',
     files: 'Message · @ mention files',
     commands: 'Message · / commands',
@@ -507,15 +510,22 @@ export function SessionComposer({
   const asked = useQuestionDrawer(current?.questions?.[0], selectedId ?? '', questionActions)
   const answersQuestion = asked !== undefined && !asked.locked && gate.kind === 'open' && !earlierDraft.held
   const draftReading = useReading(chosenHarness)
-  const permission =
-    selectedId === null
+  const startingChoice = selectedId === null ? undefined : shell.startingChoice
+  const displayedChoice = startingChoice?.choice ?? choice
+  const draftHarness = startingChoice ? findHarness(startingChoice.catalog, displayedChoice.harnessId) : chosenHarness
+  const draftMode =
+    selectedId === null || startingChoice
       ? draftPermission(
-          chosenHarness,
-          choice.mode,
-          withLadderMode(chosenHarness, draftConfig(chosenHarness, choice.config)?.config, choice.config),
-          draftRead(chosenHarness, access, draftReading),
+          draftHarness,
+          displayedChoice.mode,
+          withLadderMode(draftHarness, draftConfig(draftHarness, displayedChoice.config)?.config, displayedChoice.config),
+          draftRead(draftHarness, access, draftReading),
           access.scopes,
         )
+      : undefined
+  const permission =
+    selectedId === null
+      ? draftMode
       : !summary
         ? undefined
         : permissionView({
@@ -546,6 +556,8 @@ export function SessionComposer({
   // helper's settings, and what the permission means for safety stays in its frame (TopicFrame), not here.
   const speaker = selectedId !== null ? speakerOf(shell.snapshot, summary) : undefined
   const showControls = speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))
+  // After the start receipt the first summary can still be in flight. Only the submitted controls may be drawn then.
+  const awaitingSummary = !!startingChoice && !summary && gate.kind === 'open'
   const permissionChange = selectedId !== null ? configFeedback.get(selectedId) : undefined
   // The permission is a control of its own, right after the Harness: its glyph on the line, its modes in its popover.
   const configRequest = selectedId === null ? undefined : shell.configRequests.current.get(selectedId)
@@ -1246,7 +1258,7 @@ export function SessionComposer({
         // On the start page the limit ends the line that says where the session starts.
         usage={showControls && !(home && !phone) ? usageChip : undefined}
         controls={
-          !showControls ? null : !catalog ? (
+          !showControls && !awaitingSummary ? null : !catalog ? (
             selectedId === null ? (
               <ModeSwitch
                 value={choice.mode}
@@ -1256,63 +1268,62 @@ export function SessionComposer({
                 }}
               />
             ) : null
-          ) : selectedId === null ? (
+          ) : (
             <>
-              <ComposerControl name="harness">
-                <DraftHarnessControl
-                  catalog={catalog}
-                  choice={choice}
-                  onChoice={submission.updateChoice}
-                  access={access}
-                  disabled={newChoicesLocked}
-                  onManage={manageEngines}
-                  onAdded={agent => {
-                    submission.updateChoice({ harnessId: agent.id })
-                    void refresh()
-                  }}
-                  onDefaultsChanged={async () => {
-                    await refresh()
-                    submission.forgetDraftPick()
-                  }}
-                  onRead={refresh}
-                  computer={computer}
-                />
-              </ComposerControl>
+              {selectedId === null || awaitingSummary ? (
+                <ComposerControl name="harness">
+                  <DraftHarnessControl
+                    catalog={startingChoice?.catalog ?? catalog}
+                    choice={displayedChoice}
+                    onChoice={submission.updateChoice}
+                    access={access}
+                    disabled={awaitingSummary || newChoicesLocked}
+                    onManage={manageEngines}
+                    onAdded={agent => {
+                      submission.updateChoice({ harnessId: agent.id })
+                      void refresh()
+                    }}
+                    onDefaultsChanged={async () => {
+                      await refresh()
+                      submission.forgetDraftPick()
+                    }}
+                    onRead={refresh}
+                    computer={computer}
+                  />
+                </ComposerControl>
+              ) : runningInfo ? (
+                <ComposerControl name="harness">
+                  <SessionHarnessControl harness={runningInfo} admin={access.admin} onNewSession={startNew} fork={fork} />
+                </ComposerControl>
+              ) : null}
               <ComposerControl name="permission">
-                <ComposerPermission permission={composerPermission} />
+                <ComposerPermission
+                  permission={composerPermission}
+                  submitted={startingChoice && draftMode ? { view: draftMode, hint: COMPOSER_COPY.startingSettings } : undefined}
+                />
               </ComposerControl>
               <ComposerControl name="model">
-                <DraftModelControl
-                  chooseAccount
-                  withLevel
-                  catalog={catalog}
-                  choice={choice}
-                  onChoice={submission.updateChoice}
-                  access={access}
-                  disabled={newChoicesLocked}
-                  onManageModels={manageProviders}
-                  onProvidersChanged={() => {
-                    void refresh()
-                  }}
-                  onRead={refresh}
-                  computer={computer}
-                />
-              </ComposerControl>
-            </>
-          ) : (
-            summary && (
-              <>
-                {runningInfo && (
-                  <ComposerControl name="harness">
-                    <SessionHarnessControl harness={runningInfo} admin={access.admin} onNewSession={startNew} fork={fork} />
-                  </ComposerControl>
-                )}
-                <ComposerControl name="permission">
-                  <ComposerPermission permission={composerPermission} />
-                </ComposerControl>
-                <ComposerControl name="model">
+                {selectedId === null || awaitingSummary ? (
+                  <DraftModelControl
+                    chooseAccount
+                    withLevel
+                    catalog={startingChoice?.catalog ?? catalog}
+                    choice={displayedChoice}
+                    onChoice={submission.updateChoice}
+                    access={access}
+                    disabled={!!startingChoice || newChoicesLocked}
+                    readbackHint={startingChoice ? COMPOSER_COPY.startingSettings : undefined}
+                    onManageModels={manageProviders}
+                    onProvidersChanged={() => {
+                      void refresh()
+                    }}
+                    onRead={refresh}
+                    computer={computer}
+                  />
+                ) : summary ? (
                   <SessionModelControl
                     withLevel
+                    submitted={startingChoice ? { ...startingChoice, hint: COMPOSER_COPY.startingSettings } : undefined}
                     catalog={catalog}
                     harness={runningInfo}
                     model={effectiveModel}
@@ -1332,9 +1343,9 @@ export function SessionComposer({
                     onAccount={(account, configId, value) => setConfig(configId, value, { account })}
                     accountBlocked={isActive(summary.status) ? COMPOSER_COPY.accountIdle : undefined}
                   />
-                </ComposerControl>
-              </>
-            )
+                ) : null}
+              </ComposerControl>
+            </>
           )
         }
         trailing={

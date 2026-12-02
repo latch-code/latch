@@ -34,6 +34,7 @@ import { MODE_COPY, SETUP_COPY, type Brief } from '../core/securityCopy.ts'
 import {
   draftConfig,
   engineEntries,
+  findHarness,
   findProvider,
   harnessName,
   harnessPicks,
@@ -74,6 +75,7 @@ import {
   agentConfigChoice,
   agentConfigLabel,
   agentConfigValues,
+  ownModelName,
   REASONING_COPY,
   feedbackFor,
   resetModelLabel,
@@ -288,7 +290,17 @@ const LONG_NAME = 24
  * model's other settings (速度). Choices keep that panel open. The permission is a control of its own beside the Harness
  * (`ComposerPermission`).
  */
-function BoardChip({ board, kind, withLevel = false }: { board: Board; kind: 'model' | 'thinking'; withLevel?: boolean }) {
+function BoardChip({
+  board,
+  kind,
+  withLevel = false,
+  readbackHint,
+}: {
+  board: Board
+  kind: 'model' | 'thinking'
+  withLevel?: boolean
+  readbackHint?: string | undefined
+}) {
   const face = board[kind]
   const preferences = useModelPreferences()
   // The input box has one entry for both: the model's name, then its level after a glyph, on the one panel's chip.
@@ -300,7 +312,7 @@ function BoardChip({ board, kind, withLevel = false }: { board: Board; kind: 'mo
   // The entry stays openable where this device may not change the model: each model and level is a disabled row, with
   // the reason, so what could be chosen is still in view.
   const rowsLocked = entry && face.disabled === true ? (face.disabledReason ?? '') : undefined
-  const disabled = face.disabled === true && rowsLocked === undefined
+  const disabled = readbackHint !== undefined || (face.disabled === true && rowsLocked === undefined)
   const locks = <I extends { disabledReason?: string | undefined }>(items: readonly I[]): I[] =>
     rowsLocked === undefined ? [...items] : items.map(item => ({ ...item, disabledReason: item.disabledReason ?? rowsLocked }))
   const sources = boardSources(board.groups).map(source => ({
@@ -383,7 +395,7 @@ function BoardChip({ board, kind, withLevel = false }: { board: Board; kind: 'mo
         pending={face.pending === true || level?.pending === true}
         {...((face.pendingLabel ?? level?.pendingLabel) ? { pendingLabel: (face.pendingLabel ?? level?.pendingLabel)! } : {})}
         disabled={disabled}
-        disabledReason={face.disabledReason}
+        disabledReason={readbackHint ?? face.disabledReason}
         // A long model name truncates on the chip; hovering shows it whole. The entry's hover says all it sets in words.
         {...(hint ? { hint } : {})}
         onOpenChange={open => {
@@ -392,7 +404,7 @@ function BoardChip({ board, kind, withLevel = false }: { board: Board; kind: 'mo
         }}
         onValueChange={() => {}}
         // A slash argument (/model <query>) opens the panel on that search; the board fills its own field from it.
-        {...(kind === 'model' && request ? { searchRequest: request } : {})}
+        {...(kind === 'model' && request && !disabled ? { searchRequest: request } : {})}
         panel={
           board.panel ?? (
             <PickerBoard
@@ -1231,8 +1243,12 @@ function useDraftBoard({
   }
 }
 
-export function DraftModelControl({ withLevel, ...props }: DraftBoardProps & { withLevel?: boolean }) {
-  return <BoardChip board={useDraftBoard(props)} kind="model" {...(withLevel ? { withLevel } : {})} />
+export function DraftModelControl({
+  withLevel,
+  readbackHint,
+  ...props
+}: DraftBoardProps & { withLevel?: boolean; readbackHint?: string | undefined }) {
+  return <BoardChip board={useDraftBoard(props)} kind="model" readbackHint={readbackHint} {...(withLevel ? { withLevel } : {})} />
 }
 
 export function DraftThinkingControl(props: DraftBoardProps) {
@@ -1414,8 +1430,41 @@ function useSessionBoard({
   })
 }
 
-export function SessionModelControl({ withLevel, ...props }: SessionBoardProps & { withLevel?: boolean }) {
-  return <BoardChip board={useSessionBoard(props)} kind="model" {...(withLevel ? { withLevel } : {})} />
+/** Only the chip uses the submitted choices. The open panel's rows, current value and writes stay with the live session. */
+function submittedBoardFace(board: Board, submitted: { choice: ComposerChoice; catalog: HostCatalog; hint: string }): Board {
+  const { choice, catalog, hint } = submitted
+  const harness = findHarness(catalog, choice.harnessId)
+  const config = draftConfig(harness, choice.config)?.config
+  const service = servicePick(catalog, harness, choice.config)
+  const provider = findProvider(catalog, service?.providerId)
+  const model = service?.model ?? ownModelName(config)
+  const id = config?.find(option => option.category === 'model')?.currentValue
+  const thinking = config?.find(option => option.category === 'thought_level')
+  return {
+    ...board,
+    model: {
+      ...board.model,
+      valueText: escapeHiddenCharacters(model ?? REASONING_COPY.defaultModel),
+      className: model === undefined ? 'model-picker' : 'model-picker is-id',
+      leading: provider ? <ProviderTile provider={provider} size={14} /> : id && modelArt(id) ? <ModelTile model={id} size={14} /> : false,
+      hint,
+    },
+    thinking: {
+      ...board.thinking,
+      valueText: thinking ? escapeHiddenCharacters(agentConfigLabel(thinking)) : REASONING_COPY.defaultLevel,
+      hint: undefined,
+    },
+    fast: !service && config?.some(option => option.id === 'service_tier' && option.currentValue === 'priority') === true,
+  }
+}
+
+export function SessionModelControl({
+  withLevel,
+  submitted,
+  ...props
+}: SessionBoardProps & { withLevel?: boolean; submitted?: { choice: ComposerChoice; catalog: HostCatalog; hint: string } | undefined }) {
+  const board = useSessionBoard(props)
+  return <BoardChip board={submitted ? submittedBoardFace(board, submitted) : board} kind="model" {...(withLevel ? { withLevel } : {})} />
 }
 
 export function SessionThinkingControl(props: SessionBoardProps) {

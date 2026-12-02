@@ -42,4 +42,4 @@ browser 禁 Node 全局与模块。Host、core、testkit 仅测试。
 - [Slash](../../docs/HARNESSES.md#会话命令) 透传，区分未报与空表；技能只补全，pi 限开头。替换 `/btw` 须确认；PR 摘录只追加草稿。
 - 安全界面锁色。设置与安全模式共用同页保留的 Host/设备外观未知写（CUSTOMIZATION）。
 
-恢复页、闭合围栏见 DESIGN；草稿预取见 HARNESSES；缓存见 STREAMING。
+恢复页、围栏见 DESIGN；预取见 HARNESSES；缓存与首轮见 STREAMING。

@@ -1284,6 +1284,24 @@ describe('a settled turn', () => {
     // A settled turn names only the model its steps recorded: here, just the engine.
     expect(streamingTranscript('idle')).not.toContain('fixture-large')
   })
+
+  it('keeps the submitted model on the first reply while the Harness applies it', () => {
+    const render = (messages: Message[], model?: string) =>
+      renderToStaticMarkup(
+        createElement(Transcript, {
+          detail: detail(messages, { summary: { ...detail([]).summary, status: 'running', ...(model ? { model } : {}) } }),
+          approvals: [],
+          harnessName: 'Fixture',
+          active: true,
+          startingModel: 'Chosen model',
+        }),
+      )
+    expect(render([user('u')])).toContain('<span class="assistant-meta-model">Chosen model</span>')
+    expect(render([user('u')], 'Harness default')).toContain('<span class="assistant-meta-model">Chosen model</span>')
+    expect(render([user('u'), reply('a', '好', { model: 'Recorded model' })])).toContain(
+      '<span class="assistant-meta-model">Recorded model</span>',
+    )
+  })
 })
 
 describe('stable turns', () => {

@@ -42,14 +42,21 @@ export function permissionControlTip(view: PermissionView): string {
  * (`PermissionPanel`): a row this device may not choose stays, with its reason; a Harness that reports no modes shows the
  * one that is true now. Choosing keeps the popover open, so a write under way and what it came to show where it was made.
  */
-export function ComposerPermission({ permission }: { permission: ComposerPermissionState | undefined }) {
-  if (!permission)
+export function ComposerPermission({
+  permission,
+  submitted,
+}: {
+  permission: ComposerPermissionState | undefined
+  submitted?: { view: PermissionView; hint: string } | undefined
+}) {
+  const view = submitted?.view ?? permission?.view
+  if (!view)
     return (
       <button type="button" className="chip composer-permission" aria-label={COPY.permissions} disabled>
         <span className="chip-text">{COPY.permissions}</span>
       </button>
     )
-  const { view, pending = false } = permission
+  const pending = !submitted && permission?.pending === true
   const Glyph = MODE_ICONS[view.icon]
   const label = escapeHiddenCharacters(view.label)
   return (
@@ -58,12 +65,12 @@ export function ComposerPermission({ permission }: { permission: ComposerPermiss
       size="sm"
       side="auto"
       onOpenChange={open => {
-        if (open) permission.onOpen?.()
+        if (open) permission?.onOpen?.()
       }}
       trigger={props => (
-        <Tooltip side="bottom" content={permissionControlTip(view)}>
+        <Tooltip side="bottom" content={submitted?.hint ?? permissionControlTip(view)}>
           <button
-            {...props}
+            {...(permission ? props : { 'aria-disabled': true })}
             type="button"
             className="chip composer-permission"
             data-amber={view.amber ? '' : undefined}
@@ -75,7 +82,9 @@ export function ComposerPermission({ permission }: { permission: ComposerPermiss
           </button>
         </Tooltip>
       )}>
-      <PermissionPanel view={view} onChoose={permission.onChoose} keepOpen pending={pending} feedback={permission.feedback} />
+      {permission && (
+        <PermissionPanel view={permission.view} onChoose={permission.onChoose} keepOpen pending={pending} feedback={permission.feedback} />
+      )}
     </Popover>
   )
 }

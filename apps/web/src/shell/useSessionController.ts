@@ -12,7 +12,7 @@ import {
   type NotificationCategory,
   type NotificationKind,
 } from '@latch-code/protocol'
-import type { useHarness } from '../core/useHarness.ts'
+import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { hasFileMention } from '../fileMentions.ts'
 import type { AttachmentRef, FileMention } from '@latch-code/protocol'
 import { useAttachments } from '../hooks/useAttachments.ts'
@@ -77,7 +77,7 @@ import { useEarlierDraft } from '../composer/useEarlierDraft.ts'
 import { useRejectionNote } from '../composer/useRejectionNote.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useRunClock } from '../hooks/useRunClock.ts'
-import { useSubmission } from '../hooks/useSubmission.ts'
+import { useSubmission, type StartDisplay } from '../hooks/useSubmission.ts'
 import { useSwitchFade } from '../hooks/useSwitchFade.ts'
 import { type RunState } from '../composer/Composer.tsx'
 import { type MenuSection } from '../components/overlays.tsx'
@@ -425,6 +425,21 @@ export function useSessionController({
     })
   }
   const creating = inputId === null && creator
+  const [acceptedStart, setAcceptedStart] = useState<(StartDisplay & { sessionId: string; requestId: string }) | null>(null)
+  const live = summary?.live
+  // The receipt can precede the first list or detail. Once those arrive, only show the choices for their original turn.
+  const startingChoice =
+    acceptedStart?.sessionId === selectedId
+    && acceptedStart.owner === snapshotAuthority(snapshot)
+    && (!summary || (live?.activity === 'starting' && !summary.permissionDrift))
+    && (!current
+      || (current.activity?.phase === 'starting'
+        && current.messages.some(message => message.requestId === acceptedStart.requestId && message.turnId === live?.runId)))
+      ? acceptedStart
+      : undefined
+  useEffect(() => {
+    if (acceptedStart && !startingChoice) setAcceptedStart(null)
+  }, [acceptedStart, startingChoice])
   const submission = useSubmission({
     creating,
     creatorAllowed: creatorAvailable,
@@ -434,13 +449,14 @@ export function useSessionController({
     atStart,
     select,
     refresh,
-    onSent: (sessionId, sent, { foreground, consumedDraft, memoryRefused }) => {
+    onSent: (sessionId, sent, { foreground, consumedDraft, startDisplay, memoryRefused }) => {
       if (sent.sessionId !== undefined) clearHomeRefused(sent.sessionId)
       if (consumedDraft) sessionDrafts.current.remove(sent.sessionId ?? (sent.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT))
       if (sent.pluginCreation) setCreator(false)
       // The message went; only its 「记住…」 was not kept, and the Host says why.
       if (memoryRefused) setToast({ text: memoryRefused, tone: 'error' })
       if (!foreground || sent.queue) return
+      if (startDisplay) setAcceptedStart({ ...startDisplay, sessionId, requestId: sent.requestId })
       draftSessionId.current = sessionId
       onForegroundSent()
       reading.show(sessionId)
@@ -1376,6 +1392,7 @@ export function useSessionController({
     const permission = current?.config?.find(option => option.id === configId)?.category === 'mode'
     const request = configRequests.current.begin(id, configId, value, permission, move)
     if (!request) return
+    if (acceptedStart?.sessionId === id) setAcceptedStart(null)
     await sendConfig(id, request, Date.now())
   }
 
@@ -2005,7 +2022,9 @@ export function useSessionController({
       draft: inputTarget === 'new' ? sessionDrafts.current.read(selectedId ?? NEW_SESSION_DRAFT, privateVisible) : submission.draft,
       attachments: sessionAttachments,
     },
+    startingChoice,
     homeComposerState: {
+      startingChoice: undefined,
       selectedId: null,
       sendingView: sendingMessageFor(snapshot, submission.sendingMessage, null, null),
       current: null,

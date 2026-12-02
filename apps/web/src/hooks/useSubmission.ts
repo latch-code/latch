@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { type AppSnapshot, type ModelRef, type FileMention, type WorkItemStartAnswer, type WorktreeStart } from '@latch-code/protocol'
+import {
+  type AppSnapshot,
+  type HostCatalog,
+  type ModelRef,
+  type FileMention,
+  type WorkItemStartAnswer,
+  type WorktreeStart,
+} from '@latch-code/protocol'
 import {
   api,
   fromInput,
@@ -43,6 +50,7 @@ import {
   type SendingMessage,
 } from '../core/sendingMessage.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { snapshotAuthority } from '../core/useHarness.ts'
 
 const COPY = defineCopy(
   {
@@ -104,6 +112,12 @@ const storedOwnsInput = (pending: PendingSubmission, selectedId: string | null, 
 let heldHere: PendingSubmission | null = null
 export const heldSubmission = (): PendingSubmission | null => heldHere
 
+export interface StartDisplay {
+  owner: string
+  choice: ComposerChoice
+  catalog: HostCatalog
+}
+
 export function useSubmission({
   snapshot,
   access,
@@ -129,7 +143,7 @@ export function useSubmission({
   onSent: (
     sessionId: string,
     submission: PendingSubmission,
-    result: { foreground: boolean; consumedDraft: boolean; memoryRefused?: string },
+    result: { foreground: boolean; consumedDraft: boolean; startDisplay?: StartDisplay; memoryRefused?: string },
   ) => void
   /** A definitive refusal; `resent`, a prompt that never sat in the input. Return true when a dedicated recovery UI owns its explanation. */
   onRefused?: (sessionId: string, error: unknown, resent?: Pick<PendingSubmission, 'prompt' | 'teamRequest'>) => boolean | void
@@ -177,7 +191,7 @@ export function useSubmission({
   const destination = useRef({ selectedId, creating, epoch: 0 })
   if (destination.current.selectedId !== selectedId || destination.current.creating !== creating)
     destination.current = { selectedId, creating, epoch: destination.current.epoch + 1 }
-  const requestOrigins = useRef(new Map<string, { epoch: number; consumedDraft: boolean; stay: boolean }>())
+  const requestOrigins = useRef(new Map<string, { epoch: number; consumedDraft: boolean; stay: boolean; startDisplay?: StartDisplay }>())
   /** A new session started now stays in the background: the person started it from the board's 新建. */
   const stayRef = useRef(false)
   const setStay = useCallback((on: boolean) => {
@@ -470,8 +484,12 @@ export function useSubmission({
     if (attachmentIds?.length && !retry && resend === undefined) submission.attachmentIds = attachmentIds
     // An uncertain delivery never rebinds a retry to the input currently on screen.
     const earlier = requestOrigins.current.get(submission.requestId)
-    // Unless the retry was pressed from where it was sent, which is the only place that offers it.
+    const startDisplay =
+      !retry && submission.sessionId === undefined && catalog && findHarness(catalog, choice.harnessId)?.level === 'L3'
+        ? { choice, catalog, owner: snapshotAuthority(snapshot) }
+        : earlier?.startDisplay
     const origin = {
+      ...(startDisplay ? { startDisplay } : {}),
       epoch: destination.current.epoch,
       // After a reload only the stored submission says where it came from.
       consumedDraft: earlier?.consumedDraft ?? (resend === undefined && fromInput(submission)),
@@ -557,6 +575,7 @@ export function useSubmission({
       if (mounted.current)
         onSent(sessionId, submission, {
           foreground: shown,
+          ...(origin.startDisplay ? { startDisplay: origin.startDisplay } : {}),
           consumedDraft: origin.consumedDraft,
           ...(result.memoryRefused ? { memoryRefused: result.memoryRefused } : {}),
         })

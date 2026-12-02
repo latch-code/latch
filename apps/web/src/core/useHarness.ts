@@ -19,7 +19,7 @@ import { forgetStoredDrafts } from './sessionDrafts.ts'
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline'
 type SyncMode = 'list' | 'poll' | 'all'
 const SYNC_PRIORITY: Record<SyncMode, number> = { list: 0, poll: 1, all: 2 }
-const streamAuthority = (snapshot: AppSnapshot) =>
+export const snapshotAuthority = (snapshot: AppSnapshot) =>
   JSON.stringify([
     snapshot.instanceId,
     snapshot.host?.hostId,
@@ -260,7 +260,7 @@ export function useHarness(startAtHome = false) {
             observeHostTime(next.hostTime)
             if (!alive.current || !guard.current.current(ticket)) continue
             const previous = latestSnapshot.current
-            const sameAuthority = previous !== null && streamAuthority(previous) === streamAuthority(next)
+            const sameAuthority = previous !== null && snapshotAuthority(previous) === snapshotAuthority(next)
             const recovering = lastSyncFailure.current !== null
             guard.current.bind(next.instanceId)
             if (previous && !sameAuthority) {
@@ -525,7 +525,7 @@ export function useHarness(startAtHome = false) {
     }
   }, [renewAfter])
 
-  const identity = snapshot === null ? null : streamAuthority(snapshot)
+  const identity = snapshot === null ? null : snapshotAuthority(snapshot)
   useEffect(() => {
     if (identity === null) return
     let disposed = false

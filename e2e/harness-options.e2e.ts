@@ -270,6 +270,7 @@ describe("choosing a Harness's own options before the first message", () => {
     await openThinking(page)
     await row(page, /^Max/u).waitFor()
     await shot(page, 'large-thinking-1440-light')
+    await row(page, /^Max/u).click()
     await page.keyboard.press('Escape')
 
     // Four modes, one segment each, tightest first: moving previews a mode's name and line, choosing takes Enter.
@@ -293,16 +294,48 @@ describe("choosing a Harness's own options before the first message", () => {
     await expect.poll(() => permissionWords(page)).toContain('按规则放行')
     await shot(page, 'picked-1440-light')
 
-    await send(page, '第二轮')
+    // Record each state actually drawn between selecting the session and the first reply, including the time the
+    // Harness takes to apply each choice. Checking the final chip alone misses a flash of its initial defaults.
+    const readLabels = await page.evaluateHandle(() => {
+      const seen = new Set<string>()
+      const observer = new MutationObserver(() => {
+        const thinking = document.querySelector('.transcript .thinking-line')
+        if (!thinking) return
+        const authorModel = thinking.closest('.turn-reply')?.querySelector('.assistant-meta-model')?.textContent ?? ''
+        const model = document.querySelector<HTMLElement>('[data-composer-control="model"] button.entry-picker')?.innerText ?? ''
+        const permission = document.querySelector('[data-composer-control="permission"] button')?.getAttribute('aria-label') ?? ''
+        seen.add([authorModel, model.replace(/\s+/gu, ' ').trim(), permission].join(' / '))
+      })
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+      return () => {
+        observer.disconnect()
+        return [...seen]
+      }
+    })
+    const answer = join(directory, 'config-answer')
+    await writeFile(answer, 'slow:750')
+    try {
+      await Promise.all([
+        send(page, '第二轮'),
+        page
+          .locator('.transcript .thinking-line')
+          .waitFor()
+          .then(() => shot(page, 'starting-1440-light')),
+      ])
+    } finally {
+      await rm(answer)
+    }
+    expect(await readLabels.evaluate(read => read())).toEqual(['Large / Large Max / 权限：按规则放行'])
     const second = await latest()
     expect(current(second, 'model')).toBe('large')
+    expect(current(second, 'reasoning_effort')).toBe('max')
     expect(current(second, 'mode')).toBe('workspace-write')
     expect((await agent()).filter(line => line.includes('"session/set_config_option"')).length).toBeGreaterThanOrEqual(2)
 
     // The model, its thinking and the mode the person picked stay picked for the next draft.
     await startNew(page)
     await expect.poll(() => chip(page, '模型').innerText()).toContain('Large')
-    await expect.poll(() => chip(page, '思考').innerText()).toContain('Low')
+    await expect.poll(() => chip(page, '思考').innerText()).toContain('Max')
     await expect.poll(() => permissionWords(page)).toContain('按规则放行')
     await openThinking(page)
     // Routine descriptions stay out of the list; every level remains reachable by its own name.
@@ -326,14 +359,14 @@ describe("choosing a Harness's own options before the first message", () => {
 
   it('fails the turn with the model it no longer offers, and goes on once another is picked', async () => {
     await writeFile(models, 'small')
-    // Another browser: its own picks. The list still has Large, from the last session.
+    // A fresh browser sees the Large model and Max level reported by the preceding session.
     const page = await open(1440, 'dark')
     await chip(page, '模型').click()
     await shot(page, 'listed-1440-dark')
     await row(page, /Large/u).click()
     await page.keyboard.press('Escape')
     await expect.poll(() => chip(page, '模型').innerText()).toContain('Large')
-    await expect.poll(() => chip(page, '思考').innerText()).toContain('Low')
+    await expect.poll(() => chip(page, '思考').innerText()).toContain('Max')
     await openThinking(page)
     await row(page, /^High/u).click()
     await page.keyboard.press('Escape')

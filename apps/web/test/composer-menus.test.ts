@@ -367,6 +367,29 @@ describe("a draft's model menu for a Harness with its own models", () => {
     expect(routed).toContain('重新读取')
   })
 
+  it('keeps the submitted model and level on the chip while the editable menu uses the live session', () => {
+    const harness = codexDirect({ catalogue: codexList })
+    const catalog = catalogOf(harness)
+    const html = renderToStaticMarkup(
+      createElement(SessionModelControl, {
+        withLevel: true,
+        catalog,
+        harness,
+        busy: null,
+        model: undefined,
+        current: undefined,
+        config: codexList.options,
+        onConfig() {},
+        onModel() {},
+        submitted: { catalog, choice: { harnessId: harness.id, mode: 'agent', config: { model: 'gpt-5.5-mini' } }, hint: '正在核对' },
+      }),
+    )
+    expect(html).toContain('aria-label="模型：GPT-5.5 mini"')
+    expect(html).toMatch(/class="model-level"[^]*?>Low<\/span>/u)
+    expect(html).toMatch(/data-value="gpt-5\.5"[^>]*aria-checked="true"/u)
+    expect(html).toMatch(/data-value="gpt-5\.5-mini"[^>]*aria-checked="false"/u)
+  })
+
   it('keeps the service’s mark on the model chip of a session that started on a service, as on the draft’s', () => {
     const info = codex()
     const chip = (markup: string) => /<button[^>]*class="[^"]*model-picker[^"]*"[^>]*>.*?<\/button>/su.exec(markup)![0]
@@ -563,6 +586,14 @@ describe('the 权限 panel', () => {
     expect(quiet).not.toMatch(/composer-permission"[^>]*data-lock/u)
     expect(quiet).not.toContain('composer-permission-name')
     const never: PermissionView = { label: '不再询问', line: '改文件、运行命令都不再问你', icon: 'shield-alert', amber: true }
+    const starting = renderToStaticMarkup(
+      createElement(ComposerPermission, {
+        permission: { view: view(rows(3)), onChoose() {} },
+        submitted: { view: never, hint: '正在核对' },
+      }),
+    )
+    expect(starting).toContain('aria-label="权限：不再询问"')
+    expect(starting).toContain('class="ui-mode-strip-name">模式1<')
     const amber = control(never)
     expect(amber).toMatch(/class="chip composer-permission" data-amber="" data-lock=""[^>]*aria-label="权限：不再询问"/u)
     expect(amber).toContain('class="chip-text composer-permission-name">不再询问<')
