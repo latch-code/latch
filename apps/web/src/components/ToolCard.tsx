@@ -34,6 +34,7 @@ import { FileChip, FileRootContext, FileSession, type FileSessionInfo } from './
 import { toolFileTargets, useKnownFiles } from './FileReferences.tsx'
 import { DecisionRecord, DecisionWords } from './DecisionRecord.tsx'
 import { MessageAttachments } from './MessageAttachments.tsx'
+import { useHeightTransition } from '../hooks/useHeightTransition.ts'
 import { JUDGED_COPY } from '../core/securityCopy.ts'
 import {
   Button,
@@ -246,6 +247,7 @@ const OUTPUT_LINES = 12
  */
 function ToolOutput({ text, running, language, flush = false }: { text: string; running: boolean; language?: string; flush?: boolean }) {
   const box = useRef<HTMLDivElement>(null)
+  const prepareHeight = useHeightTransition(box)
   const seen = useSeen(box)
   const id = useId()
   const [expanded, setExpanded] = useState(false)
@@ -267,6 +269,7 @@ function ToolOutput({ text, running, language, flush = false }: { text: string; 
           aria-expanded={expanded}
           aria-controls={id}
           onClick={() => {
+            prepareHeight(!expanded)
             setExpanded(!expanded)
           }}>
           {expanded ? COPY.less : COPY.allLines(lines)}
@@ -501,8 +504,14 @@ export const ToolCard = memo(
     const evidence = review ? undefined : (line ?? (kind === 'execute' ? approvalCommand(tool) : undefined))
     // Whether the row shows the command whole: it is the row's object, on one line, and not cut at the row's end.
     const objectRef = useRef<HTMLSpanElement>(null)
+    const trayRef = useRef<HTMLDivElement>(null)
+    const prepareTray = useHeightTransition(trayRef)
     const [cut, setCut] = useState(false)
     const headed = evidence !== undefined && object === evidence.command && !evidence.command.includes('\n')
+    const syncCut = () => {
+      const element = objectRef.current
+      if (headed && element) setCut(element.scrollWidth > element.clientWidth + 1)
+    }
     useLayoutEffect(() => {
       const element = objectRef.current
       if (!open || !headed || !element) return undefined
@@ -517,6 +526,7 @@ export const ToolCard = memo(
       }
     }, [open, headed, object])
     const well = command && (state === 'running' || shown === 'failed' || shown === 'interrupted' || shown === 'unknown')
+    const swapsTail = well && Boolean(tool?.output)
     // A judgement's words, once its call settled: the review's verdict, or that the call ran without an ask.
     // Latch 内置's own judgement says 放行 only; a call its model left to the person reads as the person's decision.
     const judgedWords =
@@ -636,7 +646,7 @@ export const ToolCard = memo(
           data-kind={newFile ? 'new' : kind}
           data-open={open ? '' : undefined}
           {...(message ? { 'data-message-id': message.id } : {})}>
-          <div className="tool-tray">
+          <div ref={trayRef} className="tool-tray">
             <button
               type="button"
               className="tool-card-header"
@@ -644,6 +654,8 @@ export const ToolCard = memo(
               aria-controls={bodyId}
               title={tooltip || undefined}
               onClick={() => {
+                syncCut()
+                if (swapsTail) prepareTray(!open)
                 setExpanded(!open)
               }}>
               {heading}
@@ -693,7 +705,10 @@ export const ToolCard = memo(
               id={bodyId}
               open={open}
               lazy
+              immediate={swapsTail}
               onReveal={() => {
+                syncCut()
+                if (swapsTail) prepareTray(true)
                 setExpanded(true)
               }}>
               <div className="tool-card-body">

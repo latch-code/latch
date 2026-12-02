@@ -384,6 +384,9 @@
 }
 .shelf-head[data-folded] .shelf-chevron {
   transform: none;
+  transition:
+    transform calc(var(--m-panel) * 0.7) var(--e-exit),
+    opacity var(--m-micro) var(--e-micro);
 }
 .shelf-tail {
   position: relative;

@@ -9,6 +9,7 @@ import { ownTextStart, reasoningSections } from '../conversation.ts'
 import { hostNow, parseDuration, parseTime, useTicker } from '../core/hostClock.ts'
 import { useLocale } from '../core/i18n.ts'
 import { absoluteTime, formatDuration, messageTime } from '../format.ts'
+import { useHeightTransition } from '../hooks/useHeightTransition.ts'
 import { usePacedText } from '../hooks/usePacedText.ts'
 import { MarkTile } from './BrandTile.tsx'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
@@ -316,6 +317,7 @@ function UserMessage({
   const queuedAt = parseTime(message.queuedAt)
   const [shown, setShown] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
+  const prepareBubble = useHeightTransition(bubble)
   const [tall, setTall] = useState(false)
   const [whole, setWhole] = useState(false)
   // What an undo told the engine sits in front of the words the person wrote; it is a record, not part of the bubble.
@@ -423,7 +425,9 @@ function UserMessage({
             <button
               type="button"
               className="user-bubble-more"
+              aria-expanded={whole}
               onClick={() => {
+                prepareBubble(!whole)
                 setWhole(!whole)
               }}>
               {whole ? COPY.less : COPY.more}

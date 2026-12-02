@@ -240,6 +240,7 @@
   max-height: calc(var(--lh-code) * 12 + var(--sp-16));
 }
 .tool-output-scroll.is-capped {
+  overflow: hidden;
   max-height: calc(var(--lh-code) * 12 + var(--sp-8));
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--sp-24)), transparent);
 }
