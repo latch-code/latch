@@ -4,6 +4,7 @@ import { Mic } from 'lucide-react'
 import {
   DICTATION_LANGUAGES,
   DICTATION_SETTINGS_COPY,
+  desktopDictationNeedsRestart,
   dictationLocale,
   dictationMicrophoneNote,
   dictationSource,
@@ -30,6 +31,7 @@ const COPY = defineCopy(
     empty: '没有听到可识别的语音，请再试一次。',
     denied: '无法使用听写。请在系统或浏览器设置中允许麦克风和语音识别，再试一次。',
     unavailable: '当前环境或语言无法在设备上识别。可更换听写语言，或在输入框使用系统听写。',
+    restartRequired: '请完全退出并重新打开 Latch，再开始听写。',
     failed: '听写中断了，请再试一次。',
     downloadable: '当前听写语言需要下载离线语言包。',
     downloading: '正在下载离线语言包…',
@@ -54,6 +56,7 @@ const COPY = defineCopy(
     denied: 'Dictation needs microphone and speech recognition access. Allow access in your system or browser settings, then try again.',
     unavailable:
       'On-device recognition is unavailable for this environment or language. Choose another language or use system dictation in the input.',
+    restartRequired: 'Quit Latch completely and reopen it to start dictation.',
     failed: 'Dictation was interrupted. Try again.',
     downloadable: 'This language needs an on-device speech pack.',
     downloading: 'Downloading the on-device speech pack…',
@@ -74,7 +77,7 @@ type Working = {
 }
 type VoiceState =
   | Working
-  | { message: DictationError | 'empty' | 'downloading' | 'downloaded' | 'downloadFailed' }
+  | { message: DictationError | 'restartRequired' | 'empty' | 'downloading' | 'downloaded' | 'downloadFailed' }
   | { message: 'downloadable'; locale: string }
 type Attempt = Working & {
   id: string
@@ -155,7 +158,7 @@ export function useComposerDictation(inputRef: RefObject<PromptInput | null>, sc
     const input = inputRef.current
     if (!enabled || scope === undefined || attempt.current || download.current || !input || input.disabled || document.hidden) return
     if (!source) {
-      setState({ message: 'unavailable' })
+      setState({ message: desktopDictationNeedsRestart() ? 'restartRequired' : 'unavailable' })
       return
     }
     const run: Attempt = {
@@ -169,7 +172,7 @@ export function useComposerDictation(inputRef: RefObject<PromptInput | null>, sc
     attempt.current = run
     show(run)
     const isCurrent = () => attempt.current === run
-    const failed = (message: DictationError) => {
+    const failed = (message: DictationError | 'restartRequired') => {
       if (!isCurrent()) return
       release()
       setState({ message })
@@ -226,8 +229,8 @@ export function useComposerDictation(inputRef: RefObject<PromptInput | null>, sc
       })
       run.requested = true
       if (!(await source.start(run.id, locale))) failed('failed')
-    } catch {
-      failed('failed')
+    } catch (error) {
+      failed(desktopDictationNeedsRestart(error) ? 'restartRequired' : 'failed')
     }
   }
 

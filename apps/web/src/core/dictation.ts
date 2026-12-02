@@ -58,6 +58,13 @@ export interface DictationSource extends Omit<ShellDictation, 'available'> {
   install?(locale: string): Promise<boolean>
 }
 
+export function desktopDictationNeedsRestart(error?: unknown): boolean {
+  const shell = currentShell()
+  if (shell?.platform !== 'darwin' || shell.remote) return false
+  // A refreshed page can have an older preload, or a fresh preload with the previous main process.
+  return !shell.dictation || (error instanceof Error && error.message.endsWith("No handler registered for 'latch:dictation:available'"))
+}
+
 export function dictationSource(): DictationSource | undefined {
   if (typeof window === 'undefined') return undefined
   const shell = currentShell()
