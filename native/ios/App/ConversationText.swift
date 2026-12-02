@@ -468,7 +468,7 @@ final class PromptSourceAttachment: NSTextAttachment {
     @MainActor private static func terminalImage(title: String, body: String, width: CGFloat, font: UIFont, traits: UITraitCollection) -> UIImage {
         let mono = UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.82, weight: .regular)
         let heading = UIFont.systemFont(ofSize: mono.pointSize, weight: .semibold)
-        let pad = max(5, ceil(mono.pointSize / 2)), headerHeight = max(30, ceil(heading.lineHeight + pad))
+        let pad = max(5, ceil(mono.pointSize / 2)), headerHeight = max(44, ceil(heading.lineHeight + pad))
         let line = ceil(mono.lineHeight)
         let textWidth = max(1, width - pad * 2)
         let ink = UIColor.label.resolvedColor(with: traits), secondary = UIColor.secondaryLabel.resolvedColor(with: traits)
@@ -699,7 +699,7 @@ final class LocalPromptView: LocalTextView {
                 addSubview(button)
                 terminalButtons[offset] = (quote.wire, button)
             }
-            button.frame = CGRect(x: rect.minX + attachment.bounds.width - 44, y: rect.minY, width: 44, height: min(44, rect.height)).integral
+            button.frame = CGRect(x: rect.minX + attachment.bounds.width - 44, y: rect.minY, width: 44, height: 44).integral
         }
         for (offset, item) in leftover { item.button.removeFromSuperview(); terminalButtons.removeValue(forKey: offset) }
     }

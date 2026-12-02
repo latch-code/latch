@@ -64,11 +64,12 @@ struct WorkPostComposer: View {
                                 Text(chosen.map { label($0, in: rows) } ?? (recipient == nil ? "只记在待办" : "已不可用"))
                                     .lineLimit(1).foregroundStyle(.secondary)
                                 Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
-                            }.contentShape(Rectangle())
+                            }.frame(minHeight: 44).contentShape(Rectangle())
                         }
                         if recipient != nil {
-                            Button("移除接收对象", systemImage: "xmark.circle.fill") { recipient = nil }.labelStyle(.iconOnly)
-                                .foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44)
+                            Button { recipient = nil } label: {
+                                PhoneActionLabel("移除接收对象", systemImage: "xmark.circle", iconOnly: true).foregroundStyle(.secondary)
+                            }
                         }
                     }.buttonStyle(.borderless)
                     if let targetProblem { Text(targetProblem).foregroundStyle(PhoneTheme.amber) }

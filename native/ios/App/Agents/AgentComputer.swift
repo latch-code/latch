@@ -21,9 +21,10 @@ struct AgentWorkComputer: View {
                             let source = model.generation
                             Task { await model.openAgentComputer(host, owner: entry.id, target: target, source: source) }
                         } label: {
-                            Label("在\(model.computerName(host))上打开助手", systemImage: "desktopcomputer")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.bordered).tint(PhoneTheme.ink).disabled(model.busy || model.verifying)
+                            PhoneNavigationLabel {
+                                Label("在\(model.computerName(host))上打开助手", systemImage: "desktopcomputer")
+                            }
+                        }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink).disabled(model.busy || model.verifying)
                     }
                     Text("新消息在工作电脑上发送。这台电脑保留已有聊天、记忆和定时。").font(PhoneTheme.caption)
                 }
@@ -73,7 +74,8 @@ struct ComputerSection: View {
                     HStack {
                         Label("读取失败", systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
                         Spacer()
-                        Button("重试") { reading = UUID() }.font(PhoneTheme.caption)
+                        Button { reading = UUID() } label: { PhoneActionLabel("重试读取电脑状态", systemImage: "arrow.clockwise", iconOnly: true) }
+                            .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
                     }
                 }
                 if view.missedTotal > 0 { missed(view) }
@@ -122,7 +124,7 @@ struct ComputerSection: View {
                     Button { if let write = try? PhoneResults.runNow(automationId: group.automationId) { send(key, write) } } label: {
                         ZStack { Label("立即运行", systemImage: "play.fill").opacity(working.contains(key) ? 0 : 1); if working.contains(key) { ProgressView().controlSize(.mini) } }
                     }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                    .buttonStyle(PhoneActionStyle(.secondary))
                     .disabled(working.contains(key) || model.busy || !model.pending.isEmpty || block != nil)
                 }
             }

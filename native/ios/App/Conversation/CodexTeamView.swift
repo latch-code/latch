@@ -68,9 +68,11 @@ struct CodexTeamView: View {
                                 if model.connected, model.hasScope("view"), model.detail["activity"] != .null,
                                    ["running", "waiting-approval"].contains(model.currentSummary["status"].string ?? "") {
                                     let context = model.currentStopContext
-                                    Button(model.stoppingCurrent ? "正在停止本轮…" : "停止本轮", role: .destructive) {
+                                    Button(role: .destructive) {
                                         Task { if let context { await model.stop(context: context) } }
-                                    }.buttonStyle(.bordered).disabled(context == nil || model.stoppingCurrent)
+                                    } label: {
+                                        Label(model.stoppingCurrent ? "正在停止本轮…" : "停止本轮", systemImage: "stop")
+                                    }.buttonStyle(PhoneActionStyle(.secondary)).disabled(context == nil || model.stoppingCurrent)
                                 }
                             }
                             .frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
@@ -94,12 +96,23 @@ struct CodexTeamView: View {
         if groups.count > 1 {
             Menu {
                 ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
-                    Button("第 \(groups.count - index) 次委派") { selected = group.id; approvalID = nil }
+                    let title = "第 \(groups.count - index) 次委派"
+                    Button { selected = group.id; approvalID = nil } label: {
+                        if group.id == chosen.id { Label(title, systemImage: "checkmark") }
+                        else { Text(title) }
+                    }
                 }
             } label: {
-                Label("委派记录", systemImage: "clock.arrow.circlepath")
+                HStack(spacing: 8) {
+                    PhoneActionLabel("委派记录", systemImage: "clock.arrow.circlepath")
+                    Image(systemName: "chevron.down").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                .padding(.horizontal, 12)
+                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) }
+                .contentShape(Rectangle())
             }
-            .font(PhoneTheme.caption)
+            .buttonStyle(.plain)
         }
         if let requestID = chosen.userMessageId, let request = messages.first(where: { $0["id"].string == requestID })?["text"].string {
             let words = request.replacingOccurrences(of: Self.request, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -135,7 +148,7 @@ struct CodexTeamView: View {
                     ApprovalDrawer(approval: approval, total: 1)
                 } else {
                     Button("查看此成员的审批") { approvalID = id }
-                        .buttonStyle(.bordered).controlSize(.small)
+                        .buttonStyle(PhoneActionStyle(.secondary))
                 }
             }
         }

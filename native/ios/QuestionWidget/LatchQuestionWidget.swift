@@ -145,9 +145,9 @@ struct LatchQuestionWidget: Widget {
         switch status {
         case .approval where hasDetails:
             HStack(spacing: 8) {
-                activityLink("拒绝", icon: "xmark", destination: attributes.link(reject: true))
+                activityLink("核对后拒绝", icon: "xmark", destination: attributes.link(reject: true))
                     .accessibilityHint("解锁后查看并确认拒绝")
-                activityLink("批准", icon: "checkmark", destination: attributes.link(), primary: true)
+                activityLink("核对后批准", icon: "checkmark", destination: attributes.link(), primary: true)
                     .accessibilityHint("解锁后查看并确认这条审批")
             }
         case .approval:
@@ -163,13 +163,16 @@ struct LatchQuestionWidget: Widget {
     }
 
     private func activityLink(_ title: String, icon: String, destination: URL, primary: Bool = false) -> some View {
-        Link(destination: destination) {
+        let shape = RoundedRectangle(cornerRadius: 10)
+        return Link(destination: destination) {
             Label(title, systemImage: icon)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(primary ? Color.white : PhoneTheme.ink)
+                .foregroundStyle(primary ? PhoneTheme.canvas : PhoneTheme.ink)
                 .lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, minHeight: 34)
-                .background(primary ? PhoneTheme.accent : PhoneTheme.bubble, in: Capsule())
+                .background(primary ? PhoneTheme.ink : PhoneTheme.bubble, in: shape)
+                .overlay { if !primary { shape.strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) } }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }

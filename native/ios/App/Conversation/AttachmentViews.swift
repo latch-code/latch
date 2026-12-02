@@ -16,8 +16,9 @@ struct SentAttachmentChip: View {
                 Text(chip.size).foregroundStyle(PhoneTheme.faint)
             }
             .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
-            .padding(.horizontal, 10).frame(height: 30)
+            .padding(.horizontal, 10).frame(minHeight: 32)
             .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().stroke(PhoneTheme.line))
+            .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(!chip.opens)
         .accessibilityLabel(chip.name + "，" + chip.size).accessibilityHint(chip.opens ? "预览" : "这种格式不能在手机预览")
@@ -156,9 +157,12 @@ struct AttachmentRows: View {
                 }
             }
             if let note = tray.note {
-                Text(note).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, inset + 4)
-                    .onTapGesture { model.attachTrays[key]?.note = nil }
+                HStack(spacing: 8) {
+                    Text(note).font(.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { model.attachTrays[key]?.note = nil } label: { icon("xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("关闭附件提示")
+                }.padding(.horizontal, inset + 4)
             }
         }
     }
@@ -204,19 +208,32 @@ struct AttachmentRows: View {
         HStack(spacing: 2) {
             switch item.status {
             case .uploading:
-                Button { Task { await model.cancelUpload(item.id) } } label: { icon("stop.circle") }.accessibilityLabel("取消上传")
+                Button { Task { await model.cancelUpload(item.id) } } label: { icon("stop.circle") }
+                    .accessibilityLabel("取消上传").accessibilityHint(PhoneConversation.visible(item.name, preservingLayout: false))
             case .failed, .unknown:
-                if let selection { Button { model.startUpload(key, id: item.id, selection: selection) } label: { icon("arrow.clockwise") }.accessibilityLabel("重试") }
+                if let selection {
+                    Button { model.startUpload(key, id: item.id, selection: selection) } label: { icon("arrow.clockwise") }
+                        .accessibilityLabel("重试上传").accessibilityHint(PhoneConversation.visible(item.name, preservingLayout: false))
+                }
             case .confirm:
-                if let selection { Button("仍然添加") { model.startUpload(key, id: item.id, selection: selection, acknowledge: true) }.font(.system(size: 12, weight: .medium)) }
+                if let selection {
+                    Button { model.startUpload(key, id: item.id, selection: selection, acknowledge: true) } label: {
+                        Text("仍然添加").font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.accessibilityHint(PhoneConversation.visible(item.name, preservingLayout: false))
+                }
             default: EmptyView()
             }
-            if !isUploading(item) { Button { model.removeAttachment(key, id: item.id) } label: { icon("xmark") }.accessibilityLabel("移除") }
+            if !isUploading(item) {
+                Button { model.removeAttachment(key, id: item.id) } label: { icon("xmark") }
+                    .accessibilityLabel("移除附件").accessibilityHint(PhoneConversation.visible(item.name, preservingLayout: false))
+            }
         }.buttonStyle(.plain)
     }
     private func isUploading(_ item: PhoneAttachDraft) -> Bool { if case .uploading = item.status { true } else { false } }
     private func icon(_ name: String) -> some View {
-        Image(systemName: name).font(.system(size: 13, weight: .semibold)).foregroundStyle(PhoneTheme.muted).frame(width: 30, height: 30).contentShape(Rectangle())
+        Image(systemName: name).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     private func borderColor(_ item: PhoneAttachDraft) -> Color {
         switch item.status {

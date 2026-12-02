@@ -23,14 +23,25 @@ struct WorkSessionPage: View {
     @EnvironmentObject private var model: PhoneModel
     let itemId: String
     let sessionId: String
+    let stamp: PhoneWorkReadStamp
+    private var destination: PhoneWorkDestination { .session(sessionId) }
 
     var body: some View {
-        if model.workStamp(itemId) != nil, model.workDestinationAllowed(.session(sessionId), itemId: itemId) {
-            ConversationView(id: sessionId)
-                .task(id: sessionId) { await model.openWorkSession(sessionId, itemId: itemId, destination: .session(sessionId)) }
+        if model.workStamp(itemId) == stamp, model.workDestinationAllowed(destination, itemId: itemId) {
+            ConversationView(id: sessionId, openChanges: openChanges)
+                .task(id: sessionId) { await model.openWorkSession(sessionId, itemId: itemId, destination: destination) }
         } else {
             ContentUnavailableView("会话不可用", systemImage: "bubble.left")
         }
+    }
+
+    private func openChanges() -> Bool {
+        let review = PhoneWorkDestination.review(session: sessionId, turn: nil)
+        guard model.workPath.last == destination, model.sessionId == sessionId, model.hasContentWindow,
+              model.workStamp(itemId) == stamp, model.workDestinationAllowed(destination, itemId: itemId),
+              model.workDestinationAllowed(review, itemId: itemId) else { return false }
+        model.setWorkPath(model.workPath + [review])
+        return true
     }
 }
 
@@ -70,7 +81,7 @@ struct WorkReplyView: View {
                     WorkLoading(label: "正在读取回复…")
                 } else if let offset, offset > 0 {
                     Button("继续阅读", systemImage: "arrow.down") { Task { await load(offset) } }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                        .buttonStyle(PhoneActionStyle(.quiet))
                 }
             } else if model.connected {
                 WorkReadNotice(title: model.workSourceVisibility(source.sessionId).notice ?? "回复暂不可用")
@@ -104,6 +115,7 @@ struct WorkReplyView: View {
 }
 
 struct WorkPage<Content: View>: View {
+    @Environment(\.horizontalSizeClass) private var width
     let title: String
     @ViewBuilder let content: Content
     var body: some View {
@@ -113,5 +125,6 @@ struct WorkPage<Content: View>: View {
                 content
             }.padding(18).frame(maxWidth: 780, alignment: .leading).frame(maxWidth: .infinity)
         }.background(PhoneTheme.canvas).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .syncTabBar(hidden: width == .compact)
     }
 }

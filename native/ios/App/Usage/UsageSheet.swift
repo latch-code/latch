@@ -126,8 +126,7 @@ private struct QuotaBlockView: View {
                 HStack(spacing: 6) {
                     Text(note).foregroundStyle(PhoneTheme.muted)
                     if block.retryable, model.canRun, model.hasContentWindow {
-                        Text("·").foregroundStyle(PhoneTheme.faint).accessibilityHidden(true)
-                        Button("重试") { Task { await model.refreshQuota(retry: true) } }.buttonStyle(.borderless)
+                        Button("重试") { Task { await model.refreshQuota(retry: true) } }.buttonStyle(PhoneActionStyle(.quiet))
                     }
                 }
                 .font(PhoneTheme.caption)
@@ -201,9 +200,8 @@ private struct SpendTab: View {
                         if opening { ProgressView().controlSize(.small) }
                         Text("查看用量")
                     }
-                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered).controlSize(.large).disabled(opening || !model.connected).padding(.top, 24)
+                .buttonStyle(PhoneActionStyle(.secondary)).disabled(opening || !model.connected).padding(.top, 24)
             } else {
                 Picker("统计期间", selection: $period) {
                     Text("24 小时").tag("1"); Text("7 天").tag("7"); Text("30 天").tag("30"); Text("90 天").tag("90")
@@ -212,7 +210,7 @@ private struct SpendTab: View {
                 if let failed {
                     HStack(spacing: 8) {
                         Text(failed).foregroundStyle(PhoneTheme.red)
-                        Button("重试") { attempt += 1 }.buttonStyle(.borderless)
+                        Button("重试") { attempt += 1 }.buttonStyle(PhoneActionStyle(.quiet))
                     }
                     .font(PhoneTheme.caption)
                 }

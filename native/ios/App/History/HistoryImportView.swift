@@ -20,11 +20,11 @@ struct HistoryEntryRow: View {
                 Spacer()
             }.foregroundStyle(PhoneTheme.faint).padding(.horizontal, 4)
         case .open:
-            HStack {
-                Button(action: open) { Label(PhoneHistory.entryWords, systemImage: "clock.arrow.circlepath").font(.system(size: 14, weight: .medium)) }
-                    .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink2).disabled(!model.connected)
-                Spacer()
-            }.padding(.horizontal, 4)
+            Button(action: open) {
+                PhoneNavigationLabel {
+                    Label(PhoneHistory.entryWords, systemImage: "clock.arrow.circlepath").font(.subheadline.weight(.medium))
+                }
+            }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink2).disabled(!model.connected).padding(.horizontal, 4)
         }
     }
 }
@@ -33,6 +33,7 @@ struct HistoryEntryRow: View {
 struct HistoryImportView: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     let project: NativeJSON
     let sources: [PhoneHistorySource]
     /** A session brought in now or before: open it. */
@@ -84,7 +85,8 @@ struct HistoryImportView: View {
     }
     /** Which project, and which Harness lists it: the scope of every row below. */
     private var scope: some View {
-        HStack(spacing: 8) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
             Label(PhoneConversation.visible(project["name"].string ?? ""), systemImage: "folder").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
             if sources.count > 1 {
                 Menu {
@@ -93,9 +95,10 @@ struct HistoryImportView: View {
                             if item.harnessId == source.harnessId { Label(item.label, systemImage: "checkmark") } else { Text(item.label) }
                         }
                     }
-                } label: { harnessLabel(source).foregroundStyle(PhoneTheme.ink2) }
+                } label: { harnessLabel(source).foregroundStyle(PhoneTheme.ink2).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+                    .accessibilityLabel("选择 Harness").accessibilityValue(source.label)
             } else { harnessLabel(source).foregroundStyle(PhoneTheme.ink2) }
-            Spacer(minLength: 4)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
             Text("主文件夹里的会话").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             HintButton(label: "列出哪些会话", text: PhoneHistory.scopeDetail(source))
         }
@@ -120,7 +123,7 @@ struct HistoryImportView: View {
                 Text("\(source.label) 还没登录").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
                 Text(command == nil ? "按它自己的方式登录后重试。" : "在这台 Mac 的终端里运行这条命令，登录后重试。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 if let command { Text(command).font(PhoneTheme.mono).textSelection(.enabled).foregroundStyle(PhoneTheme.ink2) }
-                Button("重试", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                Button("重试", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(PhoneActionStyle(.quiet))
             }.padding(.vertical, 16).listRowSeparator(.hidden).listRowBackground(Color.clear)
         case let .failed(message):
             state("没有读到会话", detail: message, retry: true)
@@ -133,7 +136,7 @@ struct HistoryImportView: View {
             ForEach(rows) { row in
                 Button {
                     if let taskId = row.importedTaskId { onOpen(taskId) } else { path.append(row) }
-                } label: { HistoryRowLabel(row: row, folder: PhoneHistory.folder(row, primary: primary)) }
+                } label: { PhoneNavigationLabel { HistoryRowLabel(row: row, folder: PhoneHistory.folder(row, primary: primary)) } }
                     .buttonStyle(.plain).listRowBackground(Color.clear)
             }
             if truncated { note("只读了最近的会话；更早的没有列出") }
@@ -150,24 +153,26 @@ struct HistoryImportView: View {
         VStack(spacing: 8) {
             Text(title).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
             Text(detail).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).multilineTextAlignment(.center)
-            if retry { Button("重试", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink) }
+            if retry { Button("重试", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(PhoneActionStyle(.quiet)) }
         }.frame(maxWidth: .infinity).padding(.top, 32).listRowSeparator(.hidden).listRowBackground(Color.clear)
     }
 }
 
 private struct HistoryRowLabel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let row: PhoneHistoryRow
     let folder: String
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(row.title.isEmpty ? "未命名会话" : PhoneConversation.visible(row.title)).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+            Text(row.title.isEmpty ? "未命名会话" : PhoneConversation.visible(row.title))
+                .font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             HStack(spacing: 8) {
                 if row.importedTaskId != nil {
                     Label("已接入", systemImage: "checkmark").labelStyle(TightLabel()).foregroundStyle(PhoneTheme.accent)
                 }
-                Text(PhoneConversation.visible(folder)).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.head)
+                Text(PhoneConversation.visible(folder)).font(.caption.monospaced()).lineLimit(1).truncationMode(.head)
                 if let at = PhoneTime.parse(.string(row.updatedAt ?? "")) { Text(PhoneTime.relative(at)) }
-            }.font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
+            }.font(.caption).foregroundStyle(PhoneTheme.muted)
         }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
 }
@@ -175,6 +180,7 @@ private struct HistoryRowLabel: View {
 /** One explicit load of the session, read-only: words as the Host gave them, tools by title and state alone. */
 struct HistoryPreviewView: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     let row: PhoneHistoryRow
     let source: PhoneHistorySource
     let onOpen: (String) -> Void
@@ -258,33 +264,35 @@ struct HistoryPreviewView: View {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 22)).foregroundStyle(PhoneTheme.amberIcon)
                 Text(PhoneHistory.busyWords).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
                 Text(PhoneHistory.busyDetail(source.label)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).multilineTextAlignment(.center)
-                Button("再看一次", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                Button("再看一次", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(PhoneActionStyle(.quiet))
             case .expired, .failed:
                 Text("没有打开这个会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
                 if case let .failed(words) = failure { Text(words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).multilineTextAlignment(.center) }
-                Button("重试", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                Button("重试", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(PhoneActionStyle(.quiet))
             }
         }.padding(.horizontal, 32).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private func footer(_ preview: PhoneHistoryPreview) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
         return VStack(alignment: .leading, spacing: 10) {
             // While an answer is unknown the same request goes again, for the same Harness; the core keeps one at a time.
             ImportTargetChoice(targets: targets, target: target, sourceLabel: source.label, disabled: importing || unknown) { targetId = $0; result = nil }
-            HStack(spacing: 10) {
+            layout {
                 if let result { result.view }
-                Spacer(minLength: 0)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 if unknown, let write = unanswered {
-                    Button("核对并放下") { Task { await check(write) } }.font(PhoneTheme.caption).disabled(importing || model.busy || !model.connected)
+                    Button("核对并放下") { Task { await check(write) } }.buttonStyle(PhoneActionStyle(.quiet))
+                        .disabled(importing || model.busy || !model.connected)
                 }
                 if result == .expired {
-                    Button("重新打开", systemImage: "arrow.clockwise") { onExpired() }.primaryCapsule()
+                    Button("重新打开", systemImage: "arrow.clockwise") { onExpired() }.buttonStyle(PhoneActionStyle(.secondary))
                 } else {
                     Button { Task { await send(preview.previewId) } } label: {
                         HStack(spacing: 6) {
-                            if importing { ProgressView().controlSize(.small).tint(.white) }
+                            if importing { ProgressView().controlSize(.small).tint(PhoneTheme.canvas) }
                             Text(importing ? "正在接入" : unknown ? "重试" : "接入")
                         }
-                    }.primaryCapsule().disabled(importing || target == nil || !model.connected)
+                    }.buttonStyle(PhoneActionStyle(.primary)).disabled(importing || target == nil || !model.connected)
                 }
             }
         }
@@ -389,7 +397,8 @@ struct ImportTargetChoice: View {
                                 if item.harnessId == target?.harnessId { Label(words, systemImage: "checkmark") } else { Text(words) }
                             }
                         }
-                    } label: { chosen(chevron: true) }.disabled(disabled).accessibilityLabel("继续用")
+                    } label: { chosen(chevron: true).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+                        .disabled(disabled).accessibilityLabel("继续用").accessibilityValue(target?.label ?? "未选择")
                 } else { chosen(chevron: false) }
             }
             if let target {
@@ -414,13 +423,6 @@ struct ImportTargetChoice: View {
     }
 }
 
-extension View {
-    /** The surface's one blue action, 44 high. */
-    func primaryCapsule() -> some View {
-        buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large).tint(PhoneTheme.accent)
-    }
-}
-
 /**
  * 按文字重建 a session brought in as it was whose Harness lost it: the same 继续用 (its own Harness first) and one request
  * (`fromTaskId`) whose retry reuses its request ID. The new session waits for the first message, as an import does.
@@ -428,6 +430,7 @@ extension View {
 struct RebuildLostSheet: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     let summary: NativeJSON
     @State private var targetId: String?
     @State private var sending = false
@@ -441,32 +444,38 @@ struct RebuildLostSheet: View {
     }
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                Label("从「\(PhoneConversation.visible(summary["title"].string ?? "未命名会话"))」的对话文字开始一个新会话；这个会话留着，只能查看。", systemImage: "clock.arrow.circlepath")
-                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).fixedSize(horizontal: false, vertical: true)
-                if target != nil {
-                    ImportTargetChoice(targets: targets, target: target, sourceLabel: sourceLabel, disabled: sending || isUnknown) { targetId = $0; result = nil }
-                } else {
-                    Text("没有能按文字重建的 Harness").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
-                }
-                HStack(spacing: 10) {
-                    if let result { result.view }
-                    Spacer(minLength: 0)
-                    Button { Task { await send() } } label: {
-                        HStack(spacing: 6) {
-                            if sending { ProgressView().controlSize(.small).tint(.white) }
-                            Text(sending ? "正在重建" : isUnknown ? "重试" : "按文字重建")
-                        }
-                    }.primaryCapsule().disabled(sending || target == nil || !model.connected)
-                }
+            ScrollView {
+                rebuildContents
+                    .padding(16).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity, alignment: .center)
             }
-            .padding(16)
-            .frame(maxHeight: .infinity, alignment: .top)
             .navigationTitle("按文字重建").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).disabled(sending) } }
         }
-        .presentationDetents([.medium])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .interactiveDismissDisabled(sending)
+    }
+
+    private var rebuildContents: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        return VStack(alignment: .leading, spacing: 16) {
+            Label("从「\(PhoneConversation.visible(summary["title"].string ?? "未命名会话"))」的对话文字开始一个新会话；这个会话留着，只能查看。", systemImage: "clock.arrow.circlepath")
+                .font(.caption).foregroundStyle(PhoneTheme.ink2).fixedSize(horizontal: false, vertical: true)
+            if target != nil {
+                ImportTargetChoice(targets: targets, target: target, sourceLabel: sourceLabel, disabled: sending || isUnknown) { targetId = $0; result = nil }
+            } else {
+                Text("没有能按文字重建的 Harness").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+            }
+            layout {
+                if let result { result.view }
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Button { Task { await send() } } label: {
+                    HStack(spacing: 6) {
+                        if sending { ProgressView().controlSize(.small).tint(PhoneTheme.canvas) }
+                        Text(sending ? "正在重建" : isUnknown ? "重试" : "按文字重建")
+                    }
+                }.buttonStyle(PhoneActionStyle(.primary)).disabled(sending || target == nil || !model.connected)
+            }
+        }
     }
     private func send() async {
         guard let target, let id = summary["id"].string else { return }

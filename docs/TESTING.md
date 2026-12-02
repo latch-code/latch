@@ -279,9 +279,13 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 `agent-consultation` 可从来源回执点进原回复并用系统返回回到来源。`agent-consultation-approval` 可允许或拒绝原审批。夹具随即切到下一轮审批，原回执打开的页面应收起审批控件。
 
+`review-conversation`、`agent-review-conversation` 与 `work-review-conversation` 用于在 Code、我的 Agent 和待办关联会话里分别输入 `/changes`，打开差异后返回同一会话。此时切到 Code，应看不到从我的 Agent 或待办留下的审阅页面。
+
 `usage-empty` 展示没有自有登录 Harness 且 Host 未提供用量统计的弹窗，截图用例检查空提示在弹窗中的水平位置。
 
-`inbox-attention` 与 `inbox-attention-large` 用实际截图核对待处理会话的顺序，`inbox-attention-dot` 用于检查 Code 页签的提示点。`conversation-find` 展示同一个词在较早提问和回复中的命中。原生查找的 Swift 用例另行核对流式回复、可见文本和原轮定位。
+`inbox-attention` 截图核对待核对、失败、待审批、待回答及已打开和已核对的会话，`inbox-attention-large` 重点核对首屏两条待处理行的大字号换行。`inbox-attention-dot` 用于检查 Code 页签的提示点。Swift 互操作用例另核对旧摘要和结算 ID 不匹配时的显示。`conversation-find` 展示同一个词在较早提问和回复中的命中。原生查找的 Swift 用例另行核对流式回复、可见文本和原轮定位。
+
+`work-waiting`、`work-approval-waiting` 用于从待办详情点开当前提问或审批，再返回原待办。`work-waiting-large` 用辅助功能大字号核对问题换行，以及「去回答」位于完整问题下方。`work-waiting-multiple`、`work-waiting-read-only` 和 `work-waiting-settled` 分别检查多个问题、只读和来源已变化。`review-list`、`review-conversation` 和 `work-review` 分别从会话列表、会话和待办进入审阅，检查 iPad 的侧栏、当前文件和返回位置。 `review-read-only` 用同一份差异验证「查看提交」入口和写操作的可见性。
 
 `account-models` 打开「Codex · 工作」的模型页，在窄、宽 iPhone 与 iPad 的浅色和深色画面上核对工作账号的模型与刷新入口。`account-thinking` 显示选中工作账号的 Fast 模型和它报告的思考档位。Swift 互操作用例核对开始和分叉的请求、切换账号或模型后清除原选项、项目默认网关、额度与锁屏简称。
 

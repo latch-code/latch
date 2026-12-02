@@ -1,16 +1,16 @@
 import Foundation
 import LatchNativeCore
 
-/** The review page: its session, the scope its diff shows, and whether 提交 is pushed over it. */
-struct PhoneReviewTarget: Identifiable, Hashable {
+/** The session diff to open and where to return after reading it. */
+struct PhoneReviewTarget: Hashable {
     let sessionId: String
+    var fromConversation = false
     var scope: PhoneReviewScope = .turn
     /** A file to land on, from 提交's list. */
     var file: String?
     var turnId: String?
     var work: PhoneWorkReadStamp?
     var taskReview: Bool { work != nil }
-    var id: String { sessionId }
 }
 
 /** 交给代码任务… from one turn: the messages it can carry. */
@@ -271,8 +271,8 @@ extension PhoneModel {
             refreshReviewShortcuts()
         }
     }
-    func openReview(_ id: String) {
-        reviewTarget = PhoneReviewTarget(sessionId: id)
+    func openReview(_ id: String, fromConversation: Bool = false) {
+        reviewTarget = PhoneReviewTarget(sessionId: id, fromConversation: fromConversation)
         markSeen(id)
     }
 

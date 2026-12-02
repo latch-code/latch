@@ -68,9 +68,10 @@ struct ConversationFindSheet: View {
                 .focused($focused).autocorrectionDisabled().textInputAutocapitalization(.never)
                 .submitLabel(.search).onSubmit { focused = false }
             if !query.isEmpty {
-                Button("清除查找词", systemImage: "xmark.circle.fill") { query = "" }
-                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(PhoneTheme.muted)
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                Button { query = "" } label: {
+                    PhoneActionLabel("清除查找词", systemImage: "xmark.circle.fill", iconOnly: true)
+                        .foregroundStyle(PhoneTheme.muted)
+                }.buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 12).frame(minHeight: 44)
@@ -111,11 +112,12 @@ struct ConversationFindSheet: View {
             guard available else { return }
             select(turn)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(label).font(.caption).foregroundStyle(PhoneTheme.muted)
-                passage.foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? nil : lines)
+            PhoneNavigationLabel {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label).font(.caption).foregroundStyle(PhoneTheme.muted)
+                    passage.foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? nil : lines)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityHint("跳到这一轮")
     }
 

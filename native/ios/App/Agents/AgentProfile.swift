@@ -137,8 +137,7 @@ struct AgentProfileSheet: View {
                 detailed { value in
                     if !general, model.canRun {
                         NavigationLink { HelperDefaultsEditor(agent: value["agent"], saved: reload) } label: {
-                            HStack { Text("做事方式"); Spacer(); Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)) }
-                                .font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).contentShape(Rectangle())
+                            PhoneNavigationLabel { Text("做事方式").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink) }
                         }.buttonStyle(.plain)
                     }
                     if general {
@@ -156,8 +155,8 @@ struct AgentProfileSheet: View {
                 AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
                 Spacer()
                 NavigationLink { settings(entry) } label: {
-                    Label("设置", systemImage: "gearshape").font(PhoneTheme.body)
-                }.buttonStyle(.bordered).tint(PhoneTheme.ink)
+                    PhoneActionLabel("Agent 设置", systemImage: "gearshape", iconOnly: true)
+                }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
             }
             HStack(spacing: 6) {
                 Text(entry.name).font(.system(size: 22, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
@@ -219,11 +218,14 @@ struct ProposalRow: View {
                 outcome
             }
             if let held, working == nil {
-                HStack {
+                VStack(alignment: .leading, spacing: 4) {
                     Label("结果未知", systemImage: "questionmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                    Spacer()
-                    Button("核对并放下") { Task { if await model.checkAgentWrite(held.write) == nil { failure = "没能核对，稍后再试" } } }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
-                    Button("重试同一请求") { run(held.write, saving: held.saving) }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                    HStack(spacing: 8) {
+                        Button("核对并放下") { Task { if await model.checkAgentWrite(held.write) == nil { failure = "没能核对，稍后再试" } } }
+                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+                        Button("重试同一请求") { run(held.write, saving: held.saving) }
+                            .buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.connected)
+                    }
                 }
             }
             if let failure { Label(failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red) }
@@ -244,13 +246,11 @@ struct ProposalRow: View {
         case .pending:
             HStack(spacing: 8) {
                 Button { decide(saving: false) } label: { busyLabel("不要", on: working == false) }
-                    .buttonStyle(.bordered).tint(PhoneTheme.ink)
-                Group {
-                    if compact { Button { decide(saving: true) } label: { busyLabel("保存", on: working == true) }.buttonStyle(.bordered).tint(PhoneTheme.ink) }
-                    else { Button { decide(saving: true) } label: { busyLabel("保存", on: working == true) }.buttonStyle(.borderedProminent).tint(PhoneTheme.accent) }
-                }
+                    .buttonStyle(PhoneActionStyle(.quiet))
+                Button { decide(saving: true) } label: { busyLabel("保存", on: working == true) }
+                    .buttonStyle(PhoneActionStyle(compact ? .secondary : .primary))
             }
-            .buttonBorderShape(.capsule).controlSize(.small).disabled(locked || held != nil)
+            .disabled(locked || held != nil)
         }
     }
     private func busyLabel(_ words: String, on: Bool) -> some View {
@@ -292,13 +292,23 @@ struct ExternalMark: View {
  * edit or delete of each can be undone once, and a deleted memory's text can be cleared now.
  */
 private struct MemorySection: View {
+    private enum Removal {
+        case delete(String)
+        case forget(String, revision: Int)
+
+        var action: String { if case .forget = self { "永久清除" } else { "删除" } }
+        var consequences: String {
+            if case .forget = self { "清除后无法撤销。这条记忆会从 Agent 的记忆和相关提议中移除。" }
+            else { "7 天内可以撤销。已经开始的外部 Harness 会话里已发出的内容不会撤回。" }
+        }
+    }
     @EnvironmentObject private var model: PhoneModel
     let owner: String
     let detail: NativeJSON
     let reload: () -> Void
     let openTopic: (String) -> Void
     @Binding var editing: MemoryDraft?
-    @State private var deleting: NativeJSON?
+    @State private var removal: Removal?
     /** The last undo, clear or delete this section sent, with what became of it. */
     @State private var step: (memoryId: String, write: NativePendingWrite, state: PhoneAgentWrite?)?
     private var memories: [NativeJSON] { detail["memories"].array }
@@ -315,8 +325,8 @@ private struct MemorySection: View {
                 Text("只给这个 Agent").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 HintButton(label: "只给这个 Agent", text: "只有你能写或保存，只有这个 Agent 会用，工具不会改写它。内置 Harness 每轮重新读取；外部 Harness 在清空上下文后重新读取。")
                 Spacer()
-                Button("添加", systemImage: "plus") { editing = MemoryDraft(memory: nil, text: "") }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink).disabled(!canWrite || !held.isEmpty)
+                Button { editing = MemoryDraft(memory: nil, text: "") } label: { PhoneActionLabel("添加记忆", systemImage: "plus", iconOnly: true) }
+                    .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink).disabled(!canWrite || !held.isEmpty)
             }
             ForEach(held.filter { $0.requestId != step?.write.requestId }, id: \.requestId) { pending in
                 WriteNotice(state: .unknown, retry: { Task { if await model.writeAgent(pending) == .done { reload() } } }, held: pending)
@@ -331,16 +341,24 @@ private struct MemorySection: View {
             if !deleted.isEmpty {
                 HStack(spacing: 6) {
                     Text("已删除").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted)
-                    HintButton(label: "7 天", text: "7 天后或按「清除」后不能再撤销，记忆与它的提议里不再留这段文字；话题里的对话记录不变。")
+                    HintButton(label: "清除期限", text: "7 天后或按「永久清除」后不能再撤销，记忆与它的提议里不再留这段文字；话题里的对话记录不变。")
                 }.padding(.top, 8)
                 ForEach(deleted.map { ($0["memoryId"].string ?? "", $0) }, id: \.0) { deletedRow($0.1) }
             }
         }
-        .confirmationDialog("删除这条记忆？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                if let memory = deleting, let id = memory["id"].string, let write = try? PhoneMemoryWrite.remove(owner: owner, memoryId: id) { send(id, write) }
+        .confirmationDialog((removal?.action ?? "删除") + "这条记忆？",
+            isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), titleVisibility: .visible, presenting: removal) { choice in
+            Button(choice.action, role: .destructive) {
+                guard canWrite, held.isEmpty else { return }
+                switch choice {
+                case let .delete(id):
+                    if let write = try? PhoneMemoryWrite.remove(owner: owner, memoryId: id) { send(id, write) }
+                case let .forget(id, revision):
+                    if let write = try? PhoneMemories.forget(owner: owner, memoryId: id, baseRevision: revision) { send(id, write) }
+                }
             }
-        } message: { Text("7 天内可以撤销。已经开始的外部 Harness 会话里已发出的内容不会撤回。") }
+            Button("取消", role: .cancel) {}
+        } message: { choice in Text(choice.consequences) }
     }
     private func memoryRow(_ memory: NativeJSON) -> some View {
         let id = memory["id"].string ?? ""
@@ -372,9 +390,9 @@ private struct MemorySection: View {
                     }
                 }
                 Button("修改", systemImage: "pencil") { editing = MemoryDraft(memory: memory, text: memory["content"].string ?? "") }
-                Button("删除", systemImage: "trash", role: .destructive) { deleting = memory }
-            } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32).foregroundStyle(PhoneTheme.muted) }
-                .disabled(!canWrite || !held.isEmpty).accessibilityLabel("记忆操作")
+                Button("删除", systemImage: "trash", role: .destructive) { removal = .delete(id) }
+            } label: { PhoneActionLabel("记忆操作", systemImage: "ellipsis", iconOnly: true).foregroundStyle(PhoneTheme.muted) }
+                .disabled(!canWrite || !held.isEmpty)
         }.padding(.vertical, 6)
     }
     private func deletedRow(_ change: NativeJSON) -> some View {
@@ -384,11 +402,11 @@ private struct MemorySection: View {
                 .strikethrough(color: PhoneTheme.faint).textSelection(.disabled).lineLimit(3)
             Spacer(minLength: 4)
             Button("撤销") { if let write = try? PhoneMemories.undo(owner: owner, memoryId: id, baseRevision: revision) { send(id, write) } }
-                .buttonStyle(.bordered).tint(PhoneTheme.ink)
-            Button("清除") { if let write = try? PhoneMemories.forget(owner: owner, memoryId: id, baseRevision: revision) { send(id, write) } }
-                .buttonStyle(.bordered).tint(PhoneTheme.ink)
+                .buttonStyle(PhoneActionStyle(.secondary))
+            Button("永久清除", role: .destructive) { removal = .forget(id, revision: revision) }
+                .buttonStyle(PhoneActionStyle(.quiet))
         }
-        .buttonBorderShape(.capsule).controlSize(.small).disabled(!canWrite || !held.isEmpty).padding(.vertical, 4)
+        .disabled(!canWrite || !held.isEmpty).padding(.vertical, 4)
     }
     private func send(_ memoryId: String, _ write: NativePendingWrite) {
         step = (memoryId, write, nil)
@@ -486,7 +504,7 @@ private struct ConsultationPermission: View {
                      : "你直接发消息时，它每轮可联系同一台电脑上的一位 Agent。对方使用自己的模型和接单设置。")
                     .font(.caption).foregroundStyle(PhoneTheme.muted)
                 if legacy && supported {
-                    Button("允许联系其他本机 Agent") { setPermission(true) }.disabled(locked)
+                    Button("允许联系其他本机 Agent") { setPermission(true) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(locked)
                 }
             }
             Toggle("允许按自身权限接单", isOn: Binding(get: { agent["useOwnPermissionsForConsultations"].bool },

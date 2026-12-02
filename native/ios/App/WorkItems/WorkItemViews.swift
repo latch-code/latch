@@ -21,7 +21,9 @@ private struct WorkItemRows: View {
     let list: PhoneWorkList
     let showsConnectionStatus: Bool
 
-    private var selection: Binding<String?> { Binding(get: { model.workItemId }, set: model.selectWorkItem) }
+    private var selection: Binding<String?> {
+        Binding(get: { model.workItemId }, set: { if let id = $0 { model.selectWorkItem(id) } })
+    }
 
     var body: some View {
         let projects = selectedProjects.intersection(list.projects)
@@ -47,7 +49,7 @@ private struct WorkItemRows: View {
                 VStack(spacing: 6) {
                     Text("当前列表没有匹配的待办").font(.subheadline).foregroundStyle(PhoneTheme.muted)
                     Button("清除搜索和筛选") { query = ""; selectedProjects = [] }
-                        .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.accent)
+                        .buttonStyle(PhoneActionStyle(.quiet))
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 20).listRowSeparator(.hidden)
             } else if items.isEmpty, model.connected {
@@ -244,34 +246,93 @@ struct WorkItemCreationForm: View {
     }
 }
 
+enum WorkNavigationValue: Hashable {
+    case item(String)
+    case page(PhoneWorkDestination)
+
+    var destination: PhoneWorkDestination? {
+        if case let .page(destination) = self { return destination }
+        return nil
+    }
+}
+
+struct CompactWorkNavigation<Sidebar: View>: View {
+    @EnvironmentObject private var model: PhoneModel
+    @ViewBuilder let sidebar: Sidebar
+
+    private var path: Binding<[WorkNavigationValue]> {
+        let selection = model.workSelection
+        return Binding(get: {
+            guard let id = model.workItemId else { return [] }
+            return [.item(id)] + model.workPath.map(WorkNavigationValue.page)
+        }, set: { next in
+            guard model.workSelection == selection else { return }
+            guard let first = next.first else { model.selectWorkItem(nil); return }
+            guard case let .item(id) = first, model.workItemId == id else { return }
+            model.setWorkPath(next.dropFirst().compactMap(\.destination))
+        })
+    }
+
+    var body: some View {
+        NavigationStack(path: path) {
+            sidebar.navigationDestination(for: WorkNavigationValue.self) { value in
+                switch value {
+                case let .item(id):
+                    WorkItemRoot(itemId: id).id(id)
+                case let .page(destination):
+                    if let id = model.workItemId { WorkItemDestination(itemId: id, destination: destination) }
+                }
+            }
+        }
+    }
+}
+
 struct WorkItemStack: View {
     @EnvironmentObject private var model: PhoneModel
     let itemId: String
+
+    var body: some View {
+        NavigationStack(path: Binding(get: { model.workPath.map(WorkNavigationValue.page) },
+                                      set: { model.setWorkPath($0.compactMap(\.destination)) })) {
+            WorkItemRoot(itemId: itemId, usesSplitBack: true)
+                .navigationDestination(for: WorkNavigationValue.self) { value in
+                    if let destination = value.destination { WorkItemDestination(itemId: itemId, destination: destination) }
+                }
+        }
+    }
+}
+
+private struct WorkItemRoot: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.horizontalSizeClass) private var width
+    let itemId: String
+    var usesSplitBack = false
     @State private var anchor: String?
 
     var body: some View {
-        NavigationStack(path: Binding(get: { model.workPath }, set: model.setWorkPath)) {
-            Group {
-                if let item = model.workItem(itemId) {
-                    if let stamp = model.workStamp(itemId) { WorkItemContents(itemId: itemId, stamp: stamp, anchor: $anchor).id(stamp) }
-                    else { locked(item) }
-                } else if !model.connected {
-                    WorkConnectionLine()
-                } else if !model.hasContentWindow {
-                    WorkUnlock(label: "查看待办")
-                } else {
-                    ContentUnavailableView("待办不可用", systemImage: "checklist")
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
-            .navigationTitle("待办").navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: PhoneWorkDestination.self) { destination in
-                if let stamp = model.workStamp(itemId) {
-                    if model.workDestinationAllowed(destination, itemId: itemId) { page(destination, stamp: stamp).id(stamp) }
-                    else { ContentUnavailableView(model.workSourceVisibility(destination.sourceSession).notice ?? "会话不可用", systemImage: "bubble.left") }
-                } else { WorkUnlock(label: "查看待办") }
+        Group {
+            if let item = model.workItem(itemId) {
+                if let stamp = model.workStamp(itemId) { WorkItemContents(itemId: itemId, stamp: stamp, anchor: $anchor).id(stamp) }
+                else { locked(item) }
+            } else if !model.connected {
+                WorkConnectionLine()
+            } else if !model.hasContentWindow {
+                WorkUnlock(label: "查看待办")
+            } else {
+                ContentUnavailableView("待办不可用", systemImage: "checklist")
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+        .navigationTitle("待办").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(usesSplitBack && width == .compact)
+        .toolbar {
+            if usesSplitBack && width == .compact {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("待办列表", systemImage: "chevron.left") { model.selectWorkItem(nil) }
+                }
+            }
+        }
+        .syncTabBar(hidden: width == .compact)
     }
 
     private func locked(_ item: PhoneWorkItemSummary) -> some View {
@@ -282,19 +343,36 @@ struct WorkItemStack: View {
             Spacer(minLength: 0)
         }.padding(20).frame(maxWidth: 720, maxHeight: .infinity, alignment: .topLeading)
     }
+}
 
-    @ViewBuilder private func page(_ destination: PhoneWorkDestination, stamp: PhoneWorkReadStamp) -> some View {
+private struct WorkItemDestination: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.horizontalSizeClass) private var width
+    let itemId: String
+    let destination: PhoneWorkDestination
+
+    var body: some View {
+        if let stamp = model.workStamp(itemId) {
+            if model.workDestinationAllowed(destination, itemId: itemId) { page(stamp: stamp).id(stamp) }
+            else {
+                ContentUnavailableView(model.workSourceVisibility(destination.sourceSession).notice ?? "会话不可用", systemImage: "bubble.left")
+                    .syncTabBar(hidden: width == .compact)
+            }
+        } else { WorkUnlock(label: "查看待办").syncTabBar(hidden: width == .compact) }
+    }
+
+    @ViewBuilder private func page(stamp: PhoneWorkReadStamp) -> some View {
         switch destination {
         case let .source(source):
             WorkSourceView(itemId: itemId, source: source, stamp: stamp)
         case let .session(id):
-            WorkSessionPage(itemId: itemId, sessionId: id)
+            WorkSessionPage(itemId: itemId, sessionId: id, stamp: stamp)
         case let .reply(post, message, source):
             WorkReplyView(itemId: itemId, stamp: stamp, postId: post, messageId: message, source: source)
         case let .review(session, turn):
             if PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: session) {
                 ReviewView(target: PhoneReviewTarget(sessionId: session, turnId: turn, work: stamp))
-            } else { ContentUnavailableView("会话不可用", systemImage: "bubble.left") }
+            } else { ContentUnavailableView("会话不可用", systemImage: "bubble.left").syncTabBar(hidden: width == .compact) }
         case let .evidence(session):
             WorkEvidenceView(itemId: itemId, sessionId: session, stamp: stamp)
         case let .commit(session, sha):
@@ -324,6 +402,60 @@ private struct WorkItemReadout {
     func currentPost(_ id: String) -> PhoneWorkPost? { attention?.id == id ? attention : posts.first { $0.id == id } }
 }
 
+private struct WorkDecisionRead: Equatable {
+    let source: PhoneWorkSource
+    let evidence: [String]
+}
+
+private enum WorkAttentionAction {
+    case open(String, PhoneWorkDestination)
+    case scroll(String, to: String)
+
+    var title: String {
+        switch self { case let .open(title, _), let .scroll(title, _): title }
+    }
+
+    var symbol: String {
+        switch self { case .open: "chevron.forward"; case .scroll: "arrow.down" }
+    }
+}
+
+private struct WorkAttentionLabel<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let action: WorkAttentionAction
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize { stacked }
+            else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        content.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        disclosure
+                    }
+                    stacked
+                }
+            }
+        }.padding(14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            content
+            disclosure.frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    private var disclosure: some View {
+        HStack(spacing: 5) {
+            Text(action.title).font(.footnote.weight(.medium))
+            Image(systemName: action.symbol).font(.caption2.weight(.semibold)).accessibilityHidden(true)
+        }.foregroundStyle(PhoneTheme.ink2).fixedSize(horizontal: true, vertical: false)
+    }
+}
+
 private struct WorkItemContents: View {
     @EnvironmentObject private var model: PhoneModel
     let itemId: String
@@ -334,8 +466,16 @@ private struct WorkItemContents: View {
     @State private var pageFailure: String?
     @State private var loadingMore = false
     @State private var ticket = UUID()
+    @State private var loadedDecision: (read: WorkDecisionRead, preview: PhoneWorkDecisionPreview?)?
     @State private var writingPost = false
     @State private var actionNotice: String?
+
+    private var item: PhoneWorkItemSummary? { model.workItem(itemId) }
+    private var attentionReason: PhoneWorkReason? { item?.group == .attention ? item?.reason : nil }
+
+    private var currentPost: PhoneWorkPost? {
+        item?.postId.flatMap { value?.currentPost($0)?.projectingSource(model.snapshot) }
+    }
 
     private var unreadableSources: [String] {
         guard let value else { return [] }
@@ -347,44 +487,72 @@ private struct WorkItemContents: View {
     }
 
     private var refreshKey: [String] {
-        guard let item = model.workItem(itemId) else { return [] }
-        let members = item.sessionIds.map { id -> String in
+        guard let item else { return [] }
+        let members = item.sessionIds.flatMap { id -> [String] in
             let task = model.summary(of: id)
-            return [id, task["runId"].string ?? "", task["status"].string ?? ""].joined(separator: ":")
+            return [id, task["runId"].string ?? "", task["status"].string ?? ""]
         }
         return [model.connected ? "online" : "offline", item.id, String(item.revision), String(item.threadRevision ?? 0),
-                item.group?.rawValue ?? "", item.reason?.rawValue ?? "", item.postId ?? "", stamp.network.uuidString] + members + unreadableSources
+                item.group?.rawValue ?? "", item.reason?.rawValue ?? "", item.postId ?? "", stamp.network.uuidString]
+            + members + unreadableSources
+    }
+
+    private var decisionRead: WorkDecisionRead? {
+        guard model.connected, let item, item.group == .attention, let post = currentPost, post.attention == item.reason,
+              let source = post.source, source.decision != nil else { return nil }
+        let task = model.summary(of: source.sessionId)
+        let activeDecisions = model.snapshot["notifications"]["items"].array.compactMap { event -> String? in
+            guard event["sessionId"].string == source.sessionId, event["category"].string == "decision", event["active"].bool else { return nil }
+            return event["eventId"].string
+        }
+        let evidence = [task["runId"].string ?? "", task["status"].string ?? "", task["board"]["reason"].string ?? "",
+                        task["live"]["activity"].string == "cancelling" ? "cancelling" : "", String(task["pendingQuestions"].integer ?? 0)]
+            + activeDecisions
+        return WorkDecisionRead(source: source, evidence: evidence)
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                if !model.connected { WorkConnectionLine(detail: "打开讨论和交付证据需要连接电脑。") }
-                if let item = model.workItem(itemId) { WorkItemHeading(item: item).id(itemId) }
-                if let failure {
-                    WorkReadNotice(title: failure) { await load() }
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    if !model.connected { WorkConnectionLine(detail: "打开讨论和交付证据需要连接电脑。") }
+                    if let item {
+                        WorkItemHeading(item: item, showsAttention: false, showsMetadata: attentionReason == nil).id(itemId)
+                        if let reason = attentionReason {
+                            attention(item, reason: reason, show: { scroll.scrollTo($0, anchor: .top) })
+                        }
+                    }
+                    if let failure {
+                        WorkReadNotice(title: failure) { await load() }
+                    }
+                    if let actionNotice { Text(actionNotice).font(.subheadline).foregroundStyle(PhoneTheme.amber) }
+                    if let value { instructions(value.detail) }
+                    if attentionReason != nil, let item, item.priority != nil || !item.tags.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) { workItemMetadata(item) }
+                    }
+                    if let value {
+                        sessions()
+                        discussion(value)
+                    } else if failure == nil, model.connected {
+                        WorkLoading(label: "正在读取待办…")
+                    }
                 }
-                if let actionNotice { Text(actionNotice).font(.subheadline).foregroundStyle(PhoneTheme.amber) }
-                if let value {
-                    attention(value)
-                    instructions(value.detail)
-                    sessions()
-                    discussion(value)
-                } else if failure == nil, model.connected {
-                    WorkLoading(label: "正在读取待办…")
-                }
+                .scrollTargetLayout()
+                .padding(.horizontal, 20).padding(.vertical, 18)
+                .frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
             }
-            .scrollTargetLayout()
-            .padding(.horizontal, 20).padding(.vertical, 18)
-            .frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
+            .scrollPosition(id: $anchor)
+            .refreshable { _ = await model.refresh(); await load() }
         }
-        .scrollPosition(id: $anchor)
-        .refreshable { _ = await model.refresh(); await load() }
         .toolbar {
             if model.canRun, let detail = value?.detail {
-                Button(detail.closed ? "重新打开" : "标为完成") {
-                    Task { _ = await perform(.completion(item: itemId, revision: detail.item.revision, closed: !detail.closed)) }
-                }.disabled(model.busy || !model.pending.isEmpty || detail.item.revision != model.workItem(itemId)?.revision)
+                Menu {
+                    Button(detail.closed ? "重新打开待办" : "标为完成", systemImage: detail.closed ? "arrow.uturn.backward" : "checkmark") {
+                        Task { _ = await perform(.completion(item: itemId, revision: detail.item.revision, closed: !detail.closed)) }
+                    }.disabled(model.busy || !model.pending.isEmpty || detail.item.revision != item?.revision)
+                } label: {
+                    Label("待办操作", systemImage: "ellipsis").labelStyle(.iconOnly)
+                }
             }
         }
         .sheet(isPresented: $writingPost) {
@@ -392,28 +560,97 @@ private struct WorkItemContents: View {
                 .presentationDetents([.medium, .large])
         }
         .task(id: refreshKey) { await load() }
+        .task(id: model.workPath.isEmpty ? decisionRead : nil) {
+            if model.workPath.isEmpty, let decisionRead { await loadDecision(decisionRead) }
+        }
         .onChange(of: unreadableSources) { _, absent in
-            if !absent.isEmpty { value?.withdrawUnreadableSources(model.snapshot) }
+            if !absent.isEmpty {
+                value?.withdrawUnreadableSources(model.snapshot)
+                loadedDecision = nil
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 6) { PendingWritesBar(); ControlPendingBar() } }
     }
 
-    @ViewBuilder private func attention(_ value: WorkItemReadout) -> some View {
-        let item = model.workItem(itemId) ?? value.detail.item
-        if let postId = item.postId, let read = value.currentPost(postId) {
-            let post = read.projectingSource(model.snapshot)
-            VStack(alignment: .leading, spacing: 10) {
-                if let reason = post.attention ?? item.reason { WorkStatus(reason: reason) }
-                Text(PhoneConversation.visible(post.text)).font(.subheadline).lineLimit(3)
-                if let refusal = post.refusal { Text(PhoneConversation.visible(refusal)).font(.subheadline).foregroundStyle(PhoneTheme.muted) }
-                if let source = post.source, post.attention != nil {
-                    WorkRouteLink(title: source.decision == nil ? "查看原回合" : source.decision?.kind == .question ? "前往提问" : "前往审批",
-                                  icon: "arrow.turn.down.right", destination: .source(source))
-                        .disabled(!model.connected)
+    @ViewBuilder private func attention(_ item: PhoneWorkItemSummary, reason: PhoneWorkReason, show: @escaping (String) -> Void) -> some View {
+        let post = currentPost
+        let read = decisionRead
+        let checked = read != nil && loadedDecision?.read == read
+        let preview = checked ? loadedDecision?.preview : nil
+        let changed = checked && preview == nil
+        let blockedAnswer = reason == .question && !model.canRun
+        let blockedApproval = preview?.approvalScope.map { !model.hasScope($0) } ?? false
+        let action = attentionAction(item, reason: reason, post: post, read: read, changed: changed)
+        let content = VStack(alignment: .leading, spacing: 7) {
+            if changed {
+                Label("这项请求已变化", systemImage: "clock").labelStyle(TightLabel())
+                    .font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted)
+            } else {
+                WorkStatus(reason: reason, compact: true)
+            }
+            if let text = preview?.text {
+                Text(text).font(.body.weight(.medium)).foregroundStyle(PhoneTheme.ink).lineLimit(3)
+            }
+            if let count = preview?.questionCount, count > 1 {
+                Text("共 \(count) 个问题").font(.subheadline).foregroundStyle(PhoneTheme.muted)
+            }
+            if let refusal = post?.refusal, reason == .unknown || reason == .failed {
+                Text(PhoneConversation.visible(refusal)).font(.subheadline).foregroundStyle(PhoneTheme.muted)
+            }
+            if read != nil && !changed && blockedAnswer {
+                Text("回答需要运行权限").font(.subheadline).foregroundStyle(PhoneTheme.muted)
+            }
+            if blockedApproval { Text("这台设备没有批准权限").font(.subheadline).foregroundStyle(PhoneTheme.muted) }
+        }
+        Group {
+            if let action {
+                switch action {
+                case let .open(_, destination):
+                    NavigationLink(value: WorkNavigationValue.page(destination)) {
+                        WorkAttentionLabel(action: action) { content }
+                    }.buttonStyle(.plain).accessibilityElement(children: .combine).disabled(!model.connected)
+                case let .scroll(_, id):
+                    Button { show(id) } label: {
+                        WorkAttentionLabel(action: action) { content }
+                    }.buttonStyle(.plain).accessibilityElement(children: .combine)
                 }
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(PhoneTheme.line))
+            } else {
+                content.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(PhoneTheme.line).allowsHitTesting(false))
+    }
+
+    private func attentionAction(_ item: PhoneWorkItemSummary, reason: PhoneWorkReason, post: PhoneWorkPost?,
+                                 read: WorkDecisionRead?, changed: Bool) -> WorkAttentionAction? {
+        if let source = post?.source {
+            guard !changed, let kind = read?.source.decision?.kind else { return .open("查看原回合", .source(source)) }
+            let title = kind == .approval ? "查看审批" : model.canRun ? "去回答" : "查看问题"
+            return .open(title, .source(source))
+        }
+        if let post, value?.posts.contains(where: { $0.id == post.id }) == true { return .scroll("查看发言", to: post.id) }
+        guard item.postId == nil || value != nil else { return nil }
+        let sessions = item.sessionIds.filter { id in
+            model.workSourceVisibility(id) == .readable && model.summary(of: id)["board"]["reason"].string == reason.rawValue
+        }
+        if sessions.count == 1, let session = sessions.first { return .open("查看待处理会话", .session(session)) }
+        if sessions.count > 1 { return .scroll("查看待处理会话", to: "sessions") }
+        return nil
+    }
+
+    private func loadDecision(_ read: WorkDecisionRead) async {
+        do {
+            let detail = try await model.readWork(.decisionSource(read.source.sessionId), itemId: itemId, stamp: stamp)
+            guard model.workPath.isEmpty, decisionRead == read, !Task.isCancelled else { return }
+            let summary = PhoneSessions.currentSummary(snapshot: model.snapshot, detail: detail, sessionId: read.source.sessionId, cached: false)
+            let preview = read.source.currentDecisionPreview(detail: detail, summary: summary)
+            let refreshPost = preview == nil && loadedDecision?.read != read
+            if model.publishWork(stamp, itemId: itemId, { loadedDecision = (read, preview) }), refreshPost {
+                await load()
+            }
+        } catch {
+            // The exact route can retry the source. A read failure alone says nothing about its decision.
         }
     }
 
@@ -440,7 +677,7 @@ private struct WorkItemContents: View {
                 ForEach(summaries, id: \.id) { session in
                     WorkLinkedSession(session: session)
                 }
-            }
+            }.id("sessions")
         }
     }
 
@@ -451,21 +688,19 @@ private struct WorkItemContents: View {
                 Spacer()
                 if model.canRun {
                     Button("写发言", systemImage: "square.and.pencil") { writingPost = true }
-                        .font(.subheadline).disabled(model.busy || !model.pending.isEmpty)
+                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.pending.isEmpty)
                 }
             }
             if value.posts.isEmpty { Text("还没有发言").font(.subheadline).foregroundStyle(PhoneTheme.muted) }
             if let before = value.before {
-                Button { Task { await older(before) } } label: {
-                    Label(loadingMore ? "正在读取…" : "阅读更早的发言", systemImage: "clock.arrow.circlepath")
-                        .font(.subheadline).frame(minHeight: 44)
-                }.buttonStyle(.plain).disabled(loadingMore || !model.connected)
+                Button(loadingMore ? "正在读取…" : "阅读更早的发言", systemImage: "clock.arrow.circlepath") { Task { await older(before) } }
+                    .buttonStyle(PhoneActionStyle(.quiet)).disabled(loadingMore || !model.connected)
                 if let pageFailure { Text(pageFailure).font(.subheadline).foregroundStyle(PhoneTheme.amber) }
             }
             ForEach(value.posts) { post in
                 WorkPostRow(post: post).id(post.id)
                 if post.delivery == .unknown || post.delivery == .sending {
-                    Button("核对投递") { Task { await checkPost(post.id) } }.disabled(!model.connected)
+                    Button("核对投递") { Task { await checkPost(post.id) } }.buttonStyle(PhoneActionStyle(.quiet)).disabled(!model.connected)
                 }
             }
         }
@@ -557,6 +792,8 @@ private struct WorkItemContents: View {
 private struct WorkItemHeading: View {
     @EnvironmentObject private var model: PhoneModel
     let item: PhoneWorkItemSummary
+    var showsAttention = true
+    var showsMetadata = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -566,16 +803,11 @@ private struct WorkItemHeading: View {
                 .font(.subheadline).foregroundStyle(PhoneTheme.muted)
             Text(PhoneConversation.visible(item.title)).font(.title2.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
                 .accessibilityAddTraits(.isHeader)
-            if let priority = item.priority { workPriority(priority) }
-            if !item.tags.isEmpty {
-                Label(item.tags.map(PhoneConversation.visible).joined(separator: "、"), systemImage: "tag")
-                    .font(.subheadline).foregroundStyle(PhoneTheme.muted)
-            }
-            if model.connected && !model.canRun {
-                Text("无运行权限").font(.caption).foregroundStyle(PhoneTheme.muted)
-            }
+            if showsMetadata { workItemMetadata(item) }
             if let group = item.group {
-                if let reason = item.reason, group == .attention { WorkStatus(reason: reason) }
+                if group == .attention, let reason = item.reason {
+                    if showsAttention { WorkStatus(reason: reason) }
+                }
                 else if group == .running && model.connected {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small).tint(PhoneTheme.accent)
@@ -587,6 +819,14 @@ private struct WorkItemHeading: View {
     }
 }
 
+@ViewBuilder private func workItemMetadata(_ item: PhoneWorkItemSummary) -> some View {
+    if let priority = item.priority { workPriority(priority) }
+    if !item.tags.isEmpty {
+        Label(item.tags.map(PhoneConversation.visible).joined(separator: "、"), systemImage: "tag")
+            .font(.subheadline).foregroundStyle(PhoneTheme.muted)
+    }
+}
+
 private struct WorkLinkedSession: View {
     @EnvironmentObject private var model: PhoneModel
     let session: NativeJSON
@@ -595,10 +835,7 @@ private struct WorkLinkedSession: View {
         VStack(alignment: .leading, spacing: 5) {
             WorkRouteLink(title: session["title"].string ?? "会话", icon: "bubble.left", destination: .session(session.id))
             if PhoneWorkItems.canReadFiles(model.snapshot) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 18) { evidenceLinks.fixedSize(horizontal: true, vertical: false) }
-                    VStack(alignment: .leading, spacing: 4) { evidenceLinks }
-                }.padding(.leading, 6)
+                VStack(alignment: .leading, spacing: 0) { evidenceLinks }.padding(.leading, 6)
             }
         }.padding(.vertical, 6).padding(.horizontal, 12)
             .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
@@ -663,11 +900,12 @@ struct WorkRouteLink: View {
     var subrow = false
 
     var body: some View {
-        NavigationLink(value: destination) {
-            Label(PhoneConversation.visible(title), systemImage: icon)
-                .font(subrow ? .subheadline : .body.weight(.medium))
-                .foregroundStyle(PhoneTheme.ink)
-                .frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        NavigationLink(value: WorkNavigationValue.page(destination)) {
+            PhoneNavigationLabel {
+                Label(PhoneConversation.visible(title), systemImage: icon)
+                    .font(subrow ? .subheadline : .body.weight(.medium))
+                    .foregroundStyle(subrow ? PhoneTheme.ink2 : PhoneTheme.ink)
+            }
         }.buttonStyle(.plain)
     }
 }
@@ -679,11 +917,13 @@ struct WorkSectionTitle: View {
 
 struct WorkStatus: View {
     let reason: PhoneWorkReason
+    var compact = false
     var body: some View {
         // A list Label leaves a wide icon column; the reason reads as one short phrase.
         Label(reason.label, systemImage: reason == .failed ? "exclamationmark.circle" : reason == .question ? "questionmark.bubble" : reason == .approval ? "shield" : "clock")
             .labelStyle(TightLabel())
-            .font(.subheadline.weight(.medium)).foregroundStyle(reason == .failed ? PhoneTheme.red : reason == .settled ? PhoneTheme.muted : PhoneTheme.amber)
+            .font((compact ? Font.caption : Font.subheadline).weight(.medium))
+            .foregroundStyle(reason == .failed ? PhoneTheme.red : reason == .settled ? PhoneTheme.muted : PhoneTheme.amber)
     }
 }
 
@@ -696,7 +936,7 @@ struct WorkUnlock: View {
         else {
             Button(faceID ? PhoneUnlock.reopenWords(faceID: true) : label, systemImage: "lock.open") {
                 Task { await model.openWorkWindow() }
-            }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink).disabled(model.verifying)
+            }.buttonStyle(PhoneActionStyle(.secondary)).disabled(model.verifying)
         }
     }
 }
@@ -722,7 +962,7 @@ struct WorkReadNotice: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(PhoneTheme.amber)
             if let retry {
-                Button("重试") { Task { await retry() } }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                Button("重试") { Task { await retry() } }.buttonStyle(PhoneActionStyle(.quiet))
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

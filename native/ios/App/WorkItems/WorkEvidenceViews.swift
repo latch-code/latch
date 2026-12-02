@@ -63,15 +63,17 @@ struct WorkCommitView: View {
             WorkSha(value: commit.sha)
             if commit.files.isEmpty { Text("这个提交没有文件差异").font(.subheadline).foregroundStyle(PhoneTheme.muted) }
             ForEach(commit.files) { file in
-                NavigationLink(value: PhoneWorkDestination.commitFile(session: sessionId, sha: commit.sha, path: file.path)) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(PhoneConversation.visible(file.path)).font(.subheadline.monospaced()).foregroundStyle(PhoneTheme.ink)
-                        HStack {
-                            if let add = file.add { Text("+\(add)").foregroundStyle(PhoneTheme.green) }
-                            if let del = file.del { Text("−\(del)").foregroundStyle(PhoneTheme.red) }
-                            if file.binary { Text("二进制文件").foregroundStyle(PhoneTheme.muted) }
-                        }.font(.caption.monospacedDigit())
-                    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                NavigationLink(value: WorkNavigationValue.page(.commitFile(session: sessionId, sha: commit.sha, path: file.path))) {
+                    PhoneNavigationLabel {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PhoneConversation.visible(file.path)).font(.subheadline.monospaced()).foregroundStyle(PhoneTheme.ink)
+                            HStack {
+                                if let add = file.add { Text("+\(add)").foregroundStyle(PhoneTheme.green) }
+                                if let del = file.del { Text("−\(del)").foregroundStyle(PhoneTheme.red) }
+                                if file.binary { Text("二进制文件").foregroundStyle(PhoneTheme.muted) }
+                            }.font(.caption.monospacedDigit())
+                        }
+                    }
                 }.buttonStyle(.plain).disabled(!model.connected)
             }
             if commit.more > 0 {
@@ -134,7 +136,8 @@ struct WorkPullRequestView: View {
             }.font(.subheadline).foregroundStyle(PhoneTheme.muted)
             WorkPRVersion(pr: pr, head: value.head)
             if let url = pr.url, model.connected {
-                Link(destination: url) { Label("打开 PR", systemImage: "arrow.up.right.square").frame(minHeight: 44) }.font(.subheadline)
+                Link(destination: url) { PhoneNavigationLabel(systemImage: "arrow.up.right") { Text("打开 PR 网页").font(.subheadline) } }
+                    .buttonStyle(.plain).accessibilityHint("会离开 Latch")
             }
 
             WorkSectionTitle(title: "检查")
@@ -299,10 +302,11 @@ private struct WorkSha: View {
             VStack(alignment: .leading, spacing: 8) {
                 ConversationText(text: value, monospaced: true, size: 14)
                 Button("复制完整提交号", systemImage: "doc.on.doc") { LocalClipboard.copy(value) }
+                    .buttonStyle(PhoneActionStyle(.quiet))
             }.frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             Text(abbreviation).font(.subheadline.monospaced()).foregroundStyle(PhoneTheme.ink)
-                .accessibilityLabel("提交 " + value)
+                .frame(minHeight: 44).contentShape(Rectangle()).accessibilityLabel("提交 " + value)
         }
         .tint(PhoneTheme.ink2)
     }

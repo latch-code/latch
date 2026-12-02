@@ -551,17 +551,21 @@ public enum PhoneConversation {
     }
     public static func runEnd(_ summary: NativeJSON, engine: String) -> PhoneRunEnd? {
         let end = summary["runEnd"]
-        guard let reason = end["reason"].string else { return nil }
         let unknown = end["unknownResults"].array.compactMap { $0["name"].string }
-        let count = Int(end["unknownResultCount"].integer ?? UInt64(unknown.count))
-        let uncertain = count > 0 ? " · 这 \(count) 条命令结果未知，请核对" : ""
-        switch reason {
+        let count = end["unknownResultCount"].integer ?? UInt64(end["unknownResults"].array.count)
+        let checked = PhoneSessions.unknownResultsChecked(summary)
+        let result = count > 0 ? "这 \(count) 条命令结果未知" : PhoneSessions.unknownWords(summary)
+        let resultLine = result.map { $0 + (checked ? " · 已核对" : "，请核对") }
+        let uncertain = resultLine.map { " · " + $0 } ?? ""
+        switch end["reason"].string {
         case "process-exited": return PhoneRunEnd(failed: true, text: engine + " 已退出 · 这一轮没有完成" + uncertain, unknown: unknown)
-        case "login-required": return PhoneRunEnd(failed: true, text: engine + " 还没登录 · 在 Mac 的终端里登录后重试", unknown: unknown)
+        case "login-required": return PhoneRunEnd(failed: true, text: engine + " 还没登录 · 在 Mac 的终端里登录后重试" + uncertain, unknown: unknown)
         case "forced-stop": return PhoneRunEnd(failed: false, text: "已强制停止" + uncertain, unknown: unknown)
         case "host-stopped": return PhoneRunEnd(failed: false, text: "Latch 重启时中断" + uncertain, unknown: unknown)
-        case "turn-ended": return count > 0 ? PhoneRunEnd(failed: false, text: engine + " 结束了这一轮" + uncertain, unknown: unknown) : nil
-        default: return nil
+        case "turn-ended": return resultLine.map { _ in PhoneRunEnd(failed: false, text: engine + " 结束了这一轮" + uncertain, unknown: unknown) }
+        default:
+            let failed = summary["status"].string == "failed" || (summary["status"].string == "idle" && summary["runOutcome"].string == "failed")
+            return resultLine.map { PhoneRunEnd(failed: failed, text: failed ? "上次运行失败 · " + $0 : $0, unknown: unknown) }
         }
     }
     private static let riskWords = ["code-root": "Latch 自己的代码", "protected-path": "受保护的文件", "outside-workspace": "在项目文件夹之外",

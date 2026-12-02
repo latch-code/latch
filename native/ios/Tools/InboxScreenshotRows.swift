@@ -12,6 +12,40 @@ let inverted = flags.contains("--invert")
 let words = Array(args.dropFirst(flags.count))
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
 let screenshot = CIImage(contentsOf: url)!
+let context = CIContext(options: [.workingColorSpace: NSNull()])
+
+if flags.contains("--readable-frame") {
+    // Skip the status and home indicators, which stay visible during a blank or fading launch frame.
+    let bounds = screenshot.extent
+    let body = bounds.insetBy(dx: bounds.width * 0.02, dy: bounds.height * 0.09).integral
+    let scale = min(1, 640 / body.height)
+    let width = Int(body.width * scale), height = Int(body.height * scale)
+    let image = screenshot.cropped(to: body)
+        .transformed(by: CGAffineTransform(translationX: -body.minX, y: -body.minY))
+        .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    var pixels = [UInt8](repeating: 0, count: width * height * 4)
+    context.render(image, toBitmap: &pixels, rowBytes: width * 4, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+        format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+    var levels = [Int](repeating: 0, count: 256)
+    for offset in stride(from: 0, to: pixels.count, by: 4) {
+        let luma = (Int(pixels[offset]) * 54 + Int(pixels[offset + 1]) * 183 + Int(pixels[offset + 2]) * 19) / 256
+        levels[luma] += 1
+    }
+    // Ignore isolated pixels while retaining a short error or empty-state message in a mostly blank page.
+    let minimumInk = max(24, width * height / 3_000)
+    func level(_ indices: [Int]) -> Int {
+        var count = 0
+        for index in indices {
+            count += levels[index]
+            if count >= minimumInk { return index }
+        }
+        return 0
+    }
+    let contrast = level(Array(levels.indices.reversed())) - level(Array(levels.indices))
+    FileHandle.standardOutput.write(try JSONEncoder().encode(contrast >= 120))
+    exit(0)
+}
+
 let image: CIImage
 if queueActions {
     // On a phone, omit the queue text and trailing menu and reorder icons that Vision sometimes joins to the action name.
@@ -22,7 +56,6 @@ if queueActions {
 } else {
     image = screenshot
 }
-let context = CIContext(options: [.workingColorSpace: NSNull()])
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
 request.recognitionLanguages = ["zh-Hans", "en-US"]

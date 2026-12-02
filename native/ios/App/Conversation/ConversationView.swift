@@ -10,6 +10,7 @@ struct ConversationView: View {
     /** A topic of 我的 Agent: the Agent's frame takes the header, and its memory proposals follow their turns. */
     var frame: AgentFrame? = nil
     var work: PhoneWorkDecisionContext? = nil
+    var openChanges: (() -> Bool)? = nil
     @State private var finding: ConversationFindMode?
     @State private var preview: PreviewItem?
     @State private var previewTask: Task<Void, Never>?
@@ -155,7 +156,8 @@ struct ConversationView: View {
     private var locked: some View {
         VStack(spacing: 12) {
             if model.connected {
-                Button(PhoneUnlock.reopenWords(faceID: faceID)) { Task { await model.openSession(id) } }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                Button(PhoneUnlock.reopenWords(faceID: faceID)) { Task { await model.openSession(id) } }
+                    .buttonStyle(PhoneActionStyle(.secondary))
             } else { macAway }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -165,7 +167,7 @@ struct ConversationView: View {
     private var unreadable: some View {
         VStack(spacing: 12) {
             Text("没能读取这个会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
-            Button("重试") { Task { await model.openSession(id) } }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+            Button("重试") { Task { await model.openSession(id) } }.buttonStyle(PhoneActionStyle(.secondary))
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private var transcript: some View {
@@ -176,6 +178,11 @@ struct ConversationView: View {
         let submission = PhoneSubmittingPrompt(requestId: model.submittingPromptId, pending: model.pending, session: id, detail: model.detail)
         let sendingTurn = submission?.showsDraft == true
         let liveTurn = PhoneConversation.liveTurn(last: turns.last, running: running, summary: summary, submitting: submission)
+        let endSummary = model.detail["summary"]
+        let runEnd = !running && !sendingTurn ? PhoneConversation.runEnd(endSummary, engine: engine) : nil
+        let offersComputerCheck = model.canRun && model.hasContentWindow && !model.detailCached
+            && PhoneSessions.canCheckOnComputer(endSummary) && PhoneSessions.canCheckOnComputer(summary)
+            && endSummary["board"]["settle"] == summary["board"]["settle"]
         let canSend = model.transportReady && inputReason == nil
         let canFork = model.transportReady && model.canFork && summary["personal"] == .null
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
@@ -216,7 +223,7 @@ struct ConversationView: View {
                         delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
                         mark: model.engineMark(model.runningEngine(summary)), engine: engine, helper: frame?.entry, fileScope: PhoneFileScope(model.detail["summary"]),
                         teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
-                        endSaid: latest && !running && PhoneConversation.runEnd(model.detail["summary"], engine: engine) != nil,
+                        endSaid: latest && runEnd != nil,
                         actions: model.detailCached ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
                             reseeds: canSend && PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) != nil),
                         index: index, open: { openFile($0, $1) }).equatable().id(turn.id)
@@ -229,7 +236,9 @@ struct ConversationView: View {
                 if let submission, submission.awaitingEcho { submittingRow(submission) }
                 if running && !sendingTurn {
                     RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map { PhoneConversation.blocks($0, settled: false).isEmpty } ?? false).id("status")
-                } else if !running, !sendingTurn, let end = PhoneConversation.runEnd(model.detail["summary"], engine: engine) { RunEndView(end: end) }
+                } else if let runEnd {
+                    RunEndView(end: runEnd, offersComputerCheck: offersComputerCheck)
+                }
                 if model.detailCached { Text("这是之前读到的内容，连上 Mac 后更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 if model.detail["permission"]["drift"] != .null || summary["permissionDrift"].bool {
                     Text("这个会话的权限被改变了，已停止接受输入。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
@@ -317,7 +326,7 @@ struct ConversationView: View {
                     else { ProgressView().controlSize(.small) }
                     Text(progress.total > 0 ? "读取文件 · " + ByteCountFormatter.string(fromByteCount: Int64(progress.completed), countStyle: .file) + " / " + ByteCountFormatter.string(fromByteCount: Int64(progress.total), countStyle: .file) : "正在打开文件…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                     Spacer()
-                    Button("取消") { cancelFile() }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink)
+                    Button("取消预览") { cancelFile() }.buttonStyle(PhoneActionStyle(.quiet))
                 }.padding(.horizontal, 16)
             }
             if hasContent {
@@ -334,11 +343,11 @@ struct ConversationView: View {
                     } else {
                         Text("这条审批或提问已经处理。").font(PhoneTheme.caption)
                     }
-                    Button("查看会话中的其他事项") { model.pushFocus = nil }.font(PhoneTheme.caption)
+                    Button("查看会话中的其他事项") { model.pushFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
+                } else if PhoneSessions.presentsApprovalFirst(summary, detail: model.detail), let approval = model.detail["approvals"].array.first {
+                    ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count)
                 } else if let question = model.detail["questions"].array.first {
                     QuestionDrawer(question: question, sessionId: id, total: model.detail["questions"].array.count, asker: engine)
-                } else if let approval = model.detail["approvals"].array.first {
-                    ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count)
                 }
                 if model.hasContentWindow, !model.detail["queue"].array.isEmpty {
                     QueueChips(items: model.detail["queue"].array, sessionId: id, canSend: inputReason == nil && !model.lostSessions.contains(id)
@@ -355,7 +364,7 @@ struct ConversationView: View {
                     Text("已按文字重建为新会话").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
                     Spacer(minLength: 4)
                     Button("打开「\(rebuiltInto["title"].string ?? "未命名会话")」") { Task { await model.openSession(target) } }
-                        .font(PhoneTheme.caption).lineLimit(1).buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                        .lineLimit(1).buttonStyle(PhoneActionStyle(.secondary))
                 }.padding(.horizontal, 16)
             } else if hasContent, PhoneHistory.seedWaiting(model.detail["summary"], messages: model.detail["messages"].array) {
                 Label(PhoneHistory.seedWords(service: model.seedService(model.detail["summary"])), systemImage: "clock.arrow.circlepath")
@@ -369,7 +378,7 @@ struct ConversationView: View {
                     Spacer(minLength: 4)
                     if PhoneHistory.offersRebuild(hasContent ? model.detail["summary"] : summary, lost: true, snapshot: model.snapshot) {
                         Button("按文字重建", systemImage: "clock.arrow.circlepath") { rebuilding = true }
-                            .font(PhoneTheme.caption).buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink).disabled(!model.connected)
+                            .buttonStyle(PhoneActionStyle(.secondary)).disabled(!model.connected)
                     }
                 }
                 .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 52)
@@ -383,7 +392,7 @@ struct ConversationView: View {
                     editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
                         && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
                     engine: engine, person: frame != nil, agent: frame,
-                    newTopic: nil)
+                    openChanges: openChanges)
             }
         }.frame(maxWidth: 760).frame(maxWidth: .infinity)
     }
@@ -671,10 +680,15 @@ private struct RunStatusLine: View {
 
 private struct RunEndView: View {
     let end: PhoneRunEnd
+    let offersComputerCheck: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(end.text).font(PhoneTheme.caption).foregroundStyle(end.failed ? PhoneTheme.red : PhoneTheme.amber)
             ForEach(end.unknown, id: \.self) { name in Text(name).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
+            if offersComputerCheck {
+                Text("核对后，可在电脑的会话中标记「已核对」。")
+                    .font(.caption).foregroundStyle(PhoneTheme.ink2)
+            }
         }
     }
 }
@@ -726,7 +740,7 @@ private struct QuotaLimitLine: View {
                         Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
                     }
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                    .padding(.horizontal, 14).frame(minHeight: 36).contentShape(Rectangle())
+                    .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).padding(.horizontal, 12)
                 .accessibilityHint("打开额度与用量")

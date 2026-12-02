@@ -12,7 +12,7 @@ struct PairingWelcome: View {
             Text("连接你的 Mac").font(.title2.weight(.semibold))
             Text("在 Mac 的 Latch 桌面端打开「设置 › 设备」，点「显示二维码」。").foregroundStyle(.secondary).multilineTextAlignment(.center)
             Text("连接后，拿着这台解锁设备的人可以操作 Mac 上的 Agent，直到你移除它。").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("扫码配对", action: scan).buttonStyle(.borderedProminent).controlSize(.large)
+            Button("扫码配对", systemImage: "qrcode.viewfinder", action: scan).buttonStyle(PhoneActionStyle(.primary))
         }.frame(maxWidth: .infinity)
     }
 }
@@ -33,7 +33,7 @@ struct PairingView: View {
             PairingStep {
                 ProgressView().controlSize(.large)
                 Text("正在连接 Mac…").font(.title3.weight(.semibold))
-                Button("取消") { model.cancelPairing(); close() }
+                Button("取消") { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
             }
         case let .confirming(comparisonCode):
             PairingStep {
@@ -42,12 +42,12 @@ struct PairingView: View {
                     Text(verbatim: code).font(.largeTitle.monospacedDigit().weight(.semibold)).privacySensitive()
                         .accessibilityLabel("核对码 \(code.map(String.init).joined(separator: " "))")
                     Text("仅当 Mac 的系统窗口也显示这六位数字时，才在 Mac 上允许连接。").foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("数字不一致，取消连接", role: .cancel) { model.cancelPairing(); close() }
+                    Button("数字不一致，取消连接", role: .cancel) { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
                 } else {
                     Image(systemName: "laptopcomputer").font(.system(size: 44)).foregroundStyle(.secondary)
                     Text("在 Mac 上确认").font(.title2.weight(.semibold))
                     Text("在 Mac 的系统窗口中，用 Touch ID 或登录密码允许这台设备。").foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("取消") { model.cancelPairing(); close() }
+                    Button("取消") { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
                 }
             }
         case let .connected(name):
@@ -64,11 +64,11 @@ struct PairingView: View {
                     Button("打开设置") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                         model.dismissPairingFailure(); close()
-                    }.buttonStyle(.borderedProminent)
+                    }.buttonStyle(PhoneActionStyle(.primary))
                 case .hostTooOld:
-                    Button("好") { model.dismissPairingFailure(); close() }.buttonStyle(.borderedProminent)
+                    Button("好") { model.dismissPairingFailure(); close() }.buttonStyle(PhoneActionStyle(.primary))
                 default:
-                    Button("重新扫码") { model.dismissPairingFailure() }.buttonStyle(.borderedProminent)
+                    Button("重新扫码") { model.dismissPairingFailure() }.buttonStyle(PhoneActionStyle(.primary))
                 }
             }
         }
@@ -188,11 +188,11 @@ private struct PairingScanner: View {
                     Text("在系统设置中允许 Latch 使用相机，然后返回扫码。")
                     Button("打开设置") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                    }.buttonStyle(.borderedProminent)
+                    }.buttonStyle(PhoneActionStyle(.primary))
                 case .restricted:
                     Text("请检查这台设备的相机访问限制。")
                 case .unavailable, .failed:
-                    Button("重试扫码") { camera = cameraAvailability() }.buttonStyle(.borderedProminent)
+                    Button("重试扫码") { camera = cameraAvailability() }.buttonStyle(PhoneActionStyle(.primary))
                 case .checking, .starting, .scanning, .unsupported:
                     EmptyView()
                 }
@@ -208,10 +208,10 @@ private struct PairingScanner: View {
         Group {
             PasteButton(payloadType: String.self) { values in
                 if let value = values.first { _ = accept(value, pasted: true) }
-            }.labelStyle(.titleAndIcon).buttonBorderShape(.capsule)
+            }.labelStyle(.titleAndIcon).buttonBorderShape(.roundedRectangle(radius: 8))
                 .accessibilityHint("粘贴 Mac 上的 Latch App 配对内容")
                 .disabled(model.storeState != .ready)
-            Button("取消") { if !submitting { close() } }.buttonStyle(.bordered)
+            Button("取消") { if !submitting { close() } }.buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 8))
         }.tint(showingPreview ? .white : PhoneTheme.ink)
     }
 

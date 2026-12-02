@@ -102,7 +102,7 @@ struct AgentChat: View {
                 else {
                     VStack(spacing: 12) {
                         Text("找不到这个 Agent").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                        Button("回到列表") { model.agentPath = [] }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                        Button("回到列表") { model.agentPath = [] }.buttonStyle(PhoneActionStyle(.secondary))
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 48)
                 }
             }
@@ -162,11 +162,42 @@ struct AgentChat: View {
     }
     @ViewBuilder private func chat(_ entry: PhoneAgentEntry) -> some View {
         let frame = AgentFrame(owner: id, mentions: mentions, entry: entry, openProfile: { profile = true }, openTopic: { reach($0) })
-        if let shown { ConversationView(id: shown, frame: frame) }
+        if let shown { AgentConversationPage(sessionId: shown, owner: id, frame: frame) }
         else if entry.destination != .local && !model.pending.contains(where: { PhonePending.topicOwner($0) == id }) {
             Color.clear.navigationBarTitleDisplayMode(.inline).toolbar { AgentFrameItems(frame: frame, topic: .null) }
         }
         else { NewTopicView(frame: frame, started: { picked = $0; firstPage = false }).onAppear { firstPage = true } }
+    }
+}
+
+/** Keep the conversation mounted below its review, inside this Agent's stack. */
+struct AgentConversationPage: View {
+    @EnvironmentObject private var model: PhoneModel
+    let sessionId: String
+    let owner: String
+    var frame: AgentFrame? = nil
+    @State private var review: PhoneReviewTarget?
+
+    private var canReview: Bool {
+        model.tab == .agents && model.agentPath.first == owner && model.agentAccess == .ready
+            && model.connected && model.hasContentWindow && model.sessionId == sessionId
+            && PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: sessionId)
+    }
+
+    var body: some View {
+        ConversationView(id: sessionId, frame: frame, openChanges: openChanges)
+            .navigationDestination(item: $review) { target in
+                if target.sessionId == sessionId, canReview { ReviewView(target: target) }
+            }
+            .onChange(of: canReview) { _, allowed in if !allowed { review = nil } }
+            .onChange(of: sessionId) { _, _ in review = nil }
+            .onChange(of: model.privateSnapshot.epoch) { _, _ in review = nil }
+    }
+
+    private func openChanges() -> Bool {
+        guard canReview else { return false }
+        review = PhoneReviewTarget(sessionId: sessionId)
+        return true
     }
 }
 
@@ -298,15 +329,18 @@ private struct NewTopicView: View {
     private var dock: some View {
         VStack(spacing: 8) {
             ForEach(mine, id: \.requestId) { pending in
-                HStack(spacing: 10) {
-                    Label("第一条消息结果待确认", systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                    Spacer()
-                    Button("重试同一请求") { retry(pending) }.font(PhoneTheme.caption).disabled(model.busy || !model.transportReady)
-                    Button("放弃这次提交") {
-                        Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
-                    }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).disabled(model.busy)
-                    InfoHint(text: "放弃只会结束此设备的等待。文字会保留。如果 Mac 已收到第一条消息，可以打开聊天继续。")
-                }.padding(.horizontal, 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Label("第一条消息结果待确认", systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                        InfoHint(text: "放弃只会结束此设备的等待。文字会保留。如果 Mac 已收到第一条消息，可以打开聊天继续。")
+                    }
+                    HStack(spacing: 8) {
+                        Button("放弃这次提交", role: .destructive) {
+                            Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
+                        }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+                        Button("重试同一请求") { retry(pending) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.transportReady)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
             if let readyChat, mine.isEmpty {
                 Button(phonePromptTrim(prompt).isEmpty ? "打开聊天" : "带上草稿打开聊天") {
@@ -314,7 +348,7 @@ private struct NewTopicView: View {
                     model.holdDraft(PhonePending.joined(prior, prompt), for: readyChat)
                     prompt = ""
                     started(readyChat)
-                }.buttonStyle(.borderedProminent).disabled(!model.tray(attachKey).isEmpty)
+                }.buttonStyle(PhoneActionStyle(.primary)).disabled(!model.tray(attachKey).isEmpty)
                 if !model.tray(attachKey).isEmpty { Text("打开聊天前请先在此移除附件，再到聊天中添加。").font(PhoneTheme.caption) }
             }
             if let blocker { Text(blocker).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).lineLimit(2).padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading) }

@@ -22,7 +22,7 @@ struct ReturnedResultCard: View {
                 if let summary = result.summary, !result.removed, model.canRun {
                     Button("带入输入框") { model.addToDraft(PhoneHandoffs.quoted("", summary: summary), session: sessionId) }
                 }
-            }.font(PhoneTheme.caption).buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+            }.buttonStyle(PhoneActionStyle(.secondary))
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12))
     }
 }
@@ -42,7 +42,7 @@ struct HandBackDrawer: View {
             Label("交回结果", systemImage: "arrow.uturn.backward").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
             Spacer()
             Button("交回结果") { if request == nil { summary = PhoneHandoffs.defaultSummary(model.detail["messages"].array); picked = []; failure = nil }; open = true }
-                .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink).disabled(!model.canRun || !model.connected)
+                .buttonStyle(PhoneActionStyle(.secondary)).disabled(!model.canRun || !model.connected)
         }.padding(.horizontal, 16)
         .sheet(isPresented: $open) {
             NavigationStack {

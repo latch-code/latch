@@ -150,7 +150,11 @@ struct SlashSuggestions: View {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     if loading { Text("正在读取提示模板…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).padding(12) }
                     if let failure {
-                        HStack { Text(failure); Spacer(); Button("重试", action: retry) }.font(PhoneTheme.caption).padding(12)
+                        HStack {
+                            Text(failure)
+                            Spacer()
+                            Button("重试", action: retry).buttonStyle(PhoneActionStyle(.quiet))
+                        }.font(PhoneTheme.caption).padding(12)
                     }
                     if let notice = menu.commandNotice { Text(notice).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).padding(12) }
                     if menu.token.query.isEmpty {

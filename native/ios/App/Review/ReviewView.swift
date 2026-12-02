@@ -85,11 +85,27 @@ import SwiftUI
     }
 }
 
+struct ReviewReturnButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.backward")
+                Text(label).lineLimit(1)
+            }
+        }.accessibilityLabel("返回" + label)
+    }
+}
+
 /** The phone's review of a session, pushed from a row's 「复核 N 处改动」: one file at a time, line notes, and 提交 over it. */
 struct ReviewView: View {
     @EnvironmentObject private var model: PhoneModel
     @StateObject private var store = ReviewStore()
     @State var target: PhoneReviewTarget
+    var returnLabel: String?
+    var leaveReview: (() -> Void)?
     @State private var selection: PhoneLineSelection?
     @State private var writing = false
     @State private var noteText = ""
@@ -98,6 +114,7 @@ struct ReviewView: View {
     @State private var askClear = false
     @State private var showFiles = false
     @State private var hideFiles = false
+    @State private var wideToolbar = false
     @Environment(\.dynamicTypeSize) private var textSize
     private var summary: NativeJSON { model.summary(of: target.sessionId) }
     private var canRead: Bool {
@@ -113,15 +130,27 @@ struct ReviewView: View {
     private var notes: [PhoneReviewNote] { store.notes ?? [] }
     private var fileNotes: [PhoneReviewNote] { file.map { f in notes.filter { $0.same(root: f["root"].string ?? "", path: f["path"].string ?? "") } } ?? [] }
     private var revision: UInt64 { PhoneReview.counts(model.snapshot, target.sessionId)["revision"].integer ?? 0 }
+    private var showsToolbarTotals: Bool { wideToolbar && !textSize.isAccessibilitySize }
+    private var totals: NativeJSON? {
+        guard canRead, let list = store.list, list["unavailable"] == .null, !store.files.isEmpty else { return nil }
+        return list["totals"]
+    }
 
     var body: some View {
         GeometryReader { area in
             let column = PhoneReview.fileColumnWidth(detail: Double(area.size.width), accessibility: textSize.isAccessibilitySize).map { CGFloat($0) }
             reviewLayout(fileColumn: column)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 480 } action: { wideToolbar = $0 }
         .background(PhoneTheme.canvas)
         .navigationTitle(target.turnId != nil ? "本轮改动" : "改动").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(returnLabel != nil)
         .toolbar {
+            if let returnLabel, let leaveReview {
+                ToolbarItem(placement: .topBarLeading) {
+                    ReviewReturnButton(label: returnLabel, action: leaveReview)
+                }
+            }
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
                     Text(target.turnId != nil ? "本轮改动" : "改动").font(.headline)
@@ -129,19 +158,16 @@ struct ReviewView: View {
                         .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 }
             }
-            if canRead, let totals = store.list?["totals"], store.list?["unavailable"] == .null, !store.files.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 4) {
-                        Text("+\(totals["add"].integer ?? 0)").foregroundStyle(PhoneTheme.green)
-                        Text("−\(totals["del"].integer ?? 0)").foregroundStyle(PhoneTheme.red)
-                    }.font(.caption.monospacedDigit())
-                }
+            if showsToolbarTotals, let totals {
+                ToolbarItem(placement: .topBarTrailing) { reviewTotals(totals) }
             }
         }
         .syncTabBar(hidden: true)
         .safeAreaInset(edge: .bottom, spacing: 0) { if !target.taskReview || canRead { foot } }
         .navigationDestination(isPresented: $delivering) {
-            DeliveryView(sessionId: target.sessionId) { path in target.file = path; target.scope = .uncommitted; delivering = false; Task { await store.load(model, target: target) } }
+            DeliveryView(sessionId: target.sessionId, returnLabel: returnLabel ?? "会话", leaveReview: leaveReview) { path in
+                target.file = path; target.scope = .uncommitted; delivering = false; Task { await store.load(model, target: target) }
+            }
         }
         .sheet(isPresented: Binding(get: { writing && selection != nil && canRead }, set: { if !$0 { writing = false } })) {
             if canRead { noteSheet }
@@ -244,21 +270,33 @@ struct ReviewView: View {
 
     private func pager(canTile: Bool) -> some View {
         HStack(spacing: 4) {
-            Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
-                .disabled(index == 0).accessibilityLabel("上一个文件")
+            Button { step(-1) } label: { PhoneActionLabel("上一个文件", systemImage: "chevron.backward", iconOnly: true) }
+                .disabled(index == 0)
             Text("\(index + 1) / \(store.files.count)").font(.caption.monospacedDigit()).foregroundStyle(PhoneTheme.muted)
-            Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
-                .disabled(index >= store.files.count - 1).accessibilityLabel("下一个文件")
+            Button { step(1) } label: { PhoneActionLabel("下一个文件", systemImage: "chevron.forward", iconOnly: true) }
+                .disabled(index >= store.files.count - 1)
             Spacer(minLength: 0)
-            if !canTile || hideFiles {
-                Button { showFiles = true } label: { Image(systemName: "list.bullet").frame(width: 44, height: 44) }
-                    .accessibilityLabel("选改动文件")
+            if !showsToolbarTotals, let totals { reviewTotals(totals) }
+            Button {
+                if canTile { hideFiles.toggle() }
+                else { showFiles = true }
+            } label: {
+                PhoneActionLabel(canTile ? (hideFiles ? "显示文件栏" : "隐藏文件栏") : "选改动文件", systemImage: "list.bullet", iconOnly: true)
             }
-            if canTile {
-                Button { hideFiles.toggle() } label: { Image(systemName: "sidebar.left").frame(width: 44, height: 44) }
-                    .accessibilityLabel(hideFiles ? "显示文件栏" : "隐藏文件栏")
-            }
-        }.padding(.horizontal, 8).tint(PhoneTheme.ink).background(PhoneTheme.sunken)
+        }.buttonStyle(.plain).padding(.horizontal, 8).foregroundStyle(PhoneTheme.ink).background(PhoneTheme.sunken)
+    }
+
+    private func reviewTotals(_ totals: NativeJSON) -> some View {
+        let added = totals["add"].integer ?? 0, removed = totals["del"].integer ?? 0
+        let additions = Text("+\(added)").foregroundStyle(PhoneTheme.green)
+        let deletions = Text("−\(removed)").foregroundStyle(PhoneTheme.red)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) { additions; deletions }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .trailing, spacing: 2) { additions; deletions }.minimumScaleFactor(0.5)
+        }
+        .font(.caption.monospacedDigit()).lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("当前范围新增 \(added) 行，删除 \(removed) 行")
     }
 
     private func fileHeading(_ file: NativeJSON) -> some View {
@@ -302,7 +340,7 @@ struct ReviewView: View {
             VStack(spacing: 10) {
                 Text("读不到改动").font(PhoneTheme.body)
                 Text(failure).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                Button("重试") { Task { await store.load(model, target: target) } }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                Button("重试") { Task { await store.load(model, target: target) } }.buttonStyle(PhoneActionStyle(.secondary))
             }.frame(maxWidth: .infinity).padding(.top, 64)
         } else if let list = store.list {
             LazyVStack(alignment: .leading, spacing: 8) {
@@ -344,7 +382,8 @@ struct ReviewView: View {
                     if expanded.contains(offset) { runs(folded, placed: placed) }
                     else {
                         Button { expanded.insert(offset) } label: {
-                            Text("\(folded.count) 行未改动").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, minHeight: 32).background(PhoneTheme.sunken)
+                            Text("\(folded.count) 行未改动").font(.caption).foregroundStyle(PhoneTheme.muted)
+                                .frame(maxWidth: .infinity, minHeight: 44).background(PhoneTheme.sunken).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
                 case let .lines(shown): runs(shown, placed: placed)
@@ -366,7 +405,7 @@ struct ReviewView: View {
         }()
         ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
             DiffTextView(lines: part.lines, selection: selection, noted: Set(part.lines.indices.filter { placed.noted(part.lines[$0], notes: fileNotes) }),
-                onTap: canWrite && !model.busy ? { line in selection = PhoneReview.tap(selection, line) } : nil)
+                onTap: canWrite && !model.busy && store.listFailure == nil ? { line in selection = PhoneReview.tap(selection, line) } : nil)
             ForEach(part.cards) { NoteCard(note: $0, where: nil, quote: false, sessionId: target.sessionId, canWrite: canWrite, write: write).padding(8) }
         }
     }
@@ -387,7 +426,7 @@ struct ReviewView: View {
                 row {
                     Label(PhoneReview.pendingWords(pending) ?? "结果待确认", systemImage: "questionmark.circle").foregroundStyle(PhoneTheme.amber)
                     if !textSize.isAccessibilitySize { Spacer() }
-                    Button("重试同一请求") { Task { await write(pending) } }.disabled(model.busy || !model.connected)
+                    Button("重试同一请求") { Task { await write(pending) } }.buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.connected)
                 }.font(PhoneTheme.caption)
             }
             let row = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
@@ -395,22 +434,24 @@ struct ReviewView: View {
                 switch action {
                 case let .note(label):
                     Text(label).font(.subheadline.monospacedDigit()); if !textSize.isAccessibilitySize { Spacer() }
-                    Button("取消") { selection = nil }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                    Button("取消") { selection = nil }.buttonStyle(PhoneActionStyle(.quiet))
                     primary("写反馈") { writing = true }
                 case .unknown:
                     Label("发送结果未知", systemImage: "questionmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber); if !textSize.isAccessibilitySize { Spacer() }
                     Button("放弃这次发送") { if let open { Task { await making(try PhoneReview.abandonSend(sessionId: target.sessionId, sendId: open.id)) } } }
-                        .font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
                     Button("重试同一请求") { if let open { Task { await making(try PhoneReview.retrySend(sessionId: target.sessionId, sendId: open.id)) } } }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule).font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                        .buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.connected)
                 case let .send(label, _, disabled):
-                    Button("清空") { askClear = true }.disabled(model.busy).tint(PhoneTheme.ink); if !textSize.isAccessibilitySize { Spacer() }
+                    Button("清空反馈") { askClear = true }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+                    if !textSize.isAccessibilitySize { Spacer() }
                     primary(model.busy ? "发送中…" : label) {
                         Task { await making(try PhoneReview.send(sessionId: target.sessionId, noteIds: tally.ready, queue: running && model.snapshot["catalog"]["features"]["queue"].bool)) }
                     }.disabled(disabled || model.busy || reviewPending != nil)
                 case let .deliver(status, busy):
                     statusText(status, busy); if !textSize.isAccessibilitySize { Spacer() }
-                    primary("去提交") { delivering = true }
+                    if model.canRun && summary["personal"] == .null { primary("去提交") { delivering = true } }
+                    else { Button("查看提交") { delivering = true }.buttonStyle(PhoneActionStyle(.secondary)) }
                 case let .none(status, busy): statusText(status, busy); if !textSize.isAccessibilitySize { Spacer() }
                 }
             }
@@ -423,8 +464,7 @@ struct ReviewView: View {
         }
     }
     private func primary(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(label).font(.subheadline.weight(.semibold)).padding(.horizontal, 12).frame(minHeight: 44) }
-            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(PhoneTheme.accent)
+        Button(label, action: action).buttonStyle(PhoneActionStyle(.primary))
     }
 
     private var noteSheet: some View {
@@ -506,8 +546,8 @@ struct NoteCard: View {
                 Text(note.word).font(.caption).foregroundStyle(note.status == .sent || note.status == .reviewed ? PhoneTheme.green : PhoneTheme.muted)
                 if canWrite && !note.sending {
                     Button { Task { await write(try! PhoneReview.remove(sessionId: sessionId, noteId: note.id)) } } label: {
-                        Image(systemName: "xmark").font(.caption).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).foregroundStyle(PhoneTheme.muted).accessibilityLabel("删除反馈").disabled(model.busy)
+                        PhoneActionLabel("删除反馈", systemImage: "trash", iconOnly: true)
+                    }.buttonStyle(.plain).foregroundStyle(PhoneTheme.muted).disabled(model.busy)
                 }
             }
             if stale { staleWarning }
@@ -519,9 +559,9 @@ struct NoteCard: View {
                 TextField("反馈", text: $text, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
                 HStack {
                     Spacer()
-                    Button("取消") { editing = false }.font(PhoneTheme.caption)
+                    Button("取消") { editing = false }.buttonStyle(PhoneActionStyle(.quiet))
                     Button("保存") { Task { if await write(try! PhoneReview.edit(sessionId: sessionId, noteId: note.id, text: text)) { editing = false } } }
-                        .font(PhoneTheme.caption).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
+                        .buttonStyle(PhoneActionStyle(.primary)).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
                 }
             } else {
                 Text(PhoneConversation.visible(note.text)).font(.system(size: 14)).foregroundStyle(PhoneTheme.ink).textSelection(.disabled)
@@ -530,11 +570,17 @@ struct NoteCard: View {
                 let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
                 layout {
                     if !textSize.isAccessibilitySize { Spacer() }
-                    if note.canEdit { Button("编辑") { text = note.text; editing = true } }
-                    if note.status == .sent { Button("Agent 称已修") { Task { await write(try! PhoneReview.status(sessionId: sessionId, noteId: note.id, status: .claimed)) } } }
+                    if note.canEdit {
+                        Button { text = note.text; editing = true } label: { PhoneActionLabel("编辑反馈", systemImage: "pencil", iconOnly: true) }
+                            .buttonStyle(.plain)
+                    }
+                    if note.status == .sent {
+                        Button("Agent 称已修") { Task { await write(try! PhoneReview.status(sessionId: sessionId, noteId: note.id, status: .claimed)) } }
+                            .buttonStyle(PhoneActionStyle(.quiet))
+                    }
                     if note.status == .sent || note.status == .claimed {
                         Button { Task { await write(try! PhoneReview.status(sessionId: sessionId, noteId: note.id, status: .reviewed)) } } label: { Label("标为已复核", systemImage: "checkmark") }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                            .buttonStyle(PhoneActionStyle(.secondary))
                     }
                 }.font(PhoneTheme.caption).disabled(model.busy)
             }

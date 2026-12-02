@@ -97,20 +97,22 @@ struct PhoneQuestionReminders: ViewModifier {
                 reminder = nil
                 Task { await model.openNotifiedSession(computer: target.computer, session: target.session) }
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: words.icon).foregroundStyle(words.tint)
-                    Text(words.title).font(.subheadline.weight(.medium))
-                    Spacer(minLength: 4)
-                    Text(words.action).font(.subheadline).foregroundStyle(PhoneTheme.accent)
+                PhoneNavigationLabel {
+                    HStack(spacing: 8) {
+                        Image(systemName: words.icon).foregroundStyle(words.tint)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(words.title).font(.subheadline.weight(.medium))
+                            Text(words.action).font(.caption).foregroundStyle(PhoneTheme.muted)
+                        }
+                    }
                 }
                 .padding(.leading, 14).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("\(words.title)，\(words.action)")
             Button { reminder = nil } label: {
-                Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                PhoneActionLabel(words.closeLabel, systemImage: "xmark", iconOnly: true)
+                    .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
             }
-            .accessibilityLabel(words.closeLabel)
         }
         .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
         .background {

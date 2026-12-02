@@ -286,6 +286,11 @@ public enum PhoneSessions {
         guard let group = task["board"]["group"].string else { return legacyWaitReason(task, listedApproval: listedApproval) }
         return group == "attention" ? task["board"]["reason"].string : nil
     }
+    /** If both decisions are visible, the first card should match the Host's reason in the inbox. */
+    public static func presentsApprovalFirst(_ task: NativeJSON, detail: NativeJSON) -> Bool {
+        !detail["approvals"].array.isEmpty && (detail["questions"].array.isEmpty
+            || (task["board"]["group"].string == "attention" && task["board"]["reason"].string == "approval"))
+    }
     /** The live decision in 等你处理, from the Host's reason or an older summary's wait. */
     public static func waitWords(_ task: NativeJSON, listedApproval: Bool = false) -> String? {
         switch waitReason(task, listedApproval: listedApproval) {
@@ -298,19 +303,93 @@ public enum PhoneSessions {
         default: return nil
         }
     }
+    public struct InboxStatus: Equatable, Sendable {
+        public enum Tone: Sendable { case amber, red, muted }
+        public let text: String
+        public let tone: Tone
+        public let accessibilityHint: String?
+    }
+    /** A waiting row can open its conversation. The spoken hint names the available next step. */
+    public static func inboxStatus(_ task: NativeJSON, status: PhoneRowStatus, frozen: Bool = false, listedApproval: Bool = false) -> InboxStatus? {
+        let attention = inAttention(task, listedApproval: listedApproval)
+        func line(_ text: String, _ tone: InboxStatus.Tone, _ hint: String = "打开会话") -> InboxStatus {
+            InboxStatus(text: text, tone: tone, accessibilityHint: attention && !frozen ? hint : nil)
+        }
+        if status == .waiting {
+            switch waitReason(task, listedApproval: listedApproval) {
+            case "approval":
+                if task["board"]["group"].string == nil, (task["pendingQuestions"].integer ?? 0) > 0 {
+                    return line("等你审批与回答", .amber)
+                }
+                return line("等你审批", .amber, "查看审批")
+            case "question":
+                let count = task["pendingQuestions"].integer ?? 0
+                return line(count > 1 ? "\(count) 个问题等你回答" : "等你回答", .amber, "查看提问")
+            case "unrecognized": return line("收到了不支持的请求", .amber)
+            case "silent": return line("没有动静", .amber)
+            default: return line("等待处理", .amber)
+            }
+        }
+        let end: String?
+        let failed = status == .failed
+        switch status {
+        case .failed: end = "上次运行失败"
+        case let .ended(word, _): end = word
+        case .unknown: end = nil
+        default: return nil
+        }
+        if let unknown = unknownWords(task) {
+            if attention && task["board"]["reason"].string == "unknown" {
+                let count = unknownResultCount(task)
+                let toCheck = count > 0 ? "\(count) 条结果待核对" : "结果待核对"
+                return line([toCheck, end].compactMap { $0 }.joined(separator: " · "), .amber, "查看记录")
+            }
+            let checked = unknownResultsChecked(task)
+            let result = unknown + (checked ? " · 已核对" : "")
+            if failed && attention && task["board"]["reason"].string == "failed" {
+                return line("上次运行失败 · " + result, .red, "查看失败")
+            }
+            return line([end, result].compactMap { $0 }.joined(separator: " · "), checked ? .muted : failed ? .red : .amber)
+        }
+        if failed {
+            let opened = settlementMatches(task) && settledBoardGroup(task)
+            return line(opened ? "上次运行失败 · 已打开" : "上次运行失败", opened ? .muted : .red,
+                        task["board"]["reason"].string == "failed" ? "查看失败" : "打开会话")
+        }
+        return end.map { line($0, $0 == "已强制停止" ? .amber : .muted) }
+    }
+    /** Under the Host's rule order, only the settlement's remaining failure or a final group can follow a recorded check. */
+    public static func unknownResultsChecked(_ task: NativeJSON) -> Bool {
+        guard unknownWords(task) != nil, unknownResultCount(task) > 0, settlementMatches(task) else { return false }
+        return settledBoardGroup(task) || (task["board"]["group"].string == "attention" && task["board"]["reason"].string == "failed")
+    }
+    public static func canCheckOnComputer(_ task: NativeJSON) -> Bool {
+        let supportedEnd = ["process-exited", "forced-stop", "host-stopped", "turn-ended"].contains(task["runEnd"]["reason"].string ?? "")
+        return supportedEnd && unknownWords(task) != nil && unknownResultCount(task) > 0 && task["board"]["group"].string == "attention"
+            && task["board"]["reason"].string == "unknown" && settlementMatches(task)
+    }
+    private static func settledBoardGroup(_ task: NativeJSON) -> Bool {
+        let board = task["board"]
+        return board["reason"] == .null && ["deliver", "done"].contains(board["group"].string ?? "")
+    }
+    private static func settlementMatches(_ task: NativeJSON) -> Bool {
+        guard let settle = task["board"]["settle"].string, !settle.isEmpty,
+              let expected = task["runId"].string ?? task["runEnd"]["at"].string ?? task["updatedAt"].string else { return false }
+        return settle.utf8.elementsEqual(expected.utf8)
+    }
     /**
      * The mark on a row's Harness icon, as the web's `rowMark`: running work spins, what waits on the person is amber, a
      * failure red, a new answer a quiet dot. Nothing at rest, after a plain stop or while the connection is down.
      */
     public enum Mark: Equatable, Sendable { case running, waiting, silent, unknown, failed, unread }
-    public static func mark(_ status: PhoneRowStatus, unread: Bool) -> Mark? {
+    public static func mark(_ status: PhoneRowStatus, unread: Bool, unknownChecked: Bool = false) -> Mark? {
         switch status {
         case .running, .stopping: return .running
         case .waiting: return .waiting
         case .silent: return .silent
         case .failed: return .failed
-        case .unknown: return .unknown
-        case let .ended(_, unknown): return unknown > 0 ? .unknown : unread ? .unread : nil
+        case .unknown: return unknownChecked ? (unread ? .unread : nil) : .unknown
+        case let .ended(_, unknown): return unknown > 0 && !unknownChecked ? .unknown : unread ? .unread : nil
         case .read: return unread ? .unread : nil
         case .frozen: return nil
         }

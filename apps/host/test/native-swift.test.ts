@@ -2718,6 +2718,85 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
     })
   })
+  it('shows the reason and the spoken navigation hint, and only credits markers from the current settlement', async () => {
+    const pending = {
+      status: 'interrupted',
+      runId: 'run-current',
+      runEnd: { reason: 'forced-stop', unknownResultCount: 2 },
+      board: { group: 'attention', reason: 'unknown', settle: 'run-current' },
+    }
+    const checked = { ...pending, board: { group: 'done', settle: 'run-current' } }
+    const failed = { status: 'idle', runOutcome: 'failed', runId: 'run-failed' }
+    const approval = { status: 'running', pendingQuestions: 2, board: { group: 'attention', reason: 'approval' } }
+    const question = { status: 'waiting-approval', pendingQuestions: 2 }
+    const bothDecisions = { approvals: [{ id: 'approve' }], questions: [{ id: 'ask' }] }
+    const results = await invoke({
+      operation: 'phoneProjection',
+      inboxStatusCases: [
+        { task: approval, detail: bothDecisions },
+        { task: question },
+        { task: { status: 'running' }, listedApproval: true },
+        { task: approval, offline: true },
+        { task: { ...failed, board: { group: 'attention', reason: 'failed', settle: 'run-failed' } } },
+        { task: { ...failed, board: { group: 'done', settle: 'run-failed' } } },
+        { task: { ...failed, board: { group: 'done' } } },
+        { task: pending },
+        { task: pending, offline: true },
+        { task: checked },
+        { task: { ...checked, board: { group: 'done', settle: 'run-before' } } },
+        { task: { ...checked, board: undefined } },
+        { task: { ...checked, board: { group: 'done' } } },
+        { task: { ...pending, ...failed, board: { group: 'attention', reason: 'failed', settle: 'run-failed' } } },
+        { task: { status: 'idle', board: { group: 'attention', reason: 'unknown' } } },
+        { task: { ...question, board: { group: 'attention', reason: 'question' } }, detail: bothDecisions },
+        { task: question, listedApproval: true, detail: bothDecisions },
+        { task: { ...checked, board: { group: 'done', reason: 'unknown', settle: 'run-current' } } },
+        { task: { ...pending, status: 'failed', runEnd: { reason: 'login-required', unknownResultCount: 2 } } },
+        { task: { ...pending, ...failed, board: { group: 'done', settle: 'run-failed' } } },
+      ],
+    })
+    const unknown = '已强制停止 · 这 2 条命令结果未知'
+    const waiting = { row: '2 条结果待核对 · 已强制停止', mark: 'unknown', detail: unknown + '，请核对', canCheckOnComputer: true }
+    const unconfirmed = {
+      row: '已强制停止 · 2 条结果未知',
+      hint: '',
+      tone: 'amber',
+      mark: 'unknown',
+      detail: unknown + '，请核对',
+      canCheckOnComputer: false,
+    }
+    expect(results).toMatchObject({
+      answers: [
+        { row: '等你审批', hint: '查看审批', approvalFirst: true },
+        { row: '2 个问题等你回答', hint: '查看提问' },
+        { row: '等你审批', hint: '查看审批' },
+        { row: '', hint: '', mark: '' },
+        { row: '上次运行失败', hint: '查看失败', tone: 'red' },
+        { row: '上次运行失败 · 已打开', hint: '', tone: 'muted' },
+        { row: '上次运行失败', hint: '' },
+        { ...waiting, hint: '查看记录' },
+        { ...waiting, hint: '' },
+        {
+          row: '已强制停止 · 2 条结果未知 · 已核对',
+          tone: 'muted',
+          hint: '',
+          mark: '',
+          detail: unknown + ' · 已核对',
+          canCheckOnComputer: false,
+        },
+        unconfirmed,
+        unconfirmed,
+        unconfirmed,
+        { row: '上次运行失败 · 2 条结果未知 · 已核对', tone: 'red', hint: '查看失败', mark: 'failed', canCheckOnComputer: false },
+        { row: '结果待核对', hint: '查看记录', detail: '结果未知，请核对', canCheckOnComputer: false },
+        { row: '2 个问题等你回答', hint: '查看提问', approvalFirst: false },
+        { row: '等你审批与回答', hint: '打开会话', approvalFirst: false },
+        unconfirmed,
+        { row: '2 条结果待核对 · 上次运行失败', hint: '查看记录', canCheckOnComputer: false },
+        { row: '上次运行失败 · 2 条结果未知 · 已核对', tone: 'muted', hint: '' },
+      ],
+    })
+  })
   it('lets quiet phone runs keep going without a decision, including on an older Host', async () => {
     const now = '2026-11-01T10:30:00Z'
     const lastEventAt = '2026-11-01T10:27:00Z'
@@ -7656,8 +7735,13 @@ S4 -->|是\n继续| End["保留\\n"]`
         { id: messageId, role: 'assistant' },
       ],
       questions: [
-        { id: 'question-unrelated', state: 'pending' },
-        { id: 'question-selected', state: 'pending' },
+        { id: 'question-unrelated', state: 'pending', prompt: '另一个问题' },
+        {
+          id: 'question-selected',
+          state: 'pending',
+          prompt: '窄屏的文件列表如何打开？\u202E',
+          questions: [{ label: '文件列表' }, { label: '文件栏' }],
+        },
       ],
     }
     const pr = {
@@ -7688,7 +7772,13 @@ S4 -->|是\n继续| End["保留\\n"]`
         ...detail,
         approvals: [
           { id: 'approval-unrelated', sessionId },
-          { id: 'approval-selected', sessionId },
+          {
+            id: 'approval-selected',
+            sessionId,
+            risk: 'R1',
+            arguments: '原始工具参数',
+            tool: { title: '修改文件栏', locations: ['src/Review.swift'] },
+          },
         ],
       },
       page: { posts: [post], before: postId, revision: 2 },
@@ -7753,6 +7843,18 @@ S4 -->|是\n继续| End["保留\\n"]`
         replyQuery: `/link/api/work/items/${itemId}/posts/${postId}/reply?messageId=%E5%9B%9E%E5%A4%8D%26offset%3D2&offset=16000`,
         routeRejected: true,
         shaRejected: true,
+      },
+      decisionPreview: {
+        question: '窄屏的文件列表如何打开？\\u{202E}',
+        questionCount: 2,
+        approval: '修改文件栏 src/Review.swift',
+        approvalScope: 'approve:standard',
+        answeredHidden: true,
+        oldRunHidden: true,
+        method: 'GET',
+        path: `/link/api/tasks/${sessionId}`,
+        requiresVisibleSession: true,
+        rejectsInvalidSession: true,
       },
       evidence: {
         deliveryRead: 'POST',

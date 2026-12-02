@@ -216,6 +216,29 @@ public struct PhoneWorkDecision: Equatable, Hashable, Sendable {
     public let id: String
 }
 
+public struct PhoneWorkDecisionPreview: Equatable, Sendable {
+    public let text: String?
+    public let questionCount: Int
+    public let approvalScope: String?
+
+    fileprivate init(record: NativeJSON, kind: PhoneWorkDecision.Kind) {
+        let summary: String?
+        switch kind {
+        case .question:
+            let questions = record["questions"].array
+            questionCount = questions.count
+            approvalScope = nil
+            let words = [record["prompt"].string, questions.first?["label"].string]
+            summary = words.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        case .approval:
+            questionCount = 0
+            approvalScope = record["advisory"].bool ? "run" : record["risk"].string == "R1" ? "approve:standard" : "approve:elevated"
+            summary = PhoneConversation.toolHeading(record["tool"], toolName: record["toolName"].string)
+        }
+        text = summary.map { PhoneConversation.visible(String($0.prefix(240))) }
+    }
+}
+
 /** The Host's source identity. A message-only source is historical and never earns a decision button. */
 public struct PhoneWorkSource: Equatable, Hashable, Sendable {
     public enum Anchor: Equatable, Hashable, Sendable {
@@ -257,6 +280,11 @@ public struct PhoneWorkSource: Equatable, Hashable, Sendable {
         case .approval:
             return detail["approvals"].array.first { $0["id"].string == decision.id && $0["sessionId"].string == sessionId }
         }
+    }
+
+    public func currentDecisionPreview(detail: NativeJSON, summary: NativeJSON) -> PhoneWorkDecisionPreview? {
+        guard let decision, let record = currentDecision(detail: detail, summary: summary) else { return nil }
+        return PhoneWorkDecisionPreview(record: record, kind: decision.kind)
     }
 }
 

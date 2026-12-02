@@ -55,6 +55,21 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
                 "codeDot": PhoneTabs.codeDot(snapshot, current: .settings), "agentsDot": PhoneTabs.agentsDot(snapshot, current: .settings)]
         }]
     }
+    if case let .array(cases) = value["inboxStatusCases"] {
+        return ["answers": cases.map { item -> [String: Any] in
+            let task = item["task"], frozen = item["offline"].bool, listedApproval = item["listedApproval"].bool
+            let status = PhoneSessions.rowStatus(task, frozen: frozen, listedApproval: listedApproval)
+            let line = PhoneSessions.inboxStatus(task, status: status, frozen: frozen, listedApproval: listedApproval)
+            let mark = PhoneSessions.mark(status, unread: false, unknownChecked: PhoneSessions.unknownResultsChecked(task))
+            return [
+                "row": line?.text ?? "", "hint": line?.accessibilityHint ?? "", "tone": line.map { String(describing: $0.tone) } ?? "",
+                "mark": mark.map { String(describing: $0) } ?? "",
+                "detail": PhoneConversation.runEnd(task, engine: "Codex")?.text ?? "",
+                "canCheckOnComputer": PhoneSessions.canCheckOnComputer(task),
+                "approvalFirst": PhoneSessions.presentsApprovalFirst(task, detail: item["detail"]),
+            ]
+        }]
+    }
     if case let .array(cases) = value["teamShelfCases"] {
         let answers = cases.map { item -> [String: Any] in
             var snapshot = item["snapshot"]

@@ -37,11 +37,11 @@ struct HelperCreateSheet: View {
                         HStack {
                             Label("已创建 · 列表暂未更新", systemImage: "checkmark").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                             Spacer()
-                            Button("刷新并打开") { openCreated() }.font(PhoneTheme.caption).disabled(saving || !model.connected)
+                            Button("刷新并打开") { openCreated() }.buttonStyle(PhoneActionStyle(.secondary)).disabled(saving || !model.connected)
                         }
                     }
                     if let outcome {
-                        WriteNotice(state: outcome, retry: { save() }, held: write, settled: {
+                        WriteNotice(state: outcome, held: write, settled: {
                             guard active else { return }
                             active = false; write = nil; self.outcome = nil; dismiss()
                         })
@@ -74,7 +74,9 @@ struct HelperCreateSheet: View {
             VStack(spacing: 0) {
                 ForEach(Array(candidates.ready.enumerated()), id: \.element.id) { index, candidate in
                     if index > 0 { Divider().padding(.leading, 68) }
-                    Button { choose(candidate.id) } label: { candidateRow(candidate) }.buttonStyle(.plain)
+                    Button { choose(candidate.id) } label: {
+                        PhoneNavigationLabel { candidateRow(candidate) }.padding(.trailing, 14)
+                    }.buttonStyle(.plain)
                 }
             }.background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
             if candidates.ready.isEmpty { Text("还没有可用的帮手").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
@@ -93,7 +95,6 @@ struct HelperCreateSheet: View {
                     Text(PhoneConversation.visible(candidate.name)).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
                     EngineTile(mark: candidate.mark, size: 14)
                     Spacer(minLength: 0)
-                    if candidate.reason == nil { Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(PhoneTheme.faint) }
                 }
                 if let line = candidate.reason ?? candidate.card["line"].string, !line.isEmpty {
                     Text(PhoneConversation.visible(line)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
@@ -112,7 +113,7 @@ struct HelperCreateSheet: View {
                 AgentFace(avatar: .parse(draft.avatar), size: 52)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(PhoneConversation.visible(selected?.name ?? draft.harnessId)).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
-                    Button("换一个") { choosing = true }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).disabled(locked)
+                    Button("换一个") { choosing = true }.buttonStyle(PhoneActionStyle(.quiet)).disabled(locked)
                 }
                 Spacer()
                 HelperAvatarPicker(avatar: $draft.avatar).disabled(locked)
@@ -189,11 +190,13 @@ enum HelperWords {
 struct HelperAvatarPicker: View {
     @Binding var avatar: NativeJSON
     var body: some View {
-        Menu("换头像") {
+        Menu {
             Menu("括号") { ForEach(Array(zip(PhoneAgentAvatar.brackets, ["圆括号", "花括号", "方括号", "尖括号"])), id: \.0) { key, name in Button(name) { set("bracket", key) } } }
             Menu("眼睛") { ForEach(Array(zip(PhoneAgentAvatar.eyeKinds, ["圆点", "弯弯", "椭圆", "困困"])), id: \.0) { key, name in Button(name) { set("eyes", key) } } }
             Menu("颜色") { ForEach(Array(zip(PhoneAgentAvatar.hues, ["墨", "石板", "松", "梅", "藤", "可可", "沙", "苔", "雾"])), id: \.0) { key, name in Button(name) { set("hue", key) } } }
-        }.font(PhoneTheme.caption).tint(PhoneTheme.muted)
+        } label: {
+            PhoneActionLabel("换头像", systemImage: "person.crop.circle", iconOnly: true).foregroundStyle(PhoneTheme.muted)
+        }
     }
     private func set(_ key: String, _ value: String) { var fields = avatar.object; fields[key] = .string(value); avatar = .object(fields) }
 }
@@ -307,10 +310,15 @@ struct HelperDefaultFields: View {
         else { Text(PhoneConversation.visible(text)) }
     }
     private func row<Value: View>(_ title: String, @ViewBuilder content: () -> Value) -> some View {
-        HStack(alignment: .top, spacing: 12) { Text(title).foregroundStyle(PhoneTheme.muted); Spacer(minLength: 8); content() }.font(PhoneTheme.row)
+        HStack(spacing: 12) { Text(title).foregroundStyle(PhoneTheme.muted); Spacer(minLength: 8); content() }.font(PhoneTheme.row)
     }
     private func value(_ text: String, warning: Bool = false) -> some View {
-        HStack(spacing: 5) { Text(PhoneConversation.visible(text)).lineLimit(2); Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)) }.foregroundStyle(warning ? PhoneTheme.amber : PhoneTheme.ink)
+        HStack(spacing: 5) {
+            Text(PhoneConversation.visible(text)).lineLimit(2)
+            Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
+        }
+        .foregroundStyle(warning ? PhoneTheme.amber : PhoneTheme.ink)
+        .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
     }
 }
 

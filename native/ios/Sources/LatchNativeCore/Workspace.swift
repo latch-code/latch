@@ -635,7 +635,12 @@ public actor NativeWorkspace {
             if response.status == 408 || response.status >= 500 { throw NativeReadFailure.failed }
             throw await responseFailure(response, lease: lease)
         }
-        return try NativeJSON.decode(response.body)
+        let value = try NativeJSON.decode(response.body)
+        if case let .decisionSource(id) = read {
+            guard value["summary"]["id"].string == id, value["sync"]["instanceId"].string == instance,
+                  value["sync"]["revision"].integer != nil else { throw NativeFailure.invalidRecord }
+        }
+        return value
     }
     public func resolveFile(sessionId: String, reference: String, rootId: String?, access: NativeFileAccess? = nil) async throws -> NativeJSON {
         try await resolveFiles(sessionId: sessionId, references: [reference], rootId: rootId, access: access)

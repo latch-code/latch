@@ -22,6 +22,10 @@ struct DiffTextView: UIViewRepresentable {
         view.textDragInteraction?.isEnabled = false
         if #available(iOS 18, *) { view.writingToolsBehavior = .none }
         view.adjustsFontForContentSizeCategory = false
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = "差异代码行"
+        view.accessibilityTraits = .adjustable
+        view.activateLine = { [weak coordinator = context.coordinator] index in coordinator?.activate(index) ?? false }
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
         view.addGestureRecognizer(tap)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -29,6 +33,7 @@ struct DiffTextView: UIViewRepresentable {
     }
     func updateUIView(_ view: DiffLinesView, context: Context) {
         context.coordinator.parent = self
+        view.canSelectLine = onTap != nil
         let tones = lines.enumerated().map { index, line -> DiffLinesView.Tone in
             if selection?.contains(line) == true { return .picked }
             switch line.kind { case .add: return .add; case .remove: return .remove; case .context: return .plain }
@@ -38,10 +43,6 @@ struct DiffTextView: UIViewRepresentable {
         view.key = key
         view.attributedText = Self.text(lines, noted: noted)
         view.tones = tones
-        view.accessibilityLabel = lines.map { line in
-            let number = line.number(on: line.side).map { "第 \($0) 行" } ?? ""
-            return number + (line.kind == .add ? " 新增 " : line.kind == .remove ? " 删除 " : " ") + PhoneConversation.visible(line.text)
-        }.joined(separator: "\n")
         view.setNeedsLayout()
         view.invalidateIntrinsicContentSize()
     }
@@ -78,8 +79,15 @@ struct DiffTextView: UIViewRepresentable {
         var parent: DiffTextView
         init(parent: DiffTextView) { self.parent = parent }
         @objc func tapped(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view as? DiffLinesView, let index = view.line(at: gesture.location(in: view)), parent.lines.indices.contains(index) else { return }
-            parent.onTap?(parent.lines[index])
+            guard let view = gesture.view as? DiffLinesView, let index = view.line(at: gesture.location(in: view)) else { return }
+            _ = activate(index)
+        }
+        func activate(_ index: Int) -> Bool {
+            guard let onTap = parent.onTap, parent.lines.indices.contains(index) else { return false }
+            let line = parent.lines[index]
+            guard line.number(on: line.side) != nil else { return false }
+            onTap(line)
+            return true
         }
     }
 }
@@ -88,8 +96,25 @@ struct DiffTextView: UIViewRepresentable {
 final class DiffLinesView: UITextView, @preconcurrency NSTextLayoutManagerDelegate {
     enum Tone: Equatable { case plain, add, remove, picked }
     struct Key: Equatable { let lines: [PhoneReviewLine]; let tones: [Tone]; let noted: Set<Int>; let dark: Bool }
-    var key: Key?
+    var key: Key? {
+        didSet {
+            if oldValue?.lines != key?.lines {
+                accessibilityLine = key?.tones.firstIndex(of: .picked) ?? 0
+            } else if oldValue?.tones != key?.tones, let tones = key?.tones,
+                      tones.indices.contains(accessibilityLine), tones[accessibilityLine] != .picked,
+                      let picked = tones.firstIndex(of: .picked) {
+                accessibilityLine = picked
+            }
+            updateAccessibilityLine()
+        }
+    }
     var tones: [Tone] = [] { didSet { relayout() } }
+    var canSelectLine = false { didSet { if canSelectLine != oldValue { updateAccessibilityLine() } } }
+    var activateLine: ((Int) -> Bool)?
+    private var accessibilityLine = 0
+    private lazy var selectAccessibilityLine = UIAccessibilityCustomAction(name: "选择当前行") { [weak self] _ in
+        self?.accessibilityActivate() ?? false
+    }
     /** Where each line starts, in UTF-16 units of the text. */
     private var starts: [Int] = []
     override init(frame: CGRect, textContainer: NSTextContainer?) {
@@ -129,7 +154,13 @@ final class DiffLinesView: UITextView, @preconcurrency NSTextLayoutManagerDelega
     func index(of location: NSTextLocation) -> Int? {
         guard let manager = textLayoutManager else { return nil }
         let offset = manager.offset(from: manager.documentRange.location, to: location)
-        return starts.lastIndex { $0 <= offset }
+        var first = 0, end = starts.count
+        while first < end {
+            let middle = first + (end - first) / 2
+            if starts[middle] <= offset { first = middle + 1 }
+            else { end = middle }
+        }
+        return first == 0 ? nil : first - 1
     }
     func textLayoutManager(_ manager: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation, in element: NSTextElement) -> NSTextLayoutFragment {
         let fragment = LineFragment(textElement: element, range: element.elementRange)
@@ -141,6 +172,45 @@ final class DiffLinesView: UITextView, @preconcurrency NSTextLayoutManagerDelega
         guard let manager = textLayoutManager,
               let fragment = manager.textLayoutFragment(for: CGPoint(x: 1, y: point.y - textContainerInset.top)) else { return nil }
         return index(of: fragment.rangeInElement.location)
+    }
+    /** Adjusting goes through logical lines even when TextKit wraps a long line into several rows. */
+    override func accessibilityIncrement() { moveAccessibilityLine(1) }
+    override func accessibilityDecrement() { moveAccessibilityLine(-1) }
+
+    private func moveAccessibilityLine(_ by: Int) {
+        guard let lines = key?.lines, lines.indices.contains(accessibilityLine + by) else { return }
+        accessibilityLine += by
+        updateAccessibilityLine()
+    }
+
+    private func updateAccessibilityLine() {
+        guard let key, key.lines.indices.contains(accessibilityLine) else {
+            accessibilityValue = nil
+            accessibilityCustomActions = nil
+            return
+        }
+        let line = key.lines[accessibilityLine]
+        let side: String
+        switch line.kind {
+        case .add: side = line.newLine.map { "新增，第 \($0) 行" } ?? "新增"
+        case .remove: side = line.oldLine.map { "删除，原第 \($0) 行" } ?? "删除"
+        case .context:
+            if let old = line.oldLine, let new = line.newLine, old != new { side = "未改动，原第 \(old) 行，现第 \(new) 行" }
+            else { side = (line.newLine ?? line.oldLine).map { "第 \($0) 行，未改动" } ?? "未改动" }
+        }
+        let shown = PhoneConversation.visible(line.text)
+        let selected = key.tones[accessibilityLine] == .picked ? "，已选中" : ""
+        let noted = key.noted.contains(accessibilityLine) ? "，有反馈" : ""
+        let canSelect = canSelectLine && line.number(on: line.side) != nil
+        let text = shown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "空行" : shown
+        accessibilityValue = "本段第 \(accessibilityLine + 1) 行，共 \(key.lines.count) 行。" + side + selected + noted + "。" + text
+        accessibilityHint = canSelect ? "上下轻扫切换代码行。双击选择当前行。" : "上下轻扫浏览代码行。"
+        accessibilityCustomActions = canSelect ? [selectAccessibilityLine] : nil
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard canSelectLine else { return false }
+        return activateLine?(accessibilityLine) ?? false
     }
 }
 

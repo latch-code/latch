@@ -48,8 +48,8 @@ struct SubagentGroupView: View {
                     }
                     Spacer(minLength: 4)
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityValue(open ? "已展开" : "已收起")
             if open {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
@@ -101,11 +101,11 @@ struct SubagentRowView: View {
                                     .foregroundStyle(row.waiting ? PhoneTheme.amber : row.status == "失败" ? PhoneTheme.red : PhoneTheme.muted).lineLimit(1)
                             }
                             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
-                        }.contentShape(Rectangle())
+                        }.frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                     if row.canStop {
                         Button("停止") { Task { await model.stopSubagent(row.id) } }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.mini).tint(PhoneTheme.ink)
+                            .buttonStyle(PhoneActionStyle(.secondary))
                             .accessibilityLabel("停止子 Agent " + row.title)
                     }
                 }
@@ -241,11 +241,9 @@ struct SubagentDetailSheet: View {
             Button {
                 nestedTarget = IdentifiableSubagent(id: id, message: step)
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
-                    Text(PhoneConversation.visible(step["subagent"]["title"].string ?? "子 Agent")).font(.system(size: 14, weight: .medium))
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(PhoneTheme.faint)
+                PhoneNavigationLabel {
+                    Label(PhoneConversation.visible(step["subagent"]["title"].string ?? "子 Agent"), systemImage: "person.2")
+                        .font(.subheadline.weight(.medium))
                 }
             }.buttonStyle(.plain)
         } else if step["role"].string == "tool" {
@@ -284,15 +282,15 @@ struct TurnActionBar: View {
             && !PhoneHandoffs.materials(turn).isEmpty
     }
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             if let text = actions.copy {
-                icon(copied ? "checkmark" : "doc.on.doc", label: "复制") {
+                icon(copied ? "checkmark" : "doc.on.doc", label: copied ? "已复制回复" : "复制回复") {
                     LocalClipboard.copy(text); copied = true
                     Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
                 }
             }
             if let retry = actions.retry {
-                icon("arrow.counterclockwise", label: "重试") { if retry.warning != nil { confirming = true } else { resend(retry) } }
+                icon("arrow.counterclockwise", label: "重试这一轮") { if retry.warning != nil { confirming = true } else { resend(retry) } }
                     .disabled(model.busy || !model.pending.isEmpty)
             }
             if let end = actions.forkFrom { icon("arrow.triangle.branch", label: "从这里分叉") { model.beginFork(turn: index, upTo: end) } }
@@ -307,8 +305,9 @@ struct TurnActionBar: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 13)).foregroundStyle(PhoneTheme.muted).frame(width: 32, height: 32).contentShape(Rectangle())
-                }.accessibilityLabel("更多")
+                    PhoneActionLabel("更多回复操作", systemImage: "ellipsis", iconOnly: true)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                }.buttonStyle(.plain)
             }
         }
         .confirmationDialog("重试", isPresented: $confirming, titleVisibility: .hidden) {
@@ -319,8 +318,9 @@ struct TurnActionBar: View {
     private func resend(_ retry: PhoneRetry) { Task { await model.send(text: retry.prompt) } }
     private func icon(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(PhoneTheme.muted).frame(width: 32, height: 32).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
+            PhoneActionLabel(label, systemImage: symbol, iconOnly: true)
+                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+        }.buttonStyle(.plain)
     }
 }
 
@@ -397,7 +397,8 @@ struct ClearingDrawer: View {
                 }
                 Spacer(minLength: 0)
                 if hostCleared == nil {
-                    Button("保留上下文") { model.toggleClearing(sessionId) }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                    Button("保留上下文") { model.toggleClearing(sessionId) }
+                        .buttonStyle(PhoneActionStyle(.secondary))
                 }
             }.padding(.horizontal, 16).accessibilityElement(children: .contain)
         }

@@ -196,12 +196,13 @@ struct NewSessionSheet: View {
                         Label(PhonePending.words(pending), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                         Spacer()
                         if pending.teamRound == nil {
-                            Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending); if model.pending.isEmpty { dismiss() } } else if await model.submit(pending), model.pending.isEmpty { dismiss() } } }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                            Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending); if model.pending.isEmpty { dismiss() } } else if await model.submit(pending), model.pending.isEmpty { dismiss() } } }
+                                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
                         }
                         if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
                             Button("放弃这次提交") {
                                 Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
-                            }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).disabled(model.busy)
+                            }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
                             InfoHint(text: PromptComposer.abandonStartHint)
                         }
                     }
@@ -226,7 +227,8 @@ struct NewSessionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(PhoneSlash.actionOf(prompt) == nil ? "开始" : "打开") { start() }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(PhoneTheme.accent).disabled(!canStart)
+                    Button(PhoneSlash.actionOf(prompt) == nil ? "开始" : "打开") { start() }
+                        .buttonStyle(PhoneActionStyle(.primary)).disabled(!canStart)
                 }
             }
         }
@@ -368,10 +370,10 @@ struct NewSessionSheet: View {
     }
     private func row<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
         HStack(spacing: 8) {
-            Text(label).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+            Text(label).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
             Spacer(minLength: 8)
-            value().font(.system(size: 15)).lineLimit(1)
-        }.padding(.horizontal, 16).frame(height: 50).contentShape(Rectangle())
+            value().font(.subheadline).lineLimit(2)
+        }.padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 50).contentShape(Rectangle())
     }
     private var updown: some View { Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.faint) }
     private var projectName: String {

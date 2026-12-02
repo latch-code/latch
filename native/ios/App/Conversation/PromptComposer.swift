@@ -17,6 +17,7 @@ struct PromptComposer: View {
     var person: Bool = false
     var agent: AgentFrame? = nil
     var newTopic: ((String) -> Void)? = nil
+    var openChanges: (() -> Bool)? = nil
     private var rawDraft: Binding<String> {
         let opening = drafts.opening, window = model.privateSnapshot.epoch, id = draftId
         func visible() -> Bool {
@@ -68,7 +69,7 @@ struct PromptComposer: View {
         if controls.contains(where: { $0.kind == .model }) || PhoneStart.usesServices(harness) && !PhoneStart.models(model.snapshot["catalog"]).isEmpty { value.actions.insert(.model) }
         if controls.contains(where: { $0.kind == .thinking }) { value.actions.insert(.think) } else { value.actionReasons[.think] = "这个模型没有思考档位" }
         if controls.contains(where: { $0.kind == .permission }) { value.actions.insert(.permissions) }
-        if value.projectId != nil, PhoneReview.readsTurns(model.snapshot) { value.actions.insert(.changes) }
+        if openChanges != nil, value.projectId != nil, PhoneReview.readsTurns(model.snapshot) { value.actions.insert(.changes) }
         return value
     }
     private var addressing: AgentFrame? {
@@ -149,14 +150,16 @@ struct PromptComposer: View {
                     Spacer()
                     // A new topic's start is retried on its own page or the list, never into this conversation.
                     if PhonePending.retried(pending, at: draftId.map { .session($0) } ?? .list) {
-                        Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending) } else { await model.submit(pending) } } }.font(PhoneTheme.caption).disabled(model.busy || !model.transportReady)
+                        Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending) } else { await model.submit(pending) } } }
+                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.transportReady)
                     }
                     if PhoneTeamControl(pending) != nil
                         || ((pending.teamRound != nil || PhoneQueueControl(pending) != nil) && draftId != nil && PhonePending.kind(pending) == .session(id: draftId!)) {
                         AbandonSessionWrite(pending: pending)
                     }
                     if PhonePending.prompt(pending) != nil, let draftId, PhonePending.kind(pending) == .session(id: draftId) {
-                        Button("放弃这次提交") { Task { await abandon(pending) } }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).disabled(model.busy)
+                        Button("放弃这次提交") { Task { await abandon(pending) } }
+                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
                         InfoHint(text: PromptComposer.abandonHint)
                     }
                 }.padding(.horizontal, 16)
@@ -332,26 +335,28 @@ struct PromptComposer: View {
     /** Stop remains the primary action only while there is nothing this phone can send to the next turn. */
     @ViewBuilder private var action: some View {
         if running && trimmed.isEmpty && (rejecting != nil || followUp == .none || heldBack != nil || (attachments.isEmpty && pasteID == nil)) { stopButton(quiet: drawerOpen) }
-        else if (memberRound != nil && !hasRoundMaterials) || (memberRound == nil && running && rejecting == nil && followUp != .none && PhoneSlash.actionOf(text) == nil) {
+        else if memberRound != nil || (running && rejecting == nil && followUp != .none && PhoneSlash.actionOf(text) == nil) {
             let round = memberRound, steer = followUp == .steer
             let label = round != nil ? "派给成员" : steer ? "立即发送" : "排队"
+            let symbol = round != nil ? "paperplane" : steer ? "arrow.up" : "text.badge.plus"
             Button { if let round { dispatch(round) } else { send() } } label: {
-                Text(label).font(.system(size: 14, weight: .semibold)).foregroundStyle(canSend ? Color.white : PhoneTheme.faint)
-                    .padding(.horizontal, 14).frame(height: 36).background(canSend ? PhoneTheme.accent : PhoneTheme.bubble, in: Capsule())
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(!canSend).accessibilityLabel(round != nil || steer ? label : "排队发送")
+                Label(label, systemImage: symbol)
+            }.buttonStyle(PhoneActionStyle(.primary)).disabled(!canSend).accessibilityLabel(round != nil || steer ? label : "排队发送")
                 .contextMenu {
                     if let alternate {
                         Button("立即发送", systemImage: "arrow.up") { send(as: alternate == .steer ? alternate : nil) }
                         Button("排到下一轮", systemImage: "text.badge.plus") { send(as: alternate == .queue ? alternate : nil) }
                     }
                 }
+        } else if rejecting != nil {
+            Button("拒绝并发送说明") { send() }
+                .buttonStyle(PhoneActionStyle(.secondary)).disabled(!canSend)
         } else {
             Button { send() } label: {
                 Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(canSend ? Color.white : PhoneTheme.faint)
                     .frame(width: 36, height: 36).background(canSend ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
                     .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(!canSend).accessibilityLabel(memberRound != nil ? "派给成员" : rejecting != nil ? "拒绝并发送说明" : "发送")
+            }.buttonStyle(.plain).disabled(!canSend).accessibilityLabel("发送消息")
         }
     }
     /** While a drawer waits on you, stop steps back without going away. */
@@ -364,12 +369,12 @@ struct PromptComposer: View {
             }
         } label: {
             Group {
-                if model.stoppingCurrent { ProgressView().controlSize(.small).tint(PhoneTheme.canvas) }
-                else { RoundedRectangle(cornerRadius: 2).fill(quiet ? PhoneTheme.muted : PhoneTheme.canvas).frame(width: 12, height: 12) }
+                if model.stoppingCurrent { ProgressView().controlSize(.small).tint(quiet ? PhoneTheme.ink2 : PhoneTheme.canvas) }
+                else { Image(systemName: "stop.fill").font(.subheadline.weight(.medium)).foregroundStyle(quiet ? PhoneTheme.ink2 : PhoneTheme.canvas) }
             }.frame(width: 36, height: 36).background(quiet ? PhoneTheme.bubble : PhoneTheme.ink, in: Circle())
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(context == nil || sending || model.stoppingCurrent || !model.transportReady)
-            .accessibilityLabel(model.stoppingCurrent ? "正在停止" : "停止")
+            .accessibilityLabel(model.stoppingCurrent ? "正在停止这一轮" : "停止这一轮")
     }
     private func dispatch(_ round: PhoneMemberMentions.Round) {
         guard let target = draftId, round == memberRound, round.reason == nil, canSend else { return }
@@ -481,7 +486,9 @@ struct PromptComposer: View {
                 prompt: argument.isEmpty ? PhoneForkDraft.prompt : argument, fork: draft)
         case .model, .think, .permissions:
             slashControl = SlashControlRequest(action: action, sessionId: id, query: argument, host: model.generation, content: model.privateSnapshot.epoch)
-        case .changes: model.openReview(id)
+        case .changes:
+            PhoneKeyboard.dismiss()
+            guard openChanges?() == true else { return }
         case .btw: return
         }
         text = ""; slash.clear()
@@ -513,8 +520,9 @@ struct PromptComposer: View {
         }
     }
     private func chip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content().font(.system(size: 13)).foregroundStyle(PhoneTheme.ink2).lineLimit(1).padding(.horizontal, 12).frame(height: 32)
+        content().font(.subheadline).foregroundStyle(PhoneTheme.ink2).lineLimit(1).padding(.horizontal, 12).frame(minHeight: 32)
             .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.line))
+            .frame(minHeight: 44).contentShape(Rectangle())
     }
 }
 

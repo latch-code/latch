@@ -30,19 +30,15 @@ struct PhoneSettingsView: View {
                             LabeledContent(row.name, value: PhoneComputers.stateWords(row.state, lastSeen: row.lastSeen))
                         }
                     }
-                    Button("添加电脑", action: addComputer)
+                    Button("添加电脑", systemImage: "plus", action: addComputer)
                 }
                 Section {
                     if model.snapshot["catalog"]["harnesses"].array.contains(where: { $0["presetId"].string != nil }) {
                         NavigationLink("Harness 账号", value: Destination.harnessAccounts)
                     }
                     Button { usage = .quota } label: {
-                        HStack {
-                            Text("额度与用量").foregroundStyle(PhoneTheme.ink)
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
-                        }
-                    }
+                        PhoneNavigationLabel { Text("额度与用量").foregroundStyle(PhoneTheme.ink) }
+                    }.buttonStyle(.plain)
                 }
                 Section("对话") {
                     Picker("运行中默认发送方式", selection: $followUpDefault) {
@@ -97,7 +93,7 @@ struct PhoneSettingsView: View {
                 }
                 Section("关于") {
                     LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                    Button(copied ? "已复制" : "复制诊断信息") {
+                    Button(copied ? "已复制" : "复制诊断信息", systemImage: copied ? "checkmark" : "doc.on.doc") {
                         UIPasteboard.general.setItems([["public.utf8-plain-text": model.diagnostics()]],
                             options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
                         copied = true
