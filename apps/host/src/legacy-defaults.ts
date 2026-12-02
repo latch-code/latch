@@ -37,6 +37,7 @@ export async function legacyDefaultPaths(
           dataDir,
           root,
           canonicalRoot: await canonicalPath(root),
+          readOnly: true,
           clock: Date.now,
           now: Date.now,
           log() {},

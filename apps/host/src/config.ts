@@ -25,6 +25,7 @@ import {
 import { AppError } from '@latch-code/sdk'
 import { setKnownSecrets, syncDirectory } from '@latch-code/core/node-kit'
 import { excludeFromBackup } from './backup.ts'
+import { VOLUME_ID } from './volume-identity.ts'
 
 export interface ProviderRecord {
   id: string
@@ -400,7 +401,12 @@ const agentSchema = z.object({
   accountDirectory: accountDirectorySchema.optional(),
   sharedSessions: z.strictObject({ home: accountDirectorySchema, sqliteHome: accountDirectorySchema.optional() }).optional(),
   accountHome: z
-    .strictObject({ root: z.string().regex(/^\d+:\d+$/u), helpers: z.string().regex(/^\d+:\d+$/u), home: z.string().regex(/^\d+:\d+$/u) })
+    .strictObject({
+      root: z.string().regex(/^\d+:\d+$/u),
+      helpers: z.string().regex(/^\d+:\d+$/u),
+      home: z.string().regex(/^\d+:\d+$/u),
+      vol: z.string().regex(VOLUME_ID).optional(),
+    })
     .optional(),
   command: z.string().trim().min(1, '命令不能为空').max(1024, '命令过长').refine(noControl, '命令不能包含控制字符'),
   args: z

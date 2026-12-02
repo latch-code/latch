@@ -358,6 +358,8 @@ export interface AccountHomeIds {
   root: string
   helpers: string
   home: string
+  /** Persistent volume identifier (macOS APFS/HFS+ VolumeUUID) so `st_dev` changes across reboots stay verifiable. */
+  vol?: string
 }
 
 /**

@@ -7,6 +7,16 @@ import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 import { codeOf } from './http-util.ts'
 import { canonicalPath, pathKey } from './paths.ts'
+import {
+  VOLUME_ID,
+  sameLiveDirectory,
+  samePersistedDirectory,
+  samePersistedHome,
+  samePersistedRootAndParent,
+  volumeIdentityOf,
+  type VolumeLookup,
+  type VolumeLookupOptions,
+} from './volume-identity.ts'
 
 /**
  * Folders of their own for Agent sessions outside a saved project, while the Host uses its default start directory:
@@ -32,7 +42,12 @@ export function homeBelongsTo(home: string, owner: string): boolean {
   return HELPER_HOME_NAME.test(home) && (home === plain || (home.startsWith(plain) && /^-[0-9a-f]{8}$/u.test(home.slice(plain.length))))
 }
 const TAG = /^[0-9a-f]{8}$/u
-const directoryIdentitySchema = z.strictObject({ dev: z.string().regex(/^\d+$/u), ino: z.string().regex(/^\d+$/u) })
+const directoryIdentitySchema = z.strictObject({
+  dev: z.string().regex(/^\d+$/u),
+  ino: z.string().regex(/^\d+$/u),
+  /** Persistent volume identifier (macOS APFS/HFS+ VolumeUUID) so `st_dev` changes across reboots stay verifiable. */
+  vol: z.string().regex(VOLUME_ID).optional(),
+})
 const rootHashSchema = z.string().regex(/^[a-f0-9]{64}$/u)
 const absolutePath = z.string().refine(path => isAbsolute(path) && join(path) === path)
 /** The earlier layout's record: one home per owner, under the start directory `rootHash` names, at the plain name. */
@@ -81,7 +96,7 @@ async function syncVerifiedDirectory(path: string, identity: Identity): Promise<
   const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
   try {
     const info = await handle.stat({ bigint: true })
-    if (!sameDirectory(identity, { dev: String(info.dev), ino: String(info.ino) })) throw helperUnavailable()
+    if (!sameLiveDirectory(identity, { dev: String(info.dev), ino: String(info.ino) })) throw helperUnavailable()
     await handle.sync()
   } finally {
     await handle.close()
@@ -107,8 +122,6 @@ async function entryState(path: string): Promise<'absent' | 'present' | 'error'>
     return codeOf(error) === 'ENOENT' ? 'absent' : 'error'
   }
 }
-
-const sameDirectory = (left: Identity, right: Identity) => left.dev === right.dev && left.ino === right.ino
 
 /** A directory (not a link) of this user that only this user can open. */
 const privateDirectoryOf = (info: { isDirectory(): boolean; isSymbolicLink(): boolean; mode: bigint; uid: bigint }) =>
@@ -182,7 +195,7 @@ async function makePrivateDirectory(path: string): Promise<Identity> {
   try {
     const opened = await handle.stat({ bigint: true })
     const identity = { dev: String(opened.dev), ino: String(opened.ino) }
-    const atPath = async () => sameDirectory(identity, await directoryIdentity(path).catch(() => ({ dev: '-', ino: '-' })))
+    const atPath = async () => sameLiveDirectory(identity, await directoryIdentity(path).catch(() => ({ dev: '-', ino: '-' })))
     if (!opened.isDirectory() || (process.getuid !== undefined && opened.uid !== BigInt(process.getuid())) || !(await atPath()))
       throw helperUnavailable()
     if ((await readdir(path).catch(() => ['?'])).length || !(await atPath())) throw helperUnavailable()
@@ -314,6 +327,12 @@ export interface SessionFolderOptions {
   now: () => number
   /** Tests: the four hex characters; default random. */
   suffix?: () => string
+  /** Read-only probe: never rewrites the record file during `start()`. */
+  readOnly?: true
+  /** Tests: platform override for persistent volume verification. */
+  platform?: NodeJS.Platform
+  /** Tests: persistent volume lookup override; defaults to macOS VolumeUUID resolution. */
+  volumeOf?: VolumeLookup
   log: (text: string) => void
 }
 
@@ -339,6 +358,21 @@ export class SessionFolders {
    */
   private rootIdentity?: Identity
   private writes = Promise.resolve()
+
+  private get platform(): NodeJS.Platform {
+    return this.options.platform ?? process.platform
+  }
+
+  private volumeOf(path: string, dev: string, options?: VolumeLookupOptions): Promise<string | undefined> {
+    if (this.options.volumeOf) return this.options.volumeOf(path, dev, options)
+    if (this.platform !== 'darwin') return Promise.resolve(undefined)
+    return volumeIdentityOf(path, dev, options)
+  }
+
+  private async withVolume(path: string, identity: Identity, options?: VolumeLookupOptions): Promise<Identity> {
+    const vol = await this.volumeOf(path, identity.dev, options)
+    return vol ? { dev: identity.dev, ino: identity.ino, vol } : { dev: identity.dev, ino: identity.ino }
+  }
 
   private get helperParentName(): string {
     return this.options.managedGeneral ? 'agent-homes' : 'helpers'
@@ -435,7 +469,79 @@ export class SessionFolders {
       } catch {
         throw new AppError(500, 'config-corrupt', '会话文件夹的请求记录无法读取，原文件已保留。')
       }
+      if (!this.options.readOnly) await this.reconcileHomes().catch(() => {})
     })())
+  }
+
+  /**
+   * Upgrades legacy homes (recorded without `vol`) and refreshes shifted macOS `st_dev` values under the current start
+   * directory once every directory, mode, owner, canonical path, inode and VolumeUUID has been verified on disk.
+   */
+  private async reconcileHomes(): Promise<void> {
+    const current = this.homes.get(this.rootHash)
+    if (!current?.size) return
+    if (!(await this.rootPinned()) || !(await this.helperParent())) return
+    const liveRoot = await rootIdentityOf(this.options.root).catch(() => undefined)
+    const parentPath = join(this.options.root, this.helperParentName)
+    const liveParent = await directoryIdentity(parentPath).catch(() => undefined)
+    if (!liveRoot || !liveParent) return
+    let changed = false
+    const updated = new Map(current)
+    for (const [owner, saved] of current) {
+      const needsRefresh =
+        saved.root.vol === undefined
+        || saved.parent.vol === undefined
+        || saved.directory.vol === undefined
+        || saved.root.dev !== liveRoot.dev
+        || saved.parent.dev !== liveParent.dev
+        || saved.directory.dev !== liveParent.dev
+      if (!needsRefresh) continue
+      const directory = saved.name ?? owner
+      const path = join(parentPath, directory)
+      const info = await lstat(path, { bigint: true }).catch(() => undefined)
+      if (!info || !privateDirectoryOf(info)) continue
+      if ((await canonicalPath(path).catch(() => undefined)) !== join(this.options.canonicalRoot, this.helperParentName, directory))
+        continue
+      const fresh = saved.root.dev !== liveRoot.dev || saved.parent.dev !== liveParent.dev || saved.directory.dev !== String(info.dev)
+      const [rootId, parentId, dirId] = await Promise.all([
+        this.withVolume(this.options.root, liveRoot, { fresh, followSymlink: true }),
+        this.withVolume(parentPath, liveParent, { fresh }),
+        this.withVolume(path, { dev: String(info.dev), ino: String(info.ino) }, { fresh }),
+      ])
+      if (
+        !samePersistedHome(saved, { root: rootId, parent: parentId, directory: dirId }, { platform: this.platform, allowLegacyShift: true })
+      )
+        continue
+      // Only rewrite when we actually have a persistent volume ID to pin or updated a shifted `dev` on a verified volume.
+      if (rootId.vol === undefined && parentId.vol === undefined && dirId.vol === undefined) continue
+      if (
+        sameLiveDirectory(saved.root, rootId)
+        && sameLiveDirectory(saved.parent, parentId)
+        && sameLiveDirectory(saved.directory, dirId)
+        && saved.root.vol === rootId.vol
+        && saved.parent.vol === parentId.vol
+        && saved.directory.vol === dirId.vol
+      )
+        continue
+      updated.set(owner, {
+        root: rootId,
+        parent: parentId,
+        directory: dirId,
+        ...(saved.name ? { name: saved.name } : {}),
+      })
+      changed = true
+    }
+    if (!changed) return
+    const next = new Map([...this.homes].map(([hash, owners]) => [hash, new Map(owners)]))
+    next.set(this.rootHash, updated)
+    this.homes = next
+    if (this.options.dataDir) {
+      const write = this.writes.then(async () => {
+        await writeFileAtomic(join(this.options.dataDir!, this.recordFile), this.recordText(this.recorded, this.homes))
+      })
+      this.writes = write.catch(() => {})
+      await write
+    }
   }
 
   /** A fresh or already upgraded Host has no need to open the Standard snapshot for this step. */
@@ -498,10 +604,14 @@ export class SessionFolders {
       const parentPath = join(root, this.helperParentName)
       const parentState = await entryState(parentPath)
       if (parentState === 'error') throw helperUnavailable()
-      const rootId = await directoryIdentity(root)
+      const rootId = await this.withVolume(root, await directoryIdentity(root), { fresh: true })
       const sourceAbsent = 'absent' in source
       await beforeMove(!sourceAbsent)
-      const parent = parentState === 'absent' ? await makePrivateDirectory(parentPath) : await directoryIdentity(parentPath)
+      const parent = await this.withVolume(
+        parentPath,
+        parentState === 'absent' ? await makePrivateDirectory(parentPath) : await directoryIdentity(parentPath),
+        { fresh: true },
+      )
       if (!(await this.helperParent())) throw helperUnavailable()
       const plain = await entryState(join(parentPath, 'general'))
       if (plain === 'error') throw helperUnavailable()
@@ -512,7 +622,13 @@ export class SessionFolders {
         const current = await locate(source, [source.path])
         if (typeof current === 'string' || !('absent' in current) || current.root !== source.root) throw helperUnavailable()
       }
-      const directory = sourceAbsent ? await makePrivateDirectory(target) : source.identity.directory
+      const directory = sourceAbsent
+        ? await this.withVolume(target, await makePrivateDirectory(target), { fresh: true })
+        : {
+            dev: source.identity.directory.dev,
+            ino: source.identity.directory.ino,
+            ...((source.identity.directory.vol ?? parent.vol) ? { vol: source.identity.directory.vol ?? parent.vol } : {}),
+          }
       this.generalMove = {
         sourceRoot: source.root,
         source: source.identity,
@@ -525,23 +641,37 @@ export class SessionFolders {
     }
 
     const plan = this.generalMove
-    const old = legacy.find(home => home.name === plan.sourceName && sameDirectory(home.identity.directory, plan.source.directory))
+    const old = legacy.find(
+      home =>
+        home.name === plan.sourceName && samePersistedHome(home.identity, plan.source, { platform: this.platform, allowLegacyShift: true }),
+    )
     const root = await realpath(this.options.root)
     const parent = join(root, this.helperParentName)
     const target = join(parent, plan.target.name)
-    const stillAtTarget = async () => {
+    const rawRootNow = await directoryIdentity(root)
+    const rawParentNow = await directoryIdentity(parent)
+    const freshTarget = rawRootNow.dev !== plan.target.root.dev || rawParentNow.dev !== plan.target.parent.dev
+    const [rootNow, parentNow] = await Promise.all([
+      this.withVolume(root, rawRootNow, { fresh: freshTarget }),
+      this.withVolume(parent, rawParentNow, { fresh: freshTarget }),
+    ])
+    const stillAtTarget = async (): Promise<Identity | undefined> => {
       const info = await lstat(target, { bigint: true }).catch(() => undefined)
-      return (
-        info !== undefined
-        && privateDirectoryOf(info)
-        && sameDirectory(plan.target.directory, { dev: String(info.dev), ino: String(info.ino) })
+      if (info === undefined || !privateDirectoryOf(info)) return undefined
+      const raw: Identity = { dev: String(info.dev), ino: String(info.ino) }
+      const targetNow = await this.withVolume(target, raw, { fresh: raw.dev !== plan.target.directory.dev })
+      return samePersistedHome(
+        plan.target,
+        { root: rootNow, parent: parentNow, directory: targetNow },
+        { platform: this.platform, allowLegacyShift: true },
       )
+        ? targetNow
+        : undefined
     }
     if (
       !(await this.rootPinned())
       || !(await this.helperParent())
-      || !sameDirectory(plan.target.root, await directoryIdentity(root))
-      || !sameDirectory(plan.target.parent, await directoryIdentity(parent))
+      || !samePersistedRootAndParent(plan.target, { root: rootNow, parent: parentNow }, { platform: this.platform, allowLegacyShift: true })
     )
       throw helperUnavailable()
     if (plan.sourceAbsent) {
@@ -554,17 +684,37 @@ export class SessionFolders {
       if (typeof source === 'string' || source.root !== plan.sourceRoot) throw helperUnavailable()
       await moveDirectory(source, {
         root,
-        rootId: `${plan.target.root.dev}:${plan.target.root.ino}`,
-        parentId: `${plan.target.parent.dev}:${plan.target.parent.ino}`,
+        rootId: `${rootNow.dev}:${rootNow.ino}`,
+        parentId: `${parentNow.dev}:${parentNow.ino}`,
         name: plan.target.name,
       })
     }
-    if (!(await stillAtTarget())) throw helperUnavailable()
-    if (!plan.sourceAbsent) await syncVerifiedDirectory(join(plan.sourceRoot, 'helpers'), plan.source.parent)
-    await syncVerifiedDirectory(parent, plan.target.parent)
-    await syncVerifiedDirectory(root, plan.target.root)
+    const targetNow = await stillAtTarget()
+    if (!targetNow) throw helperUnavailable()
+    if (!plan.sourceAbsent) {
+      const sourceHelpers = join(plan.sourceRoot, 'helpers')
+      const rawSourceRoot = await directoryIdentity(plan.sourceRoot)
+      const rawSourceParent = await directoryIdentity(sourceHelpers)
+      const freshSource = rawSourceRoot.dev !== plan.source.root.dev || rawSourceParent.dev !== plan.source.parent.dev
+      const [sourceRootNow, sourceParentNow] = await Promise.all([
+        this.withVolume(plan.sourceRoot, rawSourceRoot, { fresh: freshSource }),
+        this.withVolume(sourceHelpers, rawSourceParent, { fresh: freshSource }),
+      ])
+      if (
+        !samePersistedRootAndParent(
+          plan.source,
+          { root: sourceRootNow, parent: sourceParentNow },
+          { platform: this.platform, allowLegacyShift: true },
+        )
+      )
+        throw helperUnavailable()
+      await syncVerifiedDirectory(sourceHelpers, sourceParentNow)
+    }
+    await syncVerifiedDirectory(parent, parentNow)
+    await syncVerifiedDirectory(root, rootNow)
     for (const from of plan.spellings) await moveSessions(`helpers/${plan.sourceName}`, from, target)
-    const homes = new Map(this.homes).set(this.rootHash, new Map([['general', plan.target]]))
+    const committed: HelperIdentity = { root: rootNow, parent: parentNow, directory: targetNow, name: plan.target.name }
+    const homes = new Map(this.homes).set(this.rootHash, new Map([['general', committed]]))
     this.generalMove = undefined
     await writeFileAtomic(join(this.options.dataDir, this.recordFile), this.recordText(this.recorded, homes))
     this.homes = homes
@@ -600,7 +750,7 @@ export class SessionFolders {
       if (!info?.isDirectory() || (info.mode & 0o022n) !== 0n || (process.getuid && info.uid !== BigInt(process.getuid()))) return false
     }
     const current = await rootIdentityOf(this.options.root).catch(() => undefined)
-    return current !== undefined && sameDirectory(this.rootIdentity, current)
+    return current !== undefined && sameLiveDirectory(this.rootIdentity, current)
   }
 
   /**
@@ -611,17 +761,41 @@ export class SessionFolders {
    * holds when none of the homes this data directory recorded under this start directory is there any more (another
    * Host deleted and made `helpers` again): nothing of this Host's can have been swapped in, and each home is new.
    */
-  private knownParents(): Identity[] {
-    const parents = [...(this.homes.get(this.rootHash)?.values() ?? []), ...this.unrecordedHelpers.values()].map(home => home.parent)
-    return this.madeParent ? [...parents, this.madeParent] : parents
+  private knownParents(): Array<{ root?: Identity; parent: Identity }> {
+    const parents: Array<{ root?: Identity; parent: Identity }> = [
+      ...[...(this.homes.get(this.rootHash)?.values() ?? []), ...this.unrecordedHelpers.values()].map(home => ({
+        root: home.root,
+        parent: home.parent,
+      })),
+    ]
+    return this.madeParent ? [...parents, { parent: this.madeParent }] : parents
   }
 
   private async parentUsable(): Promise<boolean> {
     if (!(await this.helperParent())) return false
     const known = this.knownParents()
     if (!known.length) return true
-    const current = await directoryIdentity(join(this.options.root, this.helperParentName)).catch(() => undefined)
-    if (current !== undefined && known.some(parent => sameDirectory(parent, current))) return true
+    const parentPath = join(this.options.root, this.helperParentName)
+    const rawParent = await directoryIdentity(parentPath).catch(() => undefined)
+    if (rawParent !== undefined) {
+      const needsVolume = known.some(({ parent }) => parent.vol !== undefined || parent.dev !== rawParent.dev)
+      const fresh = known.some(({ parent }) => parent.dev !== rawParent.dev)
+      const currentParent = needsVolume ? await this.withVolume(parentPath, rawParent, { fresh }) : rawParent
+      const rawRoot = needsVolume ? await rootIdentityOf(this.options.root).catch(() => undefined) : undefined
+      const currentRoot = rawRoot ? await this.withVolume(this.options.root, rawRoot, { fresh, followSymlink: true }) : undefined
+      if (
+        known.some(({ root, parent }) =>
+          root && currentRoot
+            ? samePersistedRootAndParent(
+                { root, parent },
+                { root: currentRoot, parent: currentParent },
+                { platform: this.platform, allowLegacyShift: true },
+              )
+            : samePersistedDirectory(parent, currentParent),
+        )
+      )
+        return true
+    }
     if (this.unrecordedHelpers.size) return false
     for (const name of this.currentHomes().values())
       if ((await entryState(join(this.options.root, this.helperParentName, name))) !== 'absent') return false
@@ -761,12 +935,17 @@ export class SessionFolders {
       if (!(await this.helperParent())) throw helperUnavailable()
       await guard(folder.path)
       const made = await makePrivateDirectory(folder.path)
-      if (!sameDirectory(parentIdentity, await directoryIdentity(parent))) throw helperUnavailable()
+      if (!sameLiveDirectory(parentIdentity, await directoryIdentity(parent))) throw helperUnavailable()
+      const [rootWithVol, parentWithVol, dirWithVol] = await Promise.all([
+        this.withVolume(root, await rootIdentityOf(root), { followSymlink: true }),
+        this.withVolume(parent, parentIdentity),
+        this.withVolume(folder.path, made),
+      ])
       this.unrecordedHelpers.set(owner, {
         rootHash: sha256Hex(canonicalRoot),
-        root: await rootIdentityOf(root),
-        parent: parentIdentity,
-        directory: made,
+        root: rootWithVol,
+        parent: parentWithVol,
+        directory: dirWithVol,
         ...(directory === owner ? {} : { name: directory }),
       })
     }
@@ -805,24 +984,43 @@ export class SessionFolders {
 
   /** Whether `path` is, now, the home this allocator recorded under the current start directory, by its directory name. */
   private async verifyHelper(path: string): Promise<boolean> {
+    try {
+      await this.start()
+    } catch {
+      return false
+    }
     const directory = basename(path)
     if (!HELPER_DIRECTORY.test(directory)) return false
     const owner = [...this.currentHomes()].find(([, name]) => name === directory)?.[0]
     const saved = owner === undefined ? undefined : this.savedHelper(owner)
     if (!saved || saved.rootHash !== this.rootHash) return false
     try {
-      const info = await lstat(path)
-      return (
-        info.isDirectory()
-        && !info.isSymbolicLink()
-        && !(info.mode & 0o077)
-        && (process.getuid === undefined || info.uid === process.getuid())
-        && (await this.rootPinned())
-        && sameDirectory(saved.root, await rootIdentityOf(this.options.root))
-        && sameDirectory(saved.parent, await directoryIdentity(join(this.options.root, this.helperParentName)))
-        && sameDirectory(saved.directory, await directoryIdentity(path))
-        && (await this.helperParent())
-        && (await canonicalPath(path)) === join(this.options.canonicalRoot, this.helperParentName, directory)
+      const info = await lstat(path, { bigint: true })
+      if (
+        !privateDirectoryOf(info)
+        || !(await this.rootPinned())
+        || !(await this.helperParent())
+        || (await canonicalPath(path)) !== join(this.options.canonicalRoot, this.helperParentName, directory)
+      )
+        return false
+      const parentPath = join(this.options.root, this.helperParentName)
+      const rawRoot = await rootIdentityOf(this.options.root)
+      const rawParent = await directoryIdentity(parentPath)
+      const rawDir: Identity = { dev: String(info.dev), ino: String(info.ino) }
+      if (saved.root.ino !== rawRoot.ino || saved.parent.ino !== rawParent.ino || saved.directory.ino !== rawDir.ino) return false
+      const devShifted = saved.root.dev !== rawRoot.dev || saved.parent.dev !== rawParent.dev || saved.directory.dev !== rawDir.dev
+      const needsVolume = devShifted || saved.root.vol !== undefined || saved.parent.vol !== undefined || saved.directory.vol !== undefined
+      const [currentRoot, currentParent, currentDir] = needsVolume
+        ? await Promise.all([
+            this.withVolume(this.options.root, rawRoot, { fresh: devShifted, followSymlink: true }),
+            this.withVolume(parentPath, rawParent, { fresh: devShifted }),
+            this.withVolume(path, rawDir, { fresh: devShifted }),
+          ])
+        : [rawRoot, rawParent, rawDir]
+      return samePersistedHome(
+        saved,
+        { root: currentRoot, parent: currentParent, directory: currentDir },
+        { platform: this.platform, allowLegacyShift: true },
       )
     } catch {
       return false
@@ -869,20 +1067,49 @@ export class SessionFolders {
       if (root === undefined) continue
       try {
         const rootInfo = await lstat(root, { bigint: true })
-        if (!rootInfo.isDirectory() || !sameDirectory(home.identity.root, { dev: String(rootInfo.dev), ino: String(rootInfo.ino) }))
-          return 'unverified'
+        if (!rootInfo.isDirectory() || String(rootInfo.ino) !== home.identity.root.ino) return 'unverified'
+        const rawRoot: Identity = { dev: String(rootInfo.dev), ino: String(rootInfo.ino) }
+        const rootNeedsVol = home.identity.root.vol !== undefined || home.identity.root.dev !== rawRoot.dev
+        const currentRoot = rootNeedsVol ? await this.withVolume(root, rawRoot, { fresh: home.identity.root.dev !== rawRoot.dev }) : rawRoot
         const parentPath = join(root, this.helperParentName),
           path = join(parentPath, home.name)
         const parentState = await entryState(parentPath)
-        if (parentState === 'absent') return { ...home, root, path, absent: true }
+        if (parentState === 'absent') {
+          if (!samePersistedDirectory(home.identity.root, currentRoot)) return 'unverified'
+          return { ...home, root, path, absent: true }
+        }
         const parent = await lstat(parentPath, { bigint: true })
-        if (!privateDirectoryOf(parent) || !sameDirectory(home.identity.parent, { dev: String(parent.dev), ino: String(parent.ino) }))
-          return 'unverified'
+        if (!privateDirectoryOf(parent) || String(parent.ino) !== home.identity.parent.ino) return 'unverified'
+        const rawParent: Identity = { dev: String(parent.dev), ino: String(parent.ino) }
+        const parentNeedsVol = home.identity.parent.vol !== undefined || home.identity.parent.dev !== rawParent.dev || rootNeedsVol
+        const currentParent = parentNeedsVol
+          ? await this.withVolume(parentPath, rawParent, { fresh: home.identity.parent.dev !== rawParent.dev })
+          : rawParent
         const entry = await entryState(path)
-        if (entry === 'absent') return { ...home, root, path, absent: true }
+        if (entry === 'absent') {
+          if (
+            !samePersistedRootAndParent(
+              home.identity,
+              { root: currentRoot, parent: currentParent },
+              { platform: this.platform, allowLegacyShift: true },
+            )
+          )
+            return 'unverified'
+          return { ...home, root, path, absent: true }
+        }
         if (entry === 'error') return 'unverified'
         const info = await lstat(path, { bigint: true })
-        if (!privateDirectoryOf(info) || !sameDirectory(home.identity.directory, { dev: String(info.dev), ino: String(info.ino) }))
+        if (!privateDirectoryOf(info) || String(info.ino) !== home.identity.directory.ino) return 'unverified'
+        const rawDir: Identity = { dev: String(info.dev), ino: String(info.ino) }
+        const dirNeedsVol = home.identity.directory.vol !== undefined || home.identity.directory.dev !== rawDir.dev || parentNeedsVol
+        const currentDir = dirNeedsVol ? await this.withVolume(path, rawDir, { fresh: home.identity.directory.dev !== rawDir.dev }) : rawDir
+        if (
+          !samePersistedHome(
+            home.identity,
+            { root: currentRoot, parent: currentParent, directory: currentDir },
+            { platform: this.platform, allowLegacyShift: true },
+          )
+        )
           return 'unverified'
         if ((await canonicalPath(path)) !== join(canonicalRoot, this.helperParentName, home.name)) return 'unverified'
         return {
@@ -920,14 +1147,22 @@ export class SessionFolders {
   private async authoringIdentity(
     name: string,
     location: Pick<SessionFolderOptions, 'root' | 'canonicalRoot'> = this.options,
-  ): Promise<{ path: string; hash: string }> {
+  ): Promise<{ path: string; hash: string; legacyHash: string }> {
     const root = await realpath(location.root)
     if ((await canonicalPath(root)) !== location.canonicalRoot) throw unavailable()
     const path = join(root, name)
     const directory = await lstat(path, { bigint: true })
     if (!privateDirectoryOf(directory) || (await realpath(path)) !== path) throw unavailable()
     const parent = await rootIdentityOf(root)
-    return { path, hash: sha256Hex([location.canonicalRoot, parent.dev, parent.ino, directory.dev, directory.ino].join(':')) }
+    const dirDev = String(directory.dev)
+    if (parent.dev !== dirDev) throw unavailable()
+    const legacyHash = sha256Hex([location.canonicalRoot, parent.dev, parent.ino, dirDev, directory.ino].join(':'))
+    const [parentVol, dirVol] = await Promise.all([this.volumeOf(root, parent.dev), this.volumeOf(path, dirDev)])
+    const hash =
+      parentVol && dirVol && parentVol === dirVol
+        ? sha256Hex([location.canonicalRoot, `vol:${parentVol}`, parent.ino, `vol:${dirVol}`, directory.ino].join(':'))
+        : legacyHash
+    return { path, hash, legacyHash }
   }
 
   /** The exact private directory allocated for this creator start, independent of paths a Driver reports. */
@@ -937,7 +1172,7 @@ export class SessionFolders {
     const location = record && this.ordinaryRoot(record.rootHash)
     const current =
       record?.authoringIdentity && location ? await this.authoringIdentity(record.name, location).catch(() => undefined) : undefined
-    if (!current || current.hash !== record?.authoringIdentity)
+    if (!current || (current.hash !== record?.authoringIdentity && current.legacyHash !== record?.authoringIdentity))
       throw new AppError(409, 'app-draft-missing', '这个创作会话原来的专用文件夹已变化，请检查本机文件。')
     return current.path
   }

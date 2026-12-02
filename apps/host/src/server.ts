@@ -2351,9 +2351,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ),
           }),
         )
-      } catch {
+      } catch (error) {
         generalMigrationBlocked = true
-        log('通用的工作文件夹迁移尚未完成，原记录已保留。')
+        const code = error instanceof AppError ? error.code : undefined
+        log(code ? `通用的工作文件夹迁移尚未完成，原记录已保留（${code}）。` : '通用的工作文件夹迁移尚未完成，原记录已保留。')
       }
     }
 
@@ -9058,7 +9059,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!home || !directory || !helper) return undefined
       // The account is gone either way. Its directory goes only on record: without the audit line, or when it cannot be
       // removed, it stays, private as any retired one.
-      return seq === undefined ? 'kept' : removeAccountHome(helper, directory, home)
+      return seq === undefined ? 'kept' : removeAccountHome(helper, accountHomeBase, directory, home)
     }
 
     async function setPluginEnabled(caller: Caller, id: string, enabled: boolean): Promise<void> {
@@ -10060,7 +10061,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /** The Agent whose home a session may work in, by the Host's records: its Agent, or 通用 for a chat with it. */
-    const homeOwnerOf = (task: TaskSummary) => {
+    function homeOwnerOf(task: TaskSummary): string | undefined {
       if (task.agent?.customAgentId) return task.agent.customAgentId
       const recorded = hub?.sessionFolderOf(task.id)
       if (task.generalChat || (task.automationId && recorded && homeBelongsTo(recorded, GENERAL_AGENT_ID))) return GENERAL_AGENT_ID

@@ -324,6 +324,92 @@ describe.skipIf(process.platform !== 'darwin')("General's managed home on macOS"
     expect(await readFile(join(saved, 'keep.txt'), 'utf8')).toBe('original file')
     expect(await readFile(join(legacy.home, 'keep.txt'), 'utf8')).toBe('replacement file')
   })
+
+  test('continues the same General chat when macOS assigns a new APFS st_dev across reboot', async () => {
+    const root = await tempRoot()
+    const bootOptions = { generalHomeMigration: true, homeHelper }
+    const first = await boot(root, 'workspace', dataDir, bootOptions)
+    const owner = await first.host.enroll({ listener: 'unix' })
+    const request = as(first.host, owner.credential)
+    const started = await answer(
+      await request('tasks', 'POST', { customAgentId: 'general', prompt: 'Hello', requestId: randomUUID(), model }),
+    )
+    expect(started[0]).toBe(201)
+    const { sessionId } = started[1] as { sessionId: string }
+    await settled(request, sessionId)
+    const home = join(root, '.latch', 'agent-homes', 'general')
+    await writeFile(join(home, 'keep.txt'), 'kept across reboot')
+    await stop(first.host)
+
+    // Simulate a legacy general-home.json saved under an earlier macOS boot's APFS st_dev (no vol field yet).
+    const recordPath = join(first.options.dataDir, 'general-home.json')
+    const saved = JSON.parse(await readFile(recordPath, 'utf8')) as {
+      homes: Record<
+        string,
+        Record<
+          string,
+          {
+            root: { dev: string; ino: string; vol?: string }
+            parent: { dev: string; ino: string; vol?: string }
+            directory: { dev: string; ino: string; vol?: string }
+            name?: string
+          }
+        >
+      >
+    }
+    const [[, owners]] = Object.entries(saved.homes)
+    const entry = owners!.general!
+    const shifted = String(BigInt(entry.root.dev) + 2n)
+    entry.root = { dev: shifted, ino: entry.root.ino }
+    entry.parent = { dev: shifted, ino: entry.parent.ino }
+    entry.directory = { dev: shifted, ino: entry.directory.ino }
+    await writeFile(recordPath, `${JSON.stringify(saved)}\n`, { mode: 0o600 })
+
+    // Rebooted Host: same APFS volume and inodes, different st_dev. Legacy record upgrades to pin VolumeUUID.
+    const rebooted = await boot(root, 'workspace', dataDir, bootOptions)
+    const again = as(rebooted.host, owner.credential)
+    expect(await (await again('custom-agents/general/home')).json()).toMatchObject({ available: true, state: 'ready', path: home })
+    expect(
+      await answer(await again(`tasks/${sessionId}/prompt`, 'POST', { prompt: 'after macOS reboot', requestId: randomUUID() })),
+    ).toEqual([200, { accepted: true }])
+    await settled(again, sessionId)
+    expect(await readFile(join(home, 'keep.txt'), 'utf8')).toBe('kept across reboot')
+    const upgraded = JSON.parse(await readFile(recordPath, 'utf8')) as typeof saved
+    const upgradedEntry = Object.values(upgraded.homes)[0]!.general!
+    expect(upgradedEntry.root.vol).toMatch(/^[0-9A-F-]{8,}$/u)
+    expect(upgradedEntry.parent.vol).toBe(upgradedEntry.root.vol)
+    expect(upgradedEntry.directory.vol).toBe(upgradedEntry.root.vol)
+    await stop(rebooted.host)
+
+    // Subsequent reboot with vol already pinned: shifting dev again still works while preserving vol verification.
+    const shiftedAgain = String(BigInt(upgradedEntry.root.dev) + 4n)
+    upgradedEntry.root.dev = shiftedAgain
+    upgradedEntry.parent.dev = shiftedAgain
+    upgradedEntry.directory.dev = shiftedAgain
+    await writeFile(recordPath, `${JSON.stringify(upgraded)}\n`, { mode: 0o600 })
+    const third = await boot(root, 'workspace', dataDir, bootOptions)
+    const thirdRequest = as(third.host, owner.credential)
+    expect(
+      await answer(await thirdRequest(`tasks/${sessionId}/prompt`, 'POST', { prompt: 'second reboot', requestId: randomUUID() })),
+    ).toEqual([200, { accepted: true }])
+    await settled(thirdRequest, sessionId)
+    await stop(third.host)
+
+    // A different VolumeUUID (e.g. a crafted disk image with matching inodes) is still refused.
+    const tampered = JSON.parse(await readFile(recordPath, 'utf8')) as typeof saved
+    const tamperedEntry = Object.values(tampered.homes)[0]!.general!
+    const wrongVol = '00000000-0000-0000-0000-000000000000'
+    tamperedEntry.root.vol = wrongVol
+    tamperedEntry.parent.vol = wrongVol
+    tamperedEntry.directory.vol = wrongVol
+    await writeFile(recordPath, `${JSON.stringify(tampered)}\n`, { mode: 0o600 })
+    const fourth = await boot(root, 'workspace', dataDir, bootOptions)
+    const fourthRequest = as(fourth.host, owner.credential)
+    expect(await (await fourthRequest('custom-agents/general/home')).json()).toMatchObject({ available: false, state: 'refused' })
+    expect(
+      await answer(await fourthRequest(`tasks/${sessionId}/prompt`, 'POST', { prompt: 'wrong volume', requestId: randomUUID() })),
+    ).toEqual([409, expect.objectContaining({ error: 'helper-home-unavailable' })])
+  })
 })
 
 test('sets up a deleted home again on the next message, and the same chat continues there with its terminal', async () => {
