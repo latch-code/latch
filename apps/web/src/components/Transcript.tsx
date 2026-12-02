@@ -576,7 +576,8 @@ const TurnView = memo(function TurnView({
             rowContext.coarse && !latest
               ? event => {
                   // On touch a tap on the reply shows its footer, a second tap hides it.
-                  const control = event.target instanceof Element && event.target.closest('button, a, [tabindex], pre, summary')
+                  const control =
+                    event.target instanceof Element && event.target.closest('button, a, [tabindex], pre, summary, .message-user')
                   if (!control || !event.currentTarget.contains(control)) setTapped(shown => !shown)
                 }
               : undefined

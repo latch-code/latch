@@ -1437,15 +1437,21 @@ button.summary-file:hover {
   min-width: 0;
   margin-top: var(--sp-2);
 }
-/* Inserted cards stand below the full action row, including larger touch targets. */
+/* Inserted cards and blocks after a mid-turn steered prompt stand below the full action row, including larger touch targets. */
 .turn[data-has-insert] > .turn-reply > .turn-footer,
-.turn[data-has-insert] > .message-user:last-child > .message-meta {
+.turn[data-has-insert] > .message-user:last-child > .message-meta,
+.turn-reply > .message-user > .message-meta {
   position: relative;
   top: auto;
 }
-.turn[data-has-insert] > .message-user:last-child > .message-meta {
+.turn[data-has-insert] > .message-user:last-child > .message-meta,
+.turn-reply > .message-user > .message-meta {
   height: auto;
   min-height: 24px;
+}
+.turn-reply > .message-user + :not(.ui-collapse),
+.turn-reply > .message-user + .ui-collapse > .ui-collapse-inner > .work-rows {
+  margin-top: var(--sp-4);
 }
 .turn-footer-row {
   display: flex;
