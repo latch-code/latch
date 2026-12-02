@@ -3,7 +3,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/{server,task-delta,task-content}.ts`、`routes/` | HTTP/SSE、认证、投影、限速 |
-| `src/native*.ts`、`relay/` | 连接、发现、墓碑、目录；配对与重连见 RELAY.md |
+| `src/native*.ts`、`relay/` | 连接、发现、地址目录与设备撤销通知（见 RELAY.md） |
 | `src/auth.ts`、`presence*.ts`、`agent-probes.ts`、`audit.ts`、`policy.ts`、`egress.ts`、`model-*.ts`、`model-gateway/`、`risk.ts`、`paths.ts` | 登记、设备与本机确认；审计；`policy.json`；出站与模型网关；风险分级；路径 |
 | `src/{host-state,crypto,identity,hub,session-meta,prompt-queues,questions,config,providers}.ts`、`src/agent-*.ts` | 状态、锁、加密与回执 |
 | `src/plugins/<种类>/<id>/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
