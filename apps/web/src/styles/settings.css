@@ -497,6 +497,13 @@
   min-height: 28px;
   padding-inline-start: var(--sp-16);
 }
+/* Without a group title, the actions stand on the well's edge instead of taking the label's 16 inset. */
+.settings-group-head:not(:has(> h3)) {
+  padding-inline-start: 0;
+}
+.settings-group-head:not(:has(> h3)) > .settings-group-meta {
+  flex-wrap: wrap;
+}
 /* A group's name is a quiet label over its well, on the rows' 16 inset; the section's name above is the heading. */
 .settings-group-head h3 {
   color: var(--muted);
@@ -2395,7 +2402,7 @@
   }
 }
 
-/* 设置 › 电脑: a row's 打开 and 移除, the group's two ways to add, and the code compared while adding. */
+/* 设置 › 电脑: a row's 打开 and 移除, and the code compared while adding. */
 .computers-actions {
   display: inline-flex;
   align-items: center;
