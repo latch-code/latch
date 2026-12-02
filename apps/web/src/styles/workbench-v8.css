@@ -669,9 +669,14 @@
   margin-inline-start: auto;
   font-weight: 400;
 }
+.overview-agents-heading > .ui-icon,
+.overview-agent-chevron {
+  transition: transform calc(var(--m-panel) * 0.7) var(--e-exit);
+}
 .overview-agents-heading[aria-expanded='true'] > .ui-icon,
 .overview-agent-line[aria-expanded='true'] > .overview-agent-chevron {
   transform: rotate(90deg);
+  transition: transform var(--m-panel) var(--e-panel);
 }
 .overview-agent-line {
   display: grid;
@@ -1144,7 +1149,7 @@ button.overview-agent-line:hover,
   padding-bottom: var(--sp-24);
 }
 .workspace .composer-stack {
-  gap: var(--sp-12);
+  --stack-gap: var(--sp-12);
 }
 .agent-chat-main > .topbar-frame {
   height: auto;

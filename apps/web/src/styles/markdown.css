@@ -220,8 +220,10 @@
   font: inherit;
   white-space: inherit;
 }
-/* Matches the 18-line threshold so an arriving line never shrinks the block. */
+/* Matches the 18-line threshold so an arriving line never shrinks the block; overflow-y stays hidden so vertical wheel
+ * events scroll the conversation instead of getting trapped inside a collapsed preview. */
 .message-code.is-collapsed pre {
+  overflow-y: hidden;
   max-height: calc(18 * var(--lh-code) + var(--sp-2) + var(--sp-12));
 }
 /*

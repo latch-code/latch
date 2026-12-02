@@ -18,6 +18,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { HighlightedCode } from './preview/HighlightedCode.tsx'
 import { MathFormula } from './preview/MathFormula.tsx'
+import { useHeightTransition } from './hooks/useHeightTransition.ts'
 import { useSeen } from './preview/viewportGate.ts'
 import { Diagram } from './preview/Diagram.tsx'
 import type { FrameInput } from './preview/types.ts'
@@ -245,6 +246,7 @@ const CodeBlock = memo(function CodeBlock({ code, language, closed = true }: { c
   const [copying, setCopying] = useState(false)
   const codeId = useId()
   const pre = useRef<HTMLPreElement>(null)
+  const prepareHeight = useHeightTransition(pre)
   const viewport = useContext(ReplyViewport)
   const seen = useSeen(pre, viewport)
   const mounted = useRef(false)
@@ -323,7 +325,10 @@ const CodeBlock = memo(function CodeBlock({ code, language, closed = true }: { c
           className="message-code-expand"
           aria-expanded={expanded}
           aria-controls={codeId}
-          onClick={() => setExpanded(value => !value)}>
+          onClick={() => {
+            prepareHeight(!expanded)
+            setExpanded(value => !value)
+          }}>
           {expanded ? COPY.collapse : COPY.expand(lines)}
           {expanded ? (
             <ChevronUpGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
