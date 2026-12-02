@@ -731,6 +731,7 @@ export function Menu({
   selection = false,
   frosted = false,
   previewOnHover = false,
+  deferPointerPreview,
   className,
   ...placement
 }: Omit<PanelProps, 'sections' | 'onChoose' | 'onDismiss' | 'open' | 'panelRef'>
@@ -747,6 +748,8 @@ export function Menu({
     frosted?: boolean
     /** An action button can show its alternatives on hover or keyboard focus without taking focus from the editor. */
     previewOnHover?: boolean
+    /** An action restored under the pointer can defer this preview until actual mouse movement. Keyboard previews still work. */
+    deferPointerPreview?: RefObject<boolean> | undefined
     title?: string
   }) {
   const phone = useMediaQuery(previewOnHover ? TOUCH_PHONE_QUERY : PHONE_QUERY)
@@ -768,7 +771,14 @@ export function Menu({
       setOpen(true)
     }
     const enter = (event: PointerEvent) => {
-      if (event.pointerType === 'mouse') show()
+      if (event.pointerType === 'mouse' && !deferPointerPreview?.current) show()
+    }
+    const move = (event: PointerEvent) => {
+      if (!deferPointerPreview?.current || !event.isTrusted || event.pointerType !== 'mouse' || (!event.movementX && !event.movementY))
+        return
+      deferPointerPreview.current = false
+      document.removeEventListener('pointermove', move, true)
+      if (event.target instanceof Node && button.contains(event.target)) show()
     }
     const focus = () => {
       if (button.matches(':focus-visible')) show()
@@ -793,6 +803,7 @@ export function Menu({
     menu.addEventListener('pointerenter', stay)
     menu.addEventListener('pointerleave', leave)
     document.addEventListener('keydown', escape, true)
+    if (deferPointerPreview?.current) document.addEventListener('pointermove', move, true)
     return () => {
       stay()
       button.removeEventListener('pointerenter', enter)
@@ -802,8 +813,9 @@ export function Menu({
       menu.removeEventListener('pointerenter', stay)
       menu.removeEventListener('pointerleave', leave)
       document.removeEventListener('keydown', escape, true)
+      document.removeEventListener('pointermove', move, true)
     }
-  }, [previewOnHover, phone, open, setOpen, triggerRef, layer])
+  }, [previewOnHover, deferPointerPreview, phone, open, setOpen, triggerRef, layer])
   // Without a trigger, a hidden mark where the menu is written lets `context` find its row the same way.
   const mark = useRef<HTMLSpanElement>(null)
   useContextGesture(

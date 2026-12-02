@@ -5074,6 +5074,19 @@ S4 -->|是\n继续| End["保留\\n"]`
       null,
     ])
   })
+  it('inserts successful iOS dictation without replacing selections, references, or manual edits', async () => {
+    const dictate = (draft: string, words: string, options: Record<string, string | number> = {}) =>
+      invoke({ operation: 'phoneDictationDraft', draft, words, ...options })
+
+    expect(await dictate('Please review', 'the tests')).toEqual({ text: 'Please review the tests', caret: 23 })
+    expect(await dictate('甲乙，丙', '好', { location: 1, length: 1 })).toEqual({ text: '甲乙好，丙', caret: 3 })
+    expect(await dictate('🥝done', 'done', { location: 1 })).toEqual({ text: '🥝done done', caret: 11 })
+    expect(await dictate('@default:README.md', '请检查')).toEqual({ text: '@default:README.md 请检查', caret: 22 })
+    const quote = '[引用回复 ses_review/m2@0]\n> 原话'
+    expect((await dictate(quote, '请检查')).text).toBe(quote + '\n\n请检查')
+    expect(await dictate('e\u0301', 'test', { edited: '\u00e9' })).toEqual({ text: null, caret: null })
+    expect(await dictate('keep me', '\n ')).toEqual({ text: null, caret: null })
+  })
   it('reads a reply’s Markdown as the web’s blocks: tables, tasks, nesting, literal HTML, formulas and safe links', async () => {
     const result = await invoke({
       operation: 'phoneRichText',

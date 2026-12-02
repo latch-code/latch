@@ -8,6 +8,7 @@ import { buildFilesHelper } from './build-files.ts'
 import { buildHomeHelper } from './build-home.ts'
 import { buildTerminalHelper } from './build-terminal.ts'
 import { buildSimulatorHelper } from './build-simulator.ts'
+import { buildDictationHelper } from './build-dictation.ts'
 
 // Entry points and dist/ are paths in the repository root whatever the working directory: package.json's exports and
 // the start:built and desktop scripts find the bundles there.
@@ -42,3 +43,4 @@ await buildFilesHelper(REPOSITORY_ROOT)
 await buildHomeHelper(REPOSITORY_ROOT)
 await buildTerminalHelper(REPOSITORY_ROOT)
 await buildSimulatorHelper(REPOSITORY_ROOT)
+await buildDictationHelper(REPOSITORY_ROOT)

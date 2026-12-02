@@ -24,6 +24,7 @@ struct NewSessionSheet: View {
     @State private var focused = false
     @StateObject private var slash = SlashComposerState()
     @StateObject private var mentionState = MentionState()
+    @StateObject private var dictation = LocalDictation()
     @State private var slashSpace: CGFloat = 198
     @State private var modelPicker = false
     @State private var modelQuery = ""
@@ -136,11 +137,16 @@ struct NewSessionSheet: View {
         PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
     }
     private var canStart: Bool {
+        guard dictation.phase == .idle else { return false }
         if PhoneSlash.actionOf(prompt) != nil {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return !slash.composing }; return false
         }
         let attached = attaches && !model.tray(attachKey).isEmpty
         return blocker == nil && (!phonePromptTrim(prompt).isEmpty || attached) && (fork == nil ? model.canRun : model.canFork) && !starting && model.pending.isEmpty
+    }
+    private var canDictate: Bool {
+        bodyOpen && (fork == nil ? model.canRun : model.canFork) && !starting && !slash.composing
+            && importing == nil && !modelPicker && attachSource == nil
     }
     var body: some View {
         NavigationStack {
@@ -170,25 +176,35 @@ struct NewSessionSheet: View {
                     AttachmentRows(key: attachKey, selection: attachSelection, inset: 0).padding(.vertical, 2)
                 }
                 if let slashReason { Text(slashReason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading) }
-                MentionSuggestions(input: mentions, maximumHeight: slashSpace)
-                if let menu = slashMenu {
+                if !dictation.isActive { MentionSuggestions(input: mentions, maximumHeight: slashSpace) }
+                if !dictation.isActive, let menu = slashMenu {
                     SlashSuggestions(menu: menu, active: slash.active(menu, text: prompt), engine: PhoneStart.engineName(harness) + (draftCatalogue?["source"].string == "previous-session" ? "（上次会话）" : ""), mark: PhoneStart.mark(harness),
                         loading: slash.loading, failure: slash.failure, maximumHeight: slashSpace, retry: { slash.retry += 1 },
                         choose: { slash.complete(menu, option: $0, text: $prompt, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending) })
                 }
-                LocalTextEditor(text: $prompt, placeholder: "要做什么？", maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
-                    selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
-                    mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: draftCommands ?? [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending))
-                    .overlay(alignment: .topLeading) { if prompt.isEmpty { Text("要做什么？").font(PhoneTheme.body).foregroundStyle(PhoneTheme.faint).allowsHitTesting(false).accessibilityHidden(true) } }
-                    .padding(14).padding(.bottom, 40).frame(minHeight: 110, alignment: .topLeading)
-                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(alignment: .bottomLeading) {
-                        HStack(spacing: 4) {
-                            ComposerMenu(key: attaches ? attachKey : nil, harness: harness, selection: attachSelection, source: $attachSource) {
-                                SlashMenuItem(slash: slash, text: $prompt, focused: $focused, context: slashContext)
-                            }
-                        }.padding(10)
+                DictationInputSurface(dictation: dictation, focused: $focused, inSheet: true) {
+                    ComposerMenu(key: attaches ? attachKey : nil, harness: harness, selection: attachSelection, source: $attachSource) {
+                        SlashMenuItem(slash: slash, text: $prompt, focused: $focused, context: slashContext)
+                        DictationLanguageMenu()
                     }
+                } editor: {
+                    DictationEditor(state: dictation, empty: prompt.isEmpty, placeholder: "要做什么？") {
+                        LocalTextEditor(text: $prompt, placeholder: "要做什么？", maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
+                            selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
+                            mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: draftCommands ?? [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending))
+                    }
+                } microphone: {
+                    if bodyOpen, fork == nil ? model.canRun : model.canFork {
+                        let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch
+                        DictationControl(state: dictation, draft: $prompt, selection: { focused ? slash.selection : nil },
+                            selectionRequest: $slash.selectionRequest, enabled: canDictate) {
+                            canDictate && model.generation == host && model.contentGeneration == reading
+                                && model.privateSnapshot.accepts(opening)
+                        }
+                    }
+                } action: {
+                    EmptyView()
+                }
                     .background(GeometryReader { proxy in Color.clear.onChange(of: proxy.frame(in: .global).minY, initial: true) { _, value in slashSpace = max(0, value - proxy.safeAreaInsets.top - 12) } })
                 if fork == nil { HistoryEntryRow(entry: PhoneHistory.entry(model.snapshot, workspaceId: choice.workspaceId)) { importing = HistoryScope(model.snapshot, workspaceId: choice.workspaceId) } }
                 ForEach(model.writesAwaitingConfirmation, id: \.requestId) { pending in
@@ -238,7 +254,9 @@ struct NewSessionSheet: View {
             }
         }
         .onChange(of: prompt) { _, value in slash.changed(value) }
+        .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
+            dictation.cancel()
             slash.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
             askedDraftCatalogue = []; declinedDraftCatalogue = []; askedThinkingModels = []
             if !model.hasContentWindow || model.generation != openedHost { modelPicker = false }
@@ -284,6 +302,7 @@ struct NewSessionSheet: View {
         // Closing the sheet lets go of what was attached here; the Host's drafts go too.
         // Only a real dismiss lets go: not while starting or opening the window for it, an unconfirmed start, or 接入已有会话 over it.
         .onDisappear {
+            dictation.cancel()
             slash.clear(); mentionState.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
             if !delivered, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
                model.verifiedUntil.map({ $0 > Date() }) == true { model.holdDraft(prompt, for: draftKey) }
@@ -316,6 +335,7 @@ struct NewSessionSheet: View {
     }
     private func start() {
         guard canStart, !slash.composing else { return }
+        dictation.cancel()
         switch PhoneSlash.action(prompt, context: slashContext) {
         case .text: break
         case .unavailable: return

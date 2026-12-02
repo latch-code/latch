@@ -153,6 +153,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | 改动 | 用例 |
 | --- | --- |
 | 设备、凭据、登记与监听入口 | `auth.test.ts`、`server.test.ts`、`route-guards.test.ts`；页面 `e2e/enrollment.e2e.ts` |
+| 聊天听写 | `apps/web/test/dictation.test.ts`、`apps/desktop/test/desktop-dictation.test.ts`、`e2e/voice.e2e.ts`、`e2e/desktop-dictation.e2e.ts`；iOS 草稿插入见 `native-swift.test.ts`，原生界面见 `ios-screens.e2e.ts` 的 `dictation-listening` 场景。用离线识别事件和独立的模拟器夹具验交互，真实麦克风和系统权限单独验收。 |
 | 本机确认 | `presence.test.ts`；页面 `e2e/permissions-ui.e2e.ts` |
 | 安全策略、出站 | `policy.test.ts`、`egress.test.ts` |
 | 审计 | `audit.test.ts`、`audit-actions.test.ts` |
@@ -567,6 +568,8 @@ LATCH_VISUAL_BASELINE=<基线目录> LATCH_VISUAL_STRICT=1 pnpm exec vitest run 
 - 字体与渲染随系统不同，只比较同一台机器上的截图。
 
 ## Electron e2e
+
+Mac 听写的常规用例通过真实 Electron 桥和夹具子进程验证交互。在带普通话离线识别资源和 Tingting 朗读语音的 macOS 26 及以上，额外设置 `LATCH_E2E_DICTATION_AUDIO=1` 可验证真实中文识别。运行 `LATCH_ELECTRON_E2E=1 LATCH_E2E_DICTATION_AUDIO=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desktop-dictation.e2e.ts`。用例在临时目录合成固定短句，经生产转写代码写入草稿，期间无需实体麦克风。
 
 ```sh
 pnpm build

@@ -109,6 +109,9 @@ const SCENES = [
   'question-reminder',
   'push-approval',
   'conversation',
+  'dictation-listening',
+  'dictation-draft',
+  'dictation-running',
   'conversation-sending',
   'reply-quote-draft',
   'terminal-draft',
@@ -492,6 +495,25 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: 20_000, interval: 500 },
               )
               await copyFile(candidate, shot)
+            } else if (scene.startsWith('dictation-')) {
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const visible = [
+                    '检查相关测试',
+                    '听写中',
+                    '取消',
+                    '完成',
+                    ...(scene === 'dictation-draft' ? ['先核对这次改动'] : []),
+                    ...(scene === 'dictation-running' ? ['停止运行'] : []),
+                  ]
+                  const hidden = ['正在听写', '取消听写', '回复 Codex']
+                  const positions = JSON.parse((await run(textReader, [shot, ...visible, ...hidden])).stdout) as Record<string, number[]>
+                  for (const word of visible) expect(positions[word], word).toHaveLength(1)
+                  for (const word of hidden) expect(positions[word], word).toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
             } else if (scene === 'harness-accounts') {
               await vi.waitFor(
                 async () => {

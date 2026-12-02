@@ -196,9 +196,18 @@ import UIKit
                 })
                 object["catalog"] = .object(catalog)
             }
-        case "conversation", "recovering-chat":
+        case "conversation", "dictation-listening", "dictation-draft", "dictation-running", "recovering-chat":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
-            if name == "recovering-chat" {
+            if name == "dictation-draft" {
+                model.heldDrafts.restore("先核对这次改动。", for: "ses_review", opening: model.heldDrafts.opening)
+            } else if name == "dictation-running" {
+                model.detail = patched(model.detail) { detail in
+                    detail["summary"] = patched(detail["summary"] ?? .null) { summary in
+                        summary["status"] = .string("running")
+                        summary["runId"] = .string("dictation-example")
+                    }
+                }
+            } else if name == "recovering-chat" {
                 model.draftInserts["ses_review"] = "请再看一下相关测试。"
                 model.stageReconnect()
             }
@@ -992,7 +1001,8 @@ import UIKit
             Group {
                 if forcesAccessibilitySize { PhoneRootView().dynamicTypeSize(.accessibility1) }
                 else { PhoneRootView() }
-            }.environmentObject(model).tint(.blue).preferredColorScheme(theme)
+            }.frame(width: DictationFixture.previewWidth)
+                .environmentObject(model).tint(.blue).preferredColorScheme(theme)
                 .task {
                     // Live mode (`-LatchLive 1`) opens the store and pairs like the product; otherwise a canned scene.
                     if PhoneLive.isOn { await model.open() } else { ScreensStage.stage(model); ScreensStage.fitWindow(); await ScreensStage.showPendingActivity() }

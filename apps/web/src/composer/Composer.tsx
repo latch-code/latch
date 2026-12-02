@@ -21,6 +21,13 @@ import { promptLengthError } from './promptLength.ts'
 import { latchActionOf } from './latchActions.ts'
 import { PromptEditor, type PromptInput } from './PromptEditor.tsx'
 import {
+  CancelDictationButton,
+  ComposerDictationStatus,
+  ComposerMicrophone,
+  ComposerVoiceToolbar,
+  useComposerDictation,
+} from './ComposerDictation.tsx'
+import {
   Button,
   IconButton,
   Collapse,
@@ -74,6 +81,9 @@ const COPY = defineCopy(
     discardSubmission: '放弃这次提交',
     stopping: '正在停止…',
     stop: '停止',
+    running: '运行中',
+    stopRun: '停止运行',
+    retryStop: '重试停止运行',
     unknown: '结果未知',
     check: '核对',
     retryRequest: '重试同一请求',
@@ -115,6 +125,9 @@ const COPY = defineCopy(
     discardSubmission: 'Discard submission',
     stopping: 'Stopping…',
     stop: 'Stop',
+    running: 'Running',
+    stopRun: 'Stop run',
+    retryStop: 'Retry stopping the run',
     unknown: 'Outcome unknown',
     check: 'Check',
     retryRequest: 'Retry same request',
@@ -230,6 +243,7 @@ export function Composer({
   agentMentions,
   members,
   lastPrompt,
+  dictationScope,
 }: {
   queueable?: boolean
   /** The running turn can take this draft immediately. */
@@ -250,6 +264,8 @@ export function Composer({
     sendLabel: string
   }
   lastPrompt?: string
+  /** Identity of the visible draft that may accept dictated text. */
+  dictationScope?: string | undefined
   attachments?: AttachmentDraftController
   /** Related actions share the attachment button's menu, so a personal topic has one ＋. */
   attachmentMenu?: MenuSection[]
@@ -432,11 +448,24 @@ export function Composer({
   // One unconfirmed write per device: nothing else is sent meanwhile, but only the input that holds its text is held.
   const textLocked =
     sending || roundSending || peerHeld || (pending !== null && onOpenPending === undefined) || attachments?.preparing === true
+  const showDictation =
+    dictationScope !== undefined && readOnly === undefined && answer === undefined && !queueEditForm && !pendingInTranscript
+  const dictation = useComposerDictation(textareaRef, dictationScope, showDictation && !locked)
+  const dictating = dictation.phase !== undefined
+  const deferDeliveryPreview = useRef(false)
+  useLayoutEffect(() => {
+    deferDeliveryPreview.current = false
+  }, [dictationScope])
+  useLayoutEffect(() => {
+    if (dictating) deferDeliveryPreview.current = true
+    else if (!run) deferDeliveryPreview.current = false
+  }, [dictating, run?.id, !!run])
   // Once an input submission is in flight (or shown in the session transcript), clear its visual copy from the editor;
   // `draft` keeps the text until acceptance so definite refusals and 放弃 restore it intact.
   const sendingFromInput =
     !pendingInTranscript && onOpenPending === undefined && pending !== null && fromInput(pending) && (sending || outgoingInTranscript)
   const shownDraft = sendingFromInput ? '' : draft
+  const dictationPreview = dictation.preview(shownDraft)
   const empty = shownDraft.trim().length === 0 && (!attachments?.items.length || sendingFromInput)
   const typedAction = !addressed && answer === undefined ? latchActionOf(shownDraft) : undefined
   // Members named in the draft: it goes to them as a round, whether or not this session is at work.
@@ -457,6 +486,7 @@ export function Composer({
   const actionBlock = typedAction ? (localAction?.unavailable ?? (!localAction?.run ? COPY.actionUnavailable : undefined)) : undefined
   const sendable =
     !locked
+    && !dictation.wait
     && !lengthError
     && !mentions.pickingPerson
     && readOnly === undefined
@@ -475,6 +505,7 @@ export function Composer({
   const desktop = clientKind() === 'desktop'
   const chords = queueDraft && followUpShortcuts(followUpDefault, desktop, { sendKey, coarse })
   const submit = () => {
+    if (dictation.active()) return
     if (answer) answer.onSubmit()
     else if (typedAction) {
       if (!actionBlock) localAction?.run?.(typedAction.argument)
@@ -515,13 +546,13 @@ export function Composer({
     source: commandSource?.source,
     ...(historyScope ? { historyScope } : {}),
     ...(actions ? { actions } : {}),
-    enabled: !addressed && !locked && readOnly === undefined && answer === undefined,
+    enabled: !addressed && !locked && !dictation.wait && readOnly === undefined && answer === undefined,
     onDraft: (value, selection) => {
       editDraft(value, selection)
       textareaRef.current?.focus({ preventScroll: true })
     },
     onCommand: value => {
-      if (answer || locked || readOnly !== undefined || !canSend || run) return
+      if (answer || locked || dictation.active() || readOnly !== undefined || !canSend || run) return
       slashToSend.current = value
       onDraft(value)
       refreshSlashSend(revision => revision + 1)
@@ -617,7 +648,8 @@ export function Composer({
   }
   const shortcut = primarySendKeys(sendKey, coarse)
   const sendTip =
-    actionBlock
+    dictation.wait
+    ?? actionBlock
     ?? lengthError
     ?? (mentions.pickingPerson ? COPY.choosePeer : undefined)
     ?? peerBlock
@@ -663,6 +695,7 @@ export function Composer({
       catalogue={catalogue}
       refs={fileMentions?.refs}
       hint={argumentHint}
+      dictationPreview={dictationPreview}
       attributes={{
         label,
         autocomplete: slash.open || mentions.open ? 'list' : undefined,
@@ -699,7 +732,9 @@ export function Composer({
         </p>
       )
     ) : (
-      <div className="composer-input">{editor}</div>
+      <div className="composer-input" data-dictating={dictating ? '' : undefined}>
+        {editor}
+      </div>
     )
   const slashButton = showSlashButton && readOnly === undefined && (
     <IconButton
@@ -738,7 +773,19 @@ export function Composer({
           shortcut={shortcut}
           chords={chords}
           desktop={desktop}
-          choices={chooseDelivery ? { queue: onQueue, steer: onSubmit } : undefined}
+          deferPointerPreview={deferDeliveryPreview}
+          choices={
+            chooseDelivery
+              ? {
+                  queue: () => {
+                    if (!dictation.active()) onQueue()
+                  },
+                  steer: () => {
+                    if (!dictation.active()) onSubmit()
+                  },
+                }
+              : undefined
+          }
         />
       ) : readOnly !== undefined ? null : (
         <Tooltip
@@ -810,7 +857,7 @@ export function Composer({
   ) : null
   const fields = (
     <>
-      <RunBar run={run} />
+      <RunBar run={dictating ? undefined : run} />
       <ConfigUnknownBar state={configUnknown} />
       {actionBlock && <InlineNotice>{actionBlock}</InlineNotice>}
       {lengthError && <InlineNotice>{lengthError}</InlineNotice>}
@@ -906,6 +953,7 @@ export function Composer({
         </div>
       )}
       <DrawerStack className="composer-drawers">{drawers}</DrawerStack>
+      {dictating && run && <VoiceRunBar run={run} />}
       {queueEditForm ?? (
         <form
           ref={commandAnchor}
@@ -921,6 +969,14 @@ export function Composer({
               : undefined
           }
           onDrop={attachments ? event => dropAttachments(event, attachments) : undefined}
+          onKeyDownCapture={event => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing || !dictation.cancel()) return
+            if (event.target instanceof HTMLElement && event.target.classList.contains('composer-dictation-cancel'))
+              dictation.button.current?.focus({ preventScroll: true })
+            escapeAt.current.at = 0
+            event.preventDefault()
+            event.stopPropagation()
+          }}
           onSubmit={event => {
             event.preventDefault()
             if (sendable) submit()
@@ -933,19 +989,25 @@ export function Composer({
             </div>
           )}
           {input}
+          {showDictation && <ComposerDictationStatus dictation={dictation} />}
           {/* The text, then one line: 「+」, slash and the Harness at its start; the one entry, 「⋯」 and send at its end. */}
-          <div className="composer-toolbar">
-            <div className="composer-controls">
-              {add}
-              {peerPickerButton}
-              {!phone && recipientChip}
-              {!inline && slashButton}
-              {controls}
-              {trailing}
+          <div className="composer-toolbar" data-dictating={dictating ? '' : undefined}>
+            <div className="composer-leading">
+              <div className="composer-controls" inert={dictating || undefined}>
+                {add}
+                {peerPickerButton}
+                {!phone && recipientChip}
+                {!inline && slashButton}
+                {controls}
+                {trailing}
+              </div>
+              <ComposerVoiceToolbar dictation={dictation} />
             </div>
             <div className="composer-end">
-              {meta && <div className="composer-meta">{meta}</div>}
-              {action}
+              {meta && !dictating && <div className="composer-meta">{meta}</div>}
+              {dictating && <CancelDictationButton dictation={dictation} />}
+              {showDictation && <ComposerMicrophone key={dictationScope} dictation={dictation} disabled={locked} />}
+              {!dictating && action}
             </div>
           </div>
           {status}
@@ -982,6 +1044,7 @@ function FollowUpButton({
   shortcut,
   chords,
   desktop,
+  deferPointerPreview,
   choices,
 }: {
   defaultQueue: boolean
@@ -991,6 +1054,7 @@ function FollowUpButton({
   shortcut: string
   chords: ReturnType<typeof followUpShortcuts>
   desktop: boolean
+  deferPointerPreview: RefObject<boolean>
   choices: { queue(): void; steer(): void } | undefined
 }) {
   const Glyph = defaultQueue ? ListPlus : SendGlyph
@@ -1035,6 +1099,7 @@ function FollowUpButton({
   return (
     <Menu
       previewOnHover
+      deferPointerPreview={deferPointerPreview}
       label={COPY.deliveryMenu}
       side="top"
       align="end"
@@ -1091,6 +1156,22 @@ function StopButton({ run, stepBack }: { run: RunState; stepBack: boolean }) {
         </Swap>
       </button>
     </Tooltip>
+  )
+}
+
+function VoiceRunBar({ run }: { run: RunState }) {
+  const cancelling = run.cancel === 'cancelling'
+  const uncertain = run.cancel === 'uncertain'
+  return (
+    <div className="composer-voice-run">
+      <span className="composer-voice-run-state" role="status">
+        <span aria-hidden="true" />
+        {uncertain ? COPY.unconfirmed : cancelling ? COPY.stopping : COPY.running}
+      </span>
+      <Button variant="ghost" size="sm" disabled={cancelling} aria-label={uncertain ? COPY.retryStop : COPY.stopRun} onClick={run.onCancel}>
+        {uncertain ? COPY.retry : COPY.stopRun}
+      </Button>
+    </div>
   )
 }
 

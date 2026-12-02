@@ -203,6 +203,125 @@
 .composer-input:has(.cm-content[aria-disabled='true']) {
   color: var(--ink-2);
 }
+.composer-dictation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  margin: 0 var(--sp-8) var(--sp-4) var(--sp-16);
+  overflow-wrap: anywhere;
+}
+.composer-dictation-state,
+.dictation-device-note {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.composer-dictation[data-message='denied'] .composer-dictation-state {
+  color: var(--amber);
+}
+.composer-dictation[data-message='failed'] .composer-dictation-state {
+  color: var(--red);
+}
+.composer-dictation-preview {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+}
+.composer-input[data-dictating] .cm-placeholder {
+  position: absolute;
+  visibility: hidden;
+}
+.composer-input[data-dictating]:not(:focus-within) .composer-dictation-preview {
+  padding-inline-end: var(--sp-2);
+  border-inline-end: 1px solid var(--ink-2);
+}
+.dictation-device-note {
+  margin: 0;
+  padding: var(--sp-8) var(--sp-12);
+  border-top: 1px solid var(--line);
+}
+.composer-microphone {
+  position: relative;
+  isolation: isolate;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-8);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--m-micro) var(--e-micro);
+}
+.composer-microphone::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 50% 0 auto;
+  height: 28px;
+  transform: translateY(-50%);
+  border-radius: inherit;
+  transition: background-color var(--m-press) var(--e-micro);
+}
+.composer-microphone:hover:not([aria-disabled='true']),
+.composer-microphone[aria-expanded='true'] {
+  color: var(--ink);
+}
+.composer-microphone:is(:hover, [aria-expanded='true']):not([aria-disabled='true'])::before {
+  background: var(--hover);
+}
+.composer-microphone:active:not([aria-disabled='true'])::before {
+  background: var(--press);
+}
+.composer-microphone[data-phase] {
+  width: auto;
+  min-width: 54px;
+  padding-inline: var(--sp-12);
+  color: var(--canvas);
+}
+.composer-microphone[data-phase]::before {
+  background: var(--ink);
+}
+.composer-microphone[data-phase]:is(:hover, :active):not([aria-disabled='true']) {
+  color: var(--canvas);
+}
+.composer-microphone[data-phase]:is(:hover, :active):not([aria-disabled='true'])::before {
+  background: var(--ink-2);
+}
+.composer-microphone[aria-disabled='true'] {
+  opacity: 0.45;
+}
+.composer-microphone:focus-visible {
+  outline-offset: 2px;
+}
+.composer-dictation-cancel.ui-button {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+@media (pointer: coarse) {
+  .composer-microphone,
+  .composer-dictation-cancel.ui-button,
+  .composer-voice-run .ui-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+@media (max-width: 767.98px) {
+  .composer-dictation {
+    margin-inline-start: var(--sp-12);
+  }
+}
 .prompt-editor .prompt-url {
   color: var(--accent-ink);
 }
@@ -404,6 +523,90 @@
   gap: var(--sp-8);
   min-height: 44px;
   padding: 0 var(--sp-8) var(--sp-8) var(--sp-8);
+}
+.composer-leading {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.composer-leading > * {
+  grid-area: 1 / 1;
+}
+.composer-voice-toolbar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--sp-6);
+  padding-inline-start: var(--sp-4);
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+.composer-voice-phase {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.composer-voice-elapsed {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.composer-voice-run {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding-inline: var(--sp-12) var(--sp-4);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.composer-voice-run-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+.composer-voice-run-state > span {
+  width: var(--sp-6);
+  height: var(--sp-6);
+  border-radius: var(--r-full);
+  background: var(--muted);
+}
+.composer-voice-run .ui-button {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+.composer-toolbar:not([data-dictating]) .composer-voice-toolbar,
+.composer-toolbar[data-dictating] .composer-controls {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+:root[data-motion='reduce'] .composer-leading > * {
+  transition-property: none;
+  transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion='reduce']) .composer-leading > * {
+    transition:
+      opacity var(--m-enter) var(--e-enter),
+      transform var(--m-enter) var(--e-enter),
+      visibility var(--m-enter) allow-discrete;
+  }
+  :root:not([data-motion='reduce']) .composer-toolbar:not([data-dictating]) .composer-voice-toolbar,
+  :root:not([data-motion='reduce']) .composer-toolbar[data-dictating] .composer-controls {
+    transform: translateY(-2px);
+  }
+  :root:not([data-motion='reduce']):not([data-capture='still']) .composer-voice-toolbar[data-phase='recording'] .composer-voice-glyph {
+    animation: composer-voice-breath var(--m-breath) ease-in-out infinite;
+  }
+  @keyframes composer-voice-breath {
+    50% {
+      opacity: 0.62;
+    }
+  }
 }
 .composer-controls {
   display: flex;

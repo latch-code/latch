@@ -12,6 +12,7 @@ struct ConversationView: View {
     var work: PhoneWorkDecisionContext? = nil
     var openChanges: (() -> Bool)? = nil
     @State private var finding: ConversationFindMode?
+    @StateObject private var dictation = LocalDictation()
     @State private var preview: PreviewItem?
     @State private var previewTask: Task<Void, Never>?
     @State private var previewRequest: UUID?
@@ -235,7 +236,8 @@ struct ConversationView: View {
                 if let frame, PhoneAgentChat.isCurrent(model.snapshot, task: summary) { AgentConsultations(consultation: frame.mentions) }
                 if let submission, submission.awaitingEcho { submittingRow(submission) }
                 if running && !sendingTurn {
-                    RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map { PhoneConversation.blocks($0, settled: false).isEmpty } ?? false).id("status")
+                    RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map { PhoneConversation.blocks($0, settled: false).isEmpty } ?? false,
+                        showsGenericStatus: !dictation.isActive).id("status")
                 } else if let runEnd {
                     RunEndView(end: runEnd, offersComputerCheck: offersComputerCheck)
                 }
@@ -387,7 +389,7 @@ struct ConversationView: View {
             } else {
                 QuotaLimitLine(harnessId: model.runningEngine(summary) ?? "")
                 // A stop needs no window, so it stays in reach while the content is closed.
-                PromptComposer(drafts: model.heldDrafts, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) }, gate: rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
+                PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) }, gate: rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
                     : hasContent || !model.connected ? inputReason : PromptComposer.closedWindow,
                     editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
                         && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
@@ -657,6 +659,7 @@ private struct RunStatusLine: View {
     @EnvironmentObject private var model: PhoneModel
     var person = false
     let waitingForReply: Bool
+    var showsGenericStatus = true
     var body: some View {
         if !model.connected {
             Text(model.lastConfirmed.map { "上次确认 " + PhoneTime.message($0) } ?? "状态未更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
@@ -668,10 +671,12 @@ private struct RunStatusLine: View {
                 if status.tone != .quiet {
                     let phase = model.detail["activity"]["phase"].string ?? model.currentSummary["live"]["activity"].string
                     let thinking = waitingForReply && phase == "model" && !model.stoppingCurrent && status.tone == .plain
-                    HStack(spacing: 6) {
-                        if thinking { ProgressView().controlSize(.mini).accessibilityHidden(true) }
-                        (Text(thinking && !person ? "思考中" : status.text) + Text(status.clock.map { " · " + $0 } ?? "").monospacedDigit())
-                    }.font(PhoneTheme.caption).foregroundStyle(status.tone == .amber ? PhoneTheme.amber : PhoneTheme.muted)
+                    if showsGenericStatus || status.text != "运行中" || status.clock != nil || thinking {
+                        HStack(spacing: 6) {
+                            if thinking { ProgressView().controlSize(.mini).accessibilityHidden(true) }
+                            (Text(thinking && !person ? "思考中" : status.text) + Text(status.clock.map { " · " + $0 } ?? "").monospacedDigit())
+                        }.font(PhoneTheme.caption).foregroundStyle(status.tone == .amber ? PhoneTheme.amber : PhoneTheme.muted)
+                    }
                 }
             }
         }

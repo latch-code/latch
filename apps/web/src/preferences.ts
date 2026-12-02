@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import { crossFade, setReducedMotion, switchTheme } from '@latch-code/ui'
 import { defineCopy, isLocalePreference, type LocalePreference } from './core/i18n.ts'
+import type { DictationLanguage } from './core/dictation.ts'
 import { readStorage } from './core/storageKeys.ts'
 import {
   parseRightPanelPreference,
@@ -112,6 +113,7 @@ export interface Preferences {
   accent: AccentPreference
   floatingMaterial: FloatingMaterialPreference
   locale: LocalePreference
+  dictationLanguage: DictationLanguage
   /** 对话 or 看板 on this device. */
   workView: WorkView
   /** 工作过程: this device only. Approvals, questions, failures and unknown results show at every level. */
@@ -150,6 +152,7 @@ const defaults: Preferences = {
   accent: 'workbench',
   floatingMaterial: 'frosted',
   locale: 'system',
+  dictationLanguage: 'system',
   workView: 'chat',
   workDisplay: 'all',
   backdropStyle: 'field',
@@ -204,6 +207,7 @@ export function parsePreferences(raw: string | null): Preferences {
       floatingMaterial:
         item.floatingMaterial === 'solid' || item.floatingMaterial === 'clear' ? item.floatingMaterial : defaults.floatingMaterial,
       locale: isLocalePreference(item.locale) ? item.locale : 'system',
+      dictationLanguage: item.dictationLanguage === 'zh-CN' || item.dictationLanguage === 'en-US' ? item.dictationLanguage : 'system',
       workView: storedView(item),
       workDisplay: item.workDisplay === 'failures' || item.workDisplay === 'folded' ? item.workDisplay : 'all',
       ...(item.backdrop === 'off' || item.backdrop === 'light' || item.backdrop === 'standard' ? { backdrop: item.backdrop } : {}),

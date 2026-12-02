@@ -985,6 +985,11 @@ export function SessionComposer({
         />
       )}
       <Composer
+        dictationScope={
+          visible
+            ? JSON.stringify([shell.snapshot.host.hostId, shell.snapshot.device.id, home ? 'home' : base.inputTarget, selectedId])
+            : undefined
+        }
         queueEditForm={
           editing && (
             <QueueEditForm

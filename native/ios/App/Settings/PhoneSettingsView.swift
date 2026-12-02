@@ -45,6 +45,7 @@ struct PhoneSettingsView: View {
                         Text("立即发送").tag(PhoneFollowUpDefault.steer)
                         Text("排队").tag(PhoneFollowUpDefault.queue)
                     }
+                    DictationLanguagePicker()
                 }
                 Section {
                     Toggle("查看会话前用 Face ID", isOn: Binding(get: { faceID }, set: { next in
