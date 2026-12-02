@@ -6939,7 +6939,8 @@ describe('ACP steering', () => {
   })
 
   it('leaves a steer the agent did not answer unknown, and never sends it again', async () => {
-    const fixture = await setup({ FAKE_ACP_CAPS: 'steer', FAKE_ACP_STEER: 'hang' })
+    const now = Date.now()
+    const fixture = await setup({ FAKE_ACP_CAPS: 'steer', FAKE_ACP_STEER: 'hang' }, {}, {}, { clock: () => now })
     const bridge = await fixture.open()
     const { sessionId } = await bridge.createTask({ prompt: 'steerable', requestId: rid() })
     await until(bridge, sessionId, detail => detail.liveText === 'working')
@@ -6964,8 +6965,9 @@ describe('ACP steering', () => {
     await expect(reopened.prompt(sessionId, 'more', requestId)).rejects.toMatchObject({ code: 'steer-unknown' })
   })
 
-  it('does not warn on a stop when the agent went on after what was added', async () => {
-    const fixture = await setup({ FAKE_ACP_CAPS: 'steer' })
+  it('does not warn when output follows a steer within the same millisecond', async () => {
+    const now = Date.now()
+    const fixture = await setup({ FAKE_ACP_CAPS: 'steer' }, {}, {}, { clock: () => now })
     const bridge = await fixture.open()
     const { sessionId } = await bridge.createTask({ prompt: 'steerable hold', requestId: rid() })
     await until(bridge, sessionId, detail => detail.liveText === 'working')

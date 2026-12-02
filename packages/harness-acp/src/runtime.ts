@@ -502,9 +502,8 @@ interface Run {
   wakeupEventAt?: number
   wakeupWave?: number
   wakeReactiveWait?: () => void
-  /** Text added to this turn while it ran (`steer`), in flight or taken, and when the latest was sent. */
-  steers?: number
-  steeredAt?: number
+  /** In-flight or accepted additions sent since the last visible output. A definite refusal removes only its own ID. */
+  steersSinceOutput?: Set<string>
   /** Active `session/prompt` handoff state for harnesses whose concurrent `session/prompt` steers the turn (`promptSteer`). */
   promptTurn?: PromptTurn
   /** Gateway requests of the process when the prompt was sent, for a session on a route. */
@@ -1240,6 +1239,11 @@ export class AgentRuntime implements Bridge {
 
   private now(): string {
     return isoTime(this.clock())
+  }
+
+  private recordOutput(run: Run): void {
+    run.lastOutputAt = this.clock()
+    run.steersSinceOutput?.clear()
   }
 
   /** Moves a turn to a phase; `since` changes only when the phase or its tool does. */
@@ -3929,8 +3933,8 @@ export class AgentRuntime implements Bridge {
     }
     let outcome = 'unknown'
     let added = false
-    run.steers = (run.steers ?? 0) + 1
-    run.steeredAt = this.clock()
+    const steersSinceOutput = (run.steersSinceOutput ??= new Set())
+    steersSinceOutput.add(requestId)
     const finishAuthority = options?.beforeSteer?.(run.id)
     // The agent may stream its reply to the text right behind its answer, in the same read: the turn splits before it.
     const add = (result: unknown): void => {
@@ -3958,7 +3962,7 @@ export class AgentRuntime implements Bridge {
     const refused = (): void => {
       if (added || this.state.receipts[key]?.steer !== 'sending') return
       delete this.state.receipts[key]
-      if (run.steers) run.steers--
+      steersSinceOutput.delete(requestId)
       this.mark()
       void this.flush().catch(() => {})
     }
@@ -3999,7 +4003,7 @@ export class AgentRuntime implements Bridge {
     }
     if (outcome === 'unknown') throw steerUnknown()
     if (outcome !== 'injected') {
-      run.steers--
+      steersSinceOutput.delete(requestId)
       if (outcome === 'promptRequired')
         this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' }
       else delete this.state.receipts[key]
@@ -7047,7 +7051,7 @@ export class AgentRuntime implements Bridge {
     if (changed) {
       if (run) {
         run.lastEventAt = this.clock()
-        run.lastOutputAt = this.clock()
+        this.recordOutput(run)
       }
       this.touch(task)
       this.mark()
@@ -7622,7 +7626,7 @@ export class AgentRuntime implements Bridge {
         if (status === 'done' || status === 'failed' || status === 'cancelled') child.ended = true
       }
       // Output after the latest addition is the only sign the agent went on with it; without one, the person is told.
-      if (status !== 'idle' && run.steers && (run.lastOutputAt ?? 0) <= run.steeredAt!)
+      if (status !== 'idle' && run.steersSinceOutput?.size)
         notes.push(`本轮在结束前收到了追加的内容；${this.agent.name} 可能没有读到，需要的话请重新发送。`)
       task.summary.status = status
       for (const permission of kept) permission.statusAfter = status
@@ -9880,7 +9884,7 @@ export class AgentRuntime implements Bridge {
         const parsed = planUpdate.safeParse(update)
         if (!parsed.success) return
         this.recordPlan(task, run, planEntries(parsed.data.entries))
-        if (run) run.lastOutputAt = this.clock()
+        if (run) this.recordOutput(run)
         break
       }
       case 'session_info_update': {
@@ -10208,7 +10212,7 @@ export class AgentRuntime implements Bridge {
       segment.reasoning = append(segment.reasoning, piece)
       segment.reasoningTimer.reasoning()
     }
-    run.lastOutputAt = this.clock()
+    this.recordOutput(run)
     if (!run.cancelRequested && run.activity.phase !== 'approval') this.working(run)
     this.notify(task.summary.id)
   }
@@ -10390,7 +10394,7 @@ export class AgentRuntime implements Bridge {
     }
     // A board proposal in flight waits for the Host's answer: read its lines while it runs, not only when it ends.
     else if (task.acp.workProposals && !state.coalescedSubagent && boardTool(toolMessage(state))) this.watchProposals(task.summary.id)
-    if (run) run.lastOutputAt = this.clock()
+    if (run) this.recordOutput(run)
     if (run && !run.cancelRequested && !this.openApprovals(task.summary.id).length) {
       if (state.status === 'in_progress' && !state.coalescedSubagent) {
         run.runningTool = state
@@ -10743,7 +10747,7 @@ export class AgentRuntime implements Bridge {
       if (run?.segment) this.settleSegment(run, task, 'completed')
       task.messages.push(row)
     }
-    if (run) run.lastOutputAt = this.clock()
+    if (run) this.recordOutput(run)
   }
 
   private addTeamEvidence(
@@ -10956,7 +10960,7 @@ export class AgentRuntime implements Bridge {
       default:
         return
     }
-    if (run) run.lastOutputAt = this.clock()
+    if (run) this.recordOutput(run)
     this.touch(task)
     this.mark()
     this.notify(task.summary.id)
@@ -11099,7 +11103,7 @@ export class AgentRuntime implements Bridge {
       task.summary.status = 'waiting-approval'
       if (run) {
         run.clock.openWait(approval.id)
-        run.lastOutputAt = this.clock()
+        this.recordOutput(run)
         this.phase(run, 'approval', approval.toolName, run.clock.live().runWaitingSince)
       } else this.holdIdle(live)
       this.touch(task)

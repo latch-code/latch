@@ -24,7 +24,7 @@
 - 不支持的请求共用事件时间，不早于已知输出（HARNESSES）。
 - 测试只用假 Agent、回放与假 SDK，不提示真实 Agent。
 - Cursor SDK 只用运行器环境的密钥登录（`test/cursor-sdk.test.ts`）。
-- 追加撤回未确认不重发。附件按协商发内容或路径；追加附件须有 `_meta.steering.attachments` 或 `promptSteer`。Agent 图片存 Host 私有目录，只传引用，字节不进消息、快照或 stderr。
+- 追加撤回未确认不重发。按输出顺序判断追加未读。附件按协商发内容或路径；追加附件须有 `_meta.steering.attachments` 或 `promptSteer`。Agent 图片存 Host 私有目录，只传引用，字节不进消息、快照或 stderr。
 - 文件产物只是运行期间的观察（[文档](../../docs/ARCHITECTURE.md#改动与文件编辑)）。
 - 改配置在准备前和发 RPC 前调用 Host `authorize`。超时结果未知，核对时拒写。换档从准备到结算拒绝新输入。
 - 不改 CLI 配置、全局 hooks 或 shell；适配随进程加载，私有文件 0600；检查 setter 是否改配置。模式绑定进程/session，核对不用 setter。agy 进出 turbo 换进程，启动参数不算读回。pi 只认私有扩展全路径。逐次查版本，未知拒绝；Claude 只认 `--cli --version`。
