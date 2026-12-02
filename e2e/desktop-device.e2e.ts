@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
-import { attachSimulatorHelper } from '@latch-code/host/simulator-live'
+import { attachSimulatorHelper, liveMessage } from '@latch-code/host/simulator-live'
 import {
   spawnSimctl,
   xcrunDevicectl,
@@ -20,7 +20,7 @@ import {
   type SimctlRunner,
   type SimctlSpawner,
 } from '@latch-code/host/simulators'
-import type { McpServerView } from '@latch-code/protocol'
+import { SIMULATOR_STREAM, type McpServerView } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, fakeIdbCompanion, fakeSimulatorLive } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -400,13 +400,15 @@ async function openDevicePanel(page: Page, testHost: Awaited<ReturnType<typeof s
 }
 
 const TOOLBAR_UDID = 'ABCDEF00-3333-4333-8333-333333333333'
+const OTHER_UDID = 'ABCDEF00-4444-4444-8444-444444444444'
 const TOOLBAR_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro'
 const TOOLBAR_RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-27-2'
 
-/** Stand-ins for the toolbar: one running device whose picture is Latch's icon, devicectl, and long children. */
+/** Stand-ins for simctl, devicectl and the toolbar's long children. */
 function toolbarFakes(booted = true) {
   const calls: string[][] = []
   let orientation = 'portrait'
+  let showOther = false
   const run: SimctlRunner = async args => {
     calls.push([...args])
     const ok = (text = '') => ({ code: 0, stdout: Buffer.from(text), stderr: '' })
@@ -416,7 +418,10 @@ function toolbarFakes(booted = true) {
       return ok(
         JSON.stringify({
           devices: {
-            [TOOLBAR_RUNTIME]: [{ udid: TOOLBAR_UDID, name: 'latch-toolbar', state: booted ? 'Booted' : 'Shutdown', isAvailable: true }],
+            [TOOLBAR_RUNTIME]: [
+              { udid: TOOLBAR_UDID, name: 'latch-toolbar', state: booted ? 'Booted' : 'Shutdown', isAvailable: true },
+              ...(showOther ? [{ udid: OTHER_UDID, name: 'latch-other', state: 'Booted', isAvailable: true }] : []),
+            ],
           },
         }),
       )
@@ -479,7 +484,7 @@ function toolbarFakes(booted = true) {
     }
     return child
   }
-  return { run, devicectl, spawn, calls, orientation: () => orientation }
+  return { run, devicectl, spawn, calls, orientation: () => orientation, showOther: () => (showOther = true) }
 }
 
 describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop shell: 设备 toolbar', () => {
@@ -600,6 +605,211 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
 })
 
 describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop shell: 设备 live picture and input', () => {
+  it('falls back after the live retry budget and discards a screenshot decoded after switching devices', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ld-'))
+    const fake = toolbarFakes()
+    const testHost = await startTestHost({
+      demo: true,
+      uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web'),
+      simulators: { run: fake.run, live: fakeSimulatorLive().attach },
+    })
+    let application: ElectronApplication | undefined
+    try {
+      const { app, page } = await launchDesktop(testHost, join(root, 'electron'))
+      application = app
+      const description = liveMessage(
+        SIMULATOR_STREAM.description,
+        0,
+        Buffer.from(
+          JSON.stringify({
+            codec: 'jpeg',
+            width: 366,
+            height: 800,
+            source: { width: 1206, height: 2622 },
+            points: { width: 402, height: 874 },
+            orientation: 1,
+          }),
+        ),
+      )
+      await page.evaluate(
+        ({ target, replacement, bytes }) => {
+          const nativeFetch = globalThis.fetch.bind(globalThis)
+          const nativeDecode = globalThis.createImageBitmap.bind(globalThis)
+          const attemptCodecs: string[] = []
+          let heldBlob: Blob | undefined
+          let releaseScreenshot!: () => void
+          const waitForSwitch = new Promise<void>(ready => (releaseScreenshot = ready))
+          document.addEventListener('test-release-screenshot', releaseScreenshot, { once: true })
+          globalThis.fetch = (input, options) => {
+            if (typeof input === 'string' && input.startsWith(target)) {
+              attemptCodecs.push(new URL(input, location.href).searchParams.get('codec') ?? '')
+              document.documentElement.dataset.testAttempts = attemptCodecs.join(',')
+              if (attemptCodecs.length === 2) return Promise.reject(new TypeError('Test connection dropped'))
+              return Promise.resolve(new Response(bytes))
+            }
+            if (typeof input === 'string' && input.startsWith(replacement)) return Promise.resolve(new Response(null, { status: 409 }))
+            return nativeFetch(input, options)
+          }
+          globalThis.createImageBitmap = async (image: ImageBitmapSource) => {
+            if (image instanceof Blob && image.type === 'image/jpeg' && heldBlob === undefined) {
+              heldBlob = image
+              const bitmap = await nativeDecode(image)
+              const close = bitmap.close.bind(bitmap)
+              bitmap.close = () => {
+                close()
+                document.documentElement.dataset.testOldScreenshot = 'closed'
+              }
+              document.documentElement.dataset.testOldScreenshot = 'decoding'
+              await waitForSwitch
+              return bitmap
+            }
+            return nativeDecode(image)
+          }
+          const create = URL.createObjectURL.bind(URL)
+          URL.createObjectURL = blob => {
+            if (blob === heldBlob) document.documentElement.dataset.testStaleUrl = 'created'
+            return create(blob)
+          }
+        },
+        {
+          target: `/link/api/simulators/${TOOLBAR_UDID}/stream?`,
+          replacement: `/link/api/simulators/${OTHER_UDID}/stream?`,
+          bytes: Uint8Array.from(description),
+        },
+      )
+      const panel = await openDevicePanel(page, testHost)
+      const held = page.locator('html[data-test-old-screenshot="decoding"]')
+      await held.waitFor({ timeout: 10_000 })
+      expect(await held.getAttribute('data-test-attempts')).toBe('h264,h264,h264,h264')
+      fake.showOther()
+      await panel.locator('.sim-picker').click()
+      await page.getByRole('menuitemradio', { name: /^latch-other/u }).click()
+      const replacement = panel.locator('img.sim-screen[alt*="latch-other"]')
+      await replacement.waitFor()
+      await page.evaluate(() => document.dispatchEvent(new Event('test-release-screenshot')))
+      const closed = page.locator('html[data-test-old-screenshot="closed"]')
+      await closed.waitFor()
+      expect(await closed.getAttribute('data-test-stale-url')).toBeNull()
+      expect(await replacement.isVisible()).toBe(true)
+    } finally {
+      await application?.close()
+      await testHost.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reopens as JPEG after a decoder failure and draws the final frame after a slow decode', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ld-'))
+    const fake = toolbarFakes()
+    const testHost = await startTestHost({
+      demo: true,
+      uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web'),
+      simulators: { run: fake.run, live: fakeSimulatorLive().attach },
+    })
+    let application: ElectronApplication | undefined
+    try {
+      const { app, page } = await launchDesktop(testHost, join(root, 'electron'))
+      application = app
+      const jpeg = await readFile(resolve('packages/testkit/fixtures/simulator-frame.jpg'))
+      const frame = (id: number) => liveMessage(SIMULATOR_STREAM.jpeg, id, Buffer.concat([jpeg, Buffer.from([id])]))
+      const shape = {
+        width: 366,
+        height: 800,
+        source: { width: 1206, height: 2622 },
+        points: { width: 402, height: 874 },
+        orientation: 1,
+      }
+      const describeCodec = (settings: object) =>
+        liveMessage(SIMULATOR_STREAM.description, 0, Buffer.from(JSON.stringify({ ...shape, ...settings })))
+      const h264Chunk = Uint8Array.from(
+        describeCodec({ codec: 'h264', codecString: 'avc1.4d0015', config: 'AU0AFf/hAAknTQAVq0HB73oBAAQo7jyA' }),
+      )
+      const jpegDescription = describeCodec({ codec: 'jpeg' })
+      const firstChunk = Uint8Array.from(Buffer.concat([jpegDescription, frame(1)]))
+      const lastChunk = Uint8Array.from(
+        Buffer.concat([frame(2), frame(3), jpegDescription, liveMessage(SIMULATOR_STREAM.control, 0, Buffer.from([3]))]),
+      )
+      await page.evaluate(
+        ({ target, broken, first, rest }) => {
+          const fetchOriginal = globalThis.fetch.bind(globalThis)
+          const decode = globalThis.createImageBitmap.bind(globalThis)
+          globalThis.VideoDecoder = class extends VideoDecoder {
+            constructor(callbacks: VideoDecoderInit) {
+              super(callbacks)
+              queueMicrotask(() => callbacks.error(new DOMException('Test decoder failure', 'EncodingError')))
+            }
+          }
+          let releaseFirst!: () => void
+          const firstDecode = new Promise<void>(ready => (releaseFirst = ready))
+          const decodeOrder: number[] = []
+          const frames = new WeakMap<ImageBitmap, number>()
+          document.addEventListener('test-release-jpeg', releaseFirst, { once: true })
+          globalThis.createImageBitmap = async (image: ImageBitmapSource) => {
+            if (image instanceof Blob && image.type === 'image/jpeg') {
+              const id = new Uint8Array(await image.arrayBuffer()).at(-1)!
+              decodeOrder.push(id)
+              document.documentElement.dataset.testDecodeOrder = decodeOrder.join(',')
+              if (id === 1) await firstDecode
+              const bitmap = await decode(image)
+              frames.set(bitmap, id)
+              return bitmap
+            }
+            return decode(image)
+          }
+          CanvasRenderingContext2D.prototype.drawImage = new Proxy(CanvasRenderingContext2D.prototype.drawImage, {
+            apply(draw, context: CanvasRenderingContext2D, args: [ImageBitmap]) {
+              Reflect.apply(draw, context, args)
+              const id = frames.get(args[0])
+              if (id !== undefined) context.canvas.dataset.testFrame = String(id)
+            },
+          })
+          globalThis.fetch = (input, options) => {
+            if (typeof input !== 'string' || !input.startsWith(target)) return fetchOriginal(input, options)
+            return Promise.resolve(
+              new Response(
+                new ReadableStream({
+                  start(controller) {
+                    if (input.includes('codec=h264')) {
+                      controller.enqueue(broken)
+                      const signal = options?.signal
+                      if (!signal) return
+                      signal.addEventListener(
+                        'abort',
+                        () => {
+                          document.documentElement.dataset.testH264 = 'aborted'
+                          controller.error(signal.reason)
+                        },
+                        { once: true },
+                      )
+                      return
+                    }
+                    controller.enqueue(first)
+                    document.addEventListener('test-finish-jpeg', () => controller.enqueue(rest), { once: true })
+                  },
+                }),
+              ),
+            )
+          }
+        },
+        { target: `/link/api/simulators/${TOOLBAR_UDID}/stream?`, broken: h264Chunk, first: firstChunk, rest: lastChunk },
+      )
+      const panel = await openDevicePanel(page, testHost)
+      const screen = panel.locator('canvas.sim-live')
+      await screen.waitFor()
+      await page.locator('html[data-test-h264="aborted"]').waitFor()
+      await page.locator('html[data-test-decode-order="1"]').waitFor()
+      await page.evaluate(() => document.dispatchEvent(new Event('test-finish-jpeg')))
+      await panel.locator('[data-owner="agent"]').waitFor()
+      await page.evaluate(() => document.dispatchEvent(new Event('test-release-jpeg')))
+      await page.locator('html[data-test-decode-order="1,3"]').waitFor()
+      await expect.poll(() => screen.getAttribute('data-test-frame')).toBe('3')
+    } finally {
+      await application?.close()
+      await testHost.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('decodes the live picture, sends a tap at the correct point, and closes access when the scope is reduced', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ld-'))
     await mkdir(OUT, { recursive: true })
@@ -704,6 +914,57 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       expect(Math.abs(down!.x - 201)).toBeLessThanOrEqual(1.5)
       expect(Math.abs(down!.y - 160)).toBeLessThanOrEqual(1.5)
       expect(idb.events.every(event => event.udid === TOOLBAR_UDID)).toBe(true)
+      // Hold the wheel's lift timer so the following click must end that gesture before starting its own.
+      const restoreClock = await page.evaluateHandle(() => {
+        const original = window.setTimeout
+        window.setTimeout = new Proxy(original, {
+          apply(run, context, args: [TimerHandler, number?, ...unknown[]]) {
+            if (args[1] === 150) args[1] = 60_000
+            return Reflect.apply(run, context, args)
+          },
+        })
+        return () => (window.setTimeout = original)
+      })
+      try {
+        await page.mouse.move(click.x, click.y)
+        await page.mouse.wheel(0, 60)
+        await expect.poll(() => idb.events.filter(event => event.kind === 'touch').length).toBe(4)
+        await page.mouse.click(click.x, click.y)
+        await expect
+          .poll(() =>
+            idb.events
+              .filter(event => event.kind === 'touch')
+              .slice(2)
+              .map(event => event.direction),
+          )
+          .toEqual(['down', 'down', 'up', 'down', 'up'])
+      } finally {
+        await restoreClock.evaluate(restore => {
+          restore()
+        })
+        await restoreClock.dispose()
+      }
+      const touches = () => idb.events.filter(event => event.kind === 'touch')
+      await screen.evaluate(canvas => {
+        if (!(canvas instanceof HTMLCanvasElement)) throw new Error('Expected a simulator canvas')
+        canvas.addEventListener('pointerdown', event => (canvas.dataset.testPointer = String(event.pointerId)))
+      })
+      for (const cancel of ['pointercancel', 'lostpointercapture', 'blur']) {
+        const before = touches().length
+        await page.mouse.down()
+        await expect.poll(() => touches()[before]?.direction).toBe('down')
+        if (cancel === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+        else await screen.dispatchEvent(cancel, { pointerId: Number(await screen.getAttribute('data-test-pointer')) })
+        // The simulator's finger must be up before the physical mouse button is released.
+        await expect
+          .poll(() =>
+            touches()
+              .slice(before)
+              .map(event => event.direction),
+          )
+          .toEqual(['down', 'up'])
+        await page.mouse.up()
+      }
       // Home, and the keyboard toggle: Enter goes to the device as return.
       await tools.getByRole('button', { name: '主屏幕', exact: true }).click()
       await expect.poll(() => idb.events.some(event => event.kind === 'button' && event.button === 1)).toBe(true)
@@ -743,6 +1004,34 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await panel.locator('[data-owner="agent"]').waitFor()
       await captureDeviceWidths(app, page, 'live-agent')
       await panel.locator('[data-owner="you"]').waitFor()
+      fake.showOther()
+      const canvasBounds = (await screen.boundingBox())!
+      await page.mouse.move(canvasBounds.x + canvasBounds.width / 2, canvasBounds.y + canvasBounds.height / 2)
+      const beforeSwitch = touches().length
+      await page.mouse.down()
+      await expect.poll(() => touches()[beforeSwitch]?.direction).toBe('down')
+      // Change device with the original mouse button still down.
+      await panel.locator('.sim-picker').evaluate(button => {
+        if (!(button instanceof HTMLElement)) throw new Error('Expected a device picker')
+        button.click()
+      })
+      await page.getByRole('menuitemradio', { name: /^latch-other/u }).evaluate(item => {
+        if (!(item instanceof HTMLElement)) throw new Error('Expected a device picker item')
+        item.click()
+      })
+      await expect.poll(() => live.attached.includes(OTHER_UDID)).toBe(true)
+      await expect
+        .poll(() =>
+          touches()
+            .slice(beforeSwitch)
+            .map(event => [event.udid, event.direction]),
+        )
+        .toEqual([
+          [TOOLBAR_UDID, 'down'],
+          [TOOLBAR_UDID, 'up'],
+        ])
+      await expect.poll(() => idb.running()).toBe(0)
+      await page.mouse.up()
       expect((await admin.request(`devices/${desktop.id}`, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
       await panel.waitFor({ state: 'hidden' })
       await expect.poll(() => live.closed).toBe(live.attached.length)
@@ -796,7 +1085,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
     }
   }, 300_000)
 
-  it('offers no device controls on a phone-width browser', async () => {
+  it('offers no device controls on phone- and tablet-width browsers', async () => {
     const fake = toolbarFakes()
     const live = fakeSimulatorLive()
     const testHost = await startTestHost({
@@ -811,11 +1100,17 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         await enrollBrowser(page, testHost, { name: '验收手机', dataScope: 'work' })
         const { sessionId } = await testHost.host.bridge.createTask({ prompt: '看设备', requestId: randomUUID(), mode: 'chat' })
         await openSession(page, sessionId)
-        expect(await page.getByRole('region', { name: '设备', exact: true }).count()).toBe(0)
-        expect(await page.evaluate(async () => (await fetch('/link/api/simulators', { credentials: 'same-origin' })).status)).toBe(403)
+        for (const viewport of [
+          { width: 390, height: 844 },
+          { width: 768, height: 1024 },
+        ]) {
+          await page.setViewportSize(viewport)
+          expect(await page.getByRole('region', { name: '设备', exact: true }).count()).toBe(0)
+          expect(await page.evaluate(async () => (await fetch('/link/api/simulators', { credentials: 'same-origin' })).status)).toBe(403)
+          await noHorizontalOverflow(page)
+          await capture(page, `live-browser-${viewport.width}`)
+        }
         expect(live.attached).toEqual([])
-        await noHorizontalOverflow(page)
-        await capture(page, 'live-phone-390')
       } finally {
         await browser.close()
       }

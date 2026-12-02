@@ -846,13 +846,23 @@ class HarnessRuntime implements Bridge {
     if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。')
   }
 
-  /** Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. */
   private commit<T>(operation: (draft: RuntimeState) => T, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
+    return this.persist(
+      () => {
+        const draft = structuredClone(this.state)
+        return { draft, value: operation(draft) }
+      },
+      sessionId,
+      authorize,
+    )
+  }
+
+  /** Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. */
+  private persist<T>(update: () => { draft: RuntimeState; value: T }, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
     const result = this.queue.then(async () => {
       if (this.storageFailure) throw this.storageFailure
       if (authorize) await authorize()
-      const draft = structuredClone(this.state)
-      const value = operation(draft)
+      const { draft, value } = update()
       try {
         await this.store.commit(draft)
       } catch (error) {
@@ -879,11 +889,13 @@ class HarnessRuntime implements Bridge {
   }
 
   private change(id: string, operation: (task: StoredTask) => void): Promise<void> {
-    return this.commit(draft => {
-      const task = this.task(draft, id)
+    return this.persist(() => {
+      // Model and tool transitions only change this session. Reuse the other histories in the next snapshot.
+      const task = structuredClone(this.task(this.state, id))
       operation(task)
       task.revision++
       task.summary.updatedAt = this.now()
+      return { draft: { ...this.state, tasks: { ...this.state.tasks, [id]: task } }, value: undefined }
     }, id)
   }
 

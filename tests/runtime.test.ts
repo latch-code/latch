@@ -95,6 +95,49 @@ async function waitStatus(bridge: Bridge, id: string, status: string) {
 }
 
 describe('independent harness runtime', () => {
+  it('updates model and tool state without copying another session or changing previously committed state', async () => {
+    const dataDir = await directory()
+    const saved: RuntimeState[] = []
+    const loaded: RuntimeState = {
+      version: 1,
+      tasks: {
+        history: {
+          summary: { id: 'history', title: 'Earlier session', status: 'idle', mode: 'agent', updatedAt: new Date(0).toISOString() },
+          history: [{ role: 'user', content: 'Earlier input' }],
+          messages: [{ id: 'earlier-input', role: 'user', text: 'Earlier input' }],
+          revision: 1,
+        },
+      },
+      receipts: {},
+    }
+    const provider = toolProvider('write_note')
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider, [tool(async () => ({ text: 'saved' }), false)]),
+        providerId: provider.id,
+        store: {
+          load: async () => loaded,
+          async commit(state) {
+            saved.push(state)
+          },
+          close: async () => {},
+        },
+      }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'write a note', requestId: 'write-note' })
+    await waitStatus(bridge, sessionId, 'idle')
+
+    const initial = saved[0]
+    const settled = saved.at(-1)!
+    expect(initial.tasks[sessionId]).toMatchObject({ summary: { status: 'running' }, revision: 1 })
+    expect(initial.tasks[sessionId].messages.map(message => message.role)).toEqual(['user'])
+    expect(settled.tasks[sessionId]).toMatchObject({ summary: { status: 'idle', runOutcome: 'completed' } })
+    expect(settled.tasks[sessionId].messages.find(message => message.role === 'tool')?.state).toBe('completed')
+    for (const snapshot of saved.slice(1)) expect(snapshot.tasks.history).toBe(initial.tasks.history)
+  })
+
   it('delivers steering after the current tool batch, preserves the run, and replays the receipts after a restart', async () => {
     const dataDir = await directory()
     const seen: ModelMessage[][] = []

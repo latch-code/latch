@@ -63,6 +63,29 @@ describe('the live stream on the page', () => {
     expect(parseDescription(new TextEncoder().encode('{"codec":"vp9"}'))).toBeUndefined()
   })
 
+  it('reads a large picture across network chunks and consumes the headers after it', () => {
+    const payload = Uint8Array.from({ length: 2 * 1024 * 1024 + 19 }, (_, index) => index & 0xff)
+    const frame = message(SIMULATOR_STREAM.jpeg, 310_000, payload)
+    const owner = message(SIMULATOR_STREAM.control, 0, new Uint8Array([1]))
+    const end = message(SIMULATOR_STREAM.end, 0, new Uint8Array())
+    const bytes = new Uint8Array(frame.length + owner.length + end.length)
+    bytes.set(frame)
+    bytes.set(owner, frame.length)
+    bytes.set(end, frame.length + owner.length)
+    const reader = new LiveReader()
+    expect(reader.push(bytes.subarray(0, 9))).toEqual([])
+    for (let offset = 9; offset < 2 * 1024 * 1024; offset += 4096) {
+      expect(reader.push(bytes.subarray(offset, Math.min(offset + 4096, 2 * 1024 * 1024)))).toEqual([])
+    }
+    const messages = reader.push(bytes.subarray(2 * 1024 * 1024))
+    expect(messages.map(item => [item.type, item.timestamp, item.payload.length])).toEqual([
+      [SIMULATOR_STREAM.jpeg, 310_000, payload.length],
+      [SIMULATOR_STREAM.control, 0, 1],
+      [SIMULATOR_STREAM.end, 0, 0],
+    ])
+    expect(messages[0]!.payload).toEqual(payload)
+  })
+
   it('asks for H.264 only where VideoDecoder exists', () => {
     expect(chooseCodec({ VideoDecoder: class {} })).toBe('h264')
     expect(chooseCodec({})).toBe('jpeg')

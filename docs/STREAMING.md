@@ -67,6 +67,7 @@ Provider.stream             Standard Runtime             Host                   
 
 - 模型流与状态流是两种协议。Provider 的 `text` 与 `reasoning` 是新增片段；Host 给客户端的是合并后的完整 `TaskDetail`，或在协商后、其余状态未变时的正文追加帧。追加帧属于 Host 的订阅基线，不转发 Provider 的 token。
 - 工具执行只返回一次 `{ text }` 结果；通用的 stdout 流与百分比进度尚未实现。
+- Standard 写入单个会话的模型、工具或审批进度时，只复制当前会话，其他会话复用最近一次提交的历史。提交仍然串行，每次原子写入完整快照，成功后才对外发布。
 - **没有 WAL、持久事件队列、Last-Event-ID 历史重放或逐事件缺口恢复。** 浏览器断线后通过当前快照收敛，不保证看过每个短暂的中间状态。SSE 关闭只移除订阅，不取消运行。创建与输入的幂等回执由 Runtime 持久化，审批决定与取消的回执由 Host 随会话保存。
 
 ## Host 的状态流

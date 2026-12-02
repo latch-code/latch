@@ -13,6 +13,30 @@ afterEach(async () => {
 })
 
 const TOKEN = `lbt1.${'m'.repeat(43)}`
+const WINDOW_IMAGE_SERVER = String.raw`
+const { appendFileSync } = require('node:fs')
+const { createInterface } = require('node:readline')
+const { stdin, stdout } = process
+const reply = (id, result) => stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n')
+appendFileSync(process.env.FAKE_MCP_LOG, JSON.stringify({ event: 'start' }) + '\n')
+createInterface({ input: stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === 'initialize') return reply(id, {
+    protocolVersion: params.protocolVersion,
+    capabilities: { tools: {} },
+    serverInfo: { name: 'window-image', version: '1' },
+  })
+  if (method === 'tools/call' && params.name === 'get_window_state') return reply(id, {
+    content: [
+      { type: 'text', text: '窗口：测试\n元素：输入框' },
+      { type: 'image', data: 'AAAB'.repeat(900_000), mimeType: 'image/png' },
+    ],
+    structuredContent: { windowId: 11 },
+  })
+  if (method === 'tools/call' && params.name === 'echo')
+    return reply(id, { content: [{ type: 'text', text: 'echo: ' + params.arguments.text }] })
+})
+`
 
 async function waitFor<T>(read: () => Promise<T> | T, done: (value: T) => boolean): Promise<T> {
   for (let attempt = 0; attempt < 400; attempt++) {
@@ -29,6 +53,7 @@ async function waitFor<T>(read: () => Promise<T> | T, done: (value: T) => boolea
  */
 async function fakeGateway(
   input: {
+    args?: string[]
     env?: Record<string, string>
     disabledTools?: string[]
     call?: (request: any) => unknown
@@ -68,7 +93,7 @@ async function fakeGateway(
           answer({
             result: {
               command: process.execPath,
-              args: [FAKE_MCP_STDIO],
+              args: input.args ?? [FAKE_MCP_STDIO],
               env: { PATH: process.env.PATH ?? '', FAKE_MCP_LOG: log, ...input.env },
               cwd: directory,
               disabledTools: input.disabledTools ?? [],
@@ -308,6 +333,40 @@ describe('the latch-mcp bridge', () => {
     })
     expect((await gateway.lines()).filter(line => line.method === 'tools/call')).toEqual([])
     void pending
+  })
+
+  it('returns a large window image and results from the same driver without forwarding them to the gateway', async () => {
+    const gateway = await fakeGateway({ shapes: true, args: ['-e', WINDOW_IMAGE_SERVER] })
+    const bridge = start(gateway.socketPath, gateway.tokenFile)
+    await bridge.initialize()
+    const reply = await bridge.ask('tools/call', { name: 'get_window_state', arguments: { pid: 42, window_id: 11 } })
+    expect(reply.result).toEqual({
+      content: [
+        { type: 'text', text: '窗口：测试\n元素：输入框' },
+        { type: 'image', data: 'AAAB'.repeat(900_000), mimeType: 'image/png' },
+      ],
+      structuredContent: { windowId: 11 },
+    })
+    expect((await bridge.ask('tools/call', { name: 'echo', arguments: { text: 'next' } })).result.content[0].text).toBe('echo: next')
+    expect((await gateway.lines()).filter(line => line.event === 'start')).toHaveLength(1)
+    expect(gateway.requests.filter(request => request.method === 'mcp/call').map(request => request.params)).toEqual([
+      { tool: 'get_window_state', shape: { pids: [42] } },
+      { tool: 'echo', shape: {} },
+    ])
+    const results = await waitFor(
+      () => gateway.requests.filter(request => request.method === 'mcp/called').map(request => request.params),
+      entries => entries.length === 2,
+    )
+    expect(results[0]).toEqual({ callId: '00000000-0000-4000-8000-000000000001', result: 'ok', ms: expect.any(Number) })
+  })
+
+  it('still stops a local server with an oversized output line', async () => {
+    const gateway = await fakeGateway({ env: { FAKE_MCP_MODE: 'noisy' } })
+    const bridge = start(gateway.socketPath, gateway.tokenFile)
+    await bridge.initialize()
+    const report = await waitFor(() => gateway.requests.find(request => request.method === 'mcp/report'), Boolean)
+    expect(report).toMatchObject({ params: { ok: false, reason: 'output-too-large' } })
+    expect((await bridge.ask('tools/list')).result).toEqual({ tools: [] })
   })
 
   it('answers a server that will not start with no tools and reports why, and ends the server when the gateway ends the token', async () => {
