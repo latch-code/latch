@@ -1,10 +1,12 @@
 import { z } from 'zod'
-import type { AutomationSchedule } from '@latch-code/protocol'
+import { INTERVAL_HOURS, type AutomationSchedule } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 
 const time = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u)
+const intervalHours = z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(6), z.literal(12)])
 /** The scheduler's own schema of when a schedule runs: what `automations.json` stores and a proposed plan is checked against. */
 export const scheduleSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('interval'), hours: intervalHours, time }),
   z.strictObject({ kind: z.literal('daily'), time }),
   z.strictObject({ kind: z.literal('weekdays'), time }),
   z.strictObject({ kind: z.literal('weekly'), day: z.number().int().min(0).max(6), time }),
@@ -21,6 +23,7 @@ function assertSchedule(schedule: AutomationSchedule): void {
   if (
     !TIME.test(schedule.time)
     || (schedule.kind === 'weekly' && !(Number.isInteger(schedule.day) && schedule.day >= 0 && schedule.day <= 6))
+    || (schedule.kind === 'interval' && !INTERVAL_HOURS.includes(schedule.hours))
   )
     throw new AppError(400, 'automation-schedule-invalid', '请选择有效的时间。')
 }
@@ -62,8 +65,19 @@ function reader(timeZone: string): (at: number) => Local {
   }
 }
 
-function due(schedule: AutomationSchedule, local: Local, lastDate: string | undefined): boolean {
-  if (lastDate !== undefined && local.date <= lastDate) return false
+function hourMatches(schedule: AutomationSchedule, localHour: string): boolean {
+  if (schedule.kind === 'interval') return Number(localHour) % schedule.hours === Number(schedule.time.slice(0, 2)) % schedule.hours
+  return localHour === schedule.time.slice(0, 2)
+}
+
+function timeMatches(schedule: AutomationSchedule, local: Local): boolean {
+  if (schedule.kind === 'interval') return hourMatches(schedule, local.hour) && local.time.slice(3, 5) === schedule.time.slice(3, 5)
+  return local.time === schedule.time
+}
+
+function due(schedule: AutomationSchedule, local: Local, lastSlot: string | undefined): boolean {
+  if (schedule.kind === 'interval') return lastSlot === undefined || `${local.date}T${local.time}` > lastSlot
+  if (lastSlot !== undefined && local.date <= lastSlot) return false
   if (schedule.kind === 'weekdays') return local.weekday >= 1 && local.weekday <= 5
   if (schedule.kind === 'weekly') return local.weekday === schedule.day
   return true
@@ -74,6 +88,12 @@ export function scheduleDate(at: number, timeZone: string): string {
   return reader(timeZone)(at).date
 }
 
+/** The local date (or `YYYY-MM-DDTHH:MM` slot for `interval`), so a DST fallback repeated wall time runs at most once. */
+export function scheduleSlot(schedule: AutomationSchedule, at: number, timeZone: string): string {
+  const local = reader(timeZone)(at)
+  return schedule.kind === 'interval' ? `${local.date}T${local.time}` : local.date
+}
+
 /**
  * The next run after `after`, in `timeZone`. Searches real time rather than doing calendar arithmetic, so a time a clock
  * change skips simply has no run that day and a repeated one runs at its first occurrence.
@@ -81,15 +101,17 @@ export function scheduleDate(at: number, timeZone: string): string {
 export function nextRun(schedule: AutomationSchedule, after: number, timeZone: string, lastDate?: string): string {
   assertSchedule(schedule)
   const read = reader(timeZone),
-    hour = schedule.time.slice(0, 2),
     start = Math.floor(after / MINUTE) * MINUTE
   let previous = read(start)
   for (let edge = start + STEP; edge < start + HORIZON; edge += STEP) {
     const current = read(edge)
-    if ((previous.hour === hour || current.hour === hour) && (due(schedule, previous, lastDate) || due(schedule, current, lastDate)))
+    if (
+      (hourMatches(schedule, previous.hour) || hourMatches(schedule, current.hour))
+      && (due(schedule, previous, lastDate) || due(schedule, current, lastDate))
+    )
       for (let at = edge - STEP + MINUTE; at <= edge; at += MINUTE) {
         const local = read(at)
-        if (local.time === schedule.time && due(schedule, local, lastDate)) return new Date(at).toISOString()
+        if (timeMatches(schedule, local) && due(schedule, local, lastDate)) return new Date(at).toISOString()
       }
     previous = current
   }

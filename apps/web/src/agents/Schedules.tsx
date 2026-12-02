@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
 import { AlarmClock, CirclePause, Play } from 'lucide-react'
-import type {
-  Automation,
-  AutomationDetail,
-  AutomationRun,
-  AutomationSummary,
-  CustomAgentSummary,
-  HarnessInfo,
-  HostCatalog,
+import {
+  INTERVAL_HOURS,
+  type Automation,
+  type AutomationDetail,
+  type AutomationRun,
+  type AutomationSummary,
+  type CustomAgentSummary,
+  type HarnessInfo,
+  type HostCatalog,
+  type ScheduleIntervalHours,
 } from '@latch-code/protocol'
 import {
   Button,
@@ -16,6 +18,7 @@ import {
   Hint,
   Icon,
   IconButton,
+  InlineNotice,
   Loading,
   SegmentedControl,
   StatusWord,
@@ -33,6 +36,7 @@ import {
 } from '@latch-code/ui'
 import { ProjectPicker } from '../components/Pickers.tsx'
 import { api, errorMessage, MessageError } from '../core/api.ts'
+import { withConfirmation } from '../core/confirmations.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { WriteNotice } from './AgentForm.tsx'
 import { RUN_WORDS, scheduleWords } from './model.ts'
@@ -66,6 +70,9 @@ const COPY = defineCopy(
     name: '名称',
     time: '时间',
     repeat: '重复',
+    intervalHours: '间隔',
+    everyHours: (hours: number) => `每 ${formatNumber(hours)} 小时`,
+    startTime: '起始时间',
     weekday: '星期',
     timeOfDay: '几点',
     macTime: '这台 Mac 的时间',
@@ -107,7 +114,12 @@ const COPY = defineCopy(
     deleteDetail: '之后不再按时运行，运行记录一并删除；已经开始的会话保留。',
     deleteFailed: '没有删除，原因见页面上的说明。',
     days: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
-    kinds: { daily: '每天', weekdays: '工作日', weekly: '每周' },
+    kinds: { interval: '间隔', daily: '每天', weekdays: '工作日', weekly: '每周' },
+    allowExternalTitle: '允许外部 Harness 按时运行',
+    allowExternalDetail:
+      '外部 Harness 以你的电脑账户运行（无系统沙箱）。在这台 Mac 上确认后，可允许它按时运行；需要审批的操作仍会停下等你。',
+    allowExternalAction: '允许按时运行…',
+    tightenExternalAction: '恢复仅内置按时运行',
     openRun: (time: string, status: string) => `${time} ${status}，打开会话`,
     next: (time: string) => `下次 ${time}`,
     last: (time: string, status: string) => `上次 ${time} ${status}`,
@@ -123,6 +135,9 @@ const COPY = defineCopy(
     name: 'Name',
     time: 'Time',
     repeat: 'Repeat',
+    intervalHours: 'Interval',
+    everyHours: (hours: number) => `Every ${formatNumber(hours)}h`,
+    startTime: 'Start time',
     weekday: 'Day of the week',
     timeOfDay: 'Time of day',
     macTime: 'This Mac’s time',
@@ -167,7 +182,12 @@ const COPY = defineCopy(
     deleteDetail: 'This removes the schedule and its run history. Sessions that have already started are kept.',
     deleteFailed: 'Deletion failed. See the explanation on this page.',
     days: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
-    kinds: { daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly' },
+    kinds: { interval: 'Interval', daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly' },
+    allowExternalTitle: 'Allow external Harnesses to run on schedule',
+    allowExternalDetail:
+      'External Harnesses run under your computer account without an OS sandbox. Confirm on this Mac to allow scheduled runs; actions requiring approval still pause and wait for you.',
+    allowExternalAction: 'Allow scheduled runs…',
+    tightenExternalAction: 'Built-in only',
     openRun: (time: string, status: string) => `${time} ${status}, open session`,
     next: (time: string) => `Next ${time}`,
     last: (time: string, status: string) => `Last ${time} ${status}`,
@@ -178,7 +198,7 @@ const COPY = defineCopy(
   },
 )
 
-const KINDS = ['daily', 'weekdays', 'weekly'] as const
+const KINDS = ['interval', 'daily', 'weekdays', 'weekly'] as const
 const SHOWN_RUNS = 5
 /** Prefills already put in a form: a profile keeps its prefill, but it opens the form only once. */
 const usedPrefills = new WeakSet<SchedulePrefill>()
@@ -283,6 +303,17 @@ function ScheduleForm({
             set({ kind })
           }}
         />
+        {draft.kind === 'interval' && (
+          <ValuePicker
+            label={COPY.intervalHours}
+            value={String(draft.hours)}
+            options={INTERVAL_HOURS.map(hours => ({ value: String(hours), label: COPY.everyHours(hours) }))}
+            disabled={locked}
+            onValueChange={hours => {
+              set({ hours: Number(hours) as ScheduleIntervalHours })
+            }}
+          />
+        )}
         {draft.kind === 'weekly' && (
           <ValuePicker
             label={COPY.weekday}
@@ -296,7 +327,7 @@ function ScheduleForm({
         )}
         <TextField
           type="time"
-          label={COPY.timeOfDay}
+          label={draft.kind === 'interval' ? COPY.startTime : COPY.timeOfDay}
           className="agent-schedule-time"
           value={draft.time}
           required
@@ -628,15 +659,41 @@ export function SchedulesTab({
   }, [prefill, nonce, writes.clear])
   const [deleting, setDeleting] = useState<AutomationSummary | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
+  const [policyBusy, setPolicyBusy] = useState(false)
+  const [policyError, setPolicyError] = useState<string | null>(null)
   const details = useAutomationDetails(automations ?? [])
   const canRun = access.scopes.has('run')
   const block = scheduleBlock({ offline, canRun, agent })
   const runBlock = scheduleBlock({ offline, canRun, agent, trigger: 'manual' })
   const harness = catalog?.harnesses.find(item => item.id === (agent?.harnessId ?? catalog.defaults.harnessId))
+  const canChangeCeiling = access.local && access.admin && !offline && harness?.level === 'L3'
   const reload = () => {
     writes.clear()
     details.reload()
     onReload()
+  }
+  const changeCeiling = async (maxLevel: 'L1' | 'L3') => {
+    setPolicyBusy(true)
+    setPolicyError(null)
+    try {
+      if (maxLevel === 'L3') {
+        await withConfirmation(confirmation =>
+          api('policy', {
+            method: 'PATCH',
+            body: { unattended: { maxLevel: 'L3' } },
+            ...(confirmation ? { confirmation } : {}),
+          }),
+        )
+      } else {
+        await api('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
+      }
+      reload()
+    } catch (error) {
+      const text = errorMessage(error)
+      if (text) setPolicyError(text)
+    } finally {
+      setPolicyBusy(false)
+    }
   }
   if (!automations) return <Loading label={COPY.confirming} />
   const writeKey = form?.automation ? `automation:${form.automation.id}` : 'automation:new'
@@ -657,6 +714,19 @@ export function SchedulesTab({
   const isExpanded = (id: string) => (expanded.has(id) ? true : expanded.has(`-${id}`) ? false : automations[0]?.id === id)
   return (
     <div className="agent-schedules">
+      {canChangeCeiling && !agent?.canAutomate && agent?.available !== false && (
+        <InlineNotice
+          tone="warn"
+          title={COPY.allowExternalTitle}
+          action={
+            <Button loading={policyBusy} disabled={policyBusy || writes.saving || writes.held} onClick={() => void changeCeiling('L3')}>
+              {COPY.allowExternalAction}
+            </Button>
+          }>
+          {COPY.allowExternalDetail}
+        </InlineNotice>
+      )}
+      {policyError && <InlineNotice tone="error">{policyError}</InlineNotice>}
       <div className="agent-memory-bar">
         {block ? (
           <Hint
@@ -669,6 +739,16 @@ export function SchedulesTab({
           <Hint label={COPY.startsSession}>{COPY.startDetail}</Hint>
         )}
         <span className="agent-form-spacer" />
+        {canChangeCeiling && catalog?.unattendedMaxLevel === 'L3' && (
+          <Button
+            variant="ghost"
+            size="sm"
+            loading={policyBusy}
+            disabled={policyBusy || writes.saving || writes.held}
+            onClick={() => void changeCeiling('L1')}>
+            {COPY.tightenExternalAction}
+          </Button>
+        )}
         {canRun && !form && (
           <Button
             icon={PlusGlyph}

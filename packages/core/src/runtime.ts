@@ -2989,11 +2989,13 @@ function proposeScheduleTool(run: Run, propose: NonNullable<RuntimeOptions['prop
           type: 'object',
           additionalProperties: false,
           required: ['kind', 'time'],
-          description: "When it runs, in the Mac's local time. `day` (0 is Sunday) only with kind weekly.",
+          description:
+            "When it runs, in the Mac's local time. `day` (0 is Sunday) only with kind weekly; `hours` (1, 2, 4, 6 or 12) only with kind interval.",
           properties: {
-            kind: { type: 'string', enum: ['daily', 'weekdays', 'weekly'] },
+            kind: { type: 'string', enum: ['interval', 'daily', 'weekdays', 'weekly'] },
             time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', description: 'HH:MM, 24-hour.' },
             day: { type: 'integer', minimum: 0, maximum: 6 },
+            hours: { type: 'integer', enum: [1, 2, 4, 6, 12] },
           },
         },
         prompt: { type: 'string', maxLength: MEMORY_LIMIT, description: 'The message each run starts with.' },

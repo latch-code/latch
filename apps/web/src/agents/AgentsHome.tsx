@@ -183,7 +183,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     person={personOf(rows, task)}
                     emphasis={task.id === activeDecision}
                     expanded={task.id === activeDecision}
-                    onExpand={() => (compact ? shell.choose(task.id) : setOpened(task.id))}
+                    onExpand={() => setOpened(task.id)}
                   />
                 </li>
               ))}

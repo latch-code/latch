@@ -347,10 +347,13 @@ public enum PhoneAgents {
         }
     }
     private static let days = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-    /** 每天 09:00, 工作日 09:00, 每周一 09:00. */
+    /** 每天 09:00, 工作日 09:00, 每周一 09:00, 每 4 小时（09:00 起）. */
     public static func scheduleWords(_ schedule: NativeJSON) -> String {
         let time = schedule["time"].string ?? ""
         switch schedule["kind"].string {
+        case "interval":
+            let hours = schedule["hours"].integer ?? 1
+            return "每 \(hours) 小时（" + time + " 起）"
         case "daily": return "每天 " + time
         case "weekdays": return "工作日 " + time
         default:

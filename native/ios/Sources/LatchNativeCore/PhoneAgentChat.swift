@@ -127,7 +127,7 @@ public enum PhoneProposals {
             case .null: schedule = nil
             case .string("schedule"):
                 let plan = item["schedule"]["plan"]
-                guard let name = item["schedule"]["name"].string, ["daily", "weekdays", "weekly"].contains(plan["kind"].string ?? "") else { return nil }
+                guard let name = item["schedule"]["name"].string, ["interval", "daily", "weekdays", "weekly"].contains(plan["kind"].string ?? "") else { return nil }
                 schedule = PhoneProposal.Schedule(name: PhoneConversation.visible(name), rawName: name, plan: plan)
             default: return nil
             }

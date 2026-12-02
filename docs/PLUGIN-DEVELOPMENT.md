@@ -327,6 +327,8 @@ interface PluginContext {
   registerClientPanel(panel: ClientPanelDefinition): void
   onDispose(dispose: () => void | Promise<void>): void
   readonly settings: PluginSettings // 见「插件设置」
+  readonly agents: PluginAgentBridge // 见「触发我的 Agent」
+  service(id: string): PluginServiceConnection | undefined // 见「连接本包托管服务」
   findCommand(name: string): string | undefined // 和 Host 找 Harness 与登录命令一样：Host 的 PATH 加人的登录 shell；带路径分隔符的名字不找
 }
 ```
@@ -614,6 +616,11 @@ interface ModelServiceOffer {
 插件自己的设置页（`placement: "settings"`）可以经 `latch.plugin.status()` 看服务的状态（没有端口）、经 `latch.plugin.services.restart(id)` 在这台电脑上重启，见 [APP-PAGES](APP-PAGES.md#插件自己的方法与选项)。
 
 「设置 › 插件」的插件页有「服务」一组：状态（失败、端口被占用、等登录与等填写标琥珀，原因在悬停里）、本机才显示的端口、重启与换端口，以及给能看全部数据的设备折叠的日志。状态变化像插件变化一样通知客户端。
+
+### 连接本包托管服务与触发我的 Agent
+
+- **`context.service(id)`**：只返回**同一插件包当前已发布且启用代**的托管服务本机回环连接 `{ state, baseURL?, token? }`（未声明服务返回 `undefined`，未就绪时无 `baseURL`，未使用 `{tokenFile}` 时无 `token`）。供同一包的 Host 模块拉取本包服务队列或转发内部调用，不跨插件共享，也不把端口与 `lst1.` 令牌交给客户端页面。
+- **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 在会话空闲时续聊同一话题会话。调用须满足：插件当前代已发布且启用、这台 Mac 有仍在活跃窗口内且带 `run` 与 `all` 的本机登记设备、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`。
 
 ## 提供 Harness
 

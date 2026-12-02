@@ -94,6 +94,8 @@ describe('the 定时 form', () => {
     expect(own).not.toHaveProperty('projectId')
     expect(own).not.toHaveProperty('customAgentId')
     expect(own.schedule).toEqual({ kind: 'weekdays', time: '09:00' })
+    const interval = scheduleCreate({ ...draft, location: 'default', kind: 'interval', hours: 6, time: '08:30' }, 'agt_1')
+    expect(interval.schedule).toEqual({ kind: 'interval', hours: 6, time: '08:30' })
   })
 
   it('edits from the saved automation and sends only what changed, clearing the project with null', () => {

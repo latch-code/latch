@@ -39,6 +39,8 @@ interface Options {
   automationAllowed(harnessId: string): boolean
   /** What a run's folders depend on: the policy, the start directory and the project's folders. */
   environment(projectId: string | undefined): unknown
+  /** Confirmed command/args/account binding of an external Harness, so changing it pauses enabled schedules. */
+  harnessExecution?(harnessId: string): unknown
   /** 「它做过什么」 for this Agent now (`agent-digest.ts`); absent while nothing happened lately. */
   digest?(owner: string): AgentNote | undefined
 }
@@ -229,6 +231,9 @@ export class AgentPlans {
           tools: agent?.tools ?? null,
           revisions: snapshot.hashed,
           environment: this.options.environment(workspaceId),
+          ...(this.options.harnessExecution && harnessId !== STANDARD
+            ? { harnessExecution: this.options.harnessExecution(harnessId) }
+            : {}),
         }),
       ),
       persistent: snapshot.persistent,

@@ -10,8 +10,11 @@ import {
 } from '@latch-code/protocol'
 import {
   AppError,
+  type PluginAgentBridge,
+  type PluginAgentTriggerInput,
   type PluginMethodContext,
   type PluginMethodDefinition,
+  type PluginServiceConnection,
   type HarnessDriver,
   type HarnessOffer,
   type CapabilityLease,
@@ -210,6 +213,8 @@ export class PluginRegistry implements RuntimeRegistry {
   private settingsSource: PluginSettingsSource = defaultPluginSettings
   private contextExtension: (plugin: HarnessPlugin) => Readonly<Record<symbol, unknown>> = () => ({})
   private commandFinder: (name: string) => string | undefined = () => undefined
+  private agentBridgeFactory: (pluginId: string) => PluginAgentBridge | undefined = () => undefined
+  private serviceConnectionLookup: (pluginId: string, serviceId: string) => PluginServiceConnection | undefined = () => undefined
   private readonly watchers = new Set<(id: string) => void>()
 
   constructor(
@@ -238,6 +243,16 @@ export class PluginRegistry implements RuntimeRegistry {
   /** How `context.findCommand` finds a program: the Host's own lookup. Without one, nothing is found. */
   useCommands(find: (name: string) => string | undefined): void {
     this.commandFinder = find
+  }
+
+  /** How `context.agents` lists and triggers Personal Agents for an active plugin generation. */
+  useAgents(factory: (pluginId: string) => PluginAgentBridge | undefined): void {
+    this.agentBridgeFactory = factory
+  }
+
+  /** How `context.service(id)` reads connection details of a plugin's own declared services. */
+  useServiceConnections(lookup: (pluginId: string, serviceId: string) => PluginServiceConnection | undefined): void {
+    this.serviceConnectionLookup = lookup
   }
 
   /**
@@ -346,9 +361,23 @@ export class PluginRegistry implements RuntimeRegistry {
     const candidates = () => [...this.entries.values(), ...this.staged.values()].filter(other => other !== previous)
     const source = this.settingsSource(entry.plugin)
     const settings: PluginSettings = Object.freeze({ get: (key: string) => source.get(key), secret: (key: string) => source.secret(key) })
+    const rawAgents = this.agentBridgeFactory(entry.plugin.id)
     const loading = this.root.plugin({
       name: entry.plugin.id,
       apply: async (ctx: Context) => {
+        const assertLive = () => {
+          try {
+            ctx.fiber.assertActive()
+          } catch {
+            throw new AppError(409, 'plugin-disabled', '插件已停用。')
+          }
+          if (this.retired.has(entry)) throw new AppError(409, 'plugin-disabled', '插件已停用或已替换。')
+        }
+        const assertPublished = () => {
+          assertLive()
+          if (this.entries.get(entry.plugin.id) !== entry || !entry.enabled)
+            throw new AppError(409, 'plugin-disabled', '插件尚未生效或已停用。')
+        }
         // One effect preserves awaited LIFO cleanup even though Cordis unloads
         // independent effects concurrently and only logs their exceptions.
         ctx.effect(() => () => this.cleanup(entry), 'Latch plugin contributions')
@@ -477,6 +506,30 @@ export class PluginRegistry implements RuntimeRegistry {
           },
           settings,
           findCommand: name => (typeof name === 'string' && name ? this.commandFinder(name) : undefined),
+          ...(rawAgents
+            ? {
+                agents: Object.freeze({
+                  list: async () => {
+                    assertLive()
+                    return rawAgents.list()
+                  },
+                  trigger: async (input: PluginAgentTriggerInput) => {
+                    assertPublished()
+                    return rawAgents.trigger(input)
+                  },
+                }),
+              }
+            : {}),
+          service: serviceId => {
+            if (this.entries.get(entry.plugin.id) !== entry || !entry.enabled || typeof serviceId !== 'string' || !serviceId)
+              return undefined
+            try {
+              ctx.fiber.assertActive()
+            } catch {
+              return undefined
+            }
+            return this.serviceConnectionLookup(entry.plugin.id, serviceId)
+          },
           ...this.contextExtension(entry.plugin),
         }
         await entry.plugin.activate(context)

@@ -7,6 +7,7 @@ import {
   type CustomAgentDetail,
   type CustomAgentPatch,
   type CustomAgentSummary,
+  type HandoffSummary,
   type HarnessInfo,
   type HostCatalog,
   type ModelRef,
@@ -38,6 +39,7 @@ const COPY = defineCopy(
     interrupted: '连接中断，Mac 可能已经保存。',
     refused: '没有保存，请重试。',
     days: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+    interval: (hours: number, time: string) => `每 ${hours} 小时（${time} 起）`,
     daily: (time: string) => `每天 ${time}`,
     weekdays: (time: string) => `工作日 ${time}`,
     weekly: (day: string, time: string) => `每${day} ${time}`,
@@ -50,6 +52,7 @@ const COPY = defineCopy(
     interrupted: 'The connection dropped. Your Mac may have saved the changes.',
     refused: 'Changes weren’t saved. Try again.',
     days: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+    interval: (hours: number, time: string) => `Every ${hours}h from ${time}`,
     daily: (time: string) => `Every day at ${time}`,
     weekdays: (time: string) => `Weekdays at ${time}`,
     weekly: (day: string, time: string) => `Every ${day} at ${time}`,
@@ -223,6 +226,7 @@ export interface AgentDraft {
   skills: string[]
   consultation?: ConsultationScope
   useOwnPermissionsForConsultations?: boolean
+  canDispatchCode?: boolean
   /** Absent: every enabled plugin (no extra limit). */
   tools?: string[]
 }
@@ -240,6 +244,7 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     skills: agent.skills,
     consultation: consultationScope(agent),
     useOwnPermissionsForConsultations: !!agent.useOwnPermissionsForConsultations,
+    canDispatchCode: !!agent.canDispatchCode,
     ...(agent.tools ? { tools: agent.tools } : {}),
   }
 }
@@ -302,6 +307,7 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (base.consultation !== next.consultation) Object.assign(patch, consultationPatch(next.consultation ?? 'off'))
   if (!!base.useOwnPermissionsForConsultations !== !!next.useOwnPermissionsForConsultations)
     patch.useOwnPermissionsForConsultations = !!next.useOwnPermissionsForConsultations
+  if (!!base.canDispatchCode !== !!next.canDispatchCode) patch.canDispatchCode = !!next.canDispatchCode
   if (base.mode !== next.mode) patch.mode = next.mode
   if (!same(base.model, next.model)) patch.model = next.model ?? null
   if (!same(base.engineOptions, next.engineOptions)) patch.engineOptions = next.engineOptions ?? null
@@ -322,6 +328,7 @@ const DRAFT_FIELDS = [
   'defaultProjectId',
   'consultation',
   'useOwnPermissionsForConsultations',
+  'canDispatchCode',
   'skills',
   'tools',
 ] as const
@@ -418,8 +425,25 @@ export function delegationSubmission(input: {
   }
 }
 
+/** Code tasks handed off by this Agent's sessions, newest first, excluding withdrawn or closed ones. */
+export function agentDelegatedHandoffs(
+  snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs'>,
+  owner: string,
+): Array<{ handoff: HandoffSummary; target: TaskSummary | undefined }> {
+  const handoffs = snapshot.handoffs
+  if (!handoffs?.length) return []
+  const ownIds = new Set(snapshot.tasks.filter(task => topicOwner(task) === owner).map(task => task.id))
+  if (!ownIds.size) return []
+  const byId = new Map(snapshot.tasks.map(task => [task.id, task]))
+  return handoffs
+    .filter(item => ownIds.has(item.sourceSessionId) && item.status !== 'withdrawn' && item.status !== 'closed')
+    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
+    .map(handoff => ({ handoff, target: handoff.targetSessionId ? byId.get(handoff.targetSessionId) : undefined }))
+}
+
 /** 定时任务's schedule in words: 每天 09:00, 工作日 09:00, 每周一 09:00. */
 export function scheduleWords(schedule: AutomationSummary['schedule']): string {
+  if (schedule.kind === 'interval') return COPY.interval(schedule.hours, schedule.time)
   if (schedule.kind === 'daily') return COPY.daily(schedule.time)
   if (schedule.kind === 'weekdays') return COPY.weekdays(schedule.time)
   return COPY.weekly(COPY.days[schedule.day] ?? '', schedule.time)

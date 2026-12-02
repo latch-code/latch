@@ -27,14 +27,19 @@ import { canonicalJson, sha256Hex, type AtomicWriteFs } from '@latch-code/core/n
 import { AgentJournal } from './agent-journal.ts'
 import type { AuditLog } from './audit.ts'
 import { CUSTOM_AGENT_ID, type AgentActor } from './custom-agents.ts'
-import { nextRun, scheduleDate, scheduleSchema } from './schedule.ts'
+import { nextRun, scheduleSlot, scheduleSchema } from './schedule.ts'
 
 const MAX_AUTOMATIONS = 128
 /** Real runs kept per schedule; missed and skipped times are kept apart, as many again, newest first. */
 export const MAX_RUNS = 50
 const DAY = 24 * 60 * 60 * 1000
 /** How far back a walk over missed times starts: enough for the newest `MAX_RUNS` of them, and never more. */
-const LOOKBACK: Record<AutomationSchedule['kind'], number> = { daily: 52 * DAY, weekdays: 75 * DAY, weekly: 52 * 7 * DAY }
+const LOOKBACK: Record<AutomationSchedule['kind'], number> = {
+  interval: 26 * DAY,
+  daily: 52 * DAY,
+  weekdays: 75 * DAY,
+  weekly: 52 * 7 * DAY,
+}
 const gap = (run: AutomationRun) => run.state === 'missed' || run.state === 'skipped'
 /** Newest first: the newest `MAX_RUNS` real runs and, apart from them, the newest `MAX_RUNS` missed or skipped times. */
 function trimRuns(runs: AutomationRun[]): AutomationRun[] {
@@ -136,8 +141,8 @@ const row = z.strictObject({
     .optional(),
   /** When it last moved to another Agent or to 通用: its earlier runs stay with the owner they ran for. */
   ownedSince: at.optional(),
-  /** Local date of the last scheduled run, so a repeated wall time cannot run twice that day. */
-  lastDate: z.string().max(10).optional(),
+  /** Local date (or date+minute slot for `interval`) of the last scheduled run, so a repeated wall time cannot run twice. */
+  lastDate: z.string().max(16).optional(),
   /** The time zone `nextRunAt` was worked out in. */
   zone: z.string().max(80).optional(),
   runs: z.array(runSchema).max(2 * MAX_RUNS),
@@ -307,7 +312,7 @@ interface Options {
   start(input: AutomationStartInput): Promise<{ sessionId: string }>
   detail(sessionId: string): Promise<TaskDetail>
   cancel(sessionId: string, runId?: string): Promise<unknown>
-  approvalTtlMs(): number
+  approvalTtlMs(harnessId?: string): number
   changed(): void
   /**
    * Reads a settled run's result card: the owner's current topic, the start of the last reply, its files and why it did
@@ -929,7 +934,7 @@ export class Automations {
           auditing = false
           target.attempt = { requestId }
           delete target.queued
-          target.lastDate = scheduleDate(Date.parse(slot), this.zone())
+          target.lastDate = scheduleSlot(target.automation.schedule, Date.parse(slot), this.zone())
           target.automation.state = 'running'
           delete target.automation.nextRunAt
           this.record(target, { at: slot, state: 'running', trigger: 'schedule' })
@@ -1007,7 +1012,7 @@ export class Automations {
       if (
         status === 'waiting-approval'
         && item.automation.lastRun!.trigger === 'schedule'
-        && this.now() - Date.parse(item.automation.lastRun!.at) >= this.options.approvalTtlMs()
+        && this.now() - Date.parse(item.automation.lastRun!.at) >= this.options.approvalTtlMs(detail.summary.harnessId)
       ) {
         await this.options.cancel(detail.summary.id, detail.summary.runId)
         return
@@ -1109,7 +1114,7 @@ export class Automations {
   private recordSkipped(item: Row): void {
     const zone = this.zone(),
       run = item.runs[0]
-    const after = (at: number) => nextRun(item.automation.schedule, at, zone, scheduleDate(at, zone))
+    const after = (at: number) => nextRun(item.automation.schedule, at, zone, scheduleSlot(item.automation.schedule, at, zone))
     const due = item.automation.nextRunAt ?? (run ? after(Date.parse(run.at)) : undefined)
     if (!due) return
     for (const at of this.dueTimes(item, due))
@@ -1129,7 +1134,7 @@ export class Automations {
       times.push(at)
       if (times.length > MAX_RUNS) times.shift()
       const after = Date.parse(at)
-      at = nextRun(schedule, after, zone, scheduleDate(after, zone))
+      at = nextRun(schedule, after, zone, scheduleSlot(schedule, after, zone))
     }
     return times
   }

@@ -226,7 +226,9 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **唯一聊天。** Host 只凭自己的记录决定聊天的状态与换下；设备不能让健康的聊天被换下，预热只用 Host 记录的聊天槽，不接受客户端给的会话 ID；开始请求不接受另传的 `config`（400 `config-unsupported`）。
 - **聊天里提及另一位 Agent。** 人在输入框选择同一 Host 的收件人，`POST /custom-agents/:sourceAgentId/mentions` 只取 `{ requestId, target: { kind: 'agent', customAgentId }, text }`。来源可以还没有聊天；目标有唯一聊天就续一轮，空时以这条消息开始它的聊天。来源不另起一轮。目标忙时拒绝，不排队；工作电脑在别处、收件人与来源相同、消息含已知凭据时拒绝。目标收到的上下文由它自己的 Agent、模型和 Harness 配置决定；当轮按外部内容处理，禁止模拟器输入授权。
 - `GET /custom-agents/:sourceAgentId/mentions` 在完整私有读取权限下按时间显示最近 100 项。每项在目标聊天中只取内部投递 ID 对应的这一轮，最多返回 16,000 个字符；遇下一条非追加输入即结束。目标的其他聊天、工具输出和推理不随回复返回。来源和目标 ID、发起方式、问题及投递回执在私有文件 `agents/mentions.json` 中，答复正文按读取时的权限从目标取。确定投递前先写审计；超时以同一个设备和请求 ID 核对。Host 重启不自动派发。源或目标 Agent 删除时移除记录，删除对应会话也清除相关记录。空间不足时先移出已拒绝或已结算的旧项，其请求哈希再保留七天，未确认的请求仍可核对。
-- **定时。** 开启或恢复的设备成为 `grant.deviceId`，开启、恢复与每次运行前都要仍有 `run` 与 `all`（否则 403 `automation-owner` 并暂停）；超出等级 403 `automation-level`，外部 L3 Agent 不能当作 L1，只能存为关闭、手动运行。只有 Host 调度器创建 `trigger: schedule` 并给会话 `unattended: true`，客户端不能指定。每次运行前重算 `grant.basis`，不同就暂停而不运行；只有 `definitionHash` 变化才把授权换到修改的设备。结果未知时暂停、不重发；错过的时间不补跑；`enabled: false` 不授后台权。
+- **定时。** 开启或恢复的设备成为 `grant.deviceId`，开启、恢复与每次运行前都要仍有 `run` 与 `all`（否则 403 `automation-owner` 并暂停）；超出 `policy.json` 的 `unattended.maxLevel` 返回 403 `automation-level`。`unattended.maxLevel` 默认 `L1`，只在这台 Mac 经 `host.sock` 与 `policy.change` 本机确认放宽（最高 `L3`），收紧回 `L1` 无需确认，外部 L3 Agent 的已启用定时在下一次到点时以 `level-over` 暂停。调度支持 `daily`、`weekly`、`monthly`、`interval`（每 1/2/4/6/12 小时）与 `once`。只有 Host 调度器创建 `trigger: schedule` 并给会话 `unattended: true`，客户端不能指定。每次运行前重算 `grant.basis`（外部 Harness 额外包含可执行路径与启动参数指纹），不同就暂停而不运行；只有 `definitionHash` 变化才把授权换到修改的设备。无人值守审批按 `approvalTtlHours.standard` 或 `approvalTtlHours.acp` 到期取消；结果未知时暂停、不重发；错过的时间不补跑；`enabled: false` 不授后台权。
+- **派出代码任务。** 人为 Agent 或「通用」打开 `canDispatchCode` 后，与人唯一聊天的一轮（非无人值守、非外部提及）提供 `list_code_projects` 与 `start_code_session`，经 `Handoffs` 在选定项目上启动 `Code` 会话（Git 仓库默认建独立工作树，`worktree: false` 可关闭），每轮至多 3 次，继承 `privateFrom` 且不带模拟器输入授权；关闭开关立即停发。
+- **插件触发。** 已发布且启用的插件经 `context.agents` 把外部事件投递到指定 Agent 的独立话题会话（`agents/plugin-triggers.json` 保存请求幂等回执与 `(pluginId, ownerKey, agentId, threadKey)` 连续话题映射），绝不触碰唯一聊天；须有仍在有效期内、带 `run` 与 `all` 的本机登记设备，遵守 `unattended.maxLevel` 与每插件每分钟 12 次限速，正文经 `redactKnownSecrets` 并标明外部事件内容，执行前写 `plugin.agent.triggered`。
 - **结果卡**不是消息，Harness 收不到；运行的会话删除时，卡上取自它的内容随之抹去。
 
 ### 设备与浏览器
@@ -846,7 +848,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `harnesses/<id>/` | 外部 Harness 的私有数据；ACP 为 `acp.json`、`acp.lock`、命令目录缓存与每会话的 `skills/` |
 | `queues.json`、`questions.json`、`prompt-templates.json` | 排队输入、Agent 提问、提示模板（见本文同名各节） |
 | `history-imports.json` | 接入已有会话的回执（[HARNESSES.md](HARNESSES.md#接入已有会话)） |
-| `agents/custom.json`、`agents/computer.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、图片头像 |
+| `agents/custom.json`、`agents/computer.json`、`agents/plugin-triggers.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、插件触发的话题会话与回执、图片头像 |
 | `automations.json` | 保存的任务、运行与回执 |
 | `handoffs/handoffs.json` | 交接记录与回执 |
 | `work/items.json` | 待办与它们新建、开始的回执（见「待办」） |
@@ -1201,9 +1203,9 @@ Latch 不再提供个人助手、助手群聊与它们的定时任务，数据�
 | 系统 Keychain 保存 Host 身份与密钥 | 需要签名的 Host 程序；目前为数据目录内的 0600 文件 |
 | 远程客户端的公钥固定、仅 mTLS 入口、证书自动申请与续期、可信反向代理配置 | 未实现；证书由运营者提供并续期（文件更新后 Host 自动重新加载）；从不读取代理请求头 |
 | 操作系统沙箱、Agent 出站代理、项目配置中和、托管安装 | 未实现；因此每个 ACP 与插件 Harness 会话都是 L3 |
-| Standard 的 L0 / L2 级别 | 未实现；Standard 固定为 L1，L0–L2 只是 `policy.json` 中 `unattended.maxLevel` 的取值：低于 L1 时定时任务不能开启或运行。会话的权限档位（[PLUGIN-DEVELOPMENT.md](./PLUGIN-DEVELOPMENT.md#权限档位)）不改级别：无人值守的运行最多按「先问你」回答 |
+| Standard 的 L0 / L2 级别 | 未实现；Standard 固定为 L1，L0–L3 是 `policy.json` 中 `unattended.maxLevel` 的取值（默认 L1，可在本机经确认调至 L3 以允许外部 Harness 定时或插件触发运行）：低于 L1 时定时任务不能开启或运行。会话的权限档位（[PLUGIN-DEVELOPMENT.md](./PLUGIN-DEVELOPMENT.md#权限档位)）不改级别：无人值守的运行最多按「先问你」回答 |
 | `write_file` 基于原内容哈希的并发检查 | 未实现 |
-| 自动批准规则 | 未实现；`unattended.allowAutoApproveRules` 与 `unattended.approvalTtlHours.acp` 只保存。无人值守运行检查 `unattended.maxLevel` 与 `pauseAfterIdleDays`，在每个审批处停下，超过 `approvalTtlHours.standard` 后取消 |
+| 自动批准规则 | 未实现；`unattended.allowAutoApproveRules` 只保存。无人值守运行检查 `unattended.maxLevel` 与 `pauseAfterIdleDays`，在每个审批处停下，超过 `approvalTtlHours.standard` 或 `approvalTtlHours.acp` 后取消 |
 | 在其他设备上对会话文件做本机动作（访达、快速查看、默认应用、编辑器） | 不提供：这些动作只在 `host.sock` 上进行 |
 | Windows 上用默认应用打开 | 未实现；还没有核对 Windows 的文件关联 |
 | 阻止 `policy.json` / `settings.json` 的带外修改 | 只检测并审计，不阻止 |

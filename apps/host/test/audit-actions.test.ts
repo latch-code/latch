@@ -201,6 +201,13 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'file.edit': { sessionId, pathHash: hex, type: 'other', protection: 'none', before: 10, after: 12 },
   'file.list': { workspaceId: 'ws-1', rootHash: hex, dirHash: hex, hidden: false, count: 3, truncated: false },
   'action.failed': { refSeq: 7 },
+  'plugin.agent.triggered': {
+    pluginId: 'webhook-connector',
+    agentId: 'agt_1',
+    hasThread: true,
+    requestHash: hex,
+    promptHash: hex,
+  },
   'task.question.answered': { sessionId, questionId: 'q-1' },
   'task.unknown.checked': { sessionId, count: 2 },
   'work.item.changed': { itemId: `itm_${'A'.repeat(22)}`, revision: 3, op: 'joined', sessionId, titleHash: hex },

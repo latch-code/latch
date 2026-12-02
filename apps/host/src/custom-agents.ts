@@ -127,7 +127,13 @@ const avatar = z.discriminatedUnion('kind', [
 const notifications = z.strictObject({ completed: z.boolean(), failed: z.boolean(), waiting: z.boolean() })
 const createSchema = config.extend({ requestId, avatar: faceAvatar.optional() })
 function consultationFields<T extends z.ZodType>(flag: T) {
-  return { canConsultAgents: flag, canConsultDeepSeek: flag, canConsultLocalAgents: flag, useOwnPermissionsForConsultations: flag }
+  return {
+    canConsultAgents: flag,
+    canConsultDeepSeek: flag,
+    canConsultLocalAgents: flag,
+    useOwnPermissionsForConsultations: flag,
+    canDispatchCode: flag,
+  }
 }
 const consultationSettings = consultationFields(z.boolean().optional())
 const storedConsultationSettings = consultationFields(z.literal(true).optional())
@@ -169,6 +175,7 @@ type StoredConsultation = { [K in keyof ConsultationPatch]?: true }
 export interface ConsultationChange {
   outgoing?: 'all' | 'external'
   receiverChanged?: boolean
+  codeDispatchOff?: boolean
 }
 
 function removesConsultationOnly(patch: ConsultationPatch): boolean {
@@ -181,6 +188,7 @@ function applyConsultationPatch(target: StoredConsultation, patch: ConsultationP
     throw new AppError(400, 'agent-consultation-consent', '请同时开启主动联系其他 Agent 并确认联系范围。')
   const before = consultationScope(target)
   const receiverWasOn = !!target.useOwnPermissionsForConsultations
+  const codeWasOn = !!target.canDispatchCode
   for (const key of Object.keys(consultationSettings) as (keyof ConsultationPatch)[]) {
     const value = patch[key]
     if (value !== undefined) assign(target, key, value ? true : null)
@@ -195,7 +203,10 @@ function applyConsultationPatch(target: StoredConsultation, patch: ConsultationP
     delete target.canConsultLocalAgents
   }
   const after = consultationScope(target)
-  const change: ConsultationChange = { receiverChanged: receiverWasOn !== !!target.useOwnPermissionsForConsultations }
+  const change: ConsultationChange = {
+    receiverChanged: receiverWasOn !== !!target.useOwnPermissionsForConsultations,
+    ...(codeWasOn && !target.canDispatchCode ? { codeDispatchOff: true } : {}),
+  }
   if (before === after) return change
   if (after === 'off') change.outgoing = 'all'
   else if (before === 'local' || (before === 'legacy-dsh' && after === 'builtin')) change.outgoing = 'external'
@@ -809,6 +820,7 @@ export class CustomAgents {
           canConsultDeepSeek: deepSeek,
           canConsultLocalAgents: local,
           useOwnPermissionsForConsultations: ownPermissions,
+          canDispatchCode: dispatchCode,
           keepAwakeForSchedules: wake,
           generalFacts: knows,
           ...rest
@@ -821,6 +833,7 @@ export class CustomAgents {
           canConsultDeepSeek: deepSeek,
           canConsultLocalAgents: local,
           useOwnPermissionsForConsultations: ownPermissions,
+          canDispatchCode: dispatchCode,
         })
         assign(found, 'keepAwakeForSchedules', wake === undefined ? undefined : wake ? true : null)
         // On is the default, so it is stored only as off.
@@ -837,7 +850,7 @@ export class CustomAgents {
         return {
           target: id,
           customAgentId: id,
-          consultationChange: moves ? { outgoing: 'all', receiverChanged: true } : consultation,
+          consultationChange: moves ? { outgoing: 'all', receiverChanged: true, codeDispatchOff: true } : consultation,
           ...(moves && pauseSchedules ? { beforeCommit: pauseSchedules } : {}),
         }
       },

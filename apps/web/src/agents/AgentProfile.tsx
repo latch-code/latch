@@ -9,6 +9,7 @@ import {
   InlineNotice,
   Loading,
   Sheet,
+  StatusWord,
   Switch,
   Tabs,
   ChevronLeftGlyph,
@@ -16,7 +17,9 @@ import {
   EditGlyph,
   PlusGlyph,
 } from '@latch-code/ui'
+import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, listText } from '../core/i18n.ts'
+import { waitsOnYou } from '../sessions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentHome } from './AgentHome.tsx'
@@ -28,7 +31,7 @@ import { type ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
 import { MemoryTab } from './Memory.tsx'
-import { agentActivity, dutyLine, scheduleWords, worksIn } from './model.ts'
+import { agentActivity, agentDelegatedHandoffs, dutyLine, scheduleWords, worksIn } from './model.ts'
 import { Availability, LockedAgents } from './parts.tsx'
 import { SchedulesTab } from './Schedules.tsx'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
@@ -73,6 +76,18 @@ const COPY = defineCopy(
     allTools: '全部已启用的工具插件',
     noTools: '未选择工具插件',
     settings: '设置',
+    delegatedCode: '派出的代码任务',
+    startingCodeTask: '正在启动代码任务',
+    untitledSession: '未命名会话',
+    delegatedState: {
+      starting: '启动中',
+      waiting: '等你处理',
+      running: '运行中',
+      returned: '已回传',
+      failed: '失败',
+      unknown: '结果未知',
+      open: '已交给',
+    },
   },
   {
     noSchedules: 'No scheduled tasks',
@@ -105,6 +120,18 @@ const COPY = defineCopy(
     allTools: 'All enabled tool plugins',
     noTools: 'No tool plugins selected',
     settings: 'Settings',
+    delegatedCode: 'Delegated code tasks',
+    startingCodeTask: 'Starting code task',
+    untitledSession: 'Untitled session',
+    delegatedState: {
+      starting: 'Starting',
+      waiting: 'Needs you',
+      running: 'Running',
+      returned: 'Returned',
+      failed: 'Failed',
+      unknown: 'Outcome unknown',
+      open: 'Handed off',
+    },
   },
 )
 
@@ -249,6 +276,7 @@ export function AgentProfile({
   const schedulesOn = catalog?.features?.automations === true
   // 通用's schedules are the ones that name no Agent.
   const automations = snapshot.automations?.filter(item => (general ? item.customAgentId === undefined : item.customAgentId === owner))
+  const delegatedHandoffs = agentDelegatedHandoffs(snapshot, owner)
   const canRun = access.scopes.has('run')
   const harness = catalog?.harnesses.find(item => item.id === (general ? 'standard' : summary?.harnessId))
   const plugins = 'value' in listRead && listRead.value ? listRead.value.plugins : NO_PLUGINS
@@ -348,6 +376,64 @@ export function AgentProfile({
                 hidden={tab !== 'activity'}>
                 {tab === 'activity' && (
                   <>
+                    {delegatedHandoffs.length > 0 && (
+                      <div className="agent-profile-section" aria-label={COPY.delegatedCode} role="group">
+                        <h3>{COPY.delegatedCode}</h3>
+                        <ul className="agent-recent" aria-label={COPY.delegatedCode}>
+                          {delegatedHandoffs.slice(0, 8).map(({ handoff, target }) => {
+                            const status =
+                              handoff.status === 'starting'
+                                ? { word: COPY.delegatedState.starting, tone: 'running' as const }
+                                : handoff.status === 'start-failed'
+                                  ? { word: COPY.delegatedState.failed, tone: 'failed' as const }
+                                  : handoff.status === 'start-unknown'
+                                    ? { word: COPY.delegatedState.unknown, tone: 'warn' as const }
+                                    : handoff.status === 'returned'
+                                      ? { word: COPY.delegatedState.returned, tone: 'done' as const }
+                                      : target && waitsOnYou(target)
+                                        ? { word: COPY.delegatedState.waiting, tone: 'warn' as const }
+                                        : target?.status === 'running'
+                                          ? { word: COPY.delegatedState.running, tone: 'running' as const }
+                                          : target?.status === 'failed'
+                                            ? { word: COPY.delegatedState.failed, tone: 'failed' as const }
+                                            : { word: COPY.delegatedState.open, tone: 'neutral' as const }
+                            const rowBody = (
+                              <>
+                                <span className="agent-recent-text">
+                                  <span className="agent-recent-title">
+                                    <VisibleText
+                                      text={target?.title || (handoff.status === 'starting' ? COPY.startingCodeTask : COPY.untitledSession)}
+                                    />
+                                  </span>
+                                  <span className="agent-schedule-meta">
+                                    {target?.worktree?.branch ? `${target.worktree.branch} · ` : ''}
+                                    <time dateTime={handoff.updatedAt}>{whenWords(handoff.updatedAt, shell.now)}</time>
+                                  </span>
+                                </span>
+                                <StatusWord tone={status.tone}>{status.word}</StatusWord>
+                              </>
+                            )
+                            return (
+                              <li key={handoff.id}>
+                                {handoff.targetSessionId ? (
+                                  <button
+                                    type="button"
+                                    className="agent-recent-row"
+                                    onClick={() => {
+                                      if (phone) shell.closeProfile()
+                                      shell.choose(handoff.targetSessionId!)
+                                    }}>
+                                    {rowBody}
+                                  </button>
+                                ) : (
+                                  <div className="agent-recent-row agent-recent-static">{rowBody}</div>
+                                )}
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </div>
+                    )}
                     <ActivityTab
                       owner={owner}
                       version={activityVersion(snapshot, owner)}

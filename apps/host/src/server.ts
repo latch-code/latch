@@ -12,13 +12,18 @@ import {
   updateWindowInputSchema,
 } from './update-window.ts'
 import {
+  CODE_DISPATCH_TOOLS,
   CONSULT_AGENT,
   CONSULT_TOOLS,
   ConsultationReplies,
   ConsultationTurns,
   LIST_AGENTS,
+  LIST_CODE_PROJECTS,
+  START_CODE_SESSION,
+  codeDispatchDenied,
   consultDenied,
   consultInput,
+  startCodeSessionInput,
 } from './agent-consultations.ts'
 import { CustomAgents, harnessFixed, rememberRequest, type AgentActor, type FirstChatStart } from './custom-agents.ts'
 import { DataExports } from './data-export.ts'
@@ -27,6 +32,7 @@ import { withGeneralHomeSessions } from './agent-home-sessions.ts'
 import { AgentMentions } from './agent-mentions.ts'
 import { DataInventoryService } from './data-inventory.ts'
 import { Automations, automationSummary, type AutomationStartInput } from './automations.ts'
+import { PluginTriggers } from './plugin-triggers.ts'
 import { Handoffs } from './handoffs.ts'
 import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { ReviewNotes } from './review-notes.ts'
@@ -975,7 +981,7 @@ const preferencesSchema = z.object({
     pinned: z.boolean().optional(),
   }),
 })
-const levelSchema = z.enum(['L0', 'L1', 'L2'])
+const levelSchema = z.enum(['L0', 'L1', 'L2', 'L3'])
 const egressEntry = z
   .string()
   .trim()
@@ -993,6 +999,7 @@ const policyPatchSchema = z
       .object({ remove: z.array(z.string().trim().min(1).max(2400)).max(256) })
       .strict()
       .optional(),
+    unattended: z.strictObject({ maxLevel: levelSchema }).optional(),
   })
   .strict()
 
@@ -1860,6 +1867,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     )
     // The same lookup as for Harness and service login commands, so a plugin sees a program where the Host does.
     registry.useCommands(name => resolveCommand(name))
+    let pluginTriggers: PluginTriggers | undefined
+    registry.useAgents(id =>
+      pluginSettingsOwner(id)
+        ? {
+            list: () =>
+              pluginTriggers ? pluginTriggers.bridgeFor(id).list() : Promise.reject(new AppError(503, 'host-starting', 'Latch 正在启动。')),
+            trigger: input =>
+              pluginTriggers
+                ? pluginTriggers.bridgeFor(id).trigger(input)
+                : Promise.reject(new AppError(503, 'host-starting', 'Latch 正在启动。')),
+          }
+        : undefined,
+    )
     // Services a package declares: its published generation runs them (plugin-services.ts). Starting is on record first.
     let servicesPublished = false
     const pluginServices = await PluginServices.open({
@@ -1877,6 +1897,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       directories: () => options.commandDirectories?.() ?? [],
     })
     startupCleanup.push(() => pluginServices.close())
+    registry.useServiceConnections((id, serviceId) => pluginServices.connection(id, serviceId))
     registry.extendContext(() => ({ [PLUGIN_SERVICE_HOST]: pluginServices }))
     registry.watch(id => void pluginServices.reconcile(id).catch(error => log(`插件 ${id} 的服务未能更新：${errorText(error)}`)))
     /** After a plugin's declarations may have changed: values no longer declared as they were are dropped. */
@@ -2790,15 +2811,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       Buffer.byteLength(toolGatewayPath) <= MAX_SOCKET_PATH
         ? new ToolGatewayServer({
             socketPath: toolGatewayPath,
-            // Without the desktop browser provider, a personal chat may receive a lease confined to peer consultation.
+            // Without the desktop browser provider, a personal chat may receive a lease confined to peer consultation and code dispatch.
             admits: sessionId => {
               if (browserBroker.available()) return true
-              return sessionOwner(sessionId) || hub?.startingAgentId() ? [LIST_AGENTS, CONSULT_AGENT] : false
+              return sessionOwner(sessionId) || hub?.startingAgentId()
+                ? [LIST_AGENTS, CONSULT_AGENT, LIST_CODE_PROJECTS, START_CODE_SESSION]
+                : false
             },
             // The simulator tools join while the last list found Xcode on this Mac.
             tools: sessionId =>
               [
-                ...(!sessionId || sessionOwner(sessionId) || hub?.startingAgentId() ? CONSULT_TOOLS : []),
+                ...(!sessionId || sessionOwner(sessionId) || hub?.startingAgentId() ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS] : []),
                 REFERENCE_TOOL,
                 ...BROWSER_TOOL_DEFINITIONS,
                 ...(simulators.ready
@@ -2824,6 +2847,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   return {
                     isError: true,
                     content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法联系这位 Agent。' }],
+                  }
+                }
+              }
+              if (input.tool === LIST_CODE_PROJECTS || input.tool === START_CODE_SESSION) {
+                try {
+                  if (input.context.turn !== 'running' || !input.context.runId) throw codeDispatchDenied()
+                  const text = await callCodeDispatch(input.sessionId, input.context.runId, input.tool, input.args, input.signal)
+                  return { content: [{ type: 'text', text }] }
+                } catch (error) {
+                  return {
+                    isError: true,
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法派出代码任务。' }],
                   }
                 }
               }
@@ -4760,10 +4795,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return hub!.supportsConsultation(harnessId) ? 'text-only' : undefined
     }
 
-    /** Bind only a directly submitted personal-chat prompt. A peer's run has no authority to contact another peer. */
+    function codeDispatchGrant(owner: string): boolean {
+      if (customAgents.hasPending()) return false
+      const agent =
+        owner === GENERAL_AGENT_ID ? customAgents.general() : customAgents.list().find(item => item.id === owner && !item.workComputer)
+      return !!agent?.canDispatchCode
+    }
+
+    /** Bind only a directly submitted personal-chat prompt. A peer's run has no authority to contact another peer or dispatch code. */
     function personChatTurn<T>(owner: string | undefined, caller: DeviceCaller, requestId: string, start: () => T): T {
       const scope = owner && consultationGrant(owner)
-      return consultationTurns.prompt(owner && scope ? { owner, caller, requestId, scope } : undefined, start)
+      const codeDispatch = owner ? codeDispatchGrant(owner) : false
+      return consultationTurns.prompt(
+        owner && (scope || codeDispatch)
+          ? { owner, caller, requestId, ...(scope ? { scope } : {}), ...(codeDispatch ? { codeDispatch } : {}) }
+          : undefined,
+        start,
+      )
     }
     function enabledPluginInfo() {
       return registry
@@ -5033,6 +5081,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         workspace: canonicalWorkspace,
         ...(projectId ? { folders: savedProject(projectId)?.folders.map(folder => folder.path) ?? [] } : {}),
       }),
+      harnessExecution: harnessId => {
+        const record = config.settings().agents.find(item => item.id === harnessId)
+        if (!record) return null
+        return {
+          command: record.confirmedCommand ?? record.command,
+          args: record.args,
+          accountDirectory: record.accountDirectory ?? null,
+        }
+      },
     })
     function providerExecutionRevision(record: ProviderRecord): string | undefined {
       // What a run executes: not the service's name, nor how many requests it takes at a time or where a failed request
@@ -5207,7 +5264,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       changed: () => refresh(),
       detail: id => hub!.detail(id),
       cancel: (id, runId) => hub!.cancel(id, runId ? { runId } : undefined),
-      approvalTtlMs: () => policy.get().unattended.approvalTtlHours.standard * 3600000,
+      approvalTtlMs: harnessId =>
+        (harnessId && harnessId !== STANDARD
+          ? policy.get().unattended.approvalTtlHours.acp
+          : policy.get().unattended.approvalTtlHours.standard) * 3600000,
       /** The owner's interactive chat, and what the run said and touched; read when the run settles. */
       async resultContent(run) {
         const chat = customAgents.hasPending() ? undefined : customAgents.chats()[run.owner]
@@ -5236,11 +5296,25 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // In flight like any other start until it settles, so the install waits for it.
         refuseWhileUpdating('session')
         return tracked(startRequests, `automation:${automationId}:${requestId}`, () =>
-          automationStart({ requestId, automationId, title, prompt, projectId, plan, authorize }),
+          unattendedAgentStart({ requestId, automationId, title, prompt, ...(projectId ? { projectId } : {}), plan, authorize }),
         )
       },
     })
-    async function automationStart({ requestId, automationId, title, prompt, projectId, plan, authorize }: AutomationStartInput) {
+    async function unattendedAgentStart({
+      requestId,
+      automationId,
+      title,
+      prompt,
+      projectId,
+      plan,
+      authorize,
+      generalChat,
+      outsideStart,
+    }: Omit<AutomationStartInput, 'automationId'> & {
+      automationId?: string
+      generalChat?: true
+      outsideStart?: true
+    }) {
       return projectQueue(projectId ?? 'default', async () => {
         authorize()
         refuseWhileUpdating('session')
@@ -5259,7 +5333,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(plan.model ? { model: plan.model } : {}),
           ...(modelRoute ? { modelRoute } : {}),
           ...(plan.config?.length ? { config: plan.config } : {}),
-          automationId,
+          ...(automationId ? { automationId } : {}),
+          ...(generalChat ? { generalChat: true as const } : {}),
+          ...(outsideStart ? { outsideStart: true as const } : {}),
           initialTitle: title,
           ...(plan.agentContext ? { agentContext: plan.agentContext } : {}),
           // Only where memory and schedule proposals are already allowed (an Agent's schedule): all it proposes is external.
@@ -5286,7 +5362,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             modelRoute,
             plan.config,
           )
-          const launchHash = preview?.launchHash ?? sha256Hex(canonicalJson({ harnessId: plan.harnessId, automationId }))
+          const launchHash =
+            preview?.launchHash
+            ?? sha256Hex(canonicalJson({ harnessId: plan.harnessId, ...(automationId ? { automationId } : { requestId }) }))
           await audited({
             action: 'task.l3.start-requested',
             actor: { listener: 'host', via: 'startup' },
@@ -5332,6 +5410,128 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
     startupCleanup.push(() => automations.close())
+    pluginTriggers = await PluginTriggers.open({
+      dataDir,
+      audit,
+      now,
+      ownerKey: id => {
+        if (!registry.list().some(plugin => plugin.id === id && plugin.enabled)) return undefined
+        const owner = pluginSettingsOwner(id)
+        if (!owner) return undefined
+        if (pluginAssets.has(id) && (!pluginAssets.get(id).enabled || heldPlugins.isHeld(id))) return undefined
+        return owner
+      },
+      targets: () => {
+        const maxLevel = policy.get().unattended.maxLevel
+        const generalModel = defaultModelRef()
+        const generalAvailable = Boolean(generalModel && modelAvailable(generalModel))
+        const standardLevel = hub!.levelOf(STANDARD)
+        const generalTarget = {
+          id: GENERAL_AGENT_ID,
+          name: '通用',
+          description: '',
+          harnessId: STANDARD,
+          available: generalAvailable,
+          canTrigger: generalAvailable && Boolean(standardLevel && levelAtMost(standardLevel, maxLevel)),
+        }
+        return [
+          generalTarget,
+          ...customAgents.list().map(agent => {
+            const unavailable = agentPlans.unavailable(agent)
+            const level = hub!.levelOf(agent.harnessId)
+            return {
+              id: agent.id,
+              name: redactKnownSecrets(agent.name),
+              description: redactKnownSecrets(agent.description),
+              harnessId: agent.harnessId,
+              available: unavailable === undefined,
+              canTrigger: unavailable === undefined && Boolean(level && levelAtMost(level, maxLevel)),
+            }
+          }),
+        ]
+      },
+      authorize: (agentId, requestedProjectId) => {
+        const current = policy.get()
+        const standing = devices
+          .list()
+          .find(
+            device =>
+              devices.standsBehind(device.id)
+              && device.dataScope === 'all'
+              && device.scopes.includes('run')
+              && now() - Date.parse(device.lastSeenAt) <= current.unattended.pauseAfterIdleDays * 86_400_000,
+          )
+        if (!standing) throw new AppError(403, 'plugin-trigger-owner', '没有处于活跃期且具备运行权限的设备，后台触发已暂停。')
+        const agent = agentId === GENERAL_AGENT_ID ? undefined : customAgents.get(agentId)
+        if (agent) {
+          customAgents.assertWorksHere(agent.id)
+          const reason = agentPlans.unavailable(agent)
+          if (reason) throw new AppError(409, 'agent-unavailable', reason)
+        }
+        const projectId = requestedProjectId === 'default' ? undefined : (requestedProjectId ?? agent?.defaultProjectId)
+        if (projectId && !savedProject(projectId)) throw new AppError(400, 'workspace-unavailable', '找不到所选项目。')
+        const harnessId = agent?.harnessId ?? STANDARD
+        const level = hub!.levelOf(harnessId)
+        if (!level || !levelAtMost(level, current.unattended.maxLevel))
+          throw new AppError(
+            403,
+            'plugin-trigger-level',
+            level ? `这个 Harness 是 ${level}，后台运行最高 ${current.unattended.maxLevel}。` : '这个 Harness 现在不可用，不能后台运行。',
+          )
+        return { deviceId: standing.id, ...(projectId ? { projectId } : {}) }
+      },
+      canContinue: async (sessionId, agentId) => {
+        if (
+          sessionOwner(sessionId) !== agentId
+          || hub!.automationOf(sessionId)
+          || hub!.pageOriginOf(sessionId)
+          || hub!.personalOf(sessionId)
+        )
+          return false
+        const unique = customAgents.chats()[agentId]
+        if (unique?.state === 'ready' && unique.sessionId === sessionId) return false
+        const summary = await hub!.summary(sessionId).catch(() => undefined)
+        return (
+          Boolean(summary)
+          && !summary!.archived
+          && summary!.status === 'idle'
+          && questions.view(sessionId).length === 0
+          && promptQueues.view(sessionId).length === 0
+          && !promptQueues.pendingIn(sessionId)
+        )
+      },
+      startSession: async ({ requestId, agentId, title, prompt, projectId, authorize }) => {
+        authorize()
+        refuseWhileUpdating('session')
+        const plan = agentPlans.automation(
+          {
+            ...(agentId !== GENERAL_AGENT_ID ? { customAgentId: agentId } : {}),
+            ...(projectId ? { projectId } : {}),
+          },
+          'schedule',
+        )
+        return tracked(startRequests, `plugin-trigger:${requestId}`, () =>
+          unattendedAgentStart({
+            requestId,
+            title,
+            prompt,
+            ...(projectId ? { projectId } : {}),
+            plan,
+            authorize,
+            ...(agentId === GENERAL_AGENT_ID ? { generalChat: true as const } : {}),
+            outsideStart: true,
+          }),
+        )
+      },
+      continueSession: async ({ deviceId, sessionId, requestId, prompt }) => {
+        const device = devices.get(deviceId)
+        if (!device) throw new AppError(403, 'plugin-trigger-owner', '授权设备已不可用。')
+        const caller = queuedCaller({ deviceId, listener: device.listener, dataScope: 'all' })
+        await sendPrompt(caller, sessionId, queuedPromptSchema.parse({ requestId, prompt }), false, true, { narrower: true }, true)
+      },
+      changed: () => refresh(),
+    })
+    startupCleanup.push(() => pluginTriggers?.close())
     agentMentions = await AgentMentions.open(dataDir, {
       owners: () => new Set([GENERAL_AGENT_ID, ...customAgents.list().map(agent => agent.id)]),
       access(caller, write) {
@@ -8096,6 +8296,116 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
 
+    async function callCodeDispatch(sessionId: string, runId: string, tool: string, args: unknown, signal: AbortSignal): Promise<string> {
+      const { caller, owner, requestId } = consultationTurns.forCodeRun(sessionId, runId)
+      const authorize = () => {
+        signal.throwIfAborted()
+        const active = consultationTurns.forCodeRun(sessionId, runId)
+        agentAccess(caller, true)
+        agentAccess(caller)
+        const chat = customAgents.chats()[owner]
+        if (
+          !chat
+          || ((chat.state !== 'ready' || chat.sessionId !== sessionId)
+            && !(chat.state === 'starting' && customAgents.knowsChatStart(owner, caller.device.id, requestId)))
+        )
+          throw codeDispatchDenied()
+        if (!codeDispatchGrant(owner) || hub!.automationOf(sessionId) || hub!.pageOriginOf(sessionId) || hub!.unattended(sessionId))
+          throw codeDispatchDenied()
+        if (agentMentions.wasDispatched(owner, requestId)) throw codeDispatchDenied()
+        return active
+      }
+      authorize()
+      const detail = await harnessHub.detail(sessionId)
+      const prompt = detail.messages.findLast(message => message.role === 'user' && !message.steered && message.turnId === runId)
+      if (
+        detail.summary.mode !== 'agent'
+        || detail.summary.archived
+        || detail.summary.runId !== runId
+        || detail.summary.status !== 'running'
+        || prompt?.requestId !== requestId
+        || detail.permission?.drift
+        || detail.permission?.modeTiers?.[detail.permission.expectedMode ?? '']?.tier === 'plan'
+      )
+        throw codeDispatchDenied()
+      const projectWorktreeSupported = async (projectId: string): Promise<boolean> => {
+        const record = projectId === 'default' ? undefined : savedProject(projectId)
+        if (!record || record.folders.length !== 1) return false
+        return worktrees.base(record.folders[0].path).then(
+          () => true,
+          error => !['worktree-not-repository', 'worktree-no-git'].includes(String(codeOf(error))),
+        )
+      }
+      authorize()
+      const preferredHarness = hub!.info(detail.summary.harnessId)?.status === 'ready' ? detail.summary.harnessId : defaultHarnessId()
+      if (tool === LIST_CODE_PROJECTS) {
+        const infos = await projectInfos()
+        const projects: Array<{ id: string; name: string; branch?: string; worktreeSupported: boolean }> = []
+        for (const info of infos) {
+          if (info.unavailable) continue
+          const worktreeSupported = info.id === 'default' ? false : await projectWorktreeSupported(info.id)
+          projects.push({
+            id: info.id,
+            name: redactKnownSecrets(info.name),
+            ...(info.branch ? { branch: redactKnownSecrets(info.branch) } : {}),
+            worktreeSupported,
+          })
+        }
+        const harnesses = hub!
+          .drivers()
+          .filter(driver => driver.status === 'ready')
+          .map(driver => ({
+            id: driver.id,
+            label: driver.capabilities.display.label,
+            default: driver.id === preferredHarness,
+          }))
+        authorize()
+        return JSON.stringify({ projects, harnesses })
+      }
+      const parsed = startCodeSessionInput.parse(args)
+      if (parsed.projectId !== 'default') {
+        const record = savedProject(parsed.projectId)
+        if (!record || (await projectState(record)).failure)
+          throw new AppError(400, 'workspace-unavailable', '找不到所选项目，或它暂不可用。')
+      }
+      const useWorktree = parsed.worktree ?? (parsed.projectId !== 'default' && (await projectWorktreeSupported(parsed.projectId)))
+      const chosenHarnessId = parsed.harnessId ?? preferredHarness
+      const active = authorize()
+      const slot = active.takeSlot()
+      const handoffRequestId = sha256Hex(JSON.stringify(['agent-code-dispatch', sessionId, runId, slot]))
+      const { value: handoff } = await consultationTurns.prompt(undefined, () =>
+        handoffs.create(
+          caller,
+          {
+            requestId: handoffRequestId,
+            sourceSessionId: sessionId,
+            target: {
+              kind: 'new-session',
+              projectId: parsed.projectId,
+              harnessId: chosenHarnessId,
+              mode: 'agent',
+              ...(useWorktree ? { worktree: true as const } : {}),
+            },
+            materials: [],
+            requirements: parsed.requirements,
+            decisions: parsed.decisions ?? [],
+            returnScope: parsed.returnScope ?? 'summary-and-evidence',
+          },
+          undefined,
+          { withoutDeviceGrant: true },
+        ),
+      )
+      return JSON.stringify({
+        handoffId: handoff.id,
+        status: handoff.status,
+        targetSessionId: handoff.targetSessionId ?? null,
+        projectId: parsed.projectId,
+        harnessId: chosenHarnessId,
+        worktree: useWorktree,
+        note: 'This delegated Code session is linked in the chat and in the Agent profile so the person can inspect its worktree, diff, terminal, or return its summary.',
+      })
+    }
+
     async function builtinMcpTools({
       sessionId,
       signal,
@@ -8219,6 +8529,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             kind: tool.name === LIST_AGENTS ? 'read' : 'other',
             requiresApproval: false,
             execute: async (args, context) => ({ text: await callPersonalAgent(sessionId, runId, tool.name, args, context.signal) }),
+          })
+        }
+      }
+      const codeOwner = runId && consultationTurns.codeOfferedTo(sessionId, runId)
+      if (runId && unattended === false && codeOwner && codeDispatchGrant(codeOwner)) {
+        for (const tool of CODE_DISPATCH_TOOLS) {
+          if (toolOwner(tool.name) !== undefined) continue
+          remote.push({
+            ...tool,
+            kind: tool.name === LIST_CODE_PROJECTS ? 'read' : 'other',
+            requiresApproval: false,
+            execute: async (args, context) => ({ text: await callCodeDispatch(sessionId, runId, tool.name, args, context.signal) }),
           })
         }
       }
@@ -10418,6 +10740,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         defaults: sessionDefaults(offers),
         projectFolders: { max: PROJECT_FOLDER_LIMIT },
         ...(makeOwnFolders ? { sessionFolders: true as const } : {}),
+        unattendedMaxLevel: policy.get().unattended.maxLevel,
       }
     }
 
@@ -11418,6 +11741,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (method !== 'PATCH') throw new AppError(404, 'not-found', '接口不存在')
       const input = policyPatchSchema.parse(await jsonBody(req))
       recheck(caller, 'admin')
+      if (input.unattended) requireLocal(caller)
       const patched = (base: Policy): Policy => {
         const next = structuredClone(base)
         if (input.hostEgressAllow) {
@@ -11430,6 +11754,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const remove = new Set(input.confirmedAddresses.remove)
           next.confirmedAddresses = (next.confirmedAddresses ?? []).filter(origin => !remove.has(origin))
         }
+        if (input.unattended) next.unattended.maxLevel = input.unattended.maxLevel
         return next
       }
       const previous = policy.get()
@@ -11774,7 +12099,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     async function historicalChat(caller: DeviceCaller, id: string): Promise<boolean> {
       const owner = hub!.agentOf(id)?.customAgentId ?? (hub!.generalChatOf(id) ? GENERAL_AGENT_ID : undefined)
-      if (!owner) return false
+      if (!owner || pluginTriggers?.ownsSession(id)) return false
       await migrateAgentChats(caller)
       const chat = customAgents.chats()[owner]
       if (!chat && (owner === GENERAL_AGENT_ID || customAgents.list().some(agent => agent.id === owner)))

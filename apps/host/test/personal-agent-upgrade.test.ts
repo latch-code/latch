@@ -1,0 +1,434 @@
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { expect, test } from 'vitest'
+import type {
+  AppSnapshot,
+  Automation,
+  AutomationDetail,
+  CustomAgent,
+  CustomAgentPatch,
+  HandoffList,
+  TaskDetail,
+  WorkspaceInfo,
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import type { ModelProvider, PluginAgentBridge } from '@latch-code/sdk'
+import { LIST_CODE_PROJECTS, START_CODE_SESSION } from '../src/agent-consultations.ts'
+import { startTestHost } from './helpers/host.ts'
+
+const exec = promisify(execFile)
+
+async function createGitRepo(baseDir: string, name: string): Promise<string> {
+  const repoDir = join(baseDir, name)
+  await exec('git', ['init', '-b', 'main', repoDir])
+  await exec('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com'])
+  await exec('git', ['-C', repoDir, 'config', 'user.name', 'Test User'])
+  await writeFile(join(repoDir, 'README.md'), `# ${name}\n`)
+  await exec('git', ['-C', repoDir, 'add', 'README.md'])
+  await exec('git', ['-C', repoDir, 'commit', '-m', 'Initial commit'])
+  return repoDir
+}
+
+test('personal Agents on both Standard and ACP Harnesses discover projects and spawn isolated Git worktree Code sessions', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-code-dispatch-')))
+  let projectId = ''
+  const seenTools = new Map<string, string[]>()
+  const toolOutputs: string[] = []
+
+  const provider: ModelProvider = {
+    id: 'dispatch-model',
+    name: 'Dispatch fixture',
+    model: 'test',
+    async *stream({ messages, tools }) {
+      const last = messages.at(-1)!
+      if (last.role === 'tool') {
+        toolOutputs.push(last.content)
+        if (last.toolCallId === 'call-list-projects') {
+          yield {
+            type: 'tool-call',
+            call: {
+              id: 'call-start-code',
+              name: START_CODE_SESSION,
+              arguments: {
+                projectId,
+                requirements: 'Investigate flaky retry timer and prepare a fix in an isolated worktree.',
+                decisions: ['Keep retry cap at 3'],
+              },
+            },
+          }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
+        yield { type: 'text', text: 'Done with delegated task.' }
+        yield { type: 'finish', reason: 'stop' }
+        return
+      }
+      seenTools.set(
+        last.content,
+        (tools ?? []).map(item => item.name),
+      )
+      if (last.content === 'Fix retry bug' && tools?.some(item => item.name === LIST_CODE_PROJECTS)) {
+        yield { type: 'tool-call', call: { id: 'call-list-projects', name: LIST_CODE_PROJECTS, arguments: {} } }
+        yield { type: 'finish', reason: 'tool-calls' }
+        return
+      }
+      if (last.content === 'Spawn four') {
+        for (let i = 1; i <= 4; i++) {
+          yield {
+            type: 'tool-call',
+            call: {
+              id: `slot-${i}`,
+              name: START_CODE_SESSION,
+              arguments: { projectId, requirements: `Subtask ${i}` },
+            },
+          }
+        }
+        yield { type: 'finish', reason: 'tool-calls' }
+        return
+      }
+      yield { type: 'text', text: 'Code worker completed.' }
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+
+  const host = await startTestHost({
+    providerId: provider.id,
+    plugins: [
+      {
+        id: 'dispatch-fixture',
+        name: 'Dispatch fixture',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider(provider)
+        },
+      },
+    ],
+  })
+
+  try {
+    const repoPath = await createGitRepo(root, 'payments-service')
+    const user = await host.enroll({ listener: 'unix' })
+    expect((await user.addFolders({ paths: [repoPath], name: 'payments-service' })).status).toBeLessThan(300)
+    const projects = (await user.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces
+    projectId = projects.find(item => item.name === 'payments-service')!.id
+
+    const agent = await user.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: 'Coordinator', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [] },
+    })
+
+    // Without canDispatchCode, tools are not offered.
+    const started = await user.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, mode: 'agent', prompt: 'Fix retry bug' },
+    })
+    await expect
+      .poll(async () => (await user.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status, { timeout: 15_000 })
+      .toBe('idle')
+    expect(seenTools.get('Fix retry bug')).not.toContain(START_CODE_SESSION)
+
+    // Enable canDispatchCode on the Personal Agent.
+    await user.json<CustomAgent>(`custom-agents/${agent.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: agent.revision, canDispatchCode: true } satisfies CustomAgentPatch,
+    })
+
+    await user.json(`tasks/${started.sessionId}/prompt`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: 'Fix retry bug' },
+    })
+    await expect
+      .poll(async () => (await user.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status, { timeout: 15_000 })
+      .toBe('idle')
+
+    const listed = JSON.parse(toolOutputs[0]!) as { projects: Array<{ id: string; worktreeSupported: boolean }> }
+    expect(listed.projects.find(item => item.id === projectId)?.worktreeSupported).toBe(true)
+
+    const spawned = JSON.parse(toolOutputs[1]!) as { handoffId: string; targetSessionId: string; worktree: boolean }
+    expect(spawned.worktree).toBe(true)
+    expect(spawned.targetSessionId).toBeTruthy()
+
+    const codeDetail = await user.json<TaskDetail>(`tasks/${spawned.targetSessionId}`)
+    expect(codeDetail.summary.worktree?.branch).toBeTruthy()
+    expect(codeDetail.summary.cwd).not.toBe(repoPath)
+    expect(codeDetail.summary.agentPrivate).toBe(true)
+
+    const handoffList = await user.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(started.sessionId)}`)
+    expect(handoffList.handoffs.some(item => item.id === spawned.handoffId && item.targetSessionId === spawned.targetSessionId)).toBe(true)
+
+    // Enforces MAX_CODE_DISPATCHES_PER_TURN = 3.
+    toolOutputs.length = 0
+    await user.json(`tasks/${started.sessionId}/prompt`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: 'Spawn four' },
+    })
+    await expect
+      .poll(async () => (await user.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status, { timeout: 15_000 })
+      .toBe('idle')
+    expect(toolOutputs.some(text => text.includes('最多派出 3 个代码任务'))).toBe(true)
+
+    // External ACP Personal Agent also spawns an isolated worktree Code session over toolGateway.
+    await user.confirmedJson('agents', {
+      body: { id: 'dispatch-acp', name: 'ACP Worker', command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_MCP: 'dsh' } },
+    })
+    let acpAgent = await user.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: 'ACP Lead', requestId: randomUUID(), harnessId: 'dispatch-acp', mode: 'agent', skills: [] },
+    })
+    acpAgent = await user.json<CustomAgent>(`custom-agents/${acpAgent.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: acpAgent.revision, canDispatchCode: true } satisfies CustomAgentPatch,
+    })
+    const steps = [
+      { tool: LIST_CODE_PROJECTS, args: {} },
+      { tool: START_CODE_SESSION, args: { projectId, requirements: 'ACP spawned worktree investigation', harnessId: 'standard' } },
+    ]
+    const acpChat = await user.confirmedJson<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), customAgentId: acpAgent.id, prompt: `browser ${JSON.stringify(steps)}` },
+    })
+    await expect
+      .poll(async () => (await user.json<TaskDetail>(`tasks/${acpChat.sessionId}`)).summary.status, { timeout: 15_000 })
+      .toBe('idle')
+    const acpHandoffs = await user.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(acpChat.sessionId)}`)
+    expect(acpHandoffs.handoffs).toHaveLength(1)
+    const acpSpawned = await user.json<TaskDetail>(`tasks/${acpHandoffs.handoffs[0]!.targetSessionId!}`)
+    expect(acpSpawned.summary.worktree?.branch).toBeTruthy()
+  } finally {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test('raising unattended.maxLevel to L3 requires local confirmation, enables ACP interval schedules, and lowering pauses them', async () => {
+  let clock = Date.now()
+  const host = await startTestHost({ now: () => clock })
+  try {
+    const localOwner = await host.enroll({ listener: 'unix' })
+    const remoteAdmin = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run', 'admin'] })
+
+    await localOwner.confirmedJson('agents', {
+      body: { id: 'sched-acp', name: 'Scheduled ACP', command: process.execPath, args: [FAKE_ACP_AGENT] },
+    })
+    const acpAgent = await localOwner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: 'Nightly ACP', requestId: randomUUID(), harnessId: 'sched-acp', mode: 'agent', skills: [] },
+    })
+
+    // Blocked while maxLevel is L1.
+    const refusedCreate = await localOwner.request('automations', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: 'Hourly check-in',
+        customAgentId: acpAgent.id,
+        prompt: 'Summarize repo status',
+        schedule: { kind: 'interval', hours: 4, time: '09:00' },
+        notify: false,
+      },
+    })
+    expect(refusedCreate.status).toBe(403)
+
+    // Remote/loopback caller cannot patch unattended.maxLevel even with admin scope.
+    const remoteAttempt = await remoteAdmin.request('policy', {
+      method: 'PATCH',
+      body: { unattended: { maxLevel: 'L3' } },
+    })
+    expect(remoteAttempt.status).toBe(403)
+
+    // Unconfirmed local raise returns 403 stepup-required; confirmed raise updates catalog.unattendedMaxLevel to L3.
+    const unconfirmed = await localOwner.request('policy', {
+      method: 'PATCH',
+      body: { unattended: { maxLevel: 'L3' } },
+    })
+    expect(unconfirmed.status).toBe(403)
+    expect(((await unconfirmed.json()) as { error?: string }).error).toBe('stepup-required')
+
+    await localOwner.confirmedJson('policy', {
+      method: 'PATCH',
+      body: { unattended: { maxLevel: 'L3' } },
+    })
+    expect((await localOwner.json<AppSnapshot>('snapshot')).catalog?.unattendedMaxLevel).toBe('L3')
+
+    const created = await localOwner.json<Automation>('automations', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: 'Hourly check-in',
+        customAgentId: acpAgent.id,
+        prompt: 'Summarize repo status',
+        schedule: { kind: 'interval', hours: 4, time: '09:00' },
+        notify: false,
+      },
+    })
+    expect(created.enabled).toBe(true)
+    expect(created.state).toBe('ready')
+    expect(created.nextRunAt).toBeDefined()
+
+    // Scheduled interval tick executes the ACP Agent unattended while maxLevel is L3.
+    clock = Date.parse(created.nextRunAt!) + 1000
+    await expect
+      .poll(async () => (await localOwner.json<AutomationDetail>(`automations/${created.id}`)).automation.lastRun?.state, {
+        timeout: 8000,
+      })
+      .toBe('completed')
+
+    const afterFirstRun = (await localOwner.json<AutomationDetail>(`automations/${created.id}`)).automation
+    expect(afterFirstRun.nextRunAt).toBeDefined()
+    expect(Date.parse(afterFirstRun.nextRunAt!) - Date.parse(created.nextRunAt!)).toBe(4 * 3600_000)
+
+    // Tightening back to L1 needs no confirmation and pauses the L3 schedule on its next due tick.
+    const lowered = await localOwner.request('policy', {
+      method: 'PATCH',
+      body: { unattended: { maxLevel: 'L1' } },
+    })
+    expect(lowered.status).toBe(200)
+    clock = Date.parse(afterFirstRun.nextRunAt!) + 1000
+    await expect
+      .poll(async () => (await localOwner.json<AutomationDetail>(`automations/${created.id}`)).automation.pause?.reason, {
+        timeout: 8000,
+      })
+      .toBe('level-over')
+  } finally {
+    await host.close()
+  }
+}, 25_000)
+
+test('context.agents triggers dedicated unattended topic sessions with idempotency, thread continuity, secret masking, and level enforcement', async () => {
+  let capturedBridge: PluginAgentBridge | undefined
+  const receivedPrompts: string[] = []
+  const provider: ModelProvider = {
+    id: 'trigger-model',
+    name: 'Trigger fixture',
+    model: 'test',
+    async *stream({ messages }) {
+      const userTurn = messages.findLast(item => item.role === 'user')
+      if (userTurn) receivedPrompts.push(userTurn.content)
+      yield { type: 'text', text: 'Acknowledged external event.' }
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+
+  const host = await startTestHost({
+    providerId: provider.id,
+    plugins: [
+      {
+        id: 'connector-fixture',
+        name: 'Connector fixture',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider(provider)
+          capturedBridge = ctx.agents
+        },
+      },
+    ],
+  })
+
+  try {
+    expect(capturedBridge).toBeDefined()
+    const owner = await host.enroll({ listener: 'unix', dataScope: 'all' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: 'Triage Bot', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [] },
+    })
+
+    // Start the owner's unique interactive chat so we can verify plugin triggers never touch it.
+    const uniqueChat = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, mode: 'agent', prompt: 'Hello personal chat' },
+    })
+    await expect
+      .poll(async () => (await owner.json<TaskDetail>(`tasks/${uniqueChat.sessionId}`)).summary.status, { timeout: 15_000 })
+      .toBe('idle')
+
+    const targets = await capturedBridge!.list()
+    expect(targets.find(item => item.id === agent.id)?.canTrigger).toBe(true)
+
+    const fakeSecret = 'sk-' + 'A'.repeat(24)
+    const first = await capturedBridge!.trigger({
+      requestId: 'evt_delivery_0001',
+      agentId: agent.id,
+      threadKey: 'gh:org/repo:99',
+      title: '[org/repo #99] New issue',
+      prompt: `Issue opened with token ${fakeSecret}`,
+    })
+    expect(first.created).toBe(true)
+    expect(first.replayed).toBe(false)
+    expect(first.sessionId).not.toBe(uniqueChat.sessionId)
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual({
+      state: 'ready',
+      sessionId: uniqueChat.sessionId,
+    })
+
+    await expect
+      .poll(async () => (await owner.json<TaskDetail>(`tasks/${first.sessionId}`)).summary.status, { timeout: 15_000 })
+      .toBe('idle')
+    expect(receivedPrompts.at(-1)).not.toContain(fakeSecret)
+    expect(receivedPrompts.at(-1)).toContain('外部事件')
+
+    // Duplicate requestId replays idempotently; mutated payload under same requestId conflicts.
+    const replay = await capturedBridge!.trigger({
+      requestId: 'evt_delivery_0001',
+      agentId: agent.id,
+      threadKey: 'gh:org/repo:99',
+      title: '[org/repo #99] New issue',
+      prompt: `Issue opened with token ${fakeSecret}`,
+    })
+    expect(replay).toEqual({ sessionId: first.sessionId, created: true, replayed: true })
+
+    await expect(
+      capturedBridge!.trigger({
+        requestId: 'evt_delivery_0001',
+        agentId: agent.id,
+        prompt: 'Different body',
+      }),
+    ).rejects.toMatchObject({ code: 'request-conflict' })
+
+    // Follow-up event on the same threadKey continues the dedicated topic session once idle.
+    const followUp = await capturedBridge!.trigger({
+      requestId: 'evt_delivery_0002',
+      agentId: agent.id,
+      threadKey: 'gh:org/repo:99',
+      prompt: 'Reviewer left a follow-up comment',
+    })
+    expect(followUp).toEqual({ sessionId: first.sessionId, created: false, replayed: false })
+    await expect
+      .poll(async () => (await owner.json<TaskDetail>(`tasks/${first.sessionId}`)).messages.filter(m => m.role === 'user').length, {
+        timeout: 15_000,
+      })
+      .toBe(2)
+
+    // L3 Agent cannot be triggered by a plugin while unattended.maxLevel is L1.
+    await owner.confirmedJson('agents', {
+      body: { id: 'trigger-acp', name: 'ACP', command: process.execPath, args: [FAKE_ACP_AGENT] },
+    })
+    const l3Agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: 'L3 Bot', requestId: randomUUID(), harnessId: 'trigger-acp', mode: 'agent', skills: [] },
+    })
+    await expect(
+      capturedBridge!.trigger({
+        requestId: 'evt_delivery_0003',
+        agentId: l3Agent.id,
+        prompt: 'Should be blocked under L1 ceiling',
+      }),
+    ).rejects.toMatchObject({ code: 'plugin-trigger-level' })
+
+    // Audit entry recorded without leaking prompt or secret.
+    const auditRecord = host.host.security.audit.lastOf('plugin.agent.triggered')
+    expect(auditRecord?.detail).toMatchObject({
+      pluginId: 'connector-fixture',
+      agentId: agent.id,
+      hasThread: true,
+    })
+    expect(JSON.stringify(auditRecord)).not.toContain(fakeSecret)
+    expect(JSON.stringify(auditRecord)).not.toContain('Reviewer left a follow-up comment')
+  } finally {
+    await host.close()
+  }
+}, 25_000)

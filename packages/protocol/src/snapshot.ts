@@ -59,6 +59,8 @@ export interface HostCatalog {
   projectFolders?: { max: number }
   /** Agent sessions outside a saved project each get a new folder of their own inside the start directory. */
   sessionFolders?: true
+  /** Current unattended background ceiling from `policy.json`; absent from older Hosts. */
+  unattendedMaxLevel?: 'L0' | 'L1' | 'L2' | 'L3'
 }
 
 export interface AppSnapshot {

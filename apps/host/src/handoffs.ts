@@ -384,7 +384,7 @@ export interface HandoffOptions {
       title?: string
       withoutDeviceGrant?: true
     },
-    res: ServerResponse,
+    res: ServerResponse | undefined,
   ): Promise<{ sessionId: string }>
   /** The input path of `POST /tasks/:id/prompt`. */
   send(
@@ -494,7 +494,12 @@ export class Handoffs {
    * same handoff; for one whose start has no answer it first looks for the session, and only then starts again with the
    * same request ID, which the driver's receipt turns into the session it already made, if it made one.
    */
-  async create(caller: DeviceCaller, body: unknown, res: ServerResponse): Promise<{ value: Handoff; created: boolean }> {
+  async create(
+    caller: DeviceCaller,
+    body: unknown,
+    res?: ServerResponse,
+    options?: { withoutDeviceGrant?: boolean },
+  ): Promise<{ value: Handoff; created: boolean }> {
     const input = createSchema.parse(body)
     const authorize = () => this.options.recheck(caller, 'run')
     const deviceId = caller.device.id,
@@ -596,7 +601,9 @@ export class Handoffs {
           pending: {
             prompt,
             fileRefs,
-            ...(composed.some(item => item.kind === 'message' && item.role === 'user') ? { withoutDeviceGrant: true as const } : {}),
+            ...(options?.withoutDeviceGrant || composed.some(item => item.kind === 'message' && item.role === 'user')
+              ? { withoutDeviceGrant: true as const }
+              : {}),
             ...(privateSource ? { privateFrom: input.sourceSessionId } : {}),
             ...(title ? { title } : {}),
           },
@@ -919,7 +926,7 @@ export class Handoffs {
    * Sends the start once at a time per handoff and records its answer. `first`: this handoff's first attempt, the only one
    * a refusal settles as `start-failed`; after an attempt without an answer, a refusal says nothing about that attempt.
    */
-  private runStart(caller: DeviceCaller, id: string, res: ServerResponse, first: boolean): Promise<void> {
+  private runStart(caller: DeviceCaller, id: string, res: ServerResponse | undefined, first: boolean): Promise<void> {
     const running = this.starting.get(id)
     if (running) return running
     const task = this.startOnce(caller, id, res, first).finally(() => this.starting.delete(id))
@@ -927,7 +934,7 @@ export class Handoffs {
     return task
   }
 
-  private async startOnce(caller: DeviceCaller, id: string, res: ServerResponse, first: boolean): Promise<void> {
+  private async startOnce(caller: DeviceCaller, id: string, res: ServerResponse | undefined, first: boolean): Promise<void> {
     const item = this.find(this.journal.read(), id)
     if ((item.status !== 'starting' && item.status !== 'start-unknown') || !item.pending) return
     const { prompt, fileRefs, privateFrom, title, withoutDeviceGrant } = item.pending

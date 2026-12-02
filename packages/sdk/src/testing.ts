@@ -6,8 +6,10 @@ import type {
   HarnessOffer,
   ModelProvider,
   ModelServiceOffer,
+  PluginAgentBridge,
   PluginContext,
   PluginMethodDefinition,
+  PluginServiceConnection,
   PluginSettings,
   PluginSettingValue,
   SkillDefinition,
@@ -25,6 +27,10 @@ export interface TestContextOptions {
   config?: Readonly<Record<string, unknown>>
   /** What `context.findCommand` finds, by program name: its absolute path. Anything else is not found. */
   commands?: Readonly<Record<string, string>>
+  /** Optional `context.agents` stub for testing inbound triggers. */
+  agents?: PluginAgentBridge
+  /** Optional `context.service(id)` stub for testing managed service calls. */
+  services?: Readonly<Record<string, PluginServiceConnection>>
 }
 
 export interface TestCallOptions {
@@ -105,6 +111,8 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
     disposers: [],
     settings: view,
     findCommand: name => (Object.hasOwn(commands, name) ? commands[name] : undefined),
+    ...(options.agents ? { agents: options.agents } : {}),
+    ...(options.services ? { service: (id: string) => (Object.hasOwn(options.services!, id) ? options.services![id] : undefined) } : {}),
     registerProvider: provider => void context.providers.push(provider),
     registerModelService: offer => void context.modelServices.push(offer),
     registerHarnessOffer: offer => void context.harnessOffers.push(offer),
