@@ -14,7 +14,9 @@ export const DELETION_COPY = defineCopy(
     original: (name: string) => `同时删除 ${name} 里的原会话`,
     originalDetail: '默认保留。删除后无法恢复。',
     deletion: (title?: string) => `删除${title === undefined ? '这些会话' : `「${title}」`}在 Latch 里的对话、附件与改动快照。`,
-    sessionKept: '项目文件夹里的文件不受影响。审计与用量记录保留。已发给模型服务的内容无法撤回。此操作无法撤销。',
+    keepFiles: '项目文件夹里的文件不受影响。',
+    keepFilesByDefault: '项目文件夹里的文件默认保留。',
+    sessionKept: '审计与用量记录保留。已发给模型服务的内容无法撤回。此操作无法撤销。',
     projectRemoval: '只从项目列表移除。文件夹里的文件、项目的会话与改动快照都保留；已有会话仍可查看，但不能继续。',
     folderRemoval: '文件夹里的文件不会删除。在这个项目中使用这个文件夹的已有会话仍可查看，但不能继续。',
     agent: '它的记忆会删除，聊天记录保留。',
@@ -32,8 +34,9 @@ export const DELETION_COPY = defineCopy(
     originalDetail: 'Kept unless chosen. It can’t be recovered.',
     deletion: (title?: string) =>
       `Delete the conversations, attachments, and change snapshots for ${title === undefined ? 'these sessions' : `“${title}”`} from Latch.`,
-    sessionKept:
-      'Files in the project folder are unaffected. Audit and usage records are kept. Content sent to model services cannot be recalled. This action cannot be undone.',
+    keepFiles: 'Files in the project folder are unaffected.',
+    keepFilesByDefault: 'Files in the project folder are kept by default.',
+    sessionKept: 'Audit and usage records are kept. Content sent to model services cannot be recalled. This action cannot be undone.',
     projectRemoval:
       'Removes the project from the list. Files, sessions, and change snapshots are kept. Existing sessions become read-only.',
     folderRemoval: 'Files in this folder are kept. Existing sessions that used this folder in the project become read-only.',
@@ -87,8 +90,18 @@ function externalCopies(sessions: readonly SessionTarget[], harnesses: readonly 
 }
 
 /** The confirmation of deleting one session or several: what goes, what the Harness keeps, what nothing can recall. */
-export function sessionDeletionMessage(sessions: readonly SessionTarget[], harnesses: readonly HarnessView[], title?: string): string {
-  return [DELETION_COPY.deletion(title), ...externalCopies(sessions, harnesses), DELETION_COPY.sessionKept].join('\n')
+export function sessionDeletionMessage(
+  sessions: readonly SessionTarget[],
+  harnesses: readonly HarnessView[],
+  title?: string,
+  temporaryChoice = false,
+): string {
+  return [
+    DELETION_COPY.deletion(title),
+    ...externalCopies(sessions, harnesses),
+    temporaryChoice ? DELETION_COPY.keepFilesByDefault : DELETION_COPY.keepFiles,
+    DELETION_COPY.sessionKept,
+  ].join('\n')
 }
 
 /**

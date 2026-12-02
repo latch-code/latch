@@ -122,10 +122,8 @@ private struct MemberReplyView: View {
             case let .success(text) where text.isEmpty: Text("没有回复").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             case let .success(text): MarkdownView(text: text, size: 15)
             }
-            Button("打开会话") { Task { await model.openSession(sessionId) } }
-                .font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.ink2)
-                .padding(.horizontal, 10).frame(height: 30).background(PhoneTheme.bubble, in: Capsule())
-                .buttonStyle(.plain)
+            Button("打开会话", systemImage: "arrow.up.forward.app") { Task { await model.openSession(sessionId) } }
+                .buttonStyle(PhoneActionStyle(.secondary))
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))

@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react'
 import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
 import {
   Button,
+  Count,
   ICON_STROKE,
   Icon,
   StatusGlyph,
@@ -28,7 +29,7 @@ import { WriteNotice } from './AgentForm.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'
 import { ownerName, topicOwner } from './chat.ts'
-import { generalChoice, readsAgents } from './model.ts'
+import { agentDelegatedHandoffs, generalChoice, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
@@ -49,6 +50,7 @@ const COPY = defineCopy(
     moreActions: (name: string) => `更多操作：${name}`,
     archivedCount: (count: number) => `已归档的话题（${formatNumber(count)}）`,
     archived: '已归档',
+    delegatedActive: (count: number) => `派出的代码任务（${formatNumber(count)}）`,
   },
   {
     state: { waiting: 'Waiting for you', running: 'Working', failed: 'Failed' },
@@ -64,6 +66,7 @@ const COPY = defineCopy(
     moreActions: (name: string) => `More actions for ${name}`,
     archivedCount: (count: number) => `Archived topics (${formatNumber(count)})`,
     archived: 'Archived',
+    delegatedActive: (count: number) => `Active delegated code tasks (${formatNumber(count)})`,
   },
 )
 
@@ -206,6 +209,11 @@ function Roster({
       {ordered.map(row => {
         const continuing = row === last ? resume : undefined
         const next = page ? nextRun(shell.snapshot.automations, row.id) : undefined
+        const activeCode = agentDelegatedHandoffs(shell.snapshot, row.id).filter(
+          ({ handoff, target }) =>
+            handoff.status === 'starting'
+            || (handoff.status === 'started' && (target?.status === 'running' || target?.status === 'waiting-approval')),
+        ).length
         return (
           <li key={row.id} className="agent-row">
             <button
@@ -244,6 +252,7 @@ function Roster({
               )}
               {continuing && <span className="agents-home-link">{AGENT_SPACE_COPY.continueChat}</span>}
               {row.workComputer && <span className="agent-work-computer-label">{AGENT_SPACE_COPY.workComputer}</span>}
+              {activeCode > 0 && <Count value={activeCode} label={COPY.delegatedActive(activeCode)} />}
               {page && row.updatedAt && (
                 <time className="space-agent-time" dateTime={row.updatedAt}>
                   {relativeTime(row.updatedAt, new Date(shell.now))}

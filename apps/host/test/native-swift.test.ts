@@ -584,6 +584,50 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
     })
   })
+
+  it('finds native prompt and reply excerpts with their original turn, including a streaming reply', async () => {
+    const messages = [
+      { id: 'prompt', role: 'user', text: 'Calibrate Café mode.' },
+      { id: 'reply', role: 'assistant', text: 'The **CAFÉ** `mode` result.', reasoning: 'Only thinking' },
+      { id: 'tool', role: 'tool', text: 'Café mode from a tool' },
+      { id: 'steered', role: 'user', steered: true, text: 'Retry café mode.' },
+      { id: 'next', role: 'user', text: '[引用回复 old/message@0]\n> Quoted context' },
+    ]
+    const summary = { id: 'selected' }
+    const live = { summary, messages, liveMessageId: 'live', liveText: 'Now serving café mode.' }
+    const starting = { ...live, liveText: 'Now serving' }
+    const committed = { summary, messages: [...messages, { id: 'live', role: 'assistant', text: live.liveText }] }
+    const hit = (message: string, turn: string, number: number, prompt: boolean, before: string, match: string, after: string) => ({
+      message,
+      turn,
+      number,
+      prompt,
+      before,
+      match,
+      after,
+    })
+    const hits = [
+      hit('prompt', 'prompt', 1, true, 'Calibrate ', 'Café mode', '.'),
+      hit('reply', 'prompt', 1, false, 'The ', 'CAFÉ mode', ' result.'),
+      hit('steered', 'prompt', 1, true, 'Retry ', 'café mode', '.'),
+      hit('live', 'next', 2, false, 'Now serving ', 'café mode', '.'),
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        conversationFindCases: [
+          { detail: starting, query: 'cafe mode' },
+          { detail: live, query: ' Cafe mode ' },
+          { detail: committed, query: 'cafe mode' },
+          { detail: live, query: 'Only thinking' },
+          { detail: live, query: 'old/message' },
+          { detail: live, query: 'Quoted context' },
+          { detail: live, query: '   ' },
+        ],
+      }),
+    ).toEqual({ hits: [hits.slice(0, 3), hits, hits, [], [], [hit('next', 'next', 2, true, '', 'Quoted context', '')], []] })
+  })
+
   it('projects a delivered body into its existing list row and helper face without fabricating global revision', async () => {
     const summary = (id: string, title: string, status: string) => ({ id, title, status, agent: { customAgentId: 'helper' } })
     const snapshot = {
@@ -2561,6 +2605,195 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       shelves: [
         { id: shelf, tasks: ['code', 'approval'] },
         { id: 'other', tasks: ['chat'] },
+      ],
+    })
+  })
+  it('uses Host attention for the native Code shelf and dot, with live waits as the fallback for old summaries', async () => {
+    const row = (id: string, minute: number, facts = {}) => ({
+      id,
+      title: id,
+      workspaceId: 'p',
+      updatedAt: `2026-11-01T10:${String(minute).padStart(2, '0')}:00Z`,
+      ...facts,
+    })
+    const done = { group: 'done' }
+    const attention = (reason: string) => ({ group: 'attention', reason })
+    const failed = row('build', 10, { status: 'idle', runOutcome: 'failed', board: attention('failed') })
+    const unknown = row('release', 8, {
+      status: 'interrupted',
+      pinned: true,
+      board: attention('unknown'),
+      runEnd: { reason: 'forced-stop', unknownResultCount: 2 },
+    })
+    const agent = row('agent', 15, { status: 'failed', agent: { customAgentId: 'private' }, board: attention('failed') })
+    const general = row('general', 16, { status: 'failed', generalChat: true, board: attention('failed') })
+    const archived = row('archive', 12, { status: 'failed', archived: true, board: attention('failed') })
+    const catalog = { workspaces: [{ id: 'p', name: 'Project' }], features: { customAgents: true } }
+    const snapshot = { catalog, tasks: [failed, unknown, agent, general, archived], approvals: [{ sessionId: 'outside-list' }] }
+    const legacy = {
+      catalog,
+      tasks: [
+        row('legacy-approval', 15, { status: 'running' }),
+        row('legacy-failure', 14, { status: 'failed' }),
+        row('legacy-unknown', 13, { status: 'idle', runEnd: { unknownResultCount: 1 } }),
+        row('legacy-question', 12, { status: 'waiting-approval', pendingQuestions: 2 }),
+        row('stopping', 11, { status: 'waiting-approval', live: { activity: 'cancelling' } }),
+        row('running', 10, { status: 'running', pendingQuestions: 1, board: { group: 'running' } }),
+        row('board-approval', 9, { status: 'running', pendingQuestions: 2, board: attention('approval') }),
+        row('no-count', 8, { status: 'idle', board: attention('unknown') }),
+      ],
+      approvals: ['legacy-approval', 'legacy-approval', 'stopping', 'running', 'board-approval'].map(sessionId => ({ sessionId })),
+    }
+    const results = await invoke({
+      operation: 'phoneProjection',
+      inboxAttentionCases: [
+        { snapshot },
+        { snapshot: { ...snapshot, tasks: [{ ...failed, board: done }, { ...unknown, board: done }, agent, general, archived] } },
+        { snapshot, query: 'Project' },
+        { snapshot, archived: true },
+        { snapshot: legacy },
+        { snapshot: legacy, offline: true },
+      ],
+    })
+    const release = ['release', 'unknown', '', '2 条结果未知']
+    const build = ['build', 'failed', '', '']
+    expect(results).toMatchObject({
+      answers: [
+        {
+          code: 2,
+          total: 5,
+          codeDot: true,
+          agentsDot: false,
+          rows: [
+            ['waiting', ...release],
+            ['waiting', ...build],
+          ],
+        },
+        {
+          code: 0,
+          total: 3,
+          codeDot: false,
+          agentsDot: false,
+          rows: [
+            ['project:p', ...release],
+            ['project:p', ...build],
+          ],
+        },
+        {
+          code: 2,
+          rows: [
+            ['project:p', ...release],
+            ['project:p', ...build],
+          ],
+        },
+        { rows: [['archived', 'archive', 'failed', '', '']] },
+        {
+          code: 4,
+          total: 4,
+          codeDot: true,
+          rows: [
+            ['waiting', 'legacy-approval', 'waiting', '审批', ''],
+            ['waiting', 'legacy-question', 'waiting', '2 个问题', ''],
+            ['waiting', 'board-approval', 'waiting', '审批', ''],
+            ['waiting', 'no-count', 'unknown', '', '结果未知'],
+            ['running', 'stopping', 'running', '', ''],
+            ['running', 'running', 'running', '', ''],
+            ['project:p', 'legacy-failure', 'failed', '', ''],
+            ['project:p', 'legacy-unknown', 'unknown', '', '1 条结果未知'],
+          ],
+        },
+        {
+          code: 4,
+          rows: [
+            ['waiting', 'legacy-approval', '', '审批', ''],
+            ['waiting', 'legacy-question', '', '2 个问题', ''],
+            ['waiting', 'board-approval', '', '审批', ''],
+            ['waiting', 'no-count', 'unknown', '', '结果未知'],
+            ['running', 'stopping', '', '', ''],
+            ['running', 'running', '', '', ''],
+            ['project:p', 'legacy-failure', 'failed', '', ''],
+            ['project:p', 'legacy-unknown', 'unknown', '', '1 条结果未知'],
+          ],
+        },
+      ],
+    })
+  })
+  it('shows the reason and the spoken navigation hint, and only credits markers from the current settlement', async () => {
+    const pending = {
+      status: 'interrupted',
+      runId: 'run-current',
+      runEnd: { reason: 'forced-stop', unknownResultCount: 2 },
+      board: { group: 'attention', reason: 'unknown', settle: 'run-current' },
+    }
+    const checked = { ...pending, board: { group: 'done', settle: 'run-current' } }
+    const failed = { status: 'idle', runOutcome: 'failed', runId: 'run-failed' }
+    const approval = { status: 'running', pendingQuestions: 2, board: { group: 'attention', reason: 'approval' } }
+    const question = { status: 'waiting-approval', pendingQuestions: 2 }
+    const bothDecisions = { approvals: [{ id: 'approve' }], questions: [{ id: 'ask' }] }
+    const results = await invoke({
+      operation: 'phoneProjection',
+      inboxStatusCases: [
+        { task: approval, detail: bothDecisions },
+        { task: question },
+        { task: { status: 'running' }, listedApproval: true },
+        { task: approval, offline: true },
+        { task: { ...failed, board: { group: 'attention', reason: 'failed', settle: 'run-failed' } } },
+        { task: { ...failed, board: { group: 'done', settle: 'run-failed' } } },
+        { task: { ...failed, board: { group: 'done' } } },
+        { task: pending },
+        { task: pending, offline: true },
+        { task: checked },
+        { task: { ...checked, board: { group: 'done', settle: 'run-before' } } },
+        { task: { ...checked, board: undefined } },
+        { task: { ...checked, board: { group: 'done' } } },
+        { task: { ...pending, ...failed, board: { group: 'attention', reason: 'failed', settle: 'run-failed' } } },
+        { task: { status: 'idle', board: { group: 'attention', reason: 'unknown' } } },
+        { task: { ...question, board: { group: 'attention', reason: 'question' } }, detail: bothDecisions },
+        { task: question, listedApproval: true, detail: bothDecisions },
+        { task: { ...checked, board: { group: 'done', reason: 'unknown', settle: 'run-current' } } },
+        { task: { ...pending, status: 'failed', runEnd: { reason: 'login-required', unknownResultCount: 2 } } },
+        { task: { ...pending, ...failed, board: { group: 'done', settle: 'run-failed' } } },
+      ],
+    })
+    const unknown = '已强制停止 · 这 2 条命令结果未知'
+    const waiting = { row: '2 条结果待核对 · 已强制停止', mark: 'unknown', detail: unknown + '，请核对', canCheckOnComputer: true }
+    const unconfirmed = {
+      row: '已强制停止 · 2 条结果未知',
+      hint: '',
+      tone: 'amber',
+      mark: 'unknown',
+      detail: unknown + '，请核对',
+      canCheckOnComputer: false,
+    }
+    expect(results).toMatchObject({
+      answers: [
+        { row: '等你审批', hint: '查看审批', approvalFirst: true },
+        { row: '2 个问题等你回答', hint: '查看提问' },
+        { row: '等你审批', hint: '查看审批' },
+        { row: '', hint: '', mark: '' },
+        { row: '上次运行失败', hint: '查看失败', tone: 'red' },
+        { row: '上次运行失败 · 已打开', hint: '', tone: 'muted' },
+        { row: '上次运行失败', hint: '' },
+        { ...waiting, hint: '查看记录' },
+        { ...waiting, hint: '' },
+        {
+          row: '已强制停止 · 2 条结果未知 · 已核对',
+          tone: 'muted',
+          hint: '',
+          mark: '',
+          detail: unknown + ' · 已核对',
+          canCheckOnComputer: false,
+        },
+        unconfirmed,
+        unconfirmed,
+        unconfirmed,
+        { row: '上次运行失败 · 2 条结果未知 · 已核对', tone: 'red', hint: '查看失败', mark: 'failed', canCheckOnComputer: false },
+        { row: '结果待核对', hint: '查看记录', detail: '结果未知，请核对', canCheckOnComputer: false },
+        { row: '2 个问题等你回答', hint: '查看提问', approvalFirst: false },
+        { row: '等你审批与回答', hint: '打开会话', approvalFirst: false },
+        unconfirmed,
+        { row: '2 条结果待核对 · 上次运行失败', hint: '查看记录', canCheckOnComputer: false },
+        { row: '上次运行失败 · 2 条结果未知 · 已核对', tone: 'muted', hint: '' },
       ],
     })
   })
@@ -4841,6 +5074,19 @@ S4 -->|是\n继续| End["保留\\n"]`
       null,
     ])
   })
+  it('inserts successful iOS dictation without replacing selections, references, or manual edits', async () => {
+    const dictate = (draft: string, words: string, options: Record<string, string | number> = {}) =>
+      invoke({ operation: 'phoneDictationDraft', draft, words, ...options })
+
+    expect(await dictate('Please review', 'the tests')).toEqual({ text: 'Please review the tests', caret: 23 })
+    expect(await dictate('甲乙，丙', '好', { location: 1, length: 1 })).toEqual({ text: '甲乙好，丙', caret: 3 })
+    expect(await dictate('🥝done', 'done', { location: 1 })).toEqual({ text: '🥝done done', caret: 11 })
+    expect(await dictate('@default:README.md', '请检查')).toEqual({ text: '@default:README.md 请检查', caret: 22 })
+    const quote = '[引用回复 ses_review/m2@0]\n> 原话'
+    expect((await dictate(quote, '请检查')).text).toBe(quote + '\n\n请检查')
+    expect(await dictate('e\u0301', 'test', { edited: '\u00e9' })).toEqual({ text: null, caret: null })
+    expect(await dictate('keep me', '\n ')).toEqual({ text: null, caret: null })
+  })
   it('reads a reply’s Markdown as the web’s blocks: tables, tasks, nesting, literal HTML, formulas and safe links', async () => {
     const result = await invoke({
       operation: 'phoneRichText',
@@ -6364,6 +6610,38 @@ S4 -->|是\n继续| End["保留\\n"]`
         { message: { id: 's5', role: 'tool', subagent: { title: 'Plain', stoppable: true, steps: [] } }, canStop: false },
         { message: { id: 's6', role: 'tool', toolName: 'shell' } },
       ],
+      enrichedSubagents: [
+        {
+          message: {
+            id: 'e1',
+            role: 'tool',
+            subagent: {
+              title: 'Output 123 Worker',
+              role: 'research',
+              workspaceMode: 'branch',
+              observability: 'transcript',
+              result: '123',
+              status: 'done',
+              stats: { toolCount: 3 },
+              steps: [],
+            },
+          },
+          canStop: true,
+        },
+        {
+          message: {
+            id: 'e2',
+            role: 'tool',
+            subagent: {
+              title: 'Background Worker',
+              observability: 'envelope',
+              status: 'running',
+              steps: [],
+            },
+          },
+          canStop: false,
+        },
+      ],
       detail: {
         messages: [
           { id: 'm1', role: 'user', text: '[Latch] 撤销了上一轮的改动\n\n先读一下' },
@@ -6751,6 +7029,28 @@ S4 -->|是\n继续| End["保留\\n"]`
       { id: 's4', title: 'Docs', status: '已完成', canStop: false, stopping: false, waiting: false, steps: 0 },
       { id: 's5', title: 'Plain', status: null, canStop: false, stopping: false, waiting: false, steps: 0 },
       null,
+    ])
+    expect(result.enrichedSubagents).toEqual([
+      {
+        id: 'e1',
+        title: 'Output 123 Worker',
+        role: 'research',
+        workspace: '独立分支',
+        ticker: '123',
+        stepCount: 3,
+        result: '123',
+        status: '已完成',
+      },
+      {
+        id: 'e2',
+        title: 'Background Worker',
+        role: null,
+        workspace: null,
+        ticker: '后台运行中',
+        stepCount: 0,
+        result: null,
+        status: '运行中',
+      },
     ])
     expect(result.turnActions).toEqual([
       { copy: '读完了', retry: null, warning: null, fork: 'm3' },
@@ -7448,8 +7748,13 @@ S4 -->|是\n继续| End["保留\\n"]`
         { id: messageId, role: 'assistant' },
       ],
       questions: [
-        { id: 'question-unrelated', state: 'pending' },
-        { id: 'question-selected', state: 'pending' },
+        { id: 'question-unrelated', state: 'pending', prompt: '另一个问题' },
+        {
+          id: 'question-selected',
+          state: 'pending',
+          prompt: '窄屏的文件列表如何打开？\u202E',
+          questions: [{ label: '文件列表' }, { label: '文件栏' }],
+        },
       ],
     }
     const pr = {
@@ -7480,7 +7785,13 @@ S4 -->|是\n继续| End["保留\\n"]`
         ...detail,
         approvals: [
           { id: 'approval-unrelated', sessionId },
-          { id: 'approval-selected', sessionId },
+          {
+            id: 'approval-selected',
+            sessionId,
+            risk: 'R1',
+            arguments: '原始工具参数',
+            tool: { title: '修改文件栏', locations: ['src/Review.swift'] },
+          },
         ],
       },
       page: { posts: [post], before: postId, revision: 2 },
@@ -7545,6 +7856,18 @@ S4 -->|是\n继续| End["保留\\n"]`
         replyQuery: `/link/api/work/items/${itemId}/posts/${postId}/reply?messageId=%E5%9B%9E%E5%A4%8D%26offset%3D2&offset=16000`,
         routeRejected: true,
         shaRejected: true,
+      },
+      decisionPreview: {
+        question: '窄屏的文件列表如何打开？\\u{202E}',
+        questionCount: 2,
+        approval: '修改文件栏 src/Review.swift',
+        approvalScope: 'approve:standard',
+        answeredHidden: true,
+        oldRunHidden: true,
+        method: 'GET',
+        path: `/link/api/tasks/${sessionId}`,
+        requiresVisibleSession: true,
+        rejectsInvalidSession: true,
       },
       evidence: {
         deliveryRead: 'POST',

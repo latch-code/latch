@@ -293,6 +293,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'plugin.service.failed': { pluginId: 'short', serviceId: 'short', reason: 'show', restarts: 'show' },
   'plugin.service.port-changed': { pluginId: 'short', serviceId: 'short', port: 'show' },
   'plugin.method.called': { pluginId: 'short', appId: 'short', method: 'show', local: 'show' },
+  'plugin.agent.triggered': { pluginId: 'short', agentId: 'short', hasThread: 'show', requestHash: 'short', promptHash: 'short' },
   'policy.changed': { before: 'short', after: 'short', fields: 'show', lowering: 'show' },
   'policy.changed-outside': { expected: 'short', actual: 'short' },
   'policy.created': { before: 'short', after: 'short', fields: 'show', lowering: 'show' },

@@ -31,6 +31,7 @@ private struct BoundedScroll<Content: View>: View {
  */
 struct ApprovalDrawer: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     let approval: NativeJSON
     let total: Int
     var context: PhoneDecisionContext? = nil
@@ -64,7 +65,11 @@ struct ApprovalDrawer: View {
                 if total > 1 { Text("1/\(total)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
                 if hasDetails {
-                    Button(details ? "收起" : "详情") { withAnimation(.easeOut(duration: 0.2)) { details.toggle() } }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    Button { withAnimation(.easeOut(duration: 0.2)) { details.toggle() } } label: {
+                        Label(details ? "收起详情" : "查看详情", systemImage: details ? "chevron.up" : "chevron.down")
+                            .labelStyle(.iconOnly).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
             }
             if let command {
@@ -80,8 +85,10 @@ struct ApprovalDrawer: View {
                     if details {
                         Label("请核对权限请求", systemImage: "shield").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                     } else {
-                        Button("核对权限请求", systemImage: "shield") { details = true }
-                            .font(PhoneTheme.caption).tint(PhoneTheme.amber)
+                        Button { details = true } label: {
+                            Label("核对权限请求", systemImage: "shield").font(.subheadline.weight(.medium))
+                                .foregroundStyle(PhoneTheme.ink).frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
                     }
                 }
                 if let directory = command.directory {
@@ -143,7 +150,9 @@ struct ApprovalDrawer: View {
             if !model.connected { Text("Mac 不在线，连上后可以处理").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             else {
                 if let line = gate.refusal { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                HStack(spacing: 8) {
+                let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                actions {
                     if !gate.more.isEmpty, let id {
                         Menu {
                             ForEach(gate.more) { choice in
@@ -152,14 +161,18 @@ struct ApprovalDrawer: View {
                             Button("停止这一轮") { Task { if let stopContext { await model.stop(context: stopContext) } } }
                                 .disabled(stopContext == nil || stopping)
                         } label: {
-                            Text("更多").font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink).padding(.horizontal, 14).frame(height: 40)
-                                .overlay(Capsule().stroke(PhoneTheme.lineStrong)).contentShape(Capsule())
-                        }.disabled(rejecting || stopping)
+                            Label("更多审批选项", systemImage: "ellipsis").labelStyle(.iconOnly)
+                                .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
+                                .frame(width: 44, height: 44).background(PhoneTheme.bubble, in: Circle())
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(rejecting || stopping)
                     }
                     // A stop on its way answers this request too, so a rejection could only be told it came second.
                     button(rejecting ? "正在拒绝…" : "拒绝", prominent: false) { if let id { Task { await model.reject(id, context: context) } } }.disabled(rejecting || stopping)
                     if gate.canAllow {
-                        button(gate.allowLabel, prominent: !gate.hidden) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }.disabled(stopping)
+                        button(gate.allowLabel, prominent: !gate.hidden) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }
+                            .accessibilityLabel(gate.riskClause.map { gate.allowLabel + "，" + $0 } ?? gate.allowLabel)
+                            .disabled(stopping)
                     } else {
                         button(stopping ? "正在停止…" : "停止", prominent: false) {
                             Task { if let stopContext { await model.stop(context: stopContext) } }
@@ -178,12 +191,8 @@ struct ApprovalDrawer: View {
     }
     private func button(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 15, weight: .medium)).frame(maxWidth: .infinity).frame(height: 40)
-                .foregroundStyle(prominent ? Color.white : PhoneTheme.ink)
-                .background(prominent ? PhoneTheme.accent : Color.clear, in: Capsule())
-                .overlay(Capsule().stroke(prominent ? Color.clear : PhoneTheme.lineStrong))
-                .contentShape(Capsule())
-        }.buttonStyle(.plain)
+            Text(title).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+        }.buttonStyle(PhoneActionStyle(prominent ? .primary : .secondary))
     }
 }
 
@@ -200,6 +209,7 @@ struct QuestionDrawer: View {
     @State private var other: [String: String] = [:]
     @State private var writing = false
     private var items: [NativeJSON] { question["questions"].array }
+    private var mayEditAnswers: Bool { work == nil || model.canRun }
     var body: some View {
         let item = items.indices.contains(page) ? items[page] : .null
         let id = item["id"].string ?? ""
@@ -210,28 +220,41 @@ struct QuestionDrawer: View {
                 Text(PhoneConversation.visible(asker) + " 想问你").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.amber).lineLimit(1)
                 if items.count > 1 { Text("\(page + 1)/\(items.count)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
-                if page > 0 { Button("上一个") { page -= 1 }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                if page > 0 {
+                    Button { page -= 1 } label: {
+                        Label("上一题", systemImage: "chevron.backward").labelStyle(.iconOnly)
+                            .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
             }
             if let prompt = question["prompt"].string, !prompt.isEmpty, page == 0 { Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(3) }
             Text(PhoneConversation.visible(item["label"].string ?? "")).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink)
             BoundedScroll(limit: 240) {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item) }
-                    if writing {
+                    ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item).disabled(!mayEditAnswers) }
+                    if mayEditAnswers, writing {
                         LocalTextEditor(text: Binding(get: { other[id] ?? "" }, set: { other[id] = $0 }), placeholder: "其他想法")
                             .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
-                    } else { Button("其他…") { writing = true }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).padding(.top, 2) }
+                    } else if mayEditAnswers {
+                        Button { writing = true } label: {
+                            Label("填写其他答案", systemImage: "square.and.pencil")
+                                .font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
                 }
             }
-            if work != nil && !model.canRun && model.connected {
+            if !mayEditAnswers && model.connected {
                 Text("回答需要运行权限").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
             HStack {
                 Spacer()
                 if page < items.count - 1 {
-                    Button("下一个") { writing = false; page += 1 }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink).disabled(!answered(item))
-                } else {
-                    Button("提交回答") { answer() }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(PhoneTheme.accent)
+                    Button("下一题") { writing = false; page += 1 }.buttonStyle(PhoneActionStyle(.secondary))
+                        .disabled(mayEditAnswers && !answered(item))
+                } else if mayEditAnswers {
+                    Button("提交回答") { answer() }.buttonStyle(PhoneActionStyle(.primary))
                         .disabled(!items.allSatisfy(answered) || model.busy || question["state"].string != "pending" || !model.canRun)
                 }
             }
@@ -253,8 +276,8 @@ struct QuestionDrawer: View {
                     if let description = option["description"].string { Text(PhoneConversation.visible(description)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 }
                 Spacer(minLength: 0)
-            }.padding(.vertical, 6).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+            }.padding(.vertical, 6).frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
     private func answered(_ item: NativeJSON) -> Bool {
         guard let id = item["id"].string else { return false }
@@ -367,11 +390,14 @@ struct QueueChips: View {
             if canAct {
                 if canSend, control, running, !model.stoppingCurrent, model.detail["steer"].bool, item["canSteer"].bool,
                    attachments == 0 || model.detail["steerAttachments"].bool, delivery == nil, let run {
-                    Button("引导") {
+                    Button {
                         submit { try PhoneQueueControl.steer(session: sessionId, item: id, run: run, contentRevision: item["contentRevision"].integer ?? 0) }
-                    }.accessibilityHint("追加到正在运行的这一轮")
+                    } label: { Text("引导").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+                        .accessibilityHint("追加到正在运行的这一轮")
                 } else if canSend, !running, id == base.first, state == "parked", delivery == nil || delivery == "uncertain" {
-                    Button("发送") { change(.post, id: id, suffix: "/send") }
+                    Button { change(.post, id: id, suffix: "/send") } label: {
+                        Text("发送").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
                 }
                 Menu {
                     if canOrder, let index = base.firstIndex(of: id) {
@@ -383,7 +409,7 @@ struct QueueChips: View {
                     }
                     Button("移除", systemImage: "trash", role: .destructive) { change(.delete, id: id) }
                 } label: {
-                    Image(systemName: "ellipsis").frame(minWidth: 32, minHeight: 40)
+                    Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }.accessibilityLabel("排队消息操作")
             }
         }.buttonStyle(.borderless).font(PhoneTheme.caption.weight(.medium)).tint(PhoneTheme.ink).disabled(writing)

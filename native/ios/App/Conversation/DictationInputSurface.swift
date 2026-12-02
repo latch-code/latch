@@ -1,0 +1,122 @@
+import SwiftUI
+
+/// The editor and the UIKit press target remain the same views when the controls move into the footer.
+struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject var dictation: LocalDictation
+    @Binding var focused: Bool
+    var inSheet = false
+    @ViewBuilder let menu: () -> Menu
+    @ViewBuilder let editor: () -> Editor
+    @ViewBuilder let microphone: () -> Microphone
+    @ViewBuilder let action: () -> Action
+
+    private var arrival: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 3))
+    }
+
+    var body: some View {
+        let active = dictation.isActive
+        let shape = RoundedRectangle(cornerRadius: active ? 18 : inSheet ? 16 : 26, style: .continuous)
+        return DictationInputLayout(active: active, inSheet: inSheet) {
+            ZStack { if !active { menu() } }
+            ZStack {
+                editor()
+                    .background {
+                        Color.clear.contentShape(Rectangle())
+                            .onTapGesture { focused = true }.accessibilityHidden(true)
+                    }
+            }
+            ZStack { microphone() }
+            ZStack { if !active { action() } }
+            ZStack {
+                if active { DictationRecordingStatus(state: dictation).transition(arrival) }
+            }.animation(.easeOut(duration: 0.17), value: active)
+            ZStack {
+                if active { DictationCancelButton(state: dictation).transition(arrival) }
+            }.animation(.easeOut(duration: 0.17), value: active)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            shape.fill(inSheet && !active ? PhoneTheme.bubble : PhoneTheme.raised)
+                .shadow(color: inSheet || colorScheme == .dark ? .clear : .black.opacity(0.06), radius: 8, y: 2)
+        }
+        .overlay {
+            if active || !inSheet { shape.strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) }
+        }
+        .padding(.horizontal, inSheet ? 0 : 12)
+    }
+}
+
+private struct DictationInputLayout: Layout {
+    private enum Slot: Int, CaseIterable { case menu, editor, microphone, action, status, cancel }
+    let active: Bool
+    let inSheet: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 320
+        let positions = positions(width: width, subviews: subviews)
+        let height = positions.map(\.maxY).max() ?? 0
+        return CGSize(width: width, height: height + (active ? 7 : inSheet ? 8 : 4))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, positions(width: bounds.width, subviews: subviews)) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func positions(width: CGFloat, subviews: Subviews) -> [CGRect] {
+        var frames = Array(repeating: CGRect.zero, count: Slot.allCases.count)
+        func size(_ slot: Slot, width: CGFloat? = nil) -> CGSize {
+            subviews[slot.rawValue].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        }
+        func place(_ slot: Slot, x: CGFloat, y: CGFloat, size: CGSize) {
+            frames[slot.rawValue] = CGRect(origin: CGPoint(x: x, y: y), size: size)
+        }
+        let mic = size(.microphone)
+        if active {
+            let inset: CGFloat = 14
+            let inner = max(0, width - 2 * inset)
+            let editor = size(.editor, width: inner)
+            let cancel = size(.cancel)
+            let actionsWidth = cancel.width + 4 + mic.width
+            let statusWidth = max(0, inner - actionsWidth - 8)
+            let stacked = size(.status).width > statusWidth
+            let status = size(.status, width: stacked ? inner : statusWidth)
+            let footer = inset + max(26, editor.height) + 6
+            let actionTop = stacked ? footer + status.height + 4 : footer
+            let rowHeight = max(44, cancel.height, mic.height, stacked ? 0 : status.height)
+            place(.editor, x: inset, y: inset, size: CGSize(width: inner, height: max(26, editor.height)))
+            place(.status, x: inset, y: stacked ? footer : footer + (rowHeight - status.height) / 2, size: status)
+            place(.cancel, x: width - inset - actionsWidth, y: actionTop + (rowHeight - cancel.height) / 2, size: cancel)
+            place(.microphone, x: width - inset - mic.width, y: actionTop + (rowHeight - mic.height) / 2, size: mic)
+        } else {
+            let menu = size(.menu), action = size(.action)
+            if inSheet {
+                let inner = max(0, width - 28)
+                let editor = size(.editor, width: inner)
+                let footer = max(58, 14 + editor.height + 4)
+                place(.editor, x: 14, y: 14, size: CGSize(width: inner, height: editor.height))
+                place(.menu, x: 10, y: footer, size: menu)
+                place(.microphone, x: width - 10 - mic.width, y: footer, size: mic)
+            } else {
+                let controls = [menu, mic, action]
+                let spacing = CGFloat(controls.filter { $0.width > 0 }.count) * 4
+                let editorWidth = max(0, width - 8 - spacing - controls.reduce(0) { $0 + $1.width })
+                let editor = size(.editor, width: editorWidth)
+                let height = max(44, editor.height + 16, menu.height, mic.height, action.height)
+                let editorX = 4 + menu.width + (menu.width > 0 ? 4 : 0)
+                let micX = width - 4 - action.width - (action.width > 0 ? 4 : 0) - mic.width
+                place(.menu, x: 4, y: 4 + height - menu.height, size: menu)
+                place(.editor, x: editorX, y: 4 + max(8, (height - editor.height) / 2),
+                    size: CGSize(width: editorWidth, height: editor.height))
+                place(.microphone, x: micX, y: 4 + height - mic.height, size: mic)
+                place(.action, x: width - 4 - action.width, y: 4 + height - action.height, size: action)
+            }
+        }
+        return frames
+    }
+}

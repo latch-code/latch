@@ -309,6 +309,7 @@ export function NewTopic({
       {continueChat}
       {(!ready || draft.trim() || attachments.items.length > 0) && (
         <Composer
+          dictationScope={JSON.stringify([shell.snapshot.host.hostId, shell.snapshot.device.id, owner])}
           showSlashButton={false}
           commandSource={harnessCommandSource(harness, ready ? 'session' : 'before-session')}
           agentMentions={shell.agentMentions.source === owner ? shell.agentMentions : undefined}

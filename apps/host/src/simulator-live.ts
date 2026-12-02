@@ -81,6 +81,8 @@ class Feed {
   starting: Promise<void> | undefined
   iterator: AsyncGenerator<SimulatorStreamEvent, void, undefined> | undefined
   description: Buffer | undefined
+  codec: StreamSettings['codec'] | undefined
+  latestJpeg: Buffer | undefined
   ending = false
   keyframeAsked = false
 
@@ -140,8 +142,13 @@ export class SimulatorLive {
     feed.watchers.add(watcher)
     if (feed.description) {
       watcher.description = feed.description
-      watcher.skipping = settings.codec === 'h264'
-      this.askKeyframe(feed)
+      if (feed.latestJpeg) {
+        watcher.frames.push(feed.latestJpeg)
+        watcher.bytes = feed.latestJpeg.length
+      } else {
+        watcher.skipping = feed.codec === 'h264'
+        this.askKeyframe(feed)
+      }
     }
     if (!feed.source && !feed.ending) {
       try {
@@ -191,13 +198,13 @@ export class SimulatorLive {
     try {
       source = await this.attach!(feed.udid)
     } catch {
-      this.feeds.delete(feed.udid)
+      if (this.feeds.get(feed.udid) === feed) this.feeds.delete(feed.udid)
       throw new AppError(503, 'simulator-live-unavailable', '实时画面组件没有启动')
     }
     const frames = source.capabilities?.frames
     if (!frames?.available || this.stopped || feed.ending || feed.watchers.size === 0) {
       await source.close().catch(() => undefined)
-      this.feeds.delete(feed.udid)
+      if (this.feeds.get(feed.udid) === feed) this.feeds.delete(feed.udid)
       if (frames && !frames.available)
         throw new AppError(409, 'simulator-live-unsupported', `这台设备没有实时画面：${frames.reason.slice(0, 128)}`)
       throw new AppError(503, 'simulator-live-unavailable', '实时画面已关闭')
@@ -224,8 +231,11 @@ export class SimulatorLive {
   private dispatch(feed: Feed, event: SimulatorStreamEvent): void {
     if (event.type === 'description') {
       const message = liveMessage(SIMULATOR_STREAM.description, 0, Buffer.from(JSON.stringify(liveDescription(event.description))))
+      if (event.description.codec === 'jpeg' && feed.description?.equals(message)) return
       if (feed.description && !feed.description.equals(message)) this.displayChanged?.(feed.udid)
       feed.description = message
+      feed.codec = event.description.codec
+      feed.latestJpeg = undefined
       // A newer form makes everything unread before it stale; the helper sends one only before a keyframe.
       for (const watcher of feed.watchers) {
         watcher.frames.length = 0
@@ -236,18 +246,30 @@ export class SimulatorLive {
       }
       return
     }
-    const jpeg = feed.settings.codec === 'jpeg'
+    // The helper can fall back to JPEG even when all watchers requested H.264.
+    if (!feed.codec) return
+    if (feed.codec === 'jpeg') {
+      const message = liveMessage(SIMULATOR_STREAM.jpeg, event.timestamp, event.data)
+      feed.latestJpeg = message
+      for (const watcher of feed.watchers) {
+        // JPEG frames stand alone. A slow viewer only needs the latest picture.
+        watcher.frames[0] = message
+        watcher.bytes = message.length
+        watcher.wake()
+      }
+      return
+    }
     if (event.keyframe) feed.keyframeAsked = false
-    const type = jpeg ? SIMULATOR_STREAM.jpeg : event.keyframe ? SIMULATOR_STREAM.key : SIMULATOR_STREAM.delta
+    const type = event.keyframe ? SIMULATOR_STREAM.key : SIMULATOR_STREAM.delta
     const message = liveMessage(type, event.timestamp, event.data)
     for (const watcher of feed.watchers) {
-      if (watcher.skipping && !event.keyframe && !jpeg) continue
+      if (watcher.skipping && !event.keyframe) continue
       watcher.skipping = false
       if (watcher.frames.length >= WATCHER_FRAMES || watcher.bytes + message.length > WATCHER_BYTES) {
-        // Behind: what is queued goes. A JPEG stands alone; H.264 waits for the next keyframe.
+        // Behind: drop the queued frames and wait for the next keyframe.
         watcher.frames.length = 0
         watcher.bytes = 0
-        if (!jpeg && !event.keyframe) {
+        if (!event.keyframe) {
           watcher.skipping = true
           this.askKeyframe(feed)
           continue
@@ -260,7 +282,7 @@ export class SimulatorLive {
   }
 
   private askKeyframe(feed: Feed): void {
-    if (feed.keyframeAsked || !feed.source || feed.settings.codec !== 'h264') return
+    if (feed.keyframeAsked || !feed.source || feed.codec !== 'h264') return
     feed.keyframeAsked = true
     void feed.source.keyframe().catch(() => {
       feed.keyframeAsked = false

@@ -1,4 +1,5 @@
 import { CURSOR_SDK_MODES } from '../wires/cursor.ts'
+import { readStandardSubagentCall } from './subagent-calls.ts'
 import type { HarnessProfile } from './types.ts'
 
 /**
@@ -38,4 +39,5 @@ export const cursorSdkProfile: HarnessProfile = {
   },
   // Project rules, hooks, sandbox and MCP settings, as for the ACP route.
   projectConfigPaths: ['.cursor', '.cursorrules'],
+  readSubagentCall: fields => readStandardSubagentCall(fields),
 }

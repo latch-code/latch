@@ -116,6 +116,14 @@ export const HOST_ACTIONS = {
     method: z.string().regex(/^[a-z][a-zA-Z0-9_.-]{0,63}$/u),
     local: z.boolean(),
   }),
+  /** A plugin dispatched an untrusted external event to a Personal Agent topic session, written before starting/sending. */
+  'plugin.agent.triggered': z.strictObject({
+    pluginId: pageId,
+    agentId: opaqueId,
+    hasThread: z.boolean(),
+    requestHash: hex64,
+    promptHash: hex64,
+  }),
   /** A page draft built with the Host's fixed tools: the result and the bundles' hashes, never the source. */
   'plugin.package.build': z.strictObject({
     revision: hex64,

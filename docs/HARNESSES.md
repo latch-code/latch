@@ -599,7 +599,7 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 - **用 Latch 的模型服务时。** 人的配置可以给任一 Agent（含隐藏的 `compaction`、`summary`、`title`）钉自己的模型，那些请求不经 Latch。直连在开会话和恢复时读 `/api/agent`，把钉了别家模型的列在权限面板下面（「不经 Latch 的模型服务 · compaction 用 anthropic/…」），不改配置。
 - **会话。** 新会话 `POST /api/session`（`location.directory`）；恢复 `GET /api/session/:id`，目录不同则拒绝，服务没有这个会话时是「该 Harness 已找不到这个会话」；载入另按 `GET /api/session/:id/message`（每页 200）重放。其他文件夹的授权与适配器写法相同（会话的 `permissions` 与 `metadata["opencode.acp.additionalDirectories"]`），两条路线互相读得懂。会话给的 MCP 服务器经 `PUT /api/experimental/mcp/:name` 登记，与适配器相同。没发过消息就关闭的会话删除。
 - **一轮。** 线自己按 OpenCode 的格式生成输入的消息 ID，`POST /api/session/:id/prompt`（`delivery: steer`），看到 `session.inbox.delivered` 是这条消息才算开始，`session.execution.succeeded`、`interrupted`、`failed` 才结束。只给模型看的上下文先 `POST …/synthetic`；`/compact` 走 `POST …/compact`；目录里的命令走 `POST …/command`，它回答后服务排进的那条输入就是这一轮（5 秒内没有排进任何输入则这一轮结束）。运行中追加（`_session/steering`）照 `opencode acp` 先查 `GET /api/session/active`，仍在运行时以 `delivery: steer`、`resume: false` 发往 `…/synthetic` 与 `…/prompt`。本轮结束时会等已发出的追加请求收尾。若发送上下文期间本轮已结束，线停止发送正文。对结束或停止时尚未确认投递的部分，线按条目 ID 撤回，并查同一会话的消息历史。只有输入和随附上下文都确认撤回才答 `promptRequired`，允许 Host 重排。撤回失败、历史无法核对或只投递了一部分时，Host 保留原请求为结果未知。对先前已答 `injected` 的追加，线在停止或本轮结束时同样核对，撤回无法确认时提醒人查看会话记录。真实 2.4.2 加本地假模型核对（`steering.live.test.ts`）：工具运行时追加的内容在下一步送达；最后一次模型调用期间追加的，这次运行也会接着取走，下一轮不会再跑。图片作 data URI，`file://` 链接与文字资源与适配器的换法相同。
-- **事件。** 文字与推理增量（推理的消息 ID 是 `<消息>:reasoning:<序号>`）、工具调用（`tool.input.started`、`called`、`progress`、`success`、`failed`，标题、种类、位置与原始输入同适配器）、压缩、重试；每步的 `tokens` 加起来是这一轮的用量（输入不含缓存），最后一步的总数与模型的上下文窗口、会话的 `cost` 作为 `usage_update`。改动文件的调用带它报告的补丁里的改动片段（适配器读整份文件，这条线不读项目文件）。
+- **事件。** 文字与推理增量（推理的消息 ID 是 `<消息>:reasoning:<序号>`）、工具调用（`tool.input.started`、`called`、`progress`、`success`、`failed`，标题、种类、位置与原始输入同适配器）、主会话的 `todo.updated`（作 `plan` 更新）、压缩、重试；每步的 `tokens` 加起来是这一轮的用量（输入不含缓存），最后一步的总数与模型的上下文窗口、会话的 `cost` 作为 `usage_update`。改动文件的调用带它报告的补丁里的改动片段（适配器读整份文件，这条线不读项目文件）。
 - **审批。** `permission.asked` 交给人，选项与适配器相同（`once`、`always`、`reject`），答复 `POST …/permission/:id/reply`。OpenCode 报告已在别处答复（`permission.replied`）的请求，Latch 撤下卡片（`$/cancel_request`）。OpenCode 的问题表单（`form.created`）在客户端声明能显示时作为提问卡，否则取消并告诉模型没能显示。
 - **停止一轮。** 先拒绝这一轮还开着的审批，消息与运行中追加还没被取走时 `DELETE …/inbox/:id` 撤回，再 `POST …/interrupt`；只有服务报告这次运行结束（或撤回后 `/api/session/active` 里没有这个会话）才算停下。
 - **模式、模型与思考。** `POST …/agent` 与 `POST …/model`（`variant` 是思考档位），先记下再切换，服务回声的 `session.*.selected` 不再改变什么。
@@ -1021,12 +1021,12 @@ ACP Agent 在 `initialize` 的 `_meta.steering = { supported: true }` 声明后�
 
 ## 子 Agent
 
-Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent 草案）。Agent 用 `subagent_update` 宣告它启动的子 Agent 后，Latch 在宣告到达的位置放一行 `Message.subagent`：名字、说明、它自己最后报告的状态，以及它的回复与工具调用（不含思考）。子 Agent 不是 Latch 会话，不能发消息、不进侧栏。
+Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent 草案）。Agent 用 `subagent_update` 宣告它启动的子 Agent，或经 profile 的 `readSubagentCall` 报告父轮委派调用（`Agent`、`Task`、`subagent`、`delegate`、`invoke_subagent`、追问 `send_message`、终止 `manage_subagents`）后，Latch 在宣告到达的位置放一行 `Message.subagent`：名字、角色、模型、工作区模式（`workspaceMode`）、可观测性（`observability`：`streamed` 或 `envelope`）、委托指令（`prompt`）、最后报告的状态、汇总结论（`result` / `error`）、步骤统计（`stats`）以及它的回复与工具调用（不含思考）。已识别的父轮委派、追问与终止调用并入该行（除非父轮正在就该委派调用本身请求权限），不在旁边再留一条重复的普通工具行。子 Agent 不是 Latch 会话，不能直接由人发消息、不进侧栏会话列表。
 
 - **上限。** 每个子 Agent 最多 200 步、每段文字 64 KiB；最多 4 层；同一进程同时最多 64 行。超出的部分不显示并写一条说明，但它们请求的审批照常出现，不会被替人取消。
 - **审批。** 子 Agent 在自己的会话上请求权限时，审批出现在启动它的会话里，`Approval.subagent` 写明是谁；规则与会话自己的审批相同。它只是提示性审批，从不经本机确认；挂起时会话处于等你处理，`PRESENCE_ACTIONS` 全部被拒。
 - **模型的判断**与会话自己的一样标出并记录（见「权限菜单」）。Latch 不知道子 Agent 自己的模式，按启动它的会话的模式判断。不显示的调用记录照写。
-- 没有宣告的会话 ID 的更新丢弃，不猜归属；不支持的 Agent 仍把子 Agent 的工作当普通工具调用报告。
+- 没有宣告的会话 ID 的更新丢弃，不猜归属；未登记委派协议的 Agent 仍把子 Agent 的工作当普通工具调用报告。
 
 **以会话的权限为上限。**
 
@@ -1055,6 +1055,11 @@ Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent
 - 子会话结束时没有报告，按会话自己的 `subagent` 调用读（`readChildEnd`）：调用完成且 `rawOutput.metadata.status` 为 `completed` 记完成，为 `running` 表示它在后台继续；调用失败记失败，在停止这一轮时失败的记已取消。
 - 一轮结束后 OpenCode 不再发子 Agent 的更新，所以后台子 Agent 之后是「未回报结果」。
 - 后来的一轮里用 `sessionID` 继续一个已有的子 Agent 时，经 `opencode acp` 不转发它的更新与权限请求：它要批准时这一轮一直显示运行中，只能停止。按 2.x 的源码确认，尚未在真实运行中核对。直连记住见过的子会话，照常转发（见「OpenCode 的服务接口」）。
+
+**Antigravity** 不发 `subagent_update`，后台子 Agent 经响应式唤醒续写（`reactiveSubagentWakeup`）。
+
+- `invoke_subagent` 启动后台子会话后，父轮的首个 `session/prompt` 常先以 `end_turn` 返回并等待子会话完成后的自动唤醒续写。Latch 在仍有运行中或等批准的后台子 Agent 时保持这一轮为 `running`（`RunLive.awaitingSubagents` 记数量），把唤醒后到达的文字、思考与调用原位并入同一轮，等后台子 Agent 与唤醒回复都安静结算后才结束；取消或进程退出时未确认结算的后台子 Agent 记为 `unknown`。
+- 当 Host 启用 `cliStores` 且会话未走网关路由时，Latch 只读解析 `<home>/<geminiDir>/<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`（`O_RDONLY | O_NOFOLLOW | O_NONBLOCK`，逐段核对目录属主且拒绝符号链接，单文件上限 16 MiB、2 万行，过滤内部 `update_steps` 与全部 `thinking`，所有文本与参数经 `redactKnownSecrets` 脱敏），补齐子 Agent 的工具步骤、文件编辑差异、嵌套子会话、tokens 用量与最终结论（`observability: 'streamed'`）；未启用 `cliStores` 时退回信封模式（`observability: 'envelope'`），如实标明未流式上报内部步骤。
 
 ## Agent 自己的请求
 

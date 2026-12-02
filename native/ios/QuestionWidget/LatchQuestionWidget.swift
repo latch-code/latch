@@ -5,7 +5,7 @@ import WidgetKit
 struct LatchQuestionWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: LatchQuestionAttributes.self) { context in
-            let status = QuestionActivityStatus(stale: context.isStale, approval: context.attributes.approval)
+            let status = QuestionActivityStatus(stale: context.isStale, approval: context.attributes.approval, companionPhase: context.state.companionPhase)
             HStack(spacing: 12) {
                 brandMark(size: 44).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
@@ -25,7 +25,7 @@ struct LatchQuestionWidget: Widget {
             .accessibilityElement(children: .combine)
             .widgetURL(context.attributes.link())
         } dynamicIsland: { context in
-            let status = QuestionActivityStatus(stale: context.isStale, approval: context.attributes.approval)
+            let status = QuestionActivityStatus(stale: context.isStale, approval: context.attributes.approval, companionPhase: context.state.companionPhase)
             let preview = status == .approval ? context.state : .init()
             let details = ApprovalSessionPreview.open(preview.approvalSession, attributes: context.attributes)
             return DynamicIsland {
@@ -145,9 +145,9 @@ struct LatchQuestionWidget: Widget {
         switch status {
         case .approval where hasDetails:
             HStack(spacing: 8) {
-                activityLink("拒绝", icon: "xmark", destination: attributes.link(reject: true))
+                activityLink("核对后拒绝", icon: "xmark", destination: attributes.link(reject: true))
                     .accessibilityHint("解锁后查看并确认拒绝")
-                activityLink("批准", icon: "checkmark", destination: attributes.link(), primary: true)
+                activityLink("核对后批准", icon: "checkmark", destination: attributes.link(), primary: true)
                     .accessibilityHint("解锁后查看并确认这条审批")
             }
         case .approval:
@@ -155,19 +155,24 @@ struct LatchQuestionWidget: Widget {
             activityLink(review?.action ?? "解锁查看审批", icon: "lock.open", destination: attributes.link())
         case .question:
             activityLink("查看问题", icon: "bubble.left", destination: attributes.link())
+        case .running:
+            activityLink("打开会话", icon: "arrow.up.forward.app", destination: attributes.link())
         case .stale:
             activityLink("打开 Latch 查看最新状态", icon: "arrow.up.forward.app", destination: attributes.link())
         }
     }
 
     private func activityLink(_ title: String, icon: String, destination: URL, primary: Bool = false) -> some View {
-        Link(destination: destination) {
+        let shape = RoundedRectangle(cornerRadius: 10)
+        return Link(destination: destination) {
             Label(title, systemImage: icon)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(primary ? Color.white : PhoneTheme.ink)
+                .foregroundStyle(primary ? PhoneTheme.canvas : PhoneTheme.ink)
                 .lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, minHeight: 34)
-                .background(primary ? PhoneTheme.accent : PhoneTheme.bubble, in: Capsule())
+                .background(primary ? PhoneTheme.ink : PhoneTheme.bubble, in: shape)
+                .overlay { if !primary { shape.strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) } }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -236,17 +241,20 @@ private struct ApprovalReviewKind {
 }
 
 private enum QuestionActivityStatus {
-    case approval, question, stale
+    case approval, question, running, stale
 
-    init(stale: Bool, approval: Bool?) {
+    init(stale: Bool, approval: Bool?, companionPhase: String? = nil) {
         if stale { self = .stale }
-        else { self = approval == true ? .approval : .question }
+        else if companionPhase == "running" { self = .running }
+        else if companionPhase == "approval" || approval == true { self = .approval }
+        else { self = .question }
     }
 
     var title: String {
         switch self {
         case .approval: "有审批等你处理"
         case .question: "Agent 有问题等你回答"
+        case .running: "会话正在运行"
         case .stale: "打开 Latch 查看最新状态"
         }
     }
@@ -255,13 +263,14 @@ private enum QuestionActivityStatus {
         switch self {
         case .approval: "待审批"
         case .question: "待回答"
+        case .running: "运行中"
         case .stale: "待更新"
         }
     }
 
     var icon: some View {
         Image(systemName: symbol)
-            .foregroundStyle(self == .stale ? Color.secondary : PhoneTheme.amber)
+            .foregroundStyle(self == .stale ? Color.secondary : self == .running ? PhoneTheme.accent : PhoneTheme.amber)
             .accessibilityHidden(true)
     }
 
@@ -269,6 +278,7 @@ private enum QuestionActivityStatus {
         switch self {
         case .approval: "hand.raised.fill"
         case .question: "questionmark.bubble.fill"
+        case .running: "bolt.horizontal.circle.fill"
         case .stale: "clock"
         }
     }

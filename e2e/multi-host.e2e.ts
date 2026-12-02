@@ -215,6 +215,17 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await showComputers()
         await settings.locator(`[data-computer="${a.host.hostId}"]`).getByText('这台 Mac', { exact: true }).waitFor()
         await settings.getByText('还没有添加其他电脑。', { exact: true }).waitFor()
+        const headingBox = await settings.locator('.settings-title').boundingBox()
+        const addBox = await settings.getByRole('button', { name: '添加电脑', exact: true }).boundingBox()
+        const fileBox = await settings.getByRole('button', { name: '选择文件…', exact: true }).boundingBox()
+        const cardBox = await settings.locator('.settings-card').first().boundingBox()
+        expect(headingBox).not.toBeNull()
+        expect(addBox).not.toBeNull()
+        expect(fileBox).not.toBeNull()
+        expect(cardBox).not.toBeNull()
+        expect(Math.abs(addBox!.x - cardBox!.x)).toBeLessThanOrEqual(1)
+        expect(Math.abs(addBox!.x - headingBox!.x)).toBeLessThanOrEqual(1)
+        expect(Math.abs(addBox!.y - fileBox!.y)).toBeLessThanOrEqual(1)
         await shots('empty')
 
         const putClipboardText = (text: string) =>

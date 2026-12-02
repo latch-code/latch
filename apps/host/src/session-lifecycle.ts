@@ -200,6 +200,11 @@ export class SessionLifecycle {
     return this.listeners[event].size > 0
   }
 
+  /** Whether `hostStopping` has begun: a run cancelled from here on is being stopped by the Host, not a person. */
+  get stopping(): boolean {
+    return this.stopped
+  }
+
   sessionArchived(sessionId: string, projectId: string): void {
     void this.emit('sessionArchived', { sessionId, projectId })
   }

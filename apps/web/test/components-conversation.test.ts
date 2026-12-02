@@ -980,17 +980,119 @@ describe('plan', () => {
   const plan = [
     { content: 'Read', status: 'completed' as const },
     { content: 'Write', status: 'in_progress' as const },
+    { content: 'Verify', status: 'pending' as const },
+    { content: 'Legacy', status: 'skipped' as const },
+    { content: 'Deploy', status: 'failed' as const },
   ]
-  it('marks the step in progress with a still mark, which reads as unfinished once the session settles', () => {
+  it('marks the step in progress with a still three-dot mark and live subagent activity, reading as unfinished once settled', () => {
     // The running tool turns its spinner on its own row; the plan adds none.
-    const running = renderToStaticMarkup(createElement(PlanList, { plan, active: true }))
-    expect(running).toContain('lucide-circle-dot')
+    const running = renderToStaticMarkup(createElement(PlanList, { plan, active: true, activity: '3 个子 Agent 运行中' }))
+    expect(running).toContain('lucide-circle-ellipsis')
+    expect(running).toContain('lucide-circle-dashed')
+    expect(running).toContain('3 个子 Agent 运行中')
     expect(running).toContain('，进行中')
+    expect(running).toContain('，已跳过')
+    expect(running).toContain('plan-failed-word')
     expect(running).not.toMatch(/ui-spinner/)
-    const settled = renderToStaticMarkup(createElement(PlanList, { plan, active: false }))
+    const settled = renderToStaticMarkup(createElement(PlanList, { plan, active: false, activity: '3 个子 Agent 运行中' }))
     expect(settled).toContain('class="plan-list is-settled"')
+    expect(settled).not.toContain('lucide-circle-ellipsis')
     expect(settled).not.toMatch(/ui-spinner/)
     expect(settled).toContain('，未完成')
+  })
+
+  it('renders an open inline checklist card below prose with running subagent summary, folds earlier turns, and omits quiet checklist tool rows', () => {
+    const runningDetail: TaskDetail = {
+      summary: {
+        id: 's-plan',
+        harnessId: 'agy',
+        title: 'Checklist',
+        status: 'running',
+        updatedAt: '2026-12-01T12:00:05.000Z',
+        runId: 'r-2',
+      },
+      messages: [
+        {
+          id: 'u-1',
+          role: 'user',
+          text: '第一轮规划',
+          turn: {
+            endedAt: '2026-12-01T12:00:01.000Z',
+            activeMs: 1200,
+            plan: [
+              { content: '切出独立分支', status: 'completed' },
+              { content: '梳理现有协议', status: 'completed' },
+            ],
+          },
+        },
+        { id: 'a-1', role: 'assistant', text: '第一轮已完成。', state: 'completed' },
+        {
+          id: 'u-2',
+          role: 'user',
+          text: '并行调研',
+          turnId: 'r-2',
+          turn: {
+            plan: [
+              { content: '梳理 Agent 侧附件与产物的数据链路', status: 'in_progress' },
+              { content: '梳理评测后端对附件的存储与接口', status: 'pending' },
+              { content: '给出可行性结论与分期建议', status: 'pending' },
+            ],
+          },
+        },
+        {
+          id: 'sub-1',
+          role: 'tool',
+          toolName: 'subagent',
+          text: '',
+          state: 'running',
+          subagent: { title: '链路调研', status: 'running', steps: [] },
+        },
+        {
+          id: 'sub-2',
+          role: 'tool',
+          toolName: 'subagent',
+          text: '',
+          state: 'running',
+          subagent: { title: '后端调研', status: 'running', steps: [] },
+        },
+        {
+          id: 'sub-3',
+          role: 'tool',
+          toolName: 'subagent',
+          text: '',
+          state: 'running',
+          subagent: { title: '前端调研', status: 'running', steps: [] },
+        },
+        {
+          id: 'tool-plan-call',
+          role: 'tool',
+          toolName: 'update_steps',
+          text: '{"steps":[]}',
+          state: 'completed',
+          tool: { title: 'update_steps', input: '{"steps":[]}' },
+        },
+        {
+          id: 'a-2',
+          role: 'assistant',
+          text: '三个只读调研已并行启动。',
+          state: 'completed',
+        },
+      ],
+      approvals: [],
+      liveText: '',
+      cursor: 2,
+    }
+    const html = renderToStaticMarkup(
+      createElement(Transcript, { detail: runningDetail, approvals: [], harnessName: 'Agent', active: true }),
+    )
+    // Earlier settled turn folds its card header (aria-expanded="false"), while the running latest turn opens its card (aria-expanded="true").
+    expect(html.match(/class="plan-card"/g)).toHaveLength(2)
+    expect(html).toContain('class="plan-card-head" aria-expanded="false"')
+    expect(html).toContain('class="plan-card-head" aria-expanded="true"')
+    // The running turn shows the prose before the inline plan card, with "3 个子 Agent 运行中" under the active step, and hides the quiet update_steps row.
+    expect(html.indexOf('三个只读调研已并行启动。')).toBeLessThan(html.indexOf('梳理 Agent 侧附件与产物的数据链路'))
+    expect(html).toContain('3 个子 Agent 运行中')
+    expect(html).not.toContain('data-message-id="tool-plan-call"')
   })
 })
 

@@ -442,9 +442,9 @@ struct MarkdownCode: View {
                     Task { try? await Task.sleep(for: .seconds(2.5)); withAnimation(.easeOut(duration: 0.15)) { copied = false } }
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 13)).foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
-                        .frame(width: 36, height: 32).contentShape(Rectangle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
-            }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 32)
+            }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 44)
             if tail { Text("前 \(lines - Self.fold + 1) 行已收起").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).padding(.horizontal, 12).padding(.bottom, 2) }
             ScrollView(.horizontal, showsIndicators: false) {
                 ConversationText(rich: CodeHighlight.attributed(visible, language: arriving ? nil : language, size: fontSize), wraps: false)
@@ -455,7 +455,7 @@ struct MarkdownCode: View {
                     HStack(spacing: 6) {
                         Text(expanded ? "收起代码" : "展开全部 \(lines) 行")
                         Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))
-                    }.font(.system(size: 13)).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, minHeight: 36).contentShape(Rectangle())
+                    }.font(.subheadline).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
                     .accessibilityValue(expanded ? "已展开" : "已收起")
             }
@@ -496,8 +496,9 @@ struct MarkdownPicture: View {
                 Text(alt.isEmpty ? (source.split(separator: "/").last.map(String.init) ?? source) : alt).lineLimit(1).truncationMode(.middle)
             }
             .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
-            .padding(.horizontal, 10).frame(height: 30)
+            .padding(.horizontal, 10).frame(minHeight: 32)
             .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().stroke(PhoneTheme.line))
+            .frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(open == nil).accessibilityLabel("图片：" + (alt.isEmpty ? source : alt))
     }
 }

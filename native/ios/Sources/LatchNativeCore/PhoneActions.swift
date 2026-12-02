@@ -1,9 +1,19 @@
 import Foundation
 
-/** A subagent's row, as the web draws it: its name, what it last said of itself, and 停止 where it can be stopped alone. */
-public struct PhoneSubagentRow: Equatable, Sendable {
+/** A subagent's row, as the web draws it: its name, role, live ticker, brief, steps, result, and 停止 where it can be stopped alone. */
+public struct PhoneSubagentRow: Equatable, Sendable, Identifiable {
     public let id: String
     public let title: String
+    public let role: String?
+    public let model: String?
+    public let workspaceMode: String?
+    public let observability: String?
+    public let prompt: String?
+    public let description: String?
+    public let result: String?
+    public let error: String?
+    public let ticker: String?
+    public let stepCount: Int
     /** Nothing said, nothing shown. */
     public let status: String?
     public let waiting: Bool
@@ -12,20 +22,118 @@ public struct PhoneSubagentRow: Equatable, Sendable {
     public let steps: [NativeJSON]
 }
 
+public enum PhoneSubagentBlockItem: Equatable, Sendable {
+    case work(PhoneWorkItem)
+    case group([NativeJSON])
+}
+
 public enum PhoneSubagents {
     private static let words = ["running": "运行中", "waiting": "等你处理", "done": "已完成", "failed": "失败", "cancelled": "已停止", "unknown": "状态未知"]
+    private static let groupOrder = ["running", "waiting", "failed", "cancelled", "unknown", "done"]
+    private static let workspaceWords = ["branch": "独立分支", "share": "共享工作树", "worktree": "工作树"]
+
+    private static func firstLine(_ text: String?, max: Int = 200) -> String? {
+        guard let line = text?.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }).first(where: { !$0.isEmpty }) else { return nil }
+        return line.count > max ? String(line.prefix(max)) + "…" : line
+    }
+
+    public static func ticker(_ agent: NativeJSON, approval: NativeJSON? = nil) -> String? {
+        if let approval, case .object = approval {
+            let heading = PhoneConversation.toolHeading(approval["tool"], toolName: approval["toolName"].string)
+            return firstLine("等你批准：" + heading)
+        }
+        let steps = agent["steps"].array
+        if let active = steps.last(where: {
+            ($0["subagent"] != .null && ["running", "waiting"].contains($0["subagent"]["status"].string ?? ""))
+                || ($0["role"].string == "tool" && $0["subagent"] == .null && $0["state"].string == "running")
+        }) {
+            if active["subagent"] != .null {
+                return firstLine("子 Agent \(active["subagent"]["title"].string ?? "子 Agent") 运行中")
+            }
+            let label = PhoneConversation.toolLabel(active)
+            return firstLine([label.verb, label.object].compactMap { $0 }.joined(separator: " "))
+        }
+        let said = agent["result"].string ?? agent["team"]["result"].string ?? agent["error"].string ?? agent["team"]["failure"].string
+            ?? steps.last(where: { $0["role"].string != "tool" && $0["role"].string != "user" && $0["subagent"] == .null && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?["text"].string
+        if let summary = firstLine(said) { return summary }
+        if ["running", "waiting"].contains(agent["status"].string ?? ""), agent["observability"].string == "envelope" {
+            return "后台运行中"
+        }
+        return nil
+    }
+
     /**
      * `requested`: this phone sent a stop the Host has not shown yet. A row reads 正在停止… until the subagent says it
      * stopped, never 已停止 before. `canStop`: this phone may stop the session (`view`) and hears the Mac now.
      */
-    public static func row(_ message: NativeJSON, requested: Bool, canStop: Bool) -> PhoneSubagentRow? {
+    public static func row(_ message: NativeJSON, requested: Bool, canStop: Bool, approval: NativeJSON? = nil) -> PhoneSubagentRow? {
         let agent = message["subagent"]
         guard case .object = agent, let id = message["id"].string, !id.isEmpty, id.utf8.count <= 256 else { return nil }
+        let title = agent["title"].string ?? "子 Agent"
         let stoppable = agent["stoppable"].bool
         let stopping = agent["stopping"].bool || (requested && stoppable)
-        return PhoneSubagentRow(id: id, title: agent["title"].string ?? "子 Agent",
-            status: stopping ? "正在停止…" : agent["status"].string.flatMap { words[$0] }, waiting: !stopping && agent["status"].string == "waiting",
-            stopping: stopping, canStop: canStop && stoppable && !stopping, steps: Array(agent["steps"].array.prefix(200)))
+        let hasApproval = approval != nil && approval != .null
+        let rawStatus = hasApproval ? "waiting" : agent["status"].string
+        let steps = Array(agent["steps"].array.prefix(200))
+        let observedTools = steps.filter { $0["role"].string == "tool" || $0["subagent"] != .null }.count
+        let reportedTools = Int(agent["stats"]["toolCount"].integer ?? 0)
+        let rawRole = agent["role"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let role = (rawRole?.isEmpty == false && rawRole != title) ? rawRole : nil
+        return PhoneSubagentRow(
+            id: id,
+            title: title,
+            role: role,
+            model: agent["model"].string,
+            workspaceMode: agent["workspaceMode"].string.flatMap { workspaceWords[$0] },
+            observability: agent["observability"].string,
+            prompt: agent["prompt"].string?.trimmingCharacters(in: .whitespacesAndNewlines),
+            description: agent["description"].string?.trimmingCharacters(in: .whitespacesAndNewlines),
+            result: (agent["result"].string ?? agent["team"]["result"].string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            error: (agent["error"].string ?? agent["team"]["failure"].string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            ticker: ticker(agent, approval: hasApproval ? approval : nil),
+            stepCount: max(reportedTools, observedTools),
+            status: stopping ? "正在停止…" : rawStatus.flatMap { words[$0] },
+            waiting: !stopping && rawStatus == "waiting",
+            stopping: stopping,
+            canStop: canStop && stoppable && !stopping,
+            steps: steps
+        )
+    }
+
+    /** Gathers two or more consecutive subagent rows into one collapsible group, mirroring the web's `gathered`. */
+    public static func gather(_ items: [PhoneWorkItem]) -> [PhoneSubagentBlockItem] {
+        var result: [PhoneSubagentBlockItem] = []
+        for item in items {
+            if case let .tool(message) = item, case .object = message["subagent"] {
+                if case var .group(messages) = result.last {
+                    messages.append(message)
+                    result[result.count - 1] = .group(messages)
+                } else {
+                    result.append(.group([message]))
+                }
+            } else {
+                result.append(.work(item))
+            }
+        }
+        return result.map { entry in
+            if case let .group(messages) = entry, messages.count == 1 { return .work(.tool(messages[0])) }
+            return entry
+        }
+    }
+
+    public static func groupCounts(_ messages: [NativeJSON], approvals: [NativeJSON] = []) -> [(status: String, words: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for message in messages {
+            let id = message["id"].string
+            let hasApproval = id != nil && approvals.contains { $0["subagentId"].string == id }
+            if let status = hasApproval ? "waiting" : message["subagent"]["status"].string, words[status] != nil {
+                counts[status, default: 0] += 1
+            }
+        }
+        return groupOrder.compactMap { status in
+            guard let count = counts[status], let label = words[status] else { return nil }
+            return (status, label, count)
+        }
     }
 }
 

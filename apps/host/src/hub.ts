@@ -222,7 +222,7 @@ export function runEndOutline({ reason, at, unknownResults, unknownResultsTrunca
 function listed(task: TaskSummary): TaskSummary {
   const entry = task.runEnd ? { ...task, runEnd: runEndOutline(task.runEnd) } : task
   if (!entry.live) return entry
-  const { commandName: _commandName, unrecognized, harnessQueue, ...live } = entry.live
+  const { commandName: _commandName, awaitingSubagents: _awaitingSubagents, unrecognized, harnessQueue, ...live } = entry.live
   return {
     ...entry,
     live: {
@@ -1420,9 +1420,10 @@ export class HarnessHub implements Bridge {
   }
 
   /** Asks a run's own driver to cancel it, without waiting for the run to settle. */
-  cancelRun(harnessId: string, sessionId: string, runId: string): void {
+  cancelRun(harnessId: string, sessionId: string, runId: string, reason?: CancelOptions['reason']): void {
+    const effective = reason ?? (this.options.lifecycle?.stopping ? 'host-stopping' : undefined)
     void this.member(harnessId)
-      ?.bridge.cancel(sessionId, { runId })
+      ?.bridge.cancel(sessionId, { runId, ...(effective ? { reason: effective } : {}) })
       .catch(error => this.log(`会话 ${sessionId} 的运行未能取消：${message(error)}`))
   }
 
@@ -1486,7 +1487,7 @@ export class HarnessHub implements Bridge {
     return member.driver.historyImport === true && member.driver.historyDelete === true
   }
 
-  async remove(sessionId: string, options: { original?: boolean } = {}): Promise<void> {
+  async remove(sessionId: string, options: { original?: boolean; beforeDelete?: () => Promise<void> } = {}): Promise<void> {
     const member = await this.route(sessionId)
     if (!member.bridge.remove) throw new AppError(409, 'delete-unsupported', `${member.driver.name} 不支持删除会话`)
     if (options.original && !(member.driver.historyImport && member.driver.historyDelete))
@@ -1495,6 +1496,8 @@ export class HarnessHub implements Bridge {
     // Read before the driver and the metadata forget it.
     const projectId = await this.projectFor('sessionDeleted', member, sessionId)
     await this.options.beforeRemove?.(sessionId, this.agentPrivate(sessionId))
+    // Finish the cleanup the person confirmed while the driver's output records are still available.
+    await options.beforeDelete?.()
     await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
     this.routes.delete(sessionId)
     // The session is already gone; a stale overlay entry is harmless, a reported failure would mislead.

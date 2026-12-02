@@ -66,6 +66,12 @@ export interface AcpAgentOptions {
   }) => Promise<TokenUsage | undefined>
   /** How long `readTurnUsage` may take; past it, plus a second, the turn is recorded without tokens. Default 10 s. */
   turnUsageReadMs?: number
+  /** Polling interval while reading active background subagent transcripts (`cliStore`). Default 400 ms. */
+  subagentPollMs?: number
+  /** Quiet window after a reactive background-subagent wakeup stream before settling the continuation. Default 800 ms. */
+  subagentWakeupIdleMs?: number
+  /** Safety ceiling while waiting for background subagent wakeup after `end_turn`. Default 15 min. */
+  subagentWaitTimeoutMs?: number
   /**
    * Claude's direct wire may read Claude Code's own store (`claude-store.ts`): its settings, its sessions to list and
    * replay, forks of Latch's sessions and the deletion of their transcripts. The Host sets it from `cliStore`, which only
@@ -140,6 +146,9 @@ export interface ResolvedOptions {
   readQuota?: AcpAgentOptions['readQuota']
   readTurnUsage?: AcpAgentOptions['readTurnUsage']
   turnUsageReadMs: number
+  subagentPollMs: number
+  subagentWakeupIdleMs: number
+  subagentWaitTimeoutMs: number
   claudeStore: boolean
   cliStore?: AcpAgentOptions['cliStore']
   storeAccess?: CliStoreAccess
@@ -165,6 +174,9 @@ export function resolveOptions(options: AcpAgentOptions = {}): ResolvedOptions {
     sessionSetupTimeoutMs: pick(options.sessionSetupTimeoutMs, 60_000),
     stopGraceMs: pick(options.stopGraceMs, 5_000),
     turnUsageReadMs: pick(options.turnUsageReadMs, 10_000),
+    subagentPollMs: Math.max(20, pick(options.subagentPollMs, 400)),
+    subagentWakeupIdleMs: Math.max(40, pick(options.subagentWakeupIdleMs, 800)),
+    subagentWaitTimeoutMs: Math.max(200, pick(options.subagentWaitTimeoutMs, 15 * 60_000)),
     maxLineBytes: pick(options.maxLineBytes, 64 * 1024 * 1024),
     restartDelayMs: pick(options.restartDelayMs, 250),
     maxProcesses: (() => {

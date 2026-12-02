@@ -135,7 +135,6 @@ let hints = {}
 let shapes = false
 const offText = name =>
   'This tool is switched off in Latch.' + (typeof name === 'string' && Object.hasOwn(hints, name) ? ' ' + hints[name] : '')
-let childBuffer = ''
 // Request ID (as JSON) → what the agent asked, for its reply.
 const pending = new Map()
 function stopChild() {
@@ -281,16 +280,33 @@ async function start(request) {
     if (child !== current) return
     fail('exited')
   })
+  // A reply with an image can span many chunks. Scan the new chunk and join the line only when complete.
+  const parts = []
+  let length = 0
   current.stdout.setEncoding('utf8')
   current.stdout.on('data', chunk => {
-    childBuffer += chunk
-    if (childBuffer.length > MAX_LINE && !childBuffer.includes('\n')) {
-      childBuffer = ''
-      return fail('output-too-large')
-    }
-    for (let end = childBuffer.indexOf('\n'); end >= 0; end = childBuffer.indexOf('\n')) {
-      const line = childBuffer.slice(0, end)
-      childBuffer = childBuffer.slice(end + 1)
+    let start = 0
+    while (start < chunk.length) {
+      const end = chunk.indexOf('\n', start)
+      const part = chunk.slice(start, end < 0 ? chunk.length : end)
+      length += part.length
+      if (length > MAX_LINE) {
+        parts.length = 0
+        length = 0
+        return fail('output-too-large')
+      }
+      if (end < 0) {
+        parts.push(part)
+        return
+      }
+      let line = part
+      if (parts.length) {
+        parts.push(part)
+        line = parts.join('')
+        parts.length = 0
+      }
+      length = 0
+      start = end + 1
       if (!line.trim()) continue
       let message
       try {

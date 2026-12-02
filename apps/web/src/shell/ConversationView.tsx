@@ -631,6 +631,7 @@ export function ConversationView({
                                           },
                                         })}
                                     onReveal={reading.reveal}
+                                    onInspectSubagent={shell.inspectSubagent}
                                     contextToolMessageId={shell.contextToolMessageId}
                                     {...(handing ? { onHandoff: handOff } : {})}
                                     {...(ownTeams.length ? { teams: ownTeams } : {})}

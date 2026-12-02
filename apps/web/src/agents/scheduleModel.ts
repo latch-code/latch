@@ -1,15 +1,17 @@
-import type {
-  Automation,
-  AutomationConfig,
-  AutomationDetail,
-  AutomationPatch,
-  AutomationRun,
-  AutomationSchedule,
-  AutomationSummary,
-  FileMention,
-  HostCatalog,
-  Message,
-  TaskSummary,
+import {
+  INTERVAL_HOURS,
+  type Automation,
+  type AutomationConfig,
+  type AutomationDetail,
+  type AutomationPatch,
+  type AutomationRun,
+  type AutomationSchedule,
+  type AutomationSummary,
+  type FileMention,
+  type HostCatalog,
+  type Message,
+  type ScheduleIntervalHours,
+  type TaskSummary,
 } from '@latch-code/protocol'
 import { worksIn } from './model.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
@@ -68,6 +70,8 @@ export interface ScheduleDraft {
   kind: AutomationSchedule['kind']
   /** 0 is Sunday; used by `weekly` only. */
   day: number
+  /** Used by `interval` only. */
+  hours: ScheduleIntervalHours
   time: string
   location?: string
   prompt: string
@@ -78,6 +82,7 @@ export const NEW_SCHEDULE: ScheduleDraft = {
   name: '',
   kind: 'daily',
   day: 1,
+  hours: 4,
   time: '09:00',
   location: 'default',
   prompt: '',
@@ -95,6 +100,7 @@ export function scheduleDraftOf(automation: Pick<Automation, 'name' | 'schedule'
     name: automation.name,
     kind: schedule.kind,
     day: schedule.kind === 'weekly' ? schedule.day : 1,
+    hours: schedule.kind === 'interval' ? schedule.hours : 4,
     time: schedule.time,
     location: automation.projectId ?? 'default',
     prompt: automation.prompt,
@@ -102,8 +108,10 @@ export function scheduleDraftOf(automation: Pick<Automation, 'name' | 'schedule'
   }
 }
 
-export function scheduleOf(draft: Pick<ScheduleDraft, 'kind' | 'day' | 'time'>): AutomationSchedule {
-  return draft.kind === 'weekly' ? { kind: 'weekly', day: draft.day, time: draft.time } : { kind: draft.kind, time: draft.time }
+export function scheduleOf(draft: Pick<ScheduleDraft, 'kind' | 'day' | 'hours' | 'time'>): AutomationSchedule {
+  if (draft.kind === 'weekly') return { kind: 'weekly', day: draft.day, time: draft.time }
+  if (draft.kind === 'interval') return { kind: 'interval', hours: draft.hours, time: draft.time }
+  return { kind: draft.kind, time: draft.time }
 }
 
 const TIME = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u
@@ -111,7 +119,7 @@ const TIME = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u
 /** Why the form cannot be saved yet, in a few words; undefined when it can. */
 export function scheduleProblem(draft: ScheduleDraft): string | undefined {
   if (!draft.name.trim()) return COPY.name
-  if (!TIME.test(draft.time)) return COPY.time
+  if (!TIME.test(draft.time) || (draft.kind === 'interval' && !INTERVAL_HOURS.includes(draft.hours))) return COPY.time
   if (draft.location === undefined) return COPY.location
   if (!draft.prompt.trim()) return COPY.prompt
   return undefined

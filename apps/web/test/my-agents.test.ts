@@ -20,6 +20,7 @@ import {
   sessionAgent,
   agentActivity,
   agentDefaultChoice,
+  agentDelegatedHandoffs,
   withAgentDefaultChoice,
   worksIn,
   writeOutcome,
@@ -219,9 +220,90 @@ describe('我的 Agent model', () => {
   })
 
   it('says a schedule in words', () => {
+    expect(scheduleWords({ kind: 'interval', hours: 4, time: '09:00' })).toBe('每 4 小时（09:00 起）')
     expect(scheduleWords({ kind: 'daily', time: '09:00' })).toBe('每天 09:00')
     expect(scheduleWords({ kind: 'weekdays', time: '18:30' })).toBe('工作日 18:30')
     expect(scheduleWords({ kind: 'weekly', day: 1, time: '09:00' })).toBe('每周一 09:00')
+  })
+
+  it('tracks canDispatchCode in drafts and filters delegated code handoffs by Agent owner', () => {
+    const base = draftOf({
+      id: 'agt_1',
+      name: '值班',
+      description: '',
+      instructions: '',
+      harnessId: 'standard',
+      mode: 'agent',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+      revision: 1,
+      skills: [],
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: true,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    })
+    expect(base.canDispatchCode).toBe(false)
+    expect(patchOf(base, { ...base, canDispatchCode: true })).toEqual({ canDispatchCode: true })
+
+    const tasks = [
+      {
+        id: 's_agent',
+        harnessId: 'standard',
+        title: '日常对话',
+        status: 'idle',
+        updatedAt: '2026-11-01T01:00:00.000Z',
+        agent: { customAgentId: 'agt_1' },
+      },
+      {
+        id: 's_code',
+        harnessId: 'standard',
+        title: '修复重试',
+        status: 'running',
+        updatedAt: '2026-11-01T02:00:00.000Z',
+        worktree: { branch: 'latch/fix-1' },
+      },
+      {
+        id: 's_other',
+        harnessId: 'standard',
+        title: '别人',
+        status: 'idle',
+        updatedAt: '2026-11-01T01:00:00.000Z',
+        agent: { customAgentId: 'agt_2' },
+      },
+    ] as TaskSummary[]
+    const handoffs = [
+      {
+        id: 'hof_1',
+        sourceSessionId: 's_agent',
+        targetSessionId: 's_code',
+        status: 'started' as const,
+        returnScope: 'summary' as const,
+        updatedAt: '2026-11-01T02:00:00.000Z',
+      },
+      {
+        id: 'hof_2',
+        sourceSessionId: 's_agent',
+        targetSessionId: 's_code',
+        status: 'withdrawn' as const,
+        returnScope: 'none' as const,
+        updatedAt: '2026-11-01T03:00:00.000Z',
+      },
+      {
+        id: 'hof_3',
+        sourceSessionId: 's_other',
+        targetSessionId: 's_code',
+        status: 'started' as const,
+        returnScope: 'none' as const,
+        updatedAt: '2026-11-01T04:00:00.000Z',
+      },
+    ]
+    const delegated = agentDelegatedHandoffs({ tasks, handoffs }, 'agt_1')
+    expect(delegated).toHaveLength(1)
+    expect(delegated[0]?.handoff.id).toBe('hof_1')
+    expect(delegated[0]?.target?.worktree?.branch).toBe('latch/fix-1')
   })
 })
 

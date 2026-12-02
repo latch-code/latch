@@ -517,7 +517,7 @@ test('opens the new-session transcript on send, keeps the lost receipt, and open
         expect((await owner.json<TaskDetail>(`tasks/${task.id}`)).messages.filter(message => message.role === 'user')).toHaveLength(1)
         if (width === 390) {
           // The permission is said beside the Harness; its glyph is never cut, whatever the model's name is, and the
-          // entry still ends the line beside send.
+          // entry, microphone when present, and send stay beside each other.
           const form = page.locator('main.workspace:not([inert]) form.composer')
           const mark = permissionControl(form)
           await mark.waitFor()
@@ -534,7 +534,17 @@ test('opens the new-session transcript on send, keeps the lost receipt, and open
           ).toEqual({ inside: true, vertical: true })
           const sendBox = (await form.locator('.composer-slot').boundingBox())!
           const entryBox = (await composerEntry(form).boundingBox())!
-          expect(sendBox.x - (entryBox.x + entryBox.width)).toBeLessThan(12)
+          const microphone = form.getByRole('button', { name: '开始听写', exact: true })
+          const boxes = [entryBox]
+          if (await microphone.isVisible()) boxes.push((await microphone.boundingBox())!)
+          boxes.push(sendBox)
+          for (const [i, previous] of boxes.slice(0, -1).entries()) {
+            const next = boxes[i + 1]!
+            const gap = next.x - (previous.x + previous.width)
+            expect(gap).toBeGreaterThanOrEqual(0)
+            expect(gap).toBeLessThan(12)
+            expect(Math.min(previous.y + previous.height, next.y + next.height)).toBeGreaterThan(Math.max(previous.y, next.y))
+          }
         }
         await shot('first-message-confirmed')
         if (width === 1440 || width === 390) {

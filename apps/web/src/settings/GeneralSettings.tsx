@@ -3,6 +3,7 @@ import type { AppSnapshot } from '@latch-code/protocol'
 import { Button, CodeGlyph, InlineNotice, Menu, SegmentedControl, SelectButton, SwitchRow, UI_COPY } from '@latch-code/ui'
 import { useViewport } from '../breakpoints.ts'
 import { CustomizationActionsContext } from '../core/customization.ts'
+import { DICTATION_LANGUAGES, DICTATION_SETTINGS_COPY, dictationMicrophoneNote, type DictationLanguage } from '../core/dictation.ts'
 import { defineCopy, type LocalePreference } from '../core/i18n.ts'
 import { deviceAccess } from '../core/permissions.ts'
 import { computerLabel } from '../core/securityCopy.ts'
@@ -273,6 +274,18 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
           />
         )}
         <SettingsRow
+          title={DICTATION_SETTINGS_COPY.language}
+          description={dictationMicrophoneNote()}
+          trailing={
+            <SegmentedControl<DictationLanguage>
+              label={DICTATION_SETTINGS_COPY.language}
+              value={preferences.dictationLanguage}
+              options={DICTATION_LANGUAGES.map(value => ({ value, label: DICTATION_SETTINGS_COPY.languages[value] }))}
+              onValueChange={value => setPreference('dictationLanguage', value)}
+            />
+          }
+        />
+        <SettingsRow
           title={COPY.followUp}
           trailing={
             <SegmentedControl<FollowUpDefault>
@@ -314,7 +327,7 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
           />
         )}
       </SettingsGroup>
-      <NotificationSettings />
+      {(usage || Boolean(currentShell()?.notifications)) && <NotificationSettings deviceId={snapshot.device.id} />}
       <ThisMac hostName={snapshot.hostName} local={deviceAccess(snapshot, currentShell()).local} />
       {admin && snapshot.catalog?.features?.promptTemplates && <PromptTemplatesSettings snapshot={snapshot} onChanged={onChanged} />}
     </>

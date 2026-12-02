@@ -5,6 +5,7 @@ import { GROK_BILLING_METHOD, grokQuota } from '../quota.ts'
 import { z } from 'zod'
 import type { TurnTokens } from '../protocol.ts'
 import type { HarnessProfile } from './types.ts'
+import { readStandardSubagentCall } from './subagent-calls.ts'
 
 const count = z.number().nonnegative().finite()
 /** The prompt answer's `_meta.usage` (Grok 1.0.x, checked 2026-11-16): this turn's model calls, cached input inside input. */
@@ -291,6 +292,7 @@ export const grokProfile: HarnessProfile = {
   quota: { request: { method: GROK_BILLING_METHOD, read: grokQuota } },
   usageScope: 'turn',
   turnUsage: grokTurnUsage,
+  readSubagentCall: fields => readStandardSubagentCall(fields),
   minimumVersion: {
     args: ['--version'],
     read: output => /^grok (\d+\.\d+\.\d+)(?:\s|$)/u.exec(output.trim())?.[1],

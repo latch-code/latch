@@ -48,6 +48,9 @@ const COPY = defineCopy(
     receiveDetail: '默认只回复文字。开启后，这位 Agent 接到委托时可以使用自己聊天中的工具和权限。',
     receiveTextExternal: '这个 Harness 以你的电脑账户运行。默认只回复文字，开启后可使用聊天中允许的工具。',
     receiveExternal: '这个 Harness 无法保证只回复文字。开启后，它可以接收委托，以你的电脑账户运行并使用聊天中允许的工具。',
+    dispatchCode: '允许派出代码任务',
+    dispatchCodeDetail: '你直接发消息时，它可以在已保存的项目中开启独立工作树代码任务，并在聊天和资料页附上入口。每轮最多派出 3 个。',
+    dispatchCodeUnavailable: '当前运行方式不支持派出代码任务。',
     effect: '何时生效',
     effectDetail:
       '内置 Harness 从下一轮起读取所选模型、指令和记忆。外部 Harness 在首次聊天或清空上下文后读取指令和记忆。要修改外部 Harness 的模型或权限，请使用当前聊天中的可用选项。',
@@ -104,6 +107,10 @@ const COPY = defineCopy(
       'This Harness runs under your computer account. It replies in text by default. Turn this on to allow the tools available in its chat.',
     receiveExternal:
       'This Harness cannot enforce a text-only reply. Turn this on to let it accept requests, run under your computer account, and use the tools allowed in its chat.',
+    dispatchCode: 'Allow dispatching code tasks',
+    dispatchCodeDetail:
+      'When you message this Agent directly, it can start isolated worktree Code sessions in saved projects and link them in the chat and profile (up to 3 per turn).',
+    dispatchCodeUnavailable: 'The current mode or Harness does not support dispatching code tasks.',
     effect: 'When changes take effect',
     effectDetail:
       'The built-in Harness reads the selected model, instructions, and memory from the next turn. An external Harness reads instructions and memory when you first start a chat or clear its context. Use the options in the current chat to change an external Harness’s model or permissions.',
@@ -155,18 +162,22 @@ function ConsultationSetting({
   textOnly,
   external = false,
   ownPermissions,
+  canDispatchCode,
   disabled,
   onChange,
   onReceiveChange,
+  onCodeDispatchChange,
 }: {
   scope: ConsultationScope
   supported?: boolean
   textOnly: boolean
   external?: boolean
   ownPermissions: boolean
+  canDispatchCode: boolean
   disabled: boolean
   onChange(scope: ConsultationScope): void
   onReceiveChange(value: boolean): void
+  onCodeDispatchChange(value: boolean): void
 }) {
   const legacy = scope === 'builtin' || scope === 'legacy-dsh'
   const receiveDetail = external ? COPY.receiveTextExternal : COPY.receiveDetail
@@ -195,6 +206,15 @@ function ConsultationSetting({
         disabled={disabled}
         onCheckedChange={onReceiveChange}
       />
+      {(supported || canDispatchCode) && (
+        <SwitchRow
+          title={COPY.dispatchCode}
+          description={supported ? COPY.dispatchCodeDetail : COPY.dispatchCodeUnavailable}
+          checked={canDispatchCode}
+          disabled={disabled}
+          onCheckedChange={onCodeDispatchChange}
+        />
+      )}
     </>
   )
 }
@@ -579,7 +599,9 @@ export function AgentForm({
           textOnly={harness?.textOnlyConsultations === true}
           external={harness?.level === 'L3'}
           ownPermissions={!!draft.useOwnPermissionsForConsultations}
+          canDispatchCode={!!draft.canDispatchCode}
           onReceiveChange={value => update({ useOwnPermissionsForConsultations: value })}
+          onCodeDispatchChange={value => update({ canDispatchCode: value })}
           disabled={locked}
           onChange={scope => update({ consultation: scope })}
         />
@@ -674,20 +696,24 @@ export function GeneralForm({
   const [instructions, setInstructions] = useState(general.instructions)
   const [canConsult, setCanConsult] = useState(consultationScope(general))
   const [ownPermissions, setOwnPermissions] = useState(!!general.useOwnPermissionsForConsultations)
+  const [canDispatchCode, setCanDispatchCode] = useState(!!general.canDispatchCode)
   const [skills, setSkills] = useState<string[] | undefined>(general.skills)
   useEffect(() => {
     setInstructions(general.instructions)
     setCanConsult(consultationScope(general))
     setOwnPermissions(!!general.useOwnPermissionsForConsultations)
+    setCanDispatchCode(!!general.canDispatchCode)
     setSkills(general.skills)
   }, [general.revision])
   const state = writeFor(writes.state, 'agent:general')
   const locked = disabled || writes.saving || writes.held
   const consultChanged = canConsult !== consultationScope(general)
   const receiveChanged = ownPermissions !== !!general.useOwnPermissionsForConsultations
+  const codeDispatchChanged = canDispatchCode !== !!general.canDispatchCode
   const changed =
     consultChanged
     || receiveChanged
+    || codeDispatchChanged
     || instructions !== general.instructions
     || JSON.stringify(skills ?? null) !== JSON.stringify(general.skills ?? null)
   return (
@@ -701,6 +727,7 @@ export function GeneralForm({
           baseRevision: general.revision,
           ...(consultChanged ? consultationPatch(canConsult) : {}),
           ...(receiveChanged ? { useOwnPermissionsForConsultations: ownPermissions } : {}),
+          ...(codeDispatchChanged ? { canDispatchCode } : {}),
           ...(instructions !== general.instructions ? { instructions } : {}),
           ...(JSON.stringify(skills ?? null) !== JSON.stringify(general.skills ?? null) ? { skills: skills ?? null } : {}),
         })
@@ -721,7 +748,9 @@ export function GeneralForm({
           onChange={setCanConsult}
           textOnly
           ownPermissions={ownPermissions}
+          canDispatchCode={canDispatchCode}
           onReceiveChange={setOwnPermissions}
+          onCodeDispatchChange={setCanDispatchCode}
           disabled={locked}
         />
       )}

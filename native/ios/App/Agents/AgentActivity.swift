@@ -35,7 +35,9 @@ struct ResultStack: View {
         let stack = PhoneResults.stack(results)
         VStack(alignment: .leading, spacing: 10) {
             if stack.hidden > 0 {
-                Button("还有 \(stack.hidden) 条结果", action: openActivity).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).buttonStyle(.plain)
+                Button(action: openActivity) {
+                    PhoneNavigationLabel { Text("还有 \(stack.hidden) 条结果").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2) }
+                }.buttonStyle(.plain)
             }
             ForEach(stack.shown) { ResultCard(result: $0, openRun: openRun, openFile: openFile) }
         }
@@ -78,7 +80,8 @@ struct ResultCard: View {
                     let preview = PhoneResults.preview(reply)
                     MarkdownView(text: open ? reply : preview.short).frame(maxWidth: .infinity, alignment: .leading)
                     if preview.more {
-                        Button(open ? "收起" : "展开") { open.toggle() }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).buttonStyle(.plain)
+                        Button(open ? "收起" : "展开", systemImage: open ? "chevron.up" : "chevron.down") { open.toggle() }
+                            .buttonStyle(PhoneActionStyle(.quiet))
                             .accessibilityValue(open ? "已展开" : "已收起")
                     }
                     if open && result.replyTruncated { Text("完整回复在运行的会话里").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
@@ -95,17 +98,8 @@ struct ResultCard: View {
     private var files: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(result.files) { file in
-                HStack(spacing: 6) {
-                    Image(systemName: "doc").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
-                    if let openFile, let run, !file.deleted {
-                        Button { openFile(file, run) } label: { Text(file.shown).font(.system(size: 13, design: .monospaced)).underline().lineLimit(1).truncationMode(.head) }
-                            .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink2)
-                    } else {
-                        Text(file.shown).font(.system(size: 13, design: .monospaced)).foregroundStyle(file.deleted ? PhoneTheme.muted : PhoneTheme.ink2).lineLimit(1).truncationMode(.head)
-                    }
-                    Spacer(minLength: 4)
-                    Text(file.change).font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
-                }
+                let action: (() -> Void)? = if let openFile, let run, !file.deleted { { openFile(file, run) } } else { nil }
+                agentFileRow(file.shown, symbol: "doc", status: file.change, open: action)
             }
             if result.filesMore > 0 { Text("另有 \(result.filesMore) 个文件").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
         }
@@ -117,10 +111,10 @@ struct ResultCard: View {
                     Button { runNow(automationId) } label: {
                         ZStack { Text("立即运行").opacity(running ? 0 : 1); if running { ProgressView().controlSize(.mini) } }
                     }
-                    .buttonStyle(.bordered).tint(PhoneTheme.ink).disabled(running || model.busy || !model.pending.isEmpty)
+                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(running || model.busy || !model.pending.isEmpty)
                 }
-                if let run { Button("打开运行") { openRun(run) }.buttonStyle(.bordered).tint(PhoneTheme.ink) }
-            }.buttonBorderShape(.capsule).controlSize(.small)
+                if let run { Button("打开运行") { openRun(run) }.buttonStyle(PhoneActionStyle(.quiet)) }
+            }
         }
         if let held, !running {
             WriteNotice(state: .unknown, retry: { send(held) }, held: held)
@@ -171,14 +165,15 @@ struct ScheduleProposalRow: View {
                 HStack {
                     Label("结果未知", systemImage: "questionmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                     Spacer()
-                    Button("核对并放下") { Task { if await model.checkAgentWrite(held.write) == nil { failure = "没能核对，稍后再试" } } }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
-                    Button("重试同一请求") { send(held.write) }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                    Button("核对并放下") { Task { if await model.checkAgentWrite(held.write) == nil { failure = "没能核对，稍后再试" } } }
+                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+                    Button("重试同一请求") { send(held.write) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.connected)
                 }
             } else if heldCreate != nil && !form {
                 HStack {
                     Label("保存结果未知", systemImage: "questionmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                     Spacer()
-                    Button("查看") { form = true }.font(PhoneTheme.caption)
+                    Button("查看") { form = true }.buttonStyle(PhoneActionStyle(.quiet))
                 }
             }
             if let failure { Label(failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red) }
@@ -198,11 +193,10 @@ struct ScheduleProposalRow: View {
         case .pending:
             HStack(spacing: 8) {
                 Button { dismissIt() } label: { ZStack { Text("不要").opacity(working ? 0 : 1); if working { ProgressView().controlSize(.mini) } } }
-                    .buttonStyle(.bordered).tint(PhoneTheme.ink).disabled(locked || held != nil || heldCreate != nil)
-                Button("打开") { form = true }.buttonStyle(.borderedProminent).tint(PhoneTheme.accent)
+                    .buttonStyle(PhoneActionStyle(.quiet)).disabled(locked || held != nil || heldCreate != nil)
+                Button("打开") { form = true }.buttonStyle(PhoneActionStyle(.secondary))
                     .disabled(!model.connected || !model.canRun || held != nil)
             }
-            .buttonBorderShape(.capsule).controlSize(.small)
         }
     }
     private func dismissIt() {
@@ -290,7 +284,7 @@ struct ScheduleProposalForm: View {
                     if let blocker, held == nil { Text(blocker).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
                     HStack {
                         Spacer()
-                        Button("保存") { save() }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(PhoneTheme.accent)
+                        Button("保存") { save() }.buttonStyle(PhoneActionStyle(.primary))
                             .disabled(saving || held != nil || blocker != nil)
                     }
                 }.listRowBackground(Color.clear)
@@ -364,7 +358,7 @@ private struct PagedFrame<Row: Equatable & Sendable, Content: View>: View {
                     ZStack { Text("加载更多").opacity(pages.read.loadingMore ? 0 : 1); if pages.read.loadingMore { ProgressView().controlSize(.small) } }
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink).disabled(pages.read.loadingMore)
+                .buttonStyle(PhoneActionStyle(.quiet)).disabled(pages.read.loadingMore)
             }
         }
     }
@@ -405,25 +399,28 @@ struct ActivitySection: View {
             if case let .session(id) = row.target { return model.snapshot["tasks"].array.contains { $0["id"].string == id } }
             return row.target == .memory
         }()
-        Button {
-            switch row.target {
-            case let .session(id): openTopic(id)
-            case .memory: openMemory()
-            case .none: break
+        let content = HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                (Text(row.lead).foregroundColor(PhoneTheme.ink) + Text(row.subject.map { " · " + $0 } ?? "").foregroundColor(PhoneTheme.ink2))
+                    .font(.subheadline).lineLimit(2)
+                if let at = PhoneTime.parse(.string(row.at)) { Text(PhoneTime.message(at)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             }
-        } label: {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    (Text(row.lead).foregroundColor(PhoneTheme.ink) + Text(row.subject.map { " · " + $0 } ?? "").foregroundColor(PhoneTheme.ink2))
-                        .font(.system(size: 14)).lineLimit(1)
-                    if let at = PhoneTime.parse(.string(row.at)) { Text(PhoneTime.message(at)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+            Spacer(minLength: 6)
+            if let state = row.state { ToneWord(word: state, tone: row.tone) }
+        }.padding(.vertical, 4)
+        if listed {
+            Button {
+                switch row.target {
+                case let .session(id): openTopic(id)
+                case .memory: openMemory()
+                case .none: break
                 }
-                Spacer(minLength: 6)
-                if let state = row.state { ToneWord(word: state, tone: row.tone) }
-                if listed { Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(PhoneTheme.faint) }
-            }.padding(.vertical, 4).contentShape(Rectangle())
+            } label: {
+                PhoneNavigationLabel { content }
+            }.buttonStyle(.plain)
+        } else {
+            content
         }
-        .buttonStyle(.plain).disabled(!listed)
     }
 }
 
@@ -454,26 +451,17 @@ struct LibrarySection: View {
     private func groupView(_ group: PhoneLibraryGroup) -> some View {
         let listed = model.snapshot["tasks"].array.contains { $0["id"].string == group.sessionId }
         return VStack(alignment: .leading, spacing: 6) {
-            Button { openTopic(group.sessionId) } label: {
-                HStack(spacing: 6) {
-                    if group.run { Image(systemName: "alarm").font(.system(size: 11)).foregroundStyle(PhoneTheme.muted) }
-                    Text(group.title).font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let at = PhoneTime.parse(.string(group.at)) { Text(PhoneTime.relative(at)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(!listed)
+            let heading = HStack(spacing: 6) {
+                if group.run { Image(systemName: "alarm").font(.caption2).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true) }
+                Text(group.title).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink).lineLimit(2)
+                Spacer(minLength: 4)
+                if let at = PhoneTime.parse(.string(group.at)) { Text(PhoneTime.relative(at)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+            }
+            if listed {
+                Button { openTopic(group.sessionId) } label: { PhoneNavigationLabel { heading } }.buttonStyle(.plain)
+            } else { heading }
             ForEach(group.files) { file in
-                HStack(spacing: 6) {
-                    Image(systemName: file.image ? "photo" : "doc").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
-                    if file.openable && listed {
-                        Button { openFile(file) } label: { Text(file.shown).font(.system(size: 13, design: .monospaced)).underline().lineLimit(1).truncationMode(.head) }
-                            .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink2)
-                    } else {
-                        Text(file.shown).font(.system(size: 13, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.head)
-                    }
-                    Spacer(minLength: 4)
-                    Text(file.words).font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
-                }
+                agentFileRow(file.shown, symbol: file.image ? "photo" : "doc", status: file.words, open: file.openable && listed ? { openFile(file) } : nil)
             }
             if group.more > 0 { Text("另有 \(group.more) 个").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
         }
@@ -517,6 +505,19 @@ private struct SessionFilePreviewSheet: ViewModifier {
             .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { preview.item = nil; preview.cancel(model) } }
             .onDisappear { preview.cancel(model) }
     }
+}
+
+@MainActor @ViewBuilder private func agentFileRow(_ title: String, symbol: String, status: String, open: (() -> Void)?) -> some View {
+    let content = HStack(spacing: 6) {
+        Image(systemName: symbol).font(.caption2).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
+        Text(title).font(.caption.monospaced()).foregroundStyle(open == nil ? PhoneTheme.muted : PhoneTheme.ink2)
+            .lineLimit(1).truncationMode(.head)
+        Spacer(minLength: 4)
+        Text(status).font(.caption).foregroundStyle(PhoneTheme.muted)
+    }
+    if let open {
+        Button(action: open) { PhoneNavigationLabel { content } }.buttonStyle(.plain)
+    } else { content }
 }
 
 extension View {

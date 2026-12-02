@@ -14,6 +14,7 @@ import { returnOf } from '../teams/model.ts'
 import {
   deliveryWords,
   foldWords,
+  planStepActivity,
   quietGroupWords,
   rowKind,
   isBlocked,
@@ -57,7 +58,7 @@ import { AuthorLine, MessageRow, SpeakerLine, ThinkingRow, TurnEditLocked, type 
 import { ToolCard } from './ToolCard.tsx'
 import { GeneratedImage } from './GeneratedImage.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
-import { SubagentGroup, SubagentRow, SubagentStop } from './SubagentRow.tsx'
+import { SubagentApprovals, SubagentGroup, SubagentInspect, SubagentRow, SubagentStop } from './SubagentRow.tsx'
 import { QuestionResultCard } from '../composer/QuestionDrawer.tsx'
 import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
 import { VisibleText } from './VisibleText.tsx'
@@ -486,14 +487,14 @@ const TurnView = memo(function TurnView({
   onChangesError,
   contextToolMessageId,
 }: TurnViewProps) {
-  useLocale()
+  const locale = useLocale()
   const [tapped, setTapped] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [foldChoice, setFoldChoice] = useState<boolean | null>(null)
   // 工作过程, this device's choice: what always shows (approvals, failures, unknown results) is never among what it hides.
   const workDisplay = usePreferences().workDisplay
   const level = contextToolMessageId && workDisplay === 'failures' ? 'folded' : workDisplay
-  const blocks = useMemo(() => turnBlocks(turn, level), [turn, level])
+  const blocks = useMemo(() => turnBlocks(turn, level, contextToolMessageId), [turn, level, contextToolMessageId])
   // What the turn's generated pictures measure, so the reply's 「下载原图」 to the same file is not shown again.
   const pictured = useMemo(
     () =>
@@ -520,7 +521,9 @@ const TurnView = memo(function TurnView({
   )
   const outputs = recorded && !recorded.outputsPending ? recorded : undefined
   const hasOutputs = !!(recorded?.outputs?.length || recorded?.outputsTruncated || recorded?.outputsUnavailable)
-  const hasReply = turn.replies.length > 0 || trailingLive || hasOutputs
+  const hasReply = turn.replies.length > 0 || trailingLive || hasOutputs || Boolean(plan?.length)
+  const planActive = trailingLive && !rowContext.frozen
+  const planActivity = useMemo(() => planStepActivity(turn, planActive), [turn, planActive, locale])
   // The reply's author line and first block fade in when the page saw them appear, not after a load or a switch.
   const replyBefore = useLivePrevious(hasReply)
   const replyArrived = hasReply && (arrived || replyBefore === false)
@@ -603,7 +606,6 @@ const TurnView = memo(function TurnView({
               <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
             </button>
           )}
-          {plan && plan.length > 0 && <PlanRow plan={plan} active={trailingLive} />}
           {/* The turn's pictures share one viewer, stepping from one to the next. */}
           <PictureGroup>
             {blocks.map(block => {
@@ -651,24 +653,29 @@ const TurnView = memo(function TurnView({
                   onReveal={() => {
                     setFoldChoice(true)
                   }}>
-                  <div className="work-rows">
-                    {gathered(block.items).map(item =>
-                      item.kind === 'team' ? (
-                        <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={rowContext.frozen} />
-                      ) : (
-                        <WorkRow
-                          key={workItemKey(item)}
-                          item={item}
-                          context={rowContext}
-                          onRetry={!runEnd && item.kind === 'tool' && item.message.id === lastFailed ? onRetry : undefined}
-                        />
-                      ),
-                    )}
-                  </div>
+                  <SubagentApprovals.Provider value={rowContext.approvals}>
+                    <div className="work-rows">
+                      {gathered(block.items).map(item =>
+                        item.kind === 'team' ? (
+                          <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={rowContext.frozen} />
+                        ) : (
+                          <WorkRow
+                            key={workItemKey(item)}
+                            item={item}
+                            context={rowContext}
+                            onRetry={!runEnd && item.kind === 'tool' && item.message.id === lastFailed ? onRetry : undefined}
+                          />
+                        ),
+                      )}
+                    </div>
+                  </SubagentApprovals.Provider>
                 </Collapse>
               )
             })}
           </PictureGroup>
+          {plan && plan.length > 0 && (
+            <PlanRow plan={plan} active={planActive} defaultOpen={trailingLive || latest} activity={planActivity} />
+          )}
           {thinking && <ThinkingLine live={thinking} person={speaker !== undefined} />}
           {!trailingLive && (
             <TurnCards
@@ -832,6 +839,8 @@ interface TranscriptProps {
   onCopyError?: (error: unknown) => void
   /** Stops one subagent that can be stopped alone, by its row's ID; rejects when that failed, after saying so. */
   onStopSubagent?: (subagentId: string) => Promise<void>
+  /** Opens a subagent in the right-panel inspector (`概要 › 子 Agent`). */
+  onInspectSubagent?: (subagentId: string) => void
   /** Brings a row into view, for what the status line points at. */
   onReveal?: (messageId: string) => void
   contextToolMessageId?: string | undefined
@@ -872,6 +881,7 @@ export function Transcript(props: TranscriptProps) {
     onSource,
     onCopyError,
     onStopSubagent,
+    onInspectSubagent,
     onReveal,
     contextToolMessageId,
     changes,
@@ -919,6 +929,7 @@ export function Transcript(props: TranscriptProps) {
   const inserts = useMemo(() => placed?.(turnIndex), [placed, turnIndex])
   // Stable, so the subagent rows under it do not draw again with every render of the page.
   const stopSubagent = useStableCallback((subagentId: string) => onStopSubagent!(subagentId))
+  const inspectSubagent = useStableCallback((subagentId: string) => onInspectSubagent!(subagentId))
   const lastKey = tail?.key ?? ''
   // The latest turn before the last change the page saw happen ('' for none): a different latest turn arrived live.
   const previousLast = useLivePrevious(lastKey)
@@ -968,6 +979,7 @@ export function Transcript(props: TranscriptProps) {
     ...(frozenAt !== undefined ? { frozenAt } : {}),
     ...(onReveal ? { onView: onReveal } : {}),
   }
+  const hasTurnPlan = projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0)
   const renderTurn = (turn: Turn, index: number, latest: boolean) => {
     // A resumed run is announced before its prompt is recorded. Its predecessor keeps its settled reply and footer.
     const runId = detail.summary.runId ?? detail.summary.live?.runId
@@ -986,11 +998,20 @@ export function Transcript(props: TranscriptProps) {
             },
           }
         : undefined
-    const rowIds = turn.replies.filter(message => message.role === 'tool').map(message => message.id)
-    const ownApprovals = approvals.length ? approvals.filter(approval => rowIds.includes(toolRowId(approval) ?? '')) : NONE
-    const ownQuestions = detail.questions?.length
-      ? detail.questions.filter(question => rowIds.includes(`tool:${question.toolCallId}`))
+    const rowIds = new Set<string>()
+    const collectRowIds = (rows: readonly Message[]) => {
+      for (const message of rows) {
+        if (message.role === 'tool' || message.subagent) rowIds.add(message.id)
+        if (message.subagent) collectRowIds(message.subagent.steps)
+      }
+    }
+    collectRowIds(turn.replies)
+    const ownApprovals = approvals.length
+      ? approvals.filter(
+          approval => rowIds.has(toolRowId(approval) ?? '') || (approval.subagentId ? rowIds.has(approval.subagentId) : false),
+        )
       : NONE
+    const ownQuestions = detail.questions?.length ? detail.questions.filter(question => rowIds.has(`tool:${question.toolCallId}`)) : NONE
     const streaming = liveId !== undefined && turn.replies.some(message => message.id === liveId)
     const stamped = turnModel(turn)
     const route = trailingLive ? undefined : turnRoute(turn)
@@ -1002,6 +1023,11 @@ export function Transcript(props: TranscriptProps) {
     const hasChangeRecord = changes?.enabled === true && record !== undefined
     const teamReturn = turn.user && !speaker ? returnOf(turn.user, teams) : false
     const insert = inserts?.get(turn.key)
+    const turnPlan = turn.user?.turn?.plan?.length
+      ? turn.user.turn.plan
+      : latest && !hasTurnPlan && detail.plan?.length
+        ? detail.plan
+        : undefined
     return (
       <Fragment key={turn.key}>
         <TurnView
@@ -1041,7 +1067,7 @@ export function Transcript(props: TranscriptProps) {
           {...(trailingLive ? { status: statusProps } : {})}
           {...(delivery ? { delivery } : {})}
           {...(latest ? { summary: detail.summary } : {})}
-          {...(latest && detail.plan?.length ? { plan: detail.plan } : {})}
+          {...(turnPlan ? { plan: turnPlan } : {})}
           retry={resend}
           reportedContext={latest ? detail.usageReport?.contextUsed : undefined}
           onForkFrom={!trailingLive && onFork ? forkFrom : undefined}
@@ -1072,6 +1098,7 @@ export function Transcript(props: TranscriptProps) {
     onSource: !!onSource,
     onCopyError: !!onCopyError,
     onStopSubagent: !!onStopSubagent,
+    onInspectSubagent: !!onInspectSubagent,
     onReveal: !!onReveal,
     onHandoff: !!onHandoff,
     onFailureStep: !!onFailureStep,
@@ -1112,26 +1139,28 @@ export function Transcript(props: TranscriptProps) {
   return (
     <FileSession.Provider value={fileSession}>
       <SubagentStop.Provider value={onStopSubagent ? stopSubagent : undefined}>
-        <TurnSummaryOptions.Provider value={summaryOptions}>
-          <FileReferences sessionId={sessionId} active={active}>
-            {/* A conversation that moved shows its earlier record itself, above its line: no note of a fork. */}
-            {detail.summary.forkOf && !detail.summary.forkOf.moved && (
-              <p className="fork-origin">
-                {COPY.forkBegin}
-                {onSource ? (
-                  <button type="button" aria-label={COPY.sourceSession} onClick={() => onSource(detail.summary.forkOf!.taskId)}>
+        <SubagentInspect.Provider value={onInspectSubagent ? inspectSubagent : undefined}>
+          <TurnSummaryOptions.Provider value={summaryOptions}>
+            <FileReferences sessionId={sessionId} active={active}>
+              {/* A conversation that moved shows its earlier record itself, above its line: no note of a fork. */}
+              {detail.summary.forkOf && !detail.summary.forkOf.moved && (
+                <p className="fork-origin">
+                  {COPY.forkBegin}
+                  {onSource ? (
+                    <button type="button" aria-label={COPY.sourceSession} onClick={() => onSource(detail.summary.forkOf!.taskId)}>
+                      <VisibleText text={detail.summary.forkOf.title} />
+                    </button>
+                  ) : (
                     <VisibleText text={detail.summary.forkOf.title} />
-                  </button>
-                ) : (
-                  <VisibleText text={detail.summary.forkOf.title} />
-                )}
-                {COPY.forkEnd(detail.summary.forkOf.turn)}
-              </p>
-            )}
-            {inserts?.get('')}
-            <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
-          </FileReferences>
-        </TurnSummaryOptions.Provider>
+                  )}
+                  {COPY.forkEnd(detail.summary.forkOf.turn)}
+                </p>
+              )}
+              {inserts?.get('')}
+              <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+            </FileReferences>
+          </TurnSummaryOptions.Provider>
+        </SubagentInspect.Provider>
       </SubagentStop.Provider>
     </FileSession.Provider>
   )

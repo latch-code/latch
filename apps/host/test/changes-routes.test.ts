@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import {
   type ChangeList,
   type ChangeReceipt,
   type DiscardPreview,
+  type FileChange,
   type OutputsCleanupPreview,
   type OutputsCleanupResult,
   type RewindPreview,
@@ -471,6 +472,183 @@ describe('splitChangeNote', () => {
 })
 
 describe('gitignored turn filtering and generated outputs cleanup', () => {
+  async function screenshots() {
+    const { t, sessionId, owner, file } = await fixture()
+    const folder = 'test-results/visual'
+    const files = Array.from({ length: 572 }, (_, index) => ({
+      root: 'default',
+      path: `${folder}/approval-execution--desktop-light-${index}.png`,
+    }))
+    const kept = ['modified.png', 'unselected.png']
+    const outputs = [...files, ...kept.map(name => ({ root: 'default', path: `${folder}/${name}` }))]
+    const contents = 'fixture screenshot bytes'
+    const sha256 = createHash('sha256').update(contents).digest('hex')
+    await mkdir(file(folder), { recursive: true })
+    await writeFile(file('.gitignore'), '/test-results/\n')
+    for (const { path } of outputs) await writeFile(file(path), contents)
+    await writeFile(file(`${folder}/modified.png`), 'edited since the turn')
+
+    // Seed the settled turn's output records without relying on the OS to deliver 572 watch events.
+    const detail = structuredClone(await t.host.bridge.detail(sessionId))
+    const last = detail.messages.at(-1)!
+    delete last.outputsPending
+    last.outputs = outputs.map(output => ({ ...output, change: 'created', kind: 'image', gitIgnored: true, sha256 }))
+    vi.spyOn(t.host.bridge, 'detail').mockResolvedValue(detail)
+
+    const route = `tasks/${sessionId}/outputs/cleanup`
+    const temporaryPreview = (page?: { offset: number; confirm: string }) =>
+      owner.json<OutputsCleanupPreview>(`${route}/preview`, { method: 'POST', body: { scope: 'temporary', ...page } })
+    return { owner, sessionId, folder, file, files, outputs, kept, route, temporaryPreview }
+  }
+
+  it('pages through every confirmed temporary output', async () => {
+    const { owner, folder, files, route, temporaryPreview } = await screenshots()
+    const first = await temporaryPreview()
+    const second = await temporaryPreview({ offset: first.removes.length, confirm: first.planHash })
+    const third = await temporaryPreview({ offset: first.removes.length + second.removes.length, confirm: first.planHash })
+    expect([first, second, third].map(page => [page.remove, page.removes.length])).toEqual([
+      [573, 200],
+      [573, 200],
+      [573, 173],
+    ])
+    const eligible = [...files, { root: 'default', path: `${folder}/unselected.png` }].toSorted((a, b) => a.path.localeCompare(b.path))
+    expect([...first.removes, ...second.removes, ...third.removes]).toEqual(eligible)
+    expect((await owner.request(`${route}/preview`, { method: 'POST', body: { scope: 'temporary', offset: 200 } })).status).toBe(400)
+  }, 30_000)
+
+  it('previews and deletes a selection of 572 generated files in one confirmed request', async () => {
+    const { owner, sessionId, folder, file, files, outputs, kept, route, temporaryPreview } = await screenshots()
+    expect(Buffer.byteLength(JSON.stringify({ files }))).toBeGreaterThan(32 * 1024)
+    const preview = await owner.json<OutputsCleanupPreview>(`${route}/preview`, { method: 'POST', body: { files } })
+    expect(preview).toMatchObject({ remove: files.length, skipped: 0 })
+    expect(await readdir(file(folder))).toHaveLength(outputs.length)
+
+    const body = { files, confirm: preview.planHash, requestId: randomUUID() }
+    const result = await owner.json<OutputsCleanupResult>(route, { method: 'POST', body })
+    expect(result).toMatchObject({ removed: files.length, skipped: 0 })
+    expect((await readdir(file(folder))).toSorted()).toEqual(kept)
+    expect(await readFile(file(`${folder}/modified.png`), 'utf8')).toBe('edited since the turn')
+    expect((await owner.request(`${route}/preview`, { method: 'POST', body: { files: [...files, ...files] } })).status).toBe(400)
+    const oversized = JSON.stringify({ files }).padEnd(1024 * 1024 + 1)
+    expect((await owner.request(`${route}/preview`, { method: 'POST', body: oversized })).status).toBe(413)
+
+    const temporary = await temporaryPreview()
+    expect(temporary.removes).toEqual([{ root: 'default', path: `${folder}/unselected.png` }])
+    expect((await owner.request(`tasks/${sessionId}`, { method: 'DELETE', body: { requestId: randomUUID() } })).status).toBe(200)
+    expect((await readdir(file(folder))).toSorted()).toEqual(kept)
+  }, 30_000)
+
+  it('deletes only confirmed temporary creations before dropping the session', async () => {
+    const { t, sessionId, owner, file, git } = await fixture()
+    const contents = 'fixture output'
+    const sha256 = createHash('sha256').update(contents).digest('hex')
+    await mkdir(file('logs'))
+    const paths = [
+      'logs/clean.log',
+      'z-closing.log',
+      'z-raced.log',
+      'staged.log',
+      'edited.log',
+      'later-turn.log',
+      'excluded.log',
+      'other.tmp',
+      'legacy.log',
+      'private-output.log',
+    ]
+    await writeFile(file('.gitignore'), '*.log\n!excluded.log\n')
+    await writeFile(file('.git/info/exclude'), '*.tmp\n')
+    for (const path of [...paths, 'unrecorded.log']) await writeFile(file(path), contents)
+    await writeFile(file('edited.log'), 'person edited')
+    await writeFile(file('private-output.log'), ['-----BEGIN', 'PRIVATE KEY-----'].join(' '))
+    const outputs: FileChange[] = paths.map(path => ({
+      root: 'default',
+      path,
+      change: 'created',
+      sha256,
+      ...(path === 'legacy.log' ? {} : { gitIgnored: true }),
+    }))
+    const detail = structuredClone(await t.host.bridge.detail(sessionId))
+    const last = detail.messages.at(-1)!
+    delete last.outputsPending
+    last.outputs = outputs
+    detail.messages.push({ ...last, id: randomUUID(), outputs: [{ root: 'default', path: 'later-turn.log', change: 'modified', sha256 }] })
+    vi.spyOn(t.host.bridge, 'detail').mockResolvedValue(detail)
+
+    const task = `tasks/${sessionId}`
+    const preview = () =>
+      owner.json<OutputsCleanupPreview>(`${task}/outputs/cleanup/preview`, { method: 'POST', body: { scope: 'temporary' } })
+    const remove = (confirm: string, query = '') =>
+      owner.request(`${task}${query}`, {
+        method: 'DELETE',
+        body: { temporaryOutputs: { confirm, requestId: randomUUID() } },
+      })
+    const first = await preview()
+    expect(first.skipped).toBe(2)
+    expect(JSON.stringify(first)).not.toContain('private-output.log')
+    expect(first.removes.map(item => item.path)).toEqual(['logs/clean.log', 'staged.log', 'z-closing.log', 'z-raced.log'])
+    const invalidOriginal = await remove(first.planHash, '?original=1')
+    expect(invalidOriginal.status).toBe(409)
+    expect(await invalidOriginal.json()).toMatchObject({ error: 'delete-original-unsupported' })
+    expect(existsSync(file('logs/clean.log'))).toBe(true)
+
+    git('add', '-f', 'staged.log')
+    const stalePage = await owner.request(`${task}/outputs/cleanup/preview`, {
+      method: 'POST',
+      body: { scope: 'temporary', offset: 1, confirm: first.planHash },
+    })
+    expect(stalePage.status).toBe(409)
+    expect(await stalePage.json()).toMatchObject({ error: 'change-confirm-stale' })
+    const stale = await remove(first.planHash)
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toMatchObject({ error: 'change-confirm-stale' })
+    expect(existsSync(file('staged.log'))).toBe(true)
+    expect(existsSync(file('logs/clean.log'))).toBe(true)
+    const current = await preview()
+    expect(current.removes.map(item => item.path)).toEqual(['logs/clean.log', 'z-closing.log', 'z-raced.log'])
+    const { audit } = t.host.security
+    const append = audit.append.bind(audit)
+    const concurrentEdit = vi.spyOn(audit, 'append').mockImplementation(async event => {
+      if (event.action === 'change.outputs-clean') await writeFile(file('z-closing.log'), 'edited during cleanup')
+      return append(event)
+    })
+    const partial = await remove(current.planHash)
+    concurrentEdit.mockRestore()
+    expect(partial.status).toBe(409)
+    expect(await partial.json()).toMatchObject({ error: 'change-path-refused', temporaryOutputsPartiallyRemoved: 1 })
+    expect(await readdir(file('logs'))).toEqual([])
+    expect(await readFile(file('z-closing.log'), 'utf8')).toBe('edited during cleanup')
+    const final = await preview()
+    expect(final.removes.map(item => item.path)).toEqual(['z-raced.log'])
+    let started!: () => void
+    let resume!: () => void
+    const cleaning = new Promise<void>(resolve => {
+      started = resolve
+    })
+    const paused = new Promise<void>(resolve => {
+      resume = resolve
+    })
+    vi.spyOn(audit, 'append').mockImplementation(async event => {
+      if (event.action === 'change.outputs-clean') {
+        started()
+        await paused
+      }
+      return append(event)
+    })
+    const deleting = remove(final.planHash)
+    await cleaning
+    try {
+      const overlapping = await owner.request(task, { method: 'DELETE' })
+      expect(overlapping.status).toBe(409)
+      expect(await overlapping.json()).toMatchObject({ error: 'request-in-progress' })
+    } finally {
+      resume()
+    }
+    expect((await deleting).status).toBe(200)
+    expect(existsSync(file('z-raced.log'))).toBe(false)
+    for (const path of [...paths.slice(3), 'unrecorded.log']) expect(existsSync(file(path))).toBe(true)
+    expect(await audited(t)).toEqual(['change.outputs-clean', 'change.outputs-clean'])
+  }, 30_000)
+
   it('omits gitignored artifacts from turn changes while listing and safely cleaning unchanged outputs', async () => {
     let workspace = ''
     const t = await startTestHost({

@@ -8,24 +8,11 @@ public struct PhoneReplyQuote: Identifiable, Sendable {
     public let text: String
     private static let header = try! NSRegularExpression(pattern: #"(?m)^\[引用回复 ([^/\s\]]{1,768})/([^/\s\]]{1,768})@(\d{1,8})\]\n(> [^\n]*(?:\n> [^\n]*)*)"#)
 
-    /** Coordinates refer to visible words, so inline formatting does not break a selection. */
-    private static func visible(_ body: String) -> String {
-        guard let blocks = PhoneRichText.blocks(body) else { return body }
-        return blocks.map { block in
-            switch block {
-            case let .text(line): return String(line.content.characters)
-            case let .code(_, text, _, _, _): return text
-            case let .table(table): return ([table.header] + table.rows).map { row in row.map { String($0.characters) }.joined(separator: "\t") }.joined(separator: "\n")
-            case let .image(_, alt, _, _): return alt
-            case .rule: return ""
-            }
-        }.joined(separator: "\n")
-    }
     public static func create(session: String, message: String, selected: String, body: String, block: String? = nil, blockOffset: Int = 0) -> String? {
         guard !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, selected.utf16.count <= 4000 else { return nil }
         let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.!~*'()"))
         guard let origin = session.addingPercentEncoding(withAllowedCharacters: safe), let row = message.addingPercentEncoding(withAllowedCharacters: safe) else { return nil }
-        let visible = Self.visible(body), ns = visible as NSString
+        let visible = PhoneRichText.plainText(body), ns = visible as NSString
         var offset = 99_999_999 // A citation still opens its original message when repeated words have ambiguous positions.
         if let block, !block.isEmpty, blockOffset >= 0, blockOffset <= block.utf16.count - selected.utf16.count,
            (block as NSString).substring(with: NSRange(location: blockOffset, length: selected.utf16.count)) == selected,
@@ -51,7 +38,7 @@ public struct PhoneReplyQuote: Identifiable, Sendable {
         }
     }
     public func original(in body: String) -> (text: String, range: NSRange)? {
-        let visible = Self.visible(body)
+        let visible = PhoneRichText.plainText(body)
         if let range = match(in: visible) { return (visible, range) }
         if visible != body, let range = match(in: body) { return (body, range) }
         return nil

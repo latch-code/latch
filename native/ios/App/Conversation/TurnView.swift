@@ -49,21 +49,38 @@ struct TurnView: View, Equatable {
                 if let teamCard { TeamResultsView(message: user, card: teamCard) } else { UserBubble(message: user, delivery: delivery, open: open) }
             }
             if !turn.replies.isEmpty || running {
-                AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
-                    .contentShape(Rectangle()).onTapGesture { if !latest && !actions.isEmpty { withAnimation(.easeOut(duration: 0.15)) { tapped.toggle() } } }
+                let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
+                if !latest && !actions.isEmpty {
+                    Button { withAnimation(.easeOut(duration: 0.15)) { tapped.toggle() } } label: {
+                        author.frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityHint(tapped ? "收起回复操作" : "显示回复操作")
+                } else { author }
             }
             if folds {
                 Button { withAnimation(.easeOut(duration: 0.2)) { unfolded.toggle() } } label: {
                     HStack(spacing: 4) {
                         Text(PhoneConversation.foldWords(turn))
                         Image(systemName: unfolded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
-                    }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                        .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case let .work(_, items):
-                    if !folds || unfolded { VStack(alignment: .leading, spacing: 8) { ForEach(Array(items.enumerated()), id: \.offset) { _, item in WorkRow(item: item, frozen: frozen, person: helper != nil, open: open) } } }
+                    if !folds || unfolded {
+                        let gathered = PhoneSubagents.gather(items)
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(gathered.enumerated()), id: \.offset) { _, entry in
+                                switch entry {
+                                case let .group(messages):
+                                    SubagentGroupView(messages: messages, frozen: frozen)
+                                case let .work(item):
+                                    WorkRow(item: item, frozen: frozen, person: helper != nil, open: open)
+                                }
+                            }
+                        }
+                    }
                 case let .prose(message):
                     VStack(alignment: .leading, spacing: 10) {
                         if !(message["text"].string ?? "").isEmpty { ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
@@ -80,7 +97,7 @@ struct TurnView: View, Equatable {
                     if !running, model.canRun, let id = message["id"].string,
                        PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) == id {
                         Button("带文字记录重新开始") { Task { await model.reseedSession() } }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                            .buttonStyle(PhoneActionStyle(.secondary))
                             .disabled(model.busy || !model.pending.isEmpty || !model.connected)
                     }
                 }
@@ -145,7 +162,8 @@ struct UserBubble: View {
                                 Image(systemName: "clock.arrow.circlepath").font(.system(size: 12))
                                 Text(PhoneConversation.visible(fold.summary))
                                 Image(systemName: unfolded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
-                            }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                                .frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityValue(unfolded ? "已展开" : "已折叠")
                         if unfolded { ConversationText(text: PhoneConversation.visible(fold.context), monospaced: true, size: 14) }
                     }
@@ -158,8 +176,10 @@ struct UserBubble: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     ConversationText(text: PhoneConversation.visible(quote.text))
                                     if quote.session == model.sessionId {
-                                        Button { original = quote } label: { Text("查看引用原文").underline() }
-                                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                                        Button { original = quote } label: {
+                                            Label("查看引用原文", systemImage: "quote.bubble").font(.subheadline)
+                                                .foregroundStyle(PhoneTheme.ink2).frame(minHeight: 44).contentShape(Rectangle())
+                                        }.buttonStyle(.plain)
                                     }
                                 }
                                 .padding(.leading, 10)
@@ -268,26 +288,38 @@ private struct WorkRow: View {
     }
     private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false) -> some View {
         let expandable = !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty
+        let heading = HStack(spacing: 8) {
+            Group {
+                if running { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
+                else { Image(systemName: icon).font(.system(size: 13)).foregroundStyle(PhoneTheme.muted) }
+            }.frame(width: 18).accessibilityHidden(true)
+            words.font(.system(size: 14)).foregroundStyle(PhoneTheme.ink2).lineLimit(expanded ? nil : 1)
+            if let stat { DiffStatText(add: stat.add, del: stat.del) }
+            if expandable {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.footnote).foregroundStyle(PhoneTheme.muted)
+                    .accessibilityHidden(true)
+            }
+            Spacer(minLength: 0)
+        }
         return VStack(alignment: .leading, spacing: 6) {
-            Button { if expandable { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } } label: {
-                HStack(spacing: 8) {
-                    Group {
-                        if running { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
-                        else { Image(systemName: icon).font(.system(size: 13)).foregroundStyle(PhoneTheme.muted) }
-                    }.frame(width: 18)
-                    words.font(.system(size: 14)).foregroundStyle(PhoneTheme.ink2).lineLimit(expanded ? nil : 1)
-                    if let stat { DiffStatText(add: stat.add, del: stat.del) }
-                    if expandable { Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint) }
-                    Spacer(minLength: 0)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).allowsHitTesting(expandable)
+            if expandable {
+                Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
+                    heading.frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
+            } else { heading }
             if let tail { Text(tail.0).font(PhoneTheme.caption).foregroundStyle(tail.1).lineLimit(2).padding(.leading, 26) }
             if expanded {
                 ForEach(Array(places.enumerated()), id: \.offset) { _, place in
-                    Button(place) { self.open(place, nil) }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink).underline().lineLimit(1).truncationMode(.head).padding(.leading, 26)
+                    Button { self.open(place, nil) } label: {
+                        Text(place).font(.subheadline).foregroundStyle(PhoneTheme.ink).underline().lineLimit(1).truncationMode(.head)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).padding(.leading, 26)
                 }
                 if !diff.isEmpty { ForEach(Array(diff.enumerated()), id: \.offset) { _, entry in DiffPreview(diff: entry) }.padding(.leading, 26)
-                    if let path { Button("打开文件") { self.open(path, nil) }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink).underline().padding(.leading, 26) }
+                    if let path {
+                        Button("打开文件", systemImage: "doc.text") { self.open(path, nil) }
+                            .buttonStyle(PhoneActionStyle(.quiet)).padding(.leading, 26)
+                    }
                 } else if let detail, thought {
                     MarkdownView(text: String(detail.suffix(16_000)), size: 14, inert: true, ink: UIColor(PhoneTheme.ink2))
                         .padding(.leading, 26).frame(maxWidth: .infinity, alignment: .leading)
@@ -335,7 +367,9 @@ private struct ChangedFilesCard: View {
             if expanded {
                 Divider().overlay(PhoneTheme.line)
                 ForEach(summary.files) { file in
-                    Button { if !file.deleted { open(file.path, file.root) } } label: { FileRowLabel(file: file).padding(.horizontal, 12).padding(.vertical, 8).contentShape(Rectangle()) }
+                    Button { if !file.deleted { open(file.path, file.root) } } label: {
+                        FileRowLabel(file: file).padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+                    }
                         .buttonStyle(.plain).disabled(file.deleted)
                 }
             }

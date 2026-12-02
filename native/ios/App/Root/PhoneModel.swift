@@ -1629,9 +1629,33 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         if next != questionAttention { questionAttention = next }
         if let link = pendingQuestionLink, let next {
             pendingQuestionLink = nil
-            if link.expires > Date(), link.computer == nil || link.computer == next.computer, let session = next.sessions.first {
-                Task { await requestPendingQuestion(computer: next.computer, session: session) }
+            let fallbackTarget = next.sessions.first ?? next.approvalSessions.first ?? next.runningSessions.first
+            if link.expires > Date(), link.computer == nil || link.computer == next.computer, let session = fallbackTarget {
+                Task { await openNotifiedSession(computer: next.computer, session: session) }
             }
+        }
+    }
+
+    /** Opens a notified session on the selected computer through its live, authorized list. */
+    func openNotifiedSession(computer: String? = nil, session: String? = nil) async {
+        guard let attention = questionAttention, connected, storageAvailable, !hold.holding else {
+            if computer == nil && session == nil {
+                pendingQuestionLink = (selectedHost?.id, Date().addingTimeInterval(15))
+            }
+            return
+        }
+        let defaultTarget = attention.sessions.first ?? attention.approvalSessions.first ?? attention.runningSessions.first
+        guard computer == nil || computer == attention.computer, let target = session ?? defaultTarget,
+              let row = snapshot["tasks"].array.first(where: { $0["id"].string == target && !$0["archived"].bool }) else { return }
+        resumeAfterListing = nil
+        showWorkItems(false); reviewTarget = nil
+        if PhoneSpaces.split(snapshot), let owner = PhoneAgentChat.owner(row) {
+            tab = .agents; agentPath = [owner]; questionTopic = target
+        } else {
+            tab = .code
+        }
+        if sessionId != target || !hasContentWindow || detailCached || detail["summary"]["id"].string != target {
+            await openSession(target)
         }
     }
 
@@ -1641,6 +1665,10 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             if computer == nil && session == nil {
                 pendingQuestionLink = (selectedHost?.id, Date().addingTimeInterval(15))
             }
+            return
+        }
+        if session == nil && attention.sessions.isEmpty {
+            await openNotifiedSession(computer: computer, session: nil)
             return
         }
         guard computer == nil || computer == attention.computer, let target = session ?? attention.sessions.first,

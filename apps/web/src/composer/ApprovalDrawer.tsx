@@ -52,6 +52,7 @@ const COPY = defineCopy(
     pending: '待批准操作',
     through: '经 ',
     subagent: '子 Agent · ',
+    inspectSubagent: '查看上下文',
     previous: '上一个',
     next: '下一个',
     proposed: '拟议改动',
@@ -66,6 +67,7 @@ const COPY = defineCopy(
     pending: 'Pending approval',
     through: 'Via ',
     subagent: 'Sub-agent · ',
+    inspectSubagent: 'View context',
     previous: 'Previous',
     next: 'Next',
     proposed: 'Proposed changes',
@@ -352,6 +354,7 @@ export interface ApprovalDrawerProps {
   /** When the composer supports a rejection note, whether rejecting will send it. */
   rejectWithNote?: boolean | undefined
   onStop?: (() => void) | undefined
+  onInspectSubagent?: ((subagentId: string) => void) | undefined
 }
 
 /**
@@ -378,6 +381,7 @@ export function ApprovalDrawer({
   onCheck,
   rejectWithNote,
   onStop,
+  onInspectSubagent,
   presentation,
   emphasis = true,
   numberKeys = false,
@@ -388,7 +392,19 @@ export function ApprovalDrawer({
   useLocale()
   const approval = approvals[Math.min(index, approvals.length - 1)]
   if (!approval) return null
-  const message = messages.find(item => item.id === `tool:${approval.toolCallId}`) ?? null
+  const targetId = approval.toolCallId ? `tool:${approval.toolCallId}` : undefined
+  const findTool = (rows: readonly Message[]): Message | null => {
+    if (!targetId) return null
+    for (const item of rows) {
+      if (item.id === targetId || (approval.toolCallId && item.id.endsWith(`:${approval.toolCallId}`))) return item
+      if (item.subagent) {
+        const nested = findTool(item.subagent.steps)
+        if (nested) return nested
+      }
+    }
+    return null
+  }
+  const message = findTool(messages)
   return (
     <ApprovalPanel
       key={approval.id}
@@ -405,6 +421,7 @@ export function ApprovalDrawer({
       onCheck={onCheck}
       rejectWithNote={rejectWithNote}
       onStop={onStop}
+      onInspectSubagent={onInspectSubagent}
       presentation={presentation}
       emphasis={emphasis}
       numberKeys={numberKeys}
@@ -429,6 +446,7 @@ function ApprovalPanel({
   onCheck,
   rejectWithNote,
   onStop,
+  onInspectSubagent,
   presentation,
   emphasis,
   numberKeys,
@@ -455,6 +473,7 @@ function ApprovalPanel({
   onCheck?: (() => Promise<unknown>) | undefined
   rejectWithNote?: boolean | undefined
   onStop?: (() => void) | undefined
+  onInspectSubagent?: ((subagentId: string) => void) | undefined
 }) {
   const phone = useViewport() === 'phone'
   const armed = useArmed(approval.id)
@@ -753,6 +772,16 @@ function ApprovalPanel({
                 {COPY.subagent}
                 <VisibleText text={approval.subagent} />
               </span>
+            )}
+            {onInspectSubagent && approval.subagentId && !uncertain && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  onInspectSubagent(approval.subagentId!)
+                }}>
+                {COPY.inspectSubagent}
+              </Button>
             )}
             {hasPreview && !open && !uncertain && (
               <Button

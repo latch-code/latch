@@ -4,6 +4,7 @@ import { Button, ChevronRightGlyph, Count, Icon, StatusWord } from '@latch-code/
 import { MessageContent } from '../MessageContent.tsx'
 import { SUBAGENT_STATUS } from '../components/SubagentRow.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
+import { subagentTicker } from '../conversation.ts'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { CODEX_TEAM_REQUEST, memberWords } from '../teams/copy.ts'
@@ -26,6 +27,7 @@ const COPY = defineCopy(
     unreported: '未报告状态',
     active: (count: number) => `${formatNumber(count)} 个运行中`,
     waiting: (count: number) => `${formatNumber(count)} 个等你处理`,
+    inspect: '查看完整步骤',
     record: '查看工作记录',
     approval: '查看此成员的审批',
   },
@@ -43,6 +45,7 @@ const COPY = defineCopy(
     unreported: 'No status reported',
     active: (count: number) => `${formatNumber(count)} running`,
     waiting: (count: number) => `${formatNumber(count)} need attention`,
+    inspect: 'Inspect steps',
     record: 'View activity',
     approval: 'Review this member’s approval',
   },
@@ -50,13 +53,14 @@ const COPY = defineCopy(
 
 interface AgentActions {
   openSession: (id: string) => void
+  inspect?: (id: string) => void
   reveal: (id: string) => void
   review: (id: string) => void
 }
 
-function AgentDetails({ row, reveal, review }: { row: ObservedAgent } & Pick<AgentActions, 'reveal' | 'review'>) {
+function AgentDetails({ row, inspect, reveal, review }: { row: ObservedAgent } & Pick<AgentActions, 'inspect' | 'reveal' | 'review'>) {
   const { agent, request, parent, approval } = row
-  const report = agent.team?.result ?? agent.steps.findLast(step => step.role === 'assistant' && step.text.trim())?.text
+  const report = agent.result ?? agent.team?.result ?? agent.steps.findLast(step => step.role === 'assistant' && step.text.trim())?.text
   const task = request?.teamRequest ? request.text.replace(CODEX_TEAM_REQUEST, '').trim() : undefined
   return (
     <div className="overview-agent-detail">
@@ -78,9 +82,9 @@ function AgentDetails({ row, reveal, review }: { row: ObservedAgent } & Pick<Age
           </p>
         </details>
       )}
-      {agent.team?.failure && (
+      {(agent.error ?? agent.team?.failure) && (
         <p className="overview-agent-error">
-          <VisibleText text={agent.team.failure} />
+          <VisibleText text={(agent.error ?? agent.team?.failure)!} />
         </p>
       )}
       {report && (
@@ -93,6 +97,11 @@ function AgentDetails({ row, reveal, review }: { row: ObservedAgent } & Pick<Age
         {approval && (
           <Button size="xs" variant="outline" onClick={() => review(approval.id)}>
             {COPY.approval}
+          </Button>
+        )}
+        {inspect && (
+          <Button size="xs" variant="ghost" onClick={() => inspect(row.id)}>
+            {COPY.inspect}
           </Button>
         )}
         <Button size="xs" variant="ghost" onClick={() => reveal(row.id)}>
@@ -120,7 +129,7 @@ function AgentRow({
   const subtitle =
     row.kind === 'session'
       ? row.member.refusal || (row.member.title !== name ? row.member.title : row.member.said)
-      : row.agent.description || (row.parent ? COPY.parent(row.parent) : undefined)
+      : subagentTicker(row.agent, row.approval) || row.agent.description || (row.parent ? COPY.parent(row.parent) : undefined)
   const state = agentState(row)
   const status =
     row.kind === 'session'
@@ -159,7 +168,9 @@ function AgentRow({
           {body}
         </button>
       )}
-      {row.kind === 'subagent' && open && <AgentDetails row={row} reveal={actions.reveal} review={actions.review} />}
+      {row.kind === 'subagent' && open && (
+        <AgentDetails row={row} inspect={actions.inspect} reveal={actions.reveal} review={actions.review} />
+      )}
     </li>
   )
 }

@@ -8,6 +8,7 @@ import SwiftUI
  */
 struct FileEditorView: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
     let name: String
     @State var edit: PreviewEdit
@@ -22,22 +23,25 @@ struct FileEditorView: View {
     @State private var askDiscard = false
     @State private var loading = false
     var body: some View {
+        let notices = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
         NavigationStack {
             VStack(spacing: 0) {
                 if conflict {
-                    HStack(spacing: 8) {
+                    notices {
                         Label("文件已在别处修改", systemImage: "exclamationmark.triangle").foregroundStyle(PhoneTheme.amber)
-                        Spacer()
-                        Button("复制我的修改") { LocalClipboard.copy(text) }
-                        Button(loading ? "读取中…" : "载入最新") { Task { await loadLatest() } }.disabled(loading)
-                    }.font(PhoneTheme.caption).padding(.horizontal, 16).padding(.vertical, 8).background(PhoneTheme.sunken)
+                        if !typeSize.isAccessibilitySize { Spacer() }
+                        Button("复制我的修改") { LocalClipboard.copy(text) }.buttonStyle(PhoneActionStyle(.quiet))
+                        Button(loading ? "读取中…" : "载入最新") { Task { await loadLatest() } }
+                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(loading)
+                    }.font(.caption).padding(.horizontal, 16).padding(.vertical, 8).background(PhoneTheme.sunken)
                 } else if unknown {
-                    HStack {
+                    notices {
                         Label("保存结果未知", systemImage: "questionmark.circle").foregroundStyle(PhoneTheme.amber)
-                        Spacer()
-                        Button("核对并放下") { Task { await checkAndDrop() } }.disabled(model.busy || !model.connected)
-                        Button("重试保存") { Task { await save() } }.disabled(model.busy || !model.connected)
-                    }.font(PhoneTheme.caption).padding(.horizontal, 16).padding(.vertical, 8).background(PhoneTheme.sunken)
+                        if !typeSize.isAccessibilitySize { Spacer() }
+                        Button("核对并放下") { Task { await checkAndDrop() } }.buttonStyle(PhoneActionStyle(.quiet))
+                            .disabled(model.busy || !model.connected)
+                        Button("重试保存") { Task { await save() } }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+                    }.font(.caption).padding(.horizontal, 16).padding(.vertical, 8).background(PhoneTheme.sunken)
                 } else if let failure {
                     Text(failure).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).padding(.vertical, 8)
                 }

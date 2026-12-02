@@ -383,6 +383,14 @@ describe('terminal routes', () => {
     const running = [409, 'terminal-running']
     expect(await refusal(await browser.request(`tasks/${sessionId}`, { method: 'PATCH', body: { archived: true } }))).toEqual(running)
     expect(await refusal(await browser.request(`tasks/${sessionId}`, { method: 'DELETE' }))).toEqual(running)
+    expect(
+      await refusal(
+        await browser.request(`tasks/${sessionId}`, {
+          method: 'DELETE',
+          body: { temporaryOutputs: { confirm: '0'.repeat(64), requestId: randomUUID() } },
+        }),
+      ),
+    ).toEqual(running)
     for (const action of ['archive', 'delete']) {
       const { results } = await browser.json<{ results: Array<{ ok: boolean; code?: string }> }>('tasks/batch', {
         body: { action, ids: [sessionId] },

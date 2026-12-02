@@ -467,8 +467,12 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       }
       const cancel = method === 'POST' && /^\/link\/api\/tasks\/[^/]+\/cancel$/u.test(path)
       const reject = method === 'POST' && /^\/link\/api\/approvals\/[^/]+$/u.test(path)
+      const activityToken = method === 'POST' && path === '/link/api/native/attention-activity'
       caller.nativeWindowExempt =
-        (path === '/link/api/snapshot' && method === 'GET') || cancel || (path === '/link/api/devices/current' && method === 'DELETE')
+        (path === '/link/api/snapshot' && method === 'GET')
+        || cancel
+        || activityToken
+        || (path === '/link/api/devices/current' && method === 'DELETE')
       if (nativeVerifiedUntil(nativeOpening) <= now() && !caller.nativeWindowExempt && !reject)
         throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
       if (path.startsWith('/link/api/credentials/')) throw new AppError(403, 'native-credential-route', '原生身份不使用浏览器凭据续期')

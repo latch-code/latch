@@ -1,20 +1,20 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from '@playwright/test'
 import { expect, it } from 'vitest'
+import type { OutputsCleanupPreview } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost } from './helpers/host.ts'
-import { openSession, settleShell } from './helpers/layout.ts'
+import { startTestHost, type TestHost } from './helpers/host.ts'
+import { noHorizontalOverflow, openSession, reachable, settleShell } from './helpers/layout.ts'
 
 const OUT = 'test-results/generated-outputs'
 
-it('separates gitignored outputs from code changes, opens the Generated panel from the turn card, and cleans up ignored files', async () => {
+async function startOutputsHost(writeOutputs: (workspace: string) => Promise<void>) {
   let workspace = ''
-  let pngBytes: Buffer = Buffer.alloc(0)
   const plugin: HarnessPlugin = {
     id: 'generated-outputs-fixture',
     name: 'Fixture',
@@ -27,13 +27,7 @@ it('separates gitignored outputs from code changes, opens the Generated panel fr
         model: 'fixture',
         async *stream() {
           await new Promise(resolve => setTimeout(resolve, 40))
-          await mkdir(join(workspace, 'src'), { recursive: true })
-          await mkdir(join(workspace, 'docs'), { recursive: true })
-          await mkdir(join(workspace, 'test-results', 'reply-media'), { recursive: true })
-          await writeFile(join(workspace, 'src', 'app.ts'), 'export const ready = true\n')
-          await writeFile(join(workspace, 'docs', 'summary.html'), '<!doctype html><title>Summary</title><h1>Report</h1>\n')
-          await writeFile(join(workspace, 'test-results', 'reply-media', 'desktop-1440.png'), pngBytes)
-          await writeFile(join(workspace, 'test-results', 'reply-media', 'phone-390.png'), pngBytes)
+          await writeOutputs(workspace)
           yield { type: 'text', text: '已完成代码修改并完成端到端截图验证。' }
           yield { type: 'finish', reason: 'stop' }
         },
@@ -42,9 +36,58 @@ it('separates gitignored outputs from code changes, opens the Generated panel fr
   }
 
   const host = await startTestHost({ demo: false, plugins: [plugin] })
+  workspace = host.workspaceRoot
+  return host
+}
+
+async function prepareWorkspace(host: TestHost) {
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+      cwd: host.workspaceRoot,
+      env: { PATH: process.env.PATH, HOME: host.root, GIT_CONFIG_NOSYSTEM: '1' },
+      stdio: 'pipe',
+    })
+  git('init', '-q', '-b', 'main')
+  await writeFile(join(host.workspaceRoot, '.gitignore'), '/test-results/\n')
+  await mkdir(join(host.workspaceRoot, 'src'), { recursive: true })
+  await writeFile(join(host.workspaceRoot, 'src', 'app.ts'), 'export const ready = false\n')
+  git('add', '.')
+  git('commit', '-q', '-m', 'init')
+}
+
+async function createSettledSession(host: TestHost) {
+  const { sessionId } = await host.host.bridge.createTask({
+    prompt: '验证修改并生成测试截图',
+    requestId: randomUUID(),
+    mode: 'agent',
+    model: { providerId: 'writer', model: 'fixture' },
+  })
+
+  await expect
+    .poll(
+      async () => {
+        const detail = await host.host.bridge.detail(sessionId)
+        return detail.summary.status === 'idle' && detail.messages.some(m => (m.outputs?.length ?? 0) >= 3 && !m.outputsPending)
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true)
+  return sessionId
+}
+
+it('separates gitignored outputs from code changes, opens the Generated panel from the turn card, and cleans up ignored files', async () => {
+  let pngBytes: Buffer = Buffer.alloc(0)
+  const host = await startOutputsHost(async workspace => {
+    await mkdir(join(workspace, 'src'), { recursive: true })
+    await mkdir(join(workspace, 'docs'), { recursive: true })
+    await mkdir(join(workspace, 'test-results', 'reply-media'), { recursive: true })
+    await writeFile(join(workspace, 'src', 'app.ts'), 'export const ready = true\n')
+    await writeFile(join(workspace, 'docs', 'summary.html'), '<!doctype html><title>Summary</title><h1>Report</h1>\n')
+    await writeFile(join(workspace, 'test-results', 'reply-media', 'desktop-1440.png'), pngBytes)
+    await writeFile(join(workspace, 'test-results', 'reply-media', 'phone-390.png'), pngBytes)
+  })
   const browser = await chromium.launch(browserLaunchOptions())
   try {
-    workspace = host.workspaceRoot
     await mkdir(OUT, { recursive: true })
 
     // Draw a valid crisp PNG via headless browser canvas so thumbnails render cleanly.
@@ -68,35 +111,8 @@ it('separates gitignored outputs from code changes, opens the Generated panel fr
     pngBytes = Buffer.from(b64, 'base64')
     await drawPage.close()
 
-    const git = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
-        cwd: host.workspaceRoot,
-        env: { PATH: process.env.PATH, HOME: host.root, GIT_CONFIG_NOSYSTEM: '1' },
-        stdio: 'pipe',
-      })
-    git('init', '-q', '-b', 'main')
-    await writeFile(join(host.workspaceRoot, '.gitignore'), '/test-results/\n')
-    await mkdir(join(host.workspaceRoot, 'src'), { recursive: true })
-    await writeFile(join(host.workspaceRoot, 'src', 'app.ts'), 'export const ready = false\n')
-    git('add', '.')
-    git('commit', '-q', '-m', 'init')
-
-    const { sessionId } = await host.host.bridge.createTask({
-      prompt: '验证修改并生成测试截图',
-      requestId: randomUUID(),
-      mode: 'agent',
-      model: { providerId: 'writer', model: 'fixture' },
-    })
-
-    await expect
-      .poll(
-        async () => {
-          const detail = await host.host.bridge.detail(sessionId)
-          return detail.summary.status === 'idle' && detail.messages.some(m => (m.outputs?.length ?? 0) >= 3 && !m.outputsPending)
-        },
-        { timeout: 15_000 },
-      )
-      .toBe(true)
+    await prepareWorkspace(host)
+    const sessionId = await createSettledSession(host)
 
     // Check responsive rendering on phone (390 light) and tablet (768 dark) first before deleting files.
     for (const [width, theme] of [
@@ -189,5 +205,105 @@ it('separates gitignored outputs from code changes, opens the Generated panel fr
   } finally {
     await host.close()
     await browser.close()
+  }
+})
+
+it.each([
+  [390, true],
+  [768, false],
+  [1440, true],
+] as const)('retains or clears temporary outputs as chosen in the delete session dialog at %s', async (width, clean) => {
+  const removable = 'test-results/screenshots/approval-advisory--desktop-light.png'
+  const edited = 'test-results/screenshots/approval-advisory--phone-dark.png'
+  const report = 'docs/summary.html'
+  const host = await startOutputsHost(async workspace => {
+    await mkdir(join(workspace, 'test-results/screenshots'), { recursive: true })
+    await mkdir(join(workspace, 'docs'), { recursive: true })
+    await writeFile(join(workspace, removable), 'original screenshot')
+    await writeFile(join(workspace, edited), 'original screenshot')
+    await writeFile(join(workspace, report), '<h1>Project report</h1>')
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    await prepareWorkspace(host)
+    const sessionId = await createSettledSession(host)
+    const changeAfterPreview = width === 1440
+    if (!changeAfterPreview) await writeFile(join(host.workspaceRoot, edited), 'edited since generation')
+    const context = await browser.newContext({
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      reducedMotion: 'reduce',
+      locale: 'zh-CN',
+    })
+    const page = await context.newPage()
+    await enrollBrowser(page, host, { name: '会话清理验收', scopes: ['admin'], dataScope: 'all' })
+    await openSession(page, sessionId)
+    await page.locator('.topbar .topbar-title-button').click()
+    const taskURL = `/link/api/tasks/${sessionId}`
+    const nextPreview = async () => {
+      const res = await page.waitForResponse(res => res.url().endsWith(`${taskURL}/outputs/cleanup/preview`))
+      expect(res.request().postDataJSON()).toEqual({ scope: 'temporary' })
+      expect(res.ok()).toBe(true)
+      return (await res.json()) as OutputsCleanupPreview
+    }
+    const nextDeletion = () => page.waitForResponse(res => res.request().method() === 'DELETE' && res.url().endsWith(taskURL))
+    const [initial] = await Promise.all([
+      nextPreview(),
+      page.getByRole('menu').getByRole('menuitem', { name: '删除', exact: true }).click(),
+    ])
+    const dialog = page.getByRole('dialog', { name: '删除会话', exact: true })
+    const choice = dialog.getByRole('checkbox', { name: /同时清理临时产物/u })
+    const deleteSession = dialog.getByRole('button', { name: '删除', exact: true })
+    const deleteAndClean = dialog.getByRole('button', { name: '删除并清理', exact: true })
+    const changedNotice = dialog.getByText('临时产物已变化。请重新核对，如需清理请再次勾选。')
+    let plan = initial
+    if (changeAfterPreview) {
+      expect(initial.remove).toBe(2)
+      expect(await choice.isChecked()).toBe(false)
+      await choice.check()
+      await writeFile(join(host.workspaceRoot, edited), 'edited since generation')
+      const [stale, refreshed] = await Promise.all([nextDeletion(), nextPreview(), deleteAndClean.click()])
+      expect(stale.status()).toBe(409)
+      await changedNotice.waitFor()
+      expect((await host.host.bridge.listTasks()).some(task => task.id === sessionId)).toBe(true)
+      plan = refreshed
+    }
+    expect(plan.remove).toBe(1)
+    await dialog.getByRole('checkbox', { name: /同时清理临时产物.*1 个文件/u }).waitFor()
+    expect(await choice.isChecked()).toBe(false)
+    await deleteSession.waitFor()
+    await dialog.getByText('保留 1 个已修改或无法校验的临时产物。').waitFor()
+    if (clean) {
+      await choice.check()
+      if (changeAfterPreview) await changedNotice.waitFor({ state: 'hidden' })
+      await dialog.getByText('查看文件路径', { exact: true }).click()
+      await dialog.getByText(removable, { exact: true }).waitFor()
+      expect(await dialog.getByText(edited, { exact: true }).count()).toBe(0)
+      expect(await dialog.getByText(report, { exact: true }).count()).toBe(0)
+      expect(await readFile(join(host.workspaceRoot, removable), 'utf8')).toBe('original screenshot')
+    }
+    const confirm = clean ? deleteAndClean : deleteSession
+    await mkdir(OUT, { recursive: true })
+    for (const theme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: theme })
+      await settleShell(page)
+      await noHorizontalOverflow(page, dialog)
+      await reachable(confirm)
+      await page.screenshot({ path: `${OUT}/delete-session-${width}-${theme}.png`, animations: 'disabled' })
+    }
+    const [deleted] = await Promise.all([nextDeletion(), confirm.click()])
+    expect(deleted.ok()).toBe(true)
+    if (clean)
+      expect(deleted.request().postDataJSON()).toMatchObject({
+        temporaryOutputs: { confirm: plan.planHash, requestId: expect.any(String) },
+      })
+    else expect(deleted.request().postData()).toBeNull()
+    await dialog.waitFor({ state: 'detached' })
+    expect((await host.host.bridge.listTasks()).some(task => task.id === sessionId)).toBe(false)
+    expect(existsSync(join(host.workspaceRoot, removable))).toBe(!clean)
+    expect(await readFile(join(host.workspaceRoot, edited), 'utf8')).toBe('edited since generation')
+    expect(await readFile(join(host.workspaceRoot, report), 'utf8')).toBe('<h1>Project report</h1>')
+  } finally {
+    await browser.close()
+    await host.close()
   }
 })

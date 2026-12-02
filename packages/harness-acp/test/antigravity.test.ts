@@ -1,12 +1,28 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AttachmentRef, DriverTaskDetail } from '@latch-code/protocol'
 import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
-import { createAcpAgentPlugin, forgetCommandLookups, resolveCommand, setCommandSearch, setLoginPrograms } from '../src/index.ts'
+import {
+  createAcpAgentPlugin,
+  forgetCommandLookups,
+  resolveCommand,
+  setCommandSearch,
+  setLoginPrograms,
+  type AcpAgentOptions,
+} from '../src/index.ts'
+import { extractAntigravityConversationId, readAntigravityParentSubagents, readAntigravitySubagent } from '../src/antigravity-store.ts'
 import { antigravitySavedRules } from '../src/profiles/antigravity.ts'
 import { readAntigravityMcpList, readAntigravityPluginList } from '../src/profiles/antigravity-extensions.ts'
+import {
+  readAntigravitySubagentCall,
+  readClaudeSubagentCall,
+  readGooseSubagentCall,
+  readOpenCodeSubagentCall,
+  readStandardSubagentCall,
+} from '../src/profiles/subagent-calls.ts'
+import { createAcpStore, emptyAcpState } from '../src/store.ts'
 import { replayTranscript } from './helpers/replay.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -139,12 +155,13 @@ rl.on('line', line => {
     return
   }
   if (msg.method === 'session/new') {
-    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'agy-ses-1', configOptions: configOptions() } })
+    const newSid = process.env.FAKE_AGY_SESSION_ID || 'agy-ses-1'
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: newSid, configOptions: configOptions() } })
     send({
       jsonrpc: '2.0',
       method: 'session/update',
       params: {
-        sessionId: 'agy-ses-1',
+        sessionId: newSid,
         update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact context' }] },
       },
     })
@@ -230,6 +247,114 @@ rl.on('line', line => {
       }, 20)
       return
     }
+    if (text.includes('subagent-flow')) {
+      const sid = msg.params.sessionId
+      const wakeupDelay = Number(process.env.FAKE_AGY_WAKEUP_MS || '180')
+      const neverWake = text.includes('never-wake')
+      const child1 = '11111111-1111-4111-8111-111111111111'
+      const child2 = '22222222-2222-4222-8222-222222222222'
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+      sendUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'sub-1',
+        title: 'Run invoke_subagent',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: {
+          TypeName: 'research',
+          Role: 'Output 123 Worker',
+          Prompt: 'Do not call any tools. Reply immediately with only: 123',
+          Workspace: 'branch',
+        },
+      })
+      sendUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'sub-2',
+        title: 'Run invoke_subagent',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: {
+          TypeName: 'research',
+          Role: 'Output 456 Worker',
+          Prompt: 'Do not call any tools. Reply immediately with only: 456',
+        },
+      })
+      // Mirrors live agy acp: tool_call_update completes with empty content/rawOutput while parent transcript holds conversationIds.
+      sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'completed' })
+      sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-2', status: 'completed' })
+      sendUpdate({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '已并行启动两个子 Agent，正在等待它们返回结果。' },
+      })
+      finishActive('end_turn', { inputTokens: 120, cachedReadTokens: 20, cachedWriteTokens: 0, outputTokens: 25, thoughtTokens: 5 })
+      if (!neverWake) {
+        const triggerWakeup = () => {
+          const homeDir = process.env.FAKE_AGY_CLI_HOME
+          if (homeDir) {
+            const appDir = homeDir + '/.gemini/antigravity-cli'
+            const writeChild = (id, out) => {
+              const dir = appDir + '/brain/' + id + '/.system_generated/logs'
+              fs.mkdirSync(dir, { recursive: true })
+              const lines = [
+                JSON.stringify({
+                  type: 'USER_INPUT',
+                  step_index: 0,
+                  created_at: '2026-12-01T10:00:00.000Z',
+                  content: 'Reply with ' + out,
+                }),
+                JSON.stringify({
+                  type: 'PLANNER_RESPONSE',
+                  step_index: 1,
+                  created_at: '2026-12-01T10:00:01.000Z',
+                  status: 'DONE',
+                  tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify('/repo/notes.md') } }],
+                }),
+                JSON.stringify({
+                  type: 'GENERIC',
+                  step_index: 2,
+                  created_at: '2026-12-01T10:00:01.500Z',
+                  status: 'DONE',
+                  content: 'notes body',
+                }),
+                JSON.stringify({
+                  type: 'PLANNER_RESPONSE',
+                  step_index: 3,
+                  created_at: '2026-12-01T10:00:02.000Z',
+                  status: 'DONE',
+                  thinking: 'internal subagent thought must stay hidden',
+                  content: out,
+                  model: 'GEMINI_4_CARBON',
+                  input_tokens: 80,
+                  output_tokens: 12,
+                  cache_read_tokens: 10,
+                }),
+              ]
+              fs.writeFileSync(dir + '/transcript.jsonl', lines.join('\\n') + '\\n')
+            }
+            writeChild(child1, '123')
+            writeChild(child2, '456')
+          }
+          sendUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Both subagents answered.' } })
+          sendUpdate({
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '两个子 Agent 已全部返回：123 与 456。' },
+          })
+        }
+        const gateFile = process.env.FAKE_AGY_WAKE_GATE
+        if (gateFile) {
+          const timer = setInterval(() => {
+            if (fs.existsSync(gateFile)) {
+              clearInterval(timer)
+              triggerWakeup()
+            }
+          }, 15)
+          timer.unref()
+        } else {
+          setTimeout(triggerWakeup, wakeupDelay)
+        }
+      }
+      return
+    }
     if (text.includes('ask-perm')) {
       const reqId = ++nextServerId
       openPermId = reqId
@@ -290,7 +415,9 @@ async function activateDriver(plugin: HarnessPlugin): Promise<HarnessDriver> {
   return driver
 }
 
-async function openFakeAntigravity(options: { requestTimeoutMs?: number; env?: Record<string, string> } = {}): Promise<{ bridge: Bridge }> {
+async function openFakeAntigravity(
+  options: { requestTimeoutMs?: number; env?: Record<string, string>; pluginOptions?: Partial<AcpAgentOptions> } = {},
+): Promise<{ bridge: Bridge; root: string; workspace: string }> {
   const root = await mkdtemp(join(tmpdir(), 'latch-agy-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const binDir = join(root, 'bin')
@@ -316,7 +443,13 @@ async function openFakeAntigravity(options: { requestTimeoutMs?: number; env?: R
         env: options.env ?? {},
         enabled: true,
       },
-      { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: options.requestTimeoutMs ?? 5_000 },
+      {
+        cancelGraceMs: 300,
+        stopGraceMs: 200,
+        restartDelayMs: 0,
+        requestTimeoutMs: options.requestTimeoutMs ?? 5_000,
+        ...options.pluginOptions,
+      },
     ),
   )
   const bridge = driver.create({
@@ -339,7 +472,7 @@ async function openFakeAntigravity(options: { requestTimeoutMs?: number; env?: R
     'expectedLaunchHash' in input
       ? create(input)
       : create({ ...input, expectedLaunchHash: (await bridge.launchPreview!({ cwd: input.cwd ?? workspace })).launchHash })
-  return { bridge }
+  return { bridge, root, workspace }
 }
 
 async function waitForDetail(
@@ -539,4 +672,360 @@ it('reports Antigravity user permission settings and hooks as counts and fixed e
   expect(notes.join('\n')).not.toContain('git push')
   expect(notes.join('\n')).not.toContain('hook.example')
   expect(notes.join('\n')).not.toContain('local-hook')
+})
+
+it('parses Antigravity subagent transcripts read-only, recovers parent child IDs, masks secrets and rejects symlinks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-subagent-store-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'home')
+  const appDir = join(home, '.gemini', 'antigravity-cli')
+  await mkdir(appDir, { recursive: true })
+  const parentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const childId = '11111111-1111-4111-8111-111111111111'
+  const nestedId = '33333333-3333-4333-8333-333333333333'
+  const place = { home, uid: process.getuid!(), args: ['acp'], redact: (text: string) => text }
+
+  expect(extractAntigravityConversationId(JSON.stringify({ conversationId: childId }))).toBe(childId)
+  expect(extractAntigravityConversationId(`Subagent started: conversationId=${childId}`)).toBe(childId)
+  expect(extractAntigravityConversationId('../not-a-uuid')).toBeUndefined()
+
+  const writeTranscript = async (id: string, entries: unknown[]) => {
+    const dir = join(appDir, 'brain', id, '.system_generated', 'logs')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'transcript.jsonl'), `${entries.map(entry => JSON.stringify(entry)).join('\n')}\n`)
+  }
+
+  await writeTranscript(parentId, [
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      tool_calls: [
+        {
+          name: 'invoke_subagent',
+          args: {
+            Role: JSON.stringify('Output 123 Worker'),
+            TypeName: JSON.stringify('research'),
+            Prompt: JSON.stringify('Say 123'),
+          },
+        },
+      ],
+    },
+    {
+      type: 'GENERIC',
+      step_index: 2,
+      status: 'DONE',
+      content: `Created At: 2026-12-01T10:00:00Z\nCompleted At: 2026-12-01T10:00:01Z\n{"conversationId":"${childId}"}`,
+    },
+  ])
+  expect(await readAntigravityParentSubagents(place, parentId)).toEqual([
+    { conversationId: childId, role: 'Output 123 Worker', typeName: 'research', prompt: 'Say 123' },
+  ])
+
+  const leakedKey = `lmg1.${'a'.repeat(43)}`
+  await writeTranscript(nestedId, [
+    { type: 'PLANNER_RESPONSE', step_index: 1, status: 'DONE', content: 'nested ok', thinking: 'nested secret thought' },
+  ])
+  await writeTranscript(childId, [
+    { type: 'USER_INPUT', step_index: 0, content: '<USER_REQUEST>Initial brief</USER_REQUEST>' },
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      created_at: '2026-12-01T10:00:01.000Z',
+      status: 'DONE',
+      tool_calls: [
+        { name: 'update_steps', args: {} },
+        {
+          name: 'edit_file',
+          args: {
+            Path: JSON.stringify('/repo/a.ts'),
+            Target: JSON.stringify('old\n'),
+            Replacement: JSON.stringify('new\n'),
+          },
+        },
+        {
+          name: 'invoke_subagent',
+          args: {
+            Role: JSON.stringify('Nested Helper'),
+            TypeName: JSON.stringify('research'),
+            Prompt: JSON.stringify('Check nested'),
+          },
+        },
+      ],
+    },
+    { type: 'GENERIC', step_index: 2, status: 'DONE', content: 'OK' },
+    { type: 'GENERIC', step_index: 3, status: 'DONE', content: `Authorization: Bearer ${leakedKey}` },
+    { type: 'GENERIC', step_index: 4, status: 'DONE', content: `{"conversationId":"${nestedId}"}` },
+    { type: 'USER_INPUT', step_index: 5, content: '<USER_REQUEST>Follow-up instruction</USER_REQUEST>' },
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 6,
+      created_at: '2026-12-01T10:00:05.000Z',
+      status: 'DONE',
+      thinking: 'PRIVATE_SUBAGENT_REASONING',
+      content: `Final summary (${leakedKey})`,
+      model: 'GEMINI_4_CARBON',
+      input_tokens: 100,
+      output_tokens: 20,
+      cache_read_tokens: 30,
+    },
+  ])
+
+  const parsed = await readAntigravitySubagent(place, childId)
+  expect(parsed).toBeDefined()
+  expect(parsed!.status).toBe('done')
+  expect(parsed!.model).toBe('GEMINI_4_CARBON')
+  expect(parsed!.stats.usage).toMatchObject({ inputTokens: 130, outputTokens: 20, cacheReadTokens: 30 })
+  // update_steps is filtered, edit_file reconstructs its diff, nested subagent resolves recursively, follow-up user input is preserved.
+  expect(parsed!.steps.map(step => [step.role, Boolean(step.subagent), step.toolName])).toEqual([
+    ['tool', false, 'edit_file'],
+    ['tool', true, 'subagent'],
+    ['user', false, undefined],
+    ['assistant', false, undefined],
+  ])
+  expect(parsed!.steps[0]!.tool?.diffs).toEqual([{ path: '/repo/a.ts', oldText: 'old\n', newText: 'new\n', previous: 'text' }])
+  expect(parsed!.steps[1]!.subagent).toMatchObject({ title: 'Nested Helper', result: 'nested ok', status: 'done' })
+  // Zero reasoning leakage and full secret masking.
+  expect(JSON.stringify(parsed)).not.toContain('PRIVATE_SUBAGENT_REASONING')
+  expect(JSON.stringify(parsed)).not.toContain('nested secret thought')
+  expect(JSON.stringify(parsed)).not.toContain(leakedKey)
+
+  // Symlinked transcript directory or file is strictly rejected.
+  const linkId = '44444444-4444-4444-8444-444444444444'
+  await symlink(join(appDir, 'brain', childId), join(appDir, 'brain', linkId))
+  expect(await readAntigravitySubagent(place, linkId)).toBeUndefined()
+  expect(await readAntigravitySubagent(place, 'not-a-uuid')).toBeUndefined()
+})
+
+it('coalesces parallel Antigravity invoke_subagent calls, holds turn for reactive wakeup, and enriches steps from cliStore', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-live-subagents-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDataRoot = join(cliHome, '.gemini', 'antigravity-cli')
+  const parentUuid = '99999999-9999-4999-8999-999999999999'
+  const child1 = '11111111-1111-4111-8111-111111111111'
+  const child2 = '22222222-2222-4222-8222-222222222222'
+  const parentLogs = join(appDataRoot, 'brain', parentUuid, '.system_generated', 'logs')
+  await mkdir(parentLogs, { recursive: true })
+  await writeFile(
+    join(parentLogs, 'transcript.jsonl'),
+    [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        tool_calls: [
+          {
+            name: 'invoke_subagent',
+            args: {
+              Role: '"Output 123 Worker"',
+              TypeName: '"research"',
+              Prompt: '"Do not call any tools. Reply immediately with only: 123"',
+            },
+          },
+          {
+            name: 'invoke_subagent',
+            args: {
+              Role: '"Output 456 Worker"',
+              TypeName: '"research"',
+              Prompt: '"Do not call any tools. Reply immediately with only: 456"',
+            },
+          },
+        ],
+      }),
+      JSON.stringify({ type: 'GENERIC', step_index: 2, status: 'DONE', content: `{"conversationId":"${child1}"}` }),
+      JSON.stringify({ type: 'GENERIC', step_index: 3, status: 'DONE', content: `{"conversationId":"${child2}"}` }),
+    ].join('\n') + '\n',
+  )
+
+  const wakeGate = join(cliHome, 'release-wakeup')
+  const { bridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_CLI_HOME: cliHome, FAKE_AGY_SESSION_ID: parentUuid, FAKE_AGY_WAKE_GATE: wakeGate },
+    pluginOptions: {
+      subagentPollMs: 30,
+      subagentWakeupIdleMs: 60,
+      cliStore: { home: cliHome },
+    },
+  })
+  const { sessionId } = await bridge.createTask({ prompt: 'subagent-flow', requestId: 'sub-req-1' })
+
+  // While waiting for reactive wakeup, the turn stays running with awaitingSubagents = 2 and zero duplicate wrench rows.
+  const waiting = await waitForDetail(bridge, sessionId, detail => (detail.summary.live?.awaitingSubagents ?? 0) === 2)
+  expect(waiting.summary.status).toBe('running')
+  const waitingSubagents = waiting.messages.filter(m => m.subagent)
+  expect(waitingSubagents).toHaveLength(2)
+  expect(waiting.messages.filter(m => m.role === 'tool' && !m.subagent)).toHaveLength(0)
+  expect(waitingSubagents.map(m => [m.subagent!.title, m.subagent!.workspaceMode, m.subagent!.status])).toEqual([
+    ['Output 123 Worker', 'branch', 'running'],
+    ['Output 456 Worker', undefined, 'running'],
+  ])
+
+  await writeFile(wakeGate, '1')
+  const settledDetail = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(settledDetail.summary.live).toBeUndefined()
+  expect(settledDetail.messages.filter(m => m.role === 'assistant').map(m => m.text)).toEqual([
+    'Working.',
+    '已并行启动两个子 Agent，正在等待它们返回结果。',
+    '两个子 Agent 已全部返回：123 与 456。',
+  ])
+  expect(
+    settledDetail.messages
+      .filter(m => m.subagent)
+      .map(m => [m.subagent!.status, m.subagent!.result, m.subagent!.observability, m.subagent!.stats?.toolCount]),
+  ).toEqual([
+    ['done', '123', 'streamed', 1],
+    ['done', '456', 'streamed', 1],
+  ])
+
+  // Cancelling during awaitingSubagents settles immediately and marks unconfirmed async subagents unknown, never done/cancelled.
+  const { bridge: cancelBridge } = await openFakeAntigravity({
+    pluginOptions: { subagentPollMs: 30, subagentWakeupIdleMs: 60 },
+  })
+  const { sessionId: cancelledSession } = await cancelBridge.createTask({
+    prompt: 'subagent-flow never-wake',
+    requestId: 'sub-req-cancel',
+  })
+  await waitForDetail(cancelBridge, cancelledSession, detail => (detail.summary.live?.awaitingSubagents ?? 0) === 2)
+  await cancelBridge.cancel(cancelledSession)
+  const afterCancel = await waitForDetail(cancelBridge, cancelledSession, detail => detail.summary.status === 'cancelled')
+  expect(afterCancel.messages.filter(m => m.subagent).map(m => m.subagent!.status)).toEqual(['unknown', 'unknown'])
+  expect(afterCancel.messages.filter(m => m.role === 'tool' && !m.subagent)).toHaveLength(0)
+})
+
+it('normalizes delegation calls across Claude, OpenCode, Goose and Antigravity and persists enriched subagent fields', async () => {
+  expect(
+    readAntigravitySubagentCall({
+      toolCallId: 'c1',
+      title: 'Run invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Auditor', Prompt: 'Inspect auth', Workspace: 'share', Model: 'pro' },
+      rawOutput: { conversationId: '11111111-1111-4111-8111-111111111111' },
+    }),
+  ).toEqual({
+    kind: 'spawn',
+    title: 'Auditor',
+    role: 'research',
+    prompt: 'Inspect auth',
+    model: 'pro',
+    workspaceMode: 'share',
+    async: true,
+    status: 'running',
+    childSessionId: '11111111-1111-4111-8111-111111111111',
+  })
+  expect(
+    readAntigravitySubagentCall({
+      toolCallId: 'c2',
+      title: 'Run send_message',
+      rawInput: { Recipient: '11111111-1111-4111-8111-111111111111', Message: 'Check edge cases too' },
+    }),
+  ).toEqual({
+    kind: 'message',
+    targetId: '11111111-1111-4111-8111-111111111111',
+    prompt: 'Check edge cases too',
+    failed: false,
+    settled: false,
+  })
+  expect(
+    readAntigravitySubagentCall({
+      toolCallId: 'c3',
+      title: 'Run manage_subagents',
+      status: 'completed',
+      rawInput: { Action: 'kill', ConversationIds: ['11111111-1111-4111-8111-111111111111'] },
+    }),
+  ).toEqual({
+    kind: 'manage',
+    action: 'kill',
+    targetIds: ['11111111-1111-4111-8111-111111111111'],
+    settled: true,
+  })
+
+  expect(
+    readClaudeSubagentCall(
+      {
+        toolCallId: 'cl-1',
+        name: 'Agent',
+        status: 'completed',
+        rawInput: {
+          description: 'Verify routes',
+          subagent_type: 'Explore',
+          prompt: 'Check apps/host',
+          isolation: 'worktree',
+        },
+        content: [{ type: 'content', content: { type: 'text', text: 'All routes verified.' } }],
+      },
+      { sessionUpdate: 'tool_call_update' },
+    ),
+  ).toMatchObject({
+    kind: 'spawn',
+    title: 'Explore',
+    role: 'Explore',
+    description: 'Verify routes',
+    prompt: 'Check apps/host',
+    workspaceMode: 'worktree',
+    status: 'done',
+    result: 'All routes verified.',
+  })
+
+  expect(
+    readOpenCodeSubagentCall({
+      toolCallId: 'oc-1',
+      name: 'task',
+      rawInput: { description: 'Run unit suite', subagent_type: 'general', prompt: 'Execute tests' },
+    }),
+  ).toMatchObject({ kind: 'spawn', title: 'Run unit suite', role: 'general', prompt: 'Execute tests' })
+
+  expect(
+    readGooseSubagentCall({
+      toolCallId: 'gs-1',
+      name: 'delegate',
+      rawInput: { instructions: 'Audit migrations', summary: 'DB check', agent: 'planner', async: true },
+    }),
+  ).toMatchObject({ kind: 'spawn', role: 'planner', prompt: 'Audit migrations', async: true })
+
+  expect(
+    readStandardSubagentCall({
+      toolCallId: 'st-1',
+      name: 'spawn_agent',
+      rawInput: { task: 'Check lint', role: 'linter' },
+    }),
+  ).toMatchObject({ kind: 'spawn', title: 'linter', prompt: 'Check lint' })
+
+  // Non-delegation tools are untouched.
+  expect(
+    readClaudeSubagentCall({ toolCallId: 'b1', name: 'Bash', rawInput: { command: 'ls' } }, { sessionUpdate: 'tool_call' }),
+  ).toBeUndefined()
+
+  // Persistence round-trip through AcpStore.
+  const storeDir = await mkdtemp(join(tmpdir(), 'latch-acp-store-subagent-'))
+  cleanups.push(() => rm(storeDir, { recursive: true, force: true }))
+  const store = createAcpStore(storeDir)
+  const state = await store.load()
+  expect(state).toEqual(emptyAcpState())
+  const subagentMsg = {
+    id: 'subagent:1',
+    role: 'tool' as const,
+    state: 'completed' as const,
+    text: 'Subagent',
+    subagent: {
+      title: 'Output 123 Worker',
+      role: 'research',
+      model: 'Gemini 4 Carbon',
+      workspaceMode: 'branch' as const,
+      observability: 'streamed' as const,
+      async: true as const,
+      prompt: 'Reply 123',
+      result: '123',
+      status: 'done' as const,
+      stats: { toolCount: 2, usage: { inputTokens: 100, outputTokens: 10 }, startedAt: '2026-12-01T00:00:00.000Z' },
+      steps: [],
+    },
+  }
+  state.tasks['t1'] = {
+    summary: { id: 't1', title: 'Subagent persistence', status: 'idle', updatedAt: '2026-12-01T00:00:00.000Z' },
+    messages: [subagentMsg],
+    revision: 1,
+    acp: { turnSeq: 1, cwd: storeDir },
+  }
+  await store.write(JSON.stringify(state))
+  await store.close()
+  const reloadedStore = createAcpStore(storeDir)
+  const reloaded = await reloadedStore.load()
+  await reloadedStore.close()
+  expect(reloaded.tasks['t1']?.messages[0]?.subagent).toEqual(subagentMsg.subagent)
 })

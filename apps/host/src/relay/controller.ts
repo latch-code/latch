@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Duplex } from 'node:stream'
-import { ascii, hex, holder, routeId, routeKey, UTC_DAY, type KnockBinding } from '@latch-code/link-wire'
+import { ascii, CLOSE, hex, holder, routeId, routeKey, UTC_DAY, type KnockBinding } from '@latch-code/link-wire'
 import { nodeCrypto, RelayClosed, RelayControl, type RelayDialLease } from '@latch-code/link-client'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
@@ -31,6 +31,9 @@ export function classify(error: unknown): 'mismatch' | 'refused' | 'unreachable'
   if (error instanceof RelayClosed && [4100, 4302, 4304].includes(error.closeCode)) return 'refused'
   const message = error instanceof Error ? error.message : ''
   return /identity|certificate/iu.test(message) ? 'mismatch' : 'unreachable'
+}
+function routeConflict(error: unknown): boolean {
+  return error instanceof RelayClosed && (error.closeCode === CLOSE.conflict || error.closeCode === CLOSE.superseded)
 }
 type Verification = { routeId: Uint8Array; token: Uint8Array; permitted(): boolean }
 interface NodeState {
@@ -238,7 +241,9 @@ export class HostRelayController {
       return { reached: 'registered', latencyMs: Math.round(performance.now() - started) }
     } catch (error) {
       const reached = progress.stage
-      return { reached, failure: reached === 'identity' ? 'refused' : classify(error) === 'mismatch' ? 'mismatch' : 'unreachable' }
+      const failure = classify(error)
+      if (reached === 'identity') return { reached, failure: failure === 'refused' || routeConflict(error) ? 'refused' : 'unreachable' }
+      return { reached, failure: failure === 'mismatch' ? 'mismatch' : 'unreachable' }
     } finally {
       clearTimeout(timer)
       this.probing = false
@@ -303,8 +308,14 @@ export class HostRelayController {
           : undefined
       check()
       const { routeId: registeredRoute, token } = await control.register({ routeKey: routeKeyBytes, day, previous, alternate: false })
-      if (options.probe) this.probeTokens.set(profile.relayId, { fingerprint, day, token })
       check()
+      if (options.probe) {
+        this.probeTokens.set(profile.relayId, { fingerprint, day, token })
+        // A restarted Host can immediately reuse a departed test route without its in-memory token.
+        // A failed departure cannot undo the registration the relay already acknowledged.
+        await control.depart(1).catch(() => {})
+        check()
+      }
       return { routeId: registeredRoute, token, permitted }
     } finally {
       signal.removeEventListener('abort', abort)
@@ -445,6 +456,7 @@ export class HostRelayController {
   }
   private async run(profile: RelayProfile, state: NodeState): Promise<void> {
     let attempts = 0
+    let canRetryColdRoute = state.tokens.size === 0
     while (!state.abort.signal.aborted) {
       try {
         state.status = 'connecting'
@@ -457,6 +469,7 @@ export class HostRelayController {
         state.control = control
         state.roundTripMs = control.roundTripMs
         const members = await this.register(profile, state, control)
+        canRetryColdRoute = false
         const delivered = new Set<string>()
         await this.synchronizeDenials(profile, control, members, delivered)
         if (!control.permitted()) throw new Error('Relay egress unavailable')
@@ -494,10 +507,13 @@ export class HostRelayController {
           await Promise.allSettled(workers)
         }
       } catch (error) {
+        const retryColdRoute =
+          canRetryColdRoute && state.control !== undefined && error instanceof RelayClosed && error.closeCode === CLOSE.conflict
         state.control?.close()
         state.control = undefined
         if (state.abort.signal.aborted) return
-        if (error instanceof RelayClosed && (error.closeCode === 4200 || error.closeCode === 4201)) {
+        if (retryColdRoute) canRetryColdRoute = false
+        else if (routeConflict(error)) {
           try {
             await this.options.audit.append({
               action: 'native.relay.conflict',
@@ -516,7 +532,9 @@ export class HostRelayController {
         if (kind === 'refused') state.status = 'refused'
         else if (kind === 'mismatch') state.status = 'mismatch'
         else if (state.status !== 'attention') state.status = 'waiting'
-        const wait = Math.min(300_000, 1000 * 2 ** Math.min(attempts++, 9))
+        // Resume tokens live in memory. After a restart the relay holds a disconnected route for 20 seconds before
+        // its original key alone can reclaim it. A second conflict after that window still rotates the route.
+        const wait = retryColdRoute ? 21_000 : Math.min(300_000, 1000 * 2 ** Math.min(attempts++, 9))
         state.retryAt = Date.now() + wait
         try {
           await delay(wait, undefined, { signal: state.abort.signal })

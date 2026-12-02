@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { nextRun, scheduleDate } from '../src/schedule.ts'
+import { nextRun, scheduleDate, scheduleSlot } from '../src/schedule.ts'
 
 const at = (text: string) => Date.parse(text)
 
@@ -30,4 +30,23 @@ test('half-hour zones and invalid input', () => {
   expect(() => nextRun({ kind: 'daily', time: '25:00' }, 0, 'UTC')).toThrow()
   expect(() => nextRun({ kind: 'weekly', day: 7, time: '09:00' }, 0, 'UTC')).toThrow()
   expect(() => nextRun({ kind: 'daily', time: '09:00' }, 0, 'Not/AZone')).toThrow()
+})
+
+test('interval runs multiple times per day anchored to local hour/minute and runs once across DST fallback', () => {
+  const plan = { kind: 'interval' as const, hours: 4 as const, time: '09:00' }
+  const first = nextRun(plan, at('2026-11-02T08:30:00Z'), 'UTC')
+  expect(first).toBe('2026-11-02T09:00:00.000Z')
+  const second = nextRun(plan, Date.parse(first), 'UTC', scheduleSlot(plan, Date.parse(first), 'UTC'))
+  expect(second).toBe('2026-11-02T13:00:00.000Z')
+  const third = nextRun(plan, Date.parse(second), 'UTC', scheduleSlot(plan, Date.parse(second), 'UTC'))
+  expect(third).toBe('2026-11-02T17:00:00.000Z')
+
+  // America/New_York: 01:30 happens twice on 2026-11-01; a 2-hour interval runs once at 01:30 EDT and next at 03:30 EST.
+  const twoHourly = { kind: 'interval' as const, hours: 2 as const, time: '01:30' }
+  const dstFirst = nextRun(twoHourly, at('2026-11-01T04:00:00Z'), 'America/New_York')
+  expect(dstFirst).toBe('2026-11-01T05:30:00.000Z')
+  const dstSlot = scheduleSlot(twoHourly, Date.parse(dstFirst), 'America/New_York')
+  expect(dstSlot).toBe('2026-11-01T01:30')
+  expect(nextRun(twoHourly, Date.parse(dstFirst), 'America/New_York', dstSlot)).toBe('2026-11-01T08:30:00.000Z')
+  expect(() => nextRun({ kind: 'interval', hours: 3 as never, time: '09:00' }, 0, 'UTC')).toThrow()
 })

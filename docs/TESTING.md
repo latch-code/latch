@@ -153,6 +153,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | 改动 | 用例 |
 | --- | --- |
 | 设备、凭据、登记与监听入口 | `auth.test.ts`、`server.test.ts`、`route-guards.test.ts`；页面 `e2e/enrollment.e2e.ts` |
+| 聊天听写 | `apps/web/test/dictation.test.ts`、`apps/desktop/test/desktop-dictation.test.ts`、`e2e/voice.e2e.ts`、`e2e/desktop-dictation.e2e.ts`；iOS 草稿插入见 `native-swift.test.ts`，原生界面见 `ios-screens.e2e.ts` 的 `dictation-listening` 场景。用离线识别事件和独立的模拟器夹具验交互，真实麦克风和系统权限单独验收。 |
 | 本机确认 | `presence.test.ts`；页面 `e2e/permissions-ui.e2e.ts` |
 | 安全策略、出站 | `policy.test.ts`、`egress.test.ts` |
 | 审计 | `audit.test.ts`、`audit-actions.test.ts` |
@@ -170,6 +171,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | Git 受限运行器、工作树与交付 | `changes-git.test.ts`、`worktrees.test.ts`、`git-delivery.test.ts`、`git-hunks.test.ts`、`git-pr.test.ts`、`git-routes.test.ts`、`git-sync.test.ts`（获取、拉取、中止）、`git-clone.test.ts`（克隆，经假 `ssh`）、`branch-switch.test.ts` 与 `branch-routes.test.ts`（切换分支；`e2e/branch-switch.e2e.ts`）、`native.test.ts`（PR 自动续办的原生验证窗口与会话引用限制） |
 | 待办投递、来源与证据 | `work-threads.test.ts`（原请求、同轮提问与私有范围）、`native.test.ts`（正文窗口、PR 评论响应字节预算）、`apps/web/test/workbench-evidence.test.ts`（SHA）、`e2e/task-flow.e2e.ts`（浏览器、假 ACP 与假 GitHub CLI） |
 | 会话文件与预览 | `files.test.ts`、`file-content.test.ts`、`file-outside.test.ts`、`file-tree.test.ts` |
+| 删除会话时清理临时产物 | `changes-routes.test.ts` 核对大批量清单、Git 忽略状态、哈希和删除范围。`apps/web/test/delete-session-dialog.test.ts` 核对重试与部分完成。`e2e/generated-outputs.e2e.ts` 从确认框分别走保留、清理和清单过期的流程，核对磁盘结果。 |
 | 输入框 `@` 文件搜索 | `apps/host/test/file-search-index.test.ts` 检查冷启动首批读取的目录数和续页复核，`apps/web/test/mention-file-search.test.ts` 检查旧请求、续页重试和游标失效，`e2e/attachments.e2e.ts` 检查滚动、键盘和触屏选取，并核对后缀图标从候选、草稿到发送后的显示 |
 | 输入框（块、原子删除、撤销、输入法、粘贴与拖入） | `apps/web/test/prompt-editor.test.ts`、`prompt-tokens.test.ts`、`e2e/prompt-marks.e2e.ts`（Chromium 与 WebKit）；`e2e/teams.e2e.ts` 核对同排块的上下边缘、Harness 图标中心和块内外数字基线，以及已选成员和文件在块尾输入、整删重选时的候选和网络请求 |
 | 团队（开始、停止、交回与页面） | `apps/host/test/teams.test.ts`、`apps/host/test/team-queue.test.ts`（先后、排队与唤醒）、`apps/host/test/team-notes.test.ts`（成员说明与互通）、`apps/host/test/team-merge.test.ts`（交回前的合并检查与「可能卡住」；试合并本身在 `worktrees.test.ts`）、`apps/web/test/teams.test.ts`、`e2e/teams.e2e.ts`；概要的独立团队与嵌套子 Agent 由同一用例检查。Codex 委派入口、显式与自主派出的同名成员、重载后结果和审批定位另跑 `e2e/codex-team.e2e.ts` |
@@ -278,7 +280,13 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 `agent-consultation` 可从来源回执点进原回复并用系统返回回到来源。`agent-consultation-approval` 可允许或拒绝原审批。夹具随即切到下一轮审批，原回执打开的页面应收起审批控件。
 
+`review-conversation`、`agent-review-conversation` 与 `work-review-conversation` 用于在 Code、我的 Agent 和待办关联会话里分别输入 `/changes`，打开差异后返回同一会话。此时切到 Code，应看不到从我的 Agent 或待办留下的审阅页面。
+
 `usage-empty` 展示没有自有登录 Harness 且 Host 未提供用量统计的弹窗，截图用例检查空提示在弹窗中的水平位置。
+
+`inbox-attention` 截图核对待核对、失败、待审批、待回答及已打开和已核对的会话，`inbox-attention-large` 重点核对首屏两条待处理行的大字号换行。`inbox-attention-dot` 用于检查 Code 页签的提示点。Swift 互操作用例另核对旧摘要和结算 ID 不匹配时的显示。`conversation-find` 展示同一个词在较早提问和回复中的命中。原生查找的 Swift 用例另行核对流式回复、可见文本和原轮定位。
+
+`work-waiting`、`work-approval-waiting` 用于从待办详情点开当前提问或审批，再返回原待办。`work-waiting-large` 用辅助功能大字号核对问题换行，以及「去回答」位于完整问题下方。`work-waiting-multiple`、`work-waiting-read-only` 和 `work-waiting-settled` 分别检查多个问题、只读和来源已变化。`review-list`、`review-conversation` 和 `work-review` 分别从会话列表、会话和待办进入审阅，检查 iPad 的侧栏、当前文件和返回位置。 `review-read-only` 用同一份差异验证「查看提交」入口和写操作的可见性。
 
 `account-models` 打开「Codex · 工作」的模型页，在窄、宽 iPhone 与 iPad 的浅色和深色画面上核对工作账号的模型与刷新入口。`account-thinking` 显示选中工作账号的 Fast 模型和它报告的思考档位。Swift 互操作用例核对开始和分叉的请求、切换账号或模型后清除原选项、项目默认网关、额度与锁屏简称。
 
@@ -560,6 +568,8 @@ LATCH_VISUAL_BASELINE=<基线目录> LATCH_VISUAL_STRICT=1 pnpm exec vitest run 
 - 字体与渲染随系统不同，只比较同一台机器上的截图。
 
 ## Electron e2e
+
+Mac 听写的常规用例通过真实 Electron 桥和夹具子进程验证交互。在带普通话离线识别资源和 Tingting 朗读语音的 macOS 26 及以上，额外设置 `LATCH_E2E_DICTATION_AUDIO=1` 可验证真实中文识别。运行 `LATCH_ELECTRON_E2E=1 LATCH_E2E_DICTATION_AUDIO=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desktop-dictation.e2e.ts`。用例在临时目录合成固定短句，经生产转写代码写入草稿，期间无需实体麦克风。
 
 ```sh
 pnpm build

@@ -1,7 +1,11 @@
 import type { ModelRef } from './types.ts'
 
+export const INTERVAL_HOURS = [1, 2, 4, 6, 12] as const
+export type ScheduleIntervalHours = (typeof INTERVAL_HOURS)[number]
+
 /** Every time reads in the Mac's own time zone; the Host follows it when it changes. */
 export type AutomationSchedule =
+  | { kind: 'interval'; hours: ScheduleIntervalHours; time: string }
   | { kind: 'daily'; time: string }
   | { kind: 'weekdays'; time: string }
   /** `day`: 0 is Sunday, as in `Date.getDay`. */

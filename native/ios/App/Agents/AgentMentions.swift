@@ -57,18 +57,22 @@ struct AgentConsultations: View {
                 }
                 if let failure = row.failure { Text(PhoneConversation.visible(failure)).font(.caption).foregroundStyle(PhoneTheme.red) }
                 if let label = row.chatAction(in: model.snapshot, entry: entry) {
-                    Button(label) {
+                    Button {
                         guard model.agentAccess == .ready, model.agentPath.first == row.source,
                               row.chatAction(in: model.snapshot, entry: entry) == label,
                               let destination = row.destination(in: model.snapshot, entry: entry) else { return }
                         consultation.visit = AgentMentionVisit(source: row.source, destination: destination)
-                    }.font(.subheadline)
+                    } label: { PhoneNavigationLabel { Text(label).font(.subheadline) } }
+                        .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
                 }
             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 14))
         }
         if let error = consultation.readError {
-            HStack { Text(error); Button("重试") { consultation.revision += 1 } }.font(.caption).foregroundStyle(PhoneTheme.muted)
+            HStack {
+                Text(error)
+                Button("重试") { consultation.revision += 1 }.buttonStyle(PhoneActionStyle(.quiet))
+            }.font(.caption).foregroundStyle(PhoneTheme.muted)
         }
     }
 }
@@ -93,7 +97,7 @@ struct AgentMentionVisitPage: View {
                 ContentUnavailableView("原会话暂不可查看", systemImage: "bubble.left")
             } else if destination.focus == .chat {
                 // Hosts with no message anchor can still open the original, currently readable conversation.
-                ConversationView(id: destination.session)
+                AgentConversationPage(sessionId: destination.session, owner: visit.source)
                     .task { if model.sessionId != destination.session { await model.openSession(destination.session) } }
             } else {
                 ScrollView {
@@ -119,7 +123,7 @@ struct AgentMentionVisitPage: View {
                         case .loading: ProgressView()
                         default:
                             Text("暂时无法读取原回合").foregroundStyle(PhoneTheme.muted)
-                            Button("重试") { revision += 1 }
+                            Button("重试") { revision += 1 }.buttonStyle(PhoneActionStyle(.secondary))
                         }
                     }.frame(maxWidth: 760, alignment: .leading).padding(16).frame(maxWidth: .infinity)
                 }
@@ -145,12 +149,14 @@ struct AgentMentionVisitPage: View {
             HStack {
                 Text("上次操作结果待确认").foregroundStyle(PhoneTheme.amber)
                 Button("重试这次操作") { Task { await model.retryControl(path: pendingPath, run: pendingPath == cancel ? context.runId : nil, whileCurrent: context.isCurrent) } }
+                    .buttonStyle(PhoneActionStyle(.quiet))
             }.font(PhoneTheme.caption).disabled(model.busy || !model.transportReady)
         }
         if let request = model.writesAwaitingConfirmation.first(where: { $0.path == path }) {
             HStack {
                 Text("上次提交结果待确认").foregroundStyle(PhoneTheme.amber)
                 Button("重试这次提交") { Task { await model.submit(request, whileCurrent: context.isCurrent) } }
+                    .buttonStyle(PhoneActionStyle(.quiet))
             }.font(PhoneTheme.caption).disabled(model.busy || !model.transportReady)
         }
     }
@@ -214,16 +220,18 @@ struct AgentMentionField<Content: View>: View {
                 HStack {
                     Label("协作发送结果未知", systemImage: "questionmark.circle")
                     Spacer()
-                    Button("重试同一请求") { submit(held) }.disabled(!available || model.busy || sending || !model.connected)
+                    Button("重试同一请求") { submit(held) }.buttonStyle(PhoneActionStyle(.quiet))
+                        .disabled(!available || model.busy || sending || !model.connected)
                 }.font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 16)
             }
             if let target, available {
                 HStack(spacing: 7) {
                     AgentFace(avatar: target.avatar, size: 22)
                     Text("发给 " + PhoneConversation.visible(target.name)).font(.subheadline.weight(.medium))
-                    Button("移除接收者", systemImage: "xmark.circle.fill") {
+                    Button {
                         text = message; self.target = nil; failure = nil; focused = true
-                    }.labelStyle(.iconOnly).foregroundStyle(PhoneTheme.muted).disabled(sending || held != nil)
+                    } label: { PhoneActionLabel("移除接收者", systemImage: "xmark.circle", iconOnly: true) }
+                        .buttonStyle(.plain).foregroundStyle(PhoneTheme.muted).disabled(sending || held != nil)
                 }.padding(.horizontal, 16)
                 if let failure { Text(failure).font(.caption).foregroundStyle(PhoneTheme.red).padding(.horizontal, 16) }
                 let body = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -275,8 +283,8 @@ struct AgentMentionField<Content: View>: View {
             HStack {
                 Text("选择协作 Agent").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
                 Spacer()
-                Button("关闭", systemImage: "xmark") { dismissed = token.range }.labelStyle(.iconOnly).font(.caption)
-                    .frame(minWidth: 40, minHeight: 36)
+                Button { dismissed = token.range } label: { PhoneActionLabel("关闭", systemImage: "xmark", iconOnly: true) }
+                    .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
             }.padding(.horizontal, 12)
             if blockingMaterial {
                 Text(materialNotice).font(.caption).foregroundStyle(PhoneTheme.amber).padding([.horizontal, .bottom], 12)

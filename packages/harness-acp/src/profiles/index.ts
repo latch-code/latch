@@ -23,6 +23,7 @@ export type {
   QuotaCommand,
   QuotaCommandOutcome,
   RetryReport,
+  SubagentCallAction,
   ToolDenial,
 } from './types.ts'
 

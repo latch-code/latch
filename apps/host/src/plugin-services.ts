@@ -365,6 +365,28 @@ export class PluginServices implements PluginServiceHost, OfferTokens {
     return { token, baseURL: `http://127.0.0.1:${slot.port}${offer.path}` }
   }
 
+  /**
+   * Connection details for one of `pluginId`'s own declared services of the running generation, for that plugin's own
+   * Host module only. `token` is included only while the service runs with `{tokenFile}` and has passed its health check.
+   */
+  connection(
+    pluginId: string,
+    serviceId: string,
+  ): { baseURL: string; port: number; state: PluginServiceState; token?: string } | undefined {
+    const gen = this.current(pluginId)
+    const service = gen?.services.find(item => item.id === serviceId)
+    if (!gen || !service) return undefined
+    const slot = this.slots.get(slotKey(pluginId, serviceId))
+    if (!slot || slot.gen !== gen || slot.port === undefined) return undefined
+    const token = slot.state === 'running' ? slot.running?.token : undefined
+    return {
+      baseURL: `http://127.0.0.1:${slot.port}`,
+      port: slot.port,
+      state: slot.state,
+      ...(token ? { token } : {}),
+    }
+  }
+
   /** The declared service IDs of the generation that runs now, for the plugin list. */
   declared(pluginId: string): string[] {
     return (this.current(pluginId)?.services ?? []).map(service => service.id)

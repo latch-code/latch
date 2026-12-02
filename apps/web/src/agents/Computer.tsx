@@ -21,9 +21,9 @@ const COPY = defineCopy(
     wakeScope:
       '从这个 Agent 的定时任务前 2 分钟起不让这台 Mac 闲置睡眠，直到这次运行结束，最长 32 分钟。已经睡眠或合上盖子的 Mac 不会被唤醒，也不改系统的唤醒计划。',
     notifications: '通知',
-    macApp: 'Mac 上的 Latch 应用',
+    macApp: '通知范围',
     notificationScope:
-      '这个 Agent 的话题和定时运行完成、失败或等你处理时，Mac 上的 Latch 应用按这里发通知；iPhone 与 iPad 尚未按 Agent 区分。',
+      '这个 Agent 的话题和定时运行完成、失败或等你处理时，已开启提醒的桌面端、浏览器和 iPhone / iPad 按这里决定是否发通知。',
     woke: (when: string) => `上次唤醒 ${when}`,
     missed: (count: number) => `错过 ${formatNumber(count)} 次`,
   },
@@ -40,9 +40,9 @@ const COPY = defineCopy(
     wakeScope:
       'Keeps this Mac from idle sleep for up to 32 minutes, from two minutes before the Agent’s scheduled run until it finishes. It cannot wake a Mac that is already asleep or has its lid closed. It leaves the system’s wake schedule unchanged.',
     notifications: 'Notifications',
-    macApp: 'Latch app on the Mac',
+    macApp: 'Notification scope',
     notificationScope:
-      'The Mac app uses these settings when this Agent’s topics or scheduled runs finish, fail or need you. Per-Agent notifications are unavailable on iPhone and iPad.',
+      'Enabled desktop, browser, iPhone and iPad notifications follow these settings when this Agent’s topics or scheduled runs finish, fail or need you.',
     woke: (when: string) => `Last wake ${when}`,
     missed: (count: number) => plural(count, { one: '{n} missed run', other: '{n} missed runs' }),
   },

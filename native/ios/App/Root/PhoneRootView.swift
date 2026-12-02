@@ -93,8 +93,11 @@ struct PhoneRootView: View {
         #endif
     }
     private func pushChanged() {
-        guard pushPhase == .active else { return }
-        Task { await push.open(model); await push.sync(model) }
+        if pushPhase == .active {
+            Task { await push.open(model); await push.sync(model) }
+        } else {
+            Task { await push.syncActivities(model) }
+        }
     }
 
 }
@@ -108,7 +111,8 @@ struct ControlPendingBar: View {
             HStack(spacing: 12) {
                 Label("上次操作结果待确认", systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                 Spacer()
-                Button("重试这次操作") { Task { await model.retryControl() } }.font(PhoneTheme.caption).disabled(model.busy || !model.transportReady)
+                Button("重试这次操作") { Task { await model.retryControl() } }
+                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.transportReady)
             }.padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
         }
     }

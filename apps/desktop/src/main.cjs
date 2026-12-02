@@ -60,6 +60,7 @@ const {
 } = require('./folders.cjs')
 const {
   createNotifications,
+  watchNotificationEvents,
   readPreferences: readNotificationPreferences,
   writePreferences: writeNotificationPreferences,
   handleNotificationRequests,
@@ -69,6 +70,7 @@ const { createEditors, readEditorChoice, writeEditorChoice } = require('./editor
 const { execFile } = require('node:child_process')
 const { packagedHostDataDir, packagedLegacyHostDataDir, packagedNode, startPackagedHost } = require('./packaged.cjs')
 const { createCliLink } = require('./cli-link.cjs')
+const dictationRequests = require('./dictation.cjs')
 const { createNetworkSink } = require('./network.cjs')
 const { createPreviewBrowser, handleBrowserRequests } = require('./browser.cjs')
 const { createAgentRunner, createBrowserProvider } = require('./browser-agent.cjs')
@@ -156,6 +158,7 @@ function trafficLights() {
 
 /** The Host start script of this checkout: the only script the desktop app starts (see lifecycle.cjs). */
 const HOST_SCRIPT = resolve(__dirname, '../../../dist/start.js')
+const DICTATION_HELPER = resolve(__dirname, '../../../dist/native/latch-dictation')
 const PACKAGED_CLI = resolve(__dirname, '../../../../bin/latch')
 const CHECK_INTERVAL_MS = 5_000
 
@@ -359,6 +362,8 @@ function trackWorkbench(window, contents, url, discardUnselected) {
 const refusedFolders = { status: 'failed', code: 'shell-refused' }
 const localPage = event => isTrustedSender(event, mainWindow?.webContents)
 const trusted = event => !workbenchView && localPage(event)
+/** @type {ReturnType<typeof dictationRequests.handleDictationRequests> | undefined} */
+let dictation
 /**
  * Which computer each window's page belongs to: `app` (this Mac, the default) or `h-<hostId>`. Navigation, frames and
  * the renderer's requests stay inside it.
@@ -367,6 +372,7 @@ const homes = new WeakMap()
 const homeOf = contents => homes.get(contents) ?? LOCAL_HOME
 /** Each page's last native click or key, which main checks before an action only a person may start. */
 const gestures = new WeakMap()
+const dictationGestures = new WeakMap()
 /** Other computers' windows by hostId; each in its own partition. */
 const remoteWindows = new Map()
 const partitionOf = hostId => `persist:latch-host-${hostId}`
@@ -382,7 +388,11 @@ function showWorkbenchView(next) {
   const window = mainWindow
   if (!window || window.isDestroyed() || workbenchView === next) return
   const previous = contentsOf(window)
-  if (previous) gestures.get(previous)?.clear()
+  if (previous) {
+    gestures.get(previous)?.clear()
+    dictation?.cancelFor(previous)
+    dictationGestures.get(previous)?.clear()
+  }
   if (workbenchView) window.contentView.removeChildView(workbenchView.view)
   workbenchView = next
   recoveryOf(previous)?.update()
@@ -674,18 +684,30 @@ app.on('web-contents-created', (_event, contents) => {
   }
   const gesture = createExternalGesture()
   gestures.set(contents, gesture)
+  const dictationGesture = dictationRequests.createDictationGesture()
+  dictationGestures.set(contents, dictationGesture)
   const covered = () => Boolean(workbenchView && contents === mainWindow?.webContents)
   contents.on('before-mouse-event', (event, input) => {
     if (covered()) event.preventDefault()
-    else gesture.mouse(input)
+    else {
+      gesture.mouse(input)
+      dictationGesture.mouse(input)
+    }
   })
   contents.on('before-input-event', (event, input) => {
     if (covered()) event.preventDefault()
-    else gesture.key(input)
+    else {
+      gesture.key(input)
+      dictationGesture.key(input)
+    }
   })
-  contents.on('blur', gesture.clear)
-  contents.on('did-start-navigation', gesture.clear)
-  contents.on('render-process-gone', gesture.clear)
+  const clear = () => {
+    gesture.clear()
+    dictationGesture.clear()
+  }
+  contents.on('blur', clear)
+  contents.on('did-start-navigation', clear)
+  contents.on('render-process-gone', clear)
   contents.setWindowOpenHandler(({ url }) => {
     const owner = ownerOf(contents)
     if (contentsOf(owner) !== contents) return { action: 'deny' }
@@ -1868,6 +1890,14 @@ async function start() {
     isAppSender(event) ? copyComputerLink() : { ok: false, status: 403, error: 'copy-link-failed', message: '无法复制链接，请重试。' },
   )
   handleFiles(proxy)
+  dictation = dictationRequests.handleDictationRequests({
+    ipcMain,
+    path: DICTATION_HELPER,
+    windowFor: event =>
+      mainWindow && !mainWindow.isDestroyed() && trusted(event) && event.senderFrame === event.sender.mainFrame ? mainWindow : undefined,
+    takeGesture: contents => dictationGestures.get(contents)?.take() === true,
+  })
+  app.once('will-quit', () => dictation?.close())
   localNetworkGuide = createLocalNetworkGuide({
     packaged: app.isPackaged && process.platform === 'darwin',
     openWindow: openGuideWindow,
@@ -1943,7 +1973,9 @@ async function start() {
         const item = new Notification({ title, body })
         item.on('click', onClick)
         item.show()
+        return { close: () => item.close?.() }
       }
+      return undefined
     },
     open: openLocalSession,
     openRemote: (hostId, sessionId) => void reach?.openComputer(hostId, sessionId),
@@ -1959,8 +1991,21 @@ async function start() {
   })
   notifications.configure(await readNotificationPreferences(app.getPath('userData')))
   handleNotificationRequests({ ipcMain, trusted, controller: notifications })
+  const notificationEvents = watchNotificationEvents({
+    openStream: signal =>
+      proxy.handle(
+        new Request('latch://app/link/api/events', {
+          method: 'GET',
+          headers: { accept: 'text/event-stream' },
+          signal,
+        }),
+        { shell: true },
+      ),
+    onSignal: () => void notifications.poll(),
+  })
   const notificationTimer = setInterval(() => void notifications.poll(), CHECK_INTERVAL_MS)
   app.on('will-quit', () => {
+    notificationEvents.close()
     clearInterval(notificationTimer)
     void notifications.close()
   })

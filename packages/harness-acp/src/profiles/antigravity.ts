@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import type { AntigravityReleasePlatform } from '../update-command.ts'
 import { antigravityOwnMcpCommand, antigravityPluginCommand } from './antigravity-extensions.ts'
 import { antigravityQuotaCommand } from './antigravity-quota.ts'
+import { readAntigravitySubagentCall } from './subagent-calls.ts'
 import type { HarnessProfile, ReleaseSource } from './types.ts'
 
 const MAX_CONFIG_BYTES = 1024 * 1024
@@ -186,6 +187,8 @@ export const antigravityProfile: HarnessProfile = {
   resumeResetsOptions: true,
   // Sending session/prompt during an active turn steers that turn and supersedes the prior session/prompt (1.5.8 docs, 1.5.17 binary).
   promptSteer: true,
+  readSubagentCall: fields => readAntigravitySubagentCall(fields),
+  reactiveSubagentWakeup: true,
   // agy sums step usage since the turn's start and clears it when session/prompt ends; TotalTokens = input + cachedRead + cachedWrite + output (1.5.8 fixture, 1.5.17 binary).
   usageScope: 'turn',
   inputExcludesCache: true,

@@ -1,12 +1,14 @@
-import type { FileDiff, Message, TaskDetail } from '@latch-code/protocol'
+import type { FileDiff, Message, PlanEntry, TaskDetail } from '@latch-code/protocol'
 import {
   appliedDiffs,
   blockedLine,
   decisionLine,
+  isChecklistRow,
   ranDespite,
   shownToolOutput,
   shownToolState,
   toolHeading,
+  turnsOf,
   type ShownToolState,
 } from './conversation.ts'
 import { DECISION_COPY } from './core/securityCopy.ts'
@@ -52,6 +54,10 @@ const COPY = defineCopy(
     interruptedLine: '_回复中断。_',
     messageUsage: (usage: string) => `_用量：${usage}_`,
     live: '## Agent（生成中）',
+    plan: '### 计划',
+    planProgress: '（进行中）',
+    planSkipped: '（已跳过）',
+    planFailed: '（失败）',
   },
   {
     queued: 'Queued',
@@ -90,6 +96,10 @@ const COPY = defineCopy(
     interruptedLine: '_Reply interrupted._',
     messageUsage: (usage: string) => `_Usage: ${usage}_`,
     live: '## Agent (generating)',
+    plan: '### Plan',
+    planProgress: ' (in progress)',
+    planSkipped: ' (skipped)',
+    planFailed: ' (failed)',
   },
 )
 
@@ -254,6 +264,24 @@ function toolBlock(message: Message): string[] {
   return out
 }
 
+function planBlock(entries: readonly PlanEntry[]): string[] {
+  if (!entries.length) return []
+  const lines = entries.map(entry => {
+    const mark = entry.status === 'completed' ? '[x]' : '[ ]'
+    const suffix =
+      entry.status === 'in_progress'
+        ? COPY.planProgress
+        : entry.status === 'skipped'
+          ? COPY.planSkipped
+          : entry.status === 'failed'
+            ? COPY.planFailed
+            : ''
+    const note = entry.note ? ` — ${inertInline(entry.note)}` : ''
+    return `- ${mark} ${inertInline(entry.content)}${suffix}${note}`
+  })
+  return [COPY.plan, '', ...lines, '']
+}
+
 /** Readable Markdown transcript; tool calls fold into `<details>` blocks. */
 export function transcriptMarkdown(detail: TaskDetail, meta: { harness?: string; exportedAt?: Date } = {}): string {
   const { summary } = detail
@@ -266,40 +294,53 @@ export function transcriptMarkdown(detail: TaskDetail, meta: { harness?: string;
     COPY.exported(dateTime((meta.exportedAt ?? new Date()).toISOString())),
   ].filter((fact): fact is string => typeof fact === 'string' && fact.length > 0)
   const out = [`# ${summary.title.trim() || COPY.untitled}`, '', ...facts.map(fact => `- ${fact}`), '']
-  for (const message of detail.messages) {
-    if (message.role === 'user') out.push(COPY.you, '', message.text, '')
-    else if (message.role === 'assistant') {
-      out.push('## Agent', '')
-      if (message.reasoning)
+  const turns = turnsOf(detail.messages)
+  const hasTurnPlan = turns.some(turn => (turn.user?.turn?.plan?.length ?? 0) > 0)
+  for (const [turnIndex, turn] of turns.entries()) {
+    if (turn.user) out.push(COPY.you, '', turn.user.text, '')
+    for (const message of turn.replies) {
+      if (message.role === 'user') out.push(COPY.you, '', message.text, '')
+      else if (message.role === 'assistant') {
+        out.push('## Agent', '')
+        if (message.reasoning)
+          out.push(
+            '<details>',
+            COPY.reasoning,
+            '',
+            inertMarkdown(message.reasoning)
+              .split('\n')
+              .map(line => `> ${line}`)
+              .join('\n'),
+            '',
+            '</details>',
+            '',
+          )
+        if (message.text) out.push(inertMarkdown(message.text), '')
+        // Say what was kept only when something was.
+        const kept = message.text.trim().length > 0
+        if (message.state === 'cancelled') out.push(kept ? COPY.stoppedPartial : COPY.stoppedLine, '')
+        else if (message.state === 'failed') out.push(kept ? COPY.interruptedPartial : COPY.interruptedLine, '')
+        if (message.usage) out.push(COPY.messageUsage(tokenText(message.usage)), '')
+      } else if (message.role === 'tool') {
+        if (!isChecklistRow(message)) out.push(...toolBlock(message))
+      } else
         out.push(
-          '<details>',
-          COPY.reasoning,
-          '',
-          inertMarkdown(message.reasoning)
+          inertMarkdown(message.text)
             .split('\n')
             .map(line => `> ${line}`)
             .join('\n'),
           '',
-          '</details>',
-          '',
         )
-      if (message.text) out.push(inertMarkdown(message.text), '')
-      // Say what was kept only when something was.
-      const kept = message.text.trim().length > 0
-      if (message.state === 'cancelled') out.push(kept ? COPY.stoppedPartial : COPY.stoppedLine, '')
-      else if (message.state === 'failed') out.push(kept ? COPY.interruptedPartial : COPY.interruptedLine, '')
-      if (message.usage) out.push(COPY.messageUsage(tokenText(message.usage)), '')
-    } else if (message.role === 'tool') out.push(...toolBlock(message))
-    else
-      out.push(
-        inertMarkdown(message.text)
-          .split('\n')
-          .map(line => `> ${line}`)
-          .join('\n'),
-        '',
-      )
+    }
+    const turnPlan = turn.user?.turn?.plan?.length
+      ? turn.user.turn.plan
+      : turnIndex === turns.length - 1 && !hasTurnPlan && detail.plan?.length
+        ? detail.plan
+        : undefined
+    if (turnPlan) out.push(...planBlock(turnPlan))
   }
   if (detail.liveText) out.push(COPY.live, '', inertMarkdown(detail.liveText), '')
+  if (!turns.length && detail.plan?.length) out.push(...planBlock(detail.plan))
   return `${out.join('\n').trimEnd()}\n`
 }
 

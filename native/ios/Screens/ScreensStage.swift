@@ -18,6 +18,7 @@ import UIKit
     /** The list's search field, for the 内容中包含 scene. */
     static var query = ""
     static var scene: String { UserDefaults.standard.string(forKey: "LatchScene") ?? "code" }
+    static var conversationFindQuery: String? { scene == "conversation-find" ? "项目" : nil }
     /** The 额度与用量 scenes: the sheet opened from 设置 on this tab. */
     static var usageTab: UsageTab?
     private static var locked = false
@@ -108,6 +109,8 @@ import UIKit
         switch name {
         case "inbox-first-rows":
             stageFirstRows(model, base: value)
+        case "inbox-attention", "inbox-attention-large", "inbox-attention-dot":
+            stageInboxAttention(model, base: value)
         case "question-reminder":
             stageQuestionReminder(model)
         case "session-team":
@@ -193,9 +196,18 @@ import UIKit
                 })
                 object["catalog"] = .object(catalog)
             }
-        case "conversation", "recovering-chat":
+        case "conversation", "dictation-listening", "dictation-draft", "dictation-running", "recovering-chat":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
-            if name == "recovering-chat" {
+            if name == "dictation-draft" {
+                model.heldDrafts.restore("先核对这次改动。", for: "ses_review", opening: model.heldDrafts.opening)
+            } else if name == "dictation-running" {
+                model.detail = patched(model.detail) { detail in
+                    detail["summary"] = patched(detail["summary"] ?? .null) { summary in
+                        summary["status"] = .string("running")
+                        summary["runId"] = .string("dictation-example")
+                    }
+                }
+            } else if name == "recovering-chat" {
                 model.draftInserts["ses_review"] = "请再看一下相关测试。"
                 model.stageReconnect()
             }
@@ -231,7 +243,7 @@ import UIKit
         case "markdown", "markdown-code", "markdown-prose", "markdown-dense", "markdown-diagram", "markdown-diagram-unsupported":
             if name == "markdown-prose" || name == "markdown-dense" { MarkdownLayoutFixture.recordIfRequested() }
             model.tab = .code; model.sessionId = "ses_review"; model.detail = markdownConversation(scene: name)
-        case "conversation-reading", "project-files":
+        case "conversation-reading", "conversation-find", "project-files":
             if name == "project-files" {
                 model.snapshot = patched(value) { root in
                     root["catalog"] = patched(value["catalog"]) { catalog in
@@ -977,13 +989,20 @@ import UIKit
     /** Live mode's notifications reach the App the way the product's do. */
     @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
+    private var forcesAccessibilitySize: Bool {
+        !PhoneLive.isOn && ["inbox-attention-large", "work-waiting-large"].contains(ScreensStage.scene)
+    }
     /** `-LatchTheme dark` or `light`; absent: the device's own. */
     private var theme: ColorScheme? {
         switch UserDefaults.standard.string(forKey: "LatchTheme") { case "dark": .dark; case "light": .light; default: nil }
     }
     var body: some Scene {
         WindowGroup {
-            PhoneRootView().environmentObject(model).tint(.blue).preferredColorScheme(theme)
+            Group {
+                if forcesAccessibilitySize { PhoneRootView().dynamicTypeSize(.accessibility1) }
+                else { PhoneRootView() }
+            }.frame(width: DictationFixture.previewWidth)
+                .environmentObject(model).tint(.blue).preferredColorScheme(theme)
                 .task {
                     // Live mode (`-LatchLive 1`) opens the store and pairs like the product; otherwise a canned scene.
                     if PhoneLive.isOn { await model.open() } else { ScreensStage.stage(model); ScreensStage.fitWindow(); await ScreensStage.showPendingActivity() }
@@ -997,6 +1016,7 @@ import UIKit
                 .onChange(of: model.sessionId) { _, session in
                     if model.staged, let session {
                         switch ScreensStage.scene {
+                        case "inbox-attention", "inbox-attention-large": ScreensStage.openInboxAttention(session, model: model)
                         case "question-reminder": ScreensStage.openWorkSession(session, model: model)
                         case "session-team": ScreensStage.openTeamExample(session, model: model)
                         default: break
@@ -1014,6 +1034,75 @@ import UIKit
 }
 
 extension ScreensStage {
+    private static func stageInboxAttention(_ model: PhoneModel, base: NativeJSON) {
+        let tasks = json("""
+        [
+          {"id":"ses_release","title":"核对发布记录","status":"interrupted","pinned":true,
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-120}}","runId":"run-release",
+           "board":{"group":"attention","reason":"unknown","settle":"run-release"},"runEnd":{"reason":"forced-stop","unknownResultCount":2}},
+          {"id":"ses_build","title":"验收新版本","status":"idle","runOutcome":"failed",
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-90}}","runId":"run-build",
+           "board":{"group":"attention","reason":"failed","settle":"run-build"}},
+          {"id":"ses_approve","title":"确认发布步骤","status":"waiting-approval",
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-150}}","board":{"group":"attention","reason":"approval"}},
+          {"id":"ses_question","title":"选择发布窗口","status":"running","pendingQuestions":1,
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-160}}","board":{"group":"attention","reason":"question"}},
+          {"id":"ses_opened","title":"检查历史版本","status":"failed",
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-180}}","runId":"run-history","board":{"group":"done","settle":"run-history"}},
+          {"id":"ses_checked","title":"复查部署记录","status":"interrupted",
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-170}}","runId":"run-deploy",
+           "board":{"group":"done","settle":"run-deploy"},"runEnd":{"reason":"forced-stop","unknownResultCount":1}},
+          {"id":"ses_notes","title":"整理版本说明","status":"idle","pinned":true,
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-240}}","board":{"group":"done"}},
+          {"id":"ses_review","title":"核对私有主题","status":"failed","agent":{"customAgentId":"\(review)"},
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-60}}","board":{"group":"attention","reason":"failed"}}
+        ]
+        """)
+        model.snapshot = patched(base) { fields in
+            fields["tasksComplete"] = .bool(true)
+            fields["tasks"] = scene == "inbox-attention-dot" ? .array(Array(tasks.array.prefix(1))) : tasks
+            fields["catalog"] = patched(base["catalog"]) { catalog in
+                catalog["workspaces"] = .array([.object(["id": .string("latch"), "name": .string("界面与自动化验收项目"), "path": .string("/work/latch")])])
+            }
+        }
+        if scene == "inbox-attention-dot" { model.tab = .settings }
+    }
+
+    static func openInboxAttention(_ id: String, model: PhoneModel) {
+        guard var summary = model.snapshot["tasks"].array.first(where: { $0["id"].string == id }),
+              let title = summary["title"].string else { return }
+        var detail: [String: NativeJSON] = [
+            "messages": .array([.object(["id": .string("inbox-prompt"), "role": .string("user"), "text": .string(title)])]),
+            "approvals": .array([]), "questions": .array([]), "queue": .array([]),
+        ]
+        let question = json(#"""
+        {"id":"inbox-window","state":"pending","prompt":"什么时候开始发布？",
+         "questions":[{"id":"window","label":"发布时间","options":[{"id":"now","label":"今天下午"},{"id":"tomorrow","label":"明天上午"}]}]}
+        """#)
+        switch id {
+        case "ses_approve":
+            detail["questions"] = .array([question])
+            detail["approvals"] = json(#"""
+            [{"id":"inbox-publish-approval","sessionId":"ses_approve","risk":"R1","toolName":"write_file",
+              "tool":{"title":"写入「发布清单.md」","kind":"edit","locations":["发布清单.md"]}}]
+            """#)
+        case "ses_question":
+            detail["questions"] = .array([question])
+        case "ses_build", "ses_opened":
+            summary = patched(summary) { $0["runEnd"] = .object(["reason": .string("process-exited")]) }
+        case "ses_release", "ses_checked":
+            let results = json(#"[{"messageId":"build","name":"构建发布包"},{"messageId":"upload","name":"上传预览包"}]"#)
+            summary = patched(summary) { fields in
+                fields["runEnd"] = patched(summary["runEnd"]) {
+                    $0["unknownResults"] = .array(id == "ses_checked" ? Array(results.array.prefix(1)) : results.array)
+                }
+            }
+        default: break
+        }
+        detail["summary"] = summary
+        model.detail = .object(detail)
+    }
+
     private static let teamLead = "ses_aaaaaaaaaaaaaaaaaaaaaa"
     private static let teamExample = "tem_aaaaaaaaaaaaaaaaaaaaaa"
     private static let teamMembers = [
@@ -1180,15 +1269,27 @@ extension ScreensStage {
             object["handoffs"] = json(#"[{"id":"hof_1","sourceSessionId":"ses_actions","targetSessionId":"ses_site","status":"started","returnScope":"summary","updatedAt":"{{-300}}"},{"id":"hof_2","sourceSessionId":"ses_review","targetSessionId":"ses_site","status":"returned","returnScope":"summary","updatedAt":"{{-200}}"}]"#)
         }
         switch name {
-        case "review-list":
+        case "review-list", "review-conversation":
             model.tab = .code; model.snapshot = withNotes; model.reviewShortcuts = ["ses_review": "复核 3 处改动", "ses_actions": "复核改动"]
+            if name == "review-conversation" {
+                model.sessionId = "ses_actions"
+                model.detail = patched(json(actionsText)) { fields in
+                    fields["summary"] = patched(fields["summary"] ?? .null) { $0["workspaceId"] = .string("latch") }
+                }
+            }
+        case "agent-review-conversation":
+            model.tab = .agents; model.snapshot = withNotes; model.agentPath = [review]
+            model.sessionId = "ses_review"; model.detail = conversation()
         case "updating":
             model.tab = .code; model.snapshot = withNotes; model.connected = false; model.offline = true
             model.hostNotice = PhoneHostNotice.parse(Data(#"{"type":"host-state","instanceId":"screens","state":"stopping","reason":"update","retryAfter":5,"at":"2026-11-12T10:00:00.000Z"}"#.utf8))
-        case "review", "review-locked":
+        case "review", "review-locked", "review-read-only":
             model.tab = .code
             model.snapshot = name == "review" ? withNotes : patched(withNotes) { object in
-                var device = object["device"]!.object; device["dataScope"] = .string("work"); object["device"] = .object(device)
+                var device = object["device"]!.object
+                if name == "review-locked" { device["dataScope"] = .string("work") }
+                else { device["scopes"] = .array([.string("view")]) }
+                object["device"] = .object(device)
             }
             reviewSelection = name == "review" ? PhoneLineSelection(side: .new, start: 13, end: 14, anchor: 13) : nil
             model.reviewTarget = PhoneReviewTarget(sessionId: "ses_review", file: "native/ios/Sources/LatchNativeCore/PhoneAgents.swift")
@@ -1393,6 +1494,7 @@ extension ScreensStage {
     private static let workHead = String(repeating: "a", count: 40)
     private static let prHead = String(repeating: "b", count: 40)
     private static let workLongFile = "native/ios/Sources/LatchNativeCore/ConversationAndWorkItemEvidence/PhoneNativeReviewCoordinates.swift"
+    private static var workAsksApproval: Bool { ["work-approval", "work-approval-waiting"].contains(scene) }
 
     fileprivate static func stageWork(_ model: PhoneModel, _ name: String) -> Bool {
         guard name.hasPrefix("work-") else { return false }
@@ -1405,7 +1507,7 @@ extension ScreensStage {
             model.snapshot = PhoneAgents.withoutPrivate(model.snapshot)
             return true
         }
-        if name == "work-list-offline" { stageDisconnected(model); return true }
+        if name == "work-list-offline" { model.withdrawDisconnectedWork(); stageDisconnected(model); return true }
         if name == "work-list" || name == "work-empty" { return true }
         model.selectWorkItem(workId)
         guard let source = PhoneWorkPost(workPostValue())?.source else { return true }
@@ -1425,9 +1527,11 @@ extension ScreensStage {
         case "work-review":
             reviewSelection = PhoneLineSelection(side: .new, start: 13, end: 14, anchor: 13)
             model.setWorkPath([.review(session: workSession, turn: workRun)])
+        case "work-review-conversation":
+            model.setWorkPath([.session(workSession)])
         case "work-offline":
-            model.connected = false
-            model.offline = true
+            model.withdrawDisconnectedWork()
+            stageDisconnected(model)
         default: break
         }
         return true
@@ -1443,19 +1547,52 @@ extension ScreensStage {
 
     static func openWorkSession(_ id: String, model: PhoneModel) {
         guard id == workSession else { return }
-        let reason = scene == "work-approval" ? "approval" : "question"
         model.sessionId = id
-        model.detail = json(#"""
-        {"summary":{"id":"ses_review","title":"调整并验证原生审阅","status":"waiting-approval","runId":"turn_1","harnessId":"codex","workspaceId":"latch","pendingQuestions":1},
+        let detail = workSessionDetail()
+        if scene == "work-review-conversation" {
+            model.detail = patched(detail) { fields in
+                fields["questions"] = .array([])
+                fields["summary"] = patched(detail["summary"]) { summary in
+                    summary["status"] = .string("idle"); summary["pendingQuestions"] = .number(0)
+                }
+            }
+        } else { model.detail = detail }
+    }
+
+    private static func workSessionDetail() -> NativeJSON {
+        let settled = scene == "work-waiting-settled"
+        let questions = workAsksApproval ? [] : [patched(json(#"""
+        {"id":"question-work","state":"pending","toolCallId":"pick","prompt":"窄屏的文件列表如何打开？",
+         "questions":[{"id":"layout","label":"窄屏文件列表","options":[{"id":"sheet","label":"用弹出列表选择"},{"id":"inline","label":"展开内嵌列表"}]}]}
+        """#)) { fields in
+            if settled { fields["state"] = .string("answered") }
+            if scene == "work-waiting-large" {
+                fields["prompt"] = .string("请决定小屏如何打开文件列表，返回审阅后要保留上次选中位置？")
+            }
+            if scene == "work-waiting-multiple" {
+                fields["questions"] = .array((fields["questions"]?.array ?? []) + [
+                    json(#"{"id":"sidebar","label":"宽屏文件栏默认状态","options":[{"id":"shown","label":"展开"},{"id":"hidden","label":"收起"}]}"#),
+                ])
+            }
+        }]
+        let approvals = workAsksApproval ? [json(#"""
+        {"id":"approval-work","sessionId":"ses_review","risk":"R1","toolName":"apply_patch","reason":"为审阅页新增文件选择器",
+         "arguments":"修改 native/ios/App/Review/ReviewView.swift",
+         "tool":{"title":"为审阅页新增文件选择器","kind":"edit","locations":["native/ios/App/Review/ReviewView.swift"]}}
+        """#)] : []
+        return patched(json(#"""
+        {"summary":{"id":"ses_review","title":"调整并验证原生审阅","status":"waiting-approval","runId":"turn_1","harnessId":"codex","workspaceId":"latch","pendingQuestions":\#(workAsksApproval || settled ? 0 : 1)},
          "sync":{"instanceId":"screens","revision":42},
          "messages":[
             {"id":"earlier","role":"user","text":"查看已有审阅页面。"},
             {"id":"earlier-reply","role":"assistant","text":"已找到文件栏。"},
             {"id":"work-input","role":"user","text":"修改分屏下的审阅布局，保留过期反馈警告。"},
             {"id":"work-reply","role":"assistant","text":"已定位文件栏占宽。接下来需要明确窄屏下的文件选择方式。"}
-         ],"questions":\#(reason == "question" ? #"[{"id":"question-work","state":"pending","toolCallId":"pick","prompt":"窄屏的文件列表如何打开？","questions":[{"id":"layout","label":"窄屏文件列表","options":[{"id":"sheet","label":"用弹出列表选择"},{"id":"inline","label":"展开内嵌列表"}]}]}]"# : "[]"),
-         "approvals":\#(reason == "approval" ? #"[{"id":"approval-work","sessionId":"ses_review","risk":"R1","toolName":"apply_patch","reason":"为审阅页新增文件选择器","arguments":"修改 native/ios/App/Review/ReviewView.swift","tool":{"kind":"edit","locations":["native/ios/App/Review/ReviewView.swift"]}}]"# : "[]"),"queue":[]}
-        """#)
+         ],"queue":[]}
+        """#)) { fields in
+            fields["questions"] = .array(questions)
+            fields["approvals"] = .array(approvals)
+        }
     }
 
     static func workRead(_ read: PhoneWorkRead) throws -> NativeJSON {
@@ -1468,6 +1605,9 @@ extension ScreensStage {
         case .item: return .object(["item": workItemValue()])
         case .posts: return .object(["posts": .array([workPostValue()]), "revision": .number(2)])
         case .post: return .object(["post": workPostValue()])
+        case let .decisionSource(id):
+            guard id == workSession else { throw NativeFailure.invalidRecord }
+            return workSessionDetail()
         case .reply:
             return .object(["turn": workTurn(), "messageId": .string("work-reply"), "text": .string("""
                 已定位文件栏占宽。窄屏应先保留差异的阅读空间，让文件从列表里挑选。
@@ -1501,7 +1641,7 @@ extension ScreensStage {
             var catalog = object["catalog"]!.object, features = catalog["features"]!.object
             for key in ["workItems", "workItemTurns", "workItemCreateReceipt", "changes", "reviewNotes", "gitDelivery"] { features[key] = .bool(true) }
             catalog["features"] = .object(features); object["catalog"] = .object(catalog)
-            if scene == "work-waiting" {
+            if ["work-waiting", "work-waiting-large"].contains(scene) {
                 object["agentChats"] = patched(object["agentChats"]!) { chats in
                     chats[daily] = .object(["state": .string("ready"), "sessionId": .string("ses_daily")])
                 }
@@ -1531,12 +1671,13 @@ extension ScreensStage {
                 return patched(task) { fields in
                     fields["itemId"] = .string(workId)
                     fields["title"] = .string("调整并验证原生审阅")
-                    fields["status"] = .string(scene == "work-review" ? "idle" : "waiting-approval")
+                    let reviewing = ["work-review", "work-review-conversation"].contains(scene)
+                    fields["status"] = .string(reviewing ? "idle" : "waiting-approval")
                     fields["runId"] = .string(workRun)
-                    fields["pendingQuestions"] = .number(1)
+                    fields["pendingQuestions"] = .number(reviewing || workAsksApproval ? 0 : 1)
                 }
             })
-            if scene == "work-read-only" {
+            if ["work-read-only", "work-waiting-read-only"].contains(scene) {
                 var device = object["device"]!.object; device["scopes"] = .array([.string("view")]); device["dataScope"] = .string("work")
                 object["device"] = .object(device)
             }
@@ -1544,8 +1685,8 @@ extension ScreensStage {
     }
 
     private static func workItemValue() -> NativeJSON {
-        let group = switch scene { case "work-running": "running"; case "work-evidence", "work-pr", "work-commit", "work-review": "deliver"; default: "attention" }
-        let reason = switch scene { case "work-approval": "approval"; case "work-failed": "failed"; case "work-unknown": "unknown"; default: "question" }
+        let group = switch scene { case "work-running": "running"; case "work-evidence", "work-pr", "work-commit", "work-review", "work-review-conversation": "deliver"; default: "attention" }
+        let reason = switch scene { case "work-failed": "failed"; case "work-unknown": "unknown"; default: workAsksApproval ? "approval" : "question" }
         let board = group == "attention" ? json(#"{"group":"attention","reason":"\#(reason)","postId":"\#(workPost)"}"#) : .object(["group": .string(group)])
         return patched(json(#"""
         {"id":"\#(workId)","title":"让 iPad 分屏里的改动更好读","projectId":"latch","sessionIds":["\#(workSession)"],
@@ -1567,7 +1708,7 @@ extension ScreensStage {
     }
 
     private static func workPostValue() -> NativeJSON {
-        let approval = scene == "work-approval"
+        let approval = workAsksApproval
         return patched(json(#"""
         {"id":"\#(workPost)","at":"{{-150}}","text":"修改分屏下的审阅布局，保留过期反馈警告。",
          "delivery":{"sessionId":"\#(workSession)","state":"sent"},

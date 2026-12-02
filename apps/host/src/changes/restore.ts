@@ -120,19 +120,19 @@ export async function writeInto(root: FileRoot, path: string, source: Source, mo
   await syncDirectory(chain.directory).catch(() => {})
 }
 
-/** Removes the regular file at `path` when `check` accepts it, read through its own handle. Missing counts as removed. */
+/** Removes the regular file at `path` when `check` accepts it, read through its own handle. False means it was already missing. */
 export async function removeFrom(
   root: FileRoot,
   path: string,
   guard: ProtectedIndex,
   check: (handle: FileHandle, info: BigIntStats) => Promise<boolean>,
-): Promise<void> {
+): Promise<boolean> {
   const { parts, name } = split(path, root.id)
   const chain = await walkDown(root, parts, guard, false)
-  if (!chain) return
+  if (!chain) return false
   const target = join(chain.directory, name)
   const before = await lstat(target, { bigint: true }).catch(() => undefined)
-  if (!before) return
+  if (!before) return false
   if (!before.isFile() || guard.has(target, before) || (await guard.paths.contains(target))) throw refused()
   const handle = await open(target, constants.O_RDONLY | NOFOLLOW | constants.O_NONBLOCK).catch(() => {
     throw refused()
@@ -145,8 +145,9 @@ export async function removeFrom(
   }
   await unchanged(root, chain, target)
   const now = await lstat(target, { bigint: true }).catch(() => undefined)
-  if (!now) return
+  if (!now) return false
   if (!same(now, before)) throw refused()
   await unlink(target)
   await syncDirectory(chain.directory).catch(() => {})
+  return true
 }

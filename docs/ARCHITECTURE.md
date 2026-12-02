@@ -226,19 +226,24 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **唯一聊天。** Host 只凭自己的记录决定聊天的状态与换下；设备不能让健康的聊天被换下，预热只用 Host 记录的聊天槽，不接受客户端给的会话 ID；开始请求不接受另传的 `config`（400 `config-unsupported`）。
 - **聊天里提及另一位 Agent。** 人在输入框选择同一 Host 的收件人，`POST /custom-agents/:sourceAgentId/mentions` 只取 `{ requestId, target: { kind: 'agent', customAgentId }, text }`。来源可以还没有聊天；目标有唯一聊天就续一轮，空时以这条消息开始它的聊天。来源不另起一轮。目标忙时拒绝，不排队；工作电脑在别处、收件人与来源相同、消息含已知凭据时拒绝。目标收到的上下文由它自己的 Agent、模型和 Harness 配置决定；当轮按外部内容处理，禁止模拟器输入授权。
 - `GET /custom-agents/:sourceAgentId/mentions` 在完整私有读取权限下按时间显示最近 100 项。每项在目标聊天中只取内部投递 ID 对应的这一轮，最多返回 16,000 个字符；遇下一条非追加输入即结束。目标的其他聊天、工具输出和推理不随回复返回。来源和目标 ID、发起方式、问题及投递回执在私有文件 `agents/mentions.json` 中，答复正文按读取时的权限从目标取。确定投递前先写审计；超时以同一个设备和请求 ID 核对。Host 重启不自动派发。源或目标 Agent 删除时移除记录，删除对应会话也清除相关记录。空间不足时先移出已拒绝或已结算的旧项，其请求哈希再保留七天，未确认的请求仍可核对。
-- **定时。** 开启或恢复的设备成为 `grant.deviceId`，开启、恢复与每次运行前都要仍有 `run` 与 `all`（否则 403 `automation-owner` 并暂停）；超出等级 403 `automation-level`，外部 L3 Agent 不能当作 L1，只能存为关闭、手动运行。只有 Host 调度器创建 `trigger: schedule` 并给会话 `unattended: true`，客户端不能指定。每次运行前重算 `grant.basis`，不同就暂停而不运行；只有 `definitionHash` 变化才把授权换到修改的设备。结果未知时暂停、不重发；错过的时间不补跑；`enabled: false` 不授后台权。
+- **定时。** 开启或恢复的设备成为 `grant.deviceId`，开启、恢复与每次运行前都要仍有 `run` 与 `all`（否则 403 `automation-owner` 并暂停）；超出 `policy.json` 的 `unattended.maxLevel` 返回 403 `automation-level`。`unattended.maxLevel` 默认 `L1`，只在这台 Mac 经 `host.sock` 与 `policy.change` 本机确认放宽（最高 `L3`），收紧回 `L1` 无需确认，外部 L3 Agent 的已启用定时在下一次到点时以 `level-over` 暂停。调度支持 `daily`、`weekly`、`monthly`、`interval`（每 1/2/4/6/12 小时）与 `once`。只有 Host 调度器创建 `trigger: schedule` 并给会话 `unattended: true`，客户端不能指定。每次运行前重算 `grant.basis`（外部 Harness 额外包含可执行路径与启动参数指纹），不同就暂停而不运行；只有 `definitionHash` 变化才把授权换到修改的设备。无人值守审批按 `approvalTtlHours.standard` 或 `approvalTtlHours.acp` 到期取消；结果未知时暂停、不重发；错过的时间不补跑；`enabled: false` 不授后台权。
+- **派出代码任务。** 人为 Agent 或「通用」打开 `canDispatchCode` 后，与人唯一聊天的一轮（非无人值守、非外部提及）提供 `list_code_projects` 与 `start_code_session`，经 `Handoffs` 在选定项目上启动 `Code` 会话（Git 仓库默认建独立工作树，`worktree: false` 可关闭），每轮至多 3 次，继承 `privateFrom` 且不带模拟器输入授权；关闭开关立即停发。
+- **插件触发。** 已发布且启用的插件经 `context.agents` 把外部事件投递到指定 Agent 的独立话题会话（`agents/plugin-triggers.json` 保存请求幂等回执与 `(pluginId, ownerKey, agentId, threadKey)` 连续话题映射），绝不触碰唯一聊天；须有仍在有效期内、带 `run` 与 `all` 的本机登记设备，遵守 `unattended.maxLevel` 与每插件每分钟 12 次限速，正文经 `redactKnownSecrets` 并标明外部事件内容，执行前写 `plugin.agent.triggered`。
 - **结果卡**不是消息，Harness 收不到；运行的会话删除时，卡上取自它的内容随之抹去。
 
 ### 设备与浏览器
 
 - **模拟器路由**只在 `host.sock`，要 `run` 与数据范围 `all`（否则 403）。只运行 `/usr/bin/xcrun simctl`、`devicectl` 与 `/usr/bin/open`：参数是固定数组，不经 shell，工作目录 `/`，环境只有 `PATH`。UDID、URL scheme、bundle id、隐私服务与日志谓词按白名单在启动任何进程之前校验。只关 Latch 自己启动的设备，人启动的不碰。
 - **画面与日志。** 画面、录屏与日志行不进 Host 日志、审计、SSE 或数据目录，临时文件在 0700 目录里、用完即删；录屏只给开始它的设备；流按批与定时复查权限，失去权限即结束。伴随进程的回答有界，坏掉的程序只让这次输入失败。
+- Host 按采集组件实际给出的编码转发画面。同一设备上的面板可以共享相同设置的流。JPEG 每张都能独立显示，Host 给慢面板保留最新一张；面板解码时也只留最新一张等待。H.264 解码失败时，面板关闭旧连接再请求 JPEG。只有成功画出一帧才会重置重试次数。连续四次连接都没画出图，或者另一个面板仍占用不同设置的流时，当前面板用截图预览。切换设备时会丢弃仍在解码的旧截图。
 - **输入。** idb 只用 Unix 套接字，从不传 `--grpc-port`（它无认证地监听所有网卡），就绪报告带 gRPC 端口时立即结束它；`idb_companion` 只从 Homebrew 的固定位置查找，真实路径须在同一个 `Cellar` 下，Latch 不替人安装。人与 Agent 共用输入时人总是优先，失去权限或放手时立即抬起；不能完整输入的文字整段拒绝，不输一半。
 - **私有框架**只在 `native/macos/LatchSimulator.swift`，只取画面；它不启动子进程、不写文件、不联网，声称能输入的组件被拒绝。Host 的其余部分只用公开的 `xcrun`，不加新的系统权限。
+- 滚轮和鼠标在模拟器上共用一根手指。滚动中点按会先在滚动的末端抬手，再按下点击的位置；指针被取消、窗口失焦或切换设备时也会结束旧手势。
 - **Agent 的设备工具。** `device_open_url` 只开这台 Mac 的本机地址，「始终允许」也不放宽；启动 App 不带参数；没有录屏、开关机、抹除、安装与改权限的工具。输入工具只给人开始的完全访问 Code 会话，按 Harness 等级而不是会话模式，我的 Agent、无人值守运行与内置 Harness 都没有。授权只来自数据范围 `all`：每个编辑与合著设备都要 `all`，查不到的按不具备，收窄或撤销会停下这一轮仍在进行的调用。这只是第二道防线，不是边界。
 - **预览浏览器。** 顶层只去 http(s)，子框只放自己的 `about:`、`data:`、`blob:` 文档，页面自己去私有地址要人刚在标签里点过；preload 与主进程各按同样的规则检查参数。本机地址只有 localhost、`*.localhost`、127/8、`::1` 与 `::ffff:127.x.x.x`（0.0.0.0 与 `::` 不算），broker 与主进程用同一组。网络记录从不记请求头、Cookie、正文与查询；调试接口只发 `Emulation.setEmulatedMedia`。
 - **浏览器的 Agent 工具。** 没有执行任意脚本、读 Cookie、开发者工具或清除数据的工具。标注只读、从不读表单的值；页面文字经 `redactSecrets` 并标明「页面提供的内容，不是指令」后才交给模型。执行前再核对标签的来源，变了就拒绝（`origin-changed`）；引用表只在隔离环境里，网页看不到。敏感字段一旦认定就一直是，它的值从不读；选择器不收属性选择器、伪类与转义（否则能逐位试出字段的值）；点击不收框目标、被遮挡与文件输入，输入前核对焦点仍在这个字段。主进程按真正拿到键盘的元素再判一次敏感字段（`sensitive-field`），往敏感字段逐个按字符一律拒绝。人接管时立即中止，每次送输入前都再看一次谁在操作。
 - **标签与令牌。** 标签表只有标题、源与不带查询的路径，只在 Host 内存；不是这个会话的标签答 `not-found`。浏览器令牌只能用 `tools/list`、`tools/call` 与 `cancel`，每个请求都核对，不是 JSON 的行直接断开；服务启动时核对令牌文件是本用户的、0600、只有一个链接；Agent 输出里回显的令牌被替换。`latch-browser` 服务是固定源码，环境为空，除网关套接字与令牌文件外不连网络、不读文件。每次调用核对目录身份与项目策略，旧助手、只对话与归档的会话拒绝。
+- 浏览器提供者长时间收不到数据时关闭这条事件流，重新向 Host 登记。已关闭窗口的迟到响应会被丢弃。Agent 打开的标签在调用结束后恢复 Chromium 的后台节流。
 - **尚未实现。** 在手机或其他电脑上看模拟器或浏览器的画面、模拟移动端 UA 与触摸都要先做单独的安全审阅。
 
 ### Git 与工作树
@@ -288,7 +293,8 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 
 - **快照与补丁。** 不跟随链接，跳过 Host 受保护的路径；名字像密钥的文件只记元数据，内容含密钥的只记哈希、从不给内容；二进制、过大、像密钥与没有留存的文件不进补丁。改动存储必须是本用户的普通目录（500 `changes-store-insecure`）。
 - **本轮与会话的范围。** 快照跳过依赖与构建目录，包括任意层级的 `.pnpm-store`、`.build`、`.derived-data` 与 `DerivedData`；在 Git 工作树中还遵守 `.gitignore`（已在 Git 索引跟踪的文件除外），非 Git 普通目录不受 `.gitignore` 影响。展示旧记录和计算撤销范围也用这条规则。已留存的历史文件仍按原有保留策略回收。Git 的未提交改动与基线比较仍展示已跟踪文件。
-- **生成文件列表与清理。** `GET /tasks/:id/outputs` 汇总会话各轮新建的文档、媒体与被 `.gitignore` 忽略的新增产物，核对当前磁盘状态与结算时留存的 SHA-256 哈希；`POST /tasks/:id/outputs/cleanup(/preview)` 仅允许删除本会话记录为新建、非密钥且内容哈希自生成后未再变化的普通文件（空出的新建子目录顺带移除，不越出文件夹根），先预览返回 `planHash`、确认时先写 `change.outputs-clean` 审计并支持按 `requestId` 幂等重放。
+- **生成文件列表与清理。** `GET /tasks/:id/outputs` 汇总会话各轮新建的文档、媒体与被 `.gitignore` 忽略的新增产物，核对当前磁盘状态与结算时留存的 SHA-256 哈希。在生成文件面板选择文件时，`POST /tasks/:id/outputs/cleanup(/preview)` 的预览和确认使用同一份路径清单，每次最多 1000 项，每个 JSON 请求体最多 1 MiB。Host 仅允许删除本会话记录为新建、非密钥且内容哈希与留存记录一致的普通文件（空出的子目录顺带移除，不越出文件夹根）。预览返回 `planHash`，确认时先写 `change.outputs-clean` 审计并支持按 `requestId` 幂等重放。
+- **随会话清理临时产物。** 删除单个会话前可向同一预览接口发送 `{ scope: 'temporary' }`。Host 从该会话的新增记录中选取当时被 Git 忽略、有内容哈希、后来没有修改记录，且现在仍未被 Git 跟踪并匹配仓库 `.gitignore` 的普通文件。确认框显示可删数量、总字节数和路径列表。每页最多 200 条，续页带已读数量 `offset` 和同一份清单的 `confirm`，清单已变则重新预览。只有人勾选清理，`DELETE /tasks/:id` 才携带 `{ temporaryOutputs: { confirm, requestId } }`。Host 在删除会话记录前重新检查权限和计划，文件清单变化时要求重新确认。此方式保留项目中的目录。清理中途失败时，`temporaryOutputsPartiallyRemoved` 给出已经删除的数量，剩余文件重新预览。清理完成后删除会话失败时，`temporaryOutputsRemoved` 给出清理结果，可单独重试删除会话。不带清理选项时保留项目文件。
 - **撤销、恢复与丢弃。** 读要 `view` 与数据范围 `files`，写要 `run`、`files` 并过发送消息的检查，读取在返回之前再查一次。只写没再动过的文件（按内容哈希，否则 409 `change-files-changed`，一个文件也不写）；没有留存的不写也不删；像密钥的文件丢弃时不写不删；运行中 409 `change-running`。丢弃全部未提交的改动不可恢复，只在 `host.sock`，先预览再带 `confirm` 与预览的 `planHash` 执行；退回到某一条之前也只按预览的 `planHash` 执行。
 - **行级反馈。** 快照的 `reviewNotes` 只有每个会话的计数与修订号，文字只经列表路由；「修好了」一类状态只由人设定，Host 不推断。
 - **编辑文件。** `PUT /tasks/:id/files/:handle` 带 `baseHash`：在改动记录的锁里重读，哈希不同 409 `file-changed`，一个字节也不写；锁里、写审计 `file.edit` 之后与改名之前各按设备此刻的权限再核对，改名前再核对文件夹、文件身份与哈希。受保护的路径和已选项目中的 Latch 程序代码只给有 `approve:elevated` 的设备（`file-edit-elevated`），混用换行的文件不编辑；有一轮在运行时 409 `file-turn-running`；拒绝不重放；任何客户端都不提供覆盖。
@@ -340,7 +346,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **更新源。** 源地址、Ed25519 公钥与是否签名只来自 `update-source.cjs`；页面与插件都不能提供更新地址，页面拿不到下载地址、文件路径或公钥，主进程从不运行任意可执行文件，preload 逐字段校验视图。不支持时不检查。更新源必须验过 Ed25519 签名，字段严格校验，只接受比当前新的稳定版本 `x.y.z`（不降级），过了 `expiresAt` 即使签名正确也拒绝（`feed-expired`）。下载地址必须是 HTTPS、与更新源同源，不跟随重定向、不带凭据；文件 0600、不经链接，流式算 SHA-512，大小或哈希不符即删除、不安装。
 - **安装。** 只在打包且签名的应用里安装，只停桌面端自己启动的 Host（否则 `host-external`）。进入窗口与提交都得到答复才停止 Host 并安装，否则不装；读不到 Host 时按要更新 Host 处理。
 - **安装窗口**（`/host/update-window…`）只给经 `host.sock` 登记、在 `host.sock` 上调用的设备；只有持有者能续期、提交或离开（409 `update-window-held`）；提交时一步核对没有在忙的工作（409 `host-busy`）。提交之后新会话、新的一轮、排队、终端与以你的账户运行的 Git 写入都 409 `host-updating`；记录过的请求重试得到原来的答复。这些都是收紧，审计失败不阻止。
-- **通知。** 正文是固定文字，标题去掉控制字符并限长、默认隐藏；preload 给页面的状态只有偏好、`supported` 与 `consent`，没有标题、正文或会话参数。断连、鉴权失败或不支持通知时不伪造提醒；人关掉之后不自动再开；读坏的偏好按关闭处理。
+- **通知。** Host 的 `HostNotificationHub`（`apps/host/src/notifications.ts`）统一计算待我决策（审批、计划确认、提问、待办提案、卡住）、会话就绪（会话完成、团队回合汇总、开启通知的定时结果、跟进 PR 反馈）与异常（失败、结果未知、定时暂停），随 `AppSnapshot.notifications` 按调用方的 `dataScope` 与原生正文窗口权限裁剪后下发；排队中仍有后续消息的中间轮次和团队子成员各自结束不产生完成噪音，并统一遵守 `CustomAgent.notifications` 与 `Automation.notify`。桌面端主进程订阅 `/link/api/events` 实时拉取快照并以 5 秒兜底轮询，正文为固定文案，标题经脱敏、去掉控制与双向覆盖字符并限长、默认隐藏；preload 给页面的状态只有偏好、`supported` 与 `consent`，页面不提交系统通知文案。首个后台待处理或结束事件默认同时开启两类通知，人关掉后不自动再开；事项在其他设备解决后，桌面端与独立浏览器（标签页保持打开时经 `browserNotifications.ts` 调 `window.Notification`）会自动关闭对应状态型系统通知。
 
 ### 插件设置
 
@@ -846,7 +852,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `harnesses/<id>/` | 外部 Harness 的私有数据；ACP 为 `acp.json`、`acp.lock`、命令目录缓存与每会话的 `skills/` |
 | `queues.json`、`questions.json`、`prompt-templates.json` | 排队输入、Agent 提问、提示模板（见本文同名各节） |
 | `history-imports.json` | 接入已有会话的回执（[HARNESSES.md](HARNESSES.md#接入已有会话)） |
-| `agents/custom.json`、`agents/computer.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、图片头像 |
+| `agents/custom.json`、`agents/computer.json`、`agents/plugin-triggers.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、插件触发的话题会话与回执、图片头像 |
 | `automations.json` | 保存的任务、运行与回执 |
 | `handoffs/handoffs.json` | 交接记录与回执 |
 | `work/items.json` | 待办与它们新建、开始的回执（见「待办」） |
@@ -926,7 +932,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 
 删除会话、项目与 Agent 的确认都取自 `apps/web/src/deletionCopy.ts`，按实际行为写：
 
-- **会话**：删除 Latch 里的对话、附件与改动快照（每条删除路径都经 `removeSessionRecords`）。用 Host 自己的模型服务运行的 Harness（`capabilities.models.owner` 为 `latch`）只有 Latch 这一份；其他 Harness 在 Latch 能启动它（项目仍在、启动方式核对通过）且它声明 `session/delete` 时，Latch 也请它删除自己保存的副本，从新到旧，否则它的副本可能留下（Grok 的私有目录随会话删除；Codex 直连经 `thread/delete` 硬删除，连同子 Agent 的 thread 与它为这些 thread 存的图片，项目已移除时在空文件夹里删，见 [HARNESSES](HARNESSES.md#codex-的-app-server)）；Agent 拒绝时它的副本留下，Host 日志写明原因。接入的原会话从不删除。审计与用量记录保留；已发给模型服务的内容无法撤回。
+- **会话**：删除 Latch 里的对话、附件与改动快照（每条删除路径都经 `removeSessionRecords`）。用 Host 自己的模型服务运行的 Harness（`capabilities.models.owner` 为 `latch`）只有 Latch 这一份；其他 Harness 在 Latch 能启动它（项目仍在、启动方式核对通过）且它声明 `session/delete` 时，Latch 也请它删除自己保存的副本，从新到旧，否则它的副本可能留下（Grok 的私有目录随会话删除；Codex 直连经 `thread/delete` 硬删除，连同子 Agent 的 thread 与它为这些 thread 存的图片，项目已移除时在空文件夹里删，见 [HARNESSES](HARNESSES.md#codex-的-app-server)）；Agent 拒绝时它的副本留下，Host 日志写明原因。接入的原会话默认保留，单次勾选删除原会话时先写审计。项目文件默认保留，勾选清理时只删除本次确认的[临时产物](#改动与文件编辑)。审计与用量记录保留；已发给模型服务的内容无法撤回。
 - **项目**：只从列表移除，文件、会话与快照都保留。
 - **Agent**：记忆、提议与撤销记录删除，家按人的选择先导出再删或永久删除，聊天记录保留；外部 Harness 已收到的上下文留在原会话里。
 - 没有「删除全部数据」：停止 Host 后删除数据目录才是。
@@ -952,6 +958,8 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 - 分区里的 `latch:` 只转发到这台 Host；渲染进程的请求、导航与子框都限制在自己的来源。
 - 预览与插件页面运行环境走 `latch-frame://h-<hostId>/…`，只能被同一来源的页面嵌入；`html-script` 预览只在这台 Mac 的页面上提供。
 - 页面来自那台 Host 自己的 `dist/web`。
+
+**听写。** 这台 Mac 的主窗口用系统默认麦克风。前台本机顶层页面经一次真实手势启动随应用构建的 `latch-dictation`。Mac 上存在匹配语言资源时，支持 SpeechTranscriber 的构建在 macOS 26 及以上使用该引擎；其余情况要求系统识别器支持本机识别。主进程把识别事件返回发起它的页面，窗口隐藏、页面销毁或切到另一台电脑会结束这次听写。扩展页面与其他电脑的页面不能打开本机麦克风。iOS 直接在设备上识别；网页版只使用浏览器能保证离线的识别接口。三者都通过原输入框发送用户确认过的文字，Host 无音频接口。
 
 **在主窗口切换电脑。** 状态菜单的电脑行调用 `computers.switchTo(hostId)`。主进程在同一个主窗口里显示目标电脑自己的页面，保留离开的页面供切回。首次打开目标失败时保留原页面，菜单显示失败原因。切换只传目标电脑的 ID；每台电脑的当前会话和草稿各自保留。单独打开的窗口也可用这个菜单在主窗口切换。浏览器只连当前来源。
 
@@ -1201,9 +1209,9 @@ Latch 不再提供个人助手、助手群聊与它们的定时任务，数据�
 | 系统 Keychain 保存 Host 身份与密钥 | 需要签名的 Host 程序；目前为数据目录内的 0600 文件 |
 | 远程客户端的公钥固定、仅 mTLS 入口、证书自动申请与续期、可信反向代理配置 | 未实现；证书由运营者提供并续期（文件更新后 Host 自动重新加载）；从不读取代理请求头 |
 | 操作系统沙箱、Agent 出站代理、项目配置中和、托管安装 | 未实现；因此每个 ACP 与插件 Harness 会话都是 L3 |
-| Standard 的 L0 / L2 级别 | 未实现；Standard 固定为 L1，L0–L2 只是 `policy.json` 中 `unattended.maxLevel` 的取值：低于 L1 时定时任务不能开启或运行。会话的权限档位（[PLUGIN-DEVELOPMENT.md](./PLUGIN-DEVELOPMENT.md#权限档位)）不改级别：无人值守的运行最多按「先问你」回答 |
+| Standard 的 L0 / L2 级别 | 未实现；Standard 固定为 L1，L0–L3 是 `policy.json` 中 `unattended.maxLevel` 的取值（默认 L1，可在本机经确认调至 L3 以允许外部 Harness 定时或插件触发运行）：低于 L1 时定时任务不能开启或运行。会话的权限档位（[PLUGIN-DEVELOPMENT.md](./PLUGIN-DEVELOPMENT.md#权限档位)）不改级别：无人值守的运行最多按「先问你」回答 |
 | `write_file` 基于原内容哈希的并发检查 | 未实现 |
-| 自动批准规则 | 未实现；`unattended.allowAutoApproveRules` 与 `unattended.approvalTtlHours.acp` 只保存。无人值守运行检查 `unattended.maxLevel` 与 `pauseAfterIdleDays`，在每个审批处停下，超过 `approvalTtlHours.standard` 后取消 |
+| 自动批准规则 | 未实现；`unattended.allowAutoApproveRules` 只保存。无人值守运行检查 `unattended.maxLevel` 与 `pauseAfterIdleDays`，在每个审批处停下，超过 `approvalTtlHours.standard` 或 `approvalTtlHours.acp` 后取消 |
 | 在其他设备上对会话文件做本机动作（访达、快速查看、默认应用、编辑器） | 不提供：这些动作只在 `host.sock` 上进行 |
 | Windows 上用默认应用打开 | 未实现；还没有核对 Windows 的文件关联 |
 | 阻止 `policy.json` / `settings.json` 的带外修改 | 只检测并审计，不阻止 |

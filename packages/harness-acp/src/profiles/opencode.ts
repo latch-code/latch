@@ -4,6 +4,7 @@ import { bareVersion } from '../version-line.ts'
 import { prefixedModels } from './gateway-model.ts'
 import type { HarnessProfile, ProjectedChild, ReleaseSource } from './types.ts'
 import { routeContextTokens } from './route-window.ts'
+import { readOpenCodeSubagentCall } from './subagent-calls.ts'
 
 /**
  * Every tool asks except reading, which skips `.env` files. Subagents: 1.x's ACP drops a subagent's requests unanswered,
@@ -275,6 +276,7 @@ export const opencodeAcpProfile: HarnessProfile = {
     configId === 'model' && reported.startsWith(`${asked}/`) && !reported.slice(asked.length + 1).includes('/'),
   readProjectedChild: projectedChild,
   readChildEnd: childEnd,
+  readSubagentCall: fields => readOpenCodeSubagentCall(fields),
 }
 
 /** `opencode --version` prints `opencode v2.2.6`; a bare version is read as well. Anything else is no answer. */

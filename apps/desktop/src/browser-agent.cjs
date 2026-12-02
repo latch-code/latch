@@ -398,6 +398,25 @@ function agentWorld(scope, epoch, limits, task) {
     if (localName(element) !== 'textarea') walk(element)
     return clean(text, limit)
   }
+  // A read or find can name many controls. Index `for` once per document in this observation and keep its order.
+  const labelsByDocument = new Map()
+  const explicitLabels = (doc, id) => {
+    // `target` names a single element and can stop at the first usable label.
+    if (task.kind === 'target') return querySelectorAll(doc, 'label')
+    let labels = labelsByDocument.get(doc)
+    if (!labels) {
+      labels = new Map()
+      for (const label of querySelectorAll(doc, 'label')) {
+        const target = getAttribute(label, 'for')
+        if (!target) continue
+        const group = labels.get(target)
+        if (group) group.push(label)
+        else labels.set(target, [label])
+      }
+      labelsByDocument.set(doc, labels)
+    }
+    return labels.get(id) ?? []
+  }
   const labelOf = element => {
     const doc = ownerOf(element)
     const aria = getAttribute(element, 'aria-label')
@@ -415,7 +434,7 @@ function agentWorld(scope, epoch, limits, task) {
     }
     const id = getAttribute(element, 'id')
     if (id) {
-      for (const label of querySelectorAll(doc, 'label'))
+      for (const label of explicitLabels(doc, id))
         if (getAttribute(label, 'for') === id) {
           const text = ownText(label, limits.name)
           if (text) return text
@@ -837,6 +856,10 @@ class AgentFailure extends Error {
   }
 }
 
+function restoreBackgroundThrottling(target) {
+  if (target && !target.contents.isDestroyed()) target.contents.setBackgroundThrottling(true)
+}
+
 /**
  * Carries out the Host's calls on the preview tabs.
  * @param {object} options
@@ -1033,15 +1056,20 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       const created = access.tab(opened.tabId)
       if (!created) throw new AgentFailure('unavailable')
       if (!target) return { text: `已打开空白标签 ${created.id}。`, tab: state(created) }
-      return acting(created, ACTIVITY_COPY.opening, async () => {
-        prepare(created)
-        access.load(created, target)
-        // The page places the Agent's tab once it is no longer blank.
-        await inSight(created, call.sessionId)
-        await waitForLoad(created, signal, call.deadline - 2_500)
-        const facts = state(created)
-        return { text: `已在 ${created.id} 打开 ${facts.url}：${JSON.stringify(facts.title)}`, tab: facts, dispatched: true }
-      })
+      try {
+        return await acting(created, ACTIVITY_COPY.opening, async () => {
+          prepare(created)
+          access.load(created, target)
+          // The page places the Agent's tab once it is no longer blank.
+          await inSight(created, call.sessionId)
+          await waitForLoad(created, signal, call.deadline - 2_500)
+          const facts = state(created)
+          return { text: `已在 ${created.id} 打开 ${facts.url}：${JSON.stringify(facts.title)}`, tab: facts, dispatched: true }
+        })
+      } finally {
+        // The requested tab ID is absent on an open, so the caller's cleanup cannot find this tab.
+        restoreBackgroundThrottling(created)
+      }
     },
     async browser_navigate(call, signal) {
       const target = tabFor(call)
@@ -1328,8 +1356,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       } finally {
         running.delete(call.callId)
         // A tab out of sight goes back to sleeping between calls.
-        const touched = typeof call.args.tabId === 'string' ? access.tab(call.args.tabId) : undefined
-        if (touched && !touched.contents.isDestroyed()) touched.contents.setBackgroundThrottling(true)
+        if (typeof call.args.tabId === 'string') restoreBackgroundThrottling(access.tab(call.args.tabId))
       }
     },
     /** The Host stopped a call: waits end, loads stop; the call then settles and says whether it reached the page. */
@@ -1404,9 +1431,9 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
   let reportTimer
   let lastReport = 0
 
-  async function register() {
+  async function register(signal) {
     const grant = await request('POST', '/link/api/browser-provider/nonce', {})
-    if (grant.status !== 200 || typeof grant.json?.nonce !== 'string') return undefined
+    if (signal.aborted || grant.status !== 200 || typeof grant.json?.nonce !== 'string') return undefined
     const body = { nonce: grant.json.nonce, purpose: 'browser-provider' }
     const answer = await request('POST', '/link/api/browser-provider/register', { ...body, signature: sign(body) })
     return answer.status === 201 && typeof answer.json?.providerId === 'string' ? answer.json.providerId : undefined
@@ -1450,19 +1477,21 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
   }
 
   /** Reads one stream until it ends. */
-  async function read(response, controller) {
+  async function read(response, signal) {
     const reader = response.body.getReader()
-    controller.signal.addEventListener('abort', () => void reader.cancel().catch(() => {}), { once: true })
+    const cancel = () => void reader.cancel().catch(() => {})
+    signal.addEventListener('abort', cancel, { once: true })
     const decoder = new TextDecoder()
     let buffer = ''
     let heard = Date.now()
     const watchdog = setInterval(() => {
-      if (Date.now() - heard > 45_000) controller.abort()
+      // Cancel this response to close the upstream socket. The window's signal also covers the next stream.
+      if (Date.now() - heard > 45_000) cancel()
     }, 5_000)
     try {
       for (;;) {
         const { value, done } = await reader.read()
-        if (done) return
+        if (done || signal.aborted) return
         heard = Date.now()
         buffer += decoder.decode(value, { stream: true })
         if (buffer.length > 4 * 1024 * 1024) return
@@ -1485,6 +1514,8 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
       }
     } finally {
       clearInterval(watchdog)
+      signal.removeEventListener('abort', cancel)
+      cancel()
     }
   }
 
@@ -1492,21 +1523,23 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
     let pause = 1_000
     while (active && session === current) {
       try {
-        providerId = await register()
+        const registered = await register(current.signal)
+        if (current.signal.aborted) return
+        providerId = registered
         if (providerId) {
           const response = await stream('/link/api/browser-provider/stream', { providerId }, current.signal)
-          if (response.status === 200 && response.body) {
+          if (!current.signal.aborted && response.status === 200 && response.body) {
             pause = 1_000
             scheduleReport(true)
-            await read(response, current)
+            await read(response, current.signal)
           } else await response.body?.cancel().catch(() => {})
         }
       } catch {
         /* The Host is away or restarting: try again after a pause. */
       }
+      if (current.signal.aborted) return
       providerId = undefined
       runner.stopAll()
-      if (!active || session !== current) return
       await sleep(pause, current.signal)
       pause = Math.min(pause * 2, 30_000)
     }

@@ -40,7 +40,7 @@ export interface LiveMessage {
   type: number
   /** Microseconds since the stream began. */
   timestamp: number
-  payload: Uint8Array
+  payload: Uint8Array<ArrayBuffer>
 }
 
 /** The most one message may carry: a frame of the helper's 8 MiB bound, with room. */
@@ -56,28 +56,41 @@ const KNOWN = new Set<number>([
 
 /** Splits the stream into messages whatever the chunk boundaries; throws on an unknown type or an oversize length. */
 export class LiveReader {
-  private buffer = new Uint8Array(0)
+  private readonly header = new Uint8Array(SIMULATOR_STREAM.headerBytes)
+  private readonly view = new DataView(this.header.buffer)
+  private headerBytes = 0
+  private pending: LiveMessage | undefined
+  private payloadBytes = 0
 
   push(chunk: Uint8Array): LiveMessage[] {
-    const joined = new Uint8Array(this.buffer.length + chunk.length)
-    joined.set(this.buffer)
-    joined.set(chunk, this.buffer.length)
-    this.buffer = joined
     const messages: LiveMessage[] = []
-    const head = SIMULATOR_STREAM.headerBytes
-    let at = 0
-    while (this.buffer.length - at >= head) {
-      const view = new DataView(this.buffer.buffer, this.buffer.byteOffset + at, head)
-      const type = view.getUint8(0)
-      const timestamp = Number(view.getBigUint64(1))
-      const length = view.getUint32(9)
-      if (!KNOWN.has(type) || length > MESSAGE_LIMIT || (type === SIMULATOR_STREAM.control && length !== 1))
-        throw new RangeError('Unknown live message')
-      if (this.buffer.length - at < head + length) break
-      messages.push({ type, timestamp, payload: this.buffer.slice(at + head, at + head + length) })
-      at += head + length
+    let offset = 0
+    while (offset < chunk.length) {
+      if (!this.pending) {
+        const count = Math.min(this.header.length - this.headerBytes, chunk.length - offset)
+        this.header.set(chunk.subarray(offset, offset + count), this.headerBytes)
+        this.headerBytes += count
+        offset += count
+        if (this.headerBytes < this.header.length) break
+
+        const type = this.view.getUint8(0)
+        const length = this.view.getUint32(9)
+        if (!KNOWN.has(type) || length > MESSAGE_LIMIT || (type === SIMULATOR_STREAM.control && length !== 1))
+          throw new RangeError('Unknown live message')
+        this.pending = { type, timestamp: Number(this.view.getBigUint64(1)), payload: new Uint8Array(length) }
+        this.headerBytes = 0
+      }
+
+      const { payload } = this.pending
+      const count = Math.min(payload.length - this.payloadBytes, chunk.length - offset)
+      payload.set(chunk.subarray(offset, offset + count), this.payloadBytes)
+      this.payloadBytes += count
+      offset += count
+      if (this.payloadBytes < payload.length) break
+      messages.push(this.pending)
+      this.pending = undefined
+      this.payloadBytes = 0
     }
-    this.buffer = this.buffer.slice(at)
     return messages
   }
 }

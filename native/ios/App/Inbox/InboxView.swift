@@ -1,5 +1,6 @@
 import LatchNativeCore
 import SwiftUI
+import UIKit
 
 /** 会话: a list that collapses into a push on the phone and stays beside the conversation on an iPad. */
 struct InboxView: View {
@@ -12,76 +13,59 @@ struct InboxView: View {
     @State private var creatingWorkItem: PhoneWorkReadStamp?
     @State private var disclosure = PhoneShelfDisclosure()
     @State private var column = NavigationSplitViewColumn.sidebar
+    @State private var visibility = NavigationSplitViewVisibility.automatic
+    @State private var visibilityBeforeReview: NavigationSplitViewVisibility?
     private var showsConnectionStatus: Bool { !model.connected && (model.selectedHost != nil || model.offline || model.hostNotice != nil) }
     private var frozen: Bool { !model.connected }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var computer: String { model.selectedHost?.id ?? "" }
+    private var reviewing: Bool {
+        if model.workItemsShown, model.offersWorkItems {
+            if case .review = model.workPath.last { return true }
+            return false
+        }
+        return model.reviewTarget != nil
+    }
+    private var retainsCompactDetail: Bool { reviewing || (model.workItemsShown && model.workItemId != nil) }
+    private var usesCompactWorkStack: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && width == .compact && model.workItemsShown && model.offersWorkItems
+    }
     private var selection: Binding<String?> {
         Binding(get: { model.sessionId }, set: { id in
-            if let id { model.selectInboxSession(id) } else if model.sessionId != nil { model.closeSession() }
+            if let id {
+                if model.reviewTarget != nil {
+                    guard id != model.sessionId else { return }
+                    visibilityBeforeReview = visibility
+                    model.reviewTarget = nil
+                }
+                model.selectInboxSession(id)
+            } else if model.reviewTarget == nil, model.sessionId != nil { model.closeSession() }
+        })
+    }
+    private var review: Binding<PhoneReviewTarget?> {
+        Binding(get: { model.reviewTarget }, set: { next in
+            if next == nil, let current = model.reviewTarget { returnFromReview(current) }
         })
     }
     var body: some View {
-        NavigationSplitView(preferredCompactColumn: $column) {
-            Group {
-                if model.workItemsShown && model.offersWorkItems { WorkItemList(disclosure: $disclosure, showsConnectionStatus: showsConnectionStatus) }
-                else { sessionList }
-            }
-            // The bar holds only the computer and the actions; 会话 | 待办 gets a full-width row under it, so a long
-            // computer name never squeezes the switch.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if model.offersWorkItems {
-                    Picker("Code 视图", selection: Binding(get: { model.workItemsShown }, set: model.showWorkItems)) {
-                        Text("会话").tag(false)
-                        Text("待办").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 6)
-                    .background(PhoneTheme.canvas)
+        Group {
+            if usesCompactWorkStack {
+                CompactWorkNavigation { sidebar }
+            } else {
+                NavigationSplitView(columnVisibility: $visibility, preferredCompactColumn: $column) {
+                    sidebar
+                } detail: {
+                    if model.workItemsShown && model.offersWorkItems {
+                        if let id = model.workItemId { WorkItemStack(itemId: id).id(id) }
+                        else {
+                            ContentUnavailableView("选择待办", systemImage: "checklist")
+                                .foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+                        }
+                    } else { sessionDetail }
                 }
-            }
-            .navigationTitle(model.offersWorkItems ? "Code" : "会话")
-            .navigationBarTitleDisplayMode(.inline)
-            .modifier(HiddenBarTitle(hidden: model.hosts.count > 1))
-            .toolbar {
-                if model.hosts.count > 1 {
-                    ToolbarItem(placement: .topBarLeading) {
-                        ComputerMenu().disabled(model.busy || model.verifying)
-                    }
-                }
-                // 额度与用量 beside the session list, tinted when a subscription is nearly or wholly used.
-                if !model.workItemsShown && !model.snapshot["catalog"]["harnesses"].array.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) { UsageToolbarButton() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if !model.workItemsShown {
-                        Button("新会话", systemImage: "square.and.pencil") { creating = true }.labelStyle(.iconOnly).disabled(!model.connected)
-                    } else if model.offersWorkCreation {
-                        Button("新建待办", systemImage: "plus") {
-                            Task { creatingWorkItem = await model.prepareWorkCreation() }
-                        }.labelStyle(.iconOnly).disabled(model.busy || model.verifying || !model.pending.isEmpty)
-                    }
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 6) { PendingWritesBar(); ControlPendingBar() } }
-            .syncTabBar(hidden: width != .compact && model.reviewTarget != nil)
-        } detail: {
-            // The review is the detail column's own stack, so 提交 is pushed on top of it; a destination of the list
-            // replaces the detail column and cannot push again.
-            if model.workItemsShown && model.offersWorkItems {
-                if let id = model.workItemId { WorkItemStack(itemId: id).id(id) }
-                else {
-                    ContentUnavailableView("选择待办", systemImage: "checklist")
-                        .foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
-                }
-            } else if let target = model.reviewTarget { NavigationStack { ReviewView(target: target) }.id(target.sessionId) }
-            else if let id = model.sessionId { ConversationView(id: id) }
-            else {
-                ContentUnavailableView("选择会话", systemImage: "bubble.left.and.bubble.right")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
             }
         }
+        .toolbar(width != .compact && reviewing ? .hidden : .automatic, for: .tabBar)
         .sheet(isPresented: $creating, onDismiss: { model.openPendingImport() }) { NewSessionSheet().presentationCornerRadius(28) }
         .sheet(isPresented: Binding(get: { creatingWorkItem != nil }, set: { if !$0 { creatingWorkItem = nil } })) {
             if let stamp = creatingWorkItem, stamp == model.workCreationStamp {
@@ -96,16 +80,30 @@ struct InboxView: View {
             if key != nil { Task { await model.loadTeamList() } }
         }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in query = "" }
-        .onChange(of: model.reviewTarget?.sessionId) { _, id in if id != nil { column = .detail } else if model.sessionId == nil { column = .sidebar } }
-        // Back to the list from the review leaves it.
+        .onChange(of: model.reviewTarget, initial: true) { old, next in
+            if next != nil { column = .detail }
+            else if old != nil, model.sessionId == nil { column = .sidebar }
+        }
+        .onChange(of: reviewing, initial: true) { _, active in
+            if active {
+                visibilityBeforeReview = visibility
+                visibility = .detailOnly
+            } else if let previous = visibilityBeforeReview {
+                visibilityBeforeReview = nil
+                visibility = previous
+            }
+        }
         .onChange(of: model.workItemId, initial: true) { _, id in
             if model.workItemsShown { column = id == nil ? .sidebar : .detail }
         }
         .onChange(of: model.offersWorkItems) { _, supported in if !supported { model.resetWorkItems() } }
+        .onChange(of: width) { _, now in
+            if now == .compact, retainsCompactDetail { column = .detail }
+        }
         .onChange(of: column) { _, now in
-            if now == .sidebar {
-                if model.workItemsShown { model.selectWorkItem(nil) }
-                else if model.reviewTarget != nil { model.reviewTarget = nil }
+            if width == .compact, now == .sidebar, retainsCompactDetail {
+                // The split view can report its sidebar during an inner pop or a resize.
+                column = .detail
             }
         }
         .modifier(SessionDialogs())
@@ -123,11 +121,87 @@ struct InboxView: View {
             if !Task.isCancelled { await model.searchContent(query) }
         }
     }
+
+    private var sidebar: some View {
+        Group {
+            if model.workItemsShown && model.offersWorkItems { WorkItemList(disclosure: $disclosure, showsConnectionStatus: showsConnectionStatus) }
+            else { sessionList }
+        }
+        // The bar holds only the computer and the actions; 会话 | 待办 gets a full-width row under it, so a long
+        // computer name never squeezes the switch.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if model.offersWorkItems {
+                Picker("Code 视图", selection: Binding(get: { model.workItemsShown }, set: model.showWorkItems)) {
+                    Text("会话").tag(false)
+                    Text("待办").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 6)
+                .background(PhoneTheme.canvas)
+            }
+        }
+        .navigationTitle(model.offersWorkItems ? "Code" : "会话")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(HiddenBarTitle(hidden: model.hosts.count > 1))
+        .toolbar {
+            if model.hosts.count > 1 {
+                ToolbarItem(placement: .topBarLeading) {
+                    ComputerMenu().disabled(model.busy || model.verifying)
+                }
+            }
+            // 额度与用量 beside the session list, tinted when a subscription is nearly or wholly used.
+            if !model.workItemsShown && !model.snapshot["catalog"]["harnesses"].array.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) { UsageToolbarButton() }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if !model.workItemsShown {
+                    Button("新会话", systemImage: "square.and.pencil") { creating = true }.labelStyle(.iconOnly).disabled(!model.connected)
+                } else if model.offersWorkCreation {
+                    Button("新建待办", systemImage: "plus") {
+                        Task { creatingWorkItem = await model.prepareWorkCreation() }
+                    }.labelStyle(.iconOnly).disabled(model.busy || model.verifying || !model.pending.isEmpty)
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 6) { PendingWritesBar(); ControlPendingBar() } }
+        .syncTabBar(hidden: width != .compact && reviewing)
+    }
+
+    private var sessionDetail: some View {
+        NavigationStack {
+            Group {
+                if let id = model.sessionId {
+                    ConversationView(id: id, openChanges: {
+                        guard model.tab == .code, !model.workItemsShown, model.sessionId == id else { return false }
+                        model.openReview(id, fromConversation: true)
+                        return true
+                    }).id(id)
+                } else {
+                    ContentUnavailableView("选择会话", systemImage: "bubble.left.and.bubble.right")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+                }
+            }
+            .navigationDestination(item: review) { target in
+                ReviewView(target: target, returnLabel: target.fromConversation ? "会话" : "会话列表", leaveReview: { returnFromReview(target) })
+                    .id(target)
+            }
+        }
+    }
+
+    private func returnFromReview(_ target: PhoneReviewTarget) {
+        guard model.reviewTarget == target else { return }
+        model.reviewTarget = nil
+        if width == .compact { column = target.fromConversation ? .detail : .sidebar }
+        else if !target.fromConversation { visibilityBeforeReview = .all }
+    }
+
     private var sessionList: some View {
         let workspaces = model.snapshot["catalog"]["workspaces"].array
         // Code lists its own sessions; 我的 Agent's topics are in their conversations, as on the web.
         let tasks = PhoneSpaces.tasks(model.snapshot, in: .code)
         let shelves = model.shelves(query: query, archived: model.showArchived)
+        let approvals = PhoneSessions.listedApprovals(model.snapshot)
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
         return List(selection: selection) {
             InboxSearchField(query: $query, prompt: model.showArchived ? "搜索已归档的会话" : "搜索会话或项目", identifier: "inbox.search").plainRow()
@@ -173,7 +247,8 @@ struct InboxView: View {
                     if !collapsed {
                         let visibleRows = shelf.rows.filter { row in row.parentId.map { !teamCollapsed($0) } ?? true }
                         ForEach(visibleRows) { row in
-                            sessionRow(row, inWaiting: shelf.id == "waiting" || shelf.id == "running", workspaces: workspaces)
+                            sessionRow(row, acrossProjects: shelf.id == "waiting" || shelf.id == "running", workspaces: workspaces,
+                                listedApproval: approvals.contains(row.id))
                                 .tag(row.id)
                                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
                                 .listRowBackground(model.sessionId == row.id ? PhoneTheme.selectedRow : PhoneTheme.canvas)
@@ -203,12 +278,12 @@ struct InboxView: View {
         disclosure.isCollapsed("team:" + lead, computer: computer, filtering: filtering)
     }
 
-    private func sessionRow(_ row: PhoneShelf.Row, inWaiting: Bool, workspaces: [NativeJSON]) -> some View {
+    private func sessionRow(_ row: PhoneShelf.Row, acrossProjects: Bool, workspaces: [NativeJSON], listedApproval: Bool) -> some View {
         let task = row.task
         return HStack(spacing: 4) {
-            InboxRow(task: task, frozen: frozen, inWaiting: inWaiting,
-                project: inWaiting ? PhoneSessions.project(of: task, workspaces: workspaces)?["name"].string ?? "对话" : nil,
-                isTeamMember: row.parentId != nil)
+            InboxRow(task: task, frozen: frozen,
+                project: acrossProjects ? PhoneSessions.project(of: task, workspaces: workspaces)?["name"].string ?? "对话" : nil,
+                isTeamMember: row.parentId != nil, listedApproval: listedApproval)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if row.memberCount > 0 {
                 let collapsed = teamCollapsed(row.id)
@@ -227,7 +302,7 @@ struct InboxView: View {
                             Text(row.memberCount, format: .number).monospacedDigit()
                             Image(systemName: collapsed ? "chevron.forward" : "chevron.down").imageScale(.small)
                         }.font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
-                            .padding(.horizontal, 8).padding(.vertical, 4).background(PhoneTheme.bubble, in: Capsule())
+                            .padding(.horizontal, 8)
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
@@ -246,11 +321,9 @@ struct InboxView: View {
 
     private func workWaitingLink(count: Int) -> some View {
         Button { model.showWorkItems(true) } label: {
-            HStack {
+            PhoneNavigationLabel {
                 Label("\(count) 项待办", systemImage: "checklist").foregroundStyle(PhoneTheme.ink)
-                Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(PhoneTheme.muted)
-            }.frame(minHeight: 44).contentShape(Rectangle())
+            }
         }.buttonStyle(.plain).accessibilityHint("打开待办中的等你处理")
     }
 
@@ -259,14 +332,14 @@ struct InboxView: View {
             VStack(spacing: 4) {
                 Text("会话列表尚未完整").font(.subheadline).foregroundStyle(PhoneTheme.muted)
                 Button("刷新会话") { Task { await model.refreshInbox() } }
-                    .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.accent)
+                    .buttonStyle(PhoneActionStyle(.quiet))
             }.frame(maxWidth: .infinity).padding(.vertical, 20)
         } else if model.showArchived { Text("没有已归档的会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48) }
         else if filtering { Text("没有符合的会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48) }
         else if model.connected {
             VStack(spacing: 8) {
                 Text("还没有会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                Button("新会话") { creating = true }.font(.body.weight(.medium)).foregroundStyle(PhoneTheme.accent)
+                Button("新会话") { creating = true }.buttonStyle(PhoneActionStyle(.secondary))
             }.frame(maxWidth: .infinity).padding(.top, 48)
         }
     }
@@ -321,12 +394,19 @@ private struct ArchivedLine: View {
     let back: Bool
     let count: Int
     var body: some View {
+        Group {
+            if back { label.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle()) }
+            else { PhoneNavigationLabel { label } }
+        }.accessibilityElement(children: .combine)
+            .accessibilityLabel(back ? "返回会话 · 已归档 \(count)" : "已归档的会话（\(count)）")
+    }
+
+    private var label: some View {
         HStack(spacing: 8) {
-            Image(systemName: back ? "chevron.left" : "archivebox").font(.system(size: 14)).foregroundStyle(PhoneTheme.muted)
-            Text("已归档").font(.system(size: 15)).foregroundStyle(back ? PhoneTheme.ink : PhoneTheme.ink2)
-            Text("\(count)").font(.system(size: 13)).foregroundStyle(PhoneTheme.faint)
-            Spacer()
-        }.frame(minHeight: 44).contentShape(Rectangle()).accessibilityElement(children: .combine).accessibilityLabel(back ? "返回会话 · 已归档 \(count)" : "已归档的会话（\(count)）")
+            Image(systemName: back ? "chevron.backward" : "archivebox").font(.subheadline).foregroundStyle(PhoneTheme.muted)
+            Text("已归档").font(.subheadline).foregroundStyle(back ? PhoneTheme.ink : PhoneTheme.ink2)
+            Text("\(count)").font(.caption).foregroundStyle(PhoneTheme.faint)
+        }
     }
 }
 
@@ -409,7 +489,7 @@ struct CodeConnectionRow: View {
                     }
                     Spacer(minLength: 4)
                     Button { model.retryConnection() } label: {
-                        Text("重试").font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        PhoneActionLabel("重试").font(.subheadline.weight(.medium)).frame(minWidth: 44).contentShape(Rectangle())
                     }.buttonStyle(.borderless).foregroundStyle(PhoneTheme.ink)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 4)
@@ -474,40 +554,63 @@ private struct TeamBranch: View {
  */
 struct InboxRow: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     let task: NativeJSON
     let frozen: Bool
-    let inWaiting: Bool
     let project: String?
     let isTeamMember: Bool
-    private var status: PhoneRowStatus { PhoneSessions.rowStatus(task, frozen: frozen) }
+    let listedApproval: Bool
     private var selected: Bool { model.sessionId == task.id }
     var body: some View {
-        let status = status, unread = !selected && model.unread(task), mark = PhoneSessions.mark(status, unread: unread)
+        let status = PhoneSessions.rowStatus(task, frozen: frozen, listedApproval: listedApproval)
+        let inboxStatus = PhoneSessions.inboxStatus(task, status: status, frozen: frozen, listedApproval: listedApproval)
+        let unread = !selected && model.unread(task)
+        let mark = PhoneSessions.mark(status, unread: unread, unknownChecked: PhoneSessions.unknownResultsChecked(task))
         let title = PhoneConversation.visible(task["title"].string ?? "会话")
-        HStack(alignment: .top, spacing: 10) {
-            RowMarkTile(mark: model.engineMark(model.runningEngine(task)), state: mark).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title).font(.body.weight(selected ? .semibold : (mark != nil && mark != .running) || unread ? .medium : .regular))
-                        .foregroundStyle(PhoneTheme.ink).lineLimit(2)
-                        .accessibilityLabel((isTeamMember ? "团队成员，" : "") + title)
-                    Spacer(minLength: 4)
-                    RowTrailing(task: task, status: status).layoutPriority(1)
-                }
-                RowSecondLine(task: task, status: status, meta: ([model.engineName(model.runningEngine(task))] + [PhoneSessions.rowMeta(task, project: project)].compactMap { $0 }).joined(separator: " · "),
-                    awaitingReturn: task["id"].string.map { PhoneHandoffs.awaiting(model.snapshot).contains($0) } ?? false)
-                if let id = task["id"].string, let label = model.reviewShortcuts[id] {
-                    Button { model.openReview(id) } label: {
-                        HStack(spacing: 4) {
-                            Text(label).font(.system(size: 13, weight: .medium))
-                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                        }.foregroundStyle(PhoneTheme.ink).padding(.horizontal, 10).frame(minHeight: 30).background(PhoneTheme.bubble, in: Capsule())
-                    }.buttonStyle(.borderless).padding(.top, 3).accessibilityHint("打开复核页")
+        let titleWeight: Font.Weight = selected ? .semibold : inboxStatus?.accessibilityHint != nil ? .medium : .regular
+        let trailing = RowTrailing(task: task, status: status)
+        HStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                RowMarkTile(mark: model.engineMark(model.runningEngine(task)), state: mark).padding(.top, 2)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            if task["pinned"].bool {
+                                Image(systemName: "pin").font(.caption).foregroundStyle(PhoneTheme.muted)
+                                    .accessibilityLabel("已置顶")
+                            }
+                            Text(title).font(.body.weight(titleWeight)).foregroundStyle(PhoneTheme.ink)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                                .accessibilityLabel((isTeamMember ? "团队成员，" : "") + title)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if !typeSize.isAccessibilitySize { trailing.lineLimit(1).layoutPriority(1) }
+                        }
+                        RowSecondLine(task: task, status: status, inboxStatus: inboxStatus,
+                            meta: ([model.engineName(model.runningEngine(task))] + [project ?? task["branch"].string].compactMap { $0.map(PhoneConversation.visible) }).joined(separator: " · "),
+                            awaitingReturn: task["id"].string.map { PhoneHandoffs.awaiting(model.snapshot).contains($0) } ?? false)
+                        if typeSize.isAccessibilitySize { trailing }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityValue(unread ? "有新内容" : "")
+                    .accessibilityHint(inboxStatus?.accessibilityHint ?? "打开会话")
+                    if let id = task["id"].string, let label = model.reviewShortcuts[id] {
+                        Button { model.openReview(id) } label: {
+                            PhoneNavigationLabel {
+                                Text(label).font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.ink2)
+                            }
+                        }.buttonStyle(.borderless).accessibilityHint("打开复核页")
+                    }
                 }
             }
+            if inboxStatus?.accessibilityHint != nil {
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(PhoneTheme.muted)
+                    .accessibilityHidden(true)
+            }
         }
-        .frame(minHeight: 48, alignment: .center).accessibilityElement(children: .contain)
-        .accessibilityValue(unread ? "有新内容" : "")
+        .frame(minHeight: 48, alignment: .center)
     }
 }
 
@@ -561,40 +664,70 @@ private struct RowTrailing: View {
     }
 }
 
-/** What the row is doing or waits on, in its tone, then the Harness and its place; a row at rest says only the latter. */
+/** The row's status comes before its Harness and project. */
 private struct RowSecondLine: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     let task: NativeJSON
     let status: PhoneRowStatus
+    let inboxStatus: PhoneSessions.InboxStatus?
     let meta: String
     let awaitingReturn: Bool
     var body: some View {
-        HStack(spacing: 5) {
-            phrase
-            Text(meta).foregroundStyle(PhoneTheme.muted).lineLimit(1).layoutPriority(-1)
-            if awaitingReturn {
-                Spacer(minLength: 4)
-                Text("待交回").foregroundStyle(PhoneTheme.amber)
+        if let inboxStatus {
+            VStack(alignment: .leading, spacing: 4) {
+                statusText(inboxStatus)
+                metadata
+                if awaitingReturn { handoff }
             }
-        }.font(.caption)
-    }
-    @ViewBuilder private var phrase: some View {
-        switch status {
-        case .waiting: said(PhoneSessions.waitWords(task).map { "等你处理 · " + $0 } ?? "等你处理", PhoneTheme.amber)
-        case .silent:
-            TimelineView(.periodic(from: .now, by: 30)) { _ in said(PhoneSessions.silentWords(task["live"], hostNow: model.hostNow()), PhoneTheme.muted) }
-        case .stopping: said("正在停止", PhoneTheme.ink2)
-        case .running: said(PhoneSessions.activityWords(task["live"]), PhoneTheme.ink2)
-        case .failed: said("失败", PhoneTheme.red)
-        case let .ended(word, unknown): said(word, unknown > 0 ? PhoneTheme.amber : PhoneTheme.muted)
-        case .frozen: said(model.lastConfirmed.map { "上次确认 " + PhoneTime.message($0) } ?? "状态未更新", PhoneTheme.muted)
-        case .read: EmptyView()
+        } else {
+            if typeSize.isAccessibilitySize { stacked }
+            else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        livePhrase
+                        if status != .read { dot }
+                        metadata
+                        if awaitingReturn {
+                            dot
+                            handoff
+                        }
+                    }.fixedSize(horizontal: true, vertical: false).font(.caption)
+                    stacked
+                }
+            }
         }
     }
-    private func said(_ words: String, _ tone: Color) -> some View {
-        HStack(spacing: 5) {
-            Text(words).foregroundStyle(tone).lineLimit(1).fixedSize()
-            Text("·").foregroundStyle(PhoneTheme.faint)
+    private var dot: Text { Text("·").foregroundColor(PhoneTheme.faint) }
+    private var metadata: some View {
+        Text(meta).font(.caption).foregroundStyle(PhoneTheme.muted)
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+    }
+    private var handoff: some View { Text("待交回").font(.caption).foregroundStyle(PhoneTheme.amber) }
+    private func statusText(_ status: PhoneSessions.InboxStatus) -> some View {
+        let color: Color = switch status.tone {
+        case .amber: PhoneTheme.amber
+        case .red: PhoneTheme.red
+        case .muted: PhoneTheme.muted
+        }
+        return Text(status.text).font(.subheadline).foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            livePhrase.fixedSize(horizontal: false, vertical: true)
+            metadata
+            if awaitingReturn { handoff }
+        }.font(.caption)
+    }
+    @ViewBuilder private var livePhrase: some View {
+        switch status {
+        case .silent:
+            TimelineView(.periodic(from: .now, by: 30)) { _ in Text(PhoneSessions.silentWords(task["live"], hostNow: model.hostNow())).foregroundStyle(PhoneTheme.muted) }
+        case .stopping: Text("正在停止").foregroundStyle(PhoneTheme.ink2)
+        case .running: Text(PhoneSessions.activityWords(task["live"])).foregroundStyle(PhoneTheme.ink2)
+        case .frozen: Text(model.lastConfirmed.map { "上次确认 " + PhoneTime.message($0) } ?? "状态未更新").foregroundStyle(PhoneTheme.muted)
+        default: EmptyView()
         }
     }
 }
@@ -609,6 +742,7 @@ struct TightLabel: LabelStyle {
  */
 struct PendingWritesBar: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var checked: String?
     @State private var abandoningWork: NativePendingWrite?
     var body: some View {
@@ -617,17 +751,21 @@ struct PendingWritesBar: View {
                 .task { try? await Task.sleep(for: .seconds(6)); self.checked = nil }
         }
         ForEach(model.writesAwaitingConfirmation, id: \.requestId) { pending in
-            HStack {
-                Label(PhoneWorkChange(pending)?.pendingWords ?? PhoneReview.pendingWords(pending) ?? PhoneDelivery.pendingWords(pending) ?? PhoneFileEdit.pendingWords(pending) ?? PhoneHandoffs.pendingWords(pending) ?? PhoneAgentWrites.words(pending, proposals: model.proposals.all.flatMap { $0 }), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                Spacer()
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                Label(PhoneWorkChange(pending)?.pendingWords ?? PhoneReview.pendingWords(pending) ?? PhoneDelivery.pendingWords(pending) ?? PhoneFileEdit.pendingWords(pending) ?? PhoneHandoffs.pendingWords(pending) ?? PhoneAgentWrites.words(pending, proposals: model.proposals.all.flatMap { $0 }), systemImage: "clock").font(.caption).foregroundStyle(PhoneTheme.amber)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 if PhoneWorkChange(pending) != nil {
-                    Button("放弃重试") { abandoningWork = pending }.font(PhoneTheme.caption).disabled(model.busy)
+                    Button("放弃重试") { abandoningWork = pending }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
                 } else if PhoneHistory.isImport(pending) {
-                    Button("核对并放下") { Task { checked = await model.checkImportFromList(pending) ?? "没能核对，稍后再试" } }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                    Button("核对并放下") { Task { checked = await model.checkImportFromList(pending) ?? "没能核对，稍后再试" } }
+                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
                 } else if PhoneAgentWrites.handles(pending) && !PhoneHelperCreate.isCreation(pending) {
-                    Button("核对并放下") { Task { checked = await model.checkAgentWrite(pending) ?? "没能核对，稍后再试" } }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                    Button("核对并放下") { Task { checked = await model.checkAgentWrite(pending) ?? "没能核对，稍后再试" } }
+                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
                 } else if PhoneDelivery.isStage(pending) || PhoneFileEdit.pendingSave(pending) != nil {
-                    Button("核对并放下") { Task { checked = await model.checkAndDrop(pending) ?? "没能核对，稍后再试" } }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                    Button("核对并放下") { Task { checked = await model.checkAndDrop(pending) ?? "没能核对，稍后再试" } }
+                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
                 }
                 let retryLabel: String = switch PhoneWorkChange(pending) {
                 case .creation: "核对保存结果"
@@ -642,7 +780,7 @@ struct PendingWritesBar: View {
                                 if await model.finishTopic(pending) { model.tab = .agents; model.agentPath = [owner] }
                             } else { await model.retryPending(pending) }
                         }
-                    }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                    }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
                 }
                 if pending.teamRound != nil || PhoneQueueControl(pending) != nil || PhoneTeamControl(pending) != nil { AbandonSessionWrite(pending: pending) }
                 if PhonePending.prompt(pending) != nil, case let .session(id) = PhonePending.kind(pending) {
@@ -656,7 +794,7 @@ struct PendingWritesBar: View {
                             case nil: break
                             }
                         }
-                    }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).disabled(model.busy)
+                    }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
                     InfoHint(text: PromptComposer.abandonHint)
                 }
             }.padding(.horizontal, 16).padding(.vertical, 6)
@@ -713,11 +851,15 @@ private struct OtherComputersSection: View {
             ForEach(groups, id: \.id) { group in
                 if group.live {
                     ForEach(group.items, id: \.taskId) { item in
-                        Button { Task { await model.openOther(computer: group.id, session: item.taskId) } } label: { OtherRow(item: item, computer: group.name) }
+                        Button { Task { await model.openOther(computer: group.id, session: item.taskId) } } label: {
+                            PhoneNavigationLabel { OtherRow(item: item, computer: group.name) }
+                        }
                             .buttonStyle(.plain).otherRow()
                     }
                 } else {
-                    Button { Task { await model.openOther(computer: group.id, session: nil) } } label: { StaleRow(group: group) }
+                    Button { Task { await model.openOther(computer: group.id, session: nil) } } label: {
+                        PhoneNavigationLabel { StaleRow(group: group) }
+                    }
                         .buttonStyle(.plain).otherRow()
                 }
             }

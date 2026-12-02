@@ -55,6 +55,20 @@ public enum PhoneRichText {
     /** The web's `MAX_TREE_DEPTH` counts nodes; this counts containers on a line, which a far shallower tree exceeds first. */
     static let maxNesting = 24
 
+    /** Text with inline formatting joined back together, as read for search and reply citations. */
+    static func plainText(_ body: String) -> String {
+        guard let blocks = blocks(body) else { return body }
+        return blocks.map { block in
+            switch block {
+            case let .text(line): return String(line.content.characters)
+            case let .code(_, text, _, _, _): return text
+            case let .table(table): return ([table.header] + table.rows).map { row in row.map { String($0.characters) }.joined(separator: "\t") }.joined(separator: "\n")
+            case let .image(_, alt, _, _): return alt
+            case .rule: return ""
+            }
+        }.joined(separator: "\n")
+    }
+
     public static func blocks(_ text: String) -> [PhoneRichBlock]? {
         guard text.utf8.count <= limit, nesting(text) <= maxNesting else { return nil }
         let source = mathFences(text)

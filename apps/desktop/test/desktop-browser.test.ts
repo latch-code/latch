@@ -1865,6 +1865,16 @@ const agent = require('../src/browser-agent.cjs') as {
 }
 const browserLocal = require('../src/browser.cjs') as { agentLocalHost(hostname: string): boolean }
 
+async function providerRequest(_method: string, path: string) {
+  if (path.endsWith('/nonce')) return { status: 200, json: { nonce: 'n1' } }
+  if (path.endsWith('/register')) return { status: 201, json: { providerId: `bpv_${'p'.repeat(22)}` } }
+  return { status: 200, json: { ok: true } }
+}
+
+function providerCallFrame(call: { callId: string }) {
+  return new TextEncoder().encode(`event: call\ndata: ${JSON.stringify(call)}\n\n`)
+}
+
 /** The fixture page: a button, an ordinary field, a password field, a one-time code, a hidden field and a frame. */
 const AGENT_PAGE = `<h1>本地开发页</h1>
 <button id="save">保存设置</button>
@@ -1984,6 +1994,33 @@ describe('the Agent in the preview browser', () => {
       '',
     ])
       expect(agent.simpleSelector(selector), selector).toBe(false)
+  })
+
+  it('scans explicit labels once per read or find, in document order and with fresh page state', () => {
+    const fields = Array.from({ length: 120 }, (_, n) => `<input id="field-${n}"><label for="field-${n}">Field ${n}</label>`).join('')
+    const dom = agentPage(`
+      <input id="multiple">
+      <label for="multiple"></label>
+      <label for="multiple" id="first-label">First usable label</label>
+      <label for="multiple">Second usable label</label>
+      <input id="aria" aria-label="ARIA label"><label for="aria">Explicit label</label>
+      ${fields}
+    `)
+    const query = vi.spyOn(dom.window.Document.prototype, 'querySelectorAll')
+    const run = (task: Record<string, unknown>) => dom.run(`(x)(globalThis, 0, {}, ${JSON.stringify(task)})`)
+    const read = run({ kind: 'read', interactive: true, maxChars: 20_000 })
+    expect(read.text).toContain('textbox "First usable label"')
+    expect(read.text).toContain('textbox "ARIA label"')
+    expect(read.text).toContain('textbox "Field 119"')
+    expect(read.text).not.toContain('Second usable label')
+    expect(read.text).not.toContain('Explicit label')
+    expect(query.mock.calls.filter(([selector]) => selector === 'label')).toHaveLength(1)
+
+    query.mockClear()
+    dom.byId('first-label').setAttribute('for', 'field-119')
+    const find = run({ kind: 'find', role: 'textbox', name: 'Second usable label' })
+    expect(find.text).toMatch(/^- textbox "Second usable label" \[e\d+\]$/u)
+    expect(query.mock.calls.filter(([selector]) => selector === 'label')).toHaveLength(1)
   })
 
   it('never reads a value of a password, one-time-code or hidden field, even after the page shows it as text', () => {
@@ -2141,12 +2178,23 @@ describe('the Agent in the preview browser', () => {
     })
     await vi.waitFor(() => expect(events('opened')).toHaveLength(2))
     const opened = events('opened').at(-1)!
+    const openedContents = window.children.at(-1)!.webContents
     await vi.waitFor(() => expect(events('reveal').map(event => event.tabId)).toContain(opened.tabId))
+    expect(openedContents.throttled).toBe(false)
     controller.setBounds({ tabId: opened.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
     expect(await opening).toMatchObject({ ok: true, dispatched: true })
-    expect(window.children.at(-1)!.webContents.loads).toEqual(['http://localhost:5173/'])
+    expect(openedContents.loads).toEqual(['http://localhost:5173/'])
+    expect(openedContents.throttled).toBe(true)
     expect(events('opened').at(-1)).toMatchObject({ sessionId: 'ses_one', projectId: 'alpha', state: { opener: 'agent' } })
     expect(runner.report().at(-1)).toMatchObject({ opener: 'agent', url: 'http://localhost:5173/' })
+
+    const abandoned = call('browser_open', { url: '5174' })
+    await vi.waitFor(() => expect(events('opened')).toHaveLength(3))
+    const abandonedContents = window.children.at(-1)!.webContents
+    expect(abandonedContents.throttled).toBe(false)
+    controller.showing({ sessionId: null })
+    expect(await abandoned).toMatchObject({ ok: false, error: 'panel-closed' })
+    expect(abandonedContents.throttled).toBe(true)
   })
 
   it('suspends the local preview and agent input while a remote workbench covers it, then restores the same panel', async () => {
@@ -2270,5 +2318,103 @@ describe('the Agent in the preview browser', () => {
     provider.stop()
     expect(aborted).toBe(true)
     expect(provider.state()).toEqual({ active: false, registered: false })
+  })
+
+  it('closes a silent provider stream and handles calls on the replacement stream', async () => {
+    vi.useFakeTimers()
+    const cancel = vi.fn()
+    let push!: (data: Uint8Array) => void
+    const stream = vi.fn(async (_path: string, _body: unknown, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            push = data => controller.enqueue(data)
+          },
+          cancel,
+        }),
+      )
+    })
+    const run = vi.fn(async () => undefined)
+    const stopAll = vi.fn()
+    const provider = agent.createBrowserProvider({
+      request: providerRequest,
+      stream,
+      sign: () => 'signed',
+      runner: { run, stopAll, report: () => [] },
+      onTabs: () => () => {},
+    })
+    try {
+      provider.start()
+      await vi.advanceTimersByTimeAsync(45_000)
+      expect(stream).toHaveBeenCalledTimes(1)
+      expect(cancel).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(stream).toHaveBeenCalledTimes(2)
+      expect(stream.mock.calls[1]?.[2].aborted).toBe(false)
+      expect(stopAll).toHaveBeenCalledTimes(1)
+      expect(provider.state()).toEqual({ active: true, registered: true })
+      const call = { callId: `${CALL}5` }
+      push(providerCallFrame(call))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(run).toHaveBeenCalledExactlyOnceWith(call)
+    } finally {
+      provider.stop()
+    }
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(stream).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards a provider response that arrives after the window closes and reopens', async () => {
+    let deliver!: (response: Response) => void
+    const lateResponse = new Promise<Response>(resolve => (deliver = resolve))
+    const oldCall = { callId: `${CALL}6` }
+    const newCall = { callId: `${CALL}7` }
+    let push!: (data: Uint8Array) => void
+    const stream = vi.fn(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              push = data => controller.enqueue(data)
+            },
+          }),
+        ),
+    )
+    stream.mockReturnValueOnce(lateResponse)
+    const run = vi.fn(async () => undefined)
+    const stopAll = vi.fn()
+    const cancel = vi.fn()
+    const provider = agent.createBrowserProvider({
+      request: providerRequest,
+      stream,
+      sign: () => 'signed',
+      runner: { run, stopAll, report: () => [] },
+      onTabs: () => () => {},
+    })
+    try {
+      provider.start()
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(1))
+      provider.stop()
+      provider.start()
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(2))
+      deliver(
+        new Response(
+          new ReadableStream({
+            start: controller => controller.enqueue(providerCallFrame(oldCall)),
+            pull: controller => controller.close(),
+            cancel,
+          }),
+        ),
+      )
+      push(providerCallFrame(newCall))
+      await vi.waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith(newCall))
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(stopAll).toHaveBeenCalledTimes(1)
+      expect(provider.state()).toEqual({ active: true, registered: true })
+    } finally {
+      provider.stop()
+    }
   })
 })

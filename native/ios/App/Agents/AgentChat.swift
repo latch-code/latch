@@ -16,14 +16,13 @@ struct AgentFrameItems: ToolbarContent {
     let frame: AgentFrame
     /** The open topic's summary; null on a new topic. */
     let topic: NativeJSON
-    let shown: String?
+    var compact = false
     var body: some ToolbarContent {
         if #available(iOS 26, *) {
-            ToolbarItem(placement: .principal) { AgentFrameTitle(frame: frame, topic: topic) }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .principal) { AgentFrameTitle(frame: frame, topic: topic, compact: compact) }.sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: .principal) { AgentFrameTitle(frame: frame, topic: topic) }
+            ToolbarItem(placement: .principal) { AgentFrameTitle(frame: frame, topic: topic, compact: compact) }
         }
-        if shown != nil { ToolbarItem(placement: .topBarTrailing) { TopicActions(topic: topic) } }
     }
 }
 
@@ -31,11 +30,12 @@ private struct AgentFrameTitle: View {
     @EnvironmentObject private var model: PhoneModel
     let frame: AgentFrame
     let topic: NativeJSON
+    let compact: Bool
     var body: some View {
         let entry = frame.entry
         Button(action: frame.openProfile) {
-            HStack(spacing: 8) {
-                AgentFace(avatar: entry.avatar, size: 28, face: entry.face)
+            HStack(spacing: compact ? 5 : 8) {
+                AgentFace(avatar: entry.avatar, size: compact ? 22 : 28, face: entry.face)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(PhoneConversation.visible(entry.name))
@@ -53,32 +53,22 @@ private struct AgentFrameTitle: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted).fixedSize().accessibilityHidden(true)
             }
         }
-        .buttonStyle(AgentProfileButtonStyle())
+        .buttonStyle(AgentProfileButtonStyle(horizontalPadding: compact ? 2 : 10))
+        .frame(maxWidth: compact ? 154 : nil)
         .accessibilityLabel("\(PhoneConversation.visible(entry.name))的资料与设置")
     }
 }
 
 private struct AgentProfileButtonStyle: ButtonStyle {
+    let horizontalPadding: CGFloat
     func makeBody(configuration: Configuration) -> some View {
         let shape = Capsule()
         configuration.label
-            .padding(.horizontal, 10).frame(minHeight: 44)
+            .padding(.horizontal, horizontalPadding).frame(minHeight: 44)
             .background(configuration.isPressed ? PhoneTheme.selectedRow : Color.clear, in: shape)
             .contentShape(.interaction, Rectangle())
             .contentShape(.hoverEffect, shape)
             .hoverEffect(.highlight)
-    }
-}
-
-/** 重命名, 归档 and the rest, as the session's title menu has them in Code. */
-private struct TopicActions: View {
-    @EnvironmentObject private var model: PhoneModel
-    let topic: NativeJSON
-    var body: some View {
-        if !PhoneSessionMenu.sections(topic, canRun: model.canRun).isEmpty {
-            Menu { SessionMenuButtons(task: topic, open: true) } label: { Image(systemName: "ellipsis").foregroundStyle(PhoneTheme.ink) }
-                .accessibilityLabel("会话操作")
-        }
     }
 }
 
@@ -112,7 +102,7 @@ struct AgentChat: View {
                 else {
                     VStack(spacing: 12) {
                         Text("找不到这个 Agent").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                        Button("回到列表") { model.agentPath = [] }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                        Button("回到列表") { model.agentPath = [] }.buttonStyle(PhoneActionStyle(.secondary))
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 48)
                 }
             }
@@ -172,11 +162,42 @@ struct AgentChat: View {
     }
     @ViewBuilder private func chat(_ entry: PhoneAgentEntry) -> some View {
         let frame = AgentFrame(owner: id, mentions: mentions, entry: entry, openProfile: { profile = true }, openTopic: { reach($0) })
-        if let shown { ConversationView(id: shown, frame: frame) }
+        if let shown { AgentConversationPage(sessionId: shown, owner: id, frame: frame) }
         else if entry.destination != .local && !model.pending.contains(where: { PhonePending.topicOwner($0) == id }) {
-            Color.clear.navigationBarTitleDisplayMode(.inline).toolbar { AgentFrameItems(frame: frame, topic: .null, shown: nil) }
+            Color.clear.navigationBarTitleDisplayMode(.inline).toolbar { AgentFrameItems(frame: frame, topic: .null) }
         }
         else { NewTopicView(frame: frame, started: { picked = $0; firstPage = false }).onAppear { firstPage = true } }
+    }
+}
+
+/** Keep the conversation mounted below its review, inside this Agent's stack. */
+struct AgentConversationPage: View {
+    @EnvironmentObject private var model: PhoneModel
+    let sessionId: String
+    let owner: String
+    var frame: AgentFrame? = nil
+    @State private var review: PhoneReviewTarget?
+
+    private var canReview: Bool {
+        model.tab == .agents && model.agentPath.first == owner && model.agentAccess == .ready
+            && model.connected && model.hasContentWindow && model.sessionId == sessionId
+            && PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: sessionId)
+    }
+
+    var body: some View {
+        ConversationView(id: sessionId, frame: frame, openChanges: openChanges)
+            .navigationDestination(item: $review) { target in
+                if target.sessionId == sessionId, canReview { ReviewView(target: target) }
+            }
+            .onChange(of: canReview) { _, allowed in if !allowed { review = nil } }
+            .onChange(of: sessionId) { _, _ in review = nil }
+            .onChange(of: model.privateSnapshot.epoch) { _, _ in review = nil }
+    }
+
+    private func openChanges() -> Bool {
+        guard canReview else { return false }
+        review = PhoneReviewTarget(sessionId: sessionId)
+        return true
     }
 }
 
@@ -196,6 +217,7 @@ private struct NewTopicView: View {
     @State private var focused = false
     @StateObject private var slash = SlashComposerState()
     @StateObject private var mentionState = MentionState()
+    @StateObject private var dictation = LocalDictation()
     @State private var slashSpace: CGFloat = 198
     @State private var modelPicker = false
     @State private var modelQuery = ""
@@ -245,11 +267,15 @@ private struct NewTopicView: View {
         return PhoneAgents.blocker(catalog, agent: agent, choice: choice, connected: model.connected, canRun: model.canRun)
     }
     private var canSend: Bool {
-        guard PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" else { return false }
+        guard dictation.phase == .idle, PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" else { return false }
         if PhoneSlash.actionOf(prompt) != nil {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return !slash.composing }; return false
         }
         return model.transportReady && blocker == nil && mine.isEmpty && !sending && !model.busy && !slash.composing && (!phonePromptTrim(prompt).isEmpty || !model.tray(attachKey).isEmpty)
+    }
+    private var canDictate: Bool {
+        slashContext.bodyOpen && model.canRun && readyChat == nil && mine.isEmpty && !sending
+            && !slash.composing && !modelPicker && attachSource == nil
     }
     /** Cards of runs that settled while the Agent had no topic: here until the next topic keeps them. */
     private var waiting: [PhoneScheduleResult] { model.agentResults[frame.owner] ?? [] }
@@ -273,7 +299,7 @@ private struct NewTopicView: View {
             await model.loadResults(frame.owner)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { AgentFrameItems(frame: frame, topic: .null, shown: nil) }
+        .toolbar { AgentFrameItems(frame: frame, topic: .null) }
         .conversationDock { dock.frame(maxWidth: 760).frame(maxWidth: .infinity) }
         .task(id: frame.owner + "\(agent["revision"].integer ?? 0)") {
             choice = general ? PhoneAgentChat.generalChoice(catalog) : PhoneAgents.choice(catalog, agent: agent)
@@ -283,7 +309,8 @@ private struct NewTopicView: View {
             NavigationStack { ModelList(models: PhoneStart.models(catalog), chosen: $choice.model, initialQuery: modelQuery) }.presentationCornerRadius(28)
         }
         .onChange(of: prompt) { _, value in slash.changed(value) }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in slash.clear(); modelPicker = false }
+        .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in slash.clear(); modelPicker = false; dictation.cancel() }
         .onChange(of: mentions.context) { _, _ in mentionState.clear() }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
         .onAppear {
@@ -299,6 +326,7 @@ private struct NewTopicView: View {
         .onChange(of: model.returnedText[attachKey], initial: true) { _, value in if let value { prompt = PhonePending.joined(prompt, value); model.returnedText[attachKey] = nil } }
         // Leaving the new topic lets go of what was attached here, unless a start that carries them is still unconfirmed.
         .onDisappear {
+            dictation.cancel()
             slash.clear(); mentionState.clear()
             if !delivered, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
                model.verifiedUntil.map({ $0 > Date() }) == true { model.holdDraft(prompt, for: attachKey) }
@@ -308,15 +336,18 @@ private struct NewTopicView: View {
     private var dock: some View {
         VStack(spacing: 8) {
             ForEach(mine, id: \.requestId) { pending in
-                HStack(spacing: 10) {
-                    Label("第一条消息结果待确认", systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                    Spacer()
-                    Button("重试同一请求") { retry(pending) }.font(PhoneTheme.caption).disabled(model.busy || !model.transportReady)
-                    Button("放弃这次提交") {
-                        Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
-                    }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).disabled(model.busy)
-                    InfoHint(text: "放弃只会结束此设备的等待。文字会保留。如果 Mac 已收到第一条消息，可以打开聊天继续。")
-                }.padding(.horizontal, 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Label("第一条消息结果待确认", systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                        InfoHint(text: "放弃只会结束此设备的等待。文字会保留。如果 Mac 已收到第一条消息，可以打开聊天继续。")
+                    }
+                    HStack(spacing: 8) {
+                        Button("放弃这次提交", role: .destructive) {
+                            Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
+                        }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+                        Button("重试同一请求") { retry(pending) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.transportReady)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
             if let readyChat, mine.isEmpty {
                 Button(phonePromptTrim(prompt).isEmpty ? "打开聊天" : "带上草稿打开聊天") {
@@ -324,14 +355,14 @@ private struct NewTopicView: View {
                     model.holdDraft(PhonePending.joined(prior, prompt), for: readyChat)
                     prompt = ""
                     started(readyChat)
-                }.buttonStyle(.borderedProminent).disabled(!model.tray(attachKey).isEmpty)
+                }.buttonStyle(PhoneActionStyle(.primary)).disabled(!model.tray(attachKey).isEmpty)
                 if !model.tray(attachKey).isEmpty { Text("打开聊天前请先在此移除附件，再到聊天中添加。").font(PhoneTheme.caption) }
             }
             if let blocker { Text(blocker).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).lineLimit(2).padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading) }
             AttachmentRows(key: attachKey, selection: attachSelection)
             if let slashReason { Text(slashReason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
-            if !canAddress { MentionSuggestions(input: mentions, maximumHeight: slashSpace).padding(.horizontal, 12) }
-            if let menu = slashMenu {
+            if !dictation.isActive && !canAddress { MentionSuggestions(input: mentions, maximumHeight: slashSpace).padding(.horizontal, 12) }
+            if !dictation.isActive, let menu = slashMenu {
                 SlashSuggestions(menu: menu, active: slash.active(menu, text: prompt), engine: PhoneStart.engineName(harness), mark: PhoneStart.mark(harness),
                     loading: slash.loading, failure: slash.failure, maximumHeight: slashSpace, retry: { slash.retry += 1 },
                     choose: { slash.complete(menu, option: $0, text: $prompt, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending) }).padding(.horizontal, 12)
@@ -366,21 +397,30 @@ private struct NewTopicView: View {
     }
     private var field: some View {
         let placeholder = PhoneAgentChat.placeholder(frame.entry.name)
-        return ConversationInputBar(focused: $focused) {
+        return DictationInputSurface(dictation: dictation, focused: $focused) {
             ComposerMenu(key: attachKey, harness: harness, selection: attachSelection, source: $attachSource) {
                 SlashMenuItem(slash: slash, text: $prompt, focused: $focused, context: slashContext)
+                DictationLanguageMenu()
                 if PhoneAgentMentions.supports(model.snapshot, owner: frame.owner), model.canRun {
                     AgentMentionMenuItem(editor: slash, text: $prompt, focused: $focused)
                 }
                 picks
             }
         } editor: {
-            LocalTextEditor(text: $prompt, placeholder: placeholder, maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
-                selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
-                mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending))
-                .overlay(alignment: .topLeading) {
-                    if prompt.isEmpty { PromptHint(text: placeholder) }
+            DictationEditor(state: dictation, empty: prompt.isEmpty, placeholder: placeholder) {
+                LocalTextEditor(text: $prompt, placeholder: placeholder, maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
+                    selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
+                    mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending))
+            }
+        } microphone: {
+            if slashContext.bodyOpen && model.canRun {
+                let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch
+                DictationControl(state: dictation, draft: $prompt, selection: { focused ? slash.selection : nil },
+                    selectionRequest: $slash.selectionRequest, enabled: canDictate) {
+                    canDictate && model.generation == host && model.contentGeneration == reading
+                        && model.privateSnapshot.accepts(opening)
                 }
+            }
         } action: {
             Button { send() } label: {
                 Group {
@@ -405,6 +445,7 @@ private struct NewTopicView: View {
     }
     private func send() {
         guard canSend, !slash.composing else { return }
+        dictation.cancel()
         switch PhoneSlash.action(prompt, context: slashContext) {
         case .text: break
         case .unavailable: return

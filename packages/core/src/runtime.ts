@@ -41,6 +41,8 @@ import type {
   Message,
   MessageOrigin,
   ModelRef,
+  PlanEntry,
+  PlanStepStatus,
   AgentExecutionContext,
   RiskLevel,
   RequestContextStep,
@@ -371,6 +373,8 @@ interface Run {
   outside?: boolean
   /** Calls that answered the Host's own stop: they stopped, but what they did before is unknown. */
   interrupted?: UnknownResult[]
+  /** Ended because the Host itself is stopping (before `close()` runs), never a person's cancel. */
+  hostStopped?: true
 }
 /** Streamed, not yet committed output of the current step. */
 interface LiveStep {
@@ -842,13 +846,23 @@ class HarnessRuntime implements Bridge {
     if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。')
   }
 
-  /** Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. */
   private commit<T>(operation: (draft: RuntimeState) => T, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
+    return this.persist(
+      () => {
+        const draft = structuredClone(this.state)
+        return { draft, value: operation(draft) }
+      },
+      sessionId,
+      authorize,
+    )
+  }
+
+  /** Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. */
+  private persist<T>(update: () => { draft: RuntimeState; value: T }, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
     const result = this.queue.then(async () => {
       if (this.storageFailure) throw this.storageFailure
       if (authorize) await authorize()
-      const draft = structuredClone(this.state)
-      const value = operation(draft)
+      const { draft, value } = update()
       try {
         await this.store.commit(draft)
       } catch (error) {
@@ -875,11 +889,13 @@ class HarnessRuntime implements Bridge {
   }
 
   private change(id: string, operation: (task: StoredTask) => void): Promise<void> {
-    return this.commit(draft => {
-      const task = this.task(draft, id)
+    return this.persist(() => {
+      // Model and tool transitions only change this session. Reuse the other histories in the next snapshot.
+      const task = structuredClone(this.task(this.state, id))
       operation(task)
       task.revision++
       task.summary.updatedAt = this.now()
+      return { draft: { ...this.state, tasks: { ...this.state.tasks, [id]: task } }, value: undefined }
     }, id)
   }
 
@@ -988,6 +1004,7 @@ class HarnessRuntime implements Bridge {
       ...(run?.activity ? { activity: run.activity } : {}),
       ...(run ? run.clock.live() : {}),
       ...(run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
+      ...(task.plan?.length ? { plan: task.plan } : {}),
       ...(run && this.steerable(run) ? { steer: true as const } : {}),
       clearContext: true,
       ...this.permissionDetail(task),
@@ -1353,6 +1370,7 @@ class HarnessRuntime implements Bridge {
         if (fresh) {
           delete task.requestContext
           delete task.leadContext
+          delete task.plan
           task.contextResetPending = true
           task.history = []
           // What the model read before is gone from its context, so its later proposals are not marked for it.
@@ -1668,9 +1686,13 @@ class HarnessRuntime implements Bridge {
     const run = this.runs.get(sessionId)
     // Checked before anything awaits, so a run that starts after this point is never the one aborted.
     if (!run || (options.runId !== undefined && run.id !== options.runId)) return false
-    this.phase(run, { phase: 'cancelling', ...(run.activity?.toolName ? { toolName: run.activity.toolName } : {}) })
-    this.notify(sessionId)
-    run.controller.abort(new Error('User cancelled'))
+    const hostStopping = options.reason === 'host-stopping'
+    if (hostStopping && !run.controller.signal.aborted) run.hostStopped = true
+    if (!hostStopping) {
+      this.phase(run, { phase: 'cancelling', ...(run.activity?.toolName ? { toolName: run.activity.toolName } : {}) })
+      this.notify(sessionId)
+    }
+    run.controller.abort(new Error(hostStopping ? 'Host stopping' : 'User cancelled'))
     // The result is acknowledged only after the provider/tool actually settles.
     await run.done
     if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
@@ -2075,7 +2097,7 @@ class HarnessRuntime implements Bridge {
       if (!result || typeof result.text !== 'string') throw new Error('Tool returned an invalid result')
     } catch (error) {
       // The Host's own stop is no cancel by anyone: the call stopped, and what it did before is unknown.
-      const stopped = signal.aborted && this.closed
+      const stopped = signal.aborted && (this.closed || run.hostStopped === true)
       const text = stopped
         ? `TOOL_OUTCOME_UNKNOWN: ${HOST_STOPPED}。工具已停止，但它停下前做了什么无法确认，请核对。Latch 不会自动重做。`
         : signal.aborted
@@ -2101,8 +2123,21 @@ class HarnessRuntime implements Bridge {
     }
     // A completed result remains true even if cancellation raced its completion.
     const images = await this.toolImages(run, call, result)
+    const plan = risk === 'R0' ? readBuiltinPlanEntries(call) : undefined
     this.output(run)
-    await this.change(run.sessionId, task =>
+    await this.change(run.sessionId, task => {
+      if (plan !== undefined) {
+        if (plan.length) task.plan = plan
+        else delete task.plan
+        const prompt = task.messages.find(message => message.id === run.userMessageId)
+        if (prompt) {
+          if (plan.length) prompt.turn = { ...prompt.turn, plan: structuredClone(plan) }
+          else if (prompt.turn?.plan) {
+            const { plan: _removed, ...rest } = prompt.turn
+            prompt.turn = rest
+          }
+        }
+      }
       recordResult(
         task,
         call,
@@ -2113,8 +2148,8 @@ class HarnessRuntime implements Bridge {
         false,
         images,
         typeof result.textWithoutFiles === 'string' ? result.textWithoutFiles : undefined,
-      ),
-    )
+      )
+    })
     await tool.resultCommitted?.({ sessionId: run.sessionId, callId: call.id, state: 'completed' })
   }
 
@@ -2456,7 +2491,7 @@ class HarnessRuntime implements Bridge {
         const at = this.now()
         const reasoningMs = partial?.reasoningTimer.end()
         // The Host's own stop ended this run: nobody cancelled it, so it reads as interrupted, never as stopped or done.
-        const stopped = signal.aborted && this.closed
+        const stopped = signal.aborted && (this.closed || run.hostStopped === true)
         const unfinished = run.contextStep?.status === 'running' ? run.contextStep : undefined
         if (unfinished) {
           unfinished.status = stopped ? 'interrupted' : signal.aborted ? 'cancelled' : 'failed'
@@ -2466,7 +2501,7 @@ class HarnessRuntime implements Bridge {
           if (unfinished) recordContextStep(task, unfinished)
           else delete task.pendingContextStep
           const unknown = [...(stopped ? (run.interrupted ?? []) : []), ...closeBatch(task, signal.aborted && !stopped, at, stopped)]
-          if (unknown.length || stopped) task.summary.runEnd = runEndRecord(this.closed ? 'host-stopped' : 'turn-ended', at, unknown)
+          if (unknown.length || stopped) task.summary.runEnd = runEndRecord(stopped ? 'host-stopped' : 'turn-ended', at, unknown)
           delete task.approval
           if (partial && (partial.text || partial.reasoning) && !task.messages.some(message => message.id === partial.id)) {
             this.recordSteers(task, sentSteers)
@@ -2503,7 +2538,12 @@ class HarnessRuntime implements Bridge {
             })
           const prompt = task.messages.find(message => message.id === run.userMessageId)
           if (prompt) {
-            prompt.turn = { ...run.clock.turn(), ...(run.routed ? { routed: run.routed } : {}), ...(run.spend ? { spend: run.spend } : {}) }
+            prompt.turn = {
+              ...(prompt.turn?.plan ? { plan: prompt.turn.plan } : {}),
+              ...run.clock.turn(),
+              ...(run.routed ? { routed: run.routed } : {}),
+              ...(run.spend ? { spend: run.spend } : {}),
+            }
             this.reportTurn(task, run, prompt)
           }
           const result = this.fileTracking.capture(run.id)
@@ -2961,11 +3001,13 @@ function proposeScheduleTool(run: Run, propose: NonNullable<RuntimeOptions['prop
           type: 'object',
           additionalProperties: false,
           required: ['kind', 'time'],
-          description: "When it runs, in the Mac's local time. `day` (0 is Sunday) only with kind weekly.",
+          description:
+            "When it runs, in the Mac's local time. `day` (0 is Sunday) only with kind weekly; `hours` (1, 2, 4, 6 or 12) only with kind interval.",
           properties: {
-            kind: { type: 'string', enum: ['daily', 'weekdays', 'weekly'] },
+            kind: { type: 'string', enum: ['interval', 'daily', 'weekdays', 'weekly'] },
             time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', description: 'HH:MM, 24-hour.' },
             day: { type: 'integer', minimum: 0, maximum: 6 },
+            hours: { type: 'integer', enum: [1, 2, 4, 6, 12] },
           },
         },
         prompt: { type: 'string', maxLength: MEMORY_LIMIT, description: 'The message each run starts with.' },
@@ -2989,4 +3031,42 @@ function proposeScheduleTool(run: Run, propose: NonNullable<RuntimeOptions['prop
       return { text: 'Proposed. The user opens it and decides whether to save it; nothing is scheduled yet.' }
     },
   }
+}
+
+const BUILTIN_PLAN_STATUSES: ReadonlyMap<string, PlanStepStatus> = new Map<string, PlanStepStatus>([
+  ['pending', 'pending'],
+  ['in_progress', 'in_progress'],
+  ['completed', 'completed'],
+  ['done', 'completed'],
+  ['skipped', 'skipped'],
+  ['cancelled', 'skipped'],
+  ['canceled', 'skipped'],
+  ['failed', 'failed'],
+])
+const BUILTIN_PLAN_PRIORITIES: ReadonlySet<string> = new Set(['high', 'medium', 'low'])
+
+function readBuiltinPlanEntries(call: ToolCall): PlanEntry[] | undefined {
+  if (call.name !== 'update_plan' && call.name !== 'agent-plan:update_plan') return undefined
+  const steps = call.arguments.steps
+  if (!Array.isArray(steps)) return undefined
+  const entries: PlanEntry[] = []
+  for (const item of steps.slice(0, 200)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const raw = item as Record<string, unknown>
+    const title = typeof raw.title === 'string' ? raw.title.trim() : typeof raw.content === 'string' ? raw.content.trim() : ''
+    if (!title) continue
+    const status = typeof raw.status === 'string' ? (BUILTIN_PLAN_STATUSES.get(raw.status) ?? 'pending') : 'pending'
+    const priority =
+      typeof raw.priority === 'string' && BUILTIN_PLAN_PRIORITIES.has(raw.priority)
+        ? (raw.priority as NonNullable<PlanEntry['priority']>)
+        : undefined
+    const note = typeof raw.note === 'string' && raw.note.trim() ? raw.note.trim().slice(0, 500) : undefined
+    entries.push({
+      content: title.slice(0, 4000),
+      status,
+      ...(priority ? { priority } : {}),
+      ...(note ? { note } : {}),
+    })
+  }
+  return entries
 }

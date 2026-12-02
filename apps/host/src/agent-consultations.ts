@@ -1,12 +1,22 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
-import { CUSTOM_AGENT_ID, GENERAL_AGENT_ID, type AgentMention, type TaskSummary, type consultationScope } from '@latch-code/protocol'
+import {
+  CUSTOM_AGENT_ID,
+  GENERAL_AGENT_ID,
+  HANDOFF_LIMITS,
+  type AgentMention,
+  type TaskSummary,
+  type consultationScope,
+} from '@latch-code/protocol'
 import type { ConsultationChange } from './custom-agents.ts'
 import type { DeviceCaller } from './routes/registry.ts'
 
 export const LIST_AGENTS = 'list_personal_agents'
 export const CONSULT_AGENT = 'consult_personal_agent'
+export const LIST_CODE_PROJECTS = 'list_code_projects'
+export const START_CODE_SESSION = 'start_code_session'
+export const MAX_CODE_DISPATCHES_PER_TURN = 3
 export const CONSULT_TOOLS = [
   {
     name: LIST_AGENTS,
@@ -29,49 +39,115 @@ export const CONSULT_TOOLS = [
   },
 ] as const
 
+export const CODE_DISPATCH_TOOLS = [
+  {
+    name: LIST_CODE_PROJECTS,
+    description:
+      'List saved code projects on this computer, whether each supports starting in an isolated Git worktree, and available coding Harnesses. Call this before start_code_session when you need a projectId or harnessId.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    title: '查看代码项目',
+  },
+  {
+    name: START_CODE_SESSION,
+    description:
+      'Start an isolated Code session (in its own Git worktree when supported) to investigate a bug, run tests, or write code changes, and link it in this chat so the person can open its editor, diff, terminal, browser, or PR review. Up to 3 code sessions may be started per user turn.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', maxLength: 64 },
+        requirements: { type: 'string', maxLength: 8000 },
+        decisions: { type: 'array', items: { type: 'string', maxLength: 1000 }, maxItems: 8 },
+        harnessId: { type: 'string', maxLength: 64 },
+        worktree: { type: 'boolean' },
+        returnScope: { type: 'string', enum: ['none', 'summary', 'summary-and-evidence'] },
+      },
+      required: ['projectId', 'requirements'],
+      additionalProperties: false,
+    },
+    title: '派出代码任务',
+  },
+] as const
+
 export const consultInput = z.strictObject({
   agentId: z.union([z.literal(GENERAL_AGENT_ID), z.string().regex(CUSTOM_AGENT_ID)]),
   question: z.string().trim().min(1).max(4000),
 })
 
+const plainLine = (value: string) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)
+
+export const startCodeSessionInput = z.strictObject({
+  projectId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u),
+  requirements: z
+    .string()
+    .trim()
+    .min(1)
+    .max(8000)
+    .refine(value => Buffer.byteLength(value, 'utf8') <= HANDOFF_LIMITS.requirementsBytes)
+    .refine(plainLine),
+  decisions: z.array(z.string().trim().min(1).max(HANDOFF_LIMITS.decisionChars).refine(plainLine)).max(8).optional(),
+  harnessId: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]{1,64}$/u)
+    .optional(),
+  worktree: z.boolean().optional(),
+  returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
+})
+
 interface PersonPrompt {
-  scope: Exclude<ReturnType<typeof consultationScope>, 'off'>
+  scope?: Exclude<ReturnType<typeof consultationScope>, 'off'>
+  codeDispatch?: boolean
   owner: string
   requestId: string
   caller: DeviceCaller
 }
 
-type BoundPrompt = PersonPrompt & { agentsGrant: symbol; externalGrant: symbol; receiverGeneration: number }
+type BoundPrompt = PersonPrompt & {
+  agentsGrant: symbol
+  externalGrant: symbol
+  codeGrant: symbol
+  receiverGeneration: number
+}
 
 /** Only a person's actual prompt grants a turn. Starting a peer, retrying a receipt, or restoring a process grants nothing. */
 export class ConsultationTurns {
   private readonly input = new AsyncLocalStorage<BoundPrompt | undefined>()
-  private readonly runs = new Map<string, BoundPrompt & { runId: string }>()
-  private readonly grants = new Map<string, { agents: symbol; external: symbol }>()
+  private readonly runs = new Map<string, BoundPrompt & { runId: string; codeDispatches: number }>()
+  private readonly grants = new Map<string, { agents: symbol; external: symbol; code: symbol }>()
 
   private receiverGeneration = 0
   private readonly receiverChanges = new Map<string, number>()
 
   prompt<T>(person: PersonPrompt | undefined, start: () => T): T {
-    if (!person) return this.input.run(undefined, start)
+    if (!person || (!person.scope && !person.codeDispatch)) return this.input.run(undefined, start)
     let granted = this.grants.get(person.owner)
     if (!granted) {
-      granted = { agents: Symbol(), external: Symbol() }
+      granted = { agents: Symbol(), external: Symbol(), code: Symbol() }
       this.grants.set(person.owner, granted)
     }
     return this.input.run(
-      { ...person, agentsGrant: granted.agents, externalGrant: granted.external, receiverGeneration: this.receiverGeneration },
+      {
+        ...person,
+        agentsGrant: granted.agents,
+        externalGrant: granted.external,
+        codeGrant: granted.code,
+        receiverGeneration: this.receiverGeneration,
+      },
       start,
     )
   }
 
   /** A re-enable applies to new human input, including when an older prompt has yet to acquire a run ID. */
-  changed(owner: string, { outgoing, receiverChanged }: ConsultationChange): void {
-    if (outgoing === 'all') this.grants.delete(owner)
-    if (outgoing === 'external') {
-      const granted = this.grants.get(owner)
-      if (granted) granted.external = Symbol()
+  changed(owner: string, { outgoing, receiverChanged, codeDispatchOff }: ConsultationChange): void {
+    const granted = this.grants.get(owner)
+    if (outgoing === 'all') {
+      if (granted) {
+        granted.agents = Symbol()
+        granted.external = Symbol()
+      }
+    } else if (outgoing === 'external' && granted) {
+      granted.external = Symbol()
     }
+    if (codeDispatchOff && granted) granted.code = Symbol()
     if (receiverChanged) this.receiverChanges.set(owner, ++this.receiverGeneration)
   }
 
@@ -83,7 +159,7 @@ export class ConsultationTurns {
   start(sessionId: string, runId: string): void {
     this.end(sessionId)
     const person = this.input.getStore()
-    if (person) this.runs.set(sessionId, { ...person, runId })
+    if (person) this.runs.set(sessionId, { ...person, runId, codeDispatches: 0 })
   }
 
   end(sessionId: string, runId?: string): void {
@@ -92,19 +168,40 @@ export class ConsultationTurns {
 
   offeredTo(sessionId: string, runId: string): string | undefined {
     const turn = this.runs.get(sessionId)
-    return turn?.runId === runId && turn.agentsGrant === this.grants.get(turn.owner)?.agents ? turn.owner : undefined
+    return turn?.runId === runId && turn.scope && turn.agentsGrant === this.grants.get(turn.owner)?.agents ? turn.owner : undefined
+  }
+
+  codeOfferedTo(sessionId: string, runId: string): string | undefined {
+    const turn = this.runs.get(sessionId)
+    return turn?.runId === runId && turn.codeDispatch && turn.codeGrant === this.grants.get(turn.owner)?.code ? turn.owner : undefined
   }
 
   forRun(sessionId: string, runId: string) {
     const person = this.runs.get(sessionId)
     const granted = person && this.grants.get(person.owner)
-    if (person?.runId !== runId || person.agentsGrant !== granted?.agents) throw consultDenied()
+    if (person?.runId !== runId || !person.scope || person.agentsGrant !== granted?.agents) throw consultDenied()
     return {
       owner: person.owner,
       caller: person.caller,
       requestId: person.requestId,
       scope: person.externalGrant === granted.external ? person.scope : ('builtin' as const),
       receiverUnchanged: (id: string) => (this.receiverChanges.get(id) ?? 0) <= person.receiverGeneration,
+    }
+  }
+
+  forCodeRun(sessionId: string, runId: string) {
+    const person = this.runs.get(sessionId)
+    const granted = person && this.grants.get(person.owner)
+    if (person?.runId !== runId || !person.codeDispatch || person.codeGrant !== granted?.code) throw codeDispatchDenied()
+    return {
+      owner: person.owner,
+      caller: person.caller,
+      requestId: person.requestId,
+      takeSlot: () => {
+        if (person.codeDispatches >= MAX_CODE_DISPATCHES_PER_TURN)
+          throw new AppError(429, 'agent-code-dispatch-limit', `每轮最多派出 ${MAX_CODE_DISPATCHES_PER_TURN} 个代码任务。`)
+        return ++person.codeDispatches
+      },
     }
   }
 }
@@ -177,3 +274,4 @@ export class ConsultationReplies {
 }
 
 export const consultDenied = () => new AppError(403, 'agent-consult-denied', '当前聊天、设备或 Agent 设置不允许主动协作。')
+export const codeDispatchDenied = () => new AppError(403, 'agent-code-dispatch-denied', '当前聊天、设备或 Agent 设置不允许派出代码任务。')

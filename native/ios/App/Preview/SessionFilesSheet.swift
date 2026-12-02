@@ -104,14 +104,17 @@ private struct SessionFilePage: View {
                         case let .matches(found): searchRows(found)
                         case let .failed(message):
                             Text(message).foregroundStyle(.secondary)
-                            Button("重试") { retry += 1 }
+                            Button("重试") { retry += 1 }.buttonStyle(PhoneActionStyle(.quiet))
                         }
                     } else { ProgressView(query.isEmpty ? "正在读取文件夹…" : "正在搜索…") }
                 } header: { if folder.root == nil && query.isEmpty { Text("项目文件夹") } }
             }
             if query.isEmpty && !files.isEmpty {
                 Section {
-                    ForEach(files) { file in Button { open(file.path, file.root) } label: { FileRowLabel(file: file) } }
+                    ForEach(files) { file in
+                        Button { open(file.path, file.root) } label: { PhoneNavigationLabel { FileRowLabel(file: file) } }
+                            .buttonStyle(.plain)
+                    }
                 } header: { if context.browse { Text("会话中的文件") } }
             }
         }
@@ -159,7 +162,8 @@ private struct SessionFilePage: View {
         case .directory:
             NavigationLink(value: FolderLink(folder: PhoneFileFolder(root: folder.root, dir: path), title: name)) { Label(name, systemImage: "folder") }
         case .file:
-            Button { open(path, folder.root) } label: { Label(name, systemImage: "doc") }
+            Button { open(path, folder.root) } label: { PhoneNavigationLabel { Label(name, systemImage: "doc") } }
+                .buttonStyle(.plain)
         case .symlink, .other:
             LabeledContent {
                 Text(entry.kind == .symlink ? "符号链接" : "不可预览")
@@ -170,11 +174,13 @@ private struct SessionFilePage: View {
     @ViewBuilder private func searchRows(_ result: PhoneFileMatches) -> some View {
         ForEach(result.files) { hit in
             Button { open(hit.path, hit.root) } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(PhoneConversation.visible(hit.name))
-                    Text(PhoneConversation.visible(hit.root + " · " + hit.path)).font(.caption).foregroundStyle(.secondary)
+                PhoneNavigationLabel {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(PhoneConversation.visible(hit.name))
+                        Text(PhoneConversation.visible(hit.root + " · " + hit.path)).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-            }
+            }.buttonStyle(.plain)
         }
         if result.truncated { Text("仅显示部分结果，请缩小范围").foregroundStyle(.secondary) }
         if result.uncheckedCount > 0 {

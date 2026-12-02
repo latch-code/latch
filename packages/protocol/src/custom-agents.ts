@@ -168,6 +168,8 @@ export interface AgentConsultationSettings {
   canConsultLocalAgents?: boolean
   /** Incoming, independently granted on this Agent. Absent means only verified text-only turns. */
   useOwnPermissionsForConsultations?: boolean
+  /** Outgoing grant on a person's own turn: allows starting isolated Code worktree sessions via Handoffs. */
+  canDispatchCode?: boolean
 }
 
 export function consultationScope(agent: AgentConsultationSettings): 'off' | 'builtin' | 'legacy-dsh' | 'local' {

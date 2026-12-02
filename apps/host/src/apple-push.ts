@@ -63,7 +63,7 @@ type AppleDelivery = 'accepted' | 'invalid' | 'retry'
 export type AppleSend = (message: AppleMessage, signal: AbortSignal) => Promise<AppleDelivery>
 export interface AppleMessage {
   token: string
-  attention: 'approval' | 'question'
+  attention: 'approval' | 'question' | 'completed' | 'failed'
   kind: 'alert' | 'start' | 'end'
   route: string
   ticket: string
@@ -94,7 +94,15 @@ export async function readPushFile(path: string): Promise<Buffer | undefined> {
 
 /** Public approval previews have a closed wire vocabulary. Session and decision identifiers stay on the Host. */
 export function applePayload(message: AppleMessage, timestamp: number) {
-  const alert = { title: 'Latch', body: message.attention === 'approval' ? '有审批等你处理，解锁后查看。' : 'Agent 有问题等你回答。' }
+  const body =
+    message.attention === 'approval'
+      ? '有审批等你处理，解锁后查看。'
+      : message.attention === 'question'
+        ? 'Agent 有问题等你回答。'
+        : message.attention === 'completed'
+          ? '一个会话已完成，点按查看结果。'
+          : '一个会话需要你查看。'
+  const alert = { title: 'Latch', body }
   if (message.kind === 'alert')
     return {
       aps: { alert, sound: 'default', ...(message.attention === 'approval' ? { category: 'latch.pending.approval' } : {}) },

@@ -184,7 +184,16 @@ async function packageDesktop(): Promise<void> {
   )
     throw new Error('输出路径已存在；请使用新的 --out <Latch.app> 路径')
   const manifest = Manifest.parse(JSON.parse(await readFile(join(REPOSITORY_ROOT, 'package.json'), 'utf8')))
-  const nativeFiles = ['latch-presence', 'latch-network', 'latch-files', 'latch-home', 'latch-pty', 'latch-simulator', 'latch-native-tls']
+  const nativeFiles = [
+    'latch-presence',
+    'latch-network',
+    'latch-files',
+    'latch-home',
+    'latch-pty',
+    'latch-simulator',
+    'latch-native-tls',
+    'latch-dictation',
+  ]
   for (const file of nativeFiles) {
     const path = join(REPOSITORY_ROOT, 'dist/native', file)
     await access(path, constants.X_OK)
@@ -326,6 +335,8 @@ async function packageDesktop(): Promise<void> {
       CFBundleVersion: manifest.version,
       CFBundleShortVersionString: manifest.version,
       LSMinimumSystemVersion: MACOS_MINIMUM,
+      NSMicrophoneUsageDescription: '用麦克风把你说的话转成聊天草稿。',
+      NSSpeechRecognitionUsageDescription: '在这台 Mac 上把你说的话转成聊天草稿。',
     })
     await electronNodeFuses(contents, 'disable')
     // The local package is ad-hoc signed and touches no identity or keychain. `--release` signs with the owner's

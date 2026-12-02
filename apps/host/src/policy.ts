@@ -43,7 +43,8 @@ export function isConfirmedAddressEntry(value: string): boolean {
   }
 }
 
-const level = z.enum(['L0', 'L1', 'L2'])
+const level = z.enum(['L0', 'L1', 'L2', 'L3'])
+const LEVEL_RANK: Record<z.infer<typeof level>, number> = { L0: 0, L1: 1, L2: 2, L3: 3 }
 
 export const policySchema = z.strictObject({
   version: z.literal(1),
@@ -158,6 +159,9 @@ export function isLowering(prev: Policy, next: Policy): boolean {
       case 'pluginNpmRegistry.registry':
       case 'pluginNpmRegistry.revision':
         if (next.pluginNpmRegistry?.registry != null) return false
+        break
+      case 'unattended.maxLevel':
+        if (LEVEL_RANK[next.unattended.maxLevel] > LEVEL_RANK[prev.unattended.maxLevel]) return false
         break
       default:
         return false

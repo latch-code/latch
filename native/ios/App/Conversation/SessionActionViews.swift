@@ -16,50 +16,254 @@ import UniformTypeIdentifiers
     }
 }
 
-/** A subagent on the turn's rail: its name, what it last said of itself, 停止 where its Harness can stop it alone. */
-struct SubagentRowView: View {
+/** Several consecutive subagents gathered into one block, open while any runs or waits. */
+struct SubagentGroupView: View {
     @EnvironmentObject private var model: PhoneModel
-    let message: NativeJSON
-    @State private var expanded = false
+    let messages: [NativeJSON]
+    let frozen: Bool
+    @State private var choice: Bool?
     var body: some View {
-        if let row = PhoneSubagents.row(message, requested: message["id"].string.map { model.subagentStops.contains($0) } ?? false,
-            canStop: model.connected && model.hasScope("view") && model.verifiedUntil != nil) {
-            VStack(alignment: .leading, spacing: 6) {
+        let approvals = model.detail["approvals"].array
+        let busy = !frozen && messages.contains { message in
+            let id = message["id"].string
+            let hasApproval = id != nil && approvals.contains { $0["subagentId"].string == id }
+            return hasApproval || ["running", "waiting"].contains(message["subagent"]["status"].string ?? "")
+        }
+        let open = choice ?? busy
+        let counts = PhoneSubagents.groupCounts(messages, approvals: approvals)
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(.easeOut(duration: 0.15)) { choice = !open } } label: {
                 HStack(spacing: 8) {
-                    Button { if !row.steps.isEmpty { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } } label: {
+                    Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).frame(width: 18)
+                    Text("\(messages.count) 个子 Agent").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+                    if counts.isEmpty {
+                        Text("还没开始").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    } else {
                         HStack(spacing: 8) {
-                            Group {
-                                if row.stopping || (message["subagent"]["status"].string == "running" && model.connected) { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
-                                else { Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted) }
-                            }.frame(width: 18)
-                            (Text("子 Agent ") + Text(row.title)).font(.system(size: 14)).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
-                            if !row.steps.isEmpty { Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint) }
-                            Spacer(minLength: 4)
-                            if let status = row.status {
-                                Text(status).font(PhoneTheme.caption).foregroundStyle(row.waiting ? PhoneTheme.amber : row.status == "失败" ? PhoneTheme.red : PhoneTheme.muted).lineLimit(1)
+                            ForEach(counts, id: \.status) { item in
+                                Text("\(item.count) \(item.words)").font(PhoneTheme.caption)
+                                    .foregroundStyle(item.status == "waiting" ? PhoneTheme.amber : item.status == "failed" ? PhoneTheme.red : PhoneTheme.muted)
                             }
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    if row.canStop {
-                        Button("停止") { Task { await model.stopSubagent(row.id) } }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.mini).tint(PhoneTheme.ink)
-                            .accessibilityLabel("停止子 Agent " + row.title)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityValue(open ? "已展开" : "已收起")
+            if open {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
+                        SubagentRowView(message: message, inGroup: true)
                     }
                 }
-                if expanded {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
-                            Text(stepWords(step)).font(.system(size: 13)).foregroundStyle(PhoneTheme.muted).lineLimit(2)
-                        }
-                    }.padding(.leading, 26)
-                }
+                .padding(.leading, 14)
+                .overlay(alignment: .leading) { Rectangle().fill(PhoneTheme.line).frame(width: 1).padding(.leading, 8) }
             }
         }
     }
-    /** What a step said or did, read only. */
-    private func stepWords(_ step: NativeJSON) -> String {
-        if step["role"].string == "tool" { let label = PhoneConversation.toolLabel(step); return [label.verb, label.object].compactMap { $0 }.joined(separator: " ") }
-        return (step["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/** A subagent on the turn's rail: its name, live ticker, 停止 where its Harness can stop it alone, and a sheet for full inspection. */
+struct SubagentRowView: View {
+    @EnvironmentObject private var model: PhoneModel
+    let message: NativeJSON
+    var inGroup = false
+    @State private var inspecting = false
+    var body: some View {
+        let rowID = message["id"].string
+        let approval = rowID.flatMap { id in model.detail["approvals"].array.first { $0["subagentId"].string == id } }
+        if let row = PhoneSubagents.row(message, requested: rowID.map { model.subagentStops.contains($0) } ?? false,
+            canStop: model.connected && model.hasScope("view") && model.verifiedUntil != nil, approval: approval) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Button { inspecting = true } label: {
+                        HStack(spacing: 8) {
+                            Group {
+                                if row.stopping || (message["subagent"]["status"].string == "running" && model.connected) {
+                                    ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
+                                } else {
+                                    Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
+                                }
+                            }.frame(width: 18)
+                            (inGroup ? Text(PhoneConversation.visible(row.title)) : Text("子 Agent ") + Text(PhoneConversation.visible(row.title)))
+                                .font(.system(size: 14, weight: inGroup ? .medium : .regular)).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
+                            if let role = row.role {
+                                Text(PhoneConversation.visible(role)).font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4)).lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            if row.stepCount > 0 {
+                                Text("\(row.stepCount) 步").font(PhoneTheme.caption).monospacedDigit().foregroundStyle(PhoneTheme.faint)
+                            }
+                            if let status = row.status {
+                                Text(status).font(PhoneTheme.caption)
+                                    .foregroundStyle(row.waiting ? PhoneTheme.amber : row.status == "失败" ? PhoneTheme.red : PhoneTheme.muted).lineLimit(1)
+                            }
+                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if row.canStop {
+                        Button("停止") { Task { await model.stopSubagent(row.id) } }
+                            .buttonStyle(PhoneActionStyle(.secondary))
+                            .accessibilityLabel("停止子 Agent " + row.title)
+                    }
+                }
+                if let ticker = row.ticker {
+                    Text(PhoneConversation.visible(ticker)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).padding(.leading, 26)
+                }
+            }
+            .sheet(isPresented: $inspecting) {
+                SubagentDetailSheet(messageId: row.id, fallback: message)
+            }
+        }
+    }
+}
+
+/** Bottom sheet inspecting a subagent's full task brief, execution steps, nested subagents, and final result. */
+struct SubagentDetailSheet: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+    let messageId: String
+    let fallback: NativeJSON
+    @State private var nestedTarget: IdentifiableSubagent?
+
+    private struct IdentifiableSubagent: Identifiable {
+        let id: String
+        let message: NativeJSON
+    }
+
+    private func findMessage(_ id: String, in rows: [NativeJSON]) -> NativeJSON? {
+        for item in rows {
+            if item["id"].string == id, item["subagent"] != .null { return item }
+            if item["subagent"] != .null, let found = findMessage(id, in: item["subagent"]["steps"].array) { return found }
+        }
+        return nil
+    }
+
+    var body: some View {
+        let current = findMessage(messageId, in: model.detail["messages"].array) ?? fallback
+        let approval = model.detail["approvals"].array.first { $0["subagentId"].string == messageId }
+        let row = PhoneSubagents.row(current, requested: model.subagentStops.contains(messageId),
+            canStop: model.connected && model.hasScope("view") && model.verifiedUntil != nil, approval: approval)
+        NavigationStack {
+            ScrollView {
+                if let row {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(spacing: 8) {
+                            if let role = row.role { badge(PhoneConversation.visible(role)) }
+                            if let ws = row.workspaceMode { badge(ws) }
+                            if let modelName = row.model { badge(PhoneConversation.visible(modelName)) }
+                            if row.stepCount > 0 { Text("\(row.stepCount) 步").font(PhoneTheme.caption).monospacedDigit().foregroundStyle(PhoneTheme.muted) }
+                            Spacer(minLength: 4)
+                            if let status = row.status {
+                                Text(status).font(PhoneTheme.caption)
+                                    .foregroundStyle(row.waiting ? PhoneTheme.amber : row.status == "失败" ? PhoneTheme.red : PhoneTheme.muted)
+                            }
+                        }
+                        if let description = row.description, description != row.prompt, description != row.title {
+                            Text(PhoneConversation.visible(description)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                        }
+                        if let prompt = row.prompt, !prompt.isEmpty {
+                            section("委托指令") {
+                                ConversationText(text: PhoneConversation.visible(prompt), size: 14)
+                            }
+                        }
+                        section("执行步骤") {
+                            if row.steps.isEmpty && row.result == nil && row.error == nil {
+                                let note = row.observability == "envelope"
+                                    ? (["运行中", "等你处理"].contains(row.status ?? "") ? "正在后台执行，完成后展示结论回报" : "当前 Harness 未公开内部工具步骤")
+                                    : "还没有说做了什么"
+                                Text(note).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            } else {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
+                                        stepRow(step, finalResult: row.result)
+                                    }
+                                }
+                            }
+                        }
+                        if let error = row.error, !error.isEmpty {
+                            section("执行失败") {
+                                Text(PhoneConversation.visible(error)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+                                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                        }
+                        if let result = row.result, !result.isEmpty {
+                            section("结论回报") {
+                                MarkdownView(text: result, size: 14)
+                            }
+                        }
+                        if let approval {
+                            ApprovalDrawer(approval: approval, total: 1)
+                        }
+                    }
+                    .padding(20)
+                }
+            }
+            .foregroundStyle(PhoneTheme.ink)
+            .background(PhoneTheme.canvas)
+            .navigationTitle(PhoneConversation.visible(row?.title ?? "子 Agent"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                if let row, row.canStop {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("停止", role: .destructive) { Task { await model.stopSubagent(row.id) } }
+                    }
+                }
+            }
+            .sheet(item: $nestedTarget) { nested in
+                SubagentDetailSheet(messageId: nested.id, fallback: nested.message)
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func badge(_ text: String) -> some View {
+        Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    @ViewBuilder private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text(title).font(PhoneTheme.caption).fontWeight(.medium).foregroundStyle(PhoneTheme.muted)
+            content()
+        }
+    }
+
+    @ViewBuilder private func stepRow(_ step: NativeJSON, finalResult: String?) -> some View {
+        if step["subagent"] != .null, let id = step["id"].string {
+            Button {
+                nestedTarget = IdentifiableSubagent(id: id, message: step)
+            } label: {
+                PhoneNavigationLabel {
+                    Label(PhoneConversation.visible(step["subagent"]["title"].string ?? "子 Agent"), systemImage: "person.2")
+                        .font(.subheadline.weight(.medium))
+                }
+            }.buttonStyle(.plain)
+        } else if step["role"].string == "tool" {
+            let label = PhoneConversation.toolLabel(step)
+            let diffs = step["tool"]["diffs"].array
+            VStack(alignment: .leading, spacing: 4) {
+                Text([label.verb, label.object].compactMap { $0 }.joined(separator: " ")).font(.system(size: 13)).foregroundStyle(PhoneTheme.ink2)
+                ForEach(Array(diffs.enumerated()), id: \.offset) { _, diff in DiffPreview(diff: diff) }
+            }
+        } else if step["role"].string == "user" {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("追加指令").font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+                Text(PhoneConversation.visible(step["text"].string ?? "")).font(.system(size: 13)).foregroundStyle(PhoneTheme.ink2)
+            }
+        } else {
+            let text = (step["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty && text != finalResult {
+                MarkdownView(text: text, size: 13)
+            }
+        }
     }
 }
 
@@ -78,15 +282,15 @@ struct TurnActionBar: View {
             && !PhoneHandoffs.materials(turn).isEmpty
     }
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             if let text = actions.copy {
-                icon(copied ? "checkmark" : "doc.on.doc", label: "复制") {
+                icon(copied ? "checkmark" : "doc.on.doc", label: copied ? "已复制回复" : "复制回复") {
                     LocalClipboard.copy(text); copied = true
                     Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
                 }
             }
             if let retry = actions.retry {
-                icon("arrow.counterclockwise", label: "重试") { if retry.warning != nil { confirming = true } else { resend(retry) } }
+                icon("arrow.counterclockwise", label: "重试这一轮") { if retry.warning != nil { confirming = true } else { resend(retry) } }
                     .disabled(model.busy || !model.pending.isEmpty)
             }
             if let end = actions.forkFrom { icon("arrow.triangle.branch", label: "从这里分叉") { model.beginFork(turn: index, upTo: end) } }
@@ -101,8 +305,9 @@ struct TurnActionBar: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 13)).foregroundStyle(PhoneTheme.muted).frame(width: 32, height: 32).contentShape(Rectangle())
-                }.accessibilityLabel("更多")
+                    PhoneActionLabel("更多回复操作", systemImage: "ellipsis", iconOnly: true)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                }.buttonStyle(.plain)
             }
         }
         .confirmationDialog("重试", isPresented: $confirming, titleVisibility: .hidden) {
@@ -113,8 +318,9 @@ struct TurnActionBar: View {
     private func resend(_ retry: PhoneRetry) { Task { await model.send(text: retry.prompt) } }
     private func icon(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(PhoneTheme.muted).frame(width: 32, height: 32).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
+            PhoneActionLabel(label, systemImage: symbol, iconOnly: true)
+                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+        }.buttonStyle(.plain)
     }
 }
 
@@ -191,7 +397,8 @@ struct ClearingDrawer: View {
                 }
                 Spacer(minLength: 0)
                 if hostCleared == nil {
-                    Button("保留上下文") { model.toggleClearing(sessionId) }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                    Button("保留上下文") { model.toggleClearing(sessionId) }
+                        .buttonStyle(PhoneActionStyle(.secondary))
                 }
             }.padding(.horizontal, 16).accessibilityElement(children: .contain)
         }

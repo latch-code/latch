@@ -367,12 +367,34 @@ const toolDetail = z.object({
     .optional(),
   imageGeneration: z.literal(true).optional(),
 })
+const planEntry = z.object({
+  content: z.string(),
+  status: z.enum(['pending', 'in_progress', 'completed', 'skipped', 'failed']),
+  priority: z.enum(['high', 'medium', 'low']).optional(),
+  note: z.string().max(1000).optional(),
+})
 const agentBrief = z.object({ segments: z.array(z.object({ source: z.enum(['latch', 'user', 'material']), text: z.string() })) })
 // Its steps are messages, and may hold its own subagents.
+const subagentStats = z.object({
+  toolCount: count.optional(),
+  startedAt: z.string().optional(),
+  completedAt: z.string().optional(),
+  usage: usage.optional(),
+})
 const subagent: z.ZodType = z.lazy(() =>
   z.object({
     title: z.string(),
+    role: z.string().max(128).optional(),
+    model: z.string().max(200).optional(),
+    workspaceMode: z.enum(['inherit', 'branch', 'share', 'worktree']).optional(),
+    observability: z.enum(['streamed', 'envelope']).optional(),
+    async: z.literal(true).optional(),
     description: z.string().optional(),
+    prompt: z.string().max(16_384).optional(),
+    result: z.string().max(65_536).optional(),
+    error: z.string().max(4_096).optional(),
+    stats: subagentStats.optional(),
+    continuationOf: z.string().max(256).optional(),
     team: z
       .object({
         id: z.string().max(128),
@@ -438,6 +460,7 @@ const message = z.object({
       routed: routedTurn.optional(),
       usage: usage.optional(),
       stream: z.object({ outputTokens: z.number().positive(), ms: z.number().positive() }).optional(),
+      plan: z.array(planEntry).max(200).optional(),
     })
     .optional(),
   turnId: z.string().max(128).optional(),
@@ -568,15 +591,7 @@ const stateSchema = z.object({
           .optional(),
       }),
       messages: z.array(message),
-      plan: z
-        .array(
-          z.object({
-            content: z.string(),
-            status: z.enum(['pending', 'in_progress', 'completed']),
-            priority: z.enum(['high', 'medium', 'low']).optional(),
-          }),
-        )
-        .optional(),
+      plan: z.array(planEntry).max(200).optional(),
       config: z.array(configOption).optional(),
       skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),
       skillsTruncated: z.literal(true).optional(),

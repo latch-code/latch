@@ -130,11 +130,13 @@ const tools = [
               name: { type: 'string', maxLength: 80, description: 'A short name for the schedule.' },
               plan: {
                 type: 'object',
-                description: "When it runs, in the Mac's local time. day (0 is Sunday) only with kind weekly.",
+                description:
+                  "When it runs, in the Mac's local time. day (0 is Sunday) only with kind weekly; hours (1, 2, 4, 6 or 12) only with kind interval.",
                 properties: {
-                  kind: { type: 'string', enum: ['daily', 'weekdays', 'weekly'] },
+                  kind: { type: 'string', enum: ['interval', 'daily', 'weekdays', 'weekly'] },
                   time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', description: 'HH:MM, 24-hour.' },
                   day: { type: 'integer', minimum: 0, maximum: 6 },
+                  hours: { type: 'integer', enum: [1, 2, 4, 6, 12] },
                 },
                 required: ['kind', 'time'],
                 additionalProperties: false,
@@ -283,6 +285,8 @@ function plan(value) {
     return { kind: value.kind, time: value.time }
   if (value.kind === 'weekly' && keys === 'day,kind,time' && Number.isInteger(value.day) && value.day >= 0 && value.day <= 6 && TIME.test(value.time))
     return { kind: 'weekly', day: value.day, time: value.time }
+  if (value.kind === 'interval' && keys === 'hours,kind,time' && [1, 2, 4, 6, 12].includes(value.hours) && TIME.test(value.time))
+    return { kind: 'interval', hours: value.hours, time: value.time }
   return undefined
 }
 function schedule(args) {
@@ -292,7 +296,7 @@ function schedule(args) {
   if (!prompt || prompt.length > 4000) return refused('prompt must be 1 to 4000 characters.')
   const when = plan(args?.plan)
   if (!when)
-    return refused('plan must be {"kind":"daily"|"weekdays","time":"HH:MM"} or {"kind":"weekly","day":0-6,"time":"HH:MM"} (0 is Sunday).')
+    return refused('plan must be {"kind":"daily"|"weekdays","time":"HH:MM"}, {"kind":"weekly","day":0-6,"time":"HH:MM"}, or {"kind":"interval","hours":1|2|4|6|12,"time":"HH:MM"}.')
   return append(JSON.stringify({ kind: 'schedule', name, plan: when, prompt }) + '\n', 'Proposed. The user opens it and decides whether to save it; nothing is scheduled yet.')
 }
 function propose(args) {

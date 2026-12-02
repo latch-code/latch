@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
 import { SIMULATOR_STREAM, type SimulatorInputEvent, type SimulatorInputOwner, type SimulatorLiveDescription } from '@latch-code/protocol'
 import {
   LiveReader,
@@ -61,6 +61,19 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
   const touchMark = useRef<HTMLSpanElement>(null)
   const hideMark = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const currentShape = useRef<SimulatorLiveDescription | undefined>(undefined)
+  const down = useRef<number | undefined>(undefined)
+  const last = useRef({ x: 0, y: 0 })
+  const wheel = useRef<
+    | {
+        shape: SimulatorLiveDescription
+        start: { x: number; y: number }
+        last: { x: number; y: number }
+        dx: number
+        dy: number
+        timer?: ReturnType<typeof setTimeout>
+      }
+    | undefined
+  >(undefined)
   const [description, setDescription] = useState<SimulatorLiveDescription>()
   const stateRef = useRef(onState)
   stateRef.current = onState
@@ -84,9 +97,11 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
     let decoder: VideoDecoder | undefined
     let current: SimulatorLiveDescription | undefined
     let waitingKey = true
-    let drawing = false
+    let decodingJpeg = false
+    let pendingJpeg: Uint8Array<ArrayBuffer> | undefined
     let quiet: ReturnType<typeof setTimeout> | undefined
     let asked = 0
+    const decoderError = new Error('decoder')
     /** At most once a second: the Host asks the helper for a keyframe for every panel on the device. */
     const askKeyframe = () => {
       if (performance.now() - asked < 1000) return
@@ -114,16 +129,38 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
       if (!context) return
       context.setTransform(...uprightTransform(shape))
       context.drawImage(source, 0, 0, sourceWidth, sourceHeight, 0, 0, shape.width, shape.height)
+      reconnects = 0
       const now = performance.now()
       frames.push(now)
       while (frames.length && now - frames[0]! > 2000) frames.shift()
       element.dataset.fps = String(Math.round(frames.length / 2))
     }
+    const decodeJpeg = async (payload: Uint8Array<ArrayBuffer>) => {
+      pendingJpeg = payload
+      if (decodingJpeg) return
+      decodingJpeg = true
+      while (pendingJpeg) {
+        const shape = current
+        const next = pendingJpeg
+        pendingJpeg = undefined
+        try {
+          const bitmap = await createImageBitmap(new Blob([next], { type: 'image/jpeg' }))
+          try {
+            if (current === shape && !controller.signal.aborted) draw(bitmap, bitmap.width, bitmap.height)
+          } finally {
+            bitmap.close()
+          }
+        } catch {
+          // A later JPEG can still be drawn independently.
+        }
+      }
+      decodingJpeg = false
+    }
     const closeDecoder = () => {
       if (decoder && decoder.state !== 'closed') decoder.close()
       decoder = undefined
     }
-    const configure = async (shape: SimulatorLiveDescription): Promise<boolean> => {
+    const configure = async (shape: SimulatorLiveDescription, attempt: AbortController): Promise<boolean> => {
       closeDecoder()
       waitingKey = true
       if (shape.codec !== 'h264') return true
@@ -134,27 +171,34 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
         optimizeForLatency: true,
       }
       const supported = await VideoDecoder.isConfigSupported(config).catch(() => undefined)
-      if (!supported?.supported) return false
+      if (!supported?.supported || controller.signal.aborted || attempt.signal.aborted) return false
       decoder = new VideoDecoder({
         output: frame => {
-          draw(frame, frame.displayWidth, frame.displayHeight)
-          frame.close()
+          try {
+            if (current === shape && !controller.signal.aborted && !attempt.signal.aborted)
+              draw(frame, frame.displayWidth, frame.displayHeight)
+          } finally {
+            frame.close()
+          }
         },
-        error: () => controller.abort(new Error('decoder')),
+        error: () => attempt.abort(decoderError),
       })
       decoder.configure(config)
       return true
     }
 
-    const run = async (): Promise<'device' | 'retry' | 'jpeg' | 'stop'> => {
+    const run = async (attempt: AbortController): Promise<'device' | 'retry' | 'jpeg' | 'stop'> => {
+      const signal = AbortSignal.any([controller.signal, attempt.signal])
       const response = await fetch(`/link/api/simulators/${udid}/stream?${streamQuery(codec)}`, {
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { Accept: 'application/octet-stream' },
-        signal: controller.signal,
+        signal,
       })
+      signal.throwIfAborted()
       if (!response.ok || !response.body) {
         const body = (await response.json().catch(() => undefined)) as { message?: string } | undefined
+        signal.throwIfAborted()
         stateRef.current('unavailable', { reason: body?.message ?? `HTTP ${response.status}` })
         return 'stop'
       }
@@ -162,21 +206,23 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
       const parser = new LiveReader()
       for (;;) {
         const { value, done } = await reader.read()
+        signal.throwIfAborted()
         if (done) return 'retry'
         for (const message of parser.push(value)) {
           if (message.type === SIMULATOR_STREAM.description) {
             const shape = parseDescription(message.payload)
             if (!shape) return 'retry'
             // The helper repeats an unchanged description before keyframes: the decoder is kept for those.
-            if (current && decoder?.state === 'configured' && JSON.stringify(current) === JSON.stringify(shape)) continue
+            if (current && JSON.stringify(current) === JSON.stringify(shape) && (shape.codec === 'jpeg' || decoder?.state === 'configured'))
+              continue
             current = shape
+            pendingJpeg = undefined
             currentShape.current = shape
             clearMark()
             setDescription(shape)
-            if (!(await configure(shape))) return 'jpeg'
-            const upright = uprightSize(shape)
-            stateRef.current('live', { size: upright.device })
-            reconnects = 0
+            if (!(await configure(shape, attempt).catch(() => false))) return 'jpeg'
+            signal.throwIfAborted()
+            stateRef.current('live', { size: uprightSize(shape).device })
             continue
           }
           if (message.type === SIMULATOR_STREAM.control) {
@@ -196,16 +242,8 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
             return reason === 'device' || reason === 'host' ? 'device' : 'retry'
           }
           if (message.type === SIMULATOR_STREAM.jpeg) {
-            // Only the newest picture is decoded; one still decoding makes the next wait its turn or be skipped.
-            if (drawing) continue
-            drawing = true
-            void createImageBitmap(new Blob([message.payload as BlobPart], { type: 'image/jpeg' }))
-              .then(bitmap => {
-                draw(bitmap, bitmap.width, bitmap.height)
-                bitmap.close()
-              })
-              .catch(() => undefined)
-              .finally(() => (drawing = false))
+            // Keep just the newest waiting frame so a still screen can settle on it.
+            void decodeJpeg(message.payload)
             continue
           }
           if (!decoder || decoder.state !== 'configured') continue
@@ -221,7 +259,11 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
             askKeyframe()
             continue
           }
-          decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: message.timestamp, data: message.payload }))
+          try {
+            decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: message.timestamp, data: message.payload }))
+          } catch {
+            return 'jpeg'
+          }
           // The decoder holds its last frame until more arrive; a screen that stops changing sends no more, so after a
           // short quiet the decoder is flushed to show it. After a flush it needs a keyframe, which is asked for.
           clearTimeout(quiet)
@@ -239,13 +281,20 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
       stateRef.current('connecting')
       ownerRef.current(undefined)
       for (;;) {
+        const attempt = new AbortController()
         let outcome: Awaited<ReturnType<typeof run>>
         try {
-          outcome = await run()
+          outcome = await run(attempt)
         } catch {
-          if (controller.signal.aborted && !(controller.signal.reason instanceof Error)) return
-          outcome = codec === 'h264' ? 'jpeg' : 'retry'
+          if (controller.signal.aborted) return
+          outcome = attempt.signal.reason === decoderError ? 'jpeg' : 'retry'
+        } finally {
+          // Closing the failed response lets the Host release the old codec before the next request.
+          attempt.abort()
         }
+        if (controller.signal.aborted) return
+        current = undefined
+        pendingJpeg = undefined
         closeDecoder()
         ownerRef.current(undefined)
         clearMark()
@@ -253,7 +302,7 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
           if (outcome === 'device') stateRef.current('unavailable', { reason: COPY.stopped })
           return
         }
-        if (outcome === 'jpeg') codec = 'jpeg'
+        if (outcome === 'jpeg' && codec === 'h264') codec = 'jpeg'
         else if (++reconnects > RECONNECTS) {
           stateRef.current('unavailable', { reason: COPY.disconnected })
           return
@@ -264,6 +313,7 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
     })()
     return () => {
       controller.abort()
+      pendingJpeg = undefined
       clearTimeout(quiet)
       clearTimeout(wheel.current?.timer)
       clearMark()
@@ -272,10 +322,6 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
   }, [udid])
 
   // ── Pointer and wheel: one finger ──
-  const down = useRef<number | undefined>(undefined)
-  /** Where the finger last was, for its lift. */
-  const last = useRef({ x: 0, y: 0 })
-  const wheel = useRef<{ x: number; y: number; dx: number; dy: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined)
   /** The picture's own box on screen: inside the canvas's border. */
   const contentBox = (element: HTMLCanvasElement) => {
     const rect = element.getBoundingClientRect()
@@ -312,6 +358,13 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
     return pointerToDevice({ x: clientX, y: clientY }, contentBox(element), upright.points, upright.pixels)
   }
   const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value))
+  const liftWheel = () => {
+    const gesture = wheel.current
+    if (!gesture) return
+    clearTimeout(gesture.timer)
+    wheel.current = undefined
+    if (gesture.shape === description) sendTouch({ type: 'touch', phase: 'up', ...gesture.last })
+  }
   const onPointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
     if (!onInput || event.button !== 0 || down.current !== undefined) return
     const point = toDevice(event.clientX, event.clientY)
@@ -319,6 +372,7 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
     event.currentTarget.focus()
+    liftWheel()
     down.current = event.pointerId
     last.current = point
     sendTouch({ type: 'touch', phase: 'down', ...point })
@@ -335,11 +389,28 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
     }
     sendTouch({ type: 'touch', phase: 'move', ...last.current })
   }
-  const onPointerUp = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (down.current !== event.pointerId) return
+  const liftPointer = () => {
+    const pointer = down.current
+    if (pointer === undefined) return
     down.current = undefined
+    const element = canvas.current
+    if (element?.hasPointerCapture(pointer)) element.releasePointerCapture(pointer)
     sendTouch({ type: 'touch', phase: 'up', ...last.current })
   }
+  const onPointerUp = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (down.current === event.pointerId) liftPointer()
+  }
+  const releaseInput = () => {
+    liftPointer()
+    liftWheel()
+  }
+  const onWindowBlur = useEffectEvent(releaseInput)
+  useEffect(() => {
+    const blur = () => onWindowBlur()
+    window.addEventListener('blur', blur)
+    return () => window.removeEventListener('blur', blur)
+  }, [])
+
   const onWheel = (event: WheelEvent<HTMLCanvasElement>) => {
     if (!onInput || !description || down.current !== undefined) return
     const { points, pixels } = uprightSize(description)
@@ -347,23 +418,20 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
     if (!shown) return
     const scale = shown.width / points.width
     let gesture = wheel.current
-    if (!gesture) {
+    if (gesture?.shape !== description) {
+      liftWheel()
       const start = toDevice(event.clientX, event.clientY)
       if (!start) return
-      gesture = { ...start, dx: 0, dy: 0, timer: setTimeout(() => undefined, 0) }
-      wheel.current = gesture
+      gesture = { shape: description, start, last: start, dx: 0, dy: 0 }
       sendTouch({ type: 'touch', phase: 'down', x: start.x, y: start.y })
     }
     // The finger moves against the wheel, as a trackpad scrolls content.
-    gesture.dx -= event.deltaX / scale
-    gesture.dy -= event.deltaY / scale
-    const at = { x: clamp(gesture.x + gesture.dx, points.width), y: clamp(gesture.y + gesture.dy, points.height) }
-    sendTouch({ type: 'touch', phase: 'move', ...at })
+    const dx = gesture.dx - event.deltaX / scale
+    const dy = gesture.dy - event.deltaY / scale
+    const position = { x: clamp(gesture.start.x + dx, points.width), y: clamp(gesture.start.y + dy, points.height) }
     clearTimeout(gesture.timer)
-    gesture.timer = setTimeout(() => {
-      wheel.current = undefined
-      sendTouch({ type: 'touch', phase: 'up', ...at })
-    }, WHEEL_LIFT_MS)
+    wheel.current = { ...gesture, dx, dy, last: position, timer: setTimeout(liftWheel, WHEEL_LIFT_MS) }
+    sendTouch({ type: 'touch', phase: 'move', ...position })
   }
 
   // Zoom is by the device's own pixels (1:1 is one device pixel per screen pixel), whatever size the stream is encoded at.
@@ -390,6 +458,8 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
+        onLostPointerCapture={onPointerUp}
+        onBlur={releaseInput}
         onWheel={onWheel}
         onContextMenu={event => event.preventDefault()}
       />

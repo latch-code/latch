@@ -141,14 +141,14 @@ export function ComputersSettings() {
       <SettingsGroup
         meta={
           api.add ? (
-            <span className="computers-actions">
+            <>
               <Button size="sm" variant="primary" disabled={adding !== null} onClick={() => void add('clipboard')}>
                 {COPY.add}
               </Button>
               <Button size="sm" variant="secondary" disabled={adding !== null} onClick={() => void add('file')}>
                 {COPY.chooseFile}
               </Button>
-            </span>
+            </>
           ) : undefined
         }
         note={

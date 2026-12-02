@@ -25,7 +25,7 @@ struct HelperDefaultsEditor: View {
                 HelperDefaultFields(draft: $draft, catalog: model.snapshot["catalog"]).disabled(saving || write != nil)
                 if model.engineInfo(draft.harnessId)["level"].string == "L3" { HelperBoundaryNote() }
                 if let outcome {
-                    WriteNotice(state: outcome, retry: save, reload: { saved(); dismiss() }, held: write, settled: {
+                    WriteNotice(state: outcome, reload: { saved(); dismiss() }, held: write, settled: {
                         guard active else { return }
                         active = false; write = nil; self.outcome = nil; saved(); dismiss()
                     })
@@ -33,7 +33,7 @@ struct HelperDefaultsEditor: View {
                 HStack {
                     Spacer()
                     Button(write == nil ? "保存" : "重试同一请求", action: save)
-                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(PhoneTheme.accent)
+                        .buttonStyle(PhoneActionStyle(.primary))
                         .disabled(saving || model.busy || !model.canRun || model.agentAccess != .ready)
                 }
             }.padding(20).frame(maxWidth: 560).frame(maxWidth: .infinity)

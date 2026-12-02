@@ -21,9 +21,10 @@ struct AgentWorkComputer: View {
                             let source = model.generation
                             Task { await model.openAgentComputer(host, owner: entry.id, target: target, source: source) }
                         } label: {
-                            Label("在\(model.computerName(host))上打开助手", systemImage: "desktopcomputer")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.bordered).tint(PhoneTheme.ink).disabled(model.busy || model.verifying)
+                            PhoneNavigationLabel {
+                                Label("在\(model.computerName(host))上打开助手", systemImage: "desktopcomputer")
+                            }
+                        }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink).disabled(model.busy || model.verifying)
                     }
                     Text("新消息在工作电脑上发送。这台电脑保留已有聊天、记忆和定时。").font(PhoneTheme.caption)
                 }
@@ -73,7 +74,8 @@ struct ComputerSection: View {
                     HStack {
                         Label("读取失败", systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
                         Spacer()
-                        Button("重试") { reading = UUID() }.font(PhoneTheme.caption)
+                        Button { reading = UUID() } label: { PhoneActionLabel("重试读取电脑状态", systemImage: "arrow.clockwise", iconOnly: true) }
+                            .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
                     }
                 }
                 if view.missedTotal > 0 { missed(view) }
@@ -122,7 +124,7 @@ struct ComputerSection: View {
                     Button { if let write = try? PhoneResults.runNow(automationId: group.automationId) { send(key, write) } } label: {
                         ZStack { Label("立即运行", systemImage: "play.fill").opacity(working.contains(key) ? 0 : 1); if working.contains(key) { ProgressView().controlSize(.mini) } }
                     }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink)
+                    .buttonStyle(PhoneActionStyle(.secondary))
                     .disabled(working.contains(key) || model.busy || !model.pending.isEmpty || block != nil)
                 }
             }
@@ -168,10 +170,7 @@ struct ComputerSection: View {
     }
 }
 
-/**
- * 通知: which of this Agent's notifications the Latch app on the Mac sends for its topics and scheduled runs. The phone's
- * own notifications do not follow them; that is said behind ⓘ.
- */
+/** The Host's per-Agent notification settings for topics and scheduled runs, including iPhone and iPad lock screen alerts. */
 struct NotificationSection: View {
     @EnvironmentObject private var model: PhoneModel
     let agent: NativeJSON
@@ -184,9 +183,10 @@ struct NotificationSection: View {
         let held = PhoneAgentComputer.held(model.pending, agentId: id, field: "notifications")
         let locked = PhoneAgentComputer.switchesLocked(pending: model.pending, working: sending, busy: model.busy, connected: model.connected, canRun: model.canRun)
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Text("Mac 上的 Latch 应用").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                HintButton(label: "通知", text: "这个 Agent 的话题和定时运行完成、失败或等你处理时，Mac 上的 Latch 应用按这里发通知。这台 iPhone 或 iPad 的通知不分 Agent，不受这些开关影响。")
+            HStack(alignment: .top, spacing: 4) {
+                Text("适用于桌面端和浏览器通知，也适用于 iPhone 和 iPad 的锁屏提醒。")
+                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                HintButton(label: "通知范围", text: "这些开关适用于这个 Agent 的话题和定时运行通知。iPhone 和 iPad 需要在「设置 › 通知」中为这台电脑开启锁屏提醒。完成和异常提醒还需打开「会话完成或异常时锁屏提醒」。")
             }
             ForEach(PhoneNotificationKind.allCases, id: \.self) { kind in
                 AgentSwitch(title: kind.label, on: current[kind] ?? true, working: working == kind, locked: locked) { on in

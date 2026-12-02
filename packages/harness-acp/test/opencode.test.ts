@@ -1114,4 +1114,37 @@ describe('OpenCode server wire', () => {
     expect(notices[0]!.title).toContain('撤回')
     expect(notices[0]!.title).not.toContain('请重新发送')
   })
+
+  it('forwards root todo.updated events as session plan updates and ignores child subagent todos', async () => {
+    const { fake, wire, created, updates } = await started()
+    const sessionId = created.sessionId
+    const { turn } = await beginSteerableTurn(fake, wire, sessionId, 'plan work')
+    fake.emit('session.created', { id: 'ses_child', parentID: sessionId, title: 'Researcher' })
+    fake.emit('todo.updated', {
+      sessionID: 'ses_child',
+      todos: [{ content: 'Child step', status: 'in_progress' }],
+    })
+    fake.emit('todo.updated', {
+      sessionID: sessionId,
+      todos: [
+        { content: '梳理数据链路', status: 'in_progress', priority: 'high' },
+        { content: '核实访问权限', status: 'pending' },
+      ],
+    })
+    fake.emit('session.execution.succeeded', { sessionID: sessionId })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    const plans = updates.filter(item => item.update.sessionUpdate === 'plan')
+    expect(plans).toEqual([
+      {
+        sessionId,
+        update: {
+          sessionUpdate: 'plan',
+          entries: [
+            { content: '梳理数据链路', status: 'in_progress', priority: 'high' },
+            { content: '核实访问权限', status: 'pending' },
+          ],
+        },
+      },
+    ])
+  })
 })

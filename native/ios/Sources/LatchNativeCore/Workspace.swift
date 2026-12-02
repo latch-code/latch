@@ -424,10 +424,19 @@ public actor NativeWorkspace {
         let answer = try await getJSON("/link/api/native/attention-subscription", body: true, on: nil, post: value.encoded())
         guard answer["saved"].bool else { throw NativeFailure.invalidRecord }
     }
+    public func setAttentionActivity(_ value: NativeJSON) async throws {
+        let answer = try await getJSON("/link/api/native/attention-activity", body: false, on: nil, post: value.encoded())
+        guard answer["saved"].bool else { throw NativeFailure.invalidRecord }
+    }
     public func attentionTarget(_ hint: PhonePushHint) async throws -> PhonePushTarget? {
         let body = try NativeJSON.object(["route": .string(hint.route), "ticket": .string(hint.ticket)]).encoded()
         let answer = try await getJSON("/link/api/native/attention-target", body: true, on: nil, post: body)
         return PhonePushTarget(answer["target"])
+    }
+    public func attendOpened(sessionId: String, settle: String) async {
+        guard PhoneComputers.listable(sessionId), !settle.isEmpty, settle.utf8.count <= 256,
+              let body = try? NativeJSON.object(["settle": .string(settle), "opened": .bool(true)]).encoded() else { return }
+        _ = try? await getJSON("/link/api/tasks/" + sessionId + "/attend", body: true, on: nil, post: body)
     }
     /** A Host may remember its independently checked network. This never changes local authority or blocks dialing. */
     public func noteProximity(gatewayHash: Data) async -> Bool {
@@ -626,7 +635,12 @@ public actor NativeWorkspace {
             if response.status == 408 || response.status >= 500 { throw NativeReadFailure.failed }
             throw await responseFailure(response, lease: lease)
         }
-        return try NativeJSON.decode(response.body)
+        let value = try NativeJSON.decode(response.body)
+        if case let .decisionSource(id) = read {
+            guard value["summary"]["id"].string == id, value["sync"]["instanceId"].string == instance,
+                  value["sync"]["revision"].integer != nil else { throw NativeFailure.invalidRecord }
+        }
+        return value
     }
     public func resolveFile(sessionId: String, reference: String, rootId: String?, access: NativeFileAccess? = nil) async throws -> NativeJSON {
         try await resolveFiles(sessionId: sessionId, references: [reference], rootId: rootId, access: access)

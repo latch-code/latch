@@ -615,6 +615,35 @@ const APP_PAGE_URL = (() => {
 /** Which computer this page belongs to: `app` (this Mac), `h-<hostId>` (another computer's Host) or neither. */
 const HOME = APP_PAGE_URL?.hostname ?? ''
 const REMOTE = /^h-[a-z2-7]{52}$/.test(HOME)
+const DICTATION_ID = /^[A-Za-z0-9_-]{1,80}$/u
+const DICTATION_LANG = /^[A-Za-z0-9-]{1,80}$/u
+const DICTATION_EVENTS = 'latch:dictation:event'
+const dictationId = value => typeof value === 'string' && DICTATION_ID.test(value)
+const dictationAction = channel => async id => {
+  if (dictationId(id)) await ipcRenderer.invoke(channel, id)
+}
+const dictationApi = Object.freeze({
+  available: () => ipcRenderer.invoke('latch:dictation:available').then(value => value === true),
+  start: async (id, locale) =>
+    dictationId(id)
+    && typeof locale === 'string'
+    && DICTATION_LANG.test(locale)
+    && (await ipcRenderer.invoke('latch:dictation:start', id, locale)) === true,
+  stop: dictationAction('latch:dictation:stop'),
+  cancel: dictationAction('latch:dictation:cancel'),
+  subscribe: callback => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, value) => {
+      if (!value || typeof value !== 'object' || !dictationId(value.id)) return
+      const { id, type, text, reason } = value
+      if (type === 'ready' || type === 'canceled') callback({ id, type })
+      if ((type === 'partial' || type === 'final') && shortText(text, 16_384)) callback({ id, type, text })
+      if (type === 'error' && ['denied', 'unavailable', 'failed'].includes(reason)) callback({ id, type, reason })
+    }
+    ipcRenderer.on(DICTATION_EVENTS, listener)
+    return () => ipcRenderer.removeListener(DICTATION_EVENTS, listener)
+  },
+})
 const ABOUT =
   process.isMainFrame && (HOME === 'app' || REMOTE)
     ? Object.freeze({
@@ -691,6 +720,7 @@ if (!REMOTE)
       previews: Object.freeze({ protocolVersion: 1, htmlScripts: true }),
       ...(HOME === 'app' && APP_PAGE_URL?.pathname.startsWith('/link/') && process.isMainFrame
         ? {
+            ...(process.platform === 'darwin' ? { dictation: dictationApi } : {}),
             harnessAccounts: Object.freeze({
               chooseConfigDirectory: () =>
                 ipcRenderer

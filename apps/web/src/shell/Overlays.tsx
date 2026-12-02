@@ -1,12 +1,13 @@
 import { SHELL_COPY } from './copy.ts'
 import { agentsOverview, OVERVIEW_ROWS } from '../agents/roster.ts'
-import { useLayoutEffect, useState, type ReactNode } from 'react'
+import { useLayoutEffect } from 'react'
+import { readsProjectFiles } from '@latch-code/protocol'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { ShellPalette } from '../palette/ShellPalette.tsx'
-import { ConfirmDialog, PromptDialog } from '../components/overlays.tsx'
+import { PromptDialog } from '../components/overlays.tsx'
 import { toolRowId } from '../conversation.ts'
-import { DELETION_COPY, originalDeletion, sessionDeletionMessage } from '../deletionCopy.ts'
-import { Button, Checkbox, Toast } from '@latch-code/ui'
+import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
+import { Button, Toast } from '@latch-code/ui'
 import { settingsSections } from '../settings/SettingsPage.tsx'
 import { ShortcutsOverlay } from './ShortcutsOverlay.tsx'
 import { UsageSurface } from '../usage/UsageSurface.tsx'
@@ -19,60 +20,6 @@ import { ItemJoinDialog } from '../board/ItemPageJoin.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { spaceOf } from '../sessions.ts'
 import { canDelegate } from '../agents/model.ts'
-import { defineCopy } from '../core/i18n.ts'
-
-const COPY = defineCopy(
-  {
-    delete: '删除',
-  },
-  {
-    delete: 'Delete',
-  },
-)
-
-/**
- * Deleting one session. An imported one whose Harness can delete its own record offers that too, off unless chosen for
- * this deletion; the Host records the choice before it asks the Harness.
- */
-function DeleteSessionDialog({
-  title,
-  message,
-  original,
-  onConfirm,
-  onClose,
-}: {
-  title: string
-  message: ReactNode
-  /** The choice's label, when there is one. */
-  original: string | undefined
-  onConfirm: (original: boolean) => Promise<void>
-  onClose: () => void
-}) {
-  const [chosen, setChosen] = useState(false)
-  return (
-    <ConfirmDialog
-      title={title}
-      danger
-      confirmLabel={COPY.delete}
-      message={message}
-      extra={
-        original ? (
-          <Checkbox
-            className="delete-original"
-            checked={chosen}
-            onChange={event => {
-              setChosen(event.currentTarget.checked)
-            }}
-            label={original}
-            description={DELETION_COPY.originalDetail}
-          />
-        ) : undefined
-      }
-      onClose={onClose}
-      onConfirm={() => onConfirm(original !== undefined && chosen)}
-    />
-  )
-}
 
 /**
  * Lifts the window's toast 12 above the composer while one is on screen and not covered, centred on it, so it never lies
@@ -184,10 +131,30 @@ export function Overlays({ shell }: { shell: ShellState }) {
     && !shell.phone
     && snapshot.customAgents !== undefined
     && approvalToast !== null
-    && agentsOverview(snapshot.tasks, shell.stopping)
-      .attention.slice(0, OVERVIEW_ROWS)
-      .some(task => task.id === approvalToast.sessionId)
-  const shownApprovalToast = approvalToast && !shell.board && !(onAgentsHome && toastSpace === 'agents') ? approvalToast : null
+    && (approvalToast.category === 'ready'
+      || agentsOverview(snapshot.tasks, shell.stopping)
+        .attention.slice(0, OVERVIEW_ROWS)
+        .some(task => task.id === approvalToast.sessionId))
+  // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
+  const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
+  const maskedByActionToast = toast !== null && approvalToast?.category !== 'decision'
+  const shownApprovalToast =
+    approvalToast && !shell.board && !(onAgentsHome && toastSpace === 'agents') && !onAppsNonDecision && !maskedByActionToast
+      ? approvalToast
+      : null
+  const toastWords =
+    shownApprovalToast?.category === 'ready'
+      ? toastSpace === 'agents'
+        ? SHELL_COPY.otherTopicReady
+        : SHELL_COPY.otherSessionReady
+      : shownApprovalToast?.category === 'problem'
+        ? toastSpace === 'agents'
+          ? SHELL_COPY.otherTopicFailed
+          : SHELL_COPY.otherSessionFailed
+        : toastSpace === 'agents'
+          ? SHELL_COPY.otherTopic
+          : SHELL_COPY.otherSession
+  const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
   return (
     <>
       {commandOpen && <ShellPalette shell={shell} />}
@@ -273,18 +240,24 @@ export function Overlays({ shell }: { shell: ShellState }) {
       )}
       {deleting && (
         <DeleteSessionDialog
-          title={SHELL_COPY.deleteSession}
-          message={sessionDeletionMessage([deleting], snapshot.catalog?.harnesses ?? [], deleting.title || SHELL_COPY.untitled)}
-          original={originalDeletion(deleting, snapshot.catalog?.harnesses ?? [])}
+          key={JSON.stringify([snapshot.host?.hostId, snapshot.device.id, deleting.id])}
+          task={deleting}
+          authority={JSON.stringify([snapshot.device.dataScope, [...access.scopes].toSorted()])}
+          missingFromCompleteList={snapshot.tasksComplete === true && !deletionListed}
+          harnesses={snapshot.catalog?.harnesses ?? []}
+          canCheckOutputs={
+            snapshot.catalog?.features?.changes === true
+            && access.scopes.has('run')
+            && readsProjectFiles(snapshot.device.dataScope)
+            && deleting.mode !== 'chat'
+            && !deleting.personal
+            && !deleting.worktree?.removed
+            && deletionListed
+          }
           onClose={() => {
             setDeleting(null)
           }}
-          onConfirm={async original => {
-            try {
-              await api<unknown>(`tasks/${encodeURIComponent(deleting.id)}${original ? '?original=1' : ''}`, { method: 'DELETE' })
-            } catch (cause) {
-              throw new MessageError(errorMessage(cause))
-            }
+          onDeleted={async () => {
             setStopped(previous => {
               if (!previous.has(deleting.id)) return previous
               const next = new Map(previous)
@@ -317,12 +290,14 @@ export function Overlays({ shell }: { shell: ShellState }) {
       {(shownApprovalToast || toast) && <ToastClearance />}
       {shownApprovalToast && (
         <Toast className="toast" duration={null}>
-          <span>{toastSpace === 'agents' ? SHELL_COPY.otherTopic : SHELL_COPY.otherSession}</span>
+          <span>{toastWords}</span>
           <Button
             variant="ghost"
             onClick={() => {
               choose(shownApprovalToast.sessionId)
-              const target = snapshot.approvals.find(item => item.id === shownApprovalToast.id)
+              const target = shownApprovalToast.approvalId
+                ? snapshot.approvals.find(item => item.id === shownApprovalToast.approvalId)
+                : undefined
               if (target) reading.show(target.sessionId, toolRowId(target))
               setApprovalToast(null)
             }}>

@@ -110,6 +110,8 @@ export interface ToolState {
   approvalId?: string
   /** A call of the Host's tool gateway was matched to it, so no second one is. */
   gatewayMatched?: true
+  /** Coalesced into a `Subagent` row (`readSubagentCall`), so `finishTurn` never writes a separate tool row for it. */
+  coalescedSubagent?: true
   /** Decided without asking the person; `recorded` once its audit row was written. */
   judged?: ToolJudgement & { recorded?: true }
   /** The harness refused the call itself before it ran; kept once reported, since later reports leave it out. */
@@ -373,14 +375,59 @@ export function settleToolMessage(message: Message, at: string): boolean {
   return true
 }
 
-const PLAN_STATUS = new Set(['pending', 'in_progress', 'completed'])
+const PLAN_STATUS_MAP: ReadonlyMap<string, PlanEntry['status']> = new Map<string, PlanEntry['status']>([
+  ['pending', 'pending'],
+  ['in_progress', 'in_progress'],
+  ['running', 'in_progress'],
+  ['active', 'in_progress'],
+  ['completed', 'completed'],
+  ['done', 'completed'],
+  ['skipped', 'skipped'],
+  ['cancelled', 'skipped'],
+  ['canceled', 'skipped'],
+  ['failed', 'failed'],
+  ['error', 'failed'],
+])
 const PLAN_PRIORITY = new Set(['high', 'medium', 'low'])
-export function planEntries(entries: Array<{ content: string; status?: string | null; priority?: string | null }>): PlanEntry[] {
+export function planEntries(
+  entries: Array<{ content: string; status?: string | null; priority?: string | null; note?: string | null }>,
+): PlanEntry[] {
   return entries.slice(0, 200).map(entry => ({
     content: clip(entry.content, 4000),
-    status: PLAN_STATUS.has(entry.status ?? '') ? (entry.status as PlanEntry['status']) : 'pending',
+    status: PLAN_STATUS_MAP.get(entry.status ?? '') ?? 'pending',
     ...(PLAN_PRIORITY.has(entry.priority ?? '') ? { priority: entry.priority as NonNullable<PlanEntry['priority']> } : {}),
+    ...(typeof entry.note === 'string' && entry.note.trim() ? { note: clip(entry.note.trim(), 500) } : {}),
   }))
+}
+
+const CHECKLIST_TOOLS = new Set(['update_steps', 'update_plan', 'todo_write', 'write_todos', 'todowrite', 'TodoWrite'])
+
+/** Extracts checklist entries from a harness's own step/todo tool input (`steps` or `todos`), when present. */
+export function toolPlanEntries(name: string | undefined, rawInput: unknown): PlanEntry[] | undefined {
+  if (!name || !CHECKLIST_TOOLS.has(name) || !rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined
+  const input = rawInput as Record<string, unknown>
+  const list = Array.isArray(input.steps) ? input.steps : Array.isArray(input.todos) ? input.todos : undefined
+  if (!list) return undefined
+  const raw: Array<{ content: string; status?: string | null; priority?: string | null; note?: string | null }> = []
+  for (const item of list.slice(0, 200)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    const status = typeof record.status === 'string' ? record.status : undefined
+    const activeForm = status === 'in_progress' && typeof record.activeForm === 'string' ? record.activeForm.trim() : ''
+    const content =
+      activeForm
+      || (typeof record.title === 'string' ? record.title.trim() : '')
+      || (typeof record.content === 'string' ? record.content.trim() : '')
+      || (typeof record.description === 'string' ? record.description.trim() : '')
+    if (!content) continue
+    raw.push({
+      content,
+      status,
+      priority: typeof record.priority === 'string' ? record.priority : undefined,
+      note: typeof record.note === 'string' ? record.note : undefined,
+    })
+  }
+  return planEntries(raw)
 }
 
 export type ConfigSource = 'options' | 'legacy'

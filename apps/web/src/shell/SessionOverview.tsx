@@ -14,7 +14,9 @@ import {
 } from '@latch-code/ui'
 import { overviewAgents } from './overviewAgents.ts'
 import { OverviewAgentSection } from './OverviewAgentSection.tsx'
+import { SubagentInspector } from './SubagentInspector.tsx'
 import { OverviewPendingSection, OverviewPlanSection, OverviewProjectSection, OverviewSessionSection } from './SessionOverviewMeta.tsx'
+import { api, errorMessage } from '../core/api.ts'
 import { switchWorkView } from '../preferences.ts'
 import { BranchName } from '../components/MiddleEllipsis.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -175,6 +177,7 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
     harnesses: shell.catalog?.harnesses ?? [],
     actions: {
       openSession: (id: string) => shell.choose(id, showConversation),
+      inspect: (id: string) => shell.inspectSubagent(id),
       reveal: (id: string) => {
         if (shell.revealContextRow(summary.id, 'subagent', id)) showConversation()
       },
@@ -250,6 +253,38 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
     && shell.access.scopes.has('view')
     && readsProjectFiles(shell.snapshot.device.dataScope)
   const activeRun = connected && (summary.status === 'running' || summary.status === 'waiting-approval')
+  const inspected = shell.inspectedSubagentId ? roster.children.find(row => row.id === shell.inspectedSubagentId) : undefined
+  const canStopSubagent = connected && !summary.personal && shell.access.scopes.has('run')
+  const stopSubagent = canStopSubagent
+    ? async (subagentId: string) => {
+        try {
+          await api(`tasks/${encodeURIComponent(summary.id)}/stop-subagent`, {
+            method: 'POST',
+            body: { subagentId },
+          })
+        } catch (cause) {
+          shell.setToast({ text: errorMessage(cause), tone: 'error' })
+          throw cause
+        }
+      }
+    : undefined
+
+  if (inspected) {
+    return (
+      <div className="session-overview">
+        <SubagentInspector
+          row={inspected}
+          approvals={approvals}
+          connected={connected}
+          onBack={() => shell.inspectSubagent(null)}
+          onInspect={id => shell.inspectSubagent(id)}
+          onReveal={agentSection.actions.reveal}
+          onReview={agentSection.actions.review}
+          {...(stopSubagent ? { onStop: stopSubagent } : {})}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="session-overview">

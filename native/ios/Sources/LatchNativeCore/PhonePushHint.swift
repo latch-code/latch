@@ -11,17 +11,26 @@ public struct PhonePushHint: Equatable, Sendable {
     }
 }
 public struct PhonePushTarget: Equatable, Sendable {
+    public enum Kind: String, Equatable, Sendable {
+        case approval
+        case question
+        case completed
+        case failed
+    }
     public let session: String
     public let id: String
-    public let approval: Bool
+    public let kind: Kind
+    public var approval: Bool { kind == .approval }
+    public var isSettlement: Bool { kind == .completed || kind == .failed }
     public init?(_ value: NativeJSON) {
         guard let session = value["session"].string, PhoneComputers.listable(session),
-              let id = value["id"].string, !id.isEmpty, id.utf8.count <= 256,
-              let kind = value["kind"].string, kind == "approval" || kind == "question" else { return nil }
-        self.session = session; self.id = id; self.approval = kind == "approval"
+              let id = value["id"].string, !id.isEmpty, id.utf8.count <= 320,
+              let rawKind = value["kind"].string, let parsed = Kind(rawValue: rawKind) else { return nil }
+        self.session = session; self.id = id; self.kind = parsed
     }
     public func record(in detail: NativeJSON) -> NativeJSON? {
         guard detail["summary"]["id"].string == session else { return nil }
+        if isSettlement { return detail["summary"] }
         return detail[approval ? "approvals" : "questions"].array.first {
             $0["id"].string == id && (!approval ? $0["state"].string == "pending" : true)
         }

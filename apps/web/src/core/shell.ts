@@ -425,6 +425,22 @@ export interface ShellBrowser {
 }
 
 /** What the Electron preload exposes; nothing else crosses into the renderer. */
+export type DictationError = 'denied' | 'unavailable' | 'failed'
+
+export type DictationEvent = { id: string } & (
+  | { type: 'ready' | 'canceled' }
+  | { type: 'partial' | 'final'; text: string }
+  | { type: 'error'; reason: DictationError }
+)
+
+export interface ShellDictation {
+  available(): Promise<boolean>
+  start(id: string, locale: string): Promise<boolean>
+  stop(id: string): Promise<void>
+  cancel(id: string): Promise<void>
+  subscribe(listener: (event: DictationEvent) => void): () => void
+}
+
 export interface LatchShell {
   /**
    * Another computer's page in the desktop app: none of this Mac's folders, files, preview browser, lifecycle or
@@ -444,6 +460,8 @@ export interface LatchShell {
   kind: 'electron'
   devMode: boolean
   platform: string
+  /** On-device speech recognition in the local Mac window. */
+  dictation?: ShellDictation
   locale?: { set(preference: import('./i18n.ts').LocalePreference, language: import('./i18n.ts').Locale): void }
   /** macOS: where the window's traffic lights end, in px from its left edge; the top row starts 12px after them. */
   lights?: {

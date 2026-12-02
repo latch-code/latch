@@ -6,6 +6,7 @@ import UIKit
 struct PromptComposer: View {
     @EnvironmentObject private var model: PhoneModel
     @ObservedObject var drafts: PhoneConversationDrafts
+    @ObservedObject var dictation: LocalDictation
     /** Where unsent text waits while the window is closed; nil where nothing is kept. */
     let draftId: String?
     /** 「给 <名字> 发消息…」 in a topic of 我的 Agent; the engine's own words elsewhere. */
@@ -17,6 +18,7 @@ struct PromptComposer: View {
     var person: Bool = false
     var agent: AgentFrame? = nil
     var newTopic: ((String) -> Void)? = nil
+    var openChanges: (() -> Bool)? = nil
     private var rawDraft: Binding<String> {
         let opening = drafts.opening, window = model.privateSnapshot.epoch, id = draftId
         func visible() -> Bool {
@@ -68,7 +70,7 @@ struct PromptComposer: View {
         if controls.contains(where: { $0.kind == .model }) || PhoneStart.usesServices(harness) && !PhoneStart.models(model.snapshot["catalog"]).isEmpty { value.actions.insert(.model) }
         if controls.contains(where: { $0.kind == .thinking }) { value.actions.insert(.think) } else { value.actionReasons[.think] = "这个模型没有思考档位" }
         if controls.contains(where: { $0.kind == .permission }) { value.actions.insert(.permissions) }
-        if value.projectId != nil, PhoneReview.readsTurns(model.snapshot) { value.actions.insert(.changes) }
+        if openChanges != nil, value.projectId != nil, PhoneReview.readsTurns(model.snapshot) { value.actions.insert(.changes) }
         return value
     }
     private var addressing: AgentFrame? {
@@ -132,7 +134,7 @@ struct PromptComposer: View {
         return PhoneSessionConfig.controls(model.detail, harness: model.engineInfo(model.currentSummary["harnessId"].string))
     }
     private var canSend: Bool {
-        guard model.transportReady, !sending, pasteID == nil, attachKey.map({ !model.attachLocked($0) }) ?? true else { return false }
+        guard model.transportReady, dictation.phase == .idle, !sending, pasteID == nil, attachKey.map({ !model.attachLocked($0) }) ?? true else { return false }
         if rejecting == nil, PhoneSlash.actionOf(text) != nil {
             if case .open = PhoneSlash.action(text, context: slashContext) { return !slash.composing }; return false
         }
@@ -140,6 +142,10 @@ struct PromptComposer: View {
         let attached = !attachments.isEmpty && rejecting == nil
         return (!trimmed.isEmpty || attached) && model.canRun && !model.busy && !slash.composing && model.pending.isEmpty && !noteTooLong
             && (!running || rejecting != nil || followUp != .none) && heldBack == nil
+    }
+    private var canDictate: Bool {
+        (gate == nil && model.canRun || editsOffline) && rejecting == nil && !drawerOpen && model.hasContentWindow
+            && !sending && !slash.composing && !choosingReference && slashControl == nil && slashStart == nil && attachSource == nil
     }
     var body: some View {
         VStack(spacing: 8) {
@@ -149,14 +155,16 @@ struct PromptComposer: View {
                     Spacer()
                     // A new topic's start is retried on its own page or the list, never into this conversation.
                     if PhonePending.retried(pending, at: draftId.map { .session($0) } ?? .list) {
-                        Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending) } else { await model.submit(pending) } } }.font(PhoneTheme.caption).disabled(model.busy || !model.transportReady)
+                        Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending) } else { await model.submit(pending) } } }
+                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.transportReady)
                     }
                     if PhoneTeamControl(pending) != nil
                         || ((pending.teamRound != nil || PhoneQueueControl(pending) != nil) && draftId != nil && PhonePending.kind(pending) == .session(id: draftId!)) {
                         AbandonSessionWrite(pending: pending)
                     }
                     if PhonePending.prompt(pending) != nil, let draftId, PhonePending.kind(pending) == .session(id: draftId) {
-                        Button("放弃这次提交") { Task { await abandon(pending) } }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).disabled(model.busy)
+                        Button("放弃这次提交") { Task { await abandon(pending) } }
+                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
                         InfoHint(text: PromptComposer.abandonHint)
                     }
                 }.padding(.horizontal, 16)
@@ -178,8 +186,8 @@ struct PromptComposer: View {
                 Text("告诉 Agent 的话最多 \(PhoneConversation.rejectionNoteLimit) 个字").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
             if let slashReason { Text(slashReason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
-            if addressing == nil { MentionSuggestions(input: mentions, maximumHeight: slashSpace).padding(.horizontal, 12) }
-            if let menu = slashMenu {
+            if !dictation.isActive && addressing == nil { MentionSuggestions(input: mentions, maximumHeight: slashSpace).padding(.horizontal, 12) }
+            if !dictation.isActive, let menu = slashMenu {
                 SlashSuggestions(menu: menu, active: slash.active(menu, text: text), engine: engine,
                     mark: model.engineMark(model.currentSummary["harnessId"].string), loading: slash.loading, failure: slash.failure,
                     maximumHeight: slashSpace, retry: { slash.retry += 1 }, choose: { slash.complete(menu, option: $0, text: draftText, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending) })
@@ -192,21 +200,31 @@ struct PromptComposer: View {
                 Label("Mac 不在线，连上后可发送", systemImage: "wifi.slash")
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
+            if dictation.isActive && running {
+                HStack(spacing: 8) {
+                    Circle().fill(PhoneTheme.muted).frame(width: 5, height: 5).accessibilityHidden(true)
+                    Text("运行中").font(.footnote).foregroundStyle(PhoneTheme.muted)
+                        .accessibilityLabel("Agent 运行中").accessibilityIdentifier("dictation.agent-status")
+                    Spacer(minLength: 8)
+                    stopButton(quiet: drawerOpen, named: true)
+                }.padding(.horizontal, 16)
+            }
             if let gate, !editsOffline { gateLine(gate) }
             else if let agent = addressing {
                 AgentMentionField(consultation: agent.mentions, editor: slash, owner: agent.owner, text: draftText, focused: $focused,
                     hasMaterial: hasRoundMaterials || !PhoneInputReferences(rawDraft.wrappedValue, collapseQuotes: true).quotes.isEmpty,
                     mentions: mentions, maximumHeight: slashSpace) { field }
             } else { field }
-            if showsChips { chips }
+            if !dictation.isActive && showsChips { chips }
         }
         .padding(.bottom, 8).padding(.top, 4)
         .onAppear { insert() }
         // 加入对话 and 带入输入框 put text after what is written, never send it.
         .onChange(of: draftId.flatMap { model.draftInserts[$0] }) { _, value in if value != nil { insert() } }
-        .onDisappear { pasteID = nil; slash.clear(); mentionState.clear() }
+        .onDisappear { pasteID = nil; slash.clear(); mentionState.clear(); dictation.cancel() }
         .onChange(of: text) { _, value in slash.changed(value) }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; choosingReference = false; slash.clear(); slashControl = nil; slashStart = nil }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; choosingReference = false; slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
+        .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: mentions.context) { _, _ in mentionState.clear() }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
         .sheet(isPresented: $choosingReference) {
@@ -217,9 +235,9 @@ struct PromptComposer: View {
         // An iPad keeps this composer while the session beside the list changes.
         .onChange(of: draftId) { _, _ in
             sendID = nil; pasteID = nil; choosingReference = false; nextModel = nil
-            slash.clear(); slashControl = nil; slashStart = nil
+            slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel()
         }
-        .onChange(of: model.selectedHost?.id) { _, _ in nextModel = nil }
+        .onChange(of: model.selectedHost?.id) { _, _ in nextModel = nil; dictation.cancel() }
         // A turn that starts takes back 清空上下文, as the web's composer does.
         .onChange(of: running) { _, now in if now, let id = draftId { model.clearing.remove(id) } }
         .modifier(AttachSupport(key: attachKey, selection: attachKey.flatMap { model.attachSelection($0) }, harness: harness, source: $attachSource))
@@ -260,13 +278,23 @@ struct PromptComposer: View {
                 }.disabled(!canSend)
             }
             SlashMenuItem(slash: slash, text: draftText, focused: $focused, context: slashContext)
+            DictationLanguageMenu()
         }
     }
     private var field: some View {
-        ConversationInputBar(focused: $focused) {
+        DictationInputSurface(dictation: dictation, focused: $focused) {
             if rejecting == nil { inputMenu.disabled(!model.transportReady) }
         } editor: {
             editor.padding(.leading, rejecting == nil ? 0 : 12)
+        } microphone: {
+            if rejecting == nil, !drawerOpen, (model.canRun || editsOffline) && model.hasContentWindow {
+                let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch, target = draftId
+                DictationControl(state: dictation, draft: draftText, selection: { focused ? slash.selection : nil },
+                    selectionRequest: $slash.selectionRequest, enabled: canDictate) {
+                    canDictate && model.generation == host && model.contentGeneration == reading
+                        && model.privateSnapshot.accepts(opening) && model.sessionId == target
+                }
+            }
         } action: {
             action
         }
@@ -291,9 +319,10 @@ struct PromptComposer: View {
             mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey,
             suffixHint: slash.hint(text, commands: slashCommands ?? [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending),
             onPasteImages: imagePasteHandler, referenceDraft: rawDraft)
-        // UIKit's undo history belongs to a single session and unlocked window.
-        return input.id(draftId).id(model.privateSnapshot.epoch)
-            .overlay(alignment: .topLeading) { if text.isEmpty { PromptHint(text: hint) } }
+        return DictationEditor(state: dictation, empty: text.isEmpty, placeholder: hint) {
+            // UIKit's undo history belongs to a single session and unlocked window.
+            input.id(draftId).id(model.privateSnapshot.epoch)
+        }
     }
     private func pasteImages(_ providers: [NSItemProvider]) async {
         guard pasteID == nil, let key = attachKey, let selection = model.attachSelection(key),
@@ -329,33 +358,40 @@ struct PromptComposer: View {
             model.attachTrays[key, default: PhoneAttachTray()].note = "已添加 \(added) 张图片，\(providers.count - added) 张未添加。\(reason)"
         }
     }
+    private var showsStop: Bool {
+        running && trimmed.isEmpty && (rejecting != nil || followUp == .none || heldBack != nil || (attachments.isEmpty && pasteID == nil))
+    }
+
     /** Stop remains the primary action only while there is nothing this phone can send to the next turn. */
     @ViewBuilder private var action: some View {
-        if running && trimmed.isEmpty && (rejecting != nil || followUp == .none || heldBack != nil || (attachments.isEmpty && pasteID == nil)) { stopButton(quiet: drawerOpen) }
-        else if (memberRound != nil && !hasRoundMaterials) || (memberRound == nil && running && rejecting == nil && followUp != .none && PhoneSlash.actionOf(text) == nil) {
+        if showsStop { stopButton(quiet: drawerOpen) }
+        else if memberRound != nil || (running && rejecting == nil && followUp != .none && PhoneSlash.actionOf(text) == nil) {
             let round = memberRound, steer = followUp == .steer
             let label = round != nil ? "派给成员" : steer ? "立即发送" : "排队"
+            let symbol = round != nil ? "paperplane" : steer ? "arrow.up" : "text.badge.plus"
             Button { if let round { dispatch(round) } else { send() } } label: {
-                Text(label).font(.system(size: 14, weight: .semibold)).foregroundStyle(canSend ? Color.white : PhoneTheme.faint)
-                    .padding(.horizontal, 14).frame(height: 36).background(canSend ? PhoneTheme.accent : PhoneTheme.bubble, in: Capsule())
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(!canSend).accessibilityLabel(round != nil || steer ? label : "排队发送")
+                Label(label, systemImage: symbol)
+            }.buttonStyle(PhoneActionStyle(.primary)).disabled(!canSend).accessibilityLabel(round != nil || steer ? label : "排队发送")
                 .contextMenu {
                     if let alternate {
                         Button("立即发送", systemImage: "arrow.up") { send(as: alternate == .steer ? alternate : nil) }
                         Button("排到下一轮", systemImage: "text.badge.plus") { send(as: alternate == .queue ? alternate : nil) }
                     }
                 }
+        } else if rejecting != nil {
+            Button("拒绝并发送说明") { send() }
+                .buttonStyle(PhoneActionStyle(.secondary)).disabled(!canSend)
         } else {
             Button { send() } label: {
                 Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(canSend ? Color.white : PhoneTheme.faint)
                     .frame(width: 36, height: 36).background(canSend ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
                     .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(!canSend).accessibilityLabel(memberRound != nil ? "派给成员" : rejecting != nil ? "拒绝并发送说明" : "发送")
+            }.buttonStyle(.plain).disabled(!canSend).accessibilityLabel("发送消息")
+                .accessibilityIdentifier("conversation.send")
         }
     }
     /** While a drawer waits on you, stop steps back without going away. */
-    private func stopButton(quiet: Bool) -> some View {
+    private func stopButton(quiet: Bool, named: Bool = false) -> some View {
         let context = model.currentStopContext
         return Button {
             Task {
@@ -363,16 +399,25 @@ struct PromptComposer: View {
                 await model.stop(context: context)
             }
         } label: {
-            Group {
-                if model.stoppingCurrent { ProgressView().controlSize(.small).tint(PhoneTheme.canvas) }
-                else { RoundedRectangle(cornerRadius: 2).fill(quiet ? PhoneTheme.muted : PhoneTheme.canvas).frame(width: 12, height: 12) }
-            }.frame(width: 36, height: 36).background(quiet ? PhoneTheme.bubble : PhoneTheme.ink, in: Circle())
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+            if named {
+                Text(model.stoppingCurrent ? "正在停止…" : "停止运行")
+                    .font(.footnote).foregroundStyle(PhoneTheme.ink2)
+                    .padding(.horizontal, 4).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            } else {
+                Group {
+                    if model.stoppingCurrent { ProgressView().controlSize(.small).tint(quiet ? PhoneTheme.ink2 : PhoneTheme.canvas) }
+                    else { Image(systemName: "stop.fill").font(.subheadline.weight(.medium)).foregroundStyle(quiet ? PhoneTheme.ink2 : PhoneTheme.canvas) }
+                }.frame(width: 36, height: 36).background(quiet ? PhoneTheme.bubble : PhoneTheme.ink, in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
         }.buttonStyle(.plain).disabled(context == nil || sending || model.stoppingCurrent || !model.transportReady)
-            .accessibilityLabel(model.stoppingCurrent ? "正在停止" : "停止")
+            .accessibilityLabel(named
+                ? (model.stoppingCurrent ? "正在停止运行" : "停止运行")
+                : (model.stoppingCurrent ? "正在停止这一轮" : "停止这一轮"))
     }
     private func dispatch(_ round: PhoneMemberMentions.Round) {
         guard let target = draftId, round == memberRound, round.reason == nil, canSend else { return }
+        dictation.cancel()
         let input = rawDraft.wrappedValue, submission = UUID(), context = mentions.context, materials = hasRoundMaterials
         sendID = submission
         Task {
@@ -389,6 +434,7 @@ struct PromptComposer: View {
     private func send(as override: PhoneFollowUp? = nil) {
         guard override == nil || override == alternate else { return }
         guard let target = draftId, model.sessionId == target, gate == nil, canSend else { return }
+        dictation.cancel()
         if let round = memberRound { dispatch(round); return }
         if rejecting == nil {
             switch PhoneSlash.action(text, context: slashContext) {
@@ -481,7 +527,9 @@ struct PromptComposer: View {
                 prompt: argument.isEmpty ? PhoneForkDraft.prompt : argument, fork: draft)
         case .model, .think, .permissions:
             slashControl = SlashControlRequest(action: action, sessionId: id, query: argument, host: model.generation, content: model.privateSnapshot.epoch)
-        case .changes: model.openReview(id)
+        case .changes:
+            PhoneKeyboard.dismiss()
+            guard openChanges?() == true else { return }
         case .btw: return
         }
         text = ""; slash.clear()
@@ -513,8 +561,9 @@ struct PromptComposer: View {
         }
     }
     private func chip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content().font(.system(size: 13)).foregroundStyle(PhoneTheme.ink2).lineLimit(1).padding(.horizontal, 12).frame(height: 32)
+        content().font(.subheadline).foregroundStyle(PhoneTheme.ink2).lineLimit(1).padding(.horizontal, 12).frame(minHeight: 32)
             .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.line))
+            .frame(minHeight: 44).contentShape(Rectangle())
     }
 }
 

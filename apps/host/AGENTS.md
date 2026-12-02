@@ -3,7 +3,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/{server,task-delta,task-content}.ts`、`routes/` | HTTP/SSE、认证、投影、限速 |
-| `src/native*.ts`、`relay/` | 原生连接与发现（跨网配对见 RELAY.md）、墓碑、目录 |
+| `src/native*.ts`、`relay/` | 连接、发现、地址目录与设备撤销通知（见 RELAY.md） |
 | `src/auth.ts`、`presence*.ts`、`agent-probes.ts`、`audit.ts`、`policy.ts`、`egress.ts`、`model-*.ts`、`model-gateway/`、`risk.ts`、`paths.ts` | 登记、设备与本机确认；审计；`policy.json`；出站与模型网关；风险分级；路径 |
 | `src/{host-state,crypto,identity,hub,session-meta,prompt-queues,questions,config,providers}.ts`、`src/agent-*.ts` | 状态、锁、加密与回执 |
 | `src/plugins/<种类>/<id>/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
@@ -35,4 +35,4 @@
 - [外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
 - 插件连接仅随原生入口启用。
 
-配置回执、通用旧根缺失、权限、基线、推送见 ARCHITECTURE、GIT-REVIEW、IOS-NOTIFICATIONS；投影、远程 review、正文窗口与真实关闭见 STREAMING。
+配置回执、通用旧根、权限、基线、推送及产物清理见 ARCHITECTURE、GIT-REVIEW、IOS-NOTIFICATIONS；投影、远程审阅、正文窗口与真实关闭见 STREAMING。

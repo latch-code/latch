@@ -108,6 +108,7 @@ do {
     case "phoneFileMentionTokens": result = try phoneFileMentionTokensFixture(data)
     case "phoneMentionRecipients": result = try phoneMentionRecipientsFixture(data)
     case "phoneRichText": result = try phoneRichTextFixture(data)
+    case "phoneDictationDraft": result = try phoneDictationDraftFixture(input)
     case "phoneTeamReturn": result = try phoneTeamReturnFixture(data)
     case "phoneTeamGraph": result = try phoneTeamGraphFixture(data)
     case "phoneUsage": result = try phoneUsageFixture(data)

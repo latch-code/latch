@@ -240,7 +240,8 @@ struct MentionSuggestions: View {
                         HStack {
                             Text(note).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                             if let loaded = input.state.loaded, loaded.search == search, case .failed = loaded.result {
-                                Spacer(); Button("重试") { input.state.loaded = nil; retry += 1 }
+                                Spacer()
+                                Button("重试") { input.state.loaded = nil; retry += 1 }.buttonStyle(PhoneActionStyle(.quiet))
                             }
                         }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     }

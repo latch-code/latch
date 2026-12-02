@@ -4,6 +4,7 @@ import {
   type Approval,
   type Message,
   type RoutedModel,
+  type Subagent,
   type TaskDetail,
   type TaskStatus,
   type TokenUsage,
@@ -71,6 +72,10 @@ const COPY = defineCopy(
     executingTool: '正在执行工具',
     stopping: '正在停止…',
     subagent: (name: string, status: string) => `子 Agent ${name} ${status}`,
+    awaitingSubagents: (count: number) => `等待 ${count} 个子 Agent 返回结果…`,
+    subagentApproval: (what: string) => `等你批准：${what}`,
+    subagentChildRunning: (name: string) => `子 Agent ${name} 运行中`,
+    subagentBackground: '后台运行中',
     running: '运行中',
     doing: (name: string) => `正在${name}`,
     reply: '正在回复',
@@ -95,6 +100,9 @@ const COPY = defineCopy(
     signedIn: '已登录',
     signIn: (harness: string) => `${harness} 还没登录 · 登录后重试`,
     turnEnded: (harness: string, uncertain: string) => `${harness} 结束了这一轮${uncertain}`,
+    subagentsWorking: (count: number) => `${count} 个子 Agent 运行中`,
+    subagentsWaiting: (count: number) => `${count} 个子 Agent 等你处理`,
+    subagentsMixed: (running: number, waiting: number) => `${running} 个子 Agent 运行中 · ${waiting} 个等你处理`,
   },
   {
     times: (note: string, count: number) => `${note} · ${count} times`,
@@ -148,6 +156,10 @@ const COPY = defineCopy(
     executingTool: 'Running a tool',
     stopping: 'Stopping…',
     subagent: (name: string, status: string) => `Subagent ${name} · ${status}`,
+    awaitingSubagents: (count: number) => plural(count, { one: 'Waiting for {n} subagent…', other: 'Waiting for {n} subagents…' }),
+    subagentApproval: (what: string) => `Awaiting approval: ${what}`,
+    subagentChildRunning: (name: string) => `Subagent ${name} running`,
+    subagentBackground: 'Running in background',
     running: 'Running',
     doing: (name: string) => `Running ${name}`,
     reply: 'Replying',
@@ -173,6 +185,10 @@ const COPY = defineCopy(
     signedIn: 'Signed in',
     signIn: (harness: string) => `${harness} isn’t signed in · Sign in and retry`,
     turnEnded: (harness: string, uncertain: string) => `${harness} ended this turn${uncertain}`,
+    subagentsWorking: (count: number) => plural(count, { one: '{n} subagent working', other: '{n} subagents working' }),
+    subagentsWaiting: (count: number) => plural(count, { one: '{n} subagent waiting', other: '{n} subagents waiting' }),
+    subagentsMixed: (running: number, waiting: number) =>
+      `${plural(running, { one: '{n} subagent working', other: '{n} subagents working' })} · ${waiting} waiting`,
   },
 )
 
@@ -1100,13 +1116,144 @@ function joinQuiet(items: WorkItem[]): WorkItem[] {
   return out
 }
 
+const CHECKLIST_TOOL_NAMES = new Set([
+  'update_plan',
+  'agent-plan:update_plan',
+  'update_steps',
+  'todo_write',
+  'write_todos',
+  'todowrite',
+  'TodoWrite',
+])
+
+/**
+ * A checklist-only tool call whose state is already represented by the turn's plan card. Failed, blocked, judged or
+ * approval-bearing calls still render as ordinary tool rows so no error, ask or verdict is hidden.
+ */
+export function isChecklistRow(message: Message): boolean {
+  return (
+    message.role === 'tool'
+    && !message.subagent
+    && message.state !== 'failed'
+    && message.state !== 'awaiting-approval'
+    && !message.tool?.decision
+    && !message.tool?.blocked
+    && !message.tool?.judged
+    && message.toolName !== undefined
+    && CHECKLIST_TOOL_NAMES.has(message.toolName)
+  )
+}
+
+/**
+ * Live activity summary shown beneath the active (`in_progress`) step of a running turn's checklist: derived strictly
+ * from Host-reported subagent states or the currently running tool row.
+ */
+export function planStepActivity(turn: Turn, active: boolean): string | undefined {
+  if (!active) return undefined
+  let runningSubagents = 0
+  let waitingSubagents = 0
+  for (const message of turn.replies) {
+    const status = message.subagent?.status
+    if (status === 'running') runningSubagents++
+    else if (status === 'waiting') waitingSubagents++
+  }
+  if (runningSubagents > 0 && waitingSubagents > 0) return COPY.subagentsMixed(runningSubagents, waitingSubagents)
+  if (waitingSubagents > 0) return COPY.subagentsWaiting(waitingSubagents)
+  if (runningSubagents > 0) return COPY.subagentsWorking(runningSubagents)
+  const runningTool = turn.replies.findLast(
+    message => message.role === 'tool' && !message.subagent && !isChecklistRow(message) && message.state === 'running',
+  )
+  if (runningTool) return toolHeading(runningTool.tool, runningTool.toolName)
+  return undefined
+}
+
+export type SubagentStepItem = { kind: 'reads'; messages: Message[] } | { kind: 'step'; message: Message }
+
+/**
+ * A subagent's own step list with consecutive finished quiet reads/listings/searches collapsed into one row, preserving
+ * tool edits, commands, assistant notes, follow-up prompts and nested subagents in order.
+ */
+export function joinSubagentSteps(steps: readonly Message[]): SubagentStepItem[] {
+  const out: SubagentStepItem[] = []
+  let run: Message[] = []
+  const flush = () => {
+    if (run.length >= QUIET_GROUP_MIN) out.push({ kind: 'reads', messages: run })
+    else for (const message of run) out.push({ kind: 'step', message })
+    run = []
+  }
+  for (const step of steps) {
+    if (step.role === 'tool' && quietStep(step)) run.push(step)
+    else {
+      flush()
+      out.push({ kind: 'step', message: step })
+    }
+  }
+  flush()
+  return out
+}
+
+function firstLine(text: string | undefined, max = 200): string | undefined {
+  const line = text
+    ?.split('\n')
+    .map(part => part.trim())
+    .find(Boolean)
+  return line ? (line.length > max ? `${line.slice(0, max)}…` : line) : undefined
+}
+
+/**
+ * The one-line summary shown on a collapsed subagent row: an open approval first, then a running tool or nested child,
+ * then its settled result or failure or last spoken line, or a background note when only the envelope is observable.
+ */
+export function subagentTicker(agent: Subagent, approval?: Approval): string | undefined {
+  if (approval) return firstLine(COPY.subagentApproval(toolHeading(approval.tool, approval.toolName)))
+  const activeStep = agent.steps.findLast(
+    step =>
+      (step.subagent && (step.subagent.status === 'running' || step.subagent.status === 'waiting'))
+      || (step.role === 'tool' && !step.subagent && step.state === 'running'),
+  )
+  if (activeStep?.subagent) return firstLine(COPY.subagentChildRunning(activeStep.subagent.title))
+  if (activeStep) return firstLine(toolText(activeStep))
+  const said =
+    agent.result
+    ?? agent.team?.result
+    ?? agent.error
+    ?? agent.team?.failure
+    ?? agent.steps.findLast(step => step.role !== 'tool' && step.role !== 'user' && !step.subagent && step.text.trim())?.text
+  const summary = firstLine(said)
+  if (summary) return summary
+  if ((agent.status === 'running' || agent.status === 'waiting') && agent.observability === 'envelope') {
+    return COPY.subagentBackground
+  }
+  return undefined
+}
+
+/** Tool and nested-delegation count for a subagent, preferring Host-computed stats when steps were truncated. */
+export function subagentStepCount(agent: Subagent): number {
+  const observed = agent.steps.filter(step => step.role === 'tool' || Boolean(step.subagent)).length
+  return Math.max(agent.stats?.toolCount ?? 0, observed)
+}
+
+/** Elapsed duration for a subagent from its own timestamps or the enclosing row's timestamps. */
+export function subagentDuration(
+  agent: Subagent,
+  message: Pick<Message, 'startedAt' | 'completedAt' | 'createdAt'>,
+  now: number,
+): { ms: number; live: boolean } | undefined {
+  const start = parseTime(agent.stats?.startedAt) ?? parseTime(message.startedAt) ?? parseTime(message.createdAt)
+  if (start === undefined) return undefined
+  const end = parseTime(agent.stats?.completedAt) ?? parseTime(message.completedAt)
+  if (end !== undefined) return { ms: Math.max(0, end - start), live: false }
+  if (agent.status === 'running' || agent.status === 'waiting') return { ms: Math.max(0, now - start), live: true }
+  return undefined
+}
+
 /**
  * The turn's blocks. Three or more consecutive finished quiet steps are one row, 「读取 4 个文件」, in a running turn as
  * in a settled one: the step still running stays below it and joins it once it finishes. The group is keyed by its
  * first step, so it keeps its place and whether it is open while it grows. `level` then leaves every row, only the rows
  * that always show (`alwaysShown`), or those with the rest folded between them; a block it leaves nothing of is gone.
  */
-export function turnBlocks(turn: Turn, level: WorkLevel = 'all'): TurnBlock[] {
+export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string): TurnBlock[] {
   const blocks: TurnBlock[] = []
   let work: WorkItem[] = []
   const flush = () => {
@@ -1122,6 +1269,7 @@ export function turnBlocks(turn: Turn, level: WorkLevel = 'all'): TurnBlock[] {
       continue
     }
     if (message.role === 'tool' && !isQuestion(message)) {
+      if (isChecklistRow(message) && message.id !== keepMessageId) continue
       work.push({ kind: 'tool', message })
       continue
     }
@@ -1146,7 +1294,7 @@ export function turnBlocks(turn: Turn, level: WorkLevel = 'all'): TurnBlock[] {
 export function workFolds(turn: Turn, outcome: TurnOutcome | undefined): boolean {
   if (outcome !== 'completed') return false
   return (
-    turn.replies.some(message => message.role === 'tool' && !isQuestion(message) && !isPictureRow(message))
+    turn.replies.some(message => message.role === 'tool' && !isQuestion(message) && !isPictureRow(message) && !isChecklistRow(message))
     && turnText(turn).trim().length > 0
   )
 }
@@ -1202,7 +1350,7 @@ export function failureReason(message: Pick<Message, 'state' | 'tool' | 'text'>)
 /** The answer's delivery under the person's latest bubble, until anything of the answer shows (text, thought or tool row). */
 export function deliveryWords(detail: TaskDetail, turn: Turn): string | undefined {
   const activity = detail.summary.live?.activity
-  if (activity === undefined || isLive(detail) || turn.replies.length > 0) return undefined
+  if (activity === undefined || isLive(detail) || turn.replies.length > 0 || (turn.user?.turn?.plan?.length ?? 0) > 0) return undefined
   return activity === 'starting' ? COPY.received : COPY.harnessStarted
 }
 
@@ -1458,6 +1606,13 @@ export function runStatus(detail: TaskDetail, opts: LivePhaseOptions & { harness
   if (quiet !== undefined) return { tone: 'plain', text: COPY.quiet(minutesText(quiet)), noOutput: true }
   const elapsed = runElapsed(detail, opts.hostNow) ?? opts.fallbackElapsed
   const clock = elapsed === undefined ? undefined : runClock(elapsed)
+  if (live?.awaitingSubagents && live.awaitingSubagents > 0) {
+    return {
+      tone: 'plain',
+      text: COPY.awaitingSubagents(live.awaitingSubagents),
+      ...(clock ? { clock } : {}),
+    }
+  }
   const running = opts.messageFacts
     ? opts.messageFacts.running
     : detail.messages.findLast(message => message.role === 'tool' && message.state === 'running')

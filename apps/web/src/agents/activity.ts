@@ -115,6 +115,7 @@ export function proposalDraft(proposal: Pick<MemoryProposal, 'schedule' | 'conte
     name: proposal.schedule?.name ?? '',
     kind: plan?.kind ?? NEW_SCHEDULE.kind,
     day: plan?.kind === 'weekly' ? plan.day : NEW_SCHEDULE.day,
+    hours: plan?.kind === 'interval' ? plan.hours : NEW_SCHEDULE.hours,
     time: plan?.time ?? NEW_SCHEDULE.time,
     prompt: proposal.content,
   }

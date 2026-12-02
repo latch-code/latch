@@ -70,8 +70,22 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
     }
     return [
         "subagents": value["subagents"].array.map { entry -> Any in
-            guard let row = PhoneSubagents.row(entry["message"], requested: entry["requested"].bool, canStop: entry["canStop"].bool) else { return NSNull() }
+            guard let row = PhoneSubagents.row(entry["message"], requested: entry["requested"].bool, canStop: entry["canStop"].bool, approval: entry["approval"]) else { return NSNull() }
             return ["id": row.id, "title": row.title, "status": row.status ?? NSNull(), "canStop": row.canStop, "stopping": row.stopping, "waiting": row.waiting, "steps": row.steps.count]
+        },
+        "enrichedSubagents": value["enrichedSubagents"].array.map { entry -> Any in
+            let none: Any = NSNull()
+            guard let row = PhoneSubagents.row(entry["message"], requested: entry["requested"].bool, canStop: entry["canStop"].bool, approval: entry["approval"]) else { return none }
+            return [
+                "id": row.id,
+                "title": row.title,
+                "role": row.role ?? none,
+                "workspace": row.workspaceMode ?? none,
+                "ticker": row.ticker ?? none,
+                "stepCount": row.stepCount,
+                "result": row.result ?? none,
+                "status": row.status ?? none,
+            ] as [String: Any]
         },
         "turnActions": turns.enumerated().map { index, turn in actions(turn, latest: index == turns.count - 1) },
         "latestRunning": turns.last.map { actions($0, latest: true, running: true) } ?? NSNull(),

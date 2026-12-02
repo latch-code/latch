@@ -5,7 +5,7 @@ import Foundation
  * Host's own judgement, and a list that may be stale draws nothing live.
  */
 public enum PhoneRowStatus: Equatable, Sendable {
-    case waiting, silent, stopping, running, failed
+    case waiting, silent, stopping, running, failed, unknown
     /** Ended without an answer; `unknown` counts the results nobody can vouch for. */
     case ended(word: String, unknown: Int)
     /** The connection is down, so a row that was live may no longer be. */
@@ -210,30 +210,45 @@ public enum PhoneSessions {
         return asked >= last
     }
     /** A question leaves the status at running, so only its count says that the session waits. A stop already asked for answers all of these. */
-    public static func waitsOnYou(_ task: NativeJSON) -> Bool {
-        let live = live(task)
-        if live["activity"].string == "cancelling" { return false }
-        if task["status"].string == "waiting-approval" { return true }
-        guard task["status"].string == "running" else { return false }
-        return (task["pendingQuestions"].integer ?? 0) > 0 || stuckOnRequest(live)
+    public static func waitsOnYou(_ task: NativeJSON, listedApproval: Bool = false) -> Bool {
+        legacyWaitReason(task, listedApproval: listedApproval) != nil
     }
-    public static func rowStatus(_ task: NativeJSON, frozen: Bool = false) -> PhoneRowStatus {
+    private static func legacyWaitReason(_ task: NativeJSON, listedApproval: Bool = false) -> String? {
+        let status = task["status"].string
+        let live = live(task)
+        guard status == "running" || status == "waiting-approval", live["activity"].string != "cancelling" else { return nil }
+        let questions = (task["pendingQuestions"].integer ?? 0) > 0
+        if listedApproval || (status == "waiting-approval" && !questions) { return "approval" }
+        if questions { return "question" }
+        return status == "running" && stuckOnRequest(live) ? "unrecognized" : nil
+    }
+    public static func listedApprovals(_ snapshot: NativeJSON) -> Set<String> {
+        Set(snapshot["approvals"].array.compactMap { $0["sessionId"].string })
+    }
+    /** The Host owns placement, including whether a settlement has already been seen or checked. Older summaries describe only live waits. */
+    public static func inAttention(_ task: NativeJSON, listedApproval: Bool = false) -> Bool {
+        !task["archived"].bool && needsAttention(task, listedApproval: listedApproval)
+    }
+    private static func needsAttention(_ task: NativeJSON, listedApproval: Bool) -> Bool {
+        if let group = task["board"]["group"].string { return group == "attention" }
+        return waitsOnYou(task, listedApproval: listedApproval)
+    }
+    public static func rowStatus(_ task: NativeJSON, frozen: Bool = false, listedApproval: Bool = false) -> PhoneRowStatus {
         let status = task["status"].string, running = status == "running" || status == "waiting-approval", live = live(task)
         if running && frozen { return .frozen }
         if running && live["activity"].string == "cancelling" { return .stopping }
-        if status == "waiting-approval" { return .waiting }
-        if status == "running" {
-            if (task["pendingQuestions"].integer ?? 0) > 0 || stuckOnRequest(live) { return .waiting }
+        if running {
+            if needsAttention(task, listedApproval: listedApproval) { return .waiting }
             return live["silent"].bool ? .silent : .running
         }
         let outcome = status == "idle" ? task["runOutcome"].string : nil
         if status == "failed" || outcome == "failed" { return .failed }
-        let unknown = Int(task["runEnd"]["unknownResultCount"].integer ?? 0)
+        let unknown = Int(clamping: unknownResultCount(task))
         if status == "cancelled" || outcome == "cancelled" { return .ended(word: "已停止", unknown: unknown) }
         if status == "interrupted" || outcome == "interrupted" {
             return .ended(word: task["runEnd"]["reason"].string == "forced-stop" ? "已强制停止" : "已中断", unknown: unknown)
         }
-        return .read
+        return unknownWords(task) != nil ? .unknown : .read
     }
     /** The run's working time on the Host's clock, without approval waits; frozen while one is open. */
     public static func runElapsed(started: NativeJSON, waited: NativeJSON, waiting: NativeJSON, hostNow: Date) -> TimeInterval? {
@@ -267,33 +282,114 @@ public enum PhoneSessions {
         default: return "运行中"
         }
     }
-    /** What a row of 等你处理 waits on, as the web's `waitKind`: 审批, the questions it asked, or a request Latch could not answer. */
-    public static func waitWords(_ task: NativeJSON) -> String? {
-        let live = live(task)
-        if live["activity"].string == "cancelling" { return nil }
-        let status = task["status"].string
-        guard status == "running" || status == "waiting-approval" else { return nil }
-        let questions = Int(task["pendingQuestions"].integer ?? 0)
-        var asks: [String] = []
-        // A question also holds the session at waiting-approval: that alone is no approval.
-        if status == "waiting-approval" && questions == 0 { asks.append("审批") }
-        if questions > 0 { asks.append("\(questions) 个问题") }
-        if !asks.isEmpty { return asks.joined(separator: " · ") }
-        if stuckOnRequest(live) { return "不支持的请求" }
-        return nil
+    private static func waitReason(_ task: NativeJSON, listedApproval: Bool) -> String? {
+        guard let group = task["board"]["group"].string else { return legacyWaitReason(task, listedApproval: listedApproval) }
+        return group == "attention" ? task["board"]["reason"].string : nil
+    }
+    /** If both decisions are visible, the first card should match the Host's reason in the inbox. */
+    public static func presentsApprovalFirst(_ task: NativeJSON, detail: NativeJSON) -> Bool {
+        !detail["approvals"].array.isEmpty && (detail["questions"].array.isEmpty
+            || (task["board"]["group"].string == "attention" && task["board"]["reason"].string == "approval"))
+    }
+    /** The live decision in 等你处理, from the Host's reason or an older summary's wait. */
+    public static func waitWords(_ task: NativeJSON, listedApproval: Bool = false) -> String? {
+        switch waitReason(task, listedApproval: listedApproval) {
+        case "approval": return "审批"
+        case "question":
+            let count = task["pendingQuestions"].integer ?? 0
+            return count > 0 ? "\(count) 个问题" : "提问"
+        case "unrecognized": return "不支持的请求"
+        case "silent": return "没有动静"
+        default: return nil
+        }
+    }
+    public struct InboxStatus: Equatable, Sendable {
+        public enum Tone: Sendable { case amber, red, muted }
+        public let text: String
+        public let tone: Tone
+        public let accessibilityHint: String?
+    }
+    /** A waiting row can open its conversation. The spoken hint names the available next step. */
+    public static func inboxStatus(_ task: NativeJSON, status: PhoneRowStatus, frozen: Bool = false, listedApproval: Bool = false) -> InboxStatus? {
+        let attention = inAttention(task, listedApproval: listedApproval)
+        func line(_ text: String, _ tone: InboxStatus.Tone, _ hint: String = "打开会话") -> InboxStatus {
+            InboxStatus(text: text, tone: tone, accessibilityHint: attention && !frozen ? hint : nil)
+        }
+        if status == .waiting {
+            switch waitReason(task, listedApproval: listedApproval) {
+            case "approval":
+                if task["board"]["group"].string == nil, (task["pendingQuestions"].integer ?? 0) > 0 {
+                    return line("等你审批与回答", .amber)
+                }
+                return line("等你审批", .amber, "查看审批")
+            case "question":
+                let count = task["pendingQuestions"].integer ?? 0
+                return line(count > 1 ? "\(count) 个问题等你回答" : "等你回答", .amber, "查看提问")
+            case "unrecognized": return line("收到了不支持的请求", .amber)
+            case "silent": return line("没有动静", .amber)
+            default: return line("等待处理", .amber)
+            }
+        }
+        let end: String?
+        let failed = status == .failed
+        switch status {
+        case .failed: end = "上次运行失败"
+        case let .ended(word, _): end = word
+        case .unknown: end = nil
+        default: return nil
+        }
+        if let unknown = unknownWords(task) {
+            if attention && task["board"]["reason"].string == "unknown" {
+                let count = unknownResultCount(task)
+                let toCheck = count > 0 ? "\(count) 条结果待核对" : "结果待核对"
+                return line([toCheck, end].compactMap { $0 }.joined(separator: " · "), .amber, "查看记录")
+            }
+            let checked = unknownResultsChecked(task)
+            let result = unknown + (checked ? " · 已核对" : "")
+            if failed && attention && task["board"]["reason"].string == "failed" {
+                return line("上次运行失败 · " + result, .red, "查看失败")
+            }
+            return line([end, result].compactMap { $0 }.joined(separator: " · "), checked ? .muted : failed ? .red : .amber)
+        }
+        if failed {
+            let opened = settlementMatches(task) && settledBoardGroup(task)
+            return line(opened ? "上次运行失败 · 已打开" : "上次运行失败", opened ? .muted : .red,
+                        task["board"]["reason"].string == "failed" ? "查看失败" : "打开会话")
+        }
+        return end.map { line($0, $0 == "已强制停止" ? .amber : .muted) }
+    }
+    /** Under the Host's rule order, only the settlement's remaining failure or a final group can follow a recorded check. */
+    public static func unknownResultsChecked(_ task: NativeJSON) -> Bool {
+        guard unknownWords(task) != nil, unknownResultCount(task) > 0, settlementMatches(task) else { return false }
+        return settledBoardGroup(task) || (task["board"]["group"].string == "attention" && task["board"]["reason"].string == "failed")
+    }
+    public static func canCheckOnComputer(_ task: NativeJSON) -> Bool {
+        let supportedEnd = ["process-exited", "forced-stop", "host-stopped", "turn-ended"].contains(task["runEnd"]["reason"].string ?? "")
+        return supportedEnd && unknownWords(task) != nil && unknownResultCount(task) > 0 && task["board"]["group"].string == "attention"
+            && task["board"]["reason"].string == "unknown" && settlementMatches(task)
+    }
+    private static func settledBoardGroup(_ task: NativeJSON) -> Bool {
+        let board = task["board"]
+        return board["reason"] == .null && ["deliver", "done"].contains(board["group"].string ?? "")
+    }
+    private static func settlementMatches(_ task: NativeJSON) -> Bool {
+        guard let settle = task["board"]["settle"].string, !settle.isEmpty,
+              let expected = task["runId"].string ?? task["runEnd"]["at"].string ?? task["updatedAt"].string else { return false }
+        return settle.utf8.elementsEqual(expected.utf8)
     }
     /**
      * The mark on a row's Harness icon, as the web's `rowMark`: running work spins, what waits on the person is amber, a
      * failure red, a new answer a quiet dot. Nothing at rest, after a plain stop or while the connection is down.
      */
     public enum Mark: Equatable, Sendable { case running, waiting, silent, unknown, failed, unread }
-    public static func mark(_ status: PhoneRowStatus, unread: Bool) -> Mark? {
+    public static func mark(_ status: PhoneRowStatus, unread: Bool, unknownChecked: Bool = false) -> Mark? {
         switch status {
         case .running, .stopping: return .running
         case .waiting: return .waiting
         case .silent: return .silent
         case .failed: return .failed
-        case let .ended(_, unknown): return unknown > 0 ? .unknown : unread ? .unread : nil
+        case .unknown: return unknownChecked ? (unread ? .unread : nil) : .unknown
+        case let .ended(_, unknown): return unknown > 0 && !unknownChecked ? .unknown : unread ? .unread : nil
         case .read: return unread ? .unread : nil
         case .frozen: return nil
         }
@@ -309,6 +405,17 @@ public enum PhoneSessions {
         let unknown = task["runEnd"]["unknownResultCount"].integer ?? 0
         if unknown > 0, ["failed", "cancelled", "interrupted", "idle"].contains(task["status"].string ?? "") { return "\(unknown) 条结果未知" }
         return project ?? task["branch"].string
+    }
+    /** A settlement still describes its unknown results after the Host has moved it out of 等你处理. */
+    public static func unknownWords(_ task: NativeJSON) -> String? {
+        guard task["status"].string != "running", task["status"].string != "waiting-approval" else { return nil }
+        let count = unknownResultCount(task)
+        if count > 0 { return "\(count) 条结果未知" }
+        return task["board"]["group"].string == "attention" && task["board"]["reason"].string == "unknown" ? "结果未知" : nil
+    }
+    private static func unknownResultCount(_ task: NativeJSON) -> UInt64 {
+        let end = task["runEnd"]
+        return end["unknownResultCount"].integer ?? UInt64(end["unknownResults"].array.count)
     }
     private static func trim(_ path: String) -> String {
         var value = path
@@ -337,14 +444,20 @@ public enum PhoneSessions {
      * 等你处理 while something waits, then saved projects by their latest session, then conversations outside a project.
      * Archived sessions stay out; a search keeps every row in its own place.
      */
-    public static func shelves(tasks: [NativeJSON], workspaces: [NativeJSON], teams: [NativeJSON]? = [], query: String = "") -> [PhoneShelf] {
+    public static func shelves(tasks: [NativeJSON], workspaces: [NativeJSON], teams: [NativeJSON]? = [], query: String = "",
+                               approvals: Set<String> = []) -> [PhoneShelf] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let listed = tasks.filter { !$0["archived"].bool }
             .map { (task: $0, at: PhoneTime.parse($0["updatedAt"]) ?? .distantPast) }.sorted { $0.at > $1.at }.map(\.task)
-        let waiting = needle.isEmpty ? listed.filter(waitsOnYou) : []
+        let waiting = needle.isEmpty ? listed.filter { inAttention($0, listedApproval: approvals.contains($0["id"].string ?? "")) } : []
+        let waitingIds = Set(waiting.compactMap { $0["id"].string })
         // What is at work comes next, across projects, as the leading agent apps put it: the newest run first.
-        let working = needle.isEmpty ? listed.filter { $0["status"].string == "running" && !waitsOnYou($0) } : []
-        let shelved = Set((waiting + working).compactMap { $0["id"].string })
+        let working = needle.isEmpty ? listed.filter { task in
+            guard !waitingIds.contains(task["id"].string ?? "") else { return false }
+            if let group = task["board"]["group"].string { return group == "running" }
+            return ["running", "waiting-approval"].contains(task["status"].string ?? "")
+        } : []
+        let shelved = waitingIds.union(working.compactMap { $0["id"].string })
         var order: [String] = [], grouped: [String: [NativeJSON]] = [:], labels: [String: String] = [:], other: [NativeJSON] = []
         for task in listed where !shelved.contains(task["id"].string ?? "") {
             let project = project(of: task, workspaces: workspaces)
@@ -357,7 +470,7 @@ public enum PhoneSessions {
         func pinnedFirst(_ tasks: [NativeJSON]) -> [NativeJSON] { tasks.filter { $0["pinned"].bool } + tasks.filter { !$0["pinned"].bool } }
         let memberOrder = teams.map(PhoneTeamOrder.init)
         var result: [PhoneShelf] = []
-        if !waiting.isEmpty { result.append(PhoneShelf(id: "waiting", label: "等你处理", tasks: waiting)) }
+        if !waiting.isEmpty { result.append(PhoneShelf(id: "waiting", label: "等你处理", tasks: pinnedFirst(waiting))) }
         if !working.isEmpty { result.append(PhoneShelf(id: "running", label: "运行中", tasks: working)) }
         for id in order { result.append(PhoneShelf(id: "project:" + id, label: labels[id] ?? id, tasks: pinnedFirst(grouped[id] ?? []), order: memberOrder)) }
         if !other.isEmpty { result.append(PhoneShelf(id: "other", label: "对话", tasks: pinnedFirst(other), order: memberOrder)) }
@@ -369,7 +482,7 @@ public enum PhoneSessions {
         let tasks = PhoneSpaces.tasks(snapshot, in: .code), workspaces = snapshot["catalog"]["workspaces"].array
         let teams = teamsVisible ? snapshot["teams"].array : nil
         return archived ? archivedShelves(tasks, workspaces: workspaces, teams: teams, query: query)
-            : shelves(tasks: tasks, workspaces: workspaces, teams: teams, query: query)
+            : shelves(tasks: tasks, workspaces: workspaces, teams: teams, query: query, approvals: listedApprovals(snapshot))
     }
 
     public static func withoutTeams(_ snapshot: NativeJSON) -> NativeJSON {

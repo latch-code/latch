@@ -10,6 +10,7 @@ public enum PhoneWorkRead: Sendable {
     case posts(String, before: String?)
     case post(String, post: String)
     case reply(String, post: String, message: String, offset: Int)
+    case decisionSource(String)
     case delivery([String])
     case commit(String, sha: String, file: String?)
     case pullRequest(String)
@@ -18,7 +19,7 @@ public enum PhoneWorkRead: Sendable {
     public var sessionIds: [String] {
         switch self {
         case let .delivery(ids): ids
-        case let .commit(id, _, _), let .pullRequest(id), let .checkLog(id, _): [id]
+        case let .decisionSource(id), let .commit(id, _, _), let .pullRequest(id), let .checkLog(id, _): [id]
         default: []
         }
     }
@@ -55,6 +56,9 @@ public enum PhoneWorkRead: Sendable {
                 throw NativeFailure.invalidRecord
             }
             return (.get, try post(id, postId) + "/reply?messageId=" + PhoneWorkItems.query(message) + "&offset=" + String(offset), nil, 15)
+        case let .decisionSource(id):
+            guard PhoneWorkItems.session(id) != nil else { throw NativeFailure.invalidRecord }
+            return (.get, "/link/api/tasks/" + id, nil, 15)
         case let .delivery(ids):
             guard (1...12).contains(ids.count), Set(ids).count == ids.count,
                   ids.allSatisfy({ PhoneWorkItems.session($0) != nil }) else { throw NativeFailure.invalidRecord }

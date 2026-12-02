@@ -379,11 +379,14 @@ export function DevicePanel({ shown, onAttach }: DevicePanelProps) {
         if (controller.signal.aborted) return
         const blob = new Blob([bytes], { type: 'image/jpeg' })
         const bitmap = await createImageBitmap(blob).catch(() => undefined)
+        const width = bitmap?.width ?? 0
+        const height = bitmap?.height ?? 0
+        bitmap?.close()
+        if (controller.signal.aborted) return
         const url = URL.createObjectURL(blob)
         if (last) URL.revokeObjectURL(last)
         last = url
-        setFrame({ udid, url, width: bitmap?.width ?? 0, height: bitmap?.height ?? 0 })
-        bitmap?.close()
+        setFrame({ udid, url, width, height })
         times.push(performance.now() - started)
         if (times.length > 10) times.shift()
         setFrameMs(Math.round(times.reduce((sum, value) => sum + value, 0) / times.length))

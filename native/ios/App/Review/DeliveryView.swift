@@ -8,6 +8,8 @@ import SwiftUI
 struct DeliveryView: View {
     @EnvironmentObject private var model: PhoneModel
     let sessionId: String
+    let returnLabel: String
+    let leaveReview: (() -> Void)?
     /** A row's name opens its diff in 未提交. */
     var openFile: ((String) -> Void)? = nil
     @State private var state: PhoneGitState?
@@ -54,14 +56,14 @@ struct DeliveryView: View {
                 else if let readFailure {
                     VStack(spacing: 8) {
                         Text(readFailure).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
-                        Button("重试") { Task { await load() } }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                        Button("重试") { Task { await load() } }.buttonStyle(PhoneActionStyle(.secondary))
                     }.frame(maxWidth: .infinity).padding(.top, 48)
                 } else { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }.padding(.top, 24) }
             }.padding(16)
         }
         .background(PhoneTheme.canvas)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(committed)
+        .navigationBarBackButtonHidden(committed && leaveReview != nil)
         .syncTabBar(hidden: true)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -70,9 +72,10 @@ struct DeliveryView: View {
                     Text(PhoneConversation.visible(summary["title"].string ?? "未命名会话")).font(.system(size: 11)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 }
             }
-            if committed {
-                // After a commit or a push, back goes to the list.
-                ToolbarItem(placement: .topBarLeading) { Button("返回会话列表", systemImage: "chevron.left") { model.reviewTarget = nil }.labelStyle(.iconOnly) }
+            if committed, let leaveReview {
+                ToolbarItem(placement: .topBarLeading) {
+                    ReviewReturnButton(label: returnLabel, action: leaveReview)
+                }
             }
             if let running = state?.running {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -114,13 +117,16 @@ struct DeliveryView: View {
         if let unknown {
             let what = unknown.path.hasSuffix("/commit") ? "提交" : "推送"
             let fresh = what == "提交" ? "新的提交只提交那时暂存的文件，第一次已经提交的不会再提交一次。" : "新的推送照常推送当前分支，从不强制。"
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Label(what + "结果未知", systemImage: "questionmark.circle").foregroundStyle(PhoneTheme.amber)
-                InfoHint(text: "没有收到答复，这台电脑可能已经\(what)。重试沿用同一请求，电脑会先核对结果，不会\(what)两次。放弃这次结果只在这个页面上放下它，之后可以发起新的请求；电脑上的记录仍是结果未知。" + fresh)
-                Spacer()
-                Button("放弃这次结果") { Task { await abandon(unknown) } }.disabled(writing != nil || model.busy)
-                Button(writing != nil ? "核对中…" : "重试同一请求") { Task { await run(unknown) } }.buttonStyle(.bordered).buttonBorderShape(.capsule)
-                    .disabled(!model.connected || writing != nil || model.busy)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Label(what + "结果未知", systemImage: "questionmark.circle").foregroundStyle(PhoneTheme.amber)
+                    InfoHint(text: "没有收到答复，这台电脑可能已经\(what)。重试沿用同一请求，电脑会先核对结果，不会\(what)两次。放弃这次结果只在这个页面上放下它，之后可以发起新的请求；电脑上的记录仍是结果未知。" + fresh)
+                }
+                HStack(spacing: 8) {
+                    Button("放弃这次结果") { Task { await abandon(unknown) } }.buttonStyle(PhoneActionStyle(.quiet)).disabled(writing != nil || model.busy)
+                    Button(writing != nil ? "核对中…" : "重试同一请求") { Task { await run(unknown) } }.buttonStyle(PhoneActionStyle(.secondary))
+                        .disabled(!model.connected || writing != nil || model.busy)
+                }
             }.font(PhoneTheme.caption)
             // The retry's refusal, under the row: it did not settle the first attempt, so the row stays.
             if let unsettled {
@@ -129,11 +135,14 @@ struct DeliveryView: View {
             }
         }
         if let stage = unknownStage {
-            HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 6) {
                 Label(PhoneDelivery.pendingWords(stage) ?? "暂存结果待确认", systemImage: "questionmark.circle").foregroundStyle(PhoneTheme.amber)
-                Spacer()
-                Button("核对并放下") { Task { checked = await model.checkAndDrop(stage) ?? "没能核对，稍后再试"; await load() } }.disabled(model.busy)
-                Button("重试这次提交") { Task { await retryStage(stage) } }.buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(!model.connected || model.busy)
+                HStack(spacing: 8) {
+                    Button("核对并放下") { Task { checked = await model.checkAndDrop(stage) ?? "没能核对，稍后再试"; await load() } }
+                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+                    Button("重试这次提交") { Task { await retryStage(stage) } }
+                        .buttonStyle(PhoneActionStyle(.secondary)).disabled(!model.connected || model.busy)
+                }
             }.font(PhoneTheme.caption)
         }
         if let checked { Label(checked, systemImage: "info.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
@@ -176,7 +185,7 @@ struct DeliveryView: View {
                 Spacer()
                 Button(composed ? "已加入" : "加入对话", systemImage: "text.bubble") {
                     model.addToDraft(PhoneDelivery.hookExcerpt(hook: hook, exitCode: exit, tail: tail, push: push), session: sessionId); composed = true
-                }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(PhoneTheme.ink).disabled(composed)
+                }.buttonStyle(PhoneActionStyle(.secondary)).disabled(composed)
             }
         }.padding(12).background(PhoneTheme.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.red.opacity(0.35)))
     }
@@ -207,13 +216,20 @@ struct DeliveryView: View {
                                     } label: {
                                         Image(systemName: (wanted ?? row.staged) ? "checkmark.square.fill" : "square").font(.system(size: 20))
                                             .foregroundStyle((wanted ?? row.staged) ? PhoneTheme.accent : PhoneTheme.muted).frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
                                     }.buttonStyle(.plain).disabled(!fileWrites || wanted != nil)
                                         .accessibilityLabel((row.staged ? "取消暂存 " : "暂存 ") + PhoneConversation.visible(row.path))
                                     Button { openFile?(row.path) } label: {
-                                        Text(PhoneConversation.visible(row.path)).font(.system(size: 13, design: .monospaced)).foregroundStyle(PhoneTheme.ink).lineLimit(1).truncationMode(.head)
-                                    }.buttonStyle(.plain)
-                                    Spacer(minLength: 4)
-                                    if wanted != nil { ProgressView().controlSize(.mini) } else { Text(row.word).font(.system(size: 12)).foregroundStyle(PhoneTheme.muted) }
+                                        PhoneNavigationLabel {
+                                            HStack(spacing: 6) {
+                                                Text(PhoneConversation.visible(row.path)).font(.caption.monospaced()).foregroundStyle(PhoneTheme.ink)
+                                                    .lineLimit(1).truncationMode(.head)
+                                                Spacer(minLength: 4)
+                                                if wanted != nil { ProgressView().controlSize(.mini) }
+                                                else { Text(row.word).font(.caption).foregroundStyle(PhoneTheme.muted) }
+                                            }
+                                        }
+                                    }.buttonStyle(.plain).disabled(openFile == nil)
                                 }
                             }
                         }
@@ -221,7 +237,7 @@ struct DeliveryView: View {
                 }
                 if state.more > 0 { Text("还有 \(state.more) 个").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 if case .stage? = PhoneDelivery.primary(state, justCommitted: committed) {} else if state.changedCount > 0 {
-                    Button("全部暂存") { enqueue(state.stageAllPaths, unstage: false) }.font(PhoneTheme.caption).disabled(!fileWrites || busy)
+                    Button("全部暂存") { enqueue(state.stageAllPaths, unstage: false) }.buttonStyle(PhoneActionStyle(.quiet)).disabled(!fileWrites || busy)
                 }
             }
             if !state.staged.isEmpty || unknown?.path.hasSuffix("/commit") == true { messageBox(state) }
@@ -280,7 +296,7 @@ struct DeliveryView: View {
         if canWrite {
             HStack(spacing: 10) {
                 if denied {
-                    Button(writing == "push" ? "推送中…" : "推送") { Task { await push() } }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    Button(writing == "push" ? "推送中…" : "推送") { Task { await push() } }.buttonStyle(PhoneActionStyle(.secondary))
                         .disabled(!model.connected || busy || unknown?.path.hasSuffix("/push") == true)
                     Spacer()
                     primaryButton(writing == "commit" ? "提交中…" : "提交已暂存的") { Task { await commit() } }
@@ -316,8 +332,7 @@ struct DeliveryView: View {
         }
     }
     private func primaryButton(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(label).font(.system(size: 15, weight: .semibold)).padding(.horizontal, 18).frame(minHeight: 44) }
-            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(PhoneTheme.accent)
+        Button(label, action: action).buttonStyle(PhoneActionStyle(.primary))
     }
 
     /** Stage and unstage go one at a time, in the order pressed: the Host takes one write per repository at a time. */
@@ -391,8 +406,8 @@ struct InfoHint: View {
     let text: String
     @State private var shown = false
     var body: some View {
-        Button { shown = true } label: { Image(systemName: "info.circle").font(.system(size: 12)) }
-            .buttonStyle(.plain).foregroundStyle(PhoneTheme.muted).accessibilityLabel("说明")
+        Button { shown = true } label: { PhoneActionLabel("说明", systemImage: "info.circle", iconOnly: true) }
+            .buttonStyle(.plain).foregroundStyle(PhoneTheme.muted)
             .popover(isPresented: $shown) { Text(text).font(PhoneTheme.caption).padding(14).frame(idealWidth: 280).presentationCompactAdaptation(.popover) }
     }
 }

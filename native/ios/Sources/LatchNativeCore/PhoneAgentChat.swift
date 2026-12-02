@@ -50,6 +50,7 @@ public enum PhoneAgentChat {
         case .running, .silent: "运行中"
         case .stopping: "正在停止"
         case .failed: "失败"
+        case .unknown: PhoneSessions.unknownWords(task)
         case let .ended(word, _): word
         case .frozen, .read: nil
         }
@@ -127,7 +128,7 @@ public enum PhoneProposals {
             case .null: schedule = nil
             case .string("schedule"):
                 let plan = item["schedule"]["plan"]
-                guard let name = item["schedule"]["name"].string, ["daily", "weekdays", "weekly"].contains(plan["kind"].string ?? "") else { return nil }
+                guard let name = item["schedule"]["name"].string, ["interval", "daily", "weekdays", "weekly"].contains(plan["kind"].string ?? "") else { return nil }
                 schedule = PhoneProposal.Schedule(name: PhoneConversation.visible(name), rawName: name, plan: plan)
             default: return nil
             }

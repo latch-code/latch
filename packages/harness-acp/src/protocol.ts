@@ -229,7 +229,7 @@ export const availableCommand = z.object({
 })
 export type AvailableCommand = z.infer<typeof availableCommand>
 export const planUpdate = z.object({
-  entries: z.array(z.object({ content: z.string(), status: optionalText, priority: optionalText })),
+  entries: z.array(z.object({ content: z.string(), status: optionalText, priority: optionalText, note: optionalText })),
 })
 export const modeUpdate = z.object({ currentModeId: z.string() })
 export const configUpdate = z.object({ configOptions: z.array(z.unknown()) })

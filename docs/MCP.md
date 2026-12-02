@@ -356,6 +356,7 @@ detail 只有服务器 ID 与类别。令牌、code、state、verifier、Client 
 - **环境只来自 Host 的清单**：`PATH`（命令所在目录在前，再加这个人的程序目录）、`BASE_ENV` 与 `PROXY_ENV`（`mcp.ts`：`HOME`、`USER`、`LANG`、`TMPDIR` 等与 Host 的代理和 CA 变量），再加这个服务器自己的变量。Agent 进程的环境（包括 `lmg1.` 网关凭据与 `lbt1.` 令牌）带不进去。
 - **工作目录**默认是 Host 运行目录里为这个桥新建的空文件夹，桥结束时删除：`npx` 不会先用项目 `node_modules` 里的同名包。打开「在项目文件夹里启动」时是会话的主文件夹。
 - 桥转发 `initialize`、`ping`、`tools/list`、`tools/call`、取消、`notifications/tools/list_changed` 与[提示](#提示)请求。服务器自己的请求（sampling、elicitation、roots）一律回答 method not found。
+- 本机服务器的标准输出按 JSON 行读取，每行最多 4,194,304 个 UTF-16 码元，换行符不计入。截图等跨多个分片的回复收齐一行后再解析，图像由桥直接交给 Agent。单行超限会结束这个服务器进程。
 - 每次 `tools/call` 先经网关写 `mcp.tool.called`（服务器 ID、会话 ID、调用 ID、工具名与服务器 ID 的哈希），结束时补 `mcp.tool.settled`（`ok`、`error`、`cancelled`、`failed` 与耗时）。参数与结果从不经过网关。
 - 关掉的工具不在 `tools/list` 里，调用直接回答「This tool is switched off in Latch.」，不经过服务器；启动清单给了 `offHints` 时后面接一句该怎么做（见[给 Agent 的指引](#给-agent-的指引)）。
 - 启动清单带 `instructions` 时，桥在 `initialize` 的结果里用它替换服务器自己的 `instructions`；`instructionsMode: 'prepend'` 时放在服务器原文之前，原文不改（最多 16 KiB）。不带时原样转出。

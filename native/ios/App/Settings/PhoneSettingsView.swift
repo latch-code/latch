@@ -30,25 +30,22 @@ struct PhoneSettingsView: View {
                             LabeledContent(row.name, value: PhoneComputers.stateWords(row.state, lastSeen: row.lastSeen))
                         }
                     }
-                    Button("添加电脑", action: addComputer)
+                    Button("添加电脑", systemImage: "plus", action: addComputer)
                 }
                 Section {
                     if model.snapshot["catalog"]["harnesses"].array.contains(where: { $0["presetId"].string != nil }) {
                         NavigationLink("Harness 账号", value: Destination.harnessAccounts)
                     }
                     Button { usage = .quota } label: {
-                        HStack {
-                            Text("额度与用量").foregroundStyle(PhoneTheme.ink)
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
-                        }
-                    }
+                        PhoneNavigationLabel { Text("额度与用量").foregroundStyle(PhoneTheme.ink) }
+                    }.buttonStyle(.plain)
                 }
                 Section("对话") {
                     Picker("运行中默认发送方式", selection: $followUpDefault) {
                         Text("立即发送").tag(PhoneFollowUpDefault.steer)
                         Text("排队").tag(PhoneFollowUpDefault.queue)
                     }
+                    DictationLanguagePicker()
                 }
                 Section {
                     Toggle("查看会话前用 Face ID", isOn: Binding(get: { faceID }, set: { next in
@@ -68,11 +65,17 @@ struct PhoneSettingsView: View {
                         Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { push.route(model.selectedHost) != nil }, set: { next in
                             Task { await push.toggle(next, model: model) }
                         })).disabled(push.changing || !model.connected)
+                        if push.route(model.selectedHost) != nil {
+                            Toggle("会话完成或异常时锁屏提醒", isOn: Binding(get: { push.completions }, set: { next in
+                                push.setCompletions(next)
+                                Task { await push.sync(model) }
+                            })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
+                        }
                         if push.route(model.selectedHost) != nil && !push.confirmed(model.selectedHost) {
                             Button("等待电脑确认 · 重试登记") { Task { await push.toggle(true, model: model) } }
                         }
                     }
-                    Toggle("Agent 提问提醒", isOn: $questionReminders).tint(PhoneTheme.accent)
+                    Toggle("前台会话提醒", isOn: $questionReminders).tint(PhoneTheme.accent)
                     Toggle("其他电脑等你处理时通知", isOn: Binding(get: { notifyOthers }, set: { next in
                         changingNotices = true; noticesRefused = false
                         Task {
@@ -83,15 +86,15 @@ struct PhoneSettingsView: View {
                 } header: { Text("通知") } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         if noticesRefused { Text("系统设置里没有允许 Latch 发通知。") }
-                        else { Text("使用 Latch 时提醒你回答新问题。支持实时活动的设备也会显示待回答状态。") }
+                        else { Text("使用 Latch 时以顶部横幅提醒其他会话的审批、提问、完成或异常。支持实时活动的设备也会在灵动岛显示状态。") }
                         if model.snapshot["host"]["native"]["attentionPreview"].bool {
-                            Text("展开灵动岛可以看到工作会话名称和待审批操作。私有会话只显示提醒。")
+                            Text("展开灵动岛可以看到工作会话名称和待审批操作。私有会话只显示通用提醒。")
                         }
                     }
                 }
                 Section("关于") {
                     LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                    Button(copied ? "已复制" : "复制诊断信息") {
+                    Button(copied ? "已复制" : "复制诊断信息", systemImage: copied ? "checkmark" : "doc.on.doc") {
                         UIPasteboard.general.setItems([["public.utf8-plain-text": model.diagnostics()]],
                             options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
                         copied = true

@@ -12,8 +12,8 @@ electron-main：CommonJS，禁 TS；只依赖 `@latch-code/protocol`。
 - 每个 webContents 加载前禁非代理 WebRTC UDP；应用 session 用实际监听的回环黑洞代理并关隐式回环绕过。有这两项限制的壳才可声明 HTML 预览脚本开关。
 - [其他电脑](../../docs/ARCHITECTURE.md#桌面端与其他电脑)：页面限 `latch://app/` 或所属 `latch://h-<hostId>/`；切走时隐藏本机浏览器标签并拒 Agent 输入。远程页 IPC 只到电脑列表、窗口操作与当前页是否选中、spaces、设置菜单、全屏及关于配色。电脑写入、打开与切换要前台页一秒内真实手势；工作电脑限本机顶层真实手势并复核身份权限，原生菜单只回助手 ID；跨机待办原生确认目标与原文。
 - 本机真实点击直开网页、邮件与本地网络设置；远程页与脚本外链只开 https 且先确认；其他协议拒绝。`latch://app/about` 禁脚本。
-- preload 仅暴露 `latchShell`，IPC 限顶层；生命周期只收布尔。`/pairings` 仅 macOS 主进程申请，链接不进页面或日志。
-- 通知只读 Host 状态，取消或中断不报完成；首个后台结束时开通知；偏好串行写，标题默认隐藏。
+- preload 只暴露 `latchShell`，IPC 限顶层。配对链接不进页面或日志。听写限本机前台真实点按，音频在本机识别。
+- 通知只读 Host，取消或中断不报完成；首次后台事件开通知，已解即撤；串行写偏好，标题默认藏。
 - 主进程只按 `desktop-launch.json` 启动 `dist/start.js`，`--disable-sigusr1` 在首位、环境白名单；睡眠与停止只由主进程报（页面 403）。[包内](../../docs/ARCHITECTURE.md#应用包与命令行)重启核对并记录实际 Node，打包关三个 Node 入口，包内 CLI 路径只给本机顶层页。
 - 设备密钥与凭据只在主进程，safeStorage 加密存 0600 文件，无安全存储不存。
 - `folders.protocolVersion: 1`。主窗口顶层有焦点才弹窗。项目路径取自面板、确认拖入或会话，主进程签 nonce，页面写 403。访达用 `showItemInFolder`；Agent 家凭 ID 核对 owner、可用性和真实路径。选账号目录需本机 admin 与真实手势，只回填表单。

@@ -12,13 +12,16 @@ struct AppsTabView: View {
         NavigationSplitView {
             List(selection: selection) {
                 ForEach(pages) { page in
-                    HStack(spacing: 12) {
-                        AppIcon(name: page.icon)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(page.title).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1)
-                            Text(page.plugin).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                    NavigationLink(value: page.id) {
+                        HStack(spacing: 12) {
+                            AppIcon(name: page.icon)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(page.title).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
+                                Text(page.plugin).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            }
                         }
-                    }.padding(.vertical, 4).tag(page.id)
+                        .frame(minHeight: 44)
+                    }.tag(page.id)
                         .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)).listRowBackground(Color.clear)
                 }
             }
@@ -30,15 +33,18 @@ struct AppsTabView: View {
                 else {
                     VStack(spacing: 12) {
                         Text("找不到这个页面").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                        Button("回到应用") { model.appPath = [] }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                        Button("回到应用") { model.appPath = [] }.buttonStyle(PhoneActionStyle(.secondary))
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
                 }
-            } else { PhoneTheme.canvas.ignoresSafeArea() }
+            } else {
+                ContentUnavailableView("选择应用", systemImage: "square.grid.2x2")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+            }
         }
     }
 }
 
-/** No plugin code is loaded and no web view opens: the page is the web's to show. */
+/** A page's name and the clients that can open it. */
 private struct AppPageView: View {
     let page: PhoneAppEntry
     var body: some View {
@@ -46,10 +52,11 @@ private struct AppPageView: View {
             AppIcon(name: page.icon, size: 52)
             Text(page.title).font(.system(size: 20, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
             Text(page.plugin).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            HStack(spacing: 6) {
-                Text("尚未实现：原生 App 还不能显示插件页面").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2).multilineTextAlignment(.center)
-                HintButton(label: "在哪里使用", text: "在手机浏览器打开这台电脑的 Latch 可以使用这个页面。")
-            }.padding(.top, 8)
+            VStack(spacing: 8) {
+                Text("原生 App 尚未支持打开插件页面。").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
+                Text("请在这台电脑的 Latch 桌面端打开，或在浏览器连接这台电脑的 Latch 后使用。")
+                    .font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
+            }.multilineTextAlignment(.center).padding(.top, 8)
         }
         .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
         .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)

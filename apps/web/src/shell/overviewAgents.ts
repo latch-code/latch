@@ -4,8 +4,11 @@ import { teamsOf } from '../teams/model.ts'
 export interface ObservedAgent {
   kind: 'subagent'
   id: string
+  message: Message
   agent: Subagent
   parent?: string | undefined
+  parentId?: string | undefined
+  siblingIds: readonly string[]
   request?: Message | undefined
   approval?: Approval | undefined
 }
@@ -33,13 +36,14 @@ export function overviewAgents(
   const members: OverviewAgent[] = teamsOf(teams, sessionId).flatMap(team =>
     team.members.map(member => ({ kind: 'session' as const, member, id: member.itemId, at: team.createdAt })),
   )
-  const children: OverviewAgent[] = []
+  const children: Array<OverviewAgent & ObservedAgent> = []
   const requests = new Map(messages.filter(message => message.role === 'user').map(message => [message.id, message]))
   const pending = new Map<string, Approval>()
   for (const approval of approvals) {
     if (approval.subagentId && !pending.has(approval.subagentId)) pending.set(approval.subagentId, approval)
   }
-  function visit(rows: readonly Message[], parent?: string) {
+  function visit(rows: readonly Message[], parent?: string, parentId?: string) {
+    const peerIds = rows.filter(message => Boolean(message.subagent)).map(message => message.id)
     for (const message of rows) {
       const agent = message.subagent
       if (!agent) continue
@@ -48,13 +52,16 @@ export function overviewAgents(
       children.push({
         kind: 'subagent',
         id: message.id,
+        message,
         at: message.createdAt ?? '',
         agent,
         parent,
+        parentId,
+        siblingIds: peerIds,
         request,
         approval: pending.get(message.id),
       })
-      visit(agent.steps, agent.title)
+      visit(agent.steps, agent.title, message.id)
     }
   }
   visit(messages)

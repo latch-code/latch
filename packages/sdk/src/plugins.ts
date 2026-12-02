@@ -219,6 +219,46 @@ export interface PluginMethodContext {
   /** The call came from this computer (`host.sock`). */
   local: boolean
 }
+export interface PluginAgentTarget {
+  /** Custom Agent ID (`agt_...`) or `'general'`. */
+  id: string
+  name: string
+  description: string
+  harnessId: string
+  available: boolean
+  /** Whether `policy.json`'s `unattended.maxLevel` currently permits unattended triggers on this Agent. */
+  canTrigger: boolean
+}
+export interface PluginAgentTriggerInput {
+  /** Caller-chosen idempotency key (`^[A-Za-z0-9_.:-]{8,128}$`). */
+  requestId: string
+  /** Target Agent ID (`agt_...`) or `'general'`. */
+  agentId: string
+  /** Optional external thread key (`^[A-Za-z0-9_.:/-]{1,128}$`); continues a dedicated topic session per `(pluginId, agentId, threadKey)`. */
+  threadKey?: string
+  /** Optional title for a newly created topic session. */
+  title?: string
+  /** Untrusted external event prompt delivered to the Agent (`1..16000` chars). */
+  prompt: string
+  /** Optional project ID (`'default'` or a saved project ID); absent uses the Agent's default project or fixed home. */
+  projectId?: string
+}
+export interface PluginAgentTriggerResult {
+  sessionId: string
+  created: boolean
+  replayed: boolean
+}
+export interface PluginAgentBridge {
+  list(): Promise<PluginAgentTarget[]>
+  trigger(input: PluginAgentTriggerInput): Promise<PluginAgentTriggerResult>
+}
+export interface PluginServiceConnection {
+  baseURL: string
+  port: number
+  state: 'starting' | 'running' | 'stopped' | 'port-in-use' | 'failed' | 'waiting-login' | 'waiting-setting'
+  /** Present only while this plugin's own declared service runs with `{tokenFile}` and has passed its health check. */
+  token?: string
+}
 export interface PluginContext {
   registerProvider(provider: ModelProvider): void
   registerModelService(offer: ModelServiceOffer): void
@@ -239,6 +279,10 @@ export interface PluginContext {
    * and the person's login shell), or undefined. A name with a path separator is never looked up.
    */
   findCommand(name: string): string | undefined
+  /** Lists Personal Agents and dispatches untrusted external event triggers into dedicated unattended topic sessions. */
+  readonly agents?: PluginAgentBridge
+  /** Loopback connection details for one of this plugin's own declared `services` in `latch-plugin.json`. */
+  service?(id: string): PluginServiceConnection | undefined
 }
 /**
  * The plugin's declared settings by key, for a typed `context.settings`: `latch-plugin types` writes

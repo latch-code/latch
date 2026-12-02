@@ -15,6 +15,7 @@ import { Decoration, EditorView, WidgetType, keymap, placeholder as placeholderT
 import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap } from '@codemirror/commands'
 import type { FileMention } from '@latch-code/protocol'
 import { escapeSecurityText } from '@latch-code/protocol'
+import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { fencedParts } from '../conversation/fencedParts.ts'
 import { webLinks } from '../webLinks.ts'
 import { chipIcon, chipLabel, chipSpokenText, chipTip } from './PromptChip.tsx'
@@ -32,6 +33,7 @@ export interface PromptInput {
   readonly selectionStart: number
   readonly selectionEnd: number
   readonly disabled: boolean
+  readonly composing: boolean
   focus(options?: FocusOptions): void
   setSelectionRange(start: number, end: number): void
   edit(value: string, selection?: { start: number; end: number }): void
@@ -135,6 +137,53 @@ class HintWidget extends WidgetType {
     return hint
   }
 }
+
+interface DictationPreview {
+  at: number
+  text: string
+}
+
+class DictationWidget extends WidgetType {
+  constructor(readonly preview: DictationPreview) {
+    super()
+  }
+  override eq(other: DictationWidget): boolean {
+    return other.preview.text === this.preview.text
+  }
+  override get lineBreaks(): number {
+    return this.preview.text.split('\n').length - 1
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement('span')
+    span.className = 'composer-dictation-preview'
+    span.setAttribute('aria-hidden', 'true')
+    span.append(document.createTextNode(escapeHiddenCharacters(this.preview.text)))
+    return span
+  }
+  override updateDOM(dom: HTMLElement): boolean {
+    const text = dom.firstChild
+    if (!(text instanceof Text)) return false
+    const { from, to, insert } = difference(text.data, escapeHiddenCharacters(this.preview.text))
+    text.replaceData(from, to - from, insert)
+    return true
+  }
+}
+
+const setDictationPreview = StateEffect.define<DictationPreview | undefined>()
+const dictationPreviewField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    for (const effect of transaction.effects) {
+      if (!effect.is(setDictationPreview)) continue
+      const preview = effect.value
+      return preview
+        ? Decoration.set(Decoration.widget({ widget: new DictationWidget(preview), side: 1 }).range(preview.at))
+        : Decoration.none
+    }
+    return value.map(transaction.changes)
+  },
+  provide: field => EditorView.decorations.from(field),
+})
 
 /** A word still being typed can grow past an exact catalogue match such as @name or /short. */
 const typingToken = StateField.define<{ start: number; end: number } | null>({
@@ -343,6 +392,7 @@ export interface PromptEditorProps {
   catalogue: PromptCatalogue
   refs?: readonly FileMention[] | undefined
   hint?: string | undefined
+  dictationPreview?: DictationPreview | undefined
   attributes: Attributes
   placeholder: string
   disabled: boolean
@@ -369,6 +419,7 @@ export function PromptEditor(props: PromptEditorProps) {
     history: new Compartment(),
   })
   const applied = useRef({ attributes: '', disabled: props.disabled, placeholder: props.placeholder, source: '' })
+  const appliedPreview = useRef<DictationPreview | undefined>(undefined)
 
   useLayoutEffect(() => {
     const parent = host.current
@@ -399,6 +450,7 @@ export function PromptEditor(props: PromptEditorProps) {
           keepChipBoundaries,
           urlHighlights,
           hintField,
+          dictationPreviewField,
           undo.of(history()),
           EditorView.lineWrapping,
           look,
@@ -472,6 +524,9 @@ export function PromptEditor(props: PromptEditorProps) {
       },
       get disabled() {
         return editor.state.readOnly
+      },
+      get composing() {
+        return editor.compositionStarted
       },
       focus: () => editor.focus(),
       setSelectionRange(start, end) {
@@ -547,6 +602,31 @@ export function PromptEditor(props: PromptEditorProps) {
     applied.current = { attributes: attributeKey, disabled: props.disabled, placeholder: props.placeholder, source }
     editor.dispatch({ effects })
   })
+
+  useLayoutEffect(() => {
+    const editor = view.current
+    if (!editor) return
+    const update = () => {
+      const preview = latest.current.dictationPreview
+      const previous = appliedPreview.current
+      if (preview?.at === previous?.at && preview?.text === previous?.text) return
+      if (editor.compositionStarted) return
+      appliedPreview.current = preview
+      editor.dispatch({ effects: setDictationPreview.of(preview) })
+      fitHeight(editor)
+    }
+    update()
+    // CodeMirror processes the last IME input before we redraw the decoration.
+    let frame: number | undefined
+    const compositionEnd = () => {
+      frame = requestAnimationFrame(update)
+    }
+    editor.contentDOM.addEventListener('compositionend', compositionEnd)
+    return () => {
+      editor.contentDOM.removeEventListener('compositionend', compositionEnd)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
+  }, [props.dictationPreview?.at, props.dictationPreview?.text])
 
   return <div ref={host} className="prompt-editor" />
 }

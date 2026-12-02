@@ -41,8 +41,8 @@ struct HintButton: View {
     let text: String
     @State private var shown = false
     var body: some View {
-        Button { shown = true } label: { Image(systemName: "info.circle").font(.system(size: 14)).foregroundStyle(PhoneTheme.muted) }
-            .buttonStyle(.plain).accessibilityLabel(label)
+        Button { shown = true } label: { PhoneActionLabel(label, systemImage: "info.circle", iconOnly: true) }
+            .buttonStyle(.plain).foregroundStyle(PhoneTheme.muted)
             .popover(isPresented: $shown) {
                 Text(text).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).padding(14).frame(idealWidth: 280)
                     .fixedSize(horizontal: false, vertical: true).presentationCompactAdaptation(.popover)
@@ -109,12 +109,15 @@ private struct AgentList: View {
             case .ready:
                 if let receipt = model.createdHelper {
                     if entries.contains(where: { $0.id == receipt.id }) {
-                        Button("打开新建的 Agent") { selection = receipt.id; model.createdHelper = nil }.foregroundStyle(PhoneTheme.ink).plainAgentRow()
+                        Button { selection = receipt.id; model.createdHelper = nil } label: {
+                            PhoneNavigationLabel { Text("打开新建的 Agent") }
+                        }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink).plainAgentRow()
                     } else {
                         HStack {
                             Text("已创建 · 列表暂未更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                             Spacer()
-                            Button("刷新列表") { Task { await model.refresh() } }.foregroundStyle(PhoneTheme.ink).font(PhoneTheme.caption)
+                            Button { Task { await model.refresh() } } label: { PhoneActionLabel("刷新列表", systemImage: "arrow.clockwise", iconOnly: true) }
+                                .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
                         }.plainAgentRow()
                     }
                 }
@@ -192,7 +195,7 @@ struct ClosedAgents: View {
         Group {
             if model.connected {
                 Button(model.hasContentWindow ? "重新读取 Agent" : PhoneUnlock.reopenWords(faceID: faceID)) { Task { await model.openAgents() } }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                    .buttonStyle(PhoneActionStyle(.secondary))
             } else { Text("Mac 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
         }.frame(maxWidth: .infinity).padding(.top, 48)
     }
@@ -294,12 +297,12 @@ struct AgentReadState: View {
             case .offline: Text("Mac 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
             case .closed:
                 Button(PhoneUnlock.reopenWords(faceID: faceID)) { Task { await model.openAgents(); retry() } }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink).disabled(!model.connected || model.verifying)
+                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(!model.connected || model.verifying)
             case .missing: Text("找不到这个 Agent").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
             case .failed:
                 VStack(spacing: 10) {
                     Label("读取失败", systemImage: "exclamationmark.circle").font(PhoneTheme.body).foregroundStyle(PhoneTheme.red)
-                    Button("重试", action: retry).buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
+                    Button("重试", action: retry).buttonStyle(PhoneActionStyle(.secondary))
                 }
             }
         }.frame(maxWidth: .infinity).padding(.top, 32)
@@ -335,16 +338,16 @@ struct WriteNotice: View {
                     Spacer()
                     if let held {
                         if PhoneHelperCreate.isCreation(held) {
-                            Button("放弃这次创建") { abandoning = true }.font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                            Button("放弃这次创建") { abandoning = true }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
                                 .confirmationDialog("放下这次创建？", isPresented: $abandoning, titleVisibility: .visible) {
                                     Button("放下这次创建", role: .destructive) { settle(held, failure: "没能放下，稍后再试") }
                                 } message: { Text("只在这台设备放下待确认的请求。电脑上如果已经创建，它仍会保留；再次创建会新增一个 Agent。") }
                         } else {
                             Button("核对并放下") { settle(held, failure: "没能核对，稍后再试") }
-                                .font(PhoneTheme.caption).disabled(model.busy || !model.connected)
+                                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
                         }
                     }
-                    if let retry { Button("重试同一请求", action: retry).font(PhoneTheme.caption).disabled(model.busy || !model.connected) }
+                    if let retry { Button("重试同一请求", action: retry).buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.connected) }
                 }
                 if let checked { Text(checked).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             }
@@ -352,7 +355,7 @@ struct WriteNotice: View {
             HStack {
                 Label("已在别处修改", systemImage: "exclamationmark.triangle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                 Spacer()
-                if let reload { Button("载入最新", action: reload).font(PhoneTheme.caption) }
+                if let reload { Button("载入最新", action: reload).buttonStyle(PhoneActionStyle(.quiet)) }
             }
         case .refused(let message):
             Label("没有保存：" + message, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
@@ -393,10 +396,10 @@ struct MemoryEditor: View {
                 // In the content rather than the bar: a pushed page's bar items do not follow its state inside a sheet.
                 HStack(spacing: 10) {
                     Spacer()
-                    Button("取消") { dismiss() }.buttonStyle(.bordered).tint(PhoneTheme.ink).disabled(saving)
-                    Button("保存") { save() }.buttonStyle(.borderedProminent).tint(PhoneTheme.accent)
+                    Button("取消") { dismiss() }.buttonStyle(PhoneActionStyle(.quiet)).disabled(saving)
+                    Button("保存") { save() }.buttonStyle(PhoneActionStyle(.primary))
                         .disabled(saving || text.isEmpty || unchanged || draft.text.count > PhoneMemoryWrite.maximum || !model.connected)
-                }.buttonBorderShape(.capsule)
+                }
                 Spacer(minLength: 0)
             }
             .padding(16)
@@ -453,7 +456,6 @@ struct ScheduleRow: View {
                 Spacer()
                 Text(PhoneAgents.automationState(item)).font(PhoneTheme.caption)
                     .foregroundStyle(item["state"].string == "paused" ? PhoneTheme.amber : PhoneTheme.muted)
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
             }
             Text(([PhoneAgents.scheduleWords(item["schedule"])] + [item["lastRun"] == .null ? "还没有运行" : PhoneAgents.runWords(item["lastRun"]["state"].string)
                 + (PhoneTime.parse(item["lastRun"]["at"]).map { " " + PhoneTime.relative($0) } ?? "")]).joined(separator: " · "))
@@ -488,9 +490,10 @@ struct AutomationRuns: View {
                                 Spacer()
                                 Text(PhoneAgents.runWords(run["state"].string)).font(PhoneTheme.caption)
                                     .foregroundStyle(run["state"].string == "failed" ? PhoneTheme.red : ["waiting", "unknown"].contains(run["state"].string ?? "") ? PhoneTheme.amber : PhoneTheme.muted)
-                                if session != nil { Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(PhoneTheme.faint) }
+                                if session != nil { Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true) }
                             }
-                        }.disabled(session == nil)
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(session == nil)
                     }
                 }
             default: AgentReadState(read: read, retry: { reading = UUID() }).listRowBackground(Color.clear)

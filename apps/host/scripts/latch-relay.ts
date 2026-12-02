@@ -212,22 +212,20 @@ export async function runRelayCommand(input: {
     const relayId = rest[0]
     if (!relayId || !/^[a-f0-9]{32}$/u.test(relayId)) throw new RelayCliError('用法：relay test <节点标识>')
     const result = (await input.running('POST', `native/relays/${relayId}/test`)) as NativeRelayTest
-    const order = ['none', 'identity', 'registered'] as const
-    const reached = order.indexOf(result.reached)
+    const registered = result.reached === 'registered'
+    const verified = result.reached === 'identity' || registered
     const mark = (done: boolean, failed: boolean) => (done ? '✓' : failed ? '✗' : '·')
-    const failedAt = result.failure === undefined ? -1 : result.failure === 'refused' ? 2 : result.failure === 'mismatch' ? 1 : 0
-    out(`${mark(reached >= 1, failedAt === 0)} 连上${result.latencyMs === undefined ? '' : `（${result.latencyMs} ms）`}`)
-    out(`${mark(reached >= 1, failedAt === 1)} 密钥相符`)
-    out(`${mark(reached >= 2, failedAt === 2)} 注册`)
+    out(
+      `${mark(verified, !verified && result.failure === 'unreachable')} 连上${result.latencyMs === undefined ? '' : `（${result.latencyMs} ms）`}`,
+    )
+    out(`${mark(verified, result.failure === 'mismatch')} 密钥相符`)
+    out(`${mark(registered, result.reached === 'identity' && result.failure !== undefined)} 注册`)
     out(result.bookIssuedAt === undefined ? '· 连接簿签发' : '✓ Host 已签发')
     if (result.failure) {
-      out(
-        result.failure === 'mismatch'
-          ? '中继给出的密钥与文件里的不一致。'
-          : result.failure === 'refused'
-            ? '中继拒绝了登记：注册令牌不对或中继已满。'
-            : '连不上这个中继：检查地址与网络。',
-      )
+      if (result.failure === 'refused') out('中继拒绝了注册。请核对中继配置并检查服务器状态。')
+      else if (result.failure === 'mismatch') out('中继给出的密钥与文件里的不一致。')
+      else if (result.reached === 'identity') out('未收到注册回执。请检查中继的运行状态后重试。')
+      else out('连不上这个中继：检查地址与网络。')
       return 1
     }
     return 0

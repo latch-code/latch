@@ -1,4 +1,4 @@
-import { CONSULT_AGENT, LIST_AGENTS } from './agent-consultations.ts'
+import { CONSULT_AGENT, LIST_AGENTS, LIST_CODE_PROJECTS, START_CODE_SESSION } from './agent-consultations.ts'
 import { posix, win32 } from 'node:path'
 import type { ApprovalRiskReason, RiskLevel } from '@latch-code/protocol'
 import { BROWSER_READS, isBrowserTool, type OriginClass } from './browser-broker.ts'
@@ -56,6 +56,7 @@ export const R0_TOOLS: readonly string[] = [
   'workspace-files:list_files',
   'workspace-files:read_file',
   'user-questions:ask_user',
+  'agent-plan:update_plan',
 ]
 /**
  * The Host's own tool that reads a conversation the person referenced in this turn's message. No plugin owns it; the
@@ -110,8 +111,14 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
   // with an owner or (its plugin switched off mid-run) without one.
   if (input.hostReference === true && input.pluginId === undefined && input.toolName === REFERENCE_READ_TOOL) return { risk: 'R0' }
   if (input.hostConsultation && input.pluginId === undefined) {
-    // Consultation is pre-authorized by this Agent's own switch. Its peer retains unattended approvals for its work.
-    if (input.toolName === LIST_AGENTS || input.toolName === CONSULT_AGENT) return { risk: 'R0' }
+    // Consultation and code dispatch are pre-authorized by this Agent's own switches on a human turn.
+    if (
+      input.toolName === LIST_AGENTS
+      || input.toolName === CONSULT_AGENT
+      || input.toolName === LIST_CODE_PROJECTS
+      || input.toolName === START_CODE_SESSION
+    )
+      return { risk: 'R0' }
   }
   const key = `${input.pluginId ?? ''}:${input.toolName}`
   const builtin = input.pluginId !== undefined

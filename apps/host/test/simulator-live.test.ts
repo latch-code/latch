@@ -81,7 +81,14 @@ function manualSource(frames: { available: true } | { available: false; reason: 
     resume?.()
   }
   const frame = (keyframe: boolean, timestamp = 1) => push({ type: 'frame', keyframe, timestamp, data: Buffer.from(keyframe ? 'K' : 'd') })
-  return { source, state, push, frame, describe: () => push({ type: 'description', description: DESCRIPTION }) }
+  return {
+    source,
+    state,
+    push,
+    frame,
+    pending: () => queue.length,
+    describe: () => push({ type: 'description', description: DESCRIPTION }),
+  }
 }
 
 const typeOf = (message: Buffer | undefined) => message?.readUInt8(0)
@@ -132,6 +139,42 @@ describe('the live stream', () => {
     watch.close()
   })
 
+  it('sends the latest standalone frame to slow and late viewers when the helper falls back to JPEG', async () => {
+    const fake = manualSource()
+    const live = new SimulatorLive({ attach: async () => fake.source })
+    cleanups.push(() => live.stop())
+    const first = await live.watch(UDID, H264)
+    const jpeg = { ...DESCRIPTION, codec: 'jpeg' as const, codecString: undefined, config: undefined }
+    fake.push({ type: 'description', description: jpeg })
+    expect(JSON.parse((await first.next())!.subarray(13).toString())).toMatchObject({ codec: 'jpeg' })
+    // A reader waiting while the screen changes picks up the new picture.
+    fake.frame(true, 1)
+    expect(typeOf(await first.next())).toBe(SIMULATOR_STREAM.jpeg)
+
+    // The screen is now still. A second panel should see it without asking the helper for another frame.
+    fake.push({ type: 'description', description: jpeg })
+    await expect.poll(() => fake.pending()).toBe(0)
+    const late = await live.watch(UDID, H264)
+    expect(typeOf(await late.next())).toBe(SIMULATOR_STREAM.description)
+    const latest = await late.next()
+    expect([typeOf(latest), Number(latest!.readBigUInt64BE(1))]).toEqual([SIMULATOR_STREAM.jpeg, 1])
+    expect(fake.state.keyframes).toBe(0)
+
+    // Even a panel that stopped reading sees the newest frame when it resumes.
+    for (let index = 2; index <= 20; index++) fake.frame(true, index)
+    await expect.poll(() => fake.pending()).toBe(0)
+    expect(Number((await late.next())!.readBigUInt64BE(1))).toBe(20)
+
+    // A rotated picture replaces any unread frame in the previous orientation.
+    fake.push({ type: 'description', description: { ...jpeg, orientation: 4 } })
+    fake.frame(true, 21)
+    await expect.poll(() => fake.pending()).toBe(0)
+    expect(JSON.parse((await first.next())!.subarray(13).toString())).toMatchObject({ orientation: 4 })
+    expect(Number((await first.next())!.readBigUInt64BE(1))).toBe(21)
+    first.close()
+    late.close()
+  })
+
   it('shares one helper per device, refuses other settings, and ends with the device or the Host', async () => {
     const fake = manualSource()
     let attached = 0
@@ -159,6 +202,34 @@ describe('the live stream', () => {
     await other.stop()
     expect(again.state.closed).toBe(true)
     await expect(other.watch(UDID, H264)).rejects.toMatchObject({ status: 503 })
+  })
+
+  it.each(['attached', 'failed'])('keeps a replacement feed when the old helper settles as %s', async outcome => {
+    const old = manualSource()
+    const replacement = manualSource()
+    let settleOld!: (answer: LiveSource | Error) => void
+    const starting = new Promise<LiveSource>((resolve, reject) => {
+      settleOld = answer => (answer instanceof Error ? reject(answer) : resolve(answer))
+    })
+    const attach = vi.fn(async () => replacement.source).mockImplementationOnce(() => starting)
+    const live = new SimulatorLive({ attach })
+    cleanups.push(() => live.stop())
+
+    const watching = live.watch(UDID, H264)
+    const rejected = expect(watching).rejects.toMatchObject({ code: 'simulator-live-unavailable' })
+    live.deviceEnded(UDID)
+    const current = await live.watch(UDID, H264)
+    settleOld(outcome === 'attached' ? old.source : new Error('ENOENT'))
+    await rejected
+
+    expect(live.watched()).toEqual([UDID])
+    const late = await live.watch(UDID, H264)
+    expect(attach).toHaveBeenCalledTimes(2)
+    expect(old.state.closed).toBe(outcome === 'attached')
+    current.close()
+    expect(replacement.state.closed).toBe(false)
+    late.close()
+    await expect.poll(() => replacement.state.closed).toBe(true)
   })
 
   it('says a helper without frames is unsupported, and one that does not start unavailable', async () => {

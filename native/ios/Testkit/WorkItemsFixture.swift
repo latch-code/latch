@@ -96,7 +96,12 @@ func phoneWorkItemsFixture(_ data: Data) throws -> [String: Any] {
     let wrongMessage = editing(post["turn"]) { $0["userMessageId"] = .string(olderId) }
     let wrongPost = editing(post) { $0["turn"] = wrongMessage }
     let oldApproval = input["approvalPost"]
-    let approval = PhoneWorkPost(oldApproval)?.source?.currentDecision(detail: input["approvalDetail"], summary: detail["summary"])
+    let approvalSource = PhoneWorkPost(oldApproval)?.source
+    let approval = approvalSource?.currentDecision(detail: input["approvalDetail"], summary: detail["summary"])
+    let questionPreview = source.currentDecisionPreview(detail: detail, summary: detail["summary"])
+    let approvalPreview = approvalSource?.currentDecisionPreview(detail: input["approvalDetail"], summary: detail["summary"])
+    let decisionRead = PhoneWorkRead.decisionSource(session)
+    let decisionRequest = try decisionRead.request()
     let postPage = try PhoneWorkPostPage(input["page"])
     let olderValue = editing(post) { $0["id"] = input["olderPostId"] }
     guard let olderPost = PhoneWorkPost(olderValue) else { throw NativeFailure.invalidRecord }
@@ -179,6 +184,18 @@ func phoneWorkItemsFixture(_ data: Data) throws -> [String: Any] {
             "replyQuery": request.path,
             "routeRejected": refusedRoute,
             "shaRejected": refusedSha,
+        ],
+        "decisionPreview": [
+            "question": questionPreview?.text ?? "",
+            "questionCount": questionPreview?.questionCount ?? 0,
+            "approval": approvalPreview?.text ?? "",
+            "approvalScope": approvalPreview?.approvalScope ?? "",
+            "answeredHidden": source.currentDecisionPreview(detail: replied, summary: detail["summary"]) == nil,
+            "oldRunHidden": source.currentDecisionPreview(detail: detail, summary: next) == nil,
+            "method": decisionRequest.method.rawValue,
+            "path": decisionRequest.path,
+            "requiresVisibleSession": decisionRead.sessionIds == [session],
+            "rejectsInvalidSession": rejects { _ = try PhoneWorkRead.decisionSource("../other").request() },
         ],
         "evidence": [
             "deliveryRead": delivery.method.rawValue,

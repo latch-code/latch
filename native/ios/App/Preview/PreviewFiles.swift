@@ -206,7 +206,7 @@ private struct PreviewPage: View {
                 let running = ["running", "waiting-approval"].contains(model.summary(of: edit.sessionId)["status"].string ?? "")
                 ToolbarItem(placement: .topBarLeading) {
                     Button(saved ? "已保存" : "编辑") { editing = true }.disabled(running || saved || request != nil)
-                        .accessibilityLabel(running ? "Agent 运行中，不能编辑" : "编辑")
+                        .accessibilityLabel(running ? "Agent 运行中，不能编辑" : saved ? "已保存" : "编辑")
                 }
             }
         }
