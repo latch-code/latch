@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react'
 import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
 import {
   Button,
+  Count,
   ICON_STROKE,
   Icon,
   StatusGlyph,
@@ -251,14 +252,7 @@ function Roster({
               )}
               {continuing && <span className="agents-home-link">{AGENT_SPACE_COPY.continueChat}</span>}
               {row.workComputer && <span className="agent-work-computer-label">{AGENT_SPACE_COPY.workComputer}</span>}
-              {activeCode > 0 && (
-                <span
-                  className="agent-delegated-count"
-                  aria-label={COPY.delegatedActive(activeCode)}
-                  title={COPY.delegatedActive(activeCode)}>
-                  {formatNumber(activeCode)}
-                </span>
-              )}
+              {activeCode > 0 && <Count value={activeCode} label={COPY.delegatedActive(activeCode)} />}
               {page && row.updatedAt && (
                 <time className="space-agent-time" dateTime={row.updatedAt}>
                   {relativeTime(row.updatedAt, new Date(shell.now))}

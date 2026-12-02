@@ -145,6 +145,7 @@ describe('a schedule proposal row', () => {
     expect(proposalDraft(proposal())).toEqual({
       name: '早间精选',
       kind: 'weekly',
+      hours: 4,
       day: 1,
       time: '08:30',
       location: 'default',
@@ -152,6 +153,12 @@ describe('a schedule proposal row', () => {
       notify: false,
     })
     expect(proposalDraft(proposal({ schedule: { name: '每天', plan: { kind: 'daily', time: '07:00' } } })).location).toBe('default')
+    expect(proposalDraft(proposal({ schedule: { name: '巡检', plan: { kind: 'interval', hours: 6, time: '09:00' } } }))).toMatchObject({
+      kind: 'interval',
+      hours: 6,
+      time: '09:00',
+      location: 'default',
+    })
   })
 })
 

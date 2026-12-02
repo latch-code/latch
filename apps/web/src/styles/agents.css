@@ -1684,21 +1684,6 @@ button.helper-card:focus-visible {
 .agent-mark[data-tone='failed'] {
   color: var(--red);
 }
-.agent-delegated-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  min-width: 18px;
-  height: 18px;
-  padding-inline: var(--sp-4);
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
-  color: var(--ink-2);
-  font-size: var(--fs-caption);
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
 @media (hover: none), (pointer: coarse) {
   .space-list[data-people='roster'] .space-agent {
     height: 44px;
