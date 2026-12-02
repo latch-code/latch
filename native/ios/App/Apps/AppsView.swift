@@ -33,12 +33,15 @@ struct AppsTabView: View {
                         Button("回到应用") { model.appPath = [] }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(PhoneTheme.ink)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
                 }
-            } else { PhoneTheme.canvas.ignoresSafeArea() }
+            } else {
+                ContentUnavailableView("选择应用", systemImage: "square.grid.2x2")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+            }
         }
     }
 }
 
-/** No plugin code is loaded and no web view opens: the page is the web's to show. */
+/** A page's name and the clients that can open it. */
 private struct AppPageView: View {
     let page: PhoneAppEntry
     var body: some View {
@@ -46,10 +49,11 @@ private struct AppPageView: View {
             AppIcon(name: page.icon, size: 52)
             Text(page.title).font(.system(size: 20, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
             Text(page.plugin).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            HStack(spacing: 6) {
-                Text("尚未实现：原生 App 还不能显示插件页面").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2).multilineTextAlignment(.center)
-                HintButton(label: "在哪里使用", text: "在手机浏览器打开这台电脑的 Latch 可以使用这个页面。")
-            }.padding(.top, 8)
+            VStack(spacing: 8) {
+                Text("原生 App 尚未支持打开插件页面。").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
+                Text("请在这台电脑的 Latch 桌面端打开，或在浏览器连接这台电脑的 Latch 后使用。")
+                    .font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
+            }.multilineTextAlignment(.center).padding(.top, 8)
         }
         .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
         .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)

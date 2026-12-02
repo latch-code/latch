@@ -3,26 +3,53 @@ import SwiftUI
 
 private enum ConversationAnchor: Hashable { case latest }
 
+enum ConversationFindMode: Identifiable {
+    case search, questions
+    var id: Self { self }
+}
+
 struct ConversationReader<Content: View>: View {
+    @EnvironmentObject private var model: PhoneModel
     let session: String
     let contentEpoch: UUID
     let offersTurnIndex: Bool
+    @Binding var finding: ConversationFindMode?
     var submittedPrompt: String? = nil
     @ViewBuilder var content: Content
     @Namespace private var viewport
     @State private var away = false
     @State private var movement = ReadingMovement()
-    @State private var choosingTurn = false
     @State private var pendingTurn: String?
+    @State private var selectedTurn: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if #available(iOS 18, *) {
-            ModernConversationReader(session: session, contentEpoch: contentEpoch, offersTurnIndex: offersTurnIndex,
-                submittedPrompt: submittedPrompt, content: { content })
-        } else {
-            legacyBody
+        Group {
+            if #available(iOS 18, *) {
+                ModernConversationReader(session: session, offersTurnIndex: offersTurnIndex, submittedPrompt: submittedPrompt,
+                    selectedTurn: $selectedTurn, openIndex: openIndex, content: { content })
+            } else {
+                legacyBody
+            }
         }
+        .sheet(item: $finding, onDismiss: {
+            if model.hasContentWindow, model.privateSnapshot.accepts(contentEpoch), model.sessionId == session {
+                selectedTurn = pendingTurn
+            }
+            pendingTurn = nil
+        }) { mode in
+            ConversationFindSheet(session: session, contentEpoch: contentEpoch, mode: mode) { turn in
+                pendingTurn = turn
+                finding = nil
+            }
+            .presentationDetents(mode == .search ? [.large] : [.medium, .large])
+        }
+    }
+
+    private func openIndex() {
+        guard model.hasContentWindow else { return }
+        PhoneKeyboard.dismiss()
+        finding = .questions
     }
 
     private var legacyBody: some View {
@@ -52,6 +79,13 @@ struct ConversationReader<Content: View>: View {
                     guard request != nil else { return }
                     jumpToLatest(reader, animated: false)
                 }
+                .onChange(of: selectedTurn) { _, turn in
+                    guard let turn else { return }
+                    movement.jumpingToLatest = false
+                    away = true
+                    reader.scrollTo(turn, anchor: .top)
+                    selectedTurn = nil
+                }
                 .onPreferenceChange(TranscriptGeometry.self) { frame in
                     guard let frame else { return }
                     apply(frame, reader: reader)
@@ -59,26 +93,9 @@ struct ConversationReader<Content: View>: View {
                 .clipped()
                 .overlay(alignment: .bottom) {
                     ReadingControlsOverlay(away: away, offersTurnIndex: offersTurnIndex, reduceMotion: reduceMotion,
-                        openIndex: {
-                            PhoneKeyboard.dismiss()
-                            choosingTurn = true
-                        },
+                        openIndex: openIndex,
                         toLatest: { jumpToLatest(reader, animated: true) })
                 }
-            }
-            .sheet(isPresented: $choosingTurn, onDismiss: {
-                guard let turn = pendingTurn else { return }
-                pendingTurn = nil
-                reader.scrollTo(turn, anchor: .top)
-            }) {
-                QuestionIndex(session: session, contentEpoch: contentEpoch) { turn in
-                    movement.jumpingToLatest = false
-                    away = true
-                    pendingTurn = turn
-                    choosingTurn = false
-                    reader.scrollTo(turn, anchor: .top)
-                }
-                .presentationDetents([.medium, .large])
             }
         }
     }
@@ -119,15 +136,14 @@ struct ConversationReader<Content: View>: View {
 @available(iOS 18, *)
 private struct ModernConversationReader<Content: View>: View {
     let session: String
-    let contentEpoch: UUID
     let offersTurnIndex: Bool
     let submittedPrompt: String?
+    @Binding var selectedTurn: String?
+    let openIndex: () -> Void
     @ViewBuilder let content: () -> Content
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var away = false
     @State private var movement = ReadingMovement()
-    @State private var choosingTurn = false
-    @State private var pendingTurn: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -177,28 +193,18 @@ private struct ModernConversationReader<Content: View>: View {
                 guard request != nil else { return }
                 jumpToLatest(animated: false)
             }
+            .onChange(of: selectedTurn) { _, turn in
+                guard let turn else { return }
+                movement.jumpingToLatest = false
+                away = true
+                reader.scrollTo(turn, anchor: .top)
+                selectedTurn = nil
+            }
             .clipped()
             .overlay(alignment: .bottom) {
                 ReadingControlsOverlay(away: away, offersTurnIndex: offersTurnIndex, reduceMotion: reduceMotion,
-                    openIndex: {
-                        PhoneKeyboard.dismiss()
-                        choosingTurn = true
-                    },
+                    openIndex: openIndex,
                     toLatest: { jumpToLatest(animated: true) })
-            }
-            .sheet(isPresented: $choosingTurn, onDismiss: {
-                guard let turn = pendingTurn else { return }
-                pendingTurn = nil
-                reader.scrollTo(turn, anchor: .top)
-            }) {
-                QuestionIndex(session: session, contentEpoch: contentEpoch) { turn in
-                    movement.jumpingToLatest = false
-                    away = true
-                    pendingTurn = turn
-                    choosingTurn = false
-                    reader.scrollTo(turn, anchor: .top)
-                }
-                .presentationDetents([.medium, .large])
             }
         }
     }
@@ -299,44 +305,4 @@ private final class ReadingMovement {
 private enum TranscriptGeometry: PreferenceKey {
     static var defaultValue: PhoneTranscriptFrame? { nil }
     static func reduce(value: inout PhoneTranscriptFrame?, nextValue: () -> PhoneTranscriptFrame?) { value = nextValue() ?? value }
-}
-
-private struct QuestionIndex: View {
-    @EnvironmentObject private var model: PhoneModel
-    @Environment(\.dismiss) private var dismiss
-    let session: String
-    let contentEpoch: UUID
-    let select: (String) -> Void
-    private var available: Bool {
-        model.hasContentWindow && model.privateSnapshot.accepts(contentEpoch)
-            && model.sessionId == session && model.detail["summary"]["id"].string == session
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if available {
-                    let turns = PhoneConversation.turns(PhoneConversation.rendered(model.detail))
-                    ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                        if let user = turn.user {
-                            Button {
-                                guard available else { return }
-                                select(turn.id)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("第 \(index + 1) 轮").font(.caption).foregroundStyle(PhoneTheme.muted)
-                                    let prompt = PhoneHistory.fold(user)?.rest ?? user["text"].string ?? ""
-                                    Text(prompt.isEmpty ? "查看这一轮" : PhoneConversation.visible(String(prompt.prefix(120))))
-                                        .foregroundStyle(PhoneTheme.ink).lineLimit(2)
-                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("定位提问").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-        }
-        .onChange(of: available, initial: true) { _, current in if !current { dismiss() } }
-    }
 }

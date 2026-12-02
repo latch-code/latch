@@ -10,6 +10,7 @@ struct ConversationView: View {
     /** A topic of 我的 Agent: the Agent's frame takes the header, and its memory proposals follow their turns. */
     var frame: AgentFrame? = nil
     var work: PhoneWorkDecisionContext? = nil
+    @State private var finding: ConversationFindMode?
     @State private var preview: PreviewItem?
     @State private var previewTask: Task<Void, Never>?
     @State private var previewRequest: UUID?
@@ -80,29 +81,58 @@ struct ConversationView: View {
         // The handoffs this session is part of, read again when the snapshot says they changed.
         .task(id: [id, PhoneHandoffs.involved(model.snapshot, sessionId: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadHandoffs(id) }
         .onChange(of: model.verifiedUntil) { _, value in if value == nil { preview = nil; panelPreview = nil; filePanel = nil } }
-        .onChange(of: model.contentGeneration) { _, _ in preview = nil; cancelFile() }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in preview = nil }
+        .onChange(of: model.contentGeneration) { _, _ in preview = nil; finding = nil; cancelFile() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in preview = nil; finding = nil }
+        .onChange(of: canFind) { _, available in if !available { finding = nil } }
         .onChange(of: model.filesContext(id)) { _, current in
             if let filePanel, filePanel.context != current { self.filePanel = nil; panelPreview = nil; cancelFile() }
         }
         .onDisappear { cancelFile(); preview = nil; PreviewFiles.clear() }
+        #if LATCH_SCREENS
+        .onAppear { if model.staged, ScreensStage.conversationFindQuery != nil, canFind { finding = .search } }
+        #endif
     }
+    private var canFind: Bool { hasContent && model.hasContentWindow && work == nil }
+    private var canOpenFiles: Bool { hasContent && (PhoneConversation.hasFiles(model.detail) || model.filesContext(id).browse) }
+    private var topic: NativeJSON { hasContent ? model.detail["summary"] : summary }
+    private var showsTopicActions: Bool { frame != nil && !PhoneSessionMenu.sections(topic, canRun: model.canRun).isEmpty }
+    private var filesInTopicMenu: Bool { width == .compact && showsTopicActions && canOpenFiles }
+
     @ToolbarContentBuilder private var header: some ToolbarContent {
         if let back { ToolbarItem(placement: .topBarLeading) { Button("返回", systemImage: "chevron.left", action: back).labelStyle(.iconOnly) } }
+        let placement: ToolbarItemPlacement = width == .compact ? .principal : .topBarLeading
         if let frame {
-            AgentFrameItems(frame: frame, topic: hasContent ? model.detail["summary"] : summary, shown: id)
+            AgentFrameItems(frame: frame, topic: topic, compact: width == .compact)
         } else if #available(iOS 26, *) {
-            ToolbarItem(placement: .topBarLeading) { titleMenu }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: placement) { titleMenu }.sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: .topBarLeading) { titleMenu }
+            ToolbarItem(placement: placement) { titleMenu }
         }
-        if hasContent && (PhoneConversation.hasFiles(model.detail) || model.filesContext(id).browse) {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("文件", systemImage: "folder") {
-                    filePanel = SessionFilesPresentation(context: model.filesContext(id), files: sessionFiles)
-                }.labelStyle(.iconOnly)
+
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if canFind {
+                Button {
+                    PhoneKeyboard.dismiss()
+                    finding = .search
+                } label: { ConversationHeaderIcon("在会话中查找", systemImage: "magnifyingglass") }
+                .keyboardShortcut("f", modifiers: .command)
+            }
+            if canOpenFiles && !filesInTopicMenu {
+                Button(action: openSessionFiles) { ConversationHeaderIcon("文件", systemImage: "folder") }
+            }
+            if showsTopicActions {
+                Menu {
+                    if filesInTopicMenu {
+                        Section { Button("文件", systemImage: "folder", action: openSessionFiles) }
+                    }
+                    SessionMenuButtons(task: topic, open: true)
+                } label: { ConversationHeaderIcon(filesInTopicMenu ? "文件与会话操作" : "会话操作", systemImage: "ellipsis") }
             }
         }
+    }
+
+    private func openSessionFiles() {
+        filePanel = SessionFilesPresentation(context: model.filesContext(id), files: sessionFiles)
     }
     /** The title opens the session menu, as the web's title row does; a phone that may not run sessions has none. */
     @ViewBuilder private var titleMenu: some View {
@@ -149,7 +179,8 @@ struct ConversationView: View {
         let canSend = model.transportReady && inputReason == nil
         let canFork = model.transportReady && model.canFork && summary["personal"] == .null
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
-            offersTurnIndex: turns.lazy.compactMap(\.user).dropFirst().first != nil, submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil) {
+            offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
+            submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil) {
             LazyVStack(alignment: .leading, spacing: 20) {
                 if !model.workItemsShown, model.tab == .code, let itemId = summary["itemId"].string, let item = model.workItem(itemId) {
                     Button {
@@ -592,12 +623,23 @@ private struct HeaderTitle: View {
         }
     }
     var body: some View {
-        // A toolbar item takes the width it is given, and without one it shrinks to a letter.
         VStack(alignment: .leading, spacing: 1) {
             Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
             line.font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 .accessibilityHint(detail ?? "")
-        }.frame(width: width == .compact ? 236 : 420, alignment: .leading)
+        }.frame(maxWidth: width == .compact ? 188 : 420, alignment: .leading)
+    }
+}
+
+private struct ConversationHeaderIcon: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+
+    init(_ title: LocalizedStringKey, systemImage: String) { self.title = title; self.systemImage = systemImage }
+
+    var body: some View {
+        Label(title, systemImage: systemImage).labelStyle(.iconOnly).font(.system(size: 17, weight: .medium))
+            .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 }
 

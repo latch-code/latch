@@ -584,6 +584,50 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
     })
   })
+
+  it('finds native prompt and reply excerpts with their original turn, including a streaming reply', async () => {
+    const messages = [
+      { id: 'prompt', role: 'user', text: 'Calibrate Café mode.' },
+      { id: 'reply', role: 'assistant', text: 'The **CAFÉ** `mode` result.', reasoning: 'Only thinking' },
+      { id: 'tool', role: 'tool', text: 'Café mode from a tool' },
+      { id: 'steered', role: 'user', steered: true, text: 'Retry café mode.' },
+      { id: 'next', role: 'user', text: '[引用回复 old/message@0]\n> Quoted context' },
+    ]
+    const summary = { id: 'selected' }
+    const live = { summary, messages, liveMessageId: 'live', liveText: 'Now serving café mode.' }
+    const starting = { ...live, liveText: 'Now serving' }
+    const committed = { summary, messages: [...messages, { id: 'live', role: 'assistant', text: live.liveText }] }
+    const hit = (message: string, turn: string, number: number, prompt: boolean, before: string, match: string, after: string) => ({
+      message,
+      turn,
+      number,
+      prompt,
+      before,
+      match,
+      after,
+    })
+    const hits = [
+      hit('prompt', 'prompt', 1, true, 'Calibrate ', 'Café mode', '.'),
+      hit('reply', 'prompt', 1, false, 'The ', 'CAFÉ mode', ' result.'),
+      hit('steered', 'prompt', 1, true, 'Retry ', 'café mode', '.'),
+      hit('live', 'next', 2, false, 'Now serving ', 'café mode', '.'),
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        conversationFindCases: [
+          { detail: starting, query: 'cafe mode' },
+          { detail: live, query: ' Cafe mode ' },
+          { detail: committed, query: 'cafe mode' },
+          { detail: live, query: 'Only thinking' },
+          { detail: live, query: 'old/message' },
+          { detail: live, query: 'Quoted context' },
+          { detail: live, query: '   ' },
+        ],
+      }),
+    ).toEqual({ hits: [hits.slice(0, 3), hits, hits, [], [], [hit('next', 'next', 2, true, '', 'Quoted context', '')], []] })
+  })
+
   it('projects a delivered body into its existing list row and helper face without fabricating global revision', async () => {
     const summary = (id: string, title: string, status: string) => ({ id, title, status, agent: { customAgentId: 'helper' } })
     const snapshot = {
@@ -2561,6 +2605,116 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       shelves: [
         { id: shelf, tasks: ['code', 'approval'] },
         { id: 'other', tasks: ['chat'] },
+      ],
+    })
+  })
+  it('uses Host attention for the native Code shelf and dot, with live waits as the fallback for old summaries', async () => {
+    const row = (id: string, minute: number, facts = {}) => ({
+      id,
+      title: id,
+      workspaceId: 'p',
+      updatedAt: `2026-11-01T10:${String(minute).padStart(2, '0')}:00Z`,
+      ...facts,
+    })
+    const done = { group: 'done' }
+    const attention = (reason: string) => ({ group: 'attention', reason })
+    const failed = row('build', 10, { status: 'idle', runOutcome: 'failed', board: attention('failed') })
+    const unknown = row('release', 8, {
+      status: 'interrupted',
+      pinned: true,
+      board: attention('unknown'),
+      runEnd: { reason: 'forced-stop', unknownResultCount: 2 },
+    })
+    const agent = row('agent', 15, { status: 'failed', agent: { customAgentId: 'private' }, board: attention('failed') })
+    const general = row('general', 16, { status: 'failed', generalChat: true, board: attention('failed') })
+    const archived = row('archive', 12, { status: 'failed', archived: true, board: attention('failed') })
+    const catalog = { workspaces: [{ id: 'p', name: 'Project' }], features: { customAgents: true } }
+    const snapshot = { catalog, tasks: [failed, unknown, agent, general, archived], approvals: [{ sessionId: 'outside-list' }] }
+    const legacy = {
+      catalog,
+      tasks: [
+        row('legacy-approval', 15, { status: 'running' }),
+        row('legacy-failure', 14, { status: 'failed' }),
+        row('legacy-unknown', 13, { status: 'idle', runEnd: { unknownResultCount: 1 } }),
+        row('legacy-question', 12, { status: 'waiting-approval', pendingQuestions: 2 }),
+        row('stopping', 11, { status: 'waiting-approval', live: { activity: 'cancelling' } }),
+        row('running', 10, { status: 'running', pendingQuestions: 1, board: { group: 'running' } }),
+        row('board-approval', 9, { status: 'running', pendingQuestions: 2, board: attention('approval') }),
+        row('no-count', 8, { status: 'idle', board: attention('unknown') }),
+      ],
+      approvals: ['legacy-approval', 'legacy-approval', 'stopping', 'running', 'board-approval'].map(sessionId => ({ sessionId })),
+    }
+    const results = await invoke({
+      operation: 'phoneProjection',
+      inboxAttentionCases: [
+        { snapshot },
+        { snapshot: { ...snapshot, tasks: [{ ...failed, board: done }, { ...unknown, board: done }, agent, general, archived] } },
+        { snapshot, query: 'Project' },
+        { snapshot, archived: true },
+        { snapshot: legacy },
+        { snapshot: legacy, offline: true },
+      ],
+    })
+    const release = ['release', 'unknown', '', '2 条结果未知']
+    const build = ['build', 'failed', '', '']
+    expect(results).toMatchObject({
+      answers: [
+        {
+          code: 2,
+          total: 5,
+          codeDot: true,
+          agentsDot: false,
+          rows: [
+            ['waiting', ...release],
+            ['waiting', ...build],
+          ],
+        },
+        {
+          code: 0,
+          total: 3,
+          codeDot: false,
+          agentsDot: false,
+          rows: [
+            ['project:p', ...release],
+            ['project:p', ...build],
+          ],
+        },
+        {
+          code: 2,
+          rows: [
+            ['project:p', ...release],
+            ['project:p', ...build],
+          ],
+        },
+        { rows: [['archived', 'archive', 'failed', '', '']] },
+        {
+          code: 4,
+          total: 4,
+          codeDot: true,
+          rows: [
+            ['waiting', 'legacy-approval', 'waiting', '审批', ''],
+            ['waiting', 'legacy-question', 'waiting', '2 个问题', ''],
+            ['waiting', 'board-approval', 'waiting', '审批', ''],
+            ['waiting', 'no-count', 'unknown', '', '结果未知'],
+            ['running', 'stopping', 'running', '', ''],
+            ['running', 'running', 'running', '', ''],
+            ['project:p', 'legacy-failure', 'failed', '', ''],
+            ['project:p', 'legacy-unknown', 'unknown', '', '1 条结果未知'],
+          ],
+        },
+        {
+          code: 4,
+          rows: [
+            ['waiting', 'legacy-approval', '', '审批', ''],
+            ['waiting', 'legacy-question', '', '2 个问题', ''],
+            ['waiting', 'board-approval', '', '审批', ''],
+            ['waiting', 'no-count', 'unknown', '', '结果未知'],
+            ['running', 'stopping', '', '', ''],
+            ['running', 'running', '', '', ''],
+            ['project:p', 'legacy-failure', 'failed', '', ''],
+            ['project:p', 'legacy-unknown', 'unknown', '', '1 条结果未知'],
+          ],
+        },
       ],
     })
   })

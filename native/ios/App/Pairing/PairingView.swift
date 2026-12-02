@@ -10,9 +10,9 @@ struct PairingWelcome: View {
         VStack(spacing: 20) {
             bundled("LatchMark").resizable().frame(width: 42, height: 42).clipShape(RoundedRectangle(cornerRadius: 10))
             Text("连接你的 Mac").font(.title2.weight(.semibold))
-            Text("在 Mac 上的 Latch 中，打开「设置 › 设备」，点「显示二维码」。").foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text("在 Mac 的 Latch 桌面端打开「设置 › 设备」，点「显示二维码」。").foregroundStyle(.secondary).multilineTextAlignment(.center)
             Text("连接后，拿着这台解锁设备的人可以操作 Mac 上的 Agent，直到你移除它。").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("扫码", action: scan).buttonStyle(.borderedProminent).controlSize(.large)
+            Button("扫码配对", action: scan).buttonStyle(.borderedProminent).controlSize(.large)
         }.frame(maxWidth: .infinity)
     }
 }
@@ -83,73 +83,238 @@ private struct PairingStep<Content: View>: View {
 }
 
 private struct PairingScanner: View {
-    @EnvironmentObject private var model: PhoneModel
-    let close: () -> Void
-    @State private var allowed: Bool?
-    @State private var foreign = false
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if allowed == true, DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
-                QRScanner { value in
-                    if PairingInvitation.recognizes(value) { Task { await model.beginPairing(payload: value) } }
-                    else { foreign = true }
-                }.ignoresSafeArea()
-            } else if allowed == false {
-                VStack(spacing: 16) {
-                    Text("需要相机权限").font(.title3.weight(.semibold))
-                    Text("在“设置”里允许 Latch 使用相机，才能扫描 Mac 上的二维码。").multilineTextAlignment(.center)
-                    Button("打开设置") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
-                        .buttonStyle(.borderedProminent)
-                }.foregroundStyle(.white).padding(32)
-            }
-            VStack {
-                Text(foreign ? "这不是 Latch 的二维码" : "对准 Mac 上的二维码").foregroundStyle(.white).padding(.top, 24)
-                Spacer()
-                HStack(spacing: 12) {
-                    // A device without a camera takes the same code from the clipboard, checked as a scanned one is.
-                    PasteButton(payloadType: String.self) { values in
-                        guard let value = values.first, value.utf8.count <= 16_384 else { return }
-                        let count = UIPasteboard.general.changeCount
-                        Task { @MainActor in
-                            if PairingInvitation.recognizes(value) { model.pastedPairing = count; await model.beginPairing(payload: value) }
-                            else { foreign = true }
-                        }
-                    }.labelStyle(.titleAndIcon).buttonBorderShape(.capsule).tint(.white)
-                    Button("取消", action: close).buttonStyle(.bordered).tint(.white)
-                }.padding(.bottom, 24)
+    private enum Camera: Equatable {
+        case checking, starting, scanning, unsupported, denied, restricted, unavailable, failed
+
+        var title: String {
+            switch self {
+            case .checking, .starting: "正在准备相机…"
+            case .scanning: "对准 Mac 上的二维码"
+            case .unsupported: "这台设备不支持扫码"
+            case .denied: "需要相机权限"
+            case .restricted: "相机访问受到限制"
+            case .unavailable: "相机暂时不可用"
+            case .failed: "无法开始扫码"
             }
         }
-        .task { allowed = await AVCaptureDevice.requestAccess(for: .video) }
+    }
+
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
+    let close: () -> Void
+    @State private var camera: Camera = .checking
+    @State private var inputError: String?
+    @State private var submitting = false
+    private var cameraReady: Bool { phase == .active && model.storeState == .ready }
+    private var showingPreview: Bool { cameraReady && camera == .scanning }
+
+    var body: some View {
+        if submitting {
+            PairingStep {
+                ProgressView().controlSize(.large).accessibilityHidden(true)
+                statusTitle("正在准备连接…")
+            }
+        } else {
+            scannerContent
+        }
+    }
+
+    private var scannerContent: some View {
+        ZStack {
+            if cameraReady && (camera == .starting || camera == .scanning) {
+                QRScanner(found: { accept($0, pasted: false) }, started: {
+                    if !submitting, camera == .starting { camera = .scanning }
+                }, failed: scannerFailed)
+                .ignoresSafeArea().accessibilityHidden(true)
+            }
+            if showingPreview {
+                VStack(spacing: 8) {
+                    statusTitle(camera.title)
+                    inputNotice
+                }.multilineTextAlignment(.center).padding(12).foregroundStyle(.white)
+                    .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
+                    .frame(maxWidth: 460).padding(.horizontal, 24).padding(.top, 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                ViewThatFits(in: .vertical) {
+                    cameraMessage
+                    ScrollView { cameraMessage }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { actions }
+                VStack(spacing: 12) { actions }
+            }.controlSize(.large).padding(16).frame(maxWidth: .infinity)
+                .background(showingPreview ? Color.black.opacity(0.8) : PhoneTheme.canvas)
+        }
+        .background((showingPreview ? Color.black : PhoneTheme.canvas).ignoresSafeArea())
+        .task(id: cameraReady) {
+            if cameraReady { await prepareCamera() }
+            else { camera = .checking }
+        }
+        .onChange(of: camera) { _, next in
+            if next != .starting && next != .checking {
+                UIAccessibility.post(notification: .announcement, argument: next.title)
+            }
+        }
+        .onChange(of: inputError) { _, error in
+            if let error { UIAccessibility.post(notification: .announcement, argument: error) }
+        }
+    }
+
+    private func statusTitle(_ title: String) -> some View {
+        Text(title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var inputNotice: some View {
+        if let inputError { Text(inputError).font(.footnote) }
+    }
+
+    private var cameraMessage: some View {
+        VStack(spacing: 12) {
+            if case .unavailable = model.storeState {
+                statusTitle("无法打开安全存储")
+                Text("请返回 Latch 重试。").foregroundStyle(PhoneTheme.ink2)
+            } else if !cameraReady || camera == .checking || camera == .starting {
+                ProgressView().accessibilityHidden(true)
+                statusTitle(model.storeState == .opening ? "正在打开 Latch…" : Camera.checking.title)
+            } else {
+                statusTitle(camera.title)
+                switch camera {
+                case .denied:
+                    Text("在系统设置中允许 Latch 使用相机，然后返回扫码。")
+                    Button("打开设置") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }.buttonStyle(.borderedProminent)
+                case .restricted:
+                    Text("请检查这台设备的相机访问限制。")
+                case .unavailable, .failed:
+                    Button("重试扫码") { camera = cameraAvailability() }.buttonStyle(.borderedProminent)
+                case .checking, .starting, .scanning, .unsupported:
+                    EmptyView()
+                }
+                Text("如果已复制二维码里的配对内容，可以用下方的「粘贴」。")
+                    .font(.footnote).foregroundStyle(PhoneTheme.ink2)
+                inputNotice
+            }
+        }.multilineTextAlignment(.center).foregroundStyle(PhoneTheme.ink)
+            .padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity)
+    }
+
+    private var actions: some View {
+        Group {
+            PasteButton(payloadType: String.self) { values in
+                if let value = values.first { _ = accept(value, pasted: true) }
+            }.labelStyle(.titleAndIcon).buttonBorderShape(.capsule)
+                .accessibilityHint("粘贴 Mac 上的 Latch App 配对内容")
+                .disabled(model.storeState != .ready)
+            Button("取消") { if !submitting { close() } }.buttonStyle(.bordered)
+        }.tint(showingPreview ? .white : PhoneTheme.ink)
+    }
+
+    private func prepareCamera() async {
+        camera = .checking
+        if DataScannerViewController.isSupported, AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: .video)
+        }
+        guard !Task.isCancelled, !submitting, model.pairing == nil else { return }
+        camera = cameraAvailability()
+    }
+
+    private func cameraAvailability() -> Camera {
+        guard DataScannerViewController.isSupported else { return .unsupported }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return DataScannerViewController.isAvailable ? .starting : .unavailable
+        case .denied: return .denied
+        case .restricted: return .restricted
+        case .notDetermined: return .unavailable
+        @unknown default: return .unavailable
+        }
+    }
+
+    private func scannerFailed(_ error: Error) {
+        guard !submitting, model.pairing == nil, camera == .starting || camera == .scanning else { return }
+        if error as? DataScannerViewController.ScanningUnavailable == .unsupported { camera = .unsupported }
+        else {
+            let current = cameraAvailability()
+            camera = current == .starting ? .failed : current
+        }
+    }
+
+    private func accept(_ value: String, pasted: Bool) -> Bool {
+        guard !submitting, model.pairing == nil, model.storeState == .ready else { return false }
+        guard value.utf8.count <= 16_384, PairingInvitation.recognizes(value) else {
+            inputError = pasted
+                ? "粘贴的内容不是 Latch App 的配对码。请在 Mac 的「设置 › 设备」中点「显示二维码」。"
+                : "这不是 Latch App 的配对二维码。请在 Mac 的「设置 › 设备」中点「显示二维码」。"
+            return false
+        }
+        submitting = true
+        camera = .checking
+        inputError = nil
+        if pasted { model.pastedPairing = UIPasteboard.general.changeCount }
+        Task {
+            await model.beginPairing(payload: value)
+            submitting = false
+        }
+        return true
     }
 }
 
 private struct QRScanner: UIViewControllerRepresentable {
-    let found: (String) -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(found: found) }
+    let found: (String) -> Bool
+    let started: () -> Void
+    let failed: (Error) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(found: found, started: started, failed: failed) }
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let controller = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .balanced,
             recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false, isPinchToZoomEnabled: true, isGuidanceEnabled: true,
             isHighlightingEnabled: true)
         controller.delegate = context.coordinator
-        do { try controller.startScanning() } catch { context.coordinator.failed = true }
+        context.coordinator.start(controller)
         return controller
     }
     func updateUIViewController(_ controller: DataScannerViewController, context: Context) {}
-    static func dismantleUIViewController(_ controller: DataScannerViewController, coordinator: Coordinator) { controller.stopScanning() }
+    static func dismantleUIViewController(_ controller: DataScannerViewController, coordinator: Coordinator) {
+        coordinator.starting?.cancel()
+        controller.delegate = nil
+        controller.stopScanning()
+    }
+
+    @MainActor
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        let found: (String) -> Void
-        var failed = false
+        let found: (String) -> Bool
+        let started: () -> Void
+        let failed: (Error) -> Void
+        private(set) var starting: Task<Void, Never>?
         private var handled = false
-        init(found: @escaping (String) -> Void) { self.found = found }
+        init(found: @escaping (String) -> Bool, started: @escaping () -> Void, failed: @escaping (Error) -> Void) {
+            self.found = found; self.started = started; self.failed = failed
+        }
+
+        func start(_ scanner: DataScannerViewController) {
+            // Report the result after SwiftUI has mounted the controller.
+            starting = Task { [weak self, weak scanner] in
+                guard let self, let scanner, !Task.isCancelled else { return }
+                do { try scanner.startScanning(); started() }
+                catch { failed(error) }
+            }
+        }
+
         func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
             guard !handled else { return }
             for item in addedItems {
-                guard case let .barcode(code) = item, let value = code.payloadStringValue, value.utf8.count <= 16_384 else { continue }
-                if PairingInvitation.recognizes(value) { handled = true; dataScanner.stopScanning() }
-                found(value)
+                guard case let .barcode(code) = item, let value = code.payloadStringValue else { continue }
+                if found(value) { handled = true; dataScanner.stopScanning() }
                 return
             }
+        }
+
+        func dataScanner(_ dataScanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            if !handled { failed(error) }
         }
     }
 }

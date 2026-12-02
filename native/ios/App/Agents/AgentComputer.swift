@@ -168,10 +168,7 @@ struct ComputerSection: View {
     }
 }
 
-/**
- * 通知: which of this Agent's notifications the Latch app on the Mac sends for its topics and scheduled runs. The phone's
- * own notifications do not follow them; that is said behind ⓘ.
- */
+/** The Host's per-Agent notification settings for topics and scheduled runs, including iPhone and iPad lock screen alerts. */
 struct NotificationSection: View {
     @EnvironmentObject private var model: PhoneModel
     let agent: NativeJSON
@@ -184,9 +181,10 @@ struct NotificationSection: View {
         let held = PhoneAgentComputer.held(model.pending, agentId: id, field: "notifications")
         let locked = PhoneAgentComputer.switchesLocked(pending: model.pending, working: sending, busy: model.busy, connected: model.connected, canRun: model.canRun)
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Text("Mac 上的 Latch 应用").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                HintButton(label: "通知", text: "这个 Agent 的话题和定时运行完成、失败或等你处理时，Mac 上的 Latch 应用按这里发通知。这台 iPhone 或 iPad 的通知不分 Agent，不受这些开关影响。")
+            HStack(alignment: .top, spacing: 4) {
+                Text("适用于桌面端和浏览器通知，也适用于 iPhone 和 iPad 的锁屏提醒。")
+                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                HintButton(label: "通知范围", text: "这些开关适用于这个 Agent 的话题和定时运行通知。iPhone 和 iPad 需要在「设置 › 通知」中为这台电脑开启锁屏提醒。完成和异常提醒还需打开「会话完成或异常时锁屏提醒」。")
             }
             ForEach(PhoneNotificationKind.allCases, id: \.self) { kind in
                 AgentSwitch(title: kind.label, on: current[kind] ?? true, working: working == kind, locked: locked) { on in

@@ -18,6 +18,7 @@ import UIKit
     /** The list's search field, for the 内容中包含 scene. */
     static var query = ""
     static var scene: String { UserDefaults.standard.string(forKey: "LatchScene") ?? "code" }
+    static var conversationFindQuery: String? { scene == "conversation-find" ? "项目" : nil }
     /** The 额度与用量 scenes: the sheet opened from 设置 on this tab. */
     static var usageTab: UsageTab?
     private static var locked = false
@@ -108,6 +109,8 @@ import UIKit
         switch name {
         case "inbox-first-rows":
             stageFirstRows(model, base: value)
+        case "inbox-attention", "inbox-attention-large", "inbox-attention-dot":
+            stageInboxAttention(model, base: value)
         case "question-reminder":
             stageQuestionReminder(model)
         case "session-team":
@@ -231,7 +234,7 @@ import UIKit
         case "markdown", "markdown-code", "markdown-prose", "markdown-dense", "markdown-diagram", "markdown-diagram-unsupported":
             if name == "markdown-prose" || name == "markdown-dense" { MarkdownLayoutFixture.recordIfRequested() }
             model.tab = .code; model.sessionId = "ses_review"; model.detail = markdownConversation(scene: name)
-        case "conversation-reading", "project-files":
+        case "conversation-reading", "conversation-find", "project-files":
             if name == "project-files" {
                 model.snapshot = patched(value) { root in
                     root["catalog"] = patched(value["catalog"]) { catalog in
@@ -977,6 +980,7 @@ import UIKit
     /** Live mode's notifications reach the App the way the product's do. */
     @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     /** `-LatchTheme dark` or `light`; absent: the device's own. */
     private var theme: ColorScheme? {
         switch UserDefaults.standard.string(forKey: "LatchTheme") { case "dark": .dark; case "light": .light; default: nil }
@@ -984,6 +988,7 @@ import UIKit
     var body: some Scene {
         WindowGroup {
             PhoneRootView().environmentObject(model).tint(.blue).preferredColorScheme(theme)
+                .dynamicTypeSize(ScreensStage.scene == "inbox-attention-large" && !PhoneLive.isOn ? .accessibility1 : typeSize)
                 .task {
                     // Live mode (`-LatchLive 1`) opens the store and pairs like the product; otherwise a canned scene.
                     if PhoneLive.isOn { await model.open() } else { ScreensStage.stage(model); ScreensStage.fitWindow(); await ScreensStage.showPendingActivity() }
@@ -1014,6 +1019,32 @@ import UIKit
 }
 
 extension ScreensStage {
+    private static func stageInboxAttention(_ model: PhoneModel, base: NativeJSON) {
+        let tasks = json("""
+        [
+          {"id":"ses_release","title":"核对发布记录","status":"interrupted","pinned":true,
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-120}}",
+           "board":{"group":"attention","reason":"unknown"},"runEnd":{"reason":"forced-stop","unknownResultCount":2}},
+          {"id":"ses_build","title":"验收新版本","status":"idle","runOutcome":"failed",
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-90}}","board":{"group":"attention","reason":"failed"}},
+          {"id":"ses_opened","title":"检查历史版本","status":"failed",
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-180}}","board":{"group":"done"}},
+          {"id":"ses_notes","title":"整理版本说明","status":"idle","pinned":true,
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-240}}","board":{"group":"done"}},
+          {"id":"ses_review","title":"核对私有主题","status":"failed","agent":{"customAgentId":"\(review)"},
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-60}}","board":{"group":"attention","reason":"failed"}}
+        ]
+        """)
+        model.snapshot = patched(base) { fields in
+            fields["tasksComplete"] = .bool(true)
+            fields["tasks"] = scene == "inbox-attention-dot" ? .array(Array(tasks.array.prefix(1))) : tasks
+            fields["catalog"] = patched(base["catalog"]) { catalog in
+                catalog["workspaces"] = .array([.object(["id": .string("latch"), "name": .string("界面与自动化验收项目"), "path": .string("/work/latch")])])
+            }
+        }
+        if scene == "inbox-attention-dot" { model.tab = .settings }
+    }
+
     private static let teamLead = "ses_aaaaaaaaaaaaaaaaaaaaaa"
     private static let teamExample = "tem_aaaaaaaaaaaaaaaaaaaaaa"
     private static let teamMembers = [

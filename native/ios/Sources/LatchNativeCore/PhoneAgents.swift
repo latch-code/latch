@@ -20,22 +20,23 @@ public enum PhoneTabs {
         result.append(PhoneTabEntry(id: .settings, label: "设置", symbol: "gearshape"))
         return result
     }
-    /**
-     * Sessions that wait on you, counted as the web's dot counts them: a stop already asked for answers them. With a
-     * place, only what that place's own lists show; an approval of a session no list holds counts in the total alone.
-     */
+    /** The Code dot counts its listed rows; the total can also include an approval whose session is absent. */
     public static func waitingCount(_ snapshot: NativeJSON, space: PhoneSpace? = nil) -> Int {
-        let all = snapshot["tasks"].array
-        let tasks = all.filter { !$0["archived"].bool }
-        let stopping = Set(tasks.filter { $0["live"]["activity"].string == "cancelling" }.compactMap { $0["id"].string })
-        let placed = Dictionary(all.compactMap { task in task["id"].string.map { ($0, PhoneSpaces.of(task)) } }, uniquingKeysWith: { a, _ in a })
-        let here = { (id: String) in space == nil || placed[id] == space }
-        let asking = snapshot["approvals"].array.compactMap { $0["sessionId"].string }.filter { !stopping.contains($0) && here($0) }
-        return Set(asking + tasks.filter(PhoneSessions.waitsOnYou).compactMap { $0["id"].string }.filter(here)).count
+        let tasks = space.map { PhoneSpaces.tasks(snapshot, in: $0) } ?? snapshot["tasks"].array
+        let asking = PhoneSessions.listedApprovals(snapshot)
+        let shown = Set(tasks.compactMap { task -> String? in
+            guard let id = task["id"].string, !task["archived"].bool else { return nil }
+            // 我的 Agent still signals live decisions, as its roster and chats do.
+            let waiting = space == .agents ? PhoneSessions.waitsOnYou(task, listedApproval: asking.contains(id))
+                : PhoneSessions.inAttention(task, listedApproval: asking.contains(id))
+            return waiting ? id : nil
+        })
+        if space != nil { return shown.count }
+        return shown.count + asking.subtracting(tasks.compactMap { $0["id"].string }).count
     }
     /** An amber dot on Code, never a number, while another place is on screen; it counts Code's own sessions. */
     public static func codeDot(_ snapshot: NativeJSON, current: PhoneTab) -> Bool {
-        current != .code && waitingCount(snapshot, space: PhoneSpaces.split(snapshot) ? .code : nil) > 0
+        current != .code && waitingCount(snapshot, space: .code) > 0
     }
     /** The same on 我的 Agent, for its own topics. */
     public static func agentsDot(_ snapshot: NativeJSON, current: PhoneTab) -> Bool {

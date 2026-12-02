@@ -128,6 +128,7 @@ struct InboxView: View {
         // Code lists its own sessions; 我的 Agent's topics are in their conversations, as on the web.
         let tasks = PhoneSpaces.tasks(model.snapshot, in: .code)
         let shelves = model.shelves(query: query, archived: model.showArchived)
+        let approvals = PhoneSessions.listedApprovals(model.snapshot)
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
         return List(selection: selection) {
             InboxSearchField(query: $query, prompt: model.showArchived ? "搜索已归档的会话" : "搜索会话或项目", identifier: "inbox.search").plainRow()
@@ -173,7 +174,8 @@ struct InboxView: View {
                     if !collapsed {
                         let visibleRows = shelf.rows.filter { row in row.parentId.map { !teamCollapsed($0) } ?? true }
                         ForEach(visibleRows) { row in
-                            sessionRow(row, inWaiting: shelf.id == "waiting" || shelf.id == "running", workspaces: workspaces)
+                            sessionRow(row, acrossProjects: shelf.id == "waiting" || shelf.id == "running", workspaces: workspaces,
+                                listedApproval: approvals.contains(row.id))
                                 .tag(row.id)
                                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
                                 .listRowBackground(model.sessionId == row.id ? PhoneTheme.selectedRow : PhoneTheme.canvas)
@@ -203,12 +205,12 @@ struct InboxView: View {
         disclosure.isCollapsed("team:" + lead, computer: computer, filtering: filtering)
     }
 
-    private func sessionRow(_ row: PhoneShelf.Row, inWaiting: Bool, workspaces: [NativeJSON]) -> some View {
+    private func sessionRow(_ row: PhoneShelf.Row, acrossProjects: Bool, workspaces: [NativeJSON], listedApproval: Bool) -> some View {
         let task = row.task
         return HStack(spacing: 4) {
-            InboxRow(task: task, frozen: frozen, inWaiting: inWaiting,
-                project: inWaiting ? PhoneSessions.project(of: task, workspaces: workspaces)?["name"].string ?? "对话" : nil,
-                isTeamMember: row.parentId != nil)
+            InboxRow(task: task, frozen: frozen,
+                project: acrossProjects ? PhoneSessions.project(of: task, workspaces: workspaces)?["name"].string ?? "对话" : nil,
+                isTeamMember: row.parentId != nil, listedApproval: listedApproval)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if row.memberCount > 0 {
                 let collapsed = teamCollapsed(row.id)
@@ -474,27 +476,38 @@ private struct TeamBranch: View {
  */
 struct InboxRow: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     let task: NativeJSON
     let frozen: Bool
-    let inWaiting: Bool
     let project: String?
     let isTeamMember: Bool
-    private var status: PhoneRowStatus { PhoneSessions.rowStatus(task, frozen: frozen) }
+    let listedApproval: Bool
     private var selected: Bool { model.sessionId == task.id }
     var body: some View {
-        let status = status, unread = !selected && model.unread(task), mark = PhoneSessions.mark(status, unread: unread)
+        let status = PhoneSessions.rowStatus(task, frozen: frozen, listedApproval: listedApproval)
+        let unread = !selected && model.unread(task), unknownWords = PhoneSessions.unknownWords(task)
+        let mark: PhoneSessions.Mark? = unknownWords != nil && status != .failed ? .unknown : PhoneSessions.mark(status, unread: unread)
         let title = PhoneConversation.visible(task["title"].string ?? "会话")
+        let titleLayout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
         HStack(alignment: .top, spacing: 10) {
             RowMarkTile(mark: model.engineMark(model.runningEngine(task)), state: mark).padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title).font(.body.weight(selected ? .semibold : (mark != nil && mark != .running) || unread ? .medium : .regular))
-                        .foregroundStyle(PhoneTheme.ink).lineLimit(2)
-                        .accessibilityLabel((isTeamMember ? "团队成员，" : "") + title)
-                    Spacer(minLength: 4)
-                    RowTrailing(task: task, status: status).layoutPriority(1)
+                titleLayout {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        if task["pinned"].bool {
+                            Image(systemName: "pin").font(.caption).foregroundStyle(PhoneTheme.muted)
+                                .accessibilityLabel("已置顶")
+                        }
+                        Text(title).font(.body.weight(selected ? .semibold : (mark != nil && mark != .running) || unread ? .medium : .regular))
+                            .foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                            .accessibilityLabel((isTeamMember ? "团队成员，" : "") + title)
+                    }
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+                    RowTrailing(task: task, status: status).lineLimit(1).layoutPriority(1)
                 }
-                RowSecondLine(task: task, status: status, meta: ([model.engineName(model.runningEngine(task))] + [PhoneSessions.rowMeta(task, project: project)].compactMap { $0 }).joined(separator: " · "),
+                RowSecondLine(task: task, status: status, listedApproval: listedApproval, unknownWords: unknownWords,
+                    meta: ([model.engineName(model.runningEngine(task))] + [project ?? task["branch"].string].compactMap { $0.map(PhoneConversation.visible) }).joined(separator: " · "),
                     awaitingReturn: task["id"].string.map { PhoneHandoffs.awaiting(model.snapshot).contains($0) } ?? false)
                 if let id = task["id"].string, let label = model.reviewShortcuts[id] {
                     Button { model.openReview(id) } label: {
@@ -564,38 +577,59 @@ private struct RowTrailing: View {
 /** What the row is doing or waits on, in its tone, then the Harness and its place; a row at rest says only the latter. */
 private struct RowSecondLine: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     let task: NativeJSON
     let status: PhoneRowStatus
+    let listedApproval: Bool
+    let unknownWords: String?
     let meta: String
     let awaitingReturn: Bool
     var body: some View {
-        HStack(spacing: 5) {
-            phrase
-            Text(meta).foregroundStyle(PhoneTheme.muted).lineLimit(1).layoutPriority(-1)
-            if awaitingReturn {
-                Spacer(minLength: 4)
-                Text("待交回").foregroundStyle(PhoneTheme.amber)
+        Group {
+            if typeSize.isAccessibilitySize { stacked }
+            else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        phrase
+                        if status != .read { dot }
+                        Text(meta).foregroundStyle(PhoneTheme.muted)
+                        if awaitingReturn {
+                            dot
+                            Text("待交回").foregroundStyle(PhoneTheme.amber)
+                        }
+                    }.fixedSize(horizontal: true, vertical: false)
+                    stacked
+                }
             }
         }.font(.caption)
     }
+    private var dot: Text { Text("·").foregroundColor(PhoneTheme.faint) }
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            phrase.fixedSize(horizontal: false, vertical: true)
+            Text(meta).foregroundStyle(PhoneTheme.muted).lineLimit(2)
+            if awaitingReturn { Text("待交回").foregroundStyle(PhoneTheme.amber) }
+        }
+    }
     @ViewBuilder private var phrase: some View {
         switch status {
-        case .waiting: said(PhoneSessions.waitWords(task).map { "等你处理 · " + $0 } ?? "等你处理", PhoneTheme.amber)
+        case .waiting:
+            Text(PhoneSessions.waitWords(task, listedApproval: listedApproval).map { "等你处理 · " + $0 } ?? "等你处理").foregroundStyle(PhoneTheme.amber)
         case .silent:
-            TimelineView(.periodic(from: .now, by: 30)) { _ in said(PhoneSessions.silentWords(task["live"], hostNow: model.hostNow()), PhoneTheme.muted) }
-        case .stopping: said("正在停止", PhoneTheme.ink2)
-        case .running: said(PhoneSessions.activityWords(task["live"]), PhoneTheme.ink2)
-        case .failed: said("失败", PhoneTheme.red)
-        case let .ended(word, unknown): said(word, unknown > 0 ? PhoneTheme.amber : PhoneTheme.muted)
-        case .frozen: said(model.lastConfirmed.map { "上次确认 " + PhoneTime.message($0) } ?? "状态未更新", PhoneTheme.muted)
+            TimelineView(.periodic(from: .now, by: 30)) { _ in Text(PhoneSessions.silentWords(task["live"], hostNow: model.hostNow())).foregroundStyle(PhoneTheme.muted) }
+        case .stopping: Text("正在停止").foregroundStyle(PhoneTheme.ink2)
+        case .running: Text(PhoneSessions.activityWords(task["live"])).foregroundStyle(PhoneTheme.ink2)
+        case .failed: settlement("失败", tone: PhoneTheme.red)
+        case .unknown: Text(unknownWords ?? "结果未知").foregroundStyle(PhoneTheme.amber)
+        case let .ended(word, _): settlement(word, tone: unknownWords != nil || word == "已强制停止" ? PhoneTheme.amber : PhoneTheme.muted)
+        case .frozen: Text(model.lastConfirmed.map { "上次确认 " + PhoneTime.message($0) } ?? "状态未更新").foregroundStyle(PhoneTheme.muted)
         case .read: EmptyView()
         }
     }
-    private func said(_ words: String, _ tone: Color) -> some View {
-        HStack(spacing: 5) {
-            Text(words).foregroundStyle(tone).lineLimit(1).fixedSize()
-            Text("·").foregroundStyle(PhoneTheme.faint)
-        }
+    private func settlement(_ words: String, tone: Color) -> Text {
+        let label = Text(words).foregroundColor(tone)
+        guard let unknown = unknownWords else { return label }
+        return Text("\(label) \(dot) \(Text(unknown).foregroundColor(PhoneTheme.amber))")
     }
 }
 

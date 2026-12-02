@@ -16,14 +16,13 @@ struct AgentFrameItems: ToolbarContent {
     let frame: AgentFrame
     /** The open topic's summary; null on a new topic. */
     let topic: NativeJSON
-    let shown: String?
+    var compact = false
     var body: some ToolbarContent {
         if #available(iOS 26, *) {
-            ToolbarItem(placement: .principal) { AgentFrameTitle(frame: frame, topic: topic) }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .principal) { AgentFrameTitle(frame: frame, topic: topic, compact: compact) }.sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: .principal) { AgentFrameTitle(frame: frame, topic: topic) }
+            ToolbarItem(placement: .principal) { AgentFrameTitle(frame: frame, topic: topic, compact: compact) }
         }
-        if shown != nil { ToolbarItem(placement: .topBarTrailing) { TopicActions(topic: topic) } }
     }
 }
 
@@ -31,11 +30,12 @@ private struct AgentFrameTitle: View {
     @EnvironmentObject private var model: PhoneModel
     let frame: AgentFrame
     let topic: NativeJSON
+    let compact: Bool
     var body: some View {
         let entry = frame.entry
         Button(action: frame.openProfile) {
-            HStack(spacing: 8) {
-                AgentFace(avatar: entry.avatar, size: 28, face: entry.face)
+            HStack(spacing: compact ? 5 : 8) {
+                AgentFace(avatar: entry.avatar, size: compact ? 22 : 28, face: entry.face)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(PhoneConversation.visible(entry.name))
@@ -53,32 +53,22 @@ private struct AgentFrameTitle: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted).fixedSize().accessibilityHidden(true)
             }
         }
-        .buttonStyle(AgentProfileButtonStyle())
+        .buttonStyle(AgentProfileButtonStyle(horizontalPadding: compact ? 2 : 10))
+        .frame(maxWidth: compact ? 154 : nil)
         .accessibilityLabel("\(PhoneConversation.visible(entry.name))的资料与设置")
     }
 }
 
 private struct AgentProfileButtonStyle: ButtonStyle {
+    let horizontalPadding: CGFloat
     func makeBody(configuration: Configuration) -> some View {
         let shape = Capsule()
         configuration.label
-            .padding(.horizontal, 10).frame(minHeight: 44)
+            .padding(.horizontal, horizontalPadding).frame(minHeight: 44)
             .background(configuration.isPressed ? PhoneTheme.selectedRow : Color.clear, in: shape)
             .contentShape(.interaction, Rectangle())
             .contentShape(.hoverEffect, shape)
             .hoverEffect(.highlight)
-    }
-}
-
-/** 重命名, 归档 and the rest, as the session's title menu has them in Code. */
-private struct TopicActions: View {
-    @EnvironmentObject private var model: PhoneModel
-    let topic: NativeJSON
-    var body: some View {
-        if !PhoneSessionMenu.sections(topic, canRun: model.canRun).isEmpty {
-            Menu { SessionMenuButtons(task: topic, open: true) } label: { Image(systemName: "ellipsis").foregroundStyle(PhoneTheme.ink) }
-                .accessibilityLabel("会话操作")
-        }
     }
 }
 
@@ -174,7 +164,7 @@ struct AgentChat: View {
         let frame = AgentFrame(owner: id, mentions: mentions, entry: entry, openProfile: { profile = true }, openTopic: { reach($0) })
         if let shown { ConversationView(id: shown, frame: frame) }
         else if entry.destination != .local && !model.pending.contains(where: { PhonePending.topicOwner($0) == id }) {
-            Color.clear.navigationBarTitleDisplayMode(.inline).toolbar { AgentFrameItems(frame: frame, topic: .null, shown: nil) }
+            Color.clear.navigationBarTitleDisplayMode(.inline).toolbar { AgentFrameItems(frame: frame, topic: .null) }
         }
         else { NewTopicView(frame: frame, started: { picked = $0; firstPage = false }).onAppear { firstPage = true } }
     }
@@ -273,7 +263,7 @@ private struct NewTopicView: View {
             await model.loadResults(frame.owner)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { AgentFrameItems(frame: frame, topic: .null, shown: nil) }
+        .toolbar { AgentFrameItems(frame: frame, topic: .null) }
         .conversationDock { dock.frame(maxWidth: 760).frame(maxWidth: .infinity) }
         .task(id: frame.owner + "\(agent["revision"].integer ?? 0)") {
             choice = general ? PhoneAgentChat.generalChoice(catalog) : PhoneAgents.choice(catalog, agent: agent)

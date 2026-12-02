@@ -50,6 +50,7 @@ public enum PhoneAgentChat {
         case .running, .silent: "运行中"
         case .stopping: "正在停止"
         case .failed: "失败"
+        case .unknown: PhoneSessions.unknownWords(task)
         case let .ended(word, _): word
         case .frozen, .read: nil
         }

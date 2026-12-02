@@ -40,6 +40,21 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             "limits": PhoneUsage.quotaPage(catalog, now: Date()).blocks.map { [$0.id, $0.name] },
             "widget": PhoneQuotaWidget.shelf(catalog, now: Date())["harnesses"].array.map { [$0["id"].string ?? "", PhoneStart.engineName($0)] }]
     }
+    if case let .array(cases) = value["inboxAttentionCases"] {
+        return ["answers": cases.map { item -> [String: Any] in
+            let snapshot = item["snapshot"], approvals = PhoneSessions.listedApprovals(snapshot)
+            let shelves = PhoneSessions.shelves(in: snapshot, teamsVisible: false, archived: item["archived"].bool, query: item["query"].string ?? "")
+            let rows = shelves.flatMap { shelf in shelf.rows.map { row -> [String] in
+                let approval = approvals.contains(row.id)
+                let status = PhoneSessions.rowStatus(row.task, frozen: item["offline"].bool, listedApproval: approval)
+                let mark = PhoneSessions.mark(status, unread: false)
+                return [shelf.id, row.id, mark.map { String(describing: $0) } ?? "",
+                    PhoneSessions.waitWords(row.task, listedApproval: approval) ?? "", PhoneSessions.unknownWords(row.task) ?? ""]
+            } }
+            return ["rows": rows, "code": PhoneTabs.waitingCount(snapshot, space: .code), "total": PhoneTabs.waitingCount(snapshot),
+                "codeDot": PhoneTabs.codeDot(snapshot, current: .settings), "agentsDot": PhoneTabs.agentsDot(snapshot, current: .settings)]
+        }]
+    }
     if case let .array(cases) = value["teamShelfCases"] {
         let answers = cases.map { item -> [String: Any] in
             var snapshot = item["snapshot"]
@@ -93,6 +108,17 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         }
         return ["positions": positions]
     }
+    if case let .array(cases) = value["conversationFindCases"] {
+        var finder = PhoneConversationFinder()
+        return ["hits": cases.map { item in
+            let turns = PhoneConversation.turns(PhoneConversation.rendered(item["detail"]))
+            return finder.find(item["query"].string ?? "", in: turns).map { hit -> [String: Any] in
+                let message: String? = if case let .message(id) = hit.id { id } else { nil }
+                return ["message": message ?? "", "turn": hit.turnId, "number": hit.turnNumber, "prompt": hit.prompt,
+                    "before": hit.before, "match": hit.match, "after": hit.after]
+            }
+        }]
+    }
     if case let .array(cases) = value["bodyAvailability"] {
         return ["allowed": cases.map { PhoneSessions.mayReadBody(snapshot: $0, sessionId: "selected") }]
     }
@@ -123,7 +149,7 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     func words(_ status: PhoneRowStatus) -> String {
         switch status {
         case .waiting: "waiting"; case .silent: "silent"; case .stopping: "stopping"; case .running: "running"; case .failed: "failed"
-        case let .ended(word, unknown): "ended:\(word):\(unknown)"; case .frozen: "frozen"; case .read: "read"
+        case let .ended(word, unknown): "ended:\(word):\(unknown)"; case .frozen: "frozen"; case .read: "read"; case .unknown: "unknown"
         }
     }
     let tasks = value["tasks"].array, workspaces = value["workspaces"].array, catalog = value["catalog"], detail = value["detail"]

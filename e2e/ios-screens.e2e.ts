@@ -83,6 +83,9 @@ async function expectCodeSurface(png: string, scratch: string, proof: unknown, t
 const SCENES = [
   'code',
   'inbox-first-rows',
+  'inbox-attention',
+  'inbox-attention-large',
+  'inbox-attention-dot',
   'workspace',
   'workspace-offline',
   'session-team',
@@ -108,6 +111,7 @@ const SCENES = [
   'pictures',
   'conversation-limited',
   'conversation-reading',
+  'conversation-find',
   'project-files',
   'conversation-actions',
   'subagents',
@@ -288,6 +292,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
         chosen.some(scene =>
           [
             'inbox-first-rows',
+            'inbox-attention',
+            'inbox-attention-large',
             'agent-consent',
             'harness-accounts',
             'account-models',
@@ -296,6 +302,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
             'prompt-queue',
             'steer',
             'conversation-sending',
+            'conversation-find',
             'reply-quote-draft',
             'terminal-draft',
           ].includes(scene),
@@ -420,6 +427,19 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: 20_000, interval: 500 },
               )
               await copyFile(frame, shot)
+            } else if (scene === 'inbox-attention' || scene === 'inbox-attention-large') {
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const words = ['等你处理', '核对发布记录', '结果未知', '验收新版本', '核对私有主题']
+                  const positions = JSON.parse((await run(textReader, [shot, '--vertical', ...words])).stdout) as Record<string, number[]>
+                  for (const word of words.slice(0, 4)) expect(positions[word], word).toHaveLength(1)
+                  expect(positions['核对私有主题']).toHaveLength(0)
+                  expect(positions['等你处理']![0]).toBeLessThan(positions['核对发布记录']![0]!)
+                  expect(positions['结果未知']![0]).toBeLessThan(positions['验收新版本']![0]!)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
             } else if (scene === 'harness-accounts') {
               await vi.waitFor(
                 async () => {
@@ -445,6 +465,25 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     const aliasX = positions[alias]?.[0] ?? Number.NaN
                     expect(Math.abs(aliasX - brandX), alias).toBeLessThan(0.006)
                   }
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+            } else if (scene === 'conversation-find') {
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const [heading, prompt, reply] = ['在会话中查找', '先看哪个项目', '创建邀请'] as const
+                  const positions = JSON.parse(
+                    (await run(textReader, [shot, '--settled', '--vertical', heading, prompt, reply])).stdout,
+                  ) as Record<string, number[]>
+                  expect(positions[heading], heading).toHaveLength(1)
+                  const top = positions[heading]![0]!
+                  // On iPad the transcript behind the sheet can still show the same words above its heading.
+                  const prompts = positions[prompt]!.filter(y => y > top)
+                  const replies = positions[reply]!.filter(y => y > top)
+                  expect(prompts, prompt).toHaveLength(1)
+                  expect(replies, reply).toHaveLength(1)
+                  expect(prompts[0]!).toBeLessThan(replies[0]!)
                 },
                 { timeout: 20_000, interval: 500 },
               )
