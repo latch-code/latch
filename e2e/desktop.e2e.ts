@@ -1206,10 +1206,11 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(second.status).toBe(201)
       const { agent: secondAgent }: { agent: AgentSettings } = await second.json()
       await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
-      await page.getByRole('button', { name: /^Harness：/ }).click()
+      const newSession = page.getByRole('region', { name: '新会话', exact: true })
+      await newSession.getByRole('button', { name: /^Harness：/u }).click()
       await page.getByRole('menuitemradio', { name: /Second Agent/ }).click()
-      await page.getByRole('textbox', { name: '新会话消息' }).fill('echo 开始')
-      await page.getByRole('button', { name: '发送', exact: true }).click()
+      await newSession.getByRole('textbox', { name: '新会话消息' }).fill('echo 开始')
+      await newSession.getByRole('button', { name: '发送', exact: true }).click()
       expect(await page.locator('.composer-confirm .inline-confirm').count()).toBe(0)
       await waitFor(async () => (await host.bridge.listTasks()).some(task => task.harnessId === secondAgent.id))
       // A running agent holds a raise back too; 停止 ends it (this one stops at once when asked), and the
@@ -1348,9 +1349,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         // picker, confirms the new address once, and selects the saved model without opening settings.
         await closeSettings(computer)
         await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
-        await page.getByRole('button', { name: /^Harness：/ }).click()
+        await newSession.getByRole('button', { name: /^Harness：/u }).click()
         await page.getByRole('menuitemradio', { name: /Latch 内置/ }).click()
-        await page.getByRole('button', { name: /^模型：/ }).click()
+        await newSession.getByRole('button', { name: /^模型：/u }).click()
         await page.getByRole('menuitem', { name: '添加模型服务…', exact: true }).click()
         await page
           .getByRole('region', { name: '添加模型服务', exact: true })
@@ -1374,7 +1375,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         testHost.presence.approveNext()
         await custom.waitFor({ state: 'detached' })
         expect(await page.locator('.settings-page').count()).toBe(0)
-        await page.getByRole('button', { name: '模型：local-custom', exact: true }).waitFor()
+        await newSession.getByRole('button', { name: '模型：local-custom', exact: true }).waitFor()
         expect(host.config.providers().find(provider => provider.name === '本机自定义模型')).toMatchObject({
           baseURL: customURL,
           models: ['local-custom'],
@@ -2204,6 +2205,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           `--latch-user-data=${join(root, 'electron')}`,
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
+          // Exercise the permission handler without waiting for macOS microphone discovery.
+          '--use-fake-device-for-media-stream',
           // An internet name for the local site, so a page "on the internet" can try to reach this Mac.
           '--host-resolver-rules=MAP site.test 127.0.0.1',
         ],
@@ -2341,6 +2344,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           }
         }, guestId),
       ).toEqual({ persistent: false, storage: null, appSession: false, preloads: 0, webrtc: 'disable_non_proxied_udp' })
+      // Let Chromium resolve site.test to the fixture locally, even on Macs using a system proxy.
+      await app.evaluate(({ webContents }, id) => webContents.fromId(id)!.session.setProxy({ mode: 'direct' }), guestId)
       expect(await inGuest(guestId, '[typeof latchShell, typeof require, typeof process, typeof module, typeof Buffer]')).toEqual([
         'undefined',
         'undefined',
