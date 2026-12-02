@@ -52,7 +52,8 @@ const COPY = defineCopy(
     keyMismatch: '密钥不符',
     differentKey: '转发服务的密钥与文件里的不一致',
     rejected: '注册被拒绝',
-    rejectedReason: '注册令牌不对，或转发服务已满',
+    rejectedReason: '请核对连接配置，并检查服务器状态。',
+    waiting: '等待重连',
     unreachable: '连不上',
     needsAttention: '需要检查',
     routeConflict: '同一天两次路由冲突',
@@ -61,9 +62,12 @@ const COPY = defineCopy(
     invalidAddressReason: '地址不符合连接簿格式，手机无法使用；移除后用新的转发服务文件添加',
     unimplemented: '尚未实现',
     connecting: '连接中',
+    testing: '测试中',
+    lastTest: '上次测试',
     testConnected: '连上',
     sameKey: '密钥相符',
     registration: '注册',
+    noRegistrationReply: '未收到注册回执',
     bookSigning: '签发连接信息',
     signed: '这台 Mac 已签发',
     direct: '直接连接',
@@ -166,7 +170,8 @@ const COPY = defineCopy(
     keyMismatch: 'Key mismatch',
     differentKey: 'The relay’s key does not match the key in the file',
     rejected: 'Registration refused',
-    rejectedReason: 'The registration token is incorrect, or the relay is full',
+    rejectedReason: 'Check the relay configuration and server status.',
+    waiting: 'Waiting to reconnect',
     unreachable: 'Unreachable',
     needsAttention: 'Needs attention',
     routeConflict: 'Two route conflicts on the same day',
@@ -175,9 +180,12 @@ const COPY = defineCopy(
     invalidAddressReason: 'The address is outside the address-book format, so phones can’t use it; remove it and add a new relay file',
     unimplemented: 'Not implemented',
     connecting: 'Connecting',
+    testing: 'Testing',
+    lastTest: 'Last test',
     testConnected: 'Connected',
     sameKey: 'Key matched',
     registration: 'Registration',
+    noRegistrationReply: 'No registration reply',
     bookSigning: 'Sign connection details',
     signed: 'Signed on this Mac',
     direct: 'Direct connection',
@@ -370,7 +378,7 @@ function relayState(relay: Relay): { tone: StatusTone; word: string; detail?: st
     case 'refused':
       return { tone: 'failed', word: COPY.rejected, detail: COPY.rejectedReason }
     case 'waiting':
-      return { tone: 'warn', word: COPY.unreachable, ...(relay.retryAt === undefined ? {} : { detail: COPY.retryAt(at(relay.retryAt)) }) }
+      return { tone: 'warn', word: COPY.waiting, ...(relay.retryAt === undefined ? {} : { detail: COPY.retryAt(at(relay.retryAt)) }) }
     case 'attention':
       return { tone: 'warn', word: COPY.needsAttention, detail: COPY.routeConflict }
     case 'disabled':
@@ -385,18 +393,23 @@ function relayState(relay: Relay): { tone: StatusTone; word: string; detail?: st
 }
 
 /** Only this Host's signing operation is represented by the last step. */
-export function RelaySteps({ test, busy = false }: { test: NativeRelayTest | null; busy?: boolean }) {
+export function RelaySteps({ test, busy = false, label }: { test: NativeRelayTest | null; busy?: boolean; label?: string }) {
   const reached = test ? ['none', 'identity', 'registered'].indexOf(test.reached) : -1
-  const failedAt = !test?.failure ? -1 : test.failure === 'refused' ? 2 : test.failure === 'mismatch' ? 1 : 0
+  const failure = test?.failure
+  const noConnection = failure === 'unreachable' && reached < 1
+  const noRegistrationReply = failure === 'unreachable' && reached === 1
+  const connection = test?.latencyMs === undefined ? COPY.testConnected : COPY.testLatency(test.latencyMs)
+  const registration = failure === 'refused' ? COPY.rejected : noRegistrationReply ? COPY.noRegistrationReply : COPY.registration
   const steps: Array<[string, boolean, boolean]> = [
-    [test?.latencyMs === undefined ? COPY.testConnected : COPY.testLatency(test.latencyMs), reached >= 1, failedAt === 0],
-    [COPY.sameKey, reached >= 1, failedAt === 1],
-    [COPY.registration, reached >= 2, failedAt === 2],
+    [noConnection ? COPY.unreachable : connection, reached >= 1, noConnection],
+    [failure === 'mismatch' ? COPY.keyMismatch : COPY.sameKey, reached >= 1, failure === 'mismatch'],
+    [registration, reached >= 2, failure === 'refused' || noRegistrationReply],
     [test?.bookIssuedAt === undefined ? COPY.bookSigning : COPY.signed, test?.bookIssuedAt !== undefined, false],
   ]
   const first = steps.findIndex(([, done, failed]) => !done && !failed)
   return (
     <span className="relay-steps" role="status">
+      {label && <StatusWord>{label}</StatusWord>}
       {steps.map(([label, done, failed], index) => (
         <StatusWord key={label} tone={failed ? 'failed' : done ? 'done' : busy && index === first ? 'running' : 'neutral'}>
           {label}
@@ -430,7 +443,7 @@ export function RelaySettings({ access, hostId, active: showing }: { access: Dev
   const [progress, setProgress] = useState<RelayProgress | null>(null)
   const addActions = useRef<{ retry: (requestId: string) => void } | null>(null)
   const [hidden, setHidden] = useState(() => readHiddenRelayIds(hostId))
-  const [tests, setTests] = useState<Record<string, { test: NativeRelayTest | null; busy: boolean }>>({})
+  const [tests, setTests] = useState<Record<string, { test: NativeRelayTest | null; busy: boolean; error?: string }>>({})
   const [drag, setDrag] = useState<{ id: string; fromIndex: number; targetIndex: number; dy: number } | null>(null)
   const pointerDrag = useRef<{
     pointerId: number
@@ -552,8 +565,7 @@ export function RelaySettings({ access, hostId, active: showing }: { access: Dev
       const result = await api<NativeRelayTest>(`native/relays/${relayId}/test`, { method: 'POST', body: {} })
       setTests(current => ({ ...current, [relayId]: { test: result, busy: false } }))
     } catch (cause) {
-      setTests(current => ({ ...current, [relayId]: { test: { reached: 'none', failure: 'unreachable' }, busy: false } }))
-      setError(inlineError(cause))
+      setTests(current => ({ ...current, [relayId]: { test: null, busy: false, error: inlineError(cause) } }))
     }
   }
   if (!info) return null
@@ -853,7 +865,13 @@ export function RelaySettings({ access, hostId, active: showing }: { access: Dev
               </div>
               {shown && (
                 <div className="relay-row-test">
-                  <RelaySteps test={shown.test ? { ...shown.test, bookIssuedAt: relay.bookIssuedAt } : null} busy={shown.busy} />
+                  {shown.error ? (
+                    <InlineNotice tone="error" secure>
+                      {shown.error}
+                    </InlineNotice>
+                  ) : (
+                    <RelaySteps test={shown.test} busy={shown.busy} label={shown.busy ? COPY.testing : COPY.lastTest} />
+                  )}
                 </div>
               )}
             </div>

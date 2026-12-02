@@ -76,6 +76,8 @@ async function scripted(page: Page, local: boolean, relays: Relay[], listening =
     infoReads: 0,
     fileReads: 0,
     dropAddResponse: false,
+    testResult: { reached: 'identity', failure: 'refused' } as NativeRelayTest,
+    testBusy: false,
     failAddCode: undefined as string | undefined,
     pendingRelay: undefined as NativeLinkInfo['pendingRelay'],
     posted: [] as unknown[],
@@ -174,7 +176,9 @@ async function scripted(page: Page, local: boolean, relays: Relay[], listening =
     return route.fulfill({ json: info() })
   })
   await page.route('**/link/api/native/relays/*/test', route =>
-    route.fulfill({ json: { reached: 'identity', failure: 'refused', latencyMs: 40 } satisfies NativeRelayTest }),
+    state.testBusy
+      ? route.fulfill({ status: 409, json: { error: 'native-relay-testing', message: '另一项中继测试正在进行，请稍后再试。' } })
+      : route.fulfill({ json: state.testResult }),
   )
   return state
 }
@@ -240,17 +244,40 @@ describe('设置 › 连接转发', () => {
         const listening = page.getByTestId('relay-direct').getByText('已开启', { exact: true })
         await listening.waitFor()
         expect(await listening.getAttribute('data-tone')).toBe('neutral')
-        for (const word of ['连接中', '已连接 · 38 ms', '密钥不符', '连不上', '已停用', '尚未实现', '地址无效'])
+        for (const word of ['连接中', '已连接 · 38 ms', '密钥不符', '等待重连', '已停用', '尚未实现', '地址无效'])
           await page.getByText(word, { exact: true }).first().waitFor()
         await expect.poll(() => page.getByText('官方转发服务').count()).toBe(0)
         await capture('relays-states')
 
         // ⋯ › 测试 shows the four steps where it stopped; ⋯ › 停用 and 移除 go to the Host.
-        const second = page.getByTestId('relay-own').nth(1)
-        await second.getByRole('button', { name: '更多' }).click()
-        await page.getByRole('menuitem', { name: '测试' }).click()
-        await second.getByText('注册', { exact: true }).waitFor()
+        const waiting = page.getByTestId('relay-own').nth(3)
+        const testWaiting = async () => {
+          await waiting.getByRole('button', { name: '更多' }).click()
+          await page.getByRole('menuitem', { name: '测试' }).click()
+        }
+        state.testResult = { reached: 'identity', failure: 'unreachable' }
+        await testWaiting()
+        await waiting.getByText('上次测试', { exact: true }).waitFor()
+        await waiting.getByText('未收到注册回执', { exact: true }).waitFor()
+        for (const [step, tone] of [
+          ['连上', 'done'],
+          ['密钥相符', 'done'],
+          ['未收到注册回执', 'failed'],
+          ['签发连接信息', 'neutral'],
+        ]) {
+          expect(await waiting.getByText(step, { exact: true }).getAttribute('data-tone')).toBe(tone)
+        }
+        await page.mouse.move(0, 0)
         await capture('relays-test')
+        state.testResult = { reached: 'identity', failure: 'refused' }
+        await testWaiting()
+        await waiting.getByText('注册被拒绝', { exact: true }).waitFor()
+        state.testBusy = true
+        await testWaiting()
+        await page.getByText('另一项中继测试正在进行，请稍后再试。', { exact: true }).waitFor()
+        expect(await waiting.locator('.relay-steps').count()).toBe(0)
+        await page.getByRole('menuitem', { name: '测试', exact: true }).waitFor({ state: 'hidden' })
+        const second = page.getByTestId('relay-own').nth(1)
         await second.getByRole('button', { name: '更多' }).click()
         await page.getByRole('menuitem', { name: '停用' }).last().click()
         await expect.poll(() => state.patched).toEqual([{ id: '2'.repeat(32), disabled: true }])

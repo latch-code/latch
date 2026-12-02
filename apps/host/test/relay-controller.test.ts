@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, expect, it, vi } from 'vitest'
-import { hex, routeId, routeKey, UTC_DAY } from '@latch-code/link-wire'
-import { nodeCrypto, RelayControl, type RelayDialLease } from '@latch-code/link-client'
+import { CLOSE, hex, routeId, routeKey, UTC_DAY } from '@latch-code/link-wire'
+import { nodeCrypto, RelayClosed, RelayControl, type RelayDialLease } from '@latch-code/link-client'
 import { HostRelayController, type RelayControllerOptions } from '../src/relay/controller.ts'
 import type { RelayProfile } from '../src/relay/profiles.ts'
 
 const DAY = 20_800
+vi.mock('node:timers/promises', { spy: true })
 let controller: HostRelayController | undefined
 afterEach(async () => {
   await controller?.close()
@@ -83,8 +85,8 @@ it("still sends it to yesterday's route during the fifteen minutes its passes ou
   expect(new Set(node.denied)).toEqual(new Set([await node.route(DAY), await node.route(DAY + 1), await node.route(DAY - 1)]))
 })
 
-it('revokes each role socket by its own origin and locked address', async () => {
-  const profile: RelayProfile = {
+function relayProfile(): RelayProfile {
+  return {
     relayId: randomBytes(16).toString('hex'),
     url: 'https://localhost:18443/',
     spkiHash: randomBytes(32).toString('hex'),
@@ -93,6 +95,106 @@ it('revokes each role socket by its own origin and locked address', async () => 
     rotationDay: 0,
     rotations: 0,
   }
+}
+
+it('reports a registration refusal only when the relay explicitly refuses the test route', async () => {
+  const profile = relayProfile()
+  controller = new HostRelayController({
+    profiles: { snapshot: () => ({ profiles: [] }) },
+    devices: { nativeReachable: () => false },
+  } as unknown as RelayControllerOptions)
+  const register = vi.fn()
+  const connect = vi.spyOn(RelayControl, 'connect').mockResolvedValue({
+    permitted: () => true,
+    register,
+    closed: Promise.resolve(new RelayClosed(1000)),
+    close() {},
+  } as unknown as RelayControl)
+  for (const [error, failure] of [
+    [new Error('Relay control unavailable'), 'unreachable'],
+    [new Error('Relay registration timed out'), 'unreachable'],
+    [new RelayClosed(CLOSE.drain), 'unreachable'],
+    [new RelayClosed(CLOSE.admission), 'refused'],
+    [new RelayClosed(CLOSE.overload), 'refused'],
+    [new RelayClosed(CLOSE.quota), 'refused'],
+    [new RelayClosed(CLOSE.conflict), 'refused'],
+    [new RelayClosed(CLOSE.superseded), 'refused'],
+  ] as const) {
+    register.mockRejectedValueOnce(error)
+    expect(await controller.test(profile, () => {})).toEqual({ reached: 'identity', failure })
+  }
+  connect.mockRejectedValueOnce(new RelayClosed(CLOSE.overload))
+  expect(await controller.test(profile, () => {})).toEqual({ reached: 'none', failure: 'unreachable' })
+})
+
+it.each([false, true])('retries the original cold-start route before rotating (still occupied: %s)', async stillOccupied => {
+  const profile = relayProfile()
+  const rotate = vi.fn()
+  const routes: string[] = []
+  let retry!: () => void
+  vi.mocked(delay).mockReturnValueOnce(new Promise<void>(resolve => (retry = resolve)))
+  vi.spyOn(RelayControl, 'connect').mockImplementation(async () => {
+    let finish!: (error: Error) => void
+    const closed = new Promise<Error>(resolve => (finish = resolve))
+    return {
+      close: () => finish(new RelayClosed(1000)),
+      closed,
+      isClosed: () => false,
+      permitted: () => true,
+      accept: () => closed.then(error => Promise.reject(error)),
+      register: async ({ routeKey }: Parameters<RelayControl['register']>[0]) => {
+        routes.push(hex(await routeId(nodeCrypto, await nodeCrypto.publicKey(routeKey))))
+        if (routes.length === 1 || stillOccupied) throw new RelayClosed(CLOSE.conflict)
+        return { token: randomBytes(32) }
+      },
+    } as unknown as RelayControl
+  })
+  controller = new HostRelayController({
+    profiles: { snapshot: () => ({ profiles: [profile] }), rotate },
+    devices: { nativeReachable: () => true, nativeRevocations: () => [] },
+    audit: { append: async () => {} },
+  } as unknown as RelayControllerOptions)
+
+  try {
+    await vi.waitFor(() => expect(routes).toHaveLength(1))
+    expect(rotate).not.toHaveBeenCalled()
+    expect(vi.mocked(delay).mock.lastCall?.[0]).toBeGreaterThanOrEqual(20_000)
+    expect(controller.status()[0]?.status).toBe('waiting')
+  } finally {
+    retry()
+  }
+  if (stillOccupied) await vi.waitFor(() => expect(rotate).toHaveBeenCalledOnce())
+  else {
+    await vi.waitFor(() => expect(controller!.status()[0]?.status).toBe('connected'))
+    expect(rotate).not.toHaveBeenCalled()
+  }
+  expect(routes[1]).toBe(routes[0])
+})
+
+it('departs only the test route and keeps a confirmed registration if departure fails', async () => {
+  const profile = relayProfile()
+  controller = new HostRelayController({
+    profiles: { snapshot: () => ({ profiles: [] }) },
+    devices: { nativeReachable: () => false },
+  } as unknown as RelayControllerOptions)
+  const depart = vi.fn().mockRejectedValueOnce(new Error('connection closed after registration'))
+  vi.spyOn(RelayControl, 'connect').mockResolvedValue({
+    permitted: () => true,
+    register: async () => ({ routeId: randomBytes(16), token: randomBytes(32) }),
+    depart,
+    closed: Promise.resolve(new RelayClosed(1000)),
+    close() {},
+  } as unknown as RelayControl)
+  const test = await controller.test(profile, () => {})
+  expect(test.reached).toBe('registered')
+  expect(test.failure).toBeUndefined()
+  expect(depart).toHaveBeenCalledExactlyOnceWith(1)
+  await controller.verify(profile, () => {})
+  expect(depart).toHaveBeenCalledTimes(1)
+})
+
+it('revokes each role socket by its own origin and locked address', async () => {
+  const profile = relayProfile()
   const a = new URL('https://localhost:18443/v1/h')
   const b = new URL('https://localhost:18444/v1/d')
   const allowed = new Set([a.origin, b.origin])

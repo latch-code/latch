@@ -18,6 +18,7 @@ import { latchCodeRoot } from '../src/paths.ts'
 import { acquireDataDirLock, bootTime, readDataDirLock, writeHostState } from '../src/host-state.ts'
 import { defaultPolicy } from '../src/policy.ts'
 import { runLatch, type CliIO } from '../scripts/latch.ts'
+import { runRelayCommand } from '../scripts/latch-relay.ts'
 import { pnpmFromEnvironment } from '../../../scripts/supply-canaries.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
@@ -1393,6 +1394,24 @@ describe('latch CLI', () => {
     expect(client.output.stdout).toContain('连不上这个中继：检查地址与网络。')
     const records = (await auditActions(host.dataDir)).filter(record => record.action === 'native.relay.test')
     expect(records.map(record => record.actor)).toEqual([{ listener: 'unix', via: 'cli' }])
+  })
+
+  it('shows registration as the failed step when the relay stops answering after proving its key', async () => {
+    const output: string[] = []
+    const result = await runRelayCommand({
+      command: 'test',
+      rest: ['a'.repeat(32)],
+      flags: new Map(),
+      io: cli().io,
+      dataDir: await temporaryDirectory(),
+      actor: { listener: 'unix', via: 'cli' },
+      out: line => output.push(line),
+      stopped: vi.fn(),
+      running: async () => ({ reached: 'identity', failure: 'unreachable' }),
+    })
+    expect(result).toBe(1)
+    expect(output.slice(0, 3)).toEqual(['✓ 连上', '✓ 密钥相符', '✗ 注册'])
+    expect(output.at(-1)).toContain('未收到注册回执')
   })
 
   it.each(['open', 'append', 'config append'] as const)('still removes relays when audit %s fails, but refuses to grant', async failure => {
