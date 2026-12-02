@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { TurnTokens } from '../protocol.ts'
 import { bareVersion } from '../version-line.ts'
 import type { GatewayModelValues, HarnessProfile, SessionUpdate } from './types.ts'
+import { readStandardSubagentCall } from './subagent-calls.ts'
 
 /** A whole count a sum of them can still hold exactly; anything else is not a count. */
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
@@ -189,6 +190,7 @@ export const qwenProfile: HarnessProfile = {
   // Its prompt answer carries no usage; each model call's arrives as an update, summed into the turn.
   usageScope: 'turn',
   callUsage: qwenCallUsage,
+  readSubagentCall: fields => readStandardSubagentCall(fields),
   // Qwen Code names the tool a call runs only in `_meta.toolName`, where ACP has `name`.
   normalizeUpdate(update) {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return update

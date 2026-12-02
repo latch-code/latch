@@ -222,7 +222,7 @@ export function runEndOutline({ reason, at, unknownResults, unknownResultsTrunca
 function listed(task: TaskSummary): TaskSummary {
   const entry = task.runEnd ? { ...task, runEnd: runEndOutline(task.runEnd) } : task
   if (!entry.live) return entry
-  const { commandName: _commandName, unrecognized, harnessQueue, ...live } = entry.live
+  const { commandName: _commandName, awaitingSubagents: _awaitingSubagents, unrecognized, harnessQueue, ...live } = entry.live
   return {
     ...entry,
     live: {

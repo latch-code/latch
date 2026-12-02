@@ -27,12 +27,18 @@ struct CodexTeamView: View {
     private var delegations: [Delegation] {
         var ordered: [String] = []
         var groups: [String: Delegation] = [:]
+        var currentTurnUser: String?
         for message in messages {
+            if message["role"].string == "user", !message["steered"].bool {
+                currentTurnUser = message["id"].string
+                continue
+            }
+            guard case .object = message["subagent"] else { continue }
             let team = message["subagent"]["team"]
-            guard let id = team["id"].string else { continue }
+            let id = team["id"].string ?? currentTurnUser ?? "lead"
             if groups[id] == nil {
                 ordered.append(id)
-                groups[id] = Delegation(id: id, userMessageId: team["userMessageId"].string)
+                groups[id] = Delegation(id: id, userMessageId: team["userMessageId"].string ?? currentTurnUser)
             }
             groups[id]?.members.append(message)
         }
@@ -115,9 +121,11 @@ struct CodexTeamView: View {
                 Spacer(minLength: 4)
                 note(status(approval == nil ? agent["status"].string : "waiting"))
             }
-            if agent["status"].string == "failed", let failure = agent["team"]["failure"].string { note(PhoneConversation.visible(failure)) }
-            if let assignment = agent["description"].string { note(PhoneConversation.visible(assignment)) }
-            if let result = agent["team"]["result"].string {
+            if agent["status"].string == "failed", let failure = agent["error"].string ?? agent["team"]["failure"].string {
+                note(PhoneConversation.visible(failure))
+            }
+            if let assignment = agent["description"].string ?? agent["prompt"].string { note(PhoneConversation.visible(assignment)) }
+            if let result = agent["result"].string ?? agent["team"]["result"].string {
                 DisclosureGroup(agent["status"].string == "running" ? "成员回报" : "成员结果") {
                     MarkdownView(text: result, size: 14).padding(.top, 8)
                 }.font(PhoneTheme.caption)

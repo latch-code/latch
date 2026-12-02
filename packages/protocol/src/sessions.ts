@@ -368,6 +368,8 @@ export interface RunLive {
   activity: 'starting' | 'model' | 'command' | 'tool' | 'approval' | 'cancelling'
   /** With `command` and `tool`, session detail only: the list can be read without opening a session's content. */
   commandName?: string
+  /** Session detail only: background subagents this run still waits on after the parent prompt returned. */
+  awaitingSubagents?: number
   /** When this activity began. */
   since: string
   /** A model request of this run waits for a free place. Set by the Host, never a driver. */
@@ -688,13 +690,50 @@ export interface Message {
   subagent?: Subagent
 }
 
+export type SubagentWorkspaceMode = 'inherit' | 'branch' | 'share' | 'worktree'
+export type SubagentObservability = 'streamed' | 'envelope'
+
+export interface SubagentStats {
+  /** Tool calls recorded for this subagent, when known. */
+  toolCount?: number
+  /** When the subagent began (ISO). */
+  startedAt?: string
+  /** When the subagent settled (ISO). */
+  completedAt?: string
+  /** Tokens reported for this subagent, when known. */
+  usage?: TokenUsage
+}
+
 /**
- * A session the harness started and runs on its own, shown where it began. It takes no messages; its requests for
- * approval come to the session that started it.
+ * A session the harness started and runs on its own, shown where it began. It takes no messages from a person; its
+ * requests for approval come to the session that started it.
  */
 export interface Subagent {
   title: string
+  /** The subagent's role or type identifier (for example `research`, `Explore`, `reviewer`), when distinct from `title`. */
+  role?: string
+  /** The model the subagent ran on, when its harness reported one. */
+  model?: string
+  /** How the subagent's workspace was isolated, when its harness reported one. */
+  workspaceMode?: SubagentWorkspaceMode
+  /**
+   * `streamed`: the harness reported the subagent's own inner stream (or a verified local store did).
+   * `envelope`: only the parent call that started or messaged the subagent was observed.
+   */
+  observability?: SubagentObservability
+  /** Started asynchronously in the background: the parent call's completion does not settle it. */
+  async?: true
   description?: string
+  /** The delegated prompt or instructions given to the subagent. */
+  prompt?: string
+  /** The final report or summary the subagent returned to the parent session. */
+  result?: string
+  /** Why the subagent failed, when it ended in failure. */
+  error?: string
+  /** Measured counts and times from the Host or harness; never estimated on clients. */
+  stats?: SubagentStats
+  /** In a later turn that messaged or resumed an earlier subagent: the `Message.id` of the original subagent row. */
+  continuationOf?: string
   /** Evidence from an actual Codex delegation. Both IDs belong to the enclosing Latch conversation. */
   team?: {
     id: string
@@ -708,7 +747,7 @@ export interface Subagent {
    * it stopped. Absent: it has not said.
    */
   status?: 'running' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'unknown'
-  /** What it said and did, in order, without its reasoning. */
+  /** What it said and did, in order, without its reasoning; `role: 'user'` marks follow-up instructions from the parent agent. */
   steps: Message[]
   /** It did more than the steps kept. */
   truncated?: true

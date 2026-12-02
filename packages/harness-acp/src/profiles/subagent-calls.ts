@@ -1,0 +1,232 @@
+import type { Subagent, SubagentWorkspaceMode } from '@latch-code/protocol'
+import { extractAntigravityConversationId } from '../antigravity-store.ts'
+import { blockText } from '../mapping.ts'
+import { toolContent, type ToolFields } from '../protocol.ts'
+import type { SessionUpdate, SubagentCallAction } from './types.ts'
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function workspaceMode(value: unknown): SubagentWorkspaceMode | undefined {
+  if (value === 'inherit' || value === 'branch' || value === 'share' || value === 'worktree') return value
+  return undefined
+}
+
+function outputTextOf(fields: ToolFields): string | undefined {
+  const parts: string[] = []
+  for (const item of fields.content ?? []) {
+    const parsed = toolContent.safeParse(item)
+    if (parsed.success && parsed.data.type === 'content' && parsed.data.content) {
+      const text = blockText(parsed.data.content).trim()
+      if (text) parts.push(text)
+    }
+  }
+  if (parts.length) return parts.join('\n')
+  if (typeof fields.rawOutput === 'string' && fields.rawOutput.trim()) return fields.rawOutput.trim()
+  if (isRecord(fields.rawOutput)) {
+    for (const key of ['output', 'result', 'text', 'content', 'message']) {
+      const candidate = nonEmptyString(fields.rawOutput[key])
+      if (candidate) return candidate
+    }
+  }
+  return undefined
+}
+
+function antigravityToolName(fields: ToolFields): string | undefined {
+  const direct = nonEmptyString(fields.name)
+  if (direct) return direct
+  const title = nonEmptyString(fields.title)
+  return title ? /^Run\s+([a-z_][a-z0-9_]*)$/u.exec(title)?.[1] : undefined
+}
+
+/** Recognizes Antigravity's `invoke_subagent`, `send_message` and `manage_subagents` calls on a parent session. */
+export function readAntigravitySubagentCall(fields: ToolFields): SubagentCallAction | undefined {
+  const tool = antigravityToolName(fields)
+  if (!tool) return undefined
+  const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
+
+  if (tool === 'invoke_subagent') {
+    const single =
+      input && Array.isArray(input.Subagents) && input.Subagents.length === 1 && isRecord(input.Subagents[0]) ? input.Subagents[0] : input
+    const roleLabel = nonEmptyString(single?.Role)
+    const typeName = nonEmptyString(single?.TypeName)
+    const prompt = nonEmptyString(single?.Prompt)
+    const rawModel = nonEmptyString(single?.Model)
+    const model = rawModel && rawModel !== 'inherit' ? rawModel : undefined
+    const mode = workspaceMode(single?.Workspace)
+    const output = outputTextOf(fields)
+    const rawOutputText =
+      output ?? (fields.rawOutput !== undefined && typeof fields.rawOutput !== 'string' ? JSON.stringify(fields.rawOutput) : undefined)
+    const childSessionId = rawOutputText ? extractAntigravityConversationId(rawOutputText) : undefined
+    const failed = fields.status === 'failed'
+    return {
+      kind: 'spawn',
+      ...(childSessionId ? { childSessionId } : {}),
+      title: roleLabel ?? typeName ?? '子 Agent',
+      ...(typeName ? { role: typeName } : {}),
+      ...(model ? { model } : {}),
+      ...(mode ? { workspaceMode: mode } : {}),
+      ...(prompt ? { prompt } : {}),
+      async: true,
+      status: failed ? 'failed' : 'running',
+      ...(failed && output ? { error: output } : {}),
+    }
+  }
+
+  if (tool === 'send_message') {
+    const recipient = nonEmptyString(input?.Recipient)
+    const prompt = nonEmptyString(input?.Message)
+    if (!recipient || !prompt) return undefined
+    return {
+      kind: 'message',
+      targetId: recipient.toLowerCase(),
+      prompt,
+      settled: fields.status === 'completed' || fields.status === 'failed',
+      failed: fields.status === 'failed',
+    }
+  }
+
+  if (tool === 'manage_subagents') {
+    const action = nonEmptyString(input?.Action)
+    if (action !== 'kill' && action !== 'kill_all') return undefined
+    const ids = Array.isArray(input?.ConversationIds)
+      ? input.ConversationIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map(item =>
+          item.trim().toLowerCase(),
+        )
+      : undefined
+    return {
+      kind: 'manage',
+      action,
+      ...(ids?.length ? { targetIds: ids } : {}),
+      settled: fields.status === 'completed',
+    }
+  }
+
+  return undefined
+}
+
+/** Recognizes Claude Code's `Agent` / `Task` delegation call (adapter and direct SDK wire alike). */
+export function readClaudeSubagentCall(fields: ToolFields, rawUpdate: SessionUpdate): SubagentCallAction | undefined {
+  const metaTool =
+    isRecord(rawUpdate._meta) && isRecord(rawUpdate._meta.claudeCode) ? nonEmptyString(rawUpdate._meta.claudeCode.toolName) : undefined
+  const tool = metaTool ?? nonEmptyString(fields.name)
+  if (tool !== 'Agent' && tool !== 'Task') return undefined
+  const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
+  const role = nonEmptyString(input?.subagent_type)
+  const description = nonEmptyString(input?.description)
+  const prompt = nonEmptyString(input?.prompt)
+  const model = nonEmptyString(input?.model)
+  const isolation = nonEmptyString(input?.isolation)
+  const background = input?.run_in_background === true
+  const resume = nonEmptyString(input?.resume)
+  const output = outputTextOf(fields)
+  const status: Subagent['status'] =
+    fields.status === 'failed' ? 'failed' : fields.status === 'completed' ? (background ? 'running' : 'done') : 'running'
+  return {
+    kind: 'spawn',
+    childSessionSuffix: `/subagent/${fields.toolCallId}`,
+    ...(role || description ? { title: role ?? description! } : { title: 'Agent' }),
+    ...(role ? { role } : {}),
+    ...(description ? { description } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(model ? { model } : {}),
+    ...(isolation === 'worktree' ? { workspaceMode: 'worktree' } : isolation ? { workspaceMode: 'inherit' } : {}),
+    ...(background ? { async: true } : {}),
+    ...(resume ? { continuationOf: resume } : {}),
+    status,
+    ...(status === 'done' && output ? { result: output } : {}),
+    ...(status === 'failed' && output ? { error: output } : {}),
+  }
+}
+
+/** Recognizes OpenCode's `subagent` / `task` delegation call and links it to the projected child session. */
+export function readOpenCodeSubagentCall(fields: ToolFields): SubagentCallAction | undefined {
+  const tool = nonEmptyString(fields.name)
+  if (tool !== 'subagent' && tool !== 'task') return undefined
+  const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
+  const rawOutput = isRecord(fields.rawOutput) ? fields.rawOutput : undefined
+  const metadata = isRecord(rawOutput?.metadata) ? rawOutput.metadata : undefined
+  const sessionId = nonEmptyString(metadata?.sessionID) ?? nonEmptyString(input?.session_id)
+  const continuationOf = nonEmptyString(input?.session_id)
+  const role = nonEmptyString(input?.subagent_type)
+  const description = nonEmptyString(input?.description)
+  const prompt = nonEmptyString(input?.prompt)
+  const background = metadata?.status === 'running'
+  const output = outputTextOf(fields)
+  const status: Subagent['status'] =
+    fields.status === 'failed' ? 'failed' : fields.status === 'completed' ? (background ? 'running' : 'done') : 'running'
+  return {
+    kind: 'spawn',
+    ...(sessionId ? { childSessionId: sessionId } : {}),
+    ...(description || role ? { title: description ?? role! } : {}),
+    ...(role ? { role } : {}),
+    ...(description ? { description } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(background ? { async: true } : {}),
+    ...(continuationOf ? { continuationOf } : {}),
+    status,
+    ...(status === 'done' && output ? { result: output } : {}),
+    ...(status === 'failed' && output ? { error: output } : {}),
+  }
+}
+
+/** Recognizes goose's `delegate` and `summon` subagent tools. */
+export function readGooseSubagentCall(fields: ToolFields): SubagentCallAction | undefined {
+  const rawName = nonEmptyString(fields.name)
+  const bare = rawName ? /^(?:[a-z0-9_-]+(?:\s*[:/.]\s*|__))?(delegate|summon)$/iu.exec(rawName)?.[1]?.toLowerCase() : undefined
+  if (!bare) return undefined
+  const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
+  const prompt = nonEmptyString(input?.instructions) ?? nonEmptyString(input?.prompt) ?? nonEmptyString(input?.task)
+  const role = nonEmptyString(input?.source) ?? nonEmptyString(input?.recipe) ?? nonEmptyString(input?.agent)
+  const description = nonEmptyString(input?.description) ?? nonEmptyString(input?.summary)
+  // On `tool_call` require recognizable subagent fields; `tool_call_update` may carry status/output alone.
+  if (fields.rawInput !== undefined && !prompt && !role && !description) return undefined
+  const background = input?.async === true
+  const output = outputTextOf(fields)
+  const status: Subagent['status'] =
+    fields.status === 'failed' ? 'failed' : fields.status === 'completed' ? (background ? 'running' : 'done') : 'running'
+  return {
+    kind: 'spawn',
+    ...(description || role ? { title: description ?? role! } : { title: bare }),
+    ...(role ? { role } : {}),
+    ...(description ? { description } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(background ? { async: true } : {}),
+    status,
+    ...(status === 'done' && output ? { result: output } : {}),
+    ...(status === 'failed' && output ? { error: output } : {}),
+  }
+}
+
+const STANDARD_AGENT_TOOLS = new Set(['Agent', 'Task', 'subagent', 'spawn_agent'])
+
+/** Recognizes explicit `Agent` / `Task` / `subagent` delegation tools in Qwen Code, Grok Build and Cursor. */
+export function readStandardSubagentCall(fields: ToolFields): SubagentCallAction | undefined {
+  const tool = nonEmptyString(fields.name)
+  if (!tool || !STANDARD_AGENT_TOOLS.has(tool)) return undefined
+  const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
+  const prompt = nonEmptyString(input?.prompt) ?? nonEmptyString(input?.instructions) ?? nonEmptyString(input?.task)
+  const role = nonEmptyString(input?.subagent_type) ?? nonEmptyString(input?.agent_type) ?? nonEmptyString(input?.role)
+  const description = nonEmptyString(input?.description)
+  if (fields.rawInput !== undefined && !prompt && !role && !description) return undefined
+  const model = nonEmptyString(input?.model)
+  const background = input?.run_in_background === true || input?.async === true
+  const output = outputTextOf(fields)
+  const status: Subagent['status'] =
+    fields.status === 'failed' ? 'failed' : fields.status === 'completed' ? (background ? 'running' : 'done') : 'running'
+  return {
+    kind: 'spawn',
+    ...(role || description ? { title: role ?? description! } : { title: tool }),
+    ...(role ? { role } : {}),
+    ...(description ? { description } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(model ? { model } : {}),
+    ...(background ? { async: true } : {}),
+    status,
+    ...(status === 'done' && output ? { result: output } : {}),
+    ...(status === 'failed' && output ? { error: output } : {}),
+  }
+}

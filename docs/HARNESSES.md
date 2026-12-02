@@ -1021,12 +1021,12 @@ ACP Agent 在 `initialize` 的 `_meta.steering = { supported: true }` 声明后�
 
 ## 子 Agent
 
-Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent 草案）。Agent 用 `subagent_update` 宣告它启动的子 Agent 后，Latch 在宣告到达的位置放一行 `Message.subagent`：名字、说明、它自己最后报告的状态，以及它的回复与工具调用（不含思考）。子 Agent 不是 Latch 会话，不能发消息、不进侧栏。
+Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent 草案）。Agent 用 `subagent_update` 宣告它启动的子 Agent，或经 profile 的 `readSubagentCall` 报告父轮委派调用（`Agent`、`Task`、`subagent`、`delegate`、`invoke_subagent`、追问 `send_message`、终止 `manage_subagents`）后，Latch 在宣告到达的位置放一行 `Message.subagent`：名字、角色、模型、工作区模式（`workspaceMode`）、可观测性（`observability`：`streamed` 或 `envelope`）、委托指令（`prompt`）、最后报告的状态、汇总结论（`result` / `error`）、步骤统计（`stats`）以及它的回复与工具调用（不含思考）。已识别的父轮委派、追问与终止调用并入该行（除非父轮正在就该委派调用本身请求权限），不在旁边再留一条重复的普通工具行。子 Agent 不是 Latch 会话，不能直接由人发消息、不进侧栏会话列表。
 
 - **上限。** 每个子 Agent 最多 200 步、每段文字 64 KiB；最多 4 层；同一进程同时最多 64 行。超出的部分不显示并写一条说明，但它们请求的审批照常出现，不会被替人取消。
 - **审批。** 子 Agent 在自己的会话上请求权限时，审批出现在启动它的会话里，`Approval.subagent` 写明是谁；规则与会话自己的审批相同。它只是提示性审批，从不经本机确认；挂起时会话处于等你处理，`PRESENCE_ACTIONS` 全部被拒。
 - **模型的判断**与会话自己的一样标出并记录（见「权限菜单」）。Latch 不知道子 Agent 自己的模式，按启动它的会话的模式判断。不显示的调用记录照写。
-- 没有宣告的会话 ID 的更新丢弃，不猜归属；不支持的 Agent 仍把子 Agent 的工作当普通工具调用报告。
+- 没有宣告的会话 ID 的更新丢弃，不猜归属；未登记委派协议的 Agent 仍把子 Agent 的工作当普通工具调用报告。
 
 **以会话的权限为上限。**
 
@@ -1055,6 +1055,11 @@ Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent
 - 子会话结束时没有报告，按会话自己的 `subagent` 调用读（`readChildEnd`）：调用完成且 `rawOutput.metadata.status` 为 `completed` 记完成，为 `running` 表示它在后台继续；调用失败记失败，在停止这一轮时失败的记已取消。
 - 一轮结束后 OpenCode 不再发子 Agent 的更新，所以后台子 Agent 之后是「未回报结果」。
 - 后来的一轮里用 `sessionID` 继续一个已有的子 Agent 时，经 `opencode acp` 不转发它的更新与权限请求：它要批准时这一轮一直显示运行中，只能停止。按 2.x 的源码确认，尚未在真实运行中核对。直连记住见过的子会话，照常转发（见「OpenCode 的服务接口」）。
+
+**Antigravity** 不发 `subagent_update`，后台子 Agent 经响应式唤醒续写（`reactiveSubagentWakeup`）。
+
+- `invoke_subagent` 启动后台子会话后，父轮的首个 `session/prompt` 常先以 `end_turn` 返回并等待子会话完成后的自动唤醒续写。Latch 在仍有运行中或等批准的后台子 Agent 时保持这一轮为 `running`（`RunLive.awaitingSubagents` 记数量），把唤醒后到达的文字、思考与调用原位并入同一轮，等后台子 Agent 与唤醒回复都安静结算后才结束；取消或进程退出时未确认结算的后台子 Agent 记为 `unknown`。
+- 当 Host 启用 `cliStores` 且会话未走网关路由时，Latch 只读解析 `<home>/<geminiDir>/<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`（`O_RDONLY | O_NOFOLLOW | O_NONBLOCK`，逐段核对目录属主且拒绝符号链接，单文件上限 16 MiB、2 万行，过滤内部 `update_steps` 与全部 `thinking`，所有文本与参数经 `redactKnownSecrets` 脱敏），补齐子 Agent 的工具步骤、文件编辑差异、嵌套子会话、tokens 用量与最终结论（`observability: 'streamed'`）；未启用 `cliStores` 时退回信封模式（`observability: 'envelope'`），如实标明未流式上报内部步骤。
 
 ## Agent 自己的请求
 

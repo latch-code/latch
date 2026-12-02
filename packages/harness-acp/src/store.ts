@@ -375,10 +375,26 @@ const planEntry = z.object({
 })
 const agentBrief = z.object({ segments: z.array(z.object({ source: z.enum(['latch', 'user', 'material']), text: z.string() })) })
 // Its steps are messages, and may hold its own subagents.
+const subagentStats = z.object({
+  toolCount: count.optional(),
+  startedAt: z.string().optional(),
+  completedAt: z.string().optional(),
+  usage: usage.optional(),
+})
 const subagent: z.ZodType = z.lazy(() =>
   z.object({
     title: z.string(),
+    role: z.string().max(128).optional(),
+    model: z.string().max(200).optional(),
+    workspaceMode: z.enum(['inherit', 'branch', 'share', 'worktree']).optional(),
+    observability: z.enum(['streamed', 'envelope']).optional(),
+    async: z.literal(true).optional(),
     description: z.string().optional(),
+    prompt: z.string().max(16_384).optional(),
+    result: z.string().max(65_536).optional(),
+    error: z.string().max(4_096).optional(),
+    stats: subagentStats.optional(),
+    continuationOf: z.string().max(256).optional(),
     team: z
       .object({
         id: z.string().max(128),

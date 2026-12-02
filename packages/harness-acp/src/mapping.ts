@@ -110,6 +110,8 @@ export interface ToolState {
   approvalId?: string
   /** A call of the Host's tool gateway was matched to it, so no second one is. */
   gatewayMatched?: true
+  /** Coalesced into a `Subagent` row (`readSubagentCall`), so `finishTurn` never writes a separate tool row for it. */
+  coalescedSubagent?: true
   /** Decided without asking the person; `recorded` once its audit row was written. */
   judged?: ToolJudgement & { recorded?: true }
   /** The harness refused the call itself before it ran; kept once reported, since later reports leave it out. */

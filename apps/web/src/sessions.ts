@@ -24,6 +24,7 @@ const COPY = defineCopy(
     model: '在等模型',
     command: '在跑命令',
     tool: '在用工具',
+    awaitingSubagents: (count: number) => `等 ${count} 个子 Agent`,
     queuedFor: (reason: string) => `排队：${reason}`,
     queued: '排队',
     running: '运行中',
@@ -54,6 +55,7 @@ const COPY = defineCopy(
     model: 'Waiting for model',
     command: 'Running a command',
     tool: 'Using a tool',
+    awaitingSubagents: (count: number) => plural(count, { one: 'Waiting for {n} subagent', other: 'Waiting for {n} subagents' }),
     queuedFor: (reason: string) => `Queued: ${reason}`,
     queued: 'Queued',
     running: 'Running',
@@ -217,7 +219,9 @@ export const activityWords = (live: RunLive | undefined): string =>
     ? COPY.queuedFor(live.queuedFor)
     : live?.queued || live?.harnessQueue
       ? COPY.queued
-      : ((live && ACTIVITY_WORDS[live.activity]) ?? COPY.running)
+      : live?.awaitingSubagents
+        ? COPY.awaitingSubagents(live.awaitingSubagents)
+        : ((live && ACTIVITY_WORDS[live.activity]) ?? COPY.running)
 
 /** 在跑命令 1:12, or the words alone when the Host did not say when the run began. */
 export function runningWords(live: RunLive | undefined, hostNow: number): string {

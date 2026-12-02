@@ -24,6 +24,27 @@ export const subagentUpdate = z.object({
   sessionId: z.string().min(1).max(512),
   title: z.string().nullish(),
   description: z.string().nullish(),
+  role: z.string().nullish(),
+  model: z.string().nullish(),
+  workspaceMode: z.enum(['inherit', 'branch', 'share', 'worktree']).nullish().catch(undefined),
+  observability: z.enum(['streamed', 'envelope']).optional().catch(undefined),
+  async: z.boolean().optional().catch(undefined),
+  prompt: z
+    .string()
+    .max(64 * 1024)
+    .nullish()
+    .catch(undefined),
+  result: z
+    .string()
+    .max(64 * 1024)
+    .nullish()
+    .catch(undefined),
+  error: z
+    .string()
+    .max(64 * 1024)
+    .nullish()
+    .catch(undefined),
+  continuationOf: z.string().max(512).nullish().catch(undefined),
   /** Sent by the Codex wire only; never copied as a public parent or member ID. */
   team: z
     .object({
@@ -61,6 +82,16 @@ export interface Child {
   parent?: Child
   /** Its row; absent past the limits on rows and depth, where only its requests reach the person. */
   messageId?: string
+  /** Parent `toolCallId` when a delegation tool on the parent session created or matched this child. */
+  parentCallId?: string
+  /** Suffix expected on the child's session ID (`${acpSessionId}${expectedChildSuffix}`), e.g. `/subagent/${toolCallId}`. */
+  expectedChildSuffix?: string
+  /** Native child conversation/session ID (e.g. Antigravity UUID), when learned from tool output or local store. */
+  nativeSessionId?: string
+  /** Spawned to keep working in the background after the parent's `session/prompt` returns `end_turn`. */
+  async?: boolean
+  /** Reactive wakeup wave in which this child was spawned or resumed (`0` for the initial prompt). */
+  spawnWave?: number
   /** Its name, for its requests when it has no row. */
   title: string
   /** What it last reported when it has no row; a row keeps its own. */
@@ -128,6 +159,76 @@ export function subagentTitle(title: string | null | undefined, redact: (text: s
   return label(title, redact) ?? '子 Agent'
 }
 
+function applySubagentFields(subagent: Subagent, update: SubagentUpdate, redact: (text: string) => string): void {
+  if (update.role !== undefined) {
+    const role = label(update.role, redact, 80)
+    if (role) subagent.role = role
+    else delete subagent.role
+  }
+  if (update.model !== undefined) {
+    const model = label(update.model, redact, 120)
+    if (model) subagent.model = model
+    else delete subagent.model
+  }
+  if (update.workspaceMode !== undefined) {
+    if (update.workspaceMode) subagent.workspaceMode = update.workspaceMode
+    else delete subagent.workspaceMode
+  }
+  if (update.observability !== undefined) {
+    // Once real child steps have streamed, an envelope patch never downgrades observability back to `envelope`.
+    if (update.observability === 'streamed' || subagent.observability !== 'streamed') subagent.observability = update.observability
+  }
+  if (update.async !== undefined) {
+    if (update.async) subagent.async = true
+    else delete subagent.async
+  }
+  if (update.prompt !== undefined) {
+    const prompt = block(update.prompt, redact, 16_000)
+    if (prompt) subagent.prompt = prompt
+    else delete subagent.prompt
+  }
+  if (update.result !== undefined) {
+    const result = block(update.result, redact, 16_000)
+    if (result) subagent.result = result
+    else delete subagent.result
+  }
+  if (update.error !== undefined) {
+    const error = block(update.error, redact, 2_000)
+    if (error) subagent.error = error
+    else delete subagent.error
+  } else if (subagent.status === 'failed' && !subagent.error && update.state?.error != null) {
+    const rawError =
+      typeof update.state.error === 'string'
+        ? update.state.error
+        : typeof update.state.error === 'object' && typeof (update.state.error as { message?: unknown }).message === 'string'
+          ? (update.state.error as { message: string }).message
+          : undefined
+    const error = rawError && rawError !== 'failed' ? block(rawError, redact, 2_000) : undefined
+    if (error) subagent.error = error
+  }
+  if (update.continuationOf !== undefined) {
+    const continuation = label(update.continuationOf, redact, 200)
+    if (continuation) subagent.continuationOf = continuation
+    else delete subagent.continuationOf
+  }
+}
+
+function syncSubagentStats(subagent: Subagent, at?: string, toolCount?: number): void {
+  if (!at && toolCount === undefined && !subagent.stats) return
+  const current = subagent.stats ?? { toolCount: 0 }
+  const prevCount = current.toolCount ?? 0
+  const nextCount = toolCount !== undefined ? Math.max(prevCount, toolCount) : prevCount
+  const startedAt = current.startedAt ?? at
+  const terminal = subagent.status === 'done' || subagent.status === 'failed' || subagent.status === 'cancelled'
+  subagent.stats = {
+    toolCount: nextCount,
+    ...(startedAt ? { startedAt } : {}),
+    ...(terminal ? { completedAt: current.completedAt ?? at } : current.completedAt ? { completedAt: current.completedAt } : {}),
+    ...(current.usage ? { usage: current.usage } : {}),
+  }
+  if (!terminal && subagent.status === 'running') delete subagent.stats.completedAt
+}
+
 /** The row for a subagent, newly announced or (`known`) followed so far without one. */
 export function subagentRow(
   id: string,
@@ -139,17 +240,20 @@ export function subagentRow(
   const status = update.state ? (reportedStatus(update.state) ?? known?.status) : update.state === null ? undefined : known?.status
   const subagent: Subagent = {
     title: update.title === undefined && known ? known.title : subagentTitle(update.title, redact),
+    observability: update.observability ?? 'streamed',
     steps: [],
   }
   const description = label(update.description, redact, 500)
   if (description) subagent.description = description
   if (status) subagent.status = status
+  applySubagentFields(subagent, update, redact)
+  syncSubagentStats(subagent, at)
   const state = rowState(status)
   return { id, role: 'tool', text: '', toolName: 'subagent', createdAt: at, ...(state ? { state } : {}), subagent }
 }
 
 /** Applies a later `subagent_update` to its row. */
-export function patchSubagent(row: Message, update: SubagentUpdate, redact: (text: string) => string): void {
+export function patchSubagent(row: Message, update: SubagentUpdate, redact: (text: string) => string, at?: string): void {
   const subagent = row.subagent!
   if (update.title !== undefined) subagent.title = subagentTitle(update.title, redact)
   if (update.description !== undefined) {
@@ -162,6 +266,8 @@ export function patchSubagent(row: Message, update: SubagentUpdate, redact: (tex
     const status = reportedStatus(update.state)
     if (status) subagent.status = status
   }
+  applySubagentFields(subagent, update, redact)
+  syncSubagentStats(subagent, at)
   const state = rowState(subagent.status)
   if (state) row.state = state
   else delete row.state
@@ -241,6 +347,10 @@ function childTool(child: Child, row: Message, fields: ToolFields, at: string): 
     child.tools.set(fields.toolCallId, state)
   }
   mergeTool(state, fields, at)
+  if (row.subagent) {
+    row.subagent.observability = 'streamed'
+    syncSubagentStats(row.subagent, at, child.tools.size)
+  }
   upsertStep(row, toolMessage(state))
   return state
 }
@@ -263,5 +373,10 @@ function room(row: Message): boolean {
 
 function label(value: string | null | undefined, redact: (text: string) => string, limit = 120): string | undefined {
   const text = value?.replace(/\s+/gu, ' ').trim()
+  return text ? clip(redact(text), limit) : undefined
+}
+
+function block(value: string | null | undefined, redact: (text: string) => string, limit: number): string | undefined {
+  const text = value?.trim()
   return text ? clip(redact(text), limit) : undefined
 }

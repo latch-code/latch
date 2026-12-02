@@ -6,10 +6,12 @@ import type {
   ModelCapabilities,
   ModelWire,
   SessionConfigOption,
+  Subagent,
+  SubagentWorkspaceMode,
 } from '@latch-code/protocol'
 import type { ModelRoute } from '@latch-code/sdk'
 import type { QuotaReport } from '../quota.ts'
-import type { TurnTokens } from '../protocol.ts'
+import type { ToolFields, TurnTokens } from '../protocol.ts'
 import type { ReleaseLookup } from '../update-command.ts'
 import type { WireKind } from '../wires/index.ts'
 
@@ -121,6 +123,41 @@ export interface ProjectedChild {
   parentSessionId: string
   title?: string
 }
+
+/**
+ * A parent session's own tool call that starts, messages or stops a subagent (`HarnessProfile.readSubagentCall`), so the
+ * call becomes or updates a `Subagent` row instead of a generic tool card.
+ */
+export type SubagentCallAction =
+  | {
+      readonly kind: 'spawn'
+      readonly childSessionId?: string
+      readonly childSessionSuffix?: string
+      readonly title?: string
+      readonly role?: string
+      readonly model?: string
+      readonly workspaceMode?: SubagentWorkspaceMode
+      readonly description?: string
+      readonly prompt?: string
+      readonly async?: boolean
+      readonly continuationOf?: string
+      readonly result?: string
+      readonly error?: string
+      readonly status?: Subagent['status']
+    }
+  | {
+      readonly kind: 'message'
+      readonly targetId: string
+      readonly prompt: string
+      readonly settled: boolean
+      readonly failed: boolean
+    }
+  | {
+      readonly kind: 'manage'
+      readonly action: 'kill' | 'kill_all'
+      readonly targetIds?: readonly string[]
+      readonly settled: boolean
+    }
 
 export type LoginStatus = 'authenticated' | 'unauthenticated' | 'unknown'
 
@@ -569,6 +606,18 @@ export interface HarnessProfile {
    * no state of its subagents otherwise. Undefined: it says no such thing, or the subagent goes on.
    */
   readChildEnd?(update: SessionUpdate): { sessionId: string; outcome: 'done' | 'failed' } | undefined
+  /**
+   * Recognizes a parent session's own subagent delegation, follow-up message or termination call (`tool_call` /
+   * `tool_call_update`), coalescing it with `subagent_update` or `readProjectedChild` when child events also stream.
+   * Changes nothing at launch, so `version` stays.
+   */
+  readSubagentCall?(fields: ToolFields, rawUpdate: SessionUpdate): SubagentCallAction | undefined
+  /**
+   * Its background subagents (`invoke_subagent`) run asynchronously after `session/prompt` answers `end_turn` and
+   * automatically resume the parent session via unsolicited `session/update` chunks when they finish (Antigravity).
+   * Changes nothing at launch, so `version` stays.
+   */
+  readonly reactiveSubagentWakeup?: true
   readonly extensions?: HarnessExtensions
   /**
    * Its own commands that change its permission mode without reporting the change over ACP (Grok's

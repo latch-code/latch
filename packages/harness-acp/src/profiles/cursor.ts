@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { HarnessProfile, SessionUpdate } from './types.ts'
+import { readStandardSubagentCall } from './subagent-calls.ts'
 
 /** `acp-sessions/<id>/meta.json` (schema 1): the folder the session was started in. */
 const cursorSessionMeta = z.object({ schemaVersion: z.literal(1), cwd: z.string().min(1).max(4096) })
@@ -130,6 +131,7 @@ export const cursorProfile: HarnessProfile = {
       : undefined,
   // Project rules, CLI permissions and MCP servers.
   projectConfigPaths: ['.cursor', '.cursorrules'],
+  readSubagentCall: fields => readStandardSubagentCall(fields),
   extensions: {
     requests: {
       // A plan Cursor wants approved before it builds: the person accepts or not, like any other ask in the session.

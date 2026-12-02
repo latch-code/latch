@@ -842,9 +842,41 @@
   white-space: nowrap;
 }
 .subagent-name {
+  min-width: 0;
+  overflow: hidden;
   color: var(--ink);
   font-weight: 500;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+.subagent-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+  overflow: hidden;
+}
+.subagent-badge {
+  flex-shrink: 0;
+}
+.subagent-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  flex-shrink: 0;
+}
+.subagent-facts {
+  color: var(--muted);
+  font-size: var(--fs-fact);
+  line-height: var(--lh-fact);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .subagent-badge,
+  .subagent-facts {
+    display: none;
+  }
 }
 .subagent-toggle > .process-chevron {
   justify-self: end;
@@ -917,6 +949,100 @@
 }
 .subagent-text {
   color: var(--ink-2);
+}
+.subagent-section-label {
+  display: block;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+}
+.subagent-brief {
+  min-width: 0;
+  padding-block: var(--sp-2);
+}
+.subagent-brief-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding-block: var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  cursor: pointer;
+}
+.subagent-brief-head > .subagent-section-label {
+  display: inline;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.subagent-brief-meta {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.subagent-brief-body {
+  margin: var(--sp-4) 0;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.subagent-followup {
+  display: grid;
+  gap: var(--sp-2);
+  padding-block: var(--sp-4);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.subagent-followup > p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.subagent-result {
+  display: grid;
+  gap: var(--sp-4);
+  margin-block-start: var(--sp-4);
+  padding-block-start: var(--sp-6);
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.subagent-error {
+  display: grid;
+  gap: var(--sp-2);
+  margin-block-start: var(--sp-4);
+  padding: var(--sp-6) var(--sp-8);
+  border-radius: var(--r-6);
+  border-inline-start: 2px solid var(--red);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.subagent-error > p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.subagent-error > .subagent-section-label {
+  color: var(--red);
+}
+.subagent-foot {
+  display: flex;
+  align-items: center;
+  padding-block-start: var(--sp-2);
+}
+.subagent-nested-link {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) max-content max-content;
+  align-items: center;
+  column-gap: var(--sp-8);
+  width: 100%;
+  min-height: 30px;
 }
 
 /* A settled turn's reads, as one row that opens to the rows they were, on a rail of their own. */

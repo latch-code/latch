@@ -77,7 +77,9 @@ type TeamWorkState = { state: 'running' | 'idle' | 'unknown'; stopReason?: 'end_
 
 export interface CodexMemberUpdate {
   title?: string
+  role?: string
   description?: string
+  prompt?: string
   parentTurnId?: string
   childTurnId?: string
   result?: string
@@ -90,6 +92,7 @@ interface Member {
   parentId: string
   parentTurnId?: string
   title?: string
+  role?: string
   childTurnId?: string
   terminal?: TeamWorkState
   active?: true
@@ -150,15 +153,17 @@ export class CodexTeam {
     const member = this.accept(thread.id, thread.parentThreadId)
     if (!member) return false
     const title = thread.agentNickname ?? thread.agentRole ?? undefined
-    if (title && title !== member.title) {
-      member.title = title
-      if (member.parentTurnId || member.childTurnId)
-        this.publish(thread.id, {
-          title,
-          ...(member.parentTurnId ? { parentTurnId: member.parentTurnId } : {}),
-          ...(member.childTurnId ? { childTurnId: member.childTurnId } : {}),
-        })
-    }
+    const role = thread.agentRole && thread.agentRole !== title ? thread.agentRole : undefined
+    const changed = (title && title !== member.title) || (role && role !== member.role)
+    if (title) member.title = title
+    if (role) member.role = role
+    if (changed && (member.parentTurnId || member.childTurnId))
+      this.publish(thread.id, {
+        ...(member.title ? { title: member.title } : {}),
+        ...(member.role ? { role: member.role } : {}),
+        ...(member.parentTurnId ? { parentTurnId: member.parentTurnId } : {}),
+        ...(member.childTurnId ? { childTurnId: member.childTurnId } : {}),
+      })
     return true
   }
 
@@ -279,7 +284,8 @@ export class CodexTeam {
       parentTurnId: turnId,
       ...(member.childTurnId ? { childTurnId: member.childTurnId } : {}),
       ...(member.title ? { title: member.title } : {}),
-      ...(description ? { description } : {}),
+      ...(member.role ? { role: member.role } : {}),
+      ...(description ? { description, prompt: description } : {}),
       ...(member.result ? { result: member.result } : {}),
       ...(member.failure ? { failure: member.failure } : {}),
       state: member.terminal ?? { state: 'running' },

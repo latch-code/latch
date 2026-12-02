@@ -1,3 +1,4 @@
+import { readGooseSubagentCall } from './subagent-calls.ts'
 import type { HarnessProfile } from './types.ts'
 
 /** goose's key for an extension name (1.57.0 `config/extensions.rs`, `name_to_key`). */
@@ -135,4 +136,5 @@ export const gooseProfile: HarnessProfile = {
   // Its prompt answer's `usage` is the session's last model call (1.57.0 `acp/server.rs`, `session.usage`): the context
   // then, not this turn's tokens nor a running total. The Host reads the turn's calls from goose's own ledger instead.
   usageScope: 'none',
+  readSubagentCall: fields => readGooseSubagentCall(fields),
 }

@@ -1984,8 +1984,19 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   type ContextRow = { sessionId: string; kind: 'turn' | 'tool' | 'subagent'; messageId: string; resultId: string | undefined }
   const [contextRow, setContextRow] = useState<ContextRow | null>(null)
+  const [inspectedSubagent, setInspectedSubagent] = useState<{ sessionId: string; id: string } | null>(null)
   const canViewContext = access.scopes.has('view')
   if (contextRow && (!canViewContext || contextRow.sessionId !== selectedId)) setContextRow(null)
+  if (inspectedSubagent && (!canViewContext || inspectedSubagent.sessionId !== selectedId)) setInspectedSubagent(null)
+  const inspectSubagent = useStableCallback((subagentId: string | null) => {
+    if (!subagentId) {
+      setInspectedSubagent(null)
+      return
+    }
+    if (!canViewContext || selectedId === null || !panelAvailable('overview')) return
+    setInspectedSubagent({ sessionId: selectedId, id: subagentId })
+    showSurface({ kind: 'overview' })
+  })
   const readContextRow = useStableCallback((sessionId: string, kind: ContextRow['kind'], messageId: string) => {
     if (!canViewContext || current?.summary.id !== sessionId) return undefined
     if (kind === 'subagent') {
@@ -2761,6 +2772,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     workbenchKeys,
     resizeInspector,
     revealContextRow,
+    inspectedSubagentId: inspectedSubagent?.sessionId === selectedId ? inspectedSubagent.id : null,
+    inspectSubagent,
     contextToolMessageId: activeContextRow?.kind === 'tool' ? activeContextRow.messageId : undefined,
     itemReturn,
     returnToWorkItem,

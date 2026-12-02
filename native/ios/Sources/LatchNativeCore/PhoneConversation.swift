@@ -542,6 +542,9 @@ public enum PhoneConversation {
             return PhoneRunStatus(tone: .passive, text: minutes(hostNow.timeIntervalSince(last)) + "没有新输出", clock: nil)
         }
         let elapsed = PhoneSessions.runElapsed(started: detail["runStartedAt"], waited: detail["runWaitMs"], waiting: detail["runWaitingSince"], hostNow: hostNow)
+        if let awaiting = live["awaitingSubagents"].integer, awaiting > 0 {
+            return PhoneRunStatus(tone: .plain, text: "等待 \(awaiting) 个子 Agent 返回结果…", clock: elapsed.map { PhoneTime.runClock(seconds: $0) })
+        }
         let running = detail["messages"].array.last { $0["role"].string == "tool" && $0["state"].string == "running" && $0["subagent"] == .null }
         let command = running.flatMap { toolKind($0) == "execute" ? toolLabel($0).object : nil } ?? (live["activity"].string == "command" ? live["commandName"].string : nil)
         return PhoneRunStatus(tone: .plain, text: command.map { "命令运行中 · " + $0 } ?? "运行中", clock: elapsed.map { PhoneTime.runClock(seconds: $0) })

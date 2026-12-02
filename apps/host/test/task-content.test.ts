@@ -189,4 +189,39 @@ describe('restricted tool presentation', () => {
     expect(shown[2]!.tool!.output).not.toContain('TOOL_OUTCOME_UNKNOWN')
     expect(JSON.stringify(shown)).not.toContain(secret)
   })
+
+  it('retains enriched subagent brief, role, stats and result under work scope while stripping nested file diffs', () => {
+    const child: Message = {
+      id: 'subagent:worker-1',
+      role: 'tool',
+      state: 'completed',
+      text: 'Subagent',
+      subagent: {
+        title: 'Output 123 Worker',
+        role: 'research',
+        model: 'Gemini 4 Carbon',
+        workspaceMode: 'branch',
+        observability: 'streamed',
+        async: true,
+        prompt: 'Inspect notes.txt and reply 123',
+        result: '123',
+        status: 'done',
+        stats: { toolCount: 1, usage: { inputTokens: 80, outputTokens: 12 } },
+        steps: [edit()],
+      },
+    }
+    const projected = workTaskContent(source([child])).messages[0]!
+    expect(projected.subagent).toMatchObject({
+      title: 'Output 123 Worker',
+      role: 'research',
+      model: 'Gemini 4 Carbon',
+      workspaceMode: 'branch',
+      observability: 'streamed',
+      prompt: 'Inspect notes.txt and reply 123',
+      result: '123',
+      stats: { toolCount: 1, usage: { inputTokens: 80, outputTokens: 12 } },
+    })
+    expect(projected.subagent!.steps[0]!.tool!.diffs).toBeUndefined()
+    expect(JSON.stringify(projected)).not.toContain(secret)
+  })
 })

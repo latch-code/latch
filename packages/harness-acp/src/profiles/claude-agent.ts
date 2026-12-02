@@ -3,6 +3,7 @@ import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../quota.ts
 import type { ModelRoute } from '@latch-code/sdk'
 import type { GatewayPlace, HarnessProfile, LoginCheck, SessionUpdate, ToolDenial } from './types.ts'
 import { routeContextTokens } from './route-window.ts'
+import { readClaudeSubagentCall } from './subagent-calls.ts'
 
 const DAY_MS = 24 * 60 * 60_000
 
@@ -197,6 +198,7 @@ const CLAUDE_SHARED = {
   // Worktrees Claude creates for its own subagents.
   projectConfigManaged: { skip: ['.claude/worktrees'] },
   readDenial: readClaudeDenial,
+  readSubagentCall: readClaudeSubagentCall,
   // ExitPlanMode: asked with the `exit-plan-*` options and the plan in the call's input. Leaving the plan to ask before
   // each edit; the other exits widen the mode or swap the context, so they are never offered.
   planAnswers: ['exit-plan-default'],

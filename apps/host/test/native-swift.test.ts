@@ -6364,6 +6364,38 @@ S4 -->|是\n继续| End["保留\\n"]`
         { message: { id: 's5', role: 'tool', subagent: { title: 'Plain', stoppable: true, steps: [] } }, canStop: false },
         { message: { id: 's6', role: 'tool', toolName: 'shell' } },
       ],
+      enrichedSubagents: [
+        {
+          message: {
+            id: 'e1',
+            role: 'tool',
+            subagent: {
+              title: 'Output 123 Worker',
+              role: 'research',
+              workspaceMode: 'branch',
+              observability: 'transcript',
+              result: '123',
+              status: 'done',
+              stats: { toolCount: 3 },
+              steps: [],
+            },
+          },
+          canStop: true,
+        },
+        {
+          message: {
+            id: 'e2',
+            role: 'tool',
+            subagent: {
+              title: 'Background Worker',
+              observability: 'envelope',
+              status: 'running',
+              steps: [],
+            },
+          },
+          canStop: false,
+        },
+      ],
       detail: {
         messages: [
           { id: 'm1', role: 'user', text: '[Latch] 撤销了上一轮的改动\n\n先读一下' },
@@ -6751,6 +6783,28 @@ S4 -->|是\n继续| End["保留\\n"]`
       { id: 's4', title: 'Docs', status: '已完成', canStop: false, stopping: false, waiting: false, steps: 0 },
       { id: 's5', title: 'Plain', status: null, canStop: false, stopping: false, waiting: false, steps: 0 },
       null,
+    ])
+    expect(result.enrichedSubagents).toEqual([
+      {
+        id: 'e1',
+        title: 'Output 123 Worker',
+        role: 'research',
+        workspace: '独立分支',
+        ticker: '123',
+        stepCount: 3,
+        result: '123',
+        status: '已完成',
+      },
+      {
+        id: 'e2',
+        title: 'Background Worker',
+        role: null,
+        workspace: null,
+        ticker: '后台运行中',
+        stepCount: 0,
+        result: null,
+        status: '运行中',
+      },
     ])
     expect(result.turnActions).toEqual([
       { copy: '读完了', retry: null, warning: null, fork: 'm3' },

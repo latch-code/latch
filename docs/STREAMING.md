@@ -548,7 +548,8 @@ Harness 的进程级换档在空闲时结束旧进程并恢复同一外部会话
 
 ### 子 Agent
 
-- Harness 启动的子 Agent 是会话记录里的一行工具消息，带 `Message.subagent`（名字、说明、状态、步骤）。它的状态只来自它自己的报告；所在的一轮结束时仍未报告停止的记为 `unknown`。
+- Harness 启动的子 Agent 是会话记录里的一行工具消息，带 `Message.subagent`（名字、角色、模型、工作区模式、委托指令、可观测性 `streamed` / `envelope`、状态、步骤、结论与统计 `stats`）。父轮的委派、追问与终止调用并入对应的 `Message.subagent` 行，不重复生成普通工具行。它的状态只来自它自己的报告或已核实的本地子会话日志；所在的一轮结束或取消时仍未确认结算的记为 `unknown`。
+- 后台异步子 Agent 仍在运行、父轮先行挂起等待唤醒时，会话保持 `running`，已验证快照的 `RunLive.awaitingSubagents` 标出等待中的后台子 Agent 数量（未验证列表省略该字段）。`work` 范围设备同样递归省略子 Agent 步骤中的文件差异正文。
 - 它请求的审批在会话的 `approvals` 里，`Approval.subagent` 是它的名字，`Approval.subagentId` 指向已记录的成员行（含嵌套成员），没有 `toolCallId`。一轮结束后才到或仍在等的这类审批让会话处于 `waiting-approval`，详情里没有 `activity`；答复后会话回到这一轮结束时的状态。
 - 能单独停止的子 Agent 带 `Subagent.stoppable`；停止之后带 `stopping`，直到它报告结果或这一轮结束，页面在此之前不说已停止。
 

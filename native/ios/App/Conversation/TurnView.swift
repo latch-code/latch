@@ -63,7 +63,19 @@ struct TurnView: View, Equatable {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case let .work(_, items):
-                    if !folds || unfolded { VStack(alignment: .leading, spacing: 8) { ForEach(Array(items.enumerated()), id: \.offset) { _, item in WorkRow(item: item, frozen: frozen, person: helper != nil, open: open) } } }
+                    if !folds || unfolded {
+                        let gathered = PhoneSubagents.gather(items)
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(gathered.enumerated()), id: \.offset) { _, entry in
+                                switch entry {
+                                case let .group(messages):
+                                    SubagentGroupView(messages: messages, frozen: frozen)
+                                case let .work(item):
+                                    WorkRow(item: item, frozen: frozen, person: helper != nil, open: open)
+                                }
+                            }
+                        }
+                    }
                 case let .prose(message):
                     VStack(alignment: .leading, spacing: 10) {
                         if !(message["text"].string ?? "").isEmpty { ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)

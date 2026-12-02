@@ -701,6 +701,7 @@ export function SessionComposer({
         canRetry={shell.canRetryApproval}
         onCheck={shell.checkApproval}
         rejectWithNote={noteComposer?.rejectWithNote}
+        onInspectSubagent={shell.inspectSubagent}
         {...(run ? { onStop: run.onCancel } : {})}
       />
     ),
