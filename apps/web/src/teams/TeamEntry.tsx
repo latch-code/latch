@@ -1,13 +1,14 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   canPropose,
+  type CustomAgentSummary,
   type HostCatalog,
   type PromptTemplate,
   type SessionCommand,
   type SessionSkill,
   type TaskSummary,
 } from '@latch-code/protocol'
-import { Button, InlineNotice, Popover, SegmentedControl, Tooltip, useLayerClose } from '@latch-code/ui'
+import { Button, InlineNotice, Popover, SegmentedControl, Tooltip, useLayerClose, useLayerOpen } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -15,18 +16,30 @@ import type { PermissionView } from '../composer/permission.ts'
 import { findHarness, harnessName, readChoice } from '../composerChoice.ts'
 import { useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
+import { AutoTeamEdits } from './AutoTeamEdits.tsx'
 import { TEAM_COPY } from './copy.ts'
 import { autoPickHarnesses, memberChoice, memberStart, withPick } from './memberModel.ts'
-import { acceptanceTooLong, nextHarness, tasksOf, type TeamSplitWay } from './model.ts'
+import {
+  acceptanceTooLong,
+  autoTeamTooLong,
+  canHostAutoTeam,
+  nextHarness,
+  supportsAutoTeam,
+  supportsAutoTeamEdits,
+  tasksOf,
+  type TeamSplitWay,
+} from './model.ts'
 import { draftKey, useTeamAcceptanceDraft, useTeamDraft, useTeamSplitWay, useTeamStart } from './start.ts'
 import { AcceptanceField, makeTeamRow, TeamMemberList } from './TeamMemberList.tsx'
+import { TeamSpecialists } from './TeamSpecialists.tsx'
 
 /** State of the open session's input for 「带队起草」 (an execution-side drafting turn; nothing is put into the input). */
 interface TeamPrepare {
   draft: string
   hasAttachments?: boolean | undefined
+  hasFileRefs?: boolean | undefined
   open: boolean
-  sendSplit: (acceptance?: string) => Promise<boolean>
+  sendSplit: (acceptance?: string, autoTeam?: { autoTeam: true; autoTeamAgents?: string[]; autoTeamEdits?: true }) => Promise<boolean>
 }
 
 export interface TeamEntryProps {
@@ -43,6 +56,7 @@ export interface TeamEntryProps {
   templates?: readonly PromptTemplate[] | undefined
   refresh: () => Promise<void>
   prepare: TeamPrepare
+  specialists?: readonly CustomAgentSummary[] | undefined
   onManageModels?: (() => void) | undefined
   computer?: string | undefined
 }
@@ -61,6 +75,7 @@ function TeamPanel({
   templates,
   refresh,
   prepare,
+  specialists = [],
   onManageModels,
   computer,
 }: TeamEntryProps) {
@@ -74,8 +89,20 @@ function TeamPanel({
   const [acceptance, setAcceptance] = useTeamAcceptanceDraft(key)
   const leadHarness = findHarness(catalog, summary.harnessId)
   const splitSupported = !leadHarness || canPropose(leadHarness)
-  const [pickedWay, setWay] = useTeamSplitWay(key, 'manual')
-  const splitWay: TeamSplitWay = splitSupported ? pickedWay : 'manual'
+  const [pickedWay, setWay, discardAuto] = useTeamSplitWay(key, 'manual')
+  const [pickedSpecialists, setPickedSpecialists] = useState<string[]>([])
+  const [edits, setEdits] = useState(false)
+  const layerOpen = useLayerOpen()
+  useEffect(() => {
+    if (layerOpen !== false) return
+    discardAuto()
+    setPickedSpecialists(previous => (previous.length ? [] : previous))
+    setEdits(false)
+  }, [layerOpen, discardAuto])
+  const autoOffered = supportsAutoTeam(catalog, leadHarness) && summary.mode !== 'chat'
+  const splitWay: TeamSplitWay = splitSupported && (pickedWay !== 'auto' || autoOffered) ? pickedWay : 'manual'
+  const autoTeam = splitWay === 'auto'
+  const editsOffered = supportsAutoTeamEdits(catalog, access.scopes)
 
   const { status, start, forget } = useTeamStart(key, summary.id, refresh)
   const remembered = useMemo(() => readChoice(deviceId), [deviceId])
@@ -109,11 +136,21 @@ function TeamPanel({
   }
 
   const deliverSplit = async () => {
-    if (splitting || !prepare.open || slash || emptyComposer || acceptOver || !splitSupported) return
+    if (splitting || !prepare.open || splitBlockReason !== undefined) return
     setSplitting(true)
     let sent = false
     try {
-      sent = await prepare.sendSplit(acceptance.trim() || undefined)
+      const selected = pickedSpecialists.filter(id => specialists.some(agent => agent.id === id))
+      sent = await prepare.sendSplit(
+        acceptance.trim() || undefined,
+        autoTeam
+          ? {
+              autoTeam: true,
+              ...(selected.length ? { autoTeamAgents: selected } : {}),
+              ...(editsOffered && edits ? { autoTeamEdits: true } : {}),
+            }
+          : undefined,
+      )
     } finally {
       setSplitting(false)
     }
@@ -123,8 +160,8 @@ function TeamPanel({
   }
 
   const submit = () => {
-    if (splitWay === 'agent') void deliverSplit()
-    else void go()
+    if (splitWay === 'manual') void go()
+    else void deliverSplit()
   }
 
   const completionScope = useMemo(
@@ -144,13 +181,19 @@ function TeamPanel({
   const splitBlockReason =
     !splitSupported && leadHarness
       ? TEAM_COPY.cannotPropose(harnessName(leadHarness))
-      : slash
-        ? TEAM_COPY.slashInInput
-        : emptyComposer
-          ? TEAM_COPY.writeInComposerFirst
-          : acceptOver
-            ? TEAM_COPY.acceptanceTooLong
-            : undefined
+      : autoTeam && !canHostAutoTeam(catalog, summary.workspaceId)
+        ? TEAM_COPY.autoTeamProject
+        : autoTeam && (prepare.hasAttachments || prepare.hasFileRefs)
+          ? TEAM_COPY.autoTeamTextOnly
+          : slash
+            ? TEAM_COPY.slashInInput
+            : emptyComposer || (autoTeam && !prepare.draft.trim())
+              ? TEAM_COPY.writeInComposerFirst
+              : autoTeam && autoTeamTooLong(prepare.draft)
+                ? TEAM_COPY.tooLong
+                : acceptOver
+                  ? TEAM_COPY.acceptanceTooLong
+                  : undefined
 
   return (
     <form
@@ -188,9 +231,11 @@ function TeamPanel({
               options={[
                 { value: 'agent', label: TEAM_COPY.letLeadSplit, disabled: !splitSupported },
                 { value: 'manual', label: TEAM_COPY.manualSplit },
+                ...(autoOffered ? [{ value: 'auto' as const, label: TEAM_COPY.autoSplit }] : []),
               ]}
               onValueChange={next => {
                 if (next === 'agent' && !splitSupported) return
+                if (next !== 'auto') setEdits(false)
                 setWay(next)
               }}
             />
@@ -198,7 +243,12 @@ function TeamPanel({
         </Tooltip>
       </header>
 
+      {autoTeam && <p className="team-consent">{TEAM_COPY.autoTeamConsent}</p>}
       <AcceptanceField value={acceptance} onChange={setAcceptance} disabled={locked} completion={completionScope} onSubmitKey={submit} />
+
+      {autoTeam && editsOffered && <AutoTeamEdits checked={edits} locked={locked || !prepare.open} onChange={setEdits} />}
+
+      {autoTeam && <TeamSpecialists agents={specialists} picked={pickedSpecialists} locked={locked} onChange={setPickedSpecialists} />}
 
       {splitWay === 'manual' && (
         <TeamMemberList
@@ -245,7 +295,7 @@ function TeamPanel({
             {emptyComposer ? TEAM_COPY.writeInComposerFirst : <VisibleText text={prepare.draft.trim()} />}
           </span>
         )}
-        {splitWay === 'agent' ? (
+        {splitWay !== 'manual' ? (
           <Tooltip content={splitBlockReason} describe={splitBlockReason !== undefined}>
             <span>
               <Button
@@ -254,7 +304,7 @@ function TeamPanel({
                 type="submit"
                 disabled={!prepare.open || splitBlockReason !== undefined || locked}
                 loading={splitting}>
-                {TEAM_COPY.sendSplit}
+                {autoTeam ? TEAM_COPY.sendAutoTeam : TEAM_COPY.sendSplit}
               </Button>
             </span>
           </Tooltip>

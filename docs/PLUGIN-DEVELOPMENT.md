@@ -751,9 +751,9 @@ Driver 上的其他声明：
 | `modelGateway` | 给声明了 `models.wires` 的 Driver：按进程 `open` 一个凭据，进程结束时 `close`，`active()` 为假后换进程；一轮发出时与结束时各调用一次 `takeTurn()`，把结果记进 `TurnStats.routed`。凭据不进参数、URL、日志与消息（网关的规则见 [ARCHITECTURE.md](ARCHITECTURE.md#模型网关)） |
 | `turnEnded(turn)` | 每轮结束时调用一次：ACP Driver 只在不走模型路由时调用，带与 `TurnStats.usage` 相同的用量、步数、用时与 Harness 报告的花费差值；内置 Harness 带这一轮的 `providerId` 与各步用量之和，Host 只留插件服务的轮次。Host 只追加到自己登录轮次的记录，不向 Driver 抛错 |
 | `askUser`、`questionSettled` | 给内置以外的 Driver：把 Harness 的提问放进会话行 `tool:<callId>`，回答落进会话后得到 `latch.question-result` 的 JSON；提问结束或 `signal` 中止时拒绝。Driver 把结果写进那一行并落盘后调用 `questionSettled`，回答的设备才拿到回执 |
-| `teamRoster`、`dispatchTeam` | 同样的会话：带队会话的 Agent 在人打开开关时读团队名单、给已有成员派一轮（[规则](ARCHITECTURE.md#团队与交接)）；名单变了 Host 调 `Bridge.teamChanged`。拒绝用英文原因 |
+| `teamRoster`、`dispatchTeam` | 同样的会话：带队会话的 Agent 在人打开开关时读团队名单、给已有成员派一轮（[规则](ARCHITECTURE.md#团队与交接)）。Host 也可为自动组队的首轮结果限定一次验收派活；由 Host 自己复核名单和权限。名单变了 Host 调 `Bridge.teamChanged`。拒绝用英文原因 |
 | `teamMember`、`noteTeam` | 同样的会话：团队成员的 Agent 读团队约定（`team_contract`）、写一条说明（`team_note`）。建会话带 `CreateTaskInput.teamMember` 时第一轮就列出这两个工具；约定变了 Host 调 `Bridge.teamChanged`。拒绝用英文原因 |
-| `proposeWork` | 建会话时 `CreateTaskInput.workProposals` 为真时可用：Agent 为看板提议待办或自己卡上的改动，Host 只建一条待人接受的提议（[ARCHITECTURE.md](ARCHITECTURE.md#agent-的提议)）；只交 `todo` 或 `card`，不交优先级 |
+| `proposeWork` | 建会话时 `CreateTaskInput.workProposals` 为真时可用：Agent 为看板提议待办或自己卡上的改动，只交 `todo` 或 `card`（[规则](ARCHITECTURE.md#agent-的提议)）。Standard 为 `propose_todos` 各条填入同一 `group` 的 `size`，并交原轮次的消息 ID。Host 仅在当前轮次已获人的授权时自动启动合格队伍。`specialist` 只是人本轮选出的 Agent 指令的临时代号 |
 | `proposeMemory`、`proposeSchedule` | 会话的执行上下文带 `proposals` 时可用。Host 只建一条待人确认的提议，从不直接保存或运行；`key` 在会话的通道内唯一，重复只建一条；`external` 拿不准时为真；拒绝的原因不复述内容（外部内容的判断见 [ARCHITECTURE.md](ARCHITECTURE.md#我的-agent-与定时)） |
 | `recallMemory` | 只给内置 Harness；只读，只回该归属已确认的记忆 |
 | `readAttachment`、`attachmentPath`、`saveAttachment` | 取本轮附件的内容；把不原生交的附件存成会话附件目录里的文件并给出路径；保存 Agent 输出的图片。持久化只存引用，不把附件复制到项目目录；Host 仍验证设备、会话、类型与限额 |
@@ -776,7 +776,7 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 | --- | --- |
 | `start` / `close` | 关闭时等待执行、取消与资源清理 |
 | `listTasks` / `detail` | 返回产品 DTO：稳定的消息 ID 与真实状态，不把 Harness 私有类型传给客户端。`detail()` 是可独立渲染的当前状态，不是增量 |
-| `createTask` / `prompt` | 按 `requestId` 持久化去重，并把它原样写入用户消息；不支持的模式报错，不把 chat 当 agent。L3 Driver 的 `createTask` 另收到 `expectedLaunchHash`。带 `title` 时（分叉、换 Harness 继续、定时运行）用它作会话的第一个标题，不从 `prompt` 取：分叉的 `prompt` 以 Host 写的原会话记录开头；`title` 不计入请求的去重。Host 提供的 `personalChatInput` 随用户消息保留，供个人聊天的历史搜索核对来源。`PromptOptions.queuedAt` 保留在实际接纳的用户消息上；`turnGuide` 只在执行侧附加给本轮模型而不写入用户消息；`CreateTaskInput.teamLeadWait`（Driver 声明 `teamLeadWait` 时）只记下首条用户消息并保持空闲等待成员结果；`PromptOptions.keepMode` 在外部内容轮次（团队派活）中保留会话已选定的权限档位 |
+| `createTask` / `prompt` | 按 `requestId` 持久化去重，并把它原样写入用户消息；不支持的模式报错，不把 chat 当 agent。L3 Driver 的 `createTask` 另收到 `expectedLaunchHash`。带 `title` 时（分叉、换 Harness 继续、定时运行）用它作会话的第一个标题，不从 `prompt` 取：分叉的 `prompt` 以 Host 写的原会话记录开头；`title` 不计入请求的去重。Host 提供的 `personalChatInput` 随用户消息保留，供个人聊天的历史搜索核对来源。`PromptOptions.queuedAt` 保留在实际接纳的用户消息上；`turnGuide` 只在执行侧附加给本轮模型而不写入用户消息；`CreateTaskInput.teamLeadWait`（Driver 声明 `teamLeadWait` 时）只记下首条用户消息并保持空闲等待成员结果；`PromptOptions.keepMode` 在外部内容轮次（团队派活）中保留会话已选定的权限档位；`PromptOptions.teamReview` 只由 Host 设置，允许 Standard 在明确授权的验收轮次提供 Host 核验过的带队工具 |
 | `steer?(sessionId, prompt, requestId, options?)` | 运行中能接收文字时报告 `TaskDetail.steer`。在新消息实际交付前复核 `options.authorize`，再用 `options.beforeSteer(runId)` 取得结算回调。消息可能已送达时以 `true` 结算，确定未送达时以 `false` 结算。队列和附件追加采用同一约定，重放回执不重新触发回调。 |
 | `steerWithAttachments?(sessionId, prompt, requestId, attachments, options?)` | 轮次能接收附件时报告 `TaskDetail.steerAttachments: true`。按普通输入交付全部附件，允许正文为空。准备附件后调用 `options?.authorize()`，带 `runId` 时遵守排队追加的轮次与回执约定。用户消息保存附件引用。 |
 | `steerQueued?(sessionId, prompt, requestId, options)` | 只向 `options.runId` 所指的运行追加。实际交付前调用 `options.authorize()` 并核对运行身份，目标已结束时回答 `prompt-required`。确认接收才返回 `injected`，用户消息保留 `requestId`、`steered` 与 `options.queuedAt`。未知结果的重试不得再次投递。只实现 `steer` 的 Driver 仍可接收输入框直接追加的消息。 |
@@ -821,6 +821,12 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 ### 清空上下文
 
 个人聊天的前台续聊或追加交给内置 Harness 时，Host 通过 `PromptOptions.authorizeBuiltinMode` 或 `SteerOptions.authorizeBuiltinMode` 检查设备权限。内置 Harness 用写入新消息时的实际档位调用它，已经接收的同一请求直接读回执。回调仅在 Host 进程内使用。
+
+`CreateTaskInput.teamPlanning` 与 `PromptOptions.teamPlanning` 只由 Host 设置。Standard 只读这次任务的文字和 `turnGuide`，只提供 `propose_todos`。对话已有的历史和外部资料标记留在原处，下一次普通对话仍可使用。
+
+Host 提供的 `teamPlanningRequest` 含设备 ID 与请求摘要，随 Standard 的原请求回执写入同一次提交。`Bridge.teamPlanningReceipt` 只读取这项已存在的记录，供 Host 复核提交来源和判断重试。未指定会话 ID 时查创建回执，指定时只查此会话的消息回执。
+
+`CreateTaskInput.teamFileEdits` 和 `PromptOptions.teamFileEdits` 由 Host 给本轮团队成员。Standard 在开始轮次及执行每次直接编辑前调用 `authorize`，仅对 `permits` 接受的 R1 文件工具跳过逐次审批。文件工具在实际发布改动前调用执行上下文的 `authorizeFileWrite` 再核对权限。授权只在当前轮次有效，成员的会话档位按原设置。手动选「只看不改」「先问你」撤下后续自动轮次的编辑资格。
 
 `PromptOptions.teamRequest: true` 只来自较早从团队面板发给 Codex 的轮次的重试：该选项参与请求去重并随用户消息保存。
 

@@ -154,6 +154,7 @@ const SCENES = [
   'agent-delegated-chat',
   'agent-delegated-open',
   'agent-consent',
+  'agent-auto-team',
   'agent-create',
   'agent-work-computer',
   'agent-waiting',
@@ -640,6 +641,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               )
             } else if (
               scene === 'agent-consent'
+              || scene === 'agent-auto-team'
               || scene === 'account-models'
               || scene === 'account-thinking'
               || scene === 'usage-empty'
@@ -653,12 +655,14 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               await vi.waitFor(
                 async () => {
                   await simctl('io', udid, 'screenshot', frame)
-                  if (scene === 'agent-consent' || account) {
+                  if (scene === 'agent-consent' || scene === 'agent-auto-team' || account) {
                     const words = filteredModels
                       ? ['工作', 'Fast', '刷新模型列表']
                       : scene === 'account-thinking'
                         ? ['工作', 'Fast', '深入思考']
-                        : ['允许主动联系', '允许按自身权限接单']
+                        : scene === 'agent-auto-team'
+                          ? ['允许派出代码任务', '自动组队']
+                          : ['允许主动联系', '允许按自身权限接单']
                     const positions = JSON.parse(
                       (await run(textReader, [frame, '--settled', ...words, ...(filteredModels ? ['Balanced'] : [])])).stdout,
                     ) as Record<string, number[]>

@@ -1,4 +1,4 @@
-import { MODEL_EFFORT, NOT_ACCEPTED_5XX, isFileMention, type FileMention } from '@latch-code/protocol'
+import { MODEL_EFFORT, NOT_ACCEPTED_5XX, TEAM_LIMITS, isFileMention, type FileMention } from '@latch-code/protocol'
 import { ATTACHMENT_FILE_BYTES, isAttachmentRef, type AttachmentRef, type AttachmentUpload } from '@latch-code/protocol'
 import type { ApiFailure, ModelRef, TaskMode, WorktreeStart } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
@@ -453,7 +453,11 @@ export interface PendingSubmission {
   teamRequest?: true
   /** This turn asks the session's agent to propose a team split (`propose_todos`) with an execution-side guide. */
   teamSplit?: true
-  /** Optional acceptance criteria (`验收要求`) paired with `teamSplit`. */
+  /** This request authorizes the lead to form one team from its proposed roster. */
+  autoTeam?: true
+  autoTeamAgents?: string[]
+  autoTeamEdits?: true
+  /** Optional acceptance criteria (`验收要求`) for drafting or starting the team. */
   acceptance?: string
   /** Into the running turn when its harness takes that, queued otherwise. */
   steer?: true
@@ -566,7 +570,34 @@ export function readPending(key: string): PendingSubmission | null {
     if (item.queue !== undefined && item.queue !== true) return null
     if (item.teamRequest !== undefined && (item.teamRequest !== true || typeof item.sessionId !== 'string' || item.steer)) return null
     if (item.teamSplit !== undefined && (item.teamSplit !== true || typeof item.sessionId !== 'string' || item.steer)) return null
-    if (item.acceptance !== undefined && (typeof item.acceptance !== 'string' || item.teamSplit !== true)) return null
+    if (
+      item.autoTeam !== undefined
+      && (item.autoTeam !== true
+        || item.teamSplit
+        || item.teamRequest
+        || item.steer
+        || item.queue
+        || item.attachmentIds
+        || item.fileRefs
+        || item.pluginCreation
+        || item.forkOf
+        || item.editOf
+        || item.itemId)
+    )
+      return null
+    if (
+      item.autoTeamAgents !== undefined
+      && (item.autoTeam !== true
+        || !Array.isArray(item.autoTeamAgents)
+        || item.autoTeamAgents.length === 0
+        || item.autoTeamAgents.length > TEAM_LIMITS.autoMembers
+        || !item.autoTeamAgents.every(id => typeof id === 'string' && id.length > 0)
+        || new Set(item.autoTeamAgents).size !== item.autoTeamAgents.length)
+    )
+      return null
+    if (item.autoTeamEdits !== undefined && (item.autoTeam !== true || item.autoTeamEdits !== true)) return null
+    if (item.acceptance !== undefined && (typeof item.acceptance !== 'string' || (item.teamSplit !== true && item.autoTeam !== true)))
+      return null
     if (item.stay !== undefined && (item.stay !== true || item.sessionId !== undefined)) return null
     if (item.steer !== undefined && item.steer !== true) return null
     if (item.resent !== undefined && (item.resent !== true || typeof item.sessionId !== 'string')) return null
@@ -601,6 +632,7 @@ export function readPending(key: string): PendingSubmission | null {
     )
       return null
     const model = modelRef(item.model)
+    const autoTeamAgents = item.autoTeamAgents as string[] | undefined
     return {
       requestId: item.requestId,
       prompt: item.prompt,
@@ -615,7 +647,9 @@ export function readPending(key: string): PendingSubmission | null {
       ...(item.queue === true ? { queue: true as const } : {}),
       ...(item.teamRequest === true ? { teamRequest: true } : {}),
       ...(item.teamSplit === true ? { teamSplit: true as const } : {}),
-      ...(typeof item.acceptance === 'string' && item.teamSplit === true ? { acceptance: item.acceptance } : {}),
+      ...(item.autoTeam === true ? { autoTeam: true as const, ...(autoTeamAgents ? { autoTeamAgents } : {}) } : {}),
+      ...(item.autoTeamEdits === true ? { autoTeamEdits: true as const } : {}),
+      ...(typeof item.acceptance === 'string' ? { acceptance: item.acceptance } : {}),
       ...(item.stay === true ? { stay: true as const } : {}),
       ...(item.steer === true ? { steer: true as const } : {}),
       ...(item.resent === true ? { resent: true as const } : {}),
@@ -652,6 +686,13 @@ export function writePending(key: string, value: PendingSubmission | null): void
 /** Maps a stored submission to its HTTP request; optional fields are sent only when chosen. */
 export function submissionRequest(submission: PendingSubmission): { path: string; body: Record<string, unknown> } {
   const { requestId, prompt, model } = submission
+  const autoTeam = submission.autoTeam
+    ? {
+        autoTeam: true,
+        ...(submission.autoTeamAgents?.length ? { autoTeamAgents: submission.autoTeamAgents } : {}),
+        ...(submission.autoTeamEdits ? { autoTeamEdits: true } : {}),
+      }
+    : {}
   const attachments = {
     ...(submission.attachmentIds?.length ? { attachmentIds: submission.attachmentIds } : {}),
     ...(submission.fileRefs?.length ? { fileRefs: submission.fileRefs } : {}),
@@ -666,6 +707,7 @@ export function submissionRequest(submission: PendingSubmission): { path: string
         ...(submission.queue ? { queue: true } : {}),
         ...(submission.teamRequest ? { teamRequest: true } : {}),
         ...(submission.teamSplit ? { teamSplit: true } : {}),
+        ...autoTeam,
         ...(submission.acceptance ? { acceptance: submission.acceptance } : {}),
         ...(submission.steer ? { steer: true } : {}),
         ...(submission.freshContext ? { freshContext: true } : {}),
@@ -698,6 +740,8 @@ export function submissionRequest(submission: PendingSubmission): { path: string
       prompt,
       requestId,
       ...(submission.pluginCreation ? { pluginCreation: true } : {}),
+      ...autoTeam,
+      ...(submission.autoTeam && submission.acceptance ? { acceptance: submission.acceptance } : {}),
       mode: submission.mode ?? 'agent',
       ...attachments,
       ...(submission.harnessId ? { harnessId: submission.harnessId } : {}),

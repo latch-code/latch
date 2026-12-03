@@ -4,9 +4,12 @@ import { AppError } from '@latch-code/sdk'
 import { canPropose } from '@latch-code/protocol'
 import { errorText } from '../http-util.ts'
 import {
+  authorizeTeamFileEdits,
   membersAtWork,
   nameOf,
   predecessorHandoff,
+  startedMemberSession,
+  teamFileEditsActor,
   teamMemberBrief,
   teamOpen,
   waitState,
@@ -118,8 +121,17 @@ export function createTeamQueue(env: TeamQueueEnv) {
           if (refusal) member.refusal = refusal
           else delete member.refusal
         } else if (later.has(member.itemId)) member.refusal = WAKE_WAIT
-        else if (wakes.some(wake => wake.itemId === member.itemId)) {
+        else {
+          const wake = wakes.find(wake => wake.itemId === member.itemId)
+          if (!wake) continue
           member.state = 'starting'
+          const previous = member.startRequest
+          if (row.automaticMembers?.includes(member.itemId) && !(previous?.automatic && previous.deviceId === wake.caller.device.id))
+            member.startRequest = {
+              deviceId: wake.caller.device.id,
+              requestId: randomUUID(),
+              automatic: true,
+            }
           claimed.add(member.itemId)
         }
       }
@@ -259,11 +271,16 @@ export function createTeamQueue(env: TeamQueueEnv) {
       if (unconfirmed) throw new AppError(409, 'harness-unconfirmed', unconfirmed)
       const item = items.get(itemId)
       if (!item) throw new AppError(404, 'item-not-found', '找不到这条待办。')
-      // A start whose answer was lost made the session all the same: its 待办 says so.
-      const made = item.sessionIds.at(-1)
+      const made = startedMemberSession(items, team, member)
       if (made) return await running(teamId, itemId, made)
       const projectId = item.projectId ?? 'default'
       const ownTree = (await deps.worktrees(projectId)) && hub.info(member.harnessId)?.modes.includes('agent') === true
+      const automatic = how.by === 'dependency' && team.automaticMembers?.includes(itemId) === true
+      if (automatic) {
+        if (projectId !== team.automaticProjectId || item.model || item.worktree === 'project')
+          return await refuse('项目、模型或工作树设置已变化，这个成员没有自动开始。')
+        if (projectId !== 'default' && !ownTree) return await refuse('项目已不能创建独立工作树，这个成员没有开始。')
+      }
       const leadPrivate = team.private === true || hub.agentPrivate(lead)
       const handed = await sources(team, member, leadPrivate)
       const dirty = handed.find(source => source.uncommitted)
@@ -277,14 +294,19 @@ export function createTeamQueue(env: TeamQueueEnv) {
       const brief = teamMemberBrief(team, index, deps.harnessName, { ownTree, notes: harness !== undefined && canPropose(harness) })
       const handoff = handed.length ? predecessorHandoff(handed, branch ? { branch } : {}) : ''
       const notes = env.notes.pending(store.get(teamId) ?? team, itemId)
+      if (member.specialist && !(leadPrivate && context.devices.get(caller.device.id)?.dataScope === 'all'))
+        throw new AppError(403, 'team-specialist-private', '当前设备无权读取所选助手。')
+      const role = member.specialist ? deps.specialistInstructions(member.specialist) : undefined
       const prompt = (how.by === 'person' ? how.prompt : undefined) ?? member.prompt
+      const callerActor = actorOf(caller)
+      const startRequestId = member.startRequest?.requestId ?? (how.by === 'person' ? how.requestId : randomUUID())
       const started = await itemRoutes.startItem(
         how.by === 'person' ? how.req : undefined,
         how.by === 'person' ? how.res : undefined,
         caller,
         itemId,
         {
-          requestId: how.by === 'person' ? how.requestId : randomUUID(),
+          requestId: startRequestId,
           baseRevision: item.revision,
           workspaceId: projectId,
           harnessId: member.harnessId,
@@ -295,18 +317,22 @@ export function createTeamQueue(env: TeamQueueEnv) {
           ...(member.start?.ownModel ? { ownModel: true as const } : {}),
         },
         {
-          withoutPrivateContext: !leadPrivate,
+          withoutPrivateContext: automatic || !leadPrivate,
+          ...(automatic ? { withoutDeviceGrant: true as const } : {}),
           ...(leadPrivate ? { privateFrom: `team:${lead}` } : {}),
           // The conclusions and notes are other agents' words: its context holds outside content from its first turn.
-          outsideStart: hub.outsideStartOf(lead) || handed.some(source => source.result !== undefined) || notes !== undefined,
-          turnGuide: [brief, handoff, notes?.guide].filter(Boolean).join('\n\n'),
+          outsideStart: automatic || hub.outsideStartOf(lead) || handed.some(source => source.result !== undefined) || notes !== undefined,
+          turnGuide: [brief, role, handoff, notes?.guide].filter(Boolean).join('\n\n'),
           teamMember: true,
+          ...(automatic && teamFileEditsActor(team, callerActor)
+            ? { teamFileEdits: () => authorizeTeamFileEdits(store, teamId, itemId, callerActor, { firstRequestId: startRequestId }) }
+            : {}),
         },
       )
       await running(teamId, itemId, started.sessionId)
       await notes?.done()
     } catch (error) {
-      const made = items.get(itemId)?.sessionIds.at(-1)
+      const made = startedMemberSession(items, team, member)
       if (made) return running(teamId, itemId, made)
       return refuse((error instanceof AppError ? error.message : '').slice(0, 300) || '会话没有开始。', error)
     }
@@ -327,7 +353,7 @@ export function createTeamQueue(env: TeamQueueEnv) {
           let changed = false
           for (const member of row.members) {
             if (!left.some(one => one.itemId === member.itemId)) continue
-            const made = items.get(member.itemId)?.sessionIds.at(-1)
+            const made = startedMemberSession(items, row, member)
             if (member.state === 'starting' && made) {
               Object.assign(member, { sessionId: made, state: 'running', startedAt: at })
               for (const key of ['queuedBy', 'start', 'held', 'refusal'] as const) delete member[key]

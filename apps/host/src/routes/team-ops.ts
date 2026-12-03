@@ -239,6 +239,7 @@ export function createTeamOps(env: TeamOpsEnv) {
     hash: string,
   ) {
     const itemId = member.itemId
+    const startRequestId = derivedUuid(['team-start-now', caller.device.id, id, itemId, request])
     if (!stillQueued(member)) throw notQueued(member)
     context.recheck(caller, 'run')
     try {
@@ -260,6 +261,7 @@ export function createTeamOps(env: TeamOpsEnv) {
         if (!stillQueued(target)) throw notQueued(target)
         target.state = 'starting'
         target.queuedBy = actorOf(caller)
+        if (row.automaticMembers?.includes(itemId)) target.startRequest = { deviceId: caller.device.id, requestId: startRequestId }
         if (prompt) target.prompt = prompt
         delete target.held
         delete target.refusal
@@ -270,7 +272,7 @@ export function createTeamOps(env: TeamOpsEnv) {
       by: 'person',
       req,
       res,
-      requestId: derivedUuid(['team-start-now', caller.device.id, id, itemId, request]),
+      requestId: startRequestId,
       ...(prompt ? { prompt } : {}),
     })
     const done = await exclusive(() => store.update(id, (row, at) => appendOpReceipt(row, caller.device.id, request, hash, at)))

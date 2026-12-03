@@ -468,12 +468,17 @@ import UIKit
             chat(model, owner: daily, session: "ses_brief")
             model.sessionId = "ses_brief"
             model.detail = json(approvalText.replacingOccurrences(of: "\"id\":\"ses_wait\",\"title\":\"升级 swift-nio 到 2.104\"", with: "\"id\":\"ses_brief\",\"title\":\"汇总本周依赖更新\""))
-        case "agent-consent":
+        case "agent-consent", "agent-auto-team":
             model.tab = .agents; model.agentPath = [daily]; profile = true; profilePart = .runSettings
             model.snapshot = patched(model.snapshot) { root in
                 root["customAgents"] = .array(model.snapshot["customAgents"].array.map { agent in
                     agent["id"].string == daily ? patched(agent) { $0["mode"] = .string("agent") } : agent
                 })
+                if name == "agent-auto-team" {
+                    root["catalog"] = patched(root["catalog"] ?? .null) { catalog in
+                        catalog["features"] = patched(catalog["features"] ?? .null) { $0["autoTeam"] = .bool(true) }
+                    }
+                }
             }
         case "agent-schedules": model.tab = .agents; model.agentPath = [daily]; profile = true; profilePart = .activity
         case "agent-computer":
@@ -599,7 +604,7 @@ import UIKit
         let id = String(path.split(separator: "/").last ?? "")
         if id == PhoneAgents.generalId { return .ready(json(general)) }
         if id == review { return .ready(json(reviewDetail)) }
-        if id == daily && scene == "agent-consent" {
+        if id == daily && ["agent-consent", "agent-auto-team"].contains(scene) {
             return .ready(patched(json(dailyDetail)) { detail in
                 detail["agent"] = patched(detail["agent"] ?? .null) {
                     $0["mode"] = .string("agent"); $0["canConsultAgents"] = .bool(true)

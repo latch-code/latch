@@ -143,7 +143,7 @@ extension PhoneModel {
         }
         try PhoneMentionScope.project(workspace: project, harness: harness).attach(files, to: &fields, snapshot: snapshot)
     }
-    func start(_ choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = []) async -> Bool {
+    func start(_ choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], autoTeam: Bool = false, autoTeamEdits: Bool = false) async -> Bool {
         guard transportReady else { return false }
         let current = generation
         do {
@@ -153,6 +153,13 @@ extension PhoneModel {
             guard current == generation else { return false }
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             var fields = PhoneStart.newSessionFields(snapshot["catalog"], choice: choice, prompt: prompt)
+            if autoTeam {
+                guard PhoneAutoTeam.supports(snapshot, harnessId: fields["harnessId"]?.string, mode: fields["mode"]?.string),
+                      PhoneAutoTeam.supportsProject(snapshot, workspaceId: fields["workspaceId"]?.string),
+                      attachments.isEmpty, fileRefs.isEmpty else { throw NativeFailure.forbidden }
+                fields["autoTeam"] = .bool(true)
+            }
+            try PhoneAutoTeam.addEdits(autoTeamEdits, to: &fields, snapshot: snapshot)
             try attachStartFiles(fileRefs, to: &fields)
             if !attachments.isEmpty { fields["attachmentIds"] = .array(attachments.map { .string($0) }) }
             let done = await submit(try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fields))
@@ -162,7 +169,7 @@ extension PhoneModel {
     }
     /** `steer`: into the running turn, where the Harness takes that now. A message after 清空上下文 starts a new context; it is never queued or steered. */
     /** `target`: with attachments, the session the send began in; the message goes nowhere else. */
-    @discardableResult func send(text: String, queue: Bool = false, steer: Bool = false, nextModel: PhoneModelChoice? = nil, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, takingDraft: Bool = false) async -> Bool {
+    @discardableResult func send(text: String, queue: Bool = false, steer: Bool = false, nextModel: PhoneModelChoice? = nil, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, takingDraft: Bool = false, autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
         guard transportReady else { return false }
         if let target, target != sessionId { if let key = target { attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachSend.movedWords }; return false }
         guard !phonePromptTrim(text).isEmpty || !attachments.isEmpty, PhoneConversation.promptLengthIssue(text) == nil,
@@ -176,6 +183,16 @@ extension PhoneModel {
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             let path = selected.map { "/link/api/tasks/" + $0 + "/prompt" } ?? "/link/api/tasks"
             var fields: [String: NativeJSON] = ["prompt": .string(text)]
+            if autoTeam {
+                guard !queue, !steer, attachments.isEmpty, fileRefs.isEmpty,
+                      PhoneAutoTeam.supportsTurn(snapshot, detail: detail, session: selected) else { throw NativeFailure.forbidden }
+                let owner = PhoneAgentChat.owner(detail["summary"])
+                let privateLead = owner != nil || detail["summary"]["agentPrivate"].bool
+                try PhoneAutoTeam.addSpecialists(autoTeamAgents, to: &fields,
+                    available: PhoneAutoTeam.specialists(snapshot, privateLead: privateLead, owner: owner))
+                fields["autoTeam"] = .bool(true)
+            }
+            try PhoneAutoTeam.addEdits(autoTeamEdits, to: &fields, snapshot: snapshot)
             if let nextModel, sessionId != nil { fields["model"] = .object(["providerId": .string(nextModel.providerId), "model": .string(nextModel.model)]) }
             if steer { fields["steer"] = .bool(true) }
             else if queue { fields["queue"] = .bool(true) }

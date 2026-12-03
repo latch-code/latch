@@ -38,6 +38,7 @@ struct PromptComposer: View {
     }
     @State private var focused = false
     @State private var nextModel: PhoneModelChoice?
+    @State private var autoTeamAgents: [String] = []
     /** 「已送达」 for a moment, after 放弃这次提交 found the message already in its session. */
     @State private var settled: String?
     @AppStorage(PhoneFaceID.key) private var faceID = false
@@ -147,6 +148,15 @@ struct PromptComposer: View {
         (gate == nil && model.canRun || editsOffline) && rejecting == nil && !drawerOpen && model.hasContentWindow
             && !sending && !slash.composing && !choosingReference && slashControl == nil && slashStart == nil && attachSource == nil
     }
+    private var canSendWithAutoTeam: Bool {
+        canSend && !trimmed.isEmpty && rejecting == nil && !drawerOpen && memberRound == nil && !hasRoundMaterials
+            && PhoneSlash.actionOf(text) == nil && PhoneAutoTeam.supportsTurn(model.snapshot, detail: model.detail, session: draftId)
+    }
+    private var autoTeamSpecialists: [PhoneAutoTeam.Specialist] {
+        let summary = model.detail["summary"]
+        let owner = PhoneAgentChat.owner(summary)
+        return PhoneAutoTeam.specialists(model.snapshot, privateLead: owner != nil || summary["agentPrivate"].bool, owner: owner)
+    }
     var body: some View {
         VStack(spacing: 8) {
             ForEach(model.writesAwaitingConfirmation.filter { agent == nil || PhoneAgentMentions.owner(of: $0) != agent?.owner }, id: \.requestId) { pending in
@@ -221,11 +231,12 @@ struct PromptComposer: View {
         .onAppear { insert() }
         // 加入对话 and 带入输入框 put text after what is written, never send it.
         .onChange(of: draftId.flatMap { model.draftInserts[$0] }) { _, value in if value != nil { insert() } }
-        .onDisappear { pasteID = nil; slash.clear(); mentionState.clear(); dictation.cancel() }
+        .onDisappear { pasteID = nil; autoTeamAgents = []; slash.clear(); mentionState.clear(); dictation.cancel() }
         .onChange(of: text) { _, value in slash.changed(value) }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; choosingReference = false; slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; autoTeamAgents = []; choosingReference = false; slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: mentions.context) { _, _ in mentionState.clear() }
+        .onChange(of: autoTeamSpecialists.map(\.id)) { _, ids in autoTeamAgents.removeAll { !ids.contains($0) } }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
         .sheet(isPresented: $choosingReference) {
             if let id = draftId, model.hasContentWindow, model.detail["canReferenceConversation"].bool { ConversationReferenceSources(target: id) }
@@ -234,7 +245,7 @@ struct PromptComposer: View {
         .sheet(item: $slashStart) { NewSessionSheet(fork: $0.fork, initialChoice: $0.choice, initialPrompt: $0.prompt).presentationCornerRadius(28) }
         // An iPad keeps this composer while the session beside the list changes.
         .onChange(of: draftId) { _, _ in
-            sendID = nil; pasteID = nil; choosingReference = false; nextModel = nil
+            sendID = nil; pasteID = nil; choosingReference = false; nextModel = nil; autoTeamAgents = []
             slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel()
         }
         .onChange(of: model.selectedHost?.id) { _, _ in nextModel = nil; dictation.cancel() }
@@ -276,6 +287,12 @@ struct PromptComposer: View {
                 Button(alternate == .queue ? "排到下一轮" : "立即发送", systemImage: alternate == .queue ? "text.badge.plus" : "arrow.up") {
                     send(as: alternate)
                 }.disabled(!canSend)
+            }
+            if PhoneAutoTeam.supportsTurn(model.snapshot, detail: model.detail, session: draftId) {
+                AutoTeamComposerAction(available: autoTeamSpecialists, canSend: canSendWithAutoTeam,
+                    canAllowEdits: PhoneAutoTeam.allowsEdits(model.snapshot), chosen: $autoTeamAgents) { edits in
+                    send(autoTeam: true, autoTeamEdits: edits)
+                }
             }
             SlashMenuItem(slash: slash, text: draftText, focused: $focused, context: slashContext)
             DictationLanguageMenu()
@@ -431,7 +448,8 @@ struct PromptComposer: View {
               mentions.references.isEmpty else { return nil }
         return followUpChoices.alternate
     }
-    private func send(as override: PhoneFollowUp? = nil) {
+    private func send(as override: PhoneFollowUp? = nil, autoTeam: Bool = false, autoTeamEdits: Bool = false) {
+        guard !autoTeam || canSendWithAutoTeam else { return }
         guard override == nil || override == alternate else { return }
         guard let target = draftId, model.sessionId == target, gate == nil, canSend else { return }
         dictation.cancel()
@@ -452,6 +470,7 @@ struct PromptComposer: View {
         let queue = running && reject == nil && next == .queue, steer = running && reject == nil && next == .steer
         // The send's target is fixed now: after waiting for uploads it goes to this session or nowhere.
         let chosen = nextModel, key = attachKey, refs = mentions.references
+        let specialists = autoTeam ? autoTeamAgents : []
         let host = model.generation, reading = model.contentGeneration, window = model.privateSnapshot.epoch
         let submission = UUID()
         sendID = submission
@@ -473,9 +492,11 @@ struct PromptComposer: View {
                           model.sessionId == target, case let .success(value) = ready else { return }
                     ids = value
                 }
-                sent = await model.send(text: input, queue: queue, steer: steer, nextModel: chosen, attachments: ids, fileRefs: refs, target: .some(target), takingDraft: true)
+                sent = await model.send(text: input, queue: queue, steer: steer, nextModel: chosen, attachments: ids, fileRefs: refs,
+                                        target: .some(target), takingDraft: true, autoTeam: autoTeam, autoTeamAgents: specialists,
+                                        autoTeamEdits: autoTeamEdits)
             }
-            if reject == nil, sent, sendID == submission { mentionState.clear() }
+            if reject == nil, sent, sendID == submission { mentionState.clear(); autoTeamAgents = [] }
             if reject != nil, sent, sendID == submission, model.generation == host, model.contentGeneration == reading, model.sessionId == target, rawDraft.wrappedValue == input {
                 rawDraft.wrappedValue = ""
             }

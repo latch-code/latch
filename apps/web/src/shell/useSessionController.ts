@@ -777,8 +777,11 @@ export function useSessionController({
       setFileMentions([])
     }
   }
-  const sendSplitDraft = async (acceptance?: string): Promise<boolean> => {
-    if (inputId === null) return false
+  const sendSplitDraft = async (
+    acceptance?: string,
+    autoTeam?: { autoTeam: true; autoTeamAgents?: string[]; autoTeamEdits?: true },
+  ): Promise<boolean> => {
+    if (inputId === null || (autoTeam && (active || attachmentDraft.items.length || mentionChoice.refs.length))) return false
     if (active && ((!attachmentFollowUp && attachmentDraft.items.length > 0) || heldFileRefs)) {
       submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn)
       return false
@@ -789,6 +792,7 @@ export function useSessionController({
     clearUnverified(inputId)
     const followUp = active ? (canQueue ? 'queue' : undefined) : undefined
     const ok = await submission.submit(undefined, undefined, followUp, ids, mentionChoice.refs, false, {
+      ...autoTeam,
       ...(acceptance ? { acceptance } : {}),
     })
     if (ok) {

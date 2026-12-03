@@ -44,6 +44,28 @@ function contextFor(root: string) {
   return { sessionId: 'test', callId: 'test', workspaceRoot: root, signal: new AbortController().signal }
 }
 
+it('preserves the original file when team edit permission ends while its replacement is being prepared', async () => {
+  const root = await directory()
+  await writeFile(join(root, 'result.txt'), 'original')
+  let allowed = true
+  const tools = await mount({
+    hooks: {
+      afterResolve: async () => {
+        allowed = false
+      },
+    },
+  })
+  const context = {
+    ...contextFor(root),
+    authorizeFileWrite() {
+      if (!allowed) throw new Error('edit grant ended')
+    },
+  }
+  await expect(tools.get('write_file')!.execute({ path: 'result.txt', content: 'updated' }, context)).rejects.toThrow('edit grant ended')
+  expect(await readFile(join(root, 'result.txt'), 'utf8')).toBe('original')
+  expect(await readdir(root)).toEqual(['result.txt'])
+})
+
 it('writes and reads real files and rejects paths escaping the workspace', async () => {
   const root = await directory()
   const tools = await mount()

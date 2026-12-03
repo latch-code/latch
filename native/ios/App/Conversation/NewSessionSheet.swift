@@ -148,6 +148,14 @@ struct NewSessionSheet: View {
         bodyOpen && (fork == nil ? model.canRun : model.canFork) && !starting && !slash.composing
             && importing == nil && !modelPicker && attachSource == nil
     }
+    private var supportsAutoTeam: Bool {
+        fork == nil && PhoneAutoTeam.supports(model.snapshot, harnessId: choice.harnessId, mode: choice.workspaceId == nil ? "chat" : "agent")
+            && PhoneAutoTeam.supportsProject(model.snapshot, workspaceId: choice.workspaceId)
+    }
+    private var canStartWithAutoTeam: Bool {
+        supportsAutoTeam && canStart && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt) == nil
+            && model.tray(attachKey).isEmpty && mentions.references.isEmpty && !prompt.contains("[conversation-ref:")
+    }
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
@@ -184,6 +192,12 @@ struct NewSessionSheet: View {
                 }
                 DictationInputSurface(dictation: dictation, focused: $focused, inSheet: true) {
                     ComposerMenu(key: attaches ? attachKey : nil, harness: harness, selection: attachSelection, source: $attachSource) {
+                        if supportsAutoTeam {
+                            AutoTeamComposerAction(available: [], canSend: canStartWithAutoTeam,
+                                canAllowEdits: PhoneAutoTeam.allowsEdits(model.snapshot), chosen: .constant([])) { edits in
+                                start(autoTeam: true, autoTeamEdits: edits)
+                            }
+                        }
                         SlashMenuItem(slash: slash, text: $prompt, focused: $focused, context: slashContext)
                         DictationLanguageMenu()
                     }
@@ -333,7 +347,8 @@ struct NewSessionSheet: View {
             #endif
         }
     }
-    private func start() {
+    private func start(autoTeam: Bool = false, autoTeamEdits: Bool = false) {
+        guard !autoTeam || canStartWithAutoTeam else { return }
         guard canStart, !slash.composing else { return }
         dictation.cancel()
         switch PhoneSlash.action(prompt, context: slashContext) {
@@ -360,7 +375,7 @@ struct NewSessionSheet: View {
             }
             let started: Bool
             if let source { started = if let forkPlan { await model.startFork(source, plan: forkPlan, prompt: text, fileRefs: refs) } else { false } }
-            else { started = await model.start(chosen, prompt: text, attachments: ids, fileRefs: refs) }
+            else { started = await model.start(chosen, prompt: text, attachments: ids, fileRefs: refs, autoTeam: autoTeam, autoTeamEdits: autoTeamEdits) }
             if started { mentionState.clear() }
             delivered = started
             model.endAttachmentSend(attachKey, owner: submission)

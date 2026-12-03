@@ -12,7 +12,8 @@ import type { TeamRow, TeamSplitWay } from './model.ts'
  */
 const drafts = new Map<string, TeamRow[]>()
 const acceptances = new Map<string, string>()
-const splitWays = new Map<string, TeamSplitWay>()
+type RememberedSplitWay = Exclude<TeamSplitWay, 'auto'>
+const splitWays = new Map<string, RememberedSplitWay>()
 const unanswered = new Map<string, TeamStartInput>()
 const unansweredCreates = new Map<string, TeamCreateInput>()
 const KEPT = 64
@@ -57,17 +58,24 @@ export function useTeamAcceptanceDraft(key: string, initial = ''): [string, (val
   return [value, write]
 }
 
-/** Whether the person chose 「带队起草」 (`agent`) or 「自己写」 (`manual`) on this surface. */
-export function useTeamSplitWay(key: string, fallback: TeamSplitWay = 'manual'): [TeamSplitWay, (way: TeamSplitWay) => void] {
+/** Keep the drafting choice in page memory. Authorization to start a team is for one submission. */
+export function useTeamSplitWay(
+  key: string,
+  fallback: RememberedSplitWay = 'manual',
+): [TeamSplitWay, (way: TeamSplitWay) => void, () => void] {
   const [way, setWay] = useState<TeamSplitWay>(() => splitWays.get(key) ?? fallback)
   const write = useCallback(
     (next: TeamSplitWay) => {
-      keep(splitWays, key, next)
+      if (next !== 'auto') keep(splitWays, key, next)
       setWay(next)
     },
     [key],
   )
-  return [way, write]
+  const discardAuto = useCallback(
+    () => setWay(previous => (previous === 'auto' ? (splitWays.get(key) ?? fallback) : previous)),
+    [key, fallback],
+  )
+  return [way, write, discardAuto]
 }
 
 const leadHarnessStorageKey = (deviceId: string) => `latch.teamLeadHarness.${deviceId}`

@@ -76,6 +76,18 @@ export interface ConsultationGuardEvidence {
   executionId: string
 }
 
+/** Host-only identity of a device's request to authorize one planning turn. */
+export interface TeamPlanningRequest {
+  deviceId: string
+  bodyHash: string
+}
+
+/** Host-only. This worker's grant to perform classified R1 file edits in this team turn. */
+export interface TeamFileEdits {
+  authorize(): void
+  permits(toolName: string): boolean
+}
+
 export interface CreateTaskInput {
   /** Host-only. Persist on the first user message for the personal chat's history search. */
   personalChatInput?: Message['personalChatInput']
@@ -89,6 +101,12 @@ export interface CreateTaskInput {
   pluginCreation?: true
   /** Host-only execution-side guide for this first turn (e.g. team split instructions), never written into user message text. */
   turnGuide?: string
+  /** Host-only. Standard plans this task using only its current input and the team split tool. */
+  teamPlanning?: true
+  /** With `teamPlanning`: the device and submitted request hash, atomically recorded in Standard's receipt. */
+  teamPlanningRequest?: TeamPlanningRequest
+  /** Scoped to this first worker turn. Does not change the session's ordinary permission mode. */
+  teamFileEdits?: TeamFileEdits
   /**
    * Host-only, for drivers declaring `teamLeadWait`: record the session idle with the first user message in `messages`,
    * running no turn until member results (or the person's next message) arrive.
@@ -173,6 +191,12 @@ export interface PromptOptions {
   teamRequest?: true
   /** Host-only execution-side guide for this turn only, never written into user message text. */
   turnGuide?: string
+  /** Host-only. Standard plans this task without any earlier model context or tool access beyond the team split tool. */
+  teamPlanning?: true
+  /** With `teamPlanning`: the device and submitted request hash, atomically recorded in Standard's receipt. */
+  teamPlanningRequest?: TeamPlanningRequest
+  /** Scoped to the Host-authorized turn of an existing automatic team worker. */
+  teamFileEdits?: TeamFileEdits
   /**
    * With `unattended`: a team round sent by the lead's agent keeps the member's chosen permission mode (owner's decision),
    * while still not carrying session-wide `allowedTools` ("本会话始终允许").
@@ -208,6 +232,8 @@ export interface PromptOptions {
    * session (本会话始终允许) does not carry into it; every call that asks, asks.
    */
   unattended?: true
+  /** Host-only. Offer the team tools on its explicitly authorized unattended verification turn. */
+  teamReview?: true
   /** The built-in runtime rechecks an automatic continuation at acceptance and leases only these approved plugin revisions. */
   authorizeUnattended?: () => { revisions: Record<string, string>; model: ModelRef; approvalTtlMs: number }
 }
@@ -391,6 +417,8 @@ export interface Bridge {
   detail(sessionId: string): Promise<DriverTaskDetail>
   createTask(input: CreateTaskInput): Promise<{ sessionId: string }>
   prompt(sessionId: string, prompt: string, requestId: string, options?: PromptOptions): Promise<void>
+  /** Host-only lookup: a creation receipt when sessionId is absent, otherwise a prompt receipt in that session. */
+  teamPlanningReceipt?(requestId: string, sessionId?: string): Promise<(TeamPlanningRequest & { sessionId: string }) | undefined>
   /**
    * Resolves once the cancelled run has settled. `false`: nothing was cancelled, because no run was active or `runId`
    * named a run that is no longer current. Drivers that cannot tell resolve without a value.

@@ -466,6 +466,16 @@ export class HarnessHub implements Bridge {
     }
   }
 
+  /** Only Standard can prove the Host's original device and payload alongside a durable planning request. */
+  async teamPlanningReceipt(
+    requestId: string,
+    sessionId?: string,
+  ): Promise<{ sessionId: string; deviceId: string; bodyHash: string } | undefined> {
+    const standard = this.member('standard')
+    if (standard?.trust.kind !== 'builtin') return undefined
+    return standard.bridge.teamPlanningReceipt?.(requestId, sessionId)
+  }
+
   /** Unknown harnesses count as L3, the level that allows the least. */
   levelOf(harnessId: string): 'L1' | 'L3' {
     return this.trustOf(harnessId)?.level ?? 'L3'

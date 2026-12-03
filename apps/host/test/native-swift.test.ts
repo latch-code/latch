@@ -5343,6 +5343,69 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(result.replies).toEqual(['第一轮', '第二轮', '', ''])
     expect(result.words).toEqual(['排队', '正在开始', '运行中', '等你处理', '已完成', '失败', '已停止', '未回报结果', '没有开始'])
   })
+  it('offers automatic team creation only in an eligible current native conversation', async () => {
+    const owner = 'agt_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+    const specialist = 'agt_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    const lead = 'ses_lead'
+    const snapshot = {
+      catalog: { features: { autoTeam: true, singleAgentChat: true }, sessionFolders: true },
+      device: { dataScope: 'all' },
+      agentChats: { [owner]: { state: 'ready', sessionId: lead } },
+      customAgents: [
+        { id: owner, name: '带队', canDispatchCode: true, available: true },
+        { id: specialist, name: '审阅', available: true },
+      ],
+    }
+    const summary = { id: lead, status: 'idle', harnessId: 'standard', mode: 'agent' }
+    const code = { snapshot, detail: { summary }, session: lead }
+    const personal = { ...code, detail: { summary: { ...summary, agent: { customAgentId: owner } } } }
+    const chosen = { snapshot, privateLead: true, owner, chosen: [specialist] }
+    const editGrant = {
+      catalog: { features: { autoTeam: true, autoTeamEdits: true } },
+      device: { scopes: ['run', 'approve:standard'] },
+    }
+    const editCase = { snapshot: editGrant, autoTeam: true, edits: true }
+    const result = await invoke({
+      operation: 'phoneTeamGraph',
+      autoTeamTurns: [
+        code,
+        personal,
+        { ...code, snapshot: { catalog: { features: { teams: true } } } },
+        { ...code, detail: { summary: { ...summary, harnessId: 'codex' } } },
+        { ...code, detail: { summary: { ...summary, mode: 'chat' } } },
+        { ...code, detail: { summary: { ...summary, teamOf: { teamId: 'team' } } } },
+        { ...code, snapshot: { ...snapshot, teams: [{ leadSessionId: lead, state: 'returning' }] } },
+        { ...personal, snapshot: { ...snapshot, customAgents: [{ id: owner }] } },
+        { ...personal, snapshot: { ...snapshot, agentChats: { [owner]: { state: 'ready', sessionId: 'session-other' } } } },
+        { ...personal, snapshot: { ...snapshot, device: { dataScope: 'work' } } },
+        { ...code, detail: { summary, permission: { drift: { at: 'now', observed: 'full' } } } },
+      ],
+      autoTeamSpecialists: [
+        chosen,
+        { ...chosen, chosen: [] },
+        { ...chosen, chosen: [specialist, specialist] },
+        { ...chosen, chosen: [owner] },
+        { ...chosen, privateLead: false },
+        { ...chosen, snapshot: { ...snapshot, device: { dataScope: 'work' } } },
+      ],
+      autoTeamEdits: [
+        editCase,
+        { ...editCase, edits: false },
+        { ...editCase, autoTeam: false },
+        { ...editCase, snapshot: { ...editGrant, device: { scopes: ['run', 'approve:elevated'] } } },
+        { ...editCase, snapshot: { ...editGrant, catalog: { features: { autoTeam: true } } } },
+      ],
+      autoTeamEditRetries: [
+        { ...editGrant, device: { scopes: ['run'] } },
+        { ...editGrant, device: { scopes: ['run'] }, catalog: { features: { autoTeam: true } } },
+      ],
+    })
+    expect(result.autoTeamTurns).toEqual([true, true, false, false, false, false, false, false, false, false, false])
+    expect(result.autoTeamSpecialists).toEqual([[specialist], [], 'refused', 'refused', 'refused', 'refused'])
+    expect(result.autoTeamEdits).toEqual([true, false, 'refused', 'refused', 'refused'])
+    expect(result.autoTeamEditRetries).toEqual([true, false])
+  })
+
   it('places each 团队分工 card after the turn its latest round came from and says where the results are', async () => {
     const team = (id: string, createdAt: string, extra: Record<string, unknown>) => ({
       id: `tem_${id.repeat(22)}`,

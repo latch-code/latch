@@ -2,7 +2,14 @@ import { SHELL_COPY } from './copy.ts'
 import { useEffect, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
-import { NOT_ACCEPTED_5XX, type ModelRef, type QueuedPromptContent, type SessionConfigOption, type TaskSummary } from '@latch-code/protocol'
+import {
+  GENERAL_AGENT_ID,
+  NOT_ACCEPTED_5XX,
+  type ModelRef,
+  type QueuedPromptContent,
+  type SessionConfigOption,
+  type TaskSummary,
+} from '@latch-code/protocol'
 import {
   Button,
   Collapse,
@@ -43,9 +50,11 @@ import { useHarnessCommandsState } from '../hooks/useHarnessCommands.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { ConversationReferencePicker, REFERENCE_COPY } from '../conversation/ConversationReferencePicker.tsx'
 import { Composer } from '../composer/Composer.tsx'
+import { AutoTeamEntry } from '../teams/AutoTeamEntry.tsx'
 import { TeamEntry } from '../teams/TeamEntry.tsx'
 import { TeamStartComposer } from '../teams/TeamStartComposer.tsx'
-import { canStartTeam } from '../teams/model.ts'
+import { canHostAutoTeam, canStartTeam, supportsAutoTeam, supportsAutoTeamEdits, teamOpen, teamSpecialists } from '../teams/model.ts'
+import { isPersonalChat } from '../agents/chat.ts'
 import { draftRound, leadTeamOf, memberChoices, useTeamRound } from '../teams/rounds.ts'
 import { MemberTile } from '../teams/TeamGraph.tsx'
 import { TEAM_COPY, memberWords } from '../teams/copy.ts'
@@ -975,6 +984,24 @@ export function SessionComposer({
     current?.canReferenceConversation && current.summary.id === selectedId && !answer && gate.kind === 'open' && canSend
       ? current.summary
       : undefined
+  const personalAutoTeam =
+    !home
+    && !seedService
+    && current
+    && selectedId === current.summary.id
+    && isPersonalChat(shell.snapshot, current.summary)
+    && !current.summary.archived
+    && current.summary.mode !== 'chat'
+    && supportsAutoTeam(catalog, harnessInfo)
+    && shell.snapshot.device.dataScope === 'all'
+    && access.scopes.has('run')
+    && !!(current.summary.generalChat
+      ? shell.snapshot.generalAgent?.canDispatchCode
+      : shell.snapshot.customAgents?.find(agent => agent.id === current.summary.agent?.customAgentId && !agent.workComputer)
+          ?.canDispatchCode)
+    && !shell.snapshot.teams?.some(team => team.leadSessionId === current.summary.id && teamOpen(team))
+    && !shell.agentMentions.targetId
+    && !shell.agentMentions.attempt
   const composer = (
     <>
       {referenceTarget && referencing === referenceTarget.id && (
@@ -1194,12 +1221,32 @@ export function SessionComposer({
           ) : undefined
         }
         vitalsLead={
-          !seedService
-          && current
-          && selectedId === current.summary.id
-          && shell.catalog?.features?.teams
-          && access.scopes.has('run')
-          && canStartTeam(current.summary, shell.snapshot.teams) ? (
+          personalAutoTeam && current && catalog ? (
+            <AutoTeamEntry
+              key={current.summary.id}
+              draft={submission.draft}
+              open={teamSend && teamPrepare}
+              projectReady={canHostAutoTeam(catalog, current.summary.workspaceId)}
+              editsOffered={supportsAutoTeamEdits(catalog, access.scopes)}
+              hasOutsideContent={(attachmentDraft?.items.length ?? 0) > 0 || mentionChoice.refs.length > 0}
+              completion={{
+                deviceId: shell.snapshot.device.id,
+                dataScope: shell.snapshot.device.dataScope,
+                sessionId: current.summary.id,
+                workspaceId: current.summary.workspaceId,
+                commands,
+                skills,
+                templates,
+              }}
+              specialists={teamSpecialists(shell.snapshot.customAgents, current.summary.agent?.customAgentId ?? GENERAL_AGENT_ID)}
+              onSend={({ acceptance, ...options }) => sendSplitDraft(acceptance, { autoTeam: true, ...options })}
+            />
+          ) : !seedService
+            && current
+            && selectedId === current.summary.id
+            && shell.catalog?.features?.teams
+            && access.scopes.has('run')
+            && canStartTeam(current.summary, shell.snapshot.teams) ? (
             <TeamEntry
               key={current.summary.id}
               summary={current.summary}
@@ -1216,9 +1263,15 @@ export function SessionComposer({
               refresh={shell.refresh}
               onManageModels={manageProviders}
               computer={computer}
+              specialists={
+                current.summary.agentPrivate && shell.snapshot.device.dataScope === 'all'
+                  ? teamSpecialists(shell.snapshot.customAgents, GENERAL_AGENT_ID)
+                  : undefined
+              }
               prepare={{
                 draft: submission.draft,
                 hasAttachments: (attachmentDraft?.items.length ?? 0) > 0,
+                hasFileRefs: mentionChoice.refs.length > 0,
                 open: teamSend && teamPrepare,
                 sendSplit: sendSplitDraft,
               }}
@@ -1349,9 +1402,9 @@ export function SessionComposer({
           )
         }
         trailing={
-          !showControls || !catalog || (selectedId !== null && !summary) ? null : (
-            <>{phone && selectedId !== null && <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />}</>
-          )
+          showControls && catalog && phone && selectedId !== null && summary ? (
+            <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />
+          ) : null
         }
       />
     </>

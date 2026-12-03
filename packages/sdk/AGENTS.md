@@ -11,6 +11,7 @@
 - `TaskSummary.runId` 在每次运行开始时换新并持久化；`Bridge.cancel` 带 `runId` 时只在它仍是当前运行时取消，并在开始取消的同一步核对，迟到的取消不会停止之后开始的运行（`tests/runtime.test.ts#names each run on the session, keeps the name across a restart, and leaves a run alone when a cancel names another`）。
 - `Bridge.steer` 等追加入口在实际交付前复核授权并调用 `beforeSteer`，重放回执不触发。队列追加核对目标轮次，保存排队时间。
 - 改接口时同步 [docs/PLUGIN-DEVELOPMENT.md](../../docs/PLUGIN-DEVELOPMENT.md) 的签名。
+- `WorkTodoProposal.group.size` 由驱动从整组工具调用填入。Host 核对自动组队授权，独立分工的 `teamPlanning` 与验收用的 `PromptOptions.teamReview` 也只由 Host 设置。
 - 附件在 Bridge/Message 里用元数据引用，在 Provider 输入里用经 Host 校验的 `AttachmentContent`；Harness 必须显式声明能力并在实际协商后复查，缺少 Host 读写接口时拒绝；原生不收的经 `attachmentPath` 按路径交出。
 - `setConfig` 在异步准备后、外部修改前调用 `options.authorize`；拒绝立即结束，回调和配置原值不进入持久回执。409 `task-running` 只用于还没发给 Agent 的拒绝，`details.configOutcome` 只标确定没改的拒绝，Host 把它们记为失败。`readConfig` 只读 Agent 本身报告的值，不改设置。
 

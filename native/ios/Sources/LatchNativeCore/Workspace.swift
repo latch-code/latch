@@ -1154,6 +1154,15 @@ public actor NativeWorkspace {
               method != .get && method != .head else { throw NativeFailure.expired }
         try lease.requireValid()
         let decoded = try NativeJSON.decode(pending.body)
+        let autoTeam = method == .post && decoded["autoTeam"].bool
+            && (pending.path == "/link/api/tasks"
+                || LinkBytes.matches(pending.path, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/prompt"))
+        func sameAutoTeamAccess(retry: Bool) -> Bool {
+            !autoTeam || (PhoneAutoTeam.supportedHost(metadata)
+                && (decoded["autoTeamAgents"].array.isEmpty || metadata["device"]["dataScope"].string == "all")
+                && (!decoded["autoTeamEdits"].bool || PhoneAutoTeam.allowsEdits(metadata, retry: retry))
+                && accessEpoch == access)
+        }
         let queueEdit = method == .patch && LinkBytes.matches(pending.path, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/queue/[A-Za-z0-9_-]{1,160}")
         let queueControl = PhoneQueueControl.action(method, pending.path)
         guard queueEdit || queueControl != nil || PhoneWorkChange.isCompletion(method, pending.path, decoded.object) || decoded["requestId"].string == pending.requestId else { throw NativeFailure.invalidRecord }
@@ -1175,6 +1184,7 @@ public actor NativeWorkspace {
         let retry = index.contains(pending.requestId)
         // A retry selected just before someone settled it cannot turn back into a first submission.
         guard !mustBePending || retry else { throw NativeFailure.changedElsewhere }
+        guard sameAutoTeamAccess(retry: retry) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
         if work != nil {
             guard epoch == current, lease.valid, sameWorkAccess(), PhoneWorkItems.supported(metadata), metadata["device"]["scopes"].array.contains(.string("run")),
                   metadata["device"]["scopes"].array.contains(.string("view")) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
@@ -1211,7 +1221,7 @@ public actor NativeWorkspace {
         guard index.contains(pending.requestId) || index.count < 64 else { throw NativeFailure.storageUnavailable }
         if !index.contains(pending.requestId) { index.append(pending.requestId) }
         try await vault.storeMetadata(JSONEncoder().encode(index), name: "pending-index")
-        guard epoch == current, lease.valid, sameWorkAccess() else { throw NativeFailure.resultUnknown }
+        guard epoch == current, lease.valid, sameWorkAccess(), sameAutoTeamAccess(retry: retry) else { throw NativeFailure.resultUnknown }
         let response: NativeHTTPResponse
         do { response = try await connection.request(method, path: requestPath, body: pending.body, timeoutSeconds: timeoutSeconds) }
         catch { throw NativeFailure.resultUnknown }
@@ -1992,7 +2002,7 @@ public actor NativeWorkspace {
             // Enough to draw the shelves, the tabs and the engine's name offline; paths, models and settings stay out.
             "catalog": .object(["workspaces": .array(value["catalog"]["workspaces"].array.map { select($0, keys: ["id", "name"]) }),
                 "harnesses": .array(value["catalog"]["harnesses"].array.map { .object(["id": $0["id"], "level": $0["level"], "capabilities": .object(["display": $0["capabilities"]["display"]])]) }),
-                "features": select(value["catalog"]["features"], keys: ["customAgents", "automations", "appPages", "workItems", "workItemTurns", "teams"])]),
+                "features": select(value["catalog"]["features"], keys: ["customAgents", "automations", "appPages", "workItems", "workItemTurns", "teams", "autoTeam", "autoTeamEdits"])]),
             "apps": .array(value["apps"].array.filter { $0["placement"].string != "settings" }
                 .map { select($0, keys: ["pluginId", "appId", "title", "icon", "pluginName", "status"]) }),
             "hostTime": value["hostTime"]]

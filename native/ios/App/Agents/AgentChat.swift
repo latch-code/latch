@@ -233,6 +233,7 @@ private struct NewTopicView: View {
     @State private var slashSpace: CGFloat = 198
     @State private var modelPicker = false
     @State private var modelQuery = ""
+    @State private var autoTeamAgents: [String] = []
     @State private var openedHost: UUID?
     @State private var openedContent: UUID?
     @State private var delivered = false
@@ -288,6 +289,19 @@ private struct NewTopicView: View {
     private var canDictate: Bool {
         slashContext.bodyOpen && model.canRun && readyChat == nil && mine.isEmpty && !sending
             && !slash.composing && !modelPicker && attachSource == nil
+    }
+    private var supportsAutoTeam: Bool {
+        let fields = try? model.topicFields(owner: frame.owner, agent: agent, choice: choice, prompt: "")
+        return PhoneAutoTeam.supports(model.snapshot, harnessId: fields?["harnessId"]?.string, mode: fields?["mode"]?.string)
+            && PhoneAutoTeam.supportsProject(model.snapshot, workspaceId: fields?["workspaceId"]?.string)
+            && PhoneAutoTeam.allowsOwner(model.snapshot, owner: frame.owner)
+    }
+    private var autoTeamSpecialists: [PhoneAutoTeam.Specialist] {
+        PhoneAutoTeam.specialists(model.snapshot, privateLead: true, owner: frame.owner)
+    }
+    private var canSendWithAutoTeam: Bool {
+        supportsAutoTeam && canSend && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt) == nil
+            && model.tray(attachKey).isEmpty && mentions.references.isEmpty && !prompt.contains("[conversation-ref:")
     }
     /** Cards of runs that settled while the Agent had no topic: here until the next topic keeps them. */
     private var waiting: [PhoneScheduleResult] { model.agentResults[frame.owner] ?? [] }
@@ -411,6 +425,12 @@ private struct NewTopicView: View {
         let placeholder = PhoneAgentChat.placeholder(frame.entry.name)
         return DictationInputSurface(dictation: dictation, focused: $focused) {
             ComposerMenu(key: attachKey, harness: harness, selection: attachSelection, source: $attachSource) {
+                if supportsAutoTeam {
+                    AutoTeamComposerAction(available: autoTeamSpecialists, canSend: canSendWithAutoTeam,
+                        canAllowEdits: PhoneAutoTeam.allowsEdits(model.snapshot), chosen: $autoTeamAgents) { edits in
+                        send(autoTeam: true, autoTeamEdits: edits)
+                    }
+                }
                 SlashMenuItem(slash: slash, text: $prompt, focused: $focused, context: slashContext)
                 DictationLanguageMenu()
                 if PhoneAgentMentions.supports(model.snapshot, owner: frame.owner), model.canRun {
@@ -451,11 +471,15 @@ private struct NewTopicView: View {
             }
         })
         .disabled(!mine.isEmpty)
+        .onChange(of: autoTeamSpecialists.map(\.id)) { _, ids in autoTeamAgents.removeAll { !ids.contains($0) } }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in autoTeamAgents = [] }
+        .onDisappear { autoTeamAgents = [] }
     }
     private func check(_ name: String, on: Bool) -> some View {
         Group { if on { Label(name, systemImage: "checkmark") } else { Text(name) } }
     }
-    private func send() {
+    private func send(autoTeam: Bool = false, autoTeamEdits: Bool = false) {
+        guard !autoTeam || canSendWithAutoTeam else { return }
         guard canSend, !slash.composing else { return }
         dictation.cancel()
         switch PhoneSlash.action(prompt, context: slashContext) {
@@ -470,6 +494,7 @@ private struct NewTopicView: View {
         let text = phonePromptTrim(prompt)
         let host = model.generation, content = model.privateSnapshot.epoch, reading = model.contentGeneration
         let owner = frame.owner, chosenAgent = agent, chosen = choice, key = attachKey
+        let specialists = autoTeam ? autoTeamAgents : []
         Task {
             let submission = UUID()
             var ids: [String] = []
@@ -481,10 +506,11 @@ private struct NewTopicView: View {
             guard model.generation == host, model.privateSnapshot.epoch == content, model.contentGeneration == reading else {
                 model.endAttachmentSend(key, owner: submission); sending = false; return
             }
-            let done = await model.startTopic(owner: owner, agent: chosenAgent, choice: chosen, prompt: text, attachments: ids, fileRefs: refs)
+            let done = await model.startTopic(owner: owner, agent: chosenAgent, choice: chosen, prompt: text, attachments: ids, fileRefs: refs,
+                                              autoTeam: autoTeam, autoTeamAgents: specialists, autoTeamEdits: autoTeamEdits)
             model.endAttachmentSend(key, owner: submission)
             guard model.generation == host, model.privateSnapshot.epoch == content else { sending = false; return }
-            if done { mentionState.clear() }
+            if done { mentionState.clear(); autoTeamAgents = [] }
             delivered = done
             prompt = PhoneAgentChat.promptAfterStart(prompt, pending: model.pending, owner: frame.owner, started: done)
             if done, let id = model.sessionId { started(id) }

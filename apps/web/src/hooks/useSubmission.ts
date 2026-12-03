@@ -416,7 +416,7 @@ export function useSubmission({
     attachmentIds?: string[],
     fileRefs?: FileMention[],
     pluginCreation = false,
-    teamSplit?: { acceptance?: string },
+    teamSplit?: Pick<PendingSubmission, 'acceptance' | 'autoTeam' | 'autoTeamAgents' | 'autoTeamEdits'>,
   ): Promise<boolean> => {
     if (sendingRef.current || (!retry && resend === undefined && !draft.trim() && !attachmentIds?.length)) return false
     if (resend !== undefined && (selectedId === null || !resend.prompt.trim())) return false
@@ -471,7 +471,14 @@ export function useSubmission({
             prompt: draft.trim(),
             sessionId: selectedId,
             ...(override ? { model: override } : {}),
-            ...(teamSplit ? { teamSplit: true as const, ...(teamSplit.acceptance ? { acceptance: teamSplit.acceptance } : {}) } : {}),
+            ...(teamSplit
+              ? {
+                  ...(teamSplit.autoTeam ? { autoTeam: true as const } : { teamSplit: true as const }),
+                  ...(teamSplit.acceptance ? { acceptance: teamSplit.acceptance } : {}),
+                  ...(teamSplit.autoTeamAgents?.length ? { autoTeamAgents: teamSplit.autoTeamAgents } : {}),
+                  ...(teamSplit.autoTeam && teamSplit.autoTeamEdits ? { autoTeamEdits: true as const } : {}),
+                }
+              : {}),
             ...(followUp === 'queue'
               ? { queue: true }
               : followUp === 'steer'

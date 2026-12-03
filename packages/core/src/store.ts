@@ -19,7 +19,7 @@ import {
   type RequestContext,
   type RequestContextStep,
 } from '@latch-code/protocol'
-import { AppError, type ModelMessage, type ToolCall } from '@latch-code/sdk'
+import { AppError, type ModelMessage, type TeamPlanningRequest, type ToolCall } from '@latch-code/sdk'
 import { writeFileAtomic } from './node-kit/atomic.ts'
 import { ERROR_CODE, runEndSchema } from './run-end.ts'
 
@@ -51,6 +51,8 @@ export interface StoredTask {
   allowedTools?: string[]
   /** The session's level (`BuiltinMode`); absent or unreadable: 先问你. */
   permissionMode?: string
+  /** The Host may pass a new scoped team edit grant unless the person has narrowed this worker to plan or ask. */
+  teamFileEditsAllowed?: true
   /** A call that may have read outside content ran since the context last started over: proposals are external. */
   outsideRead?: true
   /** How many memories this session has proposed through `propose_memory`. */
@@ -66,6 +68,7 @@ export interface RequestReceipt {
   taskId: string
   payloadHash: string
   steer?: 'injected' | 'prompt-required'
+  teamPlanningRequest?: TeamPlanningRequest
 }
 export interface RuntimeState {
   version: 1
@@ -81,6 +84,11 @@ export interface RuntimeStore {
   commit(state: RuntimeState): Promise<void>
   close(): Promise<void>
 }
+
+export const teamPlanningRequestSchema = z.strictObject({
+  deviceId: z.string().regex(/^dev_[A-Za-z0-9_-]{22}$/u),
+  bodyHash: z.string().regex(/^[a-f0-9]{64}$/u),
+})
 
 const callSchema = z.object({
   id: z.string(),
@@ -321,6 +329,7 @@ const stateSchema = z.object({
       pendingSteers: z.array(z.string()).optional(),
       allowedTools: z.array(z.string()).optional(),
       permissionMode: z.string().max(16).optional(),
+      teamFileEditsAllowed: z.literal(true).optional(),
       outsideRead: z.literal(true).optional(),
       proposals: z.number().int().min(0).max(1000).optional(),
       workProposals: z.literal(true).optional(),
@@ -335,7 +344,12 @@ const stateSchema = z.object({
   ),
   receipts: z.record(
     z.string(),
-    z.object({ taskId: z.string(), payloadHash: z.string(), steer: z.enum(['injected', 'prompt-required']).optional() }),
+    z.object({
+      taskId: z.string(),
+      payloadHash: z.string(),
+      steer: z.enum(['injected', 'prompt-required']).optional(),
+      teamPlanningRequest: teamPlanningRequestSchema.optional(),
+    }),
   ),
   tombstones: z.record(z.string(), z.object({ deletedAt: z.string() })).optional(),
 })
