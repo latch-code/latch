@@ -815,6 +815,7 @@ export function ConversationView({
                   key={current?.summary.id}
                   projects={projectIndex.projects}
                   picked={shell.projectWorkSelection.projectId}
+                  recipientName={speaker?.name}
                   disabled={connection !== 'connected' || !!submission.pending || submission.sending}
                   onAsk={projectId => shell.askAgentAboutProject(projectOwner, projectId)}
                 />

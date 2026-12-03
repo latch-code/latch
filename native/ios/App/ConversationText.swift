@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct CodeSideTextSelection {
     let raw: String
     let fields: [String: NativeJSON]
+    let askLabel: String
     let ask: @MainActor (NativeJSON, String?) -> Void
     var sourceOffset = 0
     var decorationLength = 0
@@ -103,8 +104,10 @@ struct ConversationText: UIViewRepresentable {
                 })
             }
             if let sideSelection, let anchor = sideSelection.anchor(words, block: block, offset: offset) {
-                actions.append(UIAction(title: "问我的 Agent", image: UIImage(systemName: "bubble.left")) { [weak textView] _ in
-                    sideSelection.ask(anchor, nil)
+                actions.append(UIAction(title: sideSelection.askLabel, image: UIImage(systemName: "bubble.left")) { [weak textView] _ in
+                    guard let current = self.sideSelection, let currentAnchor = current.anchor(words, block: block, offset: offset),
+                          currentAnchor == anchor, current.askLabel == sideSelection.askLabel else { return }
+                    current.ask(anchor, nil)
                     if textView?.selectedRange == range { textView?.selectedTextRange = nil }
                 })
             }

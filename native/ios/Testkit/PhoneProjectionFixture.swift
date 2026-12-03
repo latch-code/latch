@@ -173,6 +173,11 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             ]
         }]
     }
+    if case let .array(snapshots) = value["projectQuestionRecipients"] {
+        return ["recipients": snapshots.map { snapshot in
+            PhoneProjectActivity.questionRecipients(snapshot).map { [$0.id, $0.name] }
+        }]
+    }
     if case let .array(cases) = value["bodyAvailability"] {
         return ["allowed": cases.map { PhoneSessions.mayReadBody(snapshot: $0, sessionId: "selected") }]
     }

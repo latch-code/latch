@@ -15,8 +15,8 @@ import type { MyAgentTab, MyAgentTarget, ShellRoute } from '../shell/routes.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
 const COPY = defineCopy(
-  { running: '运行中', stopping: '正在停止', failed: '失败' },
-  { running: 'Running', stopping: 'Stopping', failed: 'Failed' },
+  { running: '运行中', stopping: '正在停止', failed: '失败', ask: '问助手', askNamed: (name: string) => `问${name}` },
+  { running: 'Running', stopping: 'Stopping', failed: 'Failed', ask: 'Ask an assistant', askNamed: (name: string) => `Ask ${name}` },
 )
 
 /**
@@ -110,6 +110,10 @@ export function ownerName(agents: readonly Pick<CustomAgentSummary, 'id' | 'name
   if (owner === GENERAL_AGENT_ID) return AGENT_SPACE_COPY.general
   if (agents === undefined) return 'Agent'
   return agents.find(agent => agent.id === owner)?.name ?? AGENT_SPACE_COPY.deleted
+}
+
+export function askAgentLabel(name?: string): string {
+  return name ? COPY.askNamed(name) : COPY.ask
 }
 
 /**

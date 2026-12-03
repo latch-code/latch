@@ -117,6 +117,52 @@ public enum PhoneProjectActivity {
         return PhoneStart.projects(snapshot["catalog"])
     }
 
+    public struct QuestionRecipient: Equatable, Identifiable, Sendable {
+        public let id: String
+        public let name: String
+    }
+
+    /** Only current local chats that can use the Host's Code project lookup. */
+    public static func questionRecipients(_ snapshot: NativeJSON) -> [QuestionRecipient] {
+        guard readable(snapshot), snapshot["device"]["scopes"].array.contains(.string("run")),
+              PhoneAgents.access(snapshot) == .ready else { return [] }
+        let catalog = snapshot["catalog"]
+        var currentChats: [String: NativeJSON] = [:]
+        for task in snapshot["tasks"].array {
+            guard let owner = PhoneAgentChat.owner(task), let id = task["id"].string,
+                  PhoneAgentChat.session(snapshot, owner: owner) == id else { continue }
+            currentChats[owner] = task
+        }
+        func acceptsQuestion(_ owner: String, whenEmpty: () -> Bool) -> Bool {
+            switch PhoneAgentChat.slot(snapshot, owner: owner)["state"].string {
+            case "ready":
+                guard let task = currentChats[owner] else { return false }
+                return task["harnessId"].string == "standard" && task["mode"].string == "agent" && !task["archived"].bool
+                    && !task["permissionDrift"].bool && task["forkOf"] == .null && task["imported"] == .null
+            case "empty": return whenEmpty()
+            default: return false
+            }
+        }
+
+        var recipients: [QuestionRecipient] = []
+        if snapshot["generalAgent"]["available"] != .bool(false), acceptsQuestion(PhoneAgents.generalId, whenEmpty: {
+            PhoneAgentChat.generalBlocker(catalog, choice: PhoneAgentChat.generalChoice(catalog), connected: true, canRun: true) == nil
+        }) {
+            recipients.append(.init(id: PhoneAgents.generalId, name: PhoneAgents.generalName))
+        }
+        for agent in snapshot["customAgents"].array {
+            guard let id = agent["id"].string, PhoneAgents.validId(id), id != PhoneAgents.generalId,
+                  let name = agent["name"].string, agent["available"].bool, PhoneAgentDestination(agent) == .local,
+                  acceptsQuestion(id, whenEmpty: {
+                      guard agent["harnessId"].string == "standard", agent["mode"].string != "chat" else { return false }
+                      return PhoneAgents.blocker(catalog, agent: agent, choice: PhoneAgents.choice(catalog, agent: agent),
+                          connected: true, canRun: true) == nil
+                  }) else { continue }
+            recipients.append(.init(id: id, name: name))
+        }
+        return recipients
+    }
+
     /** A timestamp for the whole list the person can see, never the later time the response got sent. */
     public static func markTimestamp(_ snapshot: NativeJSON, project: String) -> String? {
         guard snapshot["tasksComplete"].bool, projects(snapshot).contains(where: { $0.id == project }),

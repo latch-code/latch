@@ -12,6 +12,7 @@ struct InboxView: View {
     @State private var creating = false
     @State private var creatingWorkItem: PhoneWorkReadStamp?
     @State private var disclosure = PhoneShelfDisclosure()
+    @State private var sideQuestionRecipient: CodeSideQuestionRecipient?
     @State private var column = NavigationSplitViewColumn.sidebar
     @State private var visibility = NavigationSplitViewVisibility.automatic
     @State private var visibilityBeforeReview: NavigationSplitViewVisibility?
@@ -75,11 +76,12 @@ struct InboxView: View {
         .onChange(of: model.workCreationStamp) { _, updated in
             if creatingWorkItem != updated { creatingWorkItem = nil }
         }
-        .onChange(of: computer) { _, _ in query = "" }
+        .onChange(of: computer) { _, _ in query = ""; sideQuestionRecipient = nil }
+        .onChange(of: model.reviewTarget?.sessionId ?? model.sessionId) { _, _ in sideQuestionRecipient = nil }
         .onChange(of: model.teamListReadKey(faceID: faceID), initial: true) { _, key in
             if key != nil { Task { await model.loadTeamList() } }
         }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in query = "" }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in query = ""; sideQuestionRecipient = nil }
         .onChange(of: model.agentProjectReturn, initial: true) { previous, route in
             if route != nil { column = .detail }
             else if previous != nil, model.sessionId == nil { column = .sidebar }
@@ -182,7 +184,7 @@ struct InboxView: View {
                         guard model.tab == .code, !model.workItemsShown, model.sessionId == id else { return false }
                         model.openReview(id, fromConversation: true)
                         return true
-                    }).id(id).modifier(CodeSideQuestionsModifier(session: id))
+                    }).id(id).modifier(CodeSideQuestionsModifier(session: id, recipient: $sideQuestionRecipient))
                 } else {
                     ContentUnavailableView("选择会话", systemImage: "bubble.left.and.bubble.right")
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
@@ -190,7 +192,7 @@ struct InboxView: View {
             }
             .navigationDestination(item: review) { target in
                 ReviewView(target: target, returnLabel: target.fromConversation ? "会话" : "会话列表", leaveReview: { returnFromReview(target) })
-                    .id(target).modifier(CodeSideQuestionsModifier(session: target.sessionId))
+                    .id(target).modifier(CodeSideQuestionsModifier(session: target.sessionId, recipient: $sideQuestionRecipient))
             }
         }
     }

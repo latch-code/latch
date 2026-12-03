@@ -227,7 +227,7 @@ import UIKit
                 model.submittingPromptId = write.requestId
                 model.busy = true
             }
-        case "code-side-question":
+        case "code-side-question", "code-side-question-log":
             model.tab = .code; model.sessionId = "ses_side_question"; model.detail = sideQuestionDetail
             model.snapshot = patched(value) { root in
                 root["tasks"] = .array((root["tasks"]?.array ?? []) + [sideQuestionDetail["summary"]])
@@ -586,7 +586,10 @@ import UIKit
     }
     static func read(_ path: String) -> PhoneAgentRead {
         if locked { return .locked }
-        if scene == "code-side-question", path == PhoneSideQuestions.path("ses_side_question") { return .ready(sideQuestionListing) }
+        if scene.hasPrefix("code-side-question"),
+           path == PhoneSideQuestions.path(scene.contains("-diff") ? "ses_actions" : "ses_side_question") {
+            return .ready(sideQuestionListing)
+        }
         if path.contains("/activity") { return .ready(json(activityText)) }
         if path.contains("/library") { return .ready(json(libraryText)) }
         if path.hasSuffix("/results") { return .ready(json(#"{"results":[]}"#)) }
@@ -687,6 +690,14 @@ import UIKit
             ] + (snapshot["tasks"]?.array ?? []).filter { PhoneSpaces.of($0) == .agents })
         }
         chat(model, owner: PhoneAgents.generalId, session: nil)
+        if name.hasPrefix("agent-project-selected") || name == "agent-project-ask" {
+            model.snapshot = patched(model.snapshot) { snapshot in
+                snapshot["customAgents"] = .array((snapshot["customAgents"]?.array ?? []).map { agent in
+                    guard agent["id"].string == daily else { return agent }
+                    return patched(agent) { $0["mode"] = .string("agent") }
+                })
+            }
+        }
         if name == "agent-project-page" {
             model.snapshot = patched(model.snapshot) { snapshot in
                 snapshot["tasks"] = .array((1...52).map { number in
@@ -711,16 +722,19 @@ import UIKit
                 }
             }
         }
-        if ["agent-project-selected", "agent-project-empty", "agent-project-open", "agent-project-return", "agent-project-ask", "agent-project-page"].contains(name) {
+        if ["agent-project-selected", "agent-project-selected-assistant", "agent-project-empty", "agent-project-open", "agent-project-return", "agent-project-ask", "agent-project-page"].contains(name) {
             let selection = AgentProjectSelection(project: name == "agent-project-empty" ? "empty" : "latch",
                 filter: name == "agent-project-ask" ? .day : .all, page: name == "agent-project-page" ? 4 : 0,
                 host: model.generation, epoch: model.privateSnapshot.epoch)
             model.agentProjectSelection = selection
-            if name == "agent-project-ask" {
+            if name == "agent-project-selected-assistant" {
+                model.chooseProjectQuestionRecipient(daily, for: selection)
+            } else if name == "agent-project-ask" {
                 Task {
                     try? await Task.sleep(for: .milliseconds(400))
-                    model.heldDrafts.set("原有草稿", for: PhoneModel.topicTray(PhoneAgents.generalId), opening: model.heldDrafts.opening, permitted: true)
-                    model.draftProjectQuestion(selection)
+                    model.heldDrafts.set("原有草稿", for: PhoneModel.topicTray(daily), opening: model.heldDrafts.opening, permitted: true)
+                    model.chooseProjectQuestionRecipient(daily, for: selection)
+                    if let selected = model.agentProjectSelection { model.draftProjectQuestion(selected) }
                 }
             } else if name == "agent-project-open" || name == "agent-project-return" {
                 Task {
@@ -893,12 +907,21 @@ import UIKit
     }
     private static func snapshot() -> NativeJSON { json(snapshotText) }
     private static func conversation() -> NativeJSON { json(conversationText) }
+    static var sideQuestionRecipient: String? { scene == "code-side-question-diff-selected" ? review : nil }
+    static func sideQuestionLogAnchor(_ scope: CodeSideQuestionContext, detail: NativeJSON) -> NativeJSON? {
+        guard scene == "code-side-question-log", let log = detail["messages"].array.first(where: { $0["role"].string == "tool" }),
+              let raw = log["tool"]["output"].string, let id = log["id"].string else { return nil }
+        let selection = CodeSideTextSelection(raw: raw, fields: ["kind": .string("tool"), "messageId": .string(id)],
+            askLabel: scope.askLabel, ask: scope.ask)
+        return selection.anchor("HTTP 503", block: raw, offset: 0)
+    }
     private static var sideQuestionDetail: NativeJSON { json("""
     {"summary":{"id":"ses_side_question","title":"检查网络重试","status":"running","runId":"run-side-example",
        "harnessId":"standard","workspaceId":"latch","mode":"agent","updatedAt":"{{-20}}"},
      "sync":{"instanceId":"screens","revision":42},"approvals":[],"questions":[],"queue":[],
      "messages":[{"id":"side-source","role":"user","text":"请继续检查网络重试。","createdAt":"{{-30}}"},
-       {"id":"side-message","role":"assistant","text":"有一条日志等待核对：Retry request","createdAt":"{{-21}}"}]}
+       {"id":"side-message","role":"assistant","text":"有一条日志等待核对：Retry request","createdAt":"{{-21}}"}
+       \(scene == "code-side-question-log" ? #",{"id":"side-log","role":"tool","toolName":"shell","state":"completed","tool":{"output":"HTTP 503 Service Unavailable"}}"# : "")]}
     """) }
     private static var sideQuestionListing: NativeJSON { json("""
     {"targets":[{"id":"\(review)","name":"网络诊断"}],"questions":[
@@ -1510,6 +1533,15 @@ extension ScreensStage {
             object["handoffs"] = json(#"[{"id":"hof_1","sourceSessionId":"ses_actions","targetSessionId":"ses_site","status":"started","returnScope":"summary","updatedAt":"{{-300}}"},{"id":"hof_2","sourceSessionId":"ses_review","targetSessionId":"ses_site","status":"returned","returnScope":"summary","updatedAt":"{{-200}}"}]"#)
         }
         switch name {
+        case "code-side-question-diff", "code-side-question-diff-selected":
+            model.tab = .code
+            model.snapshot = patched(withNotes) { object in
+                object["catalog"] = patched(withNotes["catalog"]) { catalog in
+                    catalog["features"] = patched(withNotes["catalog"]["features"]) { $0["sideQuestions"] = .bool(true) }
+                }
+            }
+            reviewSelection = PhoneLineSelection(side: .new, start: 13, end: 14, anchor: 13)
+            model.reviewTarget = PhoneReviewTarget(sessionId: "ses_actions", file: "native/ios/Sources/LatchNativeCore/PhoneAgents.swift")
         case "review-list", "review-conversation":
             model.tab = .code; model.snapshot = withNotes; model.reviewShortcuts = ["ses_review": "复核 3 处改动", "ses_actions": "复核改动"]
             if name == "review-conversation" {
@@ -1567,7 +1599,7 @@ extension ScreensStage {
             lines.append(#"{"kind":"add","text":"        fields[\"model\"] = model.json","newLine":14}"#)
             lines.append(#"{"kind":"add","text":"    }","newLine":15}"#)
             for index in 14...24 { lines.append(#"{"kind":"context","text":"    tail \#(index)","oldLine":\#(index),"newLine":\#(index + 2)}"#) }
-            return json(#"{"scope":"turn","file":{"root":"latch","path":"\#(fileName)","status":"M"},"hunks":[{"oldStart":1,"oldLines":24,"newStart":1,"newLines":26,"lines":["# + lines.joined(separator: ",") + "]}]}")
+            return json(#"{"scope":"turn","turnId":"turn_1","revision":"fixture-revision","file":{"root":"latch","path":"\#(fileName)","status":"M"},"hunks":[{"oldStart":1,"oldLines":24,"newStart":1,"newLines":26,"lines":["# + lines.joined(separator: ",") + "]}]}")
         }
         if path.contains("/changes") {
             return json(#"{"scope":"turn","turnId":"turn_1","totals":{"files":3,"add":12,"del":4},"files":[{"root":"latch","path":"\#(fileName)","status":"M","add":3,"del":1},{"root":"latch","path":"native/ios/App/Agents/AgentsView.swift","status":"M","add":8,"del":3},{"root":"latch","path":"docs/ARCHITECTURE.md","status":"M","add":1,"del":0,"byCommand":true}]}"#)

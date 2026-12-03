@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AGENT_PRESETS, BUILTIN_HARNESS_LABEL } from '@latch-code/protocol'
 import { testHarness } from '@latch-code/testkit'
+import { askAgentLabel } from '../src/agents/chat.ts'
 import { api, ApiError, errorMessage, MessageError } from '../src/core/api.ts'
 import { CONNECTION_WORDS } from '../src/core/computers.ts'
 import { harnessName } from '../src/core/harnessName.ts'
@@ -64,6 +65,15 @@ describe('the page language', () => {
 
     setLocale('zh-CN')
     expect(copy.files(3)).toBe('3 个文件')
+  })
+
+  it('uses the current language and the selected assistant’s actual name in ask actions', () => {
+    expect(askAgentLabel()).toBe('问助手')
+    expect(askAgentLabel('发布搭档')).toBe('问发布搭档')
+
+    setLocale('en')
+    expect(askAgentLabel()).toBe('Ask an assistant')
+    expect(askAgentLabel('发布搭档')).toBe('Ask 发布搭档')
   })
 
   it('localizes the built-in Harness by its Host-assigned mark while preserving other names', () => {

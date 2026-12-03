@@ -1,12 +1,13 @@
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { escapeSecurityText, PROJECT_SESSIONS_LIMIT, type TaskSummary, type WorkspaceInfo } from '@latch-code/protocol'
-import { Button, ChevronRightGlyph, FolderGlyph, Icon, MessageGlyph, SearchField, StatusWord } from '@latch-code/ui'
+import { Button, ChevronRightGlyph, Dialog, FolderGlyph, Icon, MessageGlyph, SearchField, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { formatNumber, useLocale } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { storageDeviceKey } from '../core/deviceStorageScope.ts'
 import { projectReadingKey, projectReadingTime, readProjectReadingMark, saveProjectReadingMark } from '../core/projectReadingMarks.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
+import { askAgentLabel } from './chat.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { whenWords } from './scheduleModel.ts'
 import {
@@ -77,6 +78,7 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
   const projectId = useId()
   const rangeId = useId()
   const recipientId = useId()
+  const [choosingRecipient, setChoosingRecipient] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const { projectWorkIndex: index, projectWorkSelection: selection, projectWorkDecisions: decisions } = shell
   const { projectId: selectedProjectId, recentRange } = selection
@@ -128,7 +130,34 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
   const showCount = selection.expanded ? PROJECT_SESSIONS_LIMIT : INITIAL_ROWS
   const canSearch = selectedCount > PROJECT_SESSIONS_LIMIT || Boolean(selection.titleQuery)
   const options = shell.projectWorkRecipients
-  const addressee = options.find(agent => agent.id === selection.recipientId) ?? options[0]
+  const addressee = options.find(agent => agent.id === selection.recipientId)
+  const canAsk = project !== undefined && options.length > 0
+  const askLabel = askAgentLabel(addressee?.name)
+  const ask = () => {
+    if (!project || !addressee) return
+    setChoosingRecipient(false)
+    shell.askAgentAboutProject(addressee.id, project.id, { ...selection, recentRange: range, markedAt })
+  }
+  const recipientPicker = (
+    <label className={choosingRecipient ? 'project-work-recipient-field' : undefined} htmlFor={recipientId}>
+      <span className={choosingRecipient ? undefined : 'sr-only'}>{COPY.recipient}</span>
+      <select
+        id={recipientId}
+        className="project-work-select project-work-recipient"
+        value={addressee?.id ?? ''}
+        data-autofocus={choosingRecipient ? '' : undefined}
+        onChange={event => shell.setProjectWorkSelection({ ...selection, recipientId: event.currentTarget.value })}>
+        <option value="" disabled>
+          {COPY.chooseRecipient}
+        </option>
+        {options.map(agent => (
+          <option key={agent.id} value={agent.id}>
+            {escapeSecurityText(agent.name)}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
   return (
     <section className="project-work" aria-label={COPY.title}>
       <header className="project-work-heading">
@@ -152,7 +181,6 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
                   projectId: event.currentTarget.value,
                   expanded: false,
                   recentRange: recentRange === 'marked' ? 'day' : recentRange,
-                  recipientId: addressee?.id,
                   titleQuery: undefined,
                 })
               }>
@@ -288,33 +316,17 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
                     : emptyWords(selection.filter)}
             </p>
           )}
-          {(selectedCount > INITIAL_ROWS || selection.expanded || (project && addressee)) && (
+          {(selectedCount > INITIAL_ROWS || selection.expanded || canAsk) && (
             <footer className="project-work-actions">
-              {project && addressee && options.length > 1 && (
-                <>
-                  <label htmlFor={recipientId} className="sr-only">
-                    {COPY.recipient}
-                  </label>
-                  <select
-                    id={recipientId}
-                    className="project-work-select project-work-recipient"
-                    value={addressee.id}
-                    onChange={event => shell.setProjectWorkSelection({ ...selection, recipientId: event.currentTarget.value })}>
-                    {options.map(agent => (
-                      <option key={agent.id} value={agent.id}>
-                        {escapeSecurityText(agent.name)}
-                      </option>
-                    ))}
-                  </select>
-                </>
-              )}
-              {project && addressee && (
+              {canAsk && addressee && options.length > 1 && !choosingRecipient && recipientPicker}
+              {canAsk && (
                 <Button
                   size="sm"
                   variant="secondary"
                   icon={MessageGlyph}
-                  onClick={() => shell.askAgentAboutProject(addressee.id, project.id, { ...selection, recentRange: range, markedAt })}>
-                  <VisibleText text={COPY.ask(addressee.name)} />
+                  aria-haspopup={addressee ? undefined : 'dialog'}
+                  onClick={addressee ? ask : () => setChoosingRecipient(true)}>
+                  <VisibleText text={askLabel} />
                 </Button>
               )}
               {(selectedCount > INITIAL_ROWS || selection.expanded) && (
@@ -339,6 +351,20 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
               )}
             </footer>
           )}
+          {choosingRecipient && (
+            <Dialog
+              open
+              className="project-work-ask-dialog"
+              title={<VisibleText text={askLabel} />}
+              onClose={() => setChoosingRecipient(false)}
+              footer={
+                <Button size="md" variant="primary" disabled={!canAsk || !addressee} onClick={ask}>
+                  {COPY.askProject}
+                </Button>
+              }>
+              {recipientPicker}
+            </Dialog>
+          )}
         </>
       )}
     </section>
@@ -349,16 +375,19 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
 export function ProjectQuestion({
   projects,
   picked,
+  recipientName,
   disabled,
   onAsk,
 }: {
   projects: ReadonlyMap<string, WorkspaceInfo>
   picked?: string
+  recipientName?: string
   disabled: boolean
   onAsk: (projectId: string) => void
 }) {
   useLocale()
   const id = useId()
+  const controlsId = useId()
   const [open, setOpen] = useState(false)
   const [selection, setSelection] = useState(picked ?? '')
   if (!projects.size) return null
@@ -370,11 +399,13 @@ export function ProjectQuestion({
         icon={FolderGlyph}
         disabled={disabled}
         aria-expanded={open}
+        aria-controls={open ? controlsId : undefined}
+        tooltip={COPY.askInChat}
         onClick={() => setOpen(value => !value)}>
-        {COPY.askInChat}
+        <VisibleText text={askAgentLabel(recipientName)} />
       </Button>
       {open && (
-        <div className="project-question-controls">
+        <div id={controlsId} className="project-question-controls">
           <label className="sr-only" htmlFor={id}>
             {COPY.questionProject}
           </label>

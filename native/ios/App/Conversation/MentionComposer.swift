@@ -206,7 +206,7 @@ struct MentionSuggestions: View {
                     .task(id: search) { await load(search) }
                     .id(retry)
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel(input.consultation != nil ? "问我的 Agent 或引用" : input.personal != nil ? "选择协作 Agent 或引用" : search.team == nil ? "引用项目文件" : "提到成员或文件")
+                    .accessibilityLabel(input.consultation != nil ? "问助手或引用" : input.personal != nil ? "选择协作 Agent 或引用" : search.team == nil ? "引用项目文件" : "提到成员或文件")
             }
         }
         .onChange(of: input.search) { _, now in
@@ -251,7 +251,7 @@ struct MentionSuggestions: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if !agents.isEmpty { header(input.consultation != nil ? "问我的 Agent" : "选择协作 Agent") }
+                    if !agents.isEmpty { header(input.consultation != nil ? "问助手" : "选择协作 Agent") }
                     ForEach(agents) { row($0, search: search, active: active) }
                     if !members.isEmpty { header("成员") }
                     ForEach(members) { row($0, search: search, active: active) }

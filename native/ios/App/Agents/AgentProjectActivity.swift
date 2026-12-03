@@ -5,6 +5,7 @@ struct AgentProjectSelection: Equatable {
     var project: String?
     var filter = PhoneProjectActivity.Filter.all
     var page = 0
+    var recipient: String?
     let host: UUID
     let epoch: UUID
 }
@@ -79,23 +80,23 @@ extension PhoneModel {
         return true
     }
 
-    var canDraftProjectQuestion: Bool {
-        guard canRun, pending.isEmpty,
-              let entry = PhoneAgents.entry(snapshot, id: PhoneAgents.generalId, windowOpen: hasContentWindow) else { return false }
-        let general = PhoneAgentChat.slot(snapshot, owner: PhoneAgents.generalId)
-        guard general["state"].string == "ready" || general["state"].string == "empty" else { return false }
-        guard entry.destination == .local, entry.available else { return false }
-        if let session = PhoneAgentChat.session(snapshot, owner: PhoneAgents.generalId) {
-            let task = summary(of: session)
-            return task["harnessId"].string == "standard" && task["mode"].string == "agent"
-        }
-        return PhoneAgentChat.generalBlocker(snapshot["catalog"], choice: PhoneAgentChat.generalChoice(snapshot["catalog"]),
-            connected: connected, canRun: canRun) == nil
+    var projectQuestionRecipients: [PhoneProjectActivity.QuestionRecipient] {
+        guard agentAccess == .ready, hasContentWindow, canRun, pending.isEmpty else { return [] }
+        return PhoneProjectActivity.questionRecipients(snapshot)
+    }
+
+    func chooseProjectQuestionRecipient(_ recipient: String, for selection: AgentProjectSelection) {
+        guard agentProjectSelection == selection, currentProjectActivity(selection),
+              projectQuestionRecipients.contains(where: { $0.id == recipient }) else { return }
+        var updated = selection
+        updated.recipient = recipient
+        agentProjectSelection = updated
     }
 
     func draftProjectQuestion(_ selection: AgentProjectSelection) {
         let projects = PhoneProjectActivity.projects(snapshot)
-        guard tab == .agents, agentProjectSelection == selection, currentProjectActivity(selection), canDraftProjectQuestion,
+        guard tab == .agents, agentProjectSelection == selection, currentProjectActivity(selection),
+              let owner = selection.recipient, projectQuestionRecipients.contains(where: { $0.id == owner }),
               let project = projects.first(where: { $0.id == selection.project }) else { return }
         let name = "「" + PhoneConversation.visible(project.name) + "」"
         let normalized = project.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -119,10 +120,10 @@ extension PhoneModel {
             let start = projectTimeWords(mark, exact: true)
             prompt = "请回顾项目\(label)上次标记后更新的会话（从 \(start) 起），告诉我有哪些进展、有什么需要我处理，并给出来源。"
         }
-        let target = PhoneAgentChat.session(snapshot, owner: PhoneAgents.generalId) ?? Self.topicTray(PhoneAgents.generalId)
+        let target = PhoneAgentChat.session(snapshot, owner: owner) ?? Self.topicTray(owner)
         addToDraft(prompt, session: target)
         agentProjectSelection = nil
-        agentPath = [PhoneAgents.generalId]
+        agentPath = [owner]
     }
 
     private func projectTimeWords(_ date: Date, exact: Bool = false) -> String {
@@ -221,20 +222,54 @@ struct AgentProjectActivityView: View {
                     pickerLabel(filter.title, symbol: "line.3.horizontal.decrease")
                 }
                 .accessibilityIdentifier("agents.project-filter")
-                if model.canDraftProjectQuestion && selection.filter == filter {
-                    Button {
-                        model.draftProjectQuestion(selection)
-                    } label: {
-                        PhoneNavigationLabel {
-                            Label("在通用里起草回顾", systemImage: "text.bubble")
-                                .font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
-                        }
-                    }.buttonStyle(.plain)
-                    .accessibilityHint("把问题加到通用的草稿")
-                    .accessibilityIdentifier("agents.project-ask")
+                if selection.filter == filter {
+                    questionAction(model.projectQuestionRecipients)
                 }
             }
         }.listRowInsets(rowInsets).listRowSeparatorTint(PhoneTheme.line).listRowBackground(Color.clear)
+    }
+
+    @ViewBuilder private func questionAction(_ options: [PhoneProjectActivity.QuestionRecipient]) -> some View {
+        if let selected = options.first(where: { $0.id == selection.recipient }) {
+            HStack {
+                Button {
+                    model.draftProjectQuestion(selection)
+                } label: {
+                    PhoneNavigationLabel {
+                        Label(assistantQuestionLabel(selected.name), systemImage: "text.bubble")
+                            .font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
+                    }
+                }.buttonStyle(.plain)
+                    .accessibilityHint("把项目问题加到草稿")
+                    .accessibilityIdentifier("agents.project-ask")
+                if options.count > 1 {
+                    Menu {
+                        questionOptions(options)
+                    } label: {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .foregroundStyle(PhoneTheme.muted).frame(minWidth: 44, minHeight: 44)
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel("选择助手")
+                        .accessibilityIdentifier("agents.project-recipient")
+                }
+            }
+        } else if !options.isEmpty {
+            Menu {
+                questionOptions(options)
+            } label: {
+                pickerLabel(assistantQuestionLabel(nil), symbol: "text.bubble")
+            }.accessibilityIdentifier("agents.project-ask")
+        }
+    }
+
+    @ViewBuilder private func questionOptions(_ options: [PhoneProjectActivity.QuestionRecipient]) -> some View {
+        ForEach(options) { option in
+            Button { model.chooseProjectQuestionRecipient(option.id, for: selection) } label: {
+                let name = PhoneConversation.visible(option.name)
+                if option.id == selection.recipient { Label(name, systemImage: "checkmark") }
+                else { Text(name) }
+            }.accessibilityIdentifier("agents.project-recipient." + option.id)
+        }
     }
 
     private func pickerLabel(_ title: String, symbol: String) -> some View {

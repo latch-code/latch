@@ -184,6 +184,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
               <ProjectQuestion
                 projects={queryProjects}
                 picked={shell.projectWorkSelection.projectId}
+                recipientName={name}
                 disabled={connection !== 'connected' || shell.delegation.sending || !!shell.delegation.pending}
                 onAsk={projectId => shell.askAgentAboutProject(owner, projectId)}
               />

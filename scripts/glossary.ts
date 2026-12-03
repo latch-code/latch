@@ -166,6 +166,13 @@ export const GLOSSARY_SCOPE = { directories: ['apps/web/src'] } as const
 
 export const GLOSSARY_ALLOWANCES: readonly GlossaryAllowance[] = [
   {
+    file: 'apps/web/src/agents/chat.ts',
+    key: 'COPY.ask',
+    words: ['助手'],
+    text: '问助手',
+    why: 'The generic ask action uses this exact label before the person chooses an Agent.',
+  },
+  {
     file: 'apps/web/src/settings/PluginsSettings.tsx',
     key: 'BUILTIN_NAMES.browser.description',
     words: ['本机'],

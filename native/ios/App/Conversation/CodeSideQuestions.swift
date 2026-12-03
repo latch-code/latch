@@ -6,6 +6,8 @@ struct CodeSideQuestionContext: Sendable {
     let targets: [NativeJSON]
     let rows: [NativeJSON]
     let canWrite: Bool
+    let askLabel: String
+    let selectedTarget: String?
     let ask: @MainActor @Sendable (NativeJSON, String?) -> Void
     let askAgain: @MainActor @Sendable (NativeJSON) -> Void
 }
@@ -20,12 +22,21 @@ extension EnvironmentValues {
     }
 }
 
-private struct SideWindow: Equatable {
+func assistantQuestionLabel(_ name: String?) -> String {
+    name.map { "问" + PhoneConversation.visible($0) } ?? "问助手"
+}
+
+fileprivate struct SideWindow: Equatable {
     let session: String
     let host: UUID
     let window: UUID
     let transport: NativeTransportEpoch?
 }
+struct CodeSideQuestionRecipient {
+    fileprivate let window: SideWindow
+    fileprivate let id: String
+}
+
 private struct SideForm: Identifiable {
     let id = UUID()
     let anchor: NativeJSON
@@ -39,6 +50,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.scenePhase) private var scene
     let session: String
+    @Binding var recipient: CodeSideQuestionRecipient?
     @State private var loaded: SideWindow?
     @State private var listing: NativeJSON = .null
     @State private var form: SideForm?
@@ -63,19 +75,29 @@ struct CodeSideQuestionsModifier: ViewModifier {
 
     private var context: CodeSideQuestionContext? {
         guard let stamp = window, loaded == stamp else { return nil }
-        return .init(session: session, targets: canWrite ? listing["targets"].array : [], rows: listing["questions"].array,
-            canWrite: canWrite, ask: { anchor, target in
-                open(anchor: anchor, target: target, followUp: false, stamp: stamp)
+        let targets = canWrite ? listing["targets"].array : []
+        let selected = selectedTarget(stamp)
+        let name = selected.flatMap { chosen in targets.first { $0["id"].string == chosen }?["name"].string }
+        return .init(session: session, targets: targets, rows: listing["questions"].array,
+            canWrite: canWrite, askLabel: assistantQuestionLabel(name), selectedTarget: selected, ask: { anchor, target in
+                open(anchor: anchor, target: target ?? selected, followUp: false, stamp: stamp)
             }, askAgain: { row in
                 guard listing["questions"].array.contains(row), let target = row["target"]["id"].string else { return }
                 open(anchor: row["anchor"], target: target, followUp: true, previousAnswer: row["answer"].string, stamp: stamp)
             })
     }
 
+    private func selectedTarget(_ stamp: SideWindow) -> String? {
+        guard let recipient, recipient.window == stamp,
+              listing["targets"].array.contains(where: { $0["id"].string == recipient.id }) else { return nil }
+        return recipient.id
+    }
+
     private func open(anchor: NativeJSON, target: String?, followUp: Bool, previousAnswer: String? = nil, stamp: SideWindow) {
         let targets = listing["targets"].array
         guard window == stamp, loaded == stamp, canWrite, sending == nil, !targets.isEmpty,
               target == nil || targets.contains(where: { $0["id"].string == target }) else { return }
+        if !followUp, let target { recipient = CodeSideQuestionRecipient(window: stamp, id: target) }
         notice = nil
         form = .init(anchor: anchor, target: target, followUp: followUp, previousAnswer: previousAnswer, window: stamp)
     }
@@ -84,8 +106,13 @@ struct CodeSideQuestionsModifier: ViewModifier {
         content.environment(\.codeSideQuestions, context)
             .sheet(item: $form) { shown in
                 if let scope = context, shown.window == window {
-                    SideQuestionEditor(anchor: shown.anchor, initialTarget: shown.target, followUp: shown.followUp,
-                        previousAnswer: shown.previousAnswer, targets: scope.targets, busy: sending != nil, notice: notice, send: { target, words in
+                    SideQuestionEditor(anchor: shown.anchor, target: shown.followUp ? shown.target : scope.selectedTarget, followUp: shown.followUp,
+                        previousAnswer: shown.previousAnswer, targets: scope.targets, busy: sending != nil, notice: notice,
+                        choose: { target in
+                            guard shown.window == window, canWrite,
+                                  listing["targets"].array.contains(where: { $0["id"].string == target }) else { return }
+                            recipient = CodeSideQuestionRecipient(window: shown.window, id: target)
+                        }, send: { target, words in
                             guard let path = PhoneSideQuestions.path(session), shown.window == window, canWrite,
                                   !shown.followUp || target == shown.target,
                                   listing["targets"].array.contains(where: { $0["id"].string == target }),
@@ -122,6 +149,12 @@ struct CodeSideQuestionsModifier: ViewModifier {
                 if model.staged, let path = PhoneSideQuestions.path(session) {
                     if case let .ready(value) = await model.readAgentPart(path), !Task.isCancelled, window == stamp {
                         listing = value; loaded = stamp
+                        if let id = ScreensStage.sideQuestionRecipient, value["targets"].array.contains(where: { $0["id"].string == id }) {
+                            recipient = CodeSideQuestionRecipient(window: stamp, id: id)
+                        }
+                        if let scope = context, let anchor = ScreensStage.sideQuestionLogAnchor(scope, detail: model.detail) {
+                            scope.ask(anchor, nil)
+                        }
                     }
                     return
                 }
@@ -145,6 +178,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
                     guard !Task.isCancelled, window == stamp else { return }
                     pending.removeAll { write in answered.contains { $0.requestId == write.requestId } }
                     listing = value; loaded = stamp
+                    if recipient?.window == stamp, selectedTarget(stamp) == nil { recipient = nil }
                     let waiting = !pending.isEmpty || value["questions"].array.contains { $0["status"].string == "running" }
                     do { try await Task.sleep(for: .seconds(waiting ? 2 : 20)) } catch { return }
                 } while !Task.isCancelled
@@ -177,14 +211,14 @@ struct CodeSideQuestionsModifier: ViewModifier {
 private struct SideQuestionEditor: View {
     @Environment(\.dismiss) private var dismiss
     let anchor: NativeJSON
-    let initialTarget: String?
+    let target: String?
     let followUp: Bool
     let previousAnswer: String?
     let targets: [NativeJSON]
     let busy: Bool
     let notice: String?
+    let choose: (String) -> Void
     let send: (String, String) -> Void
-    @State private var selection: String?
     @State private var question = ""
     @State private var citation: String?
     @State private var composingQuestion = false
@@ -203,23 +237,30 @@ private struct SideQuestionEditor: View {
         }
     }
     private var selected: String? {
-        let id = selection ?? initialTarget ?? (targets.count == 1 ? targets[0]["id"].string : nil)
-        return targets.contains { $0["id"].string == id } ? id : nil
+        guard let target, targets.contains(where: { $0["id"].string == target }) else { return nil }
+        return target
+    }
+    private var selectedName: String? {
+        selected.flatMap { id in targets.first { $0["id"].string == id }?["name"].string }
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 if followUp {
-                    let name = targets.first { $0["id"].string == selected }?["name"].string
-                    LabeledContent("询问对象", value: name.map(PhoneConversation.visible) ?? "原 Agent 暂不可用")
+                    LabeledContent("收件人", value: selectedName.map(PhoneConversation.visible) ?? "原助手暂不可用")
                 } else {
-                    Picker("询问哪位 Agent", selection: Binding(get: { selected ?? "" }, set: { selection = $0 })) {
-                        Text("选择 Agent").tag("")
+                    Menu {
                         ForEach(targets.compactMap { target in target["id"].string.map { ($0, target["name"].string ?? "") } }, id: \.0) { pair in
-                            Text(PhoneConversation.visible(pair.1)).tag(pair.0)
+                            Button { choose(pair.0) } label: {
+                                let name = PhoneConversation.visible(pair.1)
+                                if pair.0 == selected { Label(name, systemImage: "checkmark") }
+                                else { Text(name) }
+                            }
                         }
-                    }
+                    } label: {
+                        LabeledContent("收件人", value: selectedName.map(PhoneConversation.visible) ?? "选择助手")
+                    }.disabled(targets.isEmpty)
                 }
                 if let text = anchor["text"].string {
                     Section(followUp ? "沿用的摘录" : "所选内容") {
@@ -258,7 +299,7 @@ private struct SideQuestionEditor: View {
                     Text("问题和引用合计最多 4000 字符。请缩短后再发送。").foregroundStyle(PhoneTheme.amber)
                 }
                 if let notice { Text(notice).foregroundStyle(PhoneTheme.red) }
-            }.navigationTitle(followUp ? "继续问" : "询问我的 Agent").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle(assistantQuestionLabel(selectedName)).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
@@ -318,8 +359,8 @@ struct CodeSideQuestionTurns: View {
 
     @ViewBuilder private func actionButtons(_ row: NativeJSON, answer: String?, id: String, scope: CodeSideQuestionContext) -> some View {
         if scope.canWrite, let target = row["target"]["id"].string,
-           scope.targets.contains(where: { $0["id"].string == target }) {
-            Button("继续问", systemImage: "bubble.left") { scope.askAgain(row) }
+           let name = scope.targets.first(where: { $0["id"].string == target })?["name"].string {
+            Button(assistantQuestionLabel(name), systemImage: "bubble.left") { scope.askAgain(row) }
         }
         if scope.canWrite, draftAvailable, let answer, !answer.isEmpty {
             let used = inserted.contains(id)

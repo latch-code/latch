@@ -38,7 +38,9 @@ const AT_ANSWER = '先核对重试上限，再看缓存命中率。'
 const RECOVERY_QUESTION = '回执晚到时，先检查哪条记录？'
 const RECOVERY_ANSWER = '先看这次提问的回执。'
 const mainInput = (page: Page) => page.getByRole('textbox', { name: '继续对话', exact: true })
-const askButton = (surface: Locator) => surface.getByRole('button', { name: '问我的 Agent', exact: true })
+const askLabel = '问' + TARGET
+const askButton = (surface: Locator, target?: string) =>
+  surface.getByRole('button', { name: target ? '问' + target : '问助手', exact: true })
 const targetOption = (page: Page) => page.getByRole('option', { name: new RegExp(TARGET, 'u') })
 const transcript = ({ messages }: TaskDetail) => messages.map(({ id, role, text }) => ({ id, role, text }))
 
@@ -255,13 +257,19 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     }
 
     async function fillQuestion(page: Page, question: string, selected?: string) {
-      const dialog = page.getByRole('dialog', { name: '问我的 Agent', exact: true })
+      if (question === LOG_QUESTION) {
+        const picker = page.getByRole('dialog', { name: '问助手', exact: true })
+        expect(await picker.getByRole('combobox').inputValue()).toBe('')
+        expect(await picker.getByRole('button', { name: '问助手', exact: true }).isDisabled()).toBe(true)
+        await picker.getByRole('combobox').selectOption({ label: TARGET })
+      }
+      const dialog = page.getByRole('dialog', { name: askLabel, exact: true })
       await dialog.waitFor()
+      expect(await dialog.getByRole('combobox').inputValue()).toBe(target.id)
       if (selected) await dialog.getByText(selected, { exact: false }).waitFor()
-      await dialog.getByRole('combobox').selectOption({ label: TARGET })
       await dialog.getByRole('textbox', { name: '问题', exact: true }).fill(question)
       if (question === AT_QUESTION) await capture(page, 'question')
-      const submit = dialog.getByRole('button', { name: '提问', exact: true })
+      const submit = dialog.getByRole('button', { name: askLabel, exact: true })
       await reachable(submit)
       return submit
     }
@@ -311,11 +319,11 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     await selectText(logExchange.locator('.code-side-response'), LOG_ANSWER)
     await settleShell(page)
     expect(await page.getByRole('button', { name: '引用这句话', exact: true }).count()).toBe(0)
-    await logExchange.getByRole('button', { name: '继续问', exact: true }).click()
+    await logExchange.getByRole('button', { name: askLabel, exact: true }).click()
     const followUp = logExchange.locator('.code-side-inline')
     const followUpInput = followUp.getByRole('textbox', { name: '问题', exact: true })
     await expect.poll(() => followUpInput.evaluate(node => node === document.activeElement)).toBe(true)
-    expect(await page.getByRole('dialog', { name: '问我的 Agent', exact: true }).count()).toBe(0)
+    expect(await page.getByRole('dialog', { name: askLabel, exact: true }).count()).toBe(0)
     expect(await promptValue(input)).toBe(DRAFT)
     await followUp.getByText('本次发送输入框里的文字和原选区。', { exact: true }).waitFor()
     const quoteButton = followUp.getByRole('button', { name: '引用上条回答', exact: true })
@@ -344,7 +352,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     await nextExchange.locator('.code-side-response strong', { hasText: LOG_FOLLOW_UP_ANSWER }).waitFor()
     expect(await row.locator('.code-side-question > p').allTextContents()).toEqual([LOG_QUESTION, LOG_FOLLOW_UP_QUOTED])
 
-    await nextExchange.getByRole('button', { name: '继续问', exact: true }).click()
+    await nextExchange.getByRole('button', { name: askLabel, exact: true }).click()
     const plainFollowUp = nextExchange.locator('.code-side-inline')
     await plainFollowUp.getByRole('textbox', { name: '问题', exact: true }).fill(LOG_FOLLOW_UP_PLAIN)
     await plainFollowUp.getByRole('button', { name: '提问', exact: true }).click()
@@ -366,7 +374,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     const changed = changes.locator('.diff-add', { hasText: DIFF_SELECTION })
     await changed.waitFor()
     await selectText(changed.locator('.diff-text'), DIFF_SELECTION)
-    await askButton(changes).click()
+    await askButton(changes, TARGET).click()
     await expect(ask(page, DIFF_QUESTION, DIFF_ANSWER, DIFF_SELECTION)).resolves.toMatchObject({
       question: DIFF_QUESTION,
       targetAgentId: target.id,
@@ -380,7 +388,9 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     const savedQuote = changes.locator('.code-side-answer', { hasText: DIFF_ANSWER }).locator('.code-side-quote pre')
     await expect.poll(() => savedQuote.textContent()).toBe(DIFF_SELECTION)
     await changes.getByText('差异已变化 · 保留原选区', { exact: true }).waitFor()
-    expect(await changes.getByRole('button', { name: '继续问', exact: true }).count()).toBe(0)
+    expect(
+      await changes.locator('.code-side-answer', { hasText: DIFF_ANSWER }).getByRole('button', { name: askLabel, exact: true }).count(),
+    ).toBe(0)
 
     await input.press('End')
     await input.pressSequentially(`@${TARGET}`)
@@ -405,7 +415,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     await openSession(page, sessionId)
     await unknown(page).waitFor()
     await page.getByRole('button', { name: '查看问题', exact: true }).click()
-    const retryDialog = page.getByRole('dialog', { name: '问我的 Agent', exact: true })
+    const retryDialog = page.getByRole('dialog', { name: askLabel, exact: true })
     await expect.poll(() => retryDialog.getByRole('textbox', { name: '问题', exact: true }).inputValue()).toBe(AT_QUESTION)
     await retryDialog.getByRole('button', { name: '重试', exact: true }).click()
     await directAnswer(page).waitFor()
@@ -476,10 +486,10 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     })
     await input.fill(`${DRAFT}@${TARGET}`)
     await targetOption(page).click()
-    const pendingDialog = page.getByRole('dialog', { name: '问我的 Agent', exact: true })
-    await pendingDialog.getByRole('combobox').selectOption({ label: TARGET })
+    const pendingDialog = page.getByRole('dialog', { name: askLabel, exact: true })
+    expect(await pendingDialog.getByRole('combobox').inputValue()).toBe(target.id)
     await pendingDialog.getByRole('textbox', { name: '问题', exact: true }).fill(RECOVERY_QUESTION)
-    await pendingDialog.getByRole('button', { name: '提问', exact: true }).click()
+    await pendingDialog.getByRole('button', { name: askLabel, exact: true }).click()
     await submitted
     expect(blockedBody?.requestId).toEqual(expect.any(String))
     const receiptMarkers = await page.evaluate(() =>
@@ -539,7 +549,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
         })
         .toBe(true)
       await capture(narrow, 'answer')
-      const continueAsking = directAnswer(narrow).getByRole('button', { name: '继续问', exact: true })
+      const continueAsking = directAnswer(narrow).getByRole('button', { name: askLabel, exact: true })
       await continueAsking.click()
       const narrowFollowUp = directAnswer(narrow).locator('.code-side-inline')
       const narrowFollowUpInput = narrowFollowUp.getByRole('textbox', { name: '问题', exact: true })

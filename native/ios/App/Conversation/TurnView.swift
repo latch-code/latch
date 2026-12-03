@@ -119,7 +119,7 @@ struct TurnView: View, Equatable {
     private func messageSelection(_ message: NativeJSON) -> CodeSideTextSelection? {
         guard let side, side.session == session, side.canWrite, !side.targets.isEmpty,
               let raw = message["text"].string, let id = message["id"].string else { return nil }
-        return CodeSideTextSelection(raw: raw, fields: ["kind": .string("message"), "messageId": .string(id)], ask: side.ask)
+        return CodeSideTextSelection(raw: raw, fields: ["kind": .string("message"), "messageId": .string(id)], askLabel: side.askLabel, ask: side.ask)
     }
 
     @ViewBuilder private func messageCards(_ message: NativeJSON) -> some View {
@@ -445,7 +445,7 @@ private struct WorkRow: View {
     private func toolSelection(_ message: NativeJSON?) -> CodeSideTextSelection? {
         guard let side, side.canWrite, !side.targets.isEmpty, let message, let id = message["id"].string,
               let raw = message["tool"]["output"].string ?? message["text"].string else { return nil }
-        return CodeSideTextSelection(raw: raw, fields: ["kind": .string("tool"), "messageId": .string(id)], ask: side.ask)
+        return CodeSideTextSelection(raw: raw, fields: ["kind": .string("tool"), "messageId": .string(id)], askLabel: side.askLabel, ask: side.ask)
     }
 
 }
@@ -490,7 +490,7 @@ struct DiffPreview: View {
                     ConversationText(rich: NSAttributedString(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular),
                         .foregroundColor: UIColor(color)]))
                         .environment(\.codeSideTextSelection, CodeSideTextSelection(raw: line.text, fields: ["kind": .string("tool-diff"),
-                            "messageId": .string(messageId), "diffIndex": .number(Double(diffIndex)), "side": .string(version)], ask: side.ask,
+                            "messageId": .string(messageId), "diffIndex": .number(Double(diffIndex)), "side": .string(version)], askLabel: side.askLabel, ask: side.ask,
                             sourceOffset: row.offset, decorationLength: 2))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {

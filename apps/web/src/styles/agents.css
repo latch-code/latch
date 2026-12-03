@@ -2352,6 +2352,16 @@ button.helper-card:focus-visible {
 .project-work-recipient {
   max-width: min(100%, 13rem);
 }
+.project-work-recipient-field {
+  display: grid;
+  gap: var(--sp-8);
+}
+.project-work-recipient-field .project-work-select {
+  max-width: 100%;
+}
+.project-work-ask-dialog .ui-dialog-title {
+  overflow-wrap: anywhere;
+}
 .project-work-note,
 .project-work-period {
   color: var(--muted);
@@ -2375,6 +2385,10 @@ button.helper-card:focus-visible {
   overflow-wrap: anywhere;
   text-align: start;
   white-space: normal;
+}
+.project-work-actions > label {
+  min-width: 0;
+  max-width: 100%;
 }
 .project-session-list {
   margin: 0;
@@ -2423,8 +2437,13 @@ button.helper-card:focus-visible {
   margin-inline: auto;
 }
 .project-question > .ui-button {
+  max-width: 100%;
+  height: auto;
   padding-inline: var(--sp-6);
   color: var(--ink-2);
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
 }
 .project-question-controls {
   padding: var(--sp-6);

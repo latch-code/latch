@@ -754,6 +754,71 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     })
   })
 
+  it('offers native project questions to eligible local assistants by their current names', async () => {
+    const ready = 'agt_11111111-1111-1111-1111-111111111111'
+    const empty = 'agt_22222222-2222-2222-2222-222222222222'
+    const other = 'agt_33333333-3333-3333-3333-333333333333'
+    const remote = 'agt_44444444-4444-4444-4444-444444444444'
+    const task = { id: 'private-chat', harnessId: 'standard', mode: 'agent', agent: { customAgentId: ready } }
+    const assistant = { harnessId: 'standard', mode: 'agent', available: true }
+    const snapshot = {
+      device: { status: 'active', scopes: ['view', 'run'], dataScope: 'all' },
+      catalog: {
+        features: { projectSessionLookup: true, customAgents: true, singleAgentChat: true },
+        harnesses: [{ id: 'standard', status: 'ready', agentContext: 'private', capabilities: { models: { owner: 'latch' } } }],
+        providers: [{ id: 'p', name: 'Fixture', models: ['m'] }],
+      },
+      agentChats: {
+        general: { state: 'empty' },
+        [ready]: { state: 'ready', sessionId: task.id },
+        [empty]: { state: 'empty' },
+        [other]: { state: 'empty' },
+        [remote]: { state: 'empty' },
+      },
+      tasks: [task],
+      customAgents: [
+        { ...assistant, id: ready, name: '发布助手' },
+        { ...assistant, id: empty, name: '代码管家' },
+        { ...assistant, id: other, name: '只聊天', mode: 'chat' },
+        { ...assistant, id: remote, name: '另一台电脑', workComputer: { hostId: 'a'.repeat(52), agentId: ready } },
+      ],
+    }
+    const summaries = Array.from({ length: 1_000 }, (_, index) => ({ ...task, id: 'history-' + index }))
+    const available = [
+      ['general', '通用'],
+      [ready, '发布助手'],
+      [empty, '代码管家'],
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        projectQuestionRecipients: [
+          snapshot,
+          { ...snapshot, tasks: [...summaries, task] },
+          { ...snapshot, tasks: [{ ...task, archived: true }] },
+          { ...snapshot, tasks: [{ ...task, agent: { customAgentId: empty } }] },
+          {
+            ...snapshot,
+            generalAgent: { available: false },
+            customAgents: snapshot.customAgents.map(agent => (agent.id === ready ? { ...agent, name: '发布协调' } : agent)),
+          },
+          { ...snapshot, device: { ...snapshot.device, scopes: ['view'] } },
+          { ...snapshot, device: { ...snapshot.device, dataScope: 'work' } },
+        ],
+      }),
+    ).toEqual({
+      recipients: [
+        available,
+        available,
+        [available[0], available[2]],
+        [available[0], available[2]],
+        [[ready, '发布协调'], available[2]],
+        [],
+        [],
+      ],
+    })
+  })
+
   it('marks one native project only from a complete authenticated list and includes updates at its boundary', async () => {
     const boundary = '2026-12-03T23:10:30Z'
     const snapshot = {

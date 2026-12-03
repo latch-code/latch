@@ -395,7 +395,7 @@ struct ReviewView: View {
            let root = file["root"].string, let path = file["path"].string {
             if let anchor = PhoneSideQuestions.diffAnchor(detail, scope: target.scope.rawValue, turn: detail["turnId"].string,
                     root: root, path: path, selection: selection) {
-                Button("问我的 Agent", systemImage: "bubble.left") { side.ask(anchor, nil) }.buttonStyle(PhoneActionStyle(.secondary))
+                Button(side.askLabel, systemImage: "bubble.left") { side.ask(anchor, nil) }.buttonStyle(PhoneActionStyle(.secondary))
             } else {
                 Text("请在同一段差异里选择连续的行。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }

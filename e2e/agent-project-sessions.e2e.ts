@@ -14,6 +14,9 @@ import { stillMotion } from './helpers/visual.ts'
 
 const output = 'test-results/agent-project-sessions'
 const projectName = '结算台'
+const firstName = '值班搭档'
+const recipientName = '发布协调'
+const askRecipient = '问' + recipientName
 const waitingTitle = '退款入口 · 核对重试规则'
 const finishedTitle = '订单列表 · 修复筛选'
 const otherTitle = '归档报表 · 校对标题'
@@ -97,11 +100,11 @@ it('goes from the project overview or a personal chat to the exact Code session 
     const owner = await host.enroll({ listener: 'unix' })
     const projectId = await project(host, owner, projectName)
     const otherId = await project(host, owner, '报表项目')
-    const agent = await owner.json<{ id: string }>('custom-agents', {
+    const agent = await owner.json<{ id: string; revision: number }>('custom-agents', {
       method: 'POST',
       body: {
         requestId: randomUUID(),
-        name: '小管家',
+        name: firstName,
         harnessId: 'standard',
         mode: 'agent',
         defaultProjectId: projectId,
@@ -169,7 +172,23 @@ it('goes from the project overview or a personal chat to the exact Code session 
     const mark = region.locator('time[datetime]').filter({ hasText: '已标记至' })
     await mark.waitFor()
     await capture(page, 'reading-mark')
-    await region.getByRole('button', { name: '问小管家这个项目', exact: true }).click()
+    await region.getByRole('button', { name: '问助手', exact: true }).click()
+    const chooser = page.getByRole('dialog', { name: '问助手', exact: true })
+    const recipient = chooser.getByRole('combobox', { name: '提问对象', exact: true })
+    expect(await recipient.inputValue()).toBe('')
+    expect(await chooser.getByRole('button', { name: '填入项目问题', exact: true }).isDisabled()).toBe(true)
+    await recipient.selectOption(agent.id)
+    await page.getByRole('dialog', { name: '问' + firstName, exact: true }).waitFor()
+    // A second device renames the chosen assistant while the chooser is open. Keep its ID and show its current name.
+    await owner.json('custom-agents/' + agent.id, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: agent.revision, name: recipientName },
+    })
+    const selected = page.getByRole('dialog', { name: askRecipient, exact: true })
+    await selected.waitFor()
+    await capture(page, 'ask-selected')
+    expect(toolResults).toEqual([])
+    await selected.getByRole('button', { name: '填入项目问题', exact: true }).click()
     const input = page.locator('.composer .cm-content:visible')
     await expect.poll(() => promptValue(input)).toContain(projectName)
     const suggested = await promptValue(input)
@@ -178,7 +197,7 @@ it('goes from the project overview or a personal chat to the exact Code session 
     expect(suggested).not.toContain(projectId)
     expect(toolResults).toEqual([])
     await input.fill('保留我的草稿。')
-    await page.getByRole('button', { name: '查看项目进展', exact: true }).click()
+    await page.getByRole('button', { name: askRecipient, exact: true }).click()
     await page.getByRole('combobox', { name: '要问哪个项目？', exact: true }).selectOption(projectId)
     await page.getByRole('button', { name: '填入项目问题', exact: true }).click()
     const combined = await promptValue(input)

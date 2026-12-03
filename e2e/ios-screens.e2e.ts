@@ -114,6 +114,9 @@ const SCENES = [
   'dictation-running',
   'conversation-sending',
   'code-side-question',
+  'code-side-question-diff',
+  'code-side-question-diff-selected',
+  'code-side-question-log',
   'reply-quote-draft',
   'terminal-draft',
   'recovering-chat',
@@ -158,6 +161,7 @@ const SCENES = [
   'agent-delegated-open',
   'agent-project',
   'agent-project-selected',
+  'agent-project-selected-assistant',
   'agent-project-empty',
   'agent-project-sources',
   'agent-project-open',
@@ -541,11 +545,12 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   const words: Record<string, string[]> = {
                     'agent-project': ['项目会话', '通用', '每日简报'],
                     'agent-project-empty': ['项目会话', '空项目', '没有可见'],
-                    'agent-project-selected': ['项目会话', '发布前', '弱网重连', '版本变更'],
+                    'agent-project-selected': ['项目会话', '问助手', '发布前', '弱网重连', '版本变更'],
+                    'agent-project-selected-assistant': ['项目会话', '问每日简报', '发布前', '弱网重连'],
                     'agent-project-sources': ['发布前的核对', '项目会话来源', '等你批准', '部分会话来源'],
                     'agent-project-open': ['发布前', '需要你允许', 'ReleaseChecklist'],
                     'agent-project-return': ['项目会话', '发布前', '弱网重连'],
-                    'agent-project-ask': ['通用', '原有草稿', '回顾项目'],
+                    'agent-project-ask': ['每日简报', '原有草稿', '回顾项目'],
                     'agent-project-page': ['项目会话', '回归会话 50', '上一页', '下一页'],
                     'agent-project-marked': ['上次标记后', '标记已查看', '发布前', '弱网重连'],
                   }
@@ -678,6 +683,24 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: 20_000, interval: 500 },
               )
               await copyFile(candidate, shot)
+            } else if (scene.startsWith('code-side-question-')) {
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const selected = scene === 'code-side-question-diff-selected'
+                  const log = scene === 'code-side-question-log'
+                  const visible = [selected ? '问网络诊断' : '问助手', ...(log ? ['HTTP 503', '选择助手'] : ['PhoneAgents.swift'])]
+                  const hidden = [selected ? '问助手' : '问网络诊断', '问我的 Agent']
+                  const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const word of visible) expect(positions[word], `${device.name} ${theme} shows ${word}`).not.toHaveLength(0)
+                  for (const word of hidden) expect(positions[word], `${device.name} ${theme} hides ${word}`).toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
             } else if (scene === 'code-side-question') {
               await vi.waitFor(
                 async () => {
@@ -687,7 +710,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     'Retry request',
                     '重试会重复提交',
                     '会复用结果',
-                    '继续问',
+                    '问网络诊断',
                     '带入',
                     'Code',
                     '草稿',
@@ -702,7 +725,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   for (const word of words) expect(positions[word], `${device.name} ${theme} shows ${word}`).not.toHaveLength(0)
                   const first = (word: string) => Math.min(...positions[word]!)
                   expect(first(question)).toBeLessThan(first(answer))
-                  expect(first(askAgain)).toBeGreaterThan(first(answer))
+                  expect(positions[askAgain]!.some(y => y > first(answer) && y < first(followUp))).toBe(true)
                   // The iPad also has a Code tab. Match the three pieces of the button on the same line.
                   for (const word of [code, draft]) {
                     expect(

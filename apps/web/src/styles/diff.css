@@ -506,6 +506,20 @@
   padding: var(--sp-4) var(--sp-8);
 }
 
+.code-side-action > .ui-button,
+.code-side-follow-up.ui-button,
+.code-side-send.ui-button {
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.code-side-dialog .ui-dialog-title {
+  overflow-wrap: anywhere;
+}
+
 .code-side-hint,
 .code-side-history > details > summary {
   color: var(--muted);
