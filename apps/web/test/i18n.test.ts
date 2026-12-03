@@ -198,12 +198,18 @@ describe('the page language', () => {
     expect(describeFailure(504, 'agent-timeout', { host: raw })).toBe('Harness 没有在时限内答复。')
     expect(describeFailure(503, 'agent-start-failed', { host: raw })).toBe('Harness 未能启动，消息没有发出。')
     expect(describeFailure(409, 'command-queued', { host: raw })).toBe('这条命令不能排队或追加，请等本轮结束后发送。')
+    expect(describeFailure(422, 'side-question-secret', { host: raw })).toBe(
+      '问题或选中的来源可能含有凭据，尚未发送。请移除凭据，或重新选择不含凭据的内容。',
+    )
 
     setLocale('en')
     expect(describeFailure(504, 'agent-timeout', { host: raw })).toBe('The Harness didn’t respond in time.')
     expect(describeFailure(503, 'agent-start-failed', { host: raw })).toBe('The Harness couldn’t start. The message was not sent.')
     expect(describeFailure(409, 'command-queued', { host: raw })).toBe(
       'This command can’t be queued or added to a running turn. Send it when the turn finishes.',
+    )
+    expect(describeFailure(422, 'side-question-secret', { host: raw })).toBe(
+      'The question or selected source may contain credentials. Nothing was sent. Remove the credentials or choose a source without them.',
     )
   })
 
