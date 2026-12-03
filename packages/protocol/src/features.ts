@@ -103,6 +103,8 @@ export interface HostFeatures {
   agentMentions?: true
   /** A device can read its own manual mention by request ID without resending it. */
   agentMentionLookup?: true
+  /** `/tasks/:id/side-questions`: private text-only questions anchored to a Code session. */
+  sideQuestions?: true
   /** `/work/items`: 待办 with 0–16 sessions, started through the same path as `POST /tasks` (docs/ARCHITECTURE.md#待办). */
   workItems?: true
   /** A pending create can look up its original receipt without creating another item. */

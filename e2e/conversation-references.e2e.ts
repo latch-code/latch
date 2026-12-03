@@ -37,7 +37,8 @@ it.each([
       },
     ],
   })
-  const browser = await chromium.launch({ ...browserLaunchOptions(), args: ['--enable-caret-browsing'] })
+  // The headless shell does not move a read-only caret, even with the caret-browsing flag.
+  const browser = await chromium.launch({ ...browserLaunchOptions(), channel: 'chromium', args: ['--enable-caret-browsing'] })
   try {
     const owner = await host.enroll({ listener: 'unix' })
     async function start(prompt: string) {

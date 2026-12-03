@@ -41,6 +41,7 @@ import {
   type WorkItem,
 } from '../conversation.ts'
 import { useTranscriptProjection } from '../conversation/useTranscriptProjection.ts'
+import { CodeSideAnswers } from '../conversation/CodeSideQuestions.tsx'
 import { ReplyViewport, TurnPictured } from '../MessageContent.tsx'
 import { PictureGroup } from './PictureViewer.tsx'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
@@ -572,6 +573,7 @@ const TurnView = memo(function TurnView({
           />
         )
       )}
+      {turn.user && <CodeSideAnswers match={anchor => anchor.kind === 'session' && anchor.messageId === turn.user?.id} />}
       {hasReply && (
         <div
           className="turn-reply"

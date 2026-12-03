@@ -34,7 +34,7 @@
 .message {
   min-width: 0;
 }
-.message-user + .turn-reply {
+.message-user + :is(.turn-reply, .code-side-answer) {
   margin-top: var(--sp-32);
 }
 .transcript-skeleton .turn-reply {

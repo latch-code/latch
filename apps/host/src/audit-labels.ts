@@ -120,6 +120,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'agent.folder.exported': ['agents', 'Agent 文件夹的导出结果'],
   'agent.consultation.guard-verified': ['agents', '已核对文字委托的工具限制'],
   'agent.mentioned': ['agents', '提及另一位 Agent'],
+  'agent.side-question.asked': ['agents', '向 Agent 提出旁支问题'],
   'agent.chat.retired': ['agents', 'Agent 的聊天换到新的家'],
   'agent.chat.restored': ['agents', 'Agent 的聊天换家未成，原聊天保留'],
   'agent.changed': ['agents', '修改 Agent 或记忆'],

@@ -80,6 +80,8 @@ export interface MentionMembers {
     description?: ReactNode
     source?: ReactNode
     disabled?: string
+    /** An action uses the typed search but leaves the rest of the draft in place. */
+    onChoose?: () => void
   }>
 }
 
@@ -173,12 +175,16 @@ export function useFileMentions(
     inserted?: { before: string; after: string; original: string; selection: { start: number; end: number } }
   }>()
   const fileToken = caret === null ? undefined : activeFileMention(draft, caret)
-  const memberToken = members?.onChoose && caret !== null ? activeAgentMention(draft, caret) : fileToken
+  const memberToken =
+    (members?.onChoose || members?.items.some(item => item.onChoose)) && caret !== null ? activeAgentMention(draft, caret) : fileToken
   const token = memberToken ?? fileToken
   const scope = choice?.sessionId ?? choice?.workspaceId
   const query = token?.query ?? ''
   const inPicker = !!memberToken && !!picker && picker.owner === members?.owner && picker.at === memberToken.start
-  const people = members && memberToken && dismissed !== draft ? matchingMembers(members.items, query) : []
+  const people =
+    members && memberToken && dismissed !== draft
+      ? matchingMembers(fileToken || members.onChoose ? members.items : members.items.filter(item => item.onChoose), query)
+      : []
   const choosable = people.filter(item => !item.disabled)
   const hiddenOpen = Boolean(!inPicker && choice?.hidden && fileToken && dismissed !== draft && !people.length)
   const filesOpen = Boolean(!inPicker && choice?.enabled && fileToken && dismissed !== draft)
@@ -269,13 +275,14 @@ export function useFileMentions(
     members?.onChoose?.(item.id)
     if (inserted) restoreSearch()
     else {
-      const marker = members?.onChoose ? '' : `${item.token} `
+      const marker = members?.onChoose || item.onChoose ? '' : `${item.token} `
       const next = `${draft.slice(0, token.start)}${marker}${draft.slice(token.end)}`
       const caret = token.start + marker.length
       onDraft(next, { start: caret, end: caret })
     }
     setDismissed(undefined)
-    requestAnimationFrame(() => textarea.current?.focus())
+    if (item.onChoose) item.onChoose()
+    else requestAnimationFrame(() => textarea.current?.focus())
   }
   const chooseEntry = (index: number) => {
     if (index < choosable.length) chooseMember(choosable[index]!)

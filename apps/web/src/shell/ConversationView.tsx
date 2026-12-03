@@ -55,6 +55,7 @@ import { RoundPageContext, type RoundPage } from '../teams/RoundControls.tsx'
 import { placeTeams } from '../teams/placeTeams.tsx'
 import { teamsOf } from '../teams/model.ts'
 import { SideQuestionPanel, useSideQuestion } from '../conversation/SideQuestion.tsx'
+import { CodeSideQuestionHistory } from '../conversation/CodeSideQuestions.tsx'
 import { useTopicResults } from '../agents/TopicResults.tsx'
 import { speakerOf } from '../agents/model.ts'
 import { loginSurface } from '../panel/terminal/loginRuns.ts'
@@ -792,7 +793,13 @@ export function ConversationView({
               && current?.summary.status !== 'waiting-approval' ? (
                 <AgentWorkDestination owner={personalAgent.id} target={personalAgent.workComputer} />
               ) : (
-                <SessionComposer shell={shell} visible={visible} sidePanel={sideQuestion} />
+                <>
+                  <CodeSideQuestionHistory
+                    hasTurn={messageId => projection.turns.some(turn => turn.user?.id === messageId)}
+                    revealTurn={reading.reveal}
+                  />
+                  <SessionComposer shell={shell} visible={visible} sidePanel={sideQuestion} />
+                </>
               )}
             </div>
           </div>

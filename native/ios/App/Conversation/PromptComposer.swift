@@ -5,6 +5,7 @@ import UIKit
 /** A pill that grows into a card on focus. Where this phone cannot send, a plain line takes its place, with stop still in reach. */
 struct PromptComposer: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.codeSideQuestions) private var side
     @ObservedObject var drafts: PhoneConversationDrafts
     @ObservedObject var dictation: LocalDictation
     /** Where unsent text waits while the window is closed; nil where nothing is kept. */
@@ -82,7 +83,17 @@ struct PromptComposer: View {
         let scope = draftId.map(PhoneMentionScope.session)
         return MentionComposer(model: model, state: mentionState, editor: slash, text: draftText,
             context: MentionContext(model, scope: scope, owner: draftId),
-            enabled: focused && slashSpace >= 44 && slashContext.bodyOpen && !slashContext.pending, sourceText: rawDraft.wrappedValue)
+            enabled: focused && slashSpace >= 44 && slashContext.bodyOpen && !slashContext.pending, sourceText: rawDraft.wrappedValue,
+            consultation: side.flatMap { side in
+                guard !person, side.canWrite, draftId == side.session, !side.targets.isEmpty else { return nil }
+                return MentionComposer.Consultation(targets: side.targets) { target in
+                    var anchor: [String: NativeJSON] = ["kind": .string("session")]
+                    if let message = model.detail["messages"].array.last(where: { $0["role"].string == "user" && !$0["steered"].bool }),
+                       let id = message["id"].string { anchor["messageId"] = .string(id) }
+                    focused = false
+                    side.ask(.object(anchor), target)
+                }
+            })
     }
     private var slashMenu: PhoneSlashMenu? { slashSpace < 44 ? nil : slash.menu(text, commands: slashCommands, context: slashContext, focused: focused) }
     private var slashRead: SlashReadKey { SlashReadKey(model: model, enabled: focused && slashContext.bodyOpen, retry: slash.retry) }
@@ -123,7 +134,8 @@ struct PromptComposer: View {
         return approval["id"].string
     }
     private var hint: String { rejecting != nil ? "输入内容会拒绝并告诉 Agent 改做什么" : placeholder ?? "回复 " + engine + "…" }
-    private var noteTooLong: Bool { rejecting != nil && PhoneConversation.rejectionNoteTooLong(rawDraft.wrappedValue) }
+    private var rejectionDraft: String { PhoneSideQuestions.withoutAnswers(rawDraft.wrappedValue) }
+    private var noteTooLong: Bool { rejecting != nil && PhoneConversation.rejectionNoteTooLong(rejectionDraft) }
     private var followUpChoices: (primary: PhoneFollowUp, alternate: PhoneFollowUp?) {
         PhoneFollowUp.choices(detail: model.detail, status: model.currentSummary["status"].string, queues: model.canQueueCurrent,
             attached: !attachments.isEmpty || pasteID != nil, queueAttachments: model.canQueueAttachments,
@@ -141,7 +153,8 @@ struct PromptComposer: View {
         }
         if let round = memberRound { return round.reason == nil && !model.busy && model.pending.isEmpty && !slash.composing }
         let attached = !attachments.isEmpty && rejecting == nil
-        return (!trimmed.isEmpty || attached) && model.canRun && !model.busy && !slash.composing && model.pending.isEmpty && !noteTooLong
+        let words = rejecting == nil ? trimmed : phonePromptTrim(rejectionDraft)
+        return (!words.isEmpty || attached) && model.canRun && !model.busy && !slash.composing && model.pending.isEmpty && !noteTooLong
             && (!running || rejecting != nil || followUp != .none) && heldBack == nil
     }
     private var canDictate: Bool {
@@ -231,6 +244,7 @@ struct PromptComposer: View {
         .onAppear { insert() }
         // 加入对话 and 带入输入框 put text after what is written, never send it.
         .onChange(of: draftId.flatMap { model.draftInserts[$0] }) { _, value in if value != nil { insert() } }
+        .onChange(of: drawerOpen) { _, open in if !open { insert() } }
         .onDisappear { pasteID = nil; autoTeamAgents = []; slash.clear(); mentionState.clear(); dictation.cancel() }
         .onChange(of: text) { _, value in slash.changed(value) }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; autoTeamAgents = []; choosingReference = false; slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
@@ -254,9 +268,11 @@ struct PromptComposer: View {
         .modifier(AttachSupport(key: attachKey, selection: attachKey.flatMap { model.attachSelection($0) }, harness: harness, source: $attachSource))
     }
     private func insert() {
+        guard let draftId, model.sessionId == draftId, model.hasContentWindow else { return }
+        if drawerOpen, model.draftInserts[draftId]?.contains(PhoneSideQuestions.answerHeading) == true { return }
         guard let added = model.takeInsert(for: draftId) else { return }
         let draft = rawDraft.wrappedValue
-        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if draft.isEmpty {
             rawDraft.wrappedValue = added
         } else {
             let separator = draft.hasSuffix("\n\n") ? "" : draft.hasSuffix("\n") ? "\n" : "\n\n"
@@ -467,6 +483,7 @@ struct PromptComposer: View {
             }
         }
         let input = rawDraft.wrappedValue, reject = rejecting, next = override ?? followUp
+        let reason = reject == nil ? "" : PhoneSideQuestions.withoutAnswers(input)
         let queue = running && reject == nil && next == .queue, steer = running && reject == nil && next == .steer
         // The send's target is fixed now: after waiting for uploads it goes to this session or nowhere.
         let chosen = nextModel, key = attachKey, refs = mentions.references
@@ -482,7 +499,7 @@ struct PromptComposer: View {
             }
             guard sendID == submission, model.generation == host, model.contentGeneration == reading, model.sessionId == target else { return }
             let sent: Bool
-            if let reject { sent = await model.mutate(.post, path: PhoneModel.approvalPath(reject), fields: ["decision": .string("reject"), "note": .string(input)]) }
+            if let reject { sent = await model.mutate(.post, path: PhoneModel.approvalPath(reject), fields: ["decision": .string("reject"), "note": .string(reason)]) }
             else {
                 var ids: [String] = []
                 if let key, !model.tray(key).isEmpty {

@@ -31,6 +31,14 @@ import { DataExports } from './data-export.ts'
 import { AgentFolders, HomeHelper, archiveLabel } from './agent-folders.ts'
 import { withGeneralHomeSessions } from './agent-home-sessions.ts'
 import { AgentMentions } from './agent-mentions.ts'
+import {
+  checkSideQuestionExcerpt,
+  sideQuestionInput,
+  sideQuestionPage,
+  SideQuestions,
+  staleSideQuestion,
+  type SideQuestionExecution,
+} from './side-questions.ts'
 import { DataInventoryService } from './data-inventory.ts'
 import { Automations, automationSummary, type AutomationStartInput } from './automations.ts'
 import { PluginTriggers } from './plugin-triggers.ts'
@@ -170,6 +178,8 @@ import {
   type UnusableProvider,
   type ModelServiceOfferInfo,
   type ModelServiceOffersResponse,
+  type Message,
+  sideQuestionToolOutput,
   type WorkspaceInfo,
   type ListenerClass,
   type TokenUsage,
@@ -2677,17 +2687,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       changed: () => refresh(),
       queued: sessionId => {
-        if (sessionId) refresh(sessionId)
+        if (sessionId && !sideQuestionModels.has(sessionId)) refresh(sessionId)
       },
     })
     // One ledger and one set of budgets for the gateway and the built-in harness: usage metadata, never audit.
     const usageLedger = await UsageLedger.open(dataDir, { now, log })
     const turnLog = await TurnLog.open(dataDir, { now, log })
     const modelSpend = await ModelSpendStore.open(dataDir)
+    const sideQuestionModels = new Map<string, { agentId: string; authorize(): void }>()
     const modelMeter = createModelMeter({
       ledger: usageLedger,
       store: modelSpend,
       session: sessionId => {
+        const sideQuestion = sideQuestionModels.get(sessionId)
+        if (sideQuestion) return { agentId: sideQuestion.agentId, harness: STANDARD }
         const agentId = sessionOwner(sessionId) ?? hub?.startingAgentId()
         const harness = hub?.ownerOf(sessionId)
         const projectId = hub?.projectOf(sessionId)
@@ -3278,6 +3291,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     if (workItems.fromFile) await workThreads.prune(itemId => workItems.get(itemId) !== undefined)
     startupCleanup.push(() => workThreads.flush())
     let agentMentions: AgentMentions
+    let sideQuestions: SideQuestions
     const harnessHub = await HarnessHub.open({
       withNextPrompt: (id, requestId, submit) => {
         const owner = sessionOwner(id)
@@ -3818,12 +3832,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * Everything Latch keeps for a session, removed the same way by every delete (one, or a batch of archived ones): the
      * harness's record (an ACP agent is asked to delete its own copy only where it offers that; an imported session's
      * original only when the person chose it for this one deletion, `original`; docs/HARNESSES.md), queued input,
-     * questions, attachments, file references and the session's summary; `sessionDeleted` then removes its change
+     * questions, attachments, file references and the session's summary. A side-question deletion receipt names the
+     * owning Harness before removal; `sessionDeleted` then removes its change
      * snapshots, review notes and page data. The worktree stays, marked private.
      */
     async function removeSessionRecords(
       id: string,
-      options: { original?: boolean; beforeDelete?: () => Promise<void> } = {},
+      options: { original?: boolean; beforeDelete?: () => Promise<void>; authorize?: () => void } = {},
     ): Promise<void> {
       // A second deletion must not drop the records while the first is checking or cleaning their files.
       if (removingSessions.has(id)) throw new AppError(409, 'request-in-progress', '这个会话正在删除，请稍后重试。')
@@ -3833,7 +3848,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await keepWorktreePrivacy(id)
         const owner = sessionOwner(id)
         if (owner && harnessHub.mayHaveStartedAgentChat(id)) await agentMentions.recordFirstMention(owner, id)
-        await harnessHub.remove(id, options)
+        await harnessHub.remove(id, {
+          ...(options.original ? { original: true } : {}),
+          beforeDelete: async () => {
+            await options.beforeDelete?.()
+            const harnessId = harnessHub.ownerOf(id)
+            if (!harnessId) throw new AppError(409, 'harness-unavailable', '会话的 Harness 暂不可用，请稍后重试。')
+            await sideQuestions.prepareSourceDeletion(
+              { sessionId: id, harnessId, hostRecord: !!harnessHub.sessionRecord(id) },
+              options.authorize,
+            )
+            options.authorize?.()
+          },
+        })
+        await sideQuestions.forget('session', id).catch(() => log('已删除会话的旁支问题将在下次核对时清理。'))
         await agentMentions.forget('session', id)
         await conversationRefs.forget(id)
         await promptQueues.forgetSession(id)
@@ -4370,6 +4398,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (customAgents.list().some(agent => agent.id === id)) return
           webRevocations.delete(id)
           consultationTurns.forget(id)
+          await sideQuestions.forget('agent', id).catch(() => log('未能清理已删除 Agent 的旁支问题。'))
           await agentMentions.forget('agent', id).catch(error => log(`清理已删除 Agent 的提及失败：${errorText(error)}`))
           await modelSpend.forget('agent', id).catch(error => log(`清除预算失败：${errorText(error)}`))
         },
@@ -6151,6 +6180,147 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       changed: () => refresh(),
     })
     startupCleanup.push(() => agentMentions.close())
+    sideQuestions = await SideQuestions.open(dataDir, {
+      now,
+      authorize(caller, sessionId, write) {
+        agentAccess(caller)
+        if (write) agentAccess(caller, true)
+        if (isNativeListener(caller.connection.listener) && nativeRoutes.verifiedUntil(caller.nativeOpening) <= now())
+          throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
+        if (removingSessions.has(sessionId) || (write && closing)) throw staleSideQuestion()
+      },
+      async validate(caller, sessionId, anchor, write) {
+        const summary = await harnessHub.summary(sessionId)
+        if (summary.agent || summary.generalChat || summary.automationId || summary.personal || summary.origin || summary.pluginCreation)
+          throw new AppError(409, 'side-question-code-required', '请从 Code 会话提出旁支问题。')
+        if (write && summary.archived) throw new AppError(409, 'side-question-archived', '请先恢复这条 Code 会话。')
+        if (anchor.kind === 'session' && anchor.messageId === undefined) return
+        if (anchor.kind === 'diff') {
+          const detail = await changeRoutes
+            .sideQuestionFile(caller, sessionId, anchor.scope, anchor.turnId, {
+              root: anchor.root,
+              path: anchor.path,
+            })
+            .catch((error: unknown) => {
+              if (error instanceof AppError && ['change-file-missing', 'change-turn-missing', 'workspace-changed'].includes(error.code))
+                throw staleSideQuestion()
+              throw error
+            })
+          if (
+            detail.revision !== anchor.revision
+            || detail.turnId !== anchor.turnId
+            || detail.scope !== anchor.scope
+            || detail.file.root !== anchor.root
+            || detail.file.path !== anchor.path
+          )
+            throw staleSideQuestion()
+          checkSideQuestionExcerpt(anchor, detail.hunks?.[anchor.hunk]?.lines.map(line => line.text).join('\n'))
+          return
+        }
+        const detail = shownDetail(caller, await harnessHub.detail(sessionId))
+        const rows: Message[] = [...detail.messages]
+        let source: Message | undefined
+        while (rows.length) {
+          const message = rows.pop()!
+          if (message.id === anchor.messageId) {
+            if (source) throw staleSideQuestion()
+            source = message
+          }
+          if (message.subagent) rows.push(...message.subagent.steps)
+        }
+        if (!source) throw staleSideQuestion()
+        if (anchor.kind === 'session') {
+          if (source.role !== 'user') throw staleSideQuestion()
+          return
+        }
+        if (anchor.kind === 'message') {
+          if (source.role !== 'user' && source.role !== 'assistant' && source.role !== 'system') throw staleSideQuestion()
+          checkSideQuestionExcerpt(anchor, source.text)
+          return
+        }
+        if (source.role !== 'tool' || source.state === 'queued' || source.state === 'awaiting-approval') throw staleSideQuestion()
+        if (anchor.kind === 'tool-diff') {
+          const diff = source.tool?.diffs?.[anchor.diffIndex]
+          checkSideQuestionExcerpt(anchor, anchor.side === 'old' ? diff?.oldText : diff?.newText)
+          return
+        }
+        const raw = sideQuestionToolOutput(source),
+          visible = sideQuestionToolOutput(source, 'terminal')
+        if (anchor.format === 'terminal') checkSideQuestionExcerpt(anchor, visible, raw)
+        else checkSideQuestionExcerpt(anchor, raw, visible)
+      },
+      targets() {
+        if (customAgents.hasPending()) return []
+        return [GENERAL_AGENT_ID, ...customAgents.list().map(agent => agent.id)].flatMap(id => {
+          const target = sideQuestionTarget(id)
+          return target ? [target.target] : []
+        })
+      },
+      ownerIds: () => (customAgents.hasPending() ? undefined : new Set([GENERAL_AGENT_ID, ...customAgents.list().map(agent => agent.id)])),
+      target: sideQuestionTarget,
+      acquire(target, id, authorize) {
+        const lease = registry.acquire(target.model.providerId, { tools: false, skillIds: [] })
+        sideQuestionModels.set(id, { agentId: target.target.id, authorize })
+        return {
+          provider: lease.provider,
+          release() {
+            sideQuestionModels.delete(id)
+            lease.release()
+          },
+        }
+      },
+      async audit(caller, { id, requestHash }) {
+        try {
+          await audited({ action: 'agent.side-question.asked', actor: actorOf(caller), target: id, detail: { requestHash } })
+        } catch {
+          throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，问题尚未发送，请重试。')
+        }
+      },
+      reportWriteFailure: () => log('旁支问题的结果未能保存。'),
+    })
+    startupCleanup.push(() => sideQuestions.close())
+    devices.onPrAuthorityReduced(id => sideQuestions.stopDevice(id))
+
+    async function recoverSideQuestionDeletions(): Promise<void> {
+      const candidates = sideQuestions.pendingSourceDeletions().filter(row => !removingSessions.has(row.sessionId))
+      if (!candidates.length) return
+      const unproven = []
+      for (const row of candidates) {
+        if (row.hostRecord && !harnessHub.sessionRecord(row.sessionId)) await sideQuestions.forget('session', row.sessionId)
+        else unproven.push(row)
+      }
+      if (!unproven.length) return
+      const listing = await harnessHub.listTasksProven()
+      if (!wholeListing(listing)) return
+      const present = new Set(listing.tasks.map(task => task.id))
+      for (const row of unproven)
+        if (!removingSessions.has(row.sessionId) && listing.listed.has(row.harnessId) && !present.has(row.sessionId))
+          await sideQuestions.forget('session', row.sessionId)
+    }
+
+    function sideQuestionTarget(id: string): SideQuestionExecution | undefined {
+      if (customAgents.hasPending()) return undefined
+      const agent = id === GENERAL_AGENT_ID ? undefined : customAgents.list().find(item => item.id === id)
+      const definition = agent ?? (id === GENERAL_AGENT_ID ? customAgents.general() : undefined)
+      if (!definition || agent?.workComputer || (definition.harnessId ?? STANDARD) !== STANDARD) return undefined
+      const model = definition.model ?? projectDefaultModel(agent?.defaultProjectId, STANDARD) ?? defaultModelRef()
+      if (!model || !modelAvailable(model)) return undefined
+      const target = { id, name: redactKnownSecrets(agent?.name ?? '通用') }
+      const instructions = redactKnownSecrets(definition.instructions)
+      const service = effectiveProvider(model.providerId)
+      const owner = registry.providerOwner(model.providerId)
+      if (!owner) return undefined
+      try {
+        const activation = registry.revisionSnapshot([owner]).revisions[owner]
+        const revision = sha256Hex(
+          canonicalJson([target, instructions, model, activation ?? null, service ? providerFingerprint(service) : null]),
+        )
+        return { target, model, instructions, revision }
+      } catch {
+        return undefined
+      }
+    }
+
     const handoffs = await Handoffs.open({
       dataDir,
       audit,
@@ -6610,6 +6780,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   },
                   fallback: modelFallback,
                   meter: modelMeter,
+                  privateRequest: id => sideQuestionModels.has(id),
                   now,
                 }),
               )
@@ -6627,9 +6798,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // The key is picked at each request: an owned service's comes from its plugin's setting as it is then.
             apiKey: () => recordKey(record),
             fetch: async (input, init) => {
+              const asking = scheduledRequest.getStore()
+              if (asking) sideQuestionModels.get(asking.sessionId)?.authorize()
               const response = await providerFetchFor(record.baseURL)(input, withServiceToken(pluginServices, record, init))
               // The service answered: its first-byte time is met, however long the model thinks before its first event.
-              if (response.ok) scheduledRequest.getStore()?.timer.began()
+              if (response.ok) asking?.timer.began()
               return response
             },
             acquire: async (signal, bytes) => {
@@ -11358,6 +11531,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           queueAttachments: true,
           queueControl: true,
           questions: true,
+          sideQuestions: true,
           messageIdentity: true,
           fork: true,
           attachments: true,
@@ -14625,6 +14799,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       method: string,
     ): Promise<boolean> {
       if (id.length > 256) throw new AppError(400, 'invalid-session', '会话标识过长')
+      if (action === 'side-questions' && (method === 'GET' || method === 'POST')) {
+        requireScope(caller, 'view')
+        if (method === 'GET') {
+          limits.files.take(caller.device.id)
+          const page = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('page')
+          json(res, await sideQuestions.list(caller, id, page === null ? undefined : sideQuestionPage.parse(page)))
+        } else {
+          agentAccess(caller, true)
+          limits.classC.take(caller.device.id)
+          const input = sideQuestionInput.parse(await jsonBody(req, TASK_BODY_LIMIT))
+          const question = await sideQuestions.send(caller, id, input)
+          json(res, { question }, question.status === 'running' ? 202 : 200)
+        }
+        return true
+      }
       if (action === 'conversation-references' && (method === 'GET' || method === 'DELETE')) {
         requireScope(caller, 'run')
         const check = () => {
@@ -14845,7 +15034,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         try {
-          await removeSessionRecords(id, { ...(original ? { original: true } : {}), beforeDelete })
+          await removeSessionRecords(id, { ...(original ? { original: true } : {}), beforeDelete, authorize: recheckDeletion })
         } catch (cause) {
           if (removed === undefined) throw cause
           recheck(caller, 'run')
@@ -17274,7 +17463,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return
       }
       const task = path.match(
-        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|attend|computer-stop|conversation-references|browser-origins))?$/,
+        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|attend|computer-stop|conversation-references|browser-origins|side-questions))?$/,
       )
       if (task && (await handleTask(req, res, caller, safeDecode(task[1]!), task[2], method))) return
       const approval = path.match(/^\/link\/api\/approvals\/([^/]+)$/)
@@ -17617,6 +17806,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // Once after start: sessions deleted while the Host was not running leave their 待办, on a whole listing only, so a
     // Harness that has not mounted never strips its sessions. Only members held before the listing are judged.
     const itemsPrune = setTimeout(() => {
+      void recoverSideQuestionDeletions().catch(() => log('未能核对已删除会话的旁支问题。'))
       const held = new Set(workItems.list().flatMap(item => item.sessionIds))
       if (!held.size) return
       void harnessHub
@@ -17681,6 +17871,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           modelRequests.close()
           // First, while the engines still answer: a check made against a closing Host would pause on its way out.
           await automations.close()
+          await sideQuestions.close()
           await agentMentions.close()
           await handoffs.close()
           await reviewNotes.close()

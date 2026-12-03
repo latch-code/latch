@@ -31,6 +31,7 @@ const icons = {
   handoff: ArrowLeftRight,
   board: NotebookText,
   side: MessagesSquare,
+  agent: MessagesSquare,
   carried: History,
 }
 const headingIcons = new WeakMap<HTMLElement, Root>()

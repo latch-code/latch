@@ -176,7 +176,7 @@ struct InboxView: View {
                         guard model.tab == .code, !model.workItemsShown, model.sessionId == id else { return false }
                         model.openReview(id, fromConversation: true)
                         return true
-                    }).id(id)
+                    }).id(id).modifier(CodeSideQuestionsModifier(session: id))
                 } else {
                     ContentUnavailableView("选择会话", systemImage: "bubble.left.and.bubble.right")
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
@@ -184,7 +184,7 @@ struct InboxView: View {
             }
             .navigationDestination(item: review) { target in
                 ReviewView(target: target, returnLabel: target.fromConversation ? "会话" : "会话列表", leaveReview: { returnFromReview(target) })
-                    .id(target)
+                    .id(target).modifier(CodeSideQuestionsModifier(session: target.sessionId))
             }
         }
     }

@@ -1276,6 +1276,12 @@ Host 通过 `catalog.features.search` 与 `sessionBatch` 声明支持。
 - 项目和 Harness 可重新选择，L3 照常写新会话的启动审计。启动目录内 Host 已知的会话文件夹在分叉时复用；文件不复制或回滚。
 - 来源、位置、轮次与种子长度写入 `sessions-meta.json`，由 Hub 投影到 `TaskSummary.forkOf`；第三方 Driver 的来源声明不作为 Host 元数据。
 
+**Code 中询问我的 Agent。** 支持 `features.sideQuestions` 的 Host 在 `GET /tasks/:id/side-questions` 返回当前设备的提问及可回答的本机 Agent。客户端在同一路径用 POST 提交请求 ID、目标、问题和来源。普通 Code 会话在运行中也能提问。直接提及时可只发问题。引用日志、消息或差异时，Host 按原消息或文件修订核对所选文字和 UTF-16 起止位置，终端颜色控制符按显示效果处理。若文件已变，要重新选择。已收到的答复保留提问时的摘录。
+
+Host 用所选 Standard Agent 的模型、名称和工作指令单独回答。模型收到用户的问题和明确选中的片段。双方聊天、长期记忆和工具不参与这次调用。调用只发给选定的模型服务。Agent 配置变更、设备撤权或会话被移除时，Host 复核在途调用。询问需要 `run`、`view` 和完整数据范围，正文只给发起设备。审计只记标识与摘要。Host 按来源会话、设备、请求 ID 和内容去重，在私有记录中保存提问、摘录和答复。重启后，尚未完成的提问显示为中断。
+
+手机在同一次身份验证和连接内分页读取记录。首屏用 `?page=latest`，后续页用 `?page=<next>`。每页按编码后的字节数限制在 768 KiB 内，每次读取都核对权限。列表变化使游标失效时，从第一页重新核对。
+
 **旁支提问（`/btw`）。** 客户端用同一个 `POST /tasks` 开一个只对话的分叉：同一个 Harness 与模型服务，分叉点是最后一轮已结束的回复，不排进也不打断正在运行的一轮，来源会话的历史不变。插入、关闭面板或确认替换后归档原分叉，回答还在运行时先取消再归档。Harness 没有只对话方式或 Host 没有 `features.fork` 时不提供。再次提问前的草稿与回执规则见 [STREAMING.md](STREAMING.md#再次旁支提问)。
 
 **原生分叉。** Driver 声明 `capabilities.fork: 'native'`（pi、Codex，以及 Host 给了 `cliStore` 时 Claude 的直连线）时，分叉到同一个 Harness 的会话另外收到 `CreateTaskInput.fork: { taskId, upToMessageId, prefixLength }`。Driver 让 Harness 分叉它自己的记录，成功时第一轮不发种子，首条用户消息带 `nativeFork`；做不到时照常发送种子并在会话里写明原因。来源必须是同一 Driver 的会话与同一个工作目录，由 Driver 核对。见 [HARNESSES.md](HARNESSES.md#pi-的-rpc-模式)、[Codex 的 app-server](HARNESSES.md#codex-的-app-server) 与 [Claude 的 Agent SDK 线](HARNESSES.md#claude-的-agent-sdk-线)。

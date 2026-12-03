@@ -52,6 +52,7 @@ import { useStagingWrites } from '../panel/changes/useStaging.ts'
 import { DraftFilePanel } from './DraftFilePanel.tsx'
 import { SendingBubble, SessionComposer, SetupNotices } from './SessionComposers.tsx'
 import { useSideQuestionForks, withoutSideForks } from '../conversation/SideQuestion.tsx'
+import { CodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
 import { useShellLayout } from './useShellLayout.tsx'
 import { PhoneComputer, SidebarComputer, TabletRail, WorkbenchConnection } from './WorkbenchNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
@@ -59,6 +60,7 @@ import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import { StartCounts } from './StartCounts.tsx'
 import { BoardSurface } from '../board/BoardSurface.tsx'
+import { codeSession } from '../board/items.ts'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
 import { backdropLevel } from '../preferences.ts'
@@ -797,5 +799,54 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       </DetachedPlace.Provider>
     </FileOpenContext.Provider>
   )
-  return <FolderOpenContext.Provider value={shell.openFolder}>{workbench}</FolderOpenContext.Provider>
+  const questionSource =
+    catalog?.features?.sideQuestions === true
+    && shell.space === 'code'
+    && route.entry === 'sessions'
+    && !startRoute
+    && !board
+    && access.scopes.has('view')
+    && snapshot.device.dataScope === 'all'
+    && summary?.id === selectedId
+    && codeSession(summary)
+    && !summary.origin
+    && !summary.pluginCreation
+      ? summary.id
+      : undefined
+  const canAskQuestion = access.scopes.has('run') && summary?.archived !== true
+  const canInsertAnswer =
+    questionSource !== undefined
+    && canAskQuestion
+    && gate.kind === 'open'
+    && !noteComposer
+    && !shell.approvals.length
+    && !shell.current?.questions?.length
+    && shell.sessionBlock === undefined
+    && submission.pending === null
+  return (
+    <FolderOpenContext.Provider value={shell.openFolder}>
+      <CodeSideQuestions
+        identity={JSON.stringify([snapshot.instanceId, snapshot.device.id, questionSource, canAskQuestion])}
+        sessionId={questionSource}
+        deviceId={snapshot.device.id}
+        privateEpoch={JSON.stringify([
+          snapshot.instanceId,
+          snapshot.device.id,
+          snapshot.device.dataScope,
+          access.scopes.has('view'),
+          access.scopes.has('run'),
+        ])}
+        connected={connection === 'connected'}
+        canAsk={canAskQuestion}
+        onInsert={
+          canInsertAnswer
+            ? text => {
+                submission.setDraft(previous => (previous ? `${previous}\n\n${text}` : text))
+              }
+            : undefined
+        }>
+        {workbench}
+      </CodeSideQuestions>
+    </FolderOpenContext.Provider>
+  )
 }

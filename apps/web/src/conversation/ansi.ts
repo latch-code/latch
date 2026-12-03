@@ -1,3 +1,5 @@
+import { stripTerminalEscapes, terminalEscapePattern, terminalLastWrite } from '@latch-code/protocol'
+
 /** The colours a terminal's SGR codes name, as content-palette roles; a 256-colour or true-colour value has none. */
 type AnsiColour = 'red' | 'green' | 'yellow' | 'blue' | 'magenta' | 'cyan' | 'grey'
 export interface AnsiSegment {
@@ -8,31 +10,14 @@ export interface AnsiSegment {
 }
 
 const BASIC: Array<AnsiColour | undefined> = ['grey', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', undefined]
-/**
- * SGR (`ESC [ … m`), every other CSI, OSC (window titles, links), and every other escape with its intermediate bytes:
- * a character set (`ESC ( B`, which `tput sgr0` writes), a saved cursor (`ESC 7`).
- */
-const ESCAPE = /\u001b\[([0-?]*)([ -/]*)([@-~])|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[ -/]*[0-~]?|\u009b[0-?]*[ -/]*[@-~]/gu
+const ESCAPE = terminalEscapePattern()
 
 /** Whether the text holds any terminal escape at all; most output has none and is drawn as it is. */
 export const hasAnsi = (text: string) => text.includes('\u001b') || text.includes('\u009b')
 
-/** A line overwritten with a carriage return shows what was written last, as a terminal would. */
-function lastWrite(text: string): string {
-  if (!text.includes('\r')) return text
-  return text
-    .split('\n')
-    .map(line => {
-      const body = line.endsWith('\r') ? line.slice(0, -1) : line
-      const cut = body.lastIndexOf('\r')
-      return cut < 0 ? body : body.slice(cut + 1)
-    })
-    .join('\n')
-}
-
 /** The text without any escape: what is copied, searched and shown in a one-line tail. */
 export function stripAnsi(text: string): string {
-  return hasAnsi(text) || text.includes('\r') ? lastWrite(text).replace(ESCAPE, '') : text
+  return hasAnsi(text) || text.includes('\r') ? stripTerminalEscapes(text) : text
 }
 
 /**
@@ -41,7 +26,7 @@ export function stripAnsi(text: string): string {
  * only from the palette.
  */
 export function parseAnsi(text: string): AnsiSegment[] {
-  const source = lastWrite(text)
+  const source = terminalLastWrite(text)
   const segments: AnsiSegment[] = []
   let style: Omit<AnsiSegment, 'text'> = {}
   let from = 0

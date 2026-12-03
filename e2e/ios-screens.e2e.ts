@@ -113,6 +113,7 @@ const SCENES = [
   'dictation-draft',
   'dictation-running',
   'conversation-sending',
+  'code-side-question',
   'reply-quote-draft',
   'terminal-draft',
   'recovering-chat',
@@ -606,6 +607,20 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: 20_000, interval: 500 },
               )
               await copyFile(candidate, shot)
+            } else if (scene === 'code-side-question') {
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const words = ['网络诊断', 'Retry request', '同一请求标识会复用结果', '带入输入框']
+                  const positions = JSON.parse((await run(textReader, [shot, '--settled', '--vertical', ...words])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const word of words) expect(positions[word], `${device.name} ${theme} shows ${word}`).not.toHaveLength(0)
+                  expect(positions['带入输入框']![0]).toBeGreaterThan(positions['同一请求标识会复用结果']![0]!)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
             } else if (scene === 'agent-history-sources') {
               await vi.waitFor(
                 async () => {

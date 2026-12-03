@@ -538,6 +538,52 @@ public actor NativeWorkspace {
         guard Self.readable(path) else { throw NativeFailure.invalidRecord }
         return try await getJSON(path, body: body, on: expectedTransport)
     }
+    /** Reads the retained private questions without lifting the JSON limit, holding the original lease across pages. */
+    public func readSideQuestions(_ session: String, on transport: NativeTransportEpoch? = nil) async throws -> NativeJSON {
+        guard let path = PhoneSideQuestions.path(session) else { throw NativeFailure.invalidRecord }
+        guard let transport = transport ?? installedTransport else { throw NativeFailure.unavailable }
+        let current = epoch, authority = accessEpoch
+        guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
+        let access = NativeFileAccess(lease: lease, transport: transport)
+        let retainedLimit = 32
+        func check() async throws {
+            try Task.checkCancellation()
+            let currentLease = await verification.currentLease()
+            try access.check(installedTransport, window: currentLease)
+            guard current == epoch, authority == accessEpoch, PhoneSideQuestions.available(metadata) else {
+                throw NativeReadFailure.bodyAccessChanged
+            }
+        }
+        for attempt in 0...1 {
+            var cursor = "latest", questions: [NativeJSON] = [], targets: [NativeJSON] = []
+            var ids = Set<String>()
+            do {
+                for _ in 0..<retainedLimit {
+                    try await check()
+                    let page = try await getJSON(path + "?page=" + cursor, body: true, on: transport, access: access)
+                    try await check()
+                    guard case let .array(rows) = page["questions"], case let .array(choices) = page["targets"],
+                          rows.count <= retainedLimit - questions.count else { throw NativeFailure.invalidRecord }
+                    if cursor == "latest" { targets = choices }
+                    else if !choices.isEmpty { throw NativeFailure.invalidRecord }
+                    for row in rows {
+                        guard let id = row["id"].string, let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id,
+                              ids.insert(id).inserted else { throw NativeFailure.invalidRecord }
+                    }
+                    questions.append(contentsOf: rows)
+                    if page["next"] == .null { return .object(["questions": .array(questions), "targets": .array(targets)]) }
+                    guard let next = page["next"].string, let last = rows.last?["id"].string, next == last else {
+                        throw NativeFailure.invalidRecord
+                    }
+                    cursor = next
+                }
+            } catch NativeFailure.changedElsewhere where attempt == 0 {
+                continue
+            }
+            break
+        }
+        throw NativeFailure.invalidRecord
+    }
     /** Directory listings are private and tied to the same session, window and connection throughout. */
     public func fileDirectory(session: String, folder: PhoneFileFolder, access: NativeFileAccess) async throws -> PhoneFileDirectory {
         let value = try await projectFiles(path: folder.path(session: session), access: access) {
@@ -1154,6 +1200,8 @@ public actor NativeWorkspace {
               method != .get && method != .head else { throw NativeFailure.expired }
         try lease.requireValid()
         let decoded = try NativeJSON.decode(pending.body)
+        let sideQuestion = PhoneSideQuestions.recognizes(pending)
+        func sameSideAccess() -> Bool { !sideQuestion || (accessEpoch == access && PhoneSideQuestions.available(metadata)) }
         let autoTeam = method == .post && decoded["autoTeam"].bool
             && (pending.path == "/link/api/tasks"
                 || LinkBytes.matches(pending.path, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/prompt"))
@@ -1184,7 +1232,7 @@ public actor NativeWorkspace {
         let retry = index.contains(pending.requestId)
         // A retry selected just before someone settled it cannot turn back into a first submission.
         guard !mustBePending || retry else { throw NativeFailure.changedElsewhere }
-        guard sameAutoTeamAccess(retry: retry) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
+        guard sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
         if work != nil {
             guard epoch == current, lease.valid, sameWorkAccess(), PhoneWorkItems.supported(metadata), metadata["device"]["scopes"].array.contains(.string("run")),
                   metadata["device"]["scopes"].array.contains(.string("view")) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
@@ -1221,7 +1269,7 @@ public actor NativeWorkspace {
         guard index.contains(pending.requestId) || index.count < 64 else { throw NativeFailure.storageUnavailable }
         if !index.contains(pending.requestId) { index.append(pending.requestId) }
         try await vault.storeMetadata(JSONEncoder().encode(index), name: "pending-index")
-        guard epoch == current, lease.valid, sameWorkAccess(), sameAutoTeamAccess(retry: retry) else { throw NativeFailure.resultUnknown }
+        guard epoch == current, lease.valid, sameWorkAccess(), sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw NativeFailure.resultUnknown }
         let response: NativeHTTPResponse
         do { response = try await connection.request(method, path: requestPath, body: pending.body, timeoutSeconds: timeoutSeconds) }
         catch { throw NativeFailure.resultUnknown }
@@ -1229,6 +1277,12 @@ public actor NativeWorkspace {
         guard epoch == current else { throw NativeFailure.resultUnknown }
         if (200..<300).contains(response.status) {
             guard let value = try? NativeJSON.decode(response.body) else { throw NativeFailure.resultUnknown }
+            if sideQuestion {
+                guard lease.valid, sameSideAccess(), PhoneSideQuestions.matches(value["question"], write: pending) else { throw NativeFailure.resultUnknown }
+                try await removePending(pending.requestId)
+                guard lease.valid, sameSideAccess() else { throw CancellationError() }
+                return value
+            }
             if PhoneAgentMentions.owner(of: pending) != nil, !PhoneAgentMentions.confirms(value, write: pending) {
                 throw NativeFailure.resultUnknown
             }
@@ -1256,7 +1310,7 @@ public actor NativeWorkspace {
         if NativeHostRefusal.leavesUnknown(status: response.status, body: response.body) { throw NativeFailure.resultUnknown }
         let refusal = NativeHostRefusal.parse(status: response.status, body: response.body)
         if refusal?.code == "steer-unknown" { throw NativeFailure.resultUnknown }
-        if work != nil || pending.teamRound != nil || PhoneTeamControl(pending) != nil, [401, 403, 404].contains(response.status) {
+        if work != nil || sideQuestion || pending.teamRound != nil || PhoneTeamControl(pending) != nil, [401, 403, 404].contains(response.status) {
             // Work routes recheck access when presenting the result, after the change or delivery may have happened.
             _ = await responseFailure(response, lease: lease)
             if explain, mayReadWorkAnswer(), let refusal { throw NativeUnsettledRefusal(refusal: refusal) }
@@ -1298,7 +1352,7 @@ public actor NativeWorkspace {
         guard revocation == nil, value.seen.count <= PhoneSeen.limit else { throw NativeFailure.invalidRecord }
         try await vault.storeMetadata(JSONEncoder().encode(value), name: "review-seen")
     }
-    public func pendingWrites() async throws -> [NativePendingWrite] {
+    public func pendingWrites(sideSession: String? = nil) async throws -> [NativePendingWrite] {
         let current = epoch, access = accessEpoch
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
         var result: [NativePendingWrite] = []
@@ -1307,6 +1361,9 @@ public actor NativeWorkspace {
             let pending = try JSONDecoder().decode(NativePendingWrite.self, from: body)
             guard pending.requestId == id, pending.body.count <= 1_048_576 else { throw NativeFailure.storageUnavailable }
             // An earlier build's write for an assistant, group or routine: the Host refuses it now, and a retry's refusal stays unknown for good.
+            if PhoneSideQuestions.recognizes(pending) {
+                guard let sideSession, pending.path == PhoneSideQuestions.path(sideSession), PhoneSideQuestions.available(metadata) else { continue }
+            } else if sideSession != nil { continue }
             if pending.path.hasPrefix("/link/api/personal/")
                 || pending.path == "/link/api/tasks" && ((try? NativeJSON.decode(pending.body))?["assistantId"] ?? .null) != .null {
                 try await removePending(id); continue
@@ -1930,7 +1987,8 @@ public actor NativeWorkspace {
             return .expired
         }
         if ["workspace-changed", "workspace-disabled", "permission-drift"].contains(code ?? "") { return .contextChanged }
-        if ["agent-changed", "agent-memory-deleted", "automation-changed", "queue-order", "queue-steer-unavailable", "queue-content-changed"].contains(code ?? "") { return .changedElsewhere }
+        if ["agent-changed", "agent-memory-deleted", "automation-changed", "queue-order", "queue-steer-unavailable", "queue-content-changed",
+            "side-question-page-changed"].contains(code ?? "") { return .changedElsewhere }
         if code == "terminal-running" { return .terminalOpen }
         if response.status == 429 { return .busy }
         if code == "subagent-not-stoppable" { return .notStoppable }
@@ -2002,7 +2060,7 @@ public actor NativeWorkspace {
             // Enough to draw the shelves, the tabs and the engine's name offline; paths, models and settings stay out.
             "catalog": .object(["workspaces": .array(value["catalog"]["workspaces"].array.map { select($0, keys: ["id", "name"]) }),
                 "harnesses": .array(value["catalog"]["harnesses"].array.map { .object(["id": $0["id"], "level": $0["level"], "capabilities": .object(["display": $0["capabilities"]["display"]])]) }),
-                "features": select(value["catalog"]["features"], keys: ["customAgents", "automations", "appPages", "workItems", "workItemTurns", "teams", "autoTeam", "autoTeamEdits"])]),
+                "features": select(value["catalog"]["features"], keys: ["customAgents", "automations", "appPages", "workItems", "workItemTurns", "teams", "autoTeam", "autoTeamEdits", "sideQuestions"])]),
             "apps": .array(value["apps"].array.filter { $0["placement"].string != "settings" }
                 .map { select($0, keys: ["pluginId", "appId", "title", "icon", "pluginName", "status"]) }),
             "hostTime": value["hostTime"]]

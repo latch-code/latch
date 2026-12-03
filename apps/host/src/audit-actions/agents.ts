@@ -61,6 +61,7 @@ export const AGENT_ACTIONS = {
     consultationMode: z.enum(['text-only', 'own-permissions']).optional(),
     textHash: hex64,
   }),
+  'agent.side-question.asked': z.strictObject({ requestHash: hex64 }),
   /**
    * The Agent's one chat can never run again because its home is under another start directory than the Host's now:
    * the chat stays to read and the person's message that found this starts the new chat (`sessionId` is the old one).

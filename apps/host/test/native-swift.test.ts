@@ -52,8 +52,10 @@ import {
   type AppSnapshot,
   type TaskDetail,
   type CustomAgent,
+  type FileChangeDetail,
   type HarnessInfo,
   type HostCatalog,
+  type SideQuestionList,
 } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 import { startNativeHost } from '../src/native.ts'
@@ -3998,6 +4000,104 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       await host.close()
     }
   }, 30_000)
+  it('keeps Swift Code side questions private, recovers the exact UTF-16 receipt and pages large answers', async () => {
+    const providerId = 'swift-side-question-model'
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      demo: false,
+      providerId,
+      plugins: [
+        {
+          id: providerId,
+          name: 'Native fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: providerId,
+              name: 'Native fixture',
+              model: 'fixture',
+              async *stream({ messages }) {
+                const prompt = messages.at(-1)?.content
+                const text =
+                  prompt === 'Start Code.' ? '摘'.repeat(8_000) : prompt?.includes('长旁问') ? '答'.repeat(12_000) : 'Read it once.'
+                yield { type: 'text', text }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    let route = ''
+    const from = nativeSeen.length
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+          cwd: host.workspaceRoot,
+          env: { PATH: process.env.PATH, HOME: host.root, GIT_CONFIG_NOSYSTEM: '1' },
+          stdio: 'pipe',
+        })
+      git('init', '-q', '-b', 'main')
+      const file = join(host.workspaceRoot, 'tracked.txt')
+      await writeFile(file, '🧭 unchanged context\nold line\n')
+      git('add', 'tracked.txt')
+      git('commit', '-qm', 'First revision')
+      const owner = await host.enroll({ listener: 'unix' })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        body: { requestId: randomUUID(), prompt: 'Start Code.', harnessId: 'standard', mode: 'agent', workspaceId: 'default' },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      const text = '选中的 line 🧪'
+      await writeFile(file, `🧭 unchanged context\n${text}\n`)
+      const diff = await owner.json<FileChangeDetail>(
+        `tasks/${sessionId}/changes/file?scope=uncommitted&root=default&path=tracked.txt&context=100000`,
+      )
+      const offset = diff
+        .hunks![0]!.lines.map(line => line.text)
+        .join('\n')
+        .indexOf(text)
+      expect(offset).toBeGreaterThan(0)
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      route = `POST /link/api/tasks/${sessionId}/side-questions`
+      nativeMalformedSuccess.add(route)
+      const result = await invoke(
+        { operation: 'nativeWorkspace', sideQuestionSession: sessionId, payload: invitation.payload, port: host.host.nativePort },
+        40_000,
+      )
+      expect(result).toEqual({
+        sameReceipt: true,
+        pendingPrivate: true,
+        windowRequired: true,
+        ordinaryContinued: true,
+        cleared: true,
+        completed: true,
+        text,
+        start: offset,
+        end: offset + text.length,
+        retained: 17,
+      })
+      const calls = nativeSeen.slice(from)
+      expect(calls.filter(row => `${row.method} ${row.path}` === route)).toHaveLength(18)
+      expect(
+        calls.some(
+          row =>
+            row.method === 'GET'
+            && row.path.startsWith(`/link/api/tasks/${sessionId}/side-questions?page=`)
+            && !row.path.endsWith('=latest'),
+        ),
+      ).toBe(true)
+      expect((await owner.json<SideQuestionList>(`tasks/${sessionId}/side-questions`)).questions).toEqual([])
+      const { messages } = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+      expect(messages.some(message => message.role === 'user' && message.text === 'Continue working in Code.')).toBe(true)
+      expect(messages.some(message => message.text.includes('What does this line say?'))).toBe(false)
+      const audit = await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8')
+      expect(audit.match(/agent\.side-question\.asked/gu)).toHaveLength(17)
+    } finally {
+      nativeMalformedSuccess.delete(route)
+      await host.close()
+    }
+  }, 50_000)
   it('requires an actual native reader origin for event acceptance and cursor acknowledgement', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     try {

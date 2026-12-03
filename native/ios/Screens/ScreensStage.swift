@@ -227,6 +227,14 @@ import UIKit
                 model.submittingPromptId = write.requestId
                 model.busy = true
             }
+        case "code-side-question":
+            model.tab = .code; model.sessionId = "ses_side_question"; model.detail = sideQuestionDetail
+            model.snapshot = patched(value) { root in
+                root["tasks"] = .array((root["tasks"]?.array ?? []) + [sideQuestionDetail["summary"]])
+                root["catalog"] = patched(value["catalog"]) { catalog in
+                    catalog["features"] = patched(value["catalog"]["features"]) { $0["sideQuestions"] = .bool(true) }
+                }
+            }
         case "conversation-limited":
             // Codex used its 5-hour limit up: the conversation says so above its input.
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
@@ -576,6 +584,7 @@ import UIKit
     }
     static func read(_ path: String) -> PhoneAgentRead {
         if locked { return .locked }
+        if scene == "code-side-question", path == PhoneSideQuestions.path("ses_side_question") { return .ready(sideQuestionListing) }
         if path.contains("/activity") { return .ready(json(activityText)) }
         if path.contains("/library") { return .ready(json(libraryText)) }
         if path.hasSuffix("/results") { return .ready(json(#"{"results":[]}"#)) }
@@ -758,6 +767,19 @@ import UIKit
     }
     private static func snapshot() -> NativeJSON { json(snapshotText) }
     private static func conversation() -> NativeJSON { json(conversationText) }
+    private static var sideQuestionDetail: NativeJSON { json("""
+    {"summary":{"id":"ses_side_question","title":"检查网络重试","status":"running","runId":"run-side-example",
+       "harnessId":"standard","workspaceId":"latch","mode":"agent","updatedAt":"{{-20}}"},
+     "sync":{"instanceId":"screens","revision":42},"approvals":[],"questions":[],"queue":[],
+     "messages":[{"id":"side-source","role":"user","text":"请继续检查网络重试。","createdAt":"{{-30}}"},
+       {"id":"side-message","role":"assistant","text":"有一条日志等待核对：Retry request","createdAt":"{{-21}}"}]}
+    """) }
+    private static var sideQuestionListing: NativeJSON { json("""
+    {"targets":[{"id":"\(review)","name":"网络诊断"}],"questions":[
+      {"id":"side-example","requestId":"side-example-request","target":{"id":"\(review)","name":"网络诊断"},
+       "anchor":{"kind":"message","messageId":"side-message","start":10,"end":23,"text":"Retry request"},
+       "createdAt":"{{-13}}","question":"重试会重复提交吗？","status":"completed","answer":"同一请求标识会复用结果。"}]}
+    """) }
 
     /** A sent screenshot and an agent's generated picture, drawn from bytes staged in memory. */
     private static func picturesConversation() -> NativeJSON {

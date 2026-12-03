@@ -54,6 +54,9 @@ import LatchNativeCore
         if let markers = input["initialListMarkers"] as? String {
             return try await transports.exerciseInitialList(workspace, markers: URL(fileURLWithPath: markers, isDirectory: true))
         }
+        if let session = input["sideQuestionSession"] as? String {
+            return try await sideQuestionFixture(workspace, session: session)
+        }
         if let lead = input["mentionLead"] as? String {
             _ = try await workspace.verify()
             return try await teamRoundRetryFixture(workspace, lead: lead)

@@ -4,6 +4,7 @@ import UIKit
 
 struct ConversationView: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.codeSideQuestions) private var side
     let id: String
     /** Set where the navigation has no back of its own. */
     var back: (() -> Void)? = nil
@@ -334,6 +335,24 @@ struct ConversationView: View {
                 }.padding(.horizontal, 16)
             }
             if hasContent {
+                if let side, side.session == id {
+                    let direct = side.rows.filter {
+                        $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil
+                    }
+                    let anchored = side.rows.filter {
+                        $0["anchor"]["kind"].string != "session" || $0["anchor"]["messageId"].string != nil
+                    }
+                    if !direct.isEmpty || !anchored.isEmpty {
+                        BoundedScroll(limit: 184) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                CodeSideQuestionCards(rows: direct, session: id)
+                                if !anchored.isEmpty {
+                                    DisclosureGroup("提问记录") { CodeSideQuestionCards(rows: anchored, session: id) }.font(PhoneTheme.caption)
+                                }
+                            }
+                        }.padding(.horizontal, 16)
+                    }
+                }
                 if let focus = model.decisionFocus, focus.target.session == id {
                     if !model.connected || model.detailCached || !model.hasContentWindow {
                         Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)

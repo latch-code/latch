@@ -1,4 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
+import { removeAgentAnswers } from '../core/sessionDrafts.ts'
+import { SIDE_QUESTION_COPY, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
 import { useEffect, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
@@ -18,6 +20,7 @@ import {
   InlineNotice,
   FolderGlyph,
   HistoryGlyph,
+  MessageGlyph,
   ShieldAlertGlyph,
   Drawer,
   ValuePicker,
@@ -423,6 +426,7 @@ export function SessionComposer({
     cancelling,
     choose,
   } = shell
+  const sideQuestions = useCodeSideQuestions()
   const draftCommandsEnabled = visible && selectedId === null && (!home || shell.route.start === true)
   const draftPrefetchEnabled = draftCommandsEnabled && !newChoicesLocked && shell.connection === 'connected'
   const { catalogue: cachedCommands, loading: commandsLoading } = useDraftHarnessCommands(shell, draftCommandsEnabled)
@@ -819,7 +823,9 @@ export function SessionComposer({
       ? {
           kind: 'question' as const,
           onSubmit: () => {
-            asked.answerOther(submission.draft.trim())
+            const reply = removeAgentAnswers(submission.draft).trim()
+            if (!reply) return
+            asked.answerOther(reply)
             setSubmissionDraft('')
           },
         }
@@ -1082,6 +1088,24 @@ export function SessionComposer({
           && gate.kind === 'open'
           && selectedId === current?.summary.id
             ? shell.agentMentions
+            : undefined
+        }
+        sideQuestionMentions={
+          visible && !home && !asked && !noteComposer && selectedId === current?.summary.id && sideQuestions?.targets.length
+            ? {
+                label: SIDE_QUESTION_COPY.agents,
+                items: sideQuestions.targets.map(target => ({
+                  id: `ask:${target.id}`,
+                  token: `@${target.name}`,
+                  name: `@${target.name}`,
+                  title: SIDE_QUESTION_COPY.agents,
+                  media: <MessageGlyph size={16} aria-hidden="true" />,
+                  onChoose: () => {
+                    const latest = current.messages.findLast(message => message.role === 'user' && !message.steered)
+                    sideQuestions.open({ kind: 'session', ...(latest ? { messageId: latest.id } : {}) }, target.id)
+                  },
+                })),
+              }
             : undefined
         }
         members={

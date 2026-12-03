@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { Approval } from '@latch-code/protocol'
 import { ApprovalDrawer } from '../src/composer/ApprovalDrawer.tsx'
 import { Composer } from '../src/composer/Composer.tsx'
+import { quotedExcerpt } from '../src/composer/quotedExcerpt.ts'
 import { holdEarlierDraft } from '../src/composer/useEarlierDraft.ts'
 import { rejectionFor, takesNote, useRejectionNote, type NoteContext } from '../src/composer/useRejectionNote.ts'
 import { approvalActions } from '../src/core/permissions.ts'
@@ -81,6 +82,14 @@ describe('refusing with text in the input', () => {
     expect(decided).toEqual([])
   })
 
+  it('keeps an inserted answer in the draft if Enter has no rejection reason to send', () => {
+    const { result, decided, events } = run(quotedExcerpt('agent', 'For the Code draft.'))
+    expect(result.composer?.rejectWithNote).toBe(false)
+    result.composer?.submit()
+    expect(decided).toEqual([])
+    expect(events).toEqual([])
+  })
+
   it('puts the note back when the rejection did not take effect', async () => {
     const { result, decided, events } = run('改写到 docs/', false)
     expect(result.composer?.rejectWithNote).toBe(true)
@@ -105,6 +114,15 @@ describe('what is typed while an approval waits', () => {
       note: '改写到 docs/ 下',
     })
     expect(rejectionFor(approval(), 'reject_once', '   ', context())).toEqual({ optionId: 'reject_once' })
+  })
+
+  it('keeps an inserted Agent answer out of the approval reason', () => {
+    const answer = quotedExcerpt('agent', 'Only for the Code draft.\nSecond line.')
+    expect(rejectionFor(approval(), 'reject_once', answer, context())).toEqual({ optionId: 'reject_once' })
+    expect(rejectionFor(approval(), 'reject_once', '请先核对路径。\n\n' + answer, context())).toEqual({
+      optionId: 'reject_once',
+      note: '请先核对路径。',
+    })
   })
 
   it('sends nothing while the text cannot go, and says why', () => {

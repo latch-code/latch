@@ -24,7 +24,15 @@ import { api, ApiError, errorMessage, fromInput, inlineError, isUncertain, readP
 import { choiceKind, DecisionRequests, retryApprovalOption, settledOutcome, type UncertainChoice } from '../core/approvalDecision.ts'
 import { cancelAnswer, CancelRequests } from '../core/cancelRequest.ts'
 import { checkReasonText, configBody, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
-import { browserDraftStorage, forgetStoredDrafts, listedSessions, SessionDrafts, PLUGIN_CREATION_DRAFT } from '../core/sessionDrafts.ts'
+import {
+  browserDraftStorage,
+  forgetStoredDrafts,
+  holdsExcerpt,
+  listedSessions,
+  removeAgentAnswers,
+  SessionDrafts,
+  PLUGIN_CREATION_DRAFT,
+} from '../core/sessionDrafts.ts'
 import { forgetPrivateAgentCreation } from '../core/agentCreation.ts'
 import { joinDraft, takeHandedDraft } from '../core/draftHandoff.ts'
 import type { SessionConfigFeedback } from '../composer/modelReasoning.ts'
@@ -576,7 +584,12 @@ export function useSessionController({
       submission.setDraft('')
     } else if (!privateVisible) {
       sessionDrafts.current.clearPrivate()
-      if (privateDraftId.current !== null && privateDraftId.current === inputId) submission.setDraft('')
+      const privateSessionDraft = privateDraftId.current !== null && privateDraftId.current === inputId
+      submission.setDraft(previous => {
+        if (privateSessionDraft) return ''
+        const plain = removeAgentAnswers(previous)
+        return holdsExcerpt(plain) ? '' : plain
+      })
     }
   }, [snapshot.device.id, privateVisible, creatorAllowed, access.scopes.has('view'), access.scopes.has('run')])
   useLayoutEffect(() => {

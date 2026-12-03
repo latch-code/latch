@@ -19,6 +19,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'agent.chat.restored': { customAgentId: 'short', sessionId: 'short', reason: 'show' },
   'agent.consultation.guard-verified': { harnessId: 'short', sessionId: 'short', runId: 'short', version: 'show', executionId: 'short' },
   'agent.mentioned': { sourceAgentId: 'short', targetAgentId: 'short', initiator: 'show', consultationMode: 'show', textHash: 'short' },
+  'agent.side-question.asked': { requestHash: 'hidden' },
   'agent.chat.retired': { customAgentId: 'short', sessionId: 'short', reason: 'show' },
   'agent.defined': { agentId: 'short', definitionHash: 'short', created: 'show', sharedSessions: 'show' },
   'agent.deleted': { agentId: 'short', directoryRemoval: 'show' },

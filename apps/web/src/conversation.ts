@@ -1,6 +1,9 @@
 import {
+  displayToolOutput,
+  legacyToolRejection,
   modelIdKey,
   splitChangeNote,
+  withoutToolOutputCode,
   type Approval,
   type Message,
   type RoutedModel,
@@ -816,32 +819,14 @@ export function diffStat(tool: Message['tool']): { add: number; del: number } | 
   return { add, del }
 }
 
-/** The code the built-in harness put before a rejection's tool result until the Host kept decision records. */
-const LEGACY_REJECTED = 'APPROVAL_REJECTED:'
-const legacyRejected = (message: Pick<Message, 'state' | 'tool' | 'text'>) =>
-  message.state === 'failed' && message.tool?.decision === undefined && (message.tool?.output ?? message.text).startsWith(LEGACY_REJECTED)
-
 /** A tool's output as shown: history recorded before decision records still carries the rejection's internal code. */
-export function shownToolOutput(message: Pick<Message, 'state' | 'tool' | 'text'>): string {
-  // A call that reported nothing has its arguments or title as its text, which are not output.
-  if (
-    message.tool?.output === undefined
-    && (message.text === message.tool?.input
-      || message.text === message.tool?.title
-      || (message.tool?.title !== undefined
-        && message.tool?.input !== undefined
-        && message.text === `${message.tool.title} · ${message.tool.input}`))
-  )
-    return ''
-  const output = message.tool?.output ?? message.text
-  return withoutToolCode(legacyRejected(message) ? output.slice(LEGACY_REJECTED.length).trimStart() : output)
-}
+export const shownToolOutput = displayToolOutput
 
 /**
  * The runtime's codes in front of a tool's report and of each fact it adds after a blank line (`TOOL_ERROR: …`,
  * `TOOL_OUTCOME_UNKNOWN: …`) are for the model; a person reads what follows them.
  */
-export const withoutToolCode = (text: string) => text.replace(/(^|\n\n)TOOL_[A-Z_]+:[^\S\n]*/gu, '$1')
+export const withoutToolCode = withoutToolOutputCode
 
 /**
  * How an approval kept a call from running, as far as the reports go: the call settled failed or cancelled without
@@ -856,7 +841,7 @@ export function unrunOutcome(
   if ((message.state !== 'failed' && message.state !== 'cancelled') || message.startedAt) return undefined
   const outcome = message.tool?.decision?.outcome
   if (outcome !== undefined) return outcome === 'allowed' ? undefined : outcome
-  return legacyRejected(message) ? 'rejected' : undefined
+  return legacyToolRejection(message) ? 'rejected' : undefined
 }
 
 /**

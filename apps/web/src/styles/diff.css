@@ -482,3 +482,116 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
+
+/* An Agent question stays with the immutable excerpt it used. */
+.code-side-action,
+.code-side-byline,
+.code-side-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-side-action {
+  padding: 4px 8px;
+}
+
+.code-side-hint,
+.code-side-byline,
+.code-side-history > details > summary {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+}
+
+.code-side-history {
+  max-height: min(32vh, 300px);
+  max-width: 760px;
+  width: 100%;
+  align-self: center;
+  overflow: auto;
+  padding-inline: 8px;
+}
+
+.code-side-history > details {
+  margin-block: 4px;
+}
+
+.code-side-history > details > summary {
+  cursor: pointer;
+  padding: 8px;
+}
+
+.code-side-answer {
+  min-width: 0;
+  margin: 6px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.code-side-answer > * + * {
+  margin-top: 6px;
+}
+
+.code-side-question {
+  margin-bottom: 0;
+  font-weight: 600;
+}
+
+.code-side-response {
+  white-space: pre-wrap;
+}
+
+.code-side-form,
+.code-side-form > label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.code-side-form {
+  gap: var(--sp-16);
+}
+
+.code-side-form :is(select, textarea) {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.code-side-form textarea {
+  resize: vertical;
+}
+
+.code-side-quote {
+  margin-inline: 0;
+  padding-inline: 10px;
+  border-inline-start: 2px solid var(--line);
+  color: var(--muted);
+  min-width: 0;
+}
+
+.code-side-quote pre {
+  max-height: min(20vh, 180px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  margin: 4px 0;
+}
+
+.code-side-action[data-focus-only]:not(:focus-within) {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

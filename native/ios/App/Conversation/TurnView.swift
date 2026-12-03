@@ -5,6 +5,7 @@ import UIKit
 /** One prompt and its answer. Prose never folds; a turn's work folds away only once it has answered. */
 struct TurnView: View, Equatable {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.codeSideQuestions) private var side
     let session: String
     let turn: PhoneTurn
     let latest: Bool
@@ -46,7 +47,12 @@ struct TurnView: View, Equatable {
                 Text(words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .trailing)
             }
             if let user = turn.user {
-                if let teamCard { TeamResultsView(message: user, card: teamCard) } else { UserBubble(message: user, delivery: delivery, open: open) }
+                if let teamCard { TeamResultsView(message: user, card: teamCard) }
+                else {
+                    UserBubble(message: user, delivery: delivery, open: open)
+                        .environment(\.codeSideTextSelection, messageSelection(user))
+                }
+                messageCards(user)
             }
             if !turn.replies.isEmpty || running {
                 let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
@@ -84,13 +90,18 @@ struct TurnView: View, Equatable {
                 case let .prose(message):
                     VStack(alignment: .leading, spacing: 10) {
                         if !(message["text"].string ?? "").isEmpty { ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
-                            .environment(\.replyCitation, citation(for: message)).frame(maxWidth: .infinity, alignment: .leading) }
+                            .environment(\.replyCitation, citation(for: message))
+                            .environment(\.codeSideTextSelection, messageSelection(message))
+                            .frame(maxWidth: .infinity, alignment: .leading) }
+                        messageCards(message)
                         ReplyAttachments(message: message, open: open)
                     }
                 case let .note(message) where message["steered"].bool:
                     VStack(alignment: .trailing, spacing: 4) {
                         Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                         UserBubble(message: message, delivery: nil, open: open)
+                            .environment(\.codeSideTextSelection, messageSelection(message))
+                        messageCards(message)
                     }.frame(maxWidth: .infinity, alignment: .trailing)
                 case let .note(message):
                     Text(message["text"].string ?? "").font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
@@ -105,6 +116,22 @@ struct TurnView: View, Equatable {
             if !running { footer }
         }
     }
+    private func messageSelection(_ message: NativeJSON) -> CodeSideTextSelection? {
+        guard let side, side.session == session, side.canWrite, !side.targets.isEmpty,
+              let raw = message["text"].string, let id = message["id"].string else { return nil }
+        return CodeSideTextSelection(raw: raw, fields: ["kind": .string("message"), "messageId": .string(id)], ask: side.ask)
+    }
+
+    @ViewBuilder private func messageCards(_ message: NativeJSON) -> some View {
+        if let side, side.session == session, let id = message["id"].string {
+            CodeSideQuestionCards(rows: side.rows.filter {
+                let anchor = $0["anchor"]
+                return (anchor["kind"].string == "message" || anchor["kind"].string == "session")
+                    && anchor["messageId"].string == id
+            }, session: session)
+        }
+    }
+
     private func citation(for message: NativeJSON) -> ReplyCitation? {
         guard !running, model.canRun, model.hasContentWindow, !model.currentSummary["archived"].bool, model.currentSummary["personal"] == .null, !model.detailCached, let row = message["id"].string else { return nil }
         let generation = model.generation, reading = model.contentGeneration
@@ -233,6 +260,7 @@ private struct AuthorLine: View {
 }
 
 private struct WorkRow: View {
+    @Environment(\.codeSideQuestions) private var side
     let item: PhoneWorkItem
     let frozen: Bool
     let person: Bool
@@ -276,7 +304,12 @@ private struct WorkRow: View {
         // A refused call says who stopped it and why above what it reported.
         let detail = [blocked?.line, diffs.isEmpty && !output.isEmpty ? output : nil].compactMap { $0 }.joined(separator: "\n\n")
         row(icon: icon(message), words: verb + object, detail: detail.isEmpty ? nil : detail, stat: blocked == nil ? PhoneConversation.diffStat(message["tool"]) : nil, tail: tail,
-            running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil, places: diffs.isEmpty ? message["tool"]["locations"].array.compactMap(\.string) : [])
+            running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil,
+            places: diffs.isEmpty ? message["tool"]["locations"].array.compactMap(\.string) : [], message: message)
+        if let side, let id = message["id"].string {
+            CodeSideQuestionCards(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool"
+                && $0["anchor"]["messageId"].string == id }, session: side.session)
+        }
     }
     private func icon(_ message: NativeJSON) -> String {
         if PhoneConversation.judgement(message)?.review == true { return "scale.3d" }
@@ -286,7 +319,7 @@ private struct WorkRow: View {
         case "search": "magnifyingglass"; case "execute": "terminal"; case "fetch": "globe"; default: "wrench"
         }
     }
-    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false) -> some View {
+    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false, message: NativeJSON? = nil) -> some View {
         let expandable = !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty
         let heading = HStack(spacing: 8) {
             Group {
@@ -315,7 +348,9 @@ private struct WorkRow: View {
                             .frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).padding(.leading, 26)
                 }
-                if !diff.isEmpty { ForEach(Array(diff.enumerated()), id: \.offset) { _, entry in DiffPreview(diff: entry) }.padding(.leading, 26)
+                if !diff.isEmpty { ForEach(Array(diff.enumerated()), id: \.offset) { index, entry in
+                    DiffPreview(diff: entry, messageId: message?["id"].string, diffIndex: index)
+                }.padding(.leading, 26)
                     if let path {
                         Button("打开文件", systemImage: "doc.text") { self.open(path, nil) }
                             .buttonStyle(PhoneActionStyle(.quiet)).padding(.leading, 26)
@@ -324,26 +359,75 @@ private struct WorkRow: View {
                     MarkdownView(text: String(detail.suffix(16_000)), size: 14, inert: true, ink: UIColor(PhoneTheme.ink2))
                         .padding(.leading, 26).frame(maxWidth: .infinity, alignment: .leading)
                 } else if let detail {
-                    ConversationText(text: String(detail.suffix(16_000)), monospaced: true, size: 14).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    ConversationText(text: String(detail.suffix(16_000)), monospaced: true, size: 14)
+                        .environment(\.codeSideTextSelection, toolSelection(message))
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10)).padding(.leading, 26)
                 }
             }
         }
     }
+    private func toolSelection(_ message: NativeJSON?) -> CodeSideTextSelection? {
+        guard let side, side.canWrite, !side.targets.isEmpty, let message, let id = message["id"].string,
+              let raw = message["tool"]["output"].string ?? message["text"].string else { return nil }
+        return CodeSideTextSelection(raw: raw, fields: ["kind": .string("tool"), "messageId": .string(id)], ask: side.ask)
+    }
+
 }
 
 /** A unified diff, never split: a phone has no room for two columns. */
 struct DiffPreview: View {
+    @Environment(\.codeSideQuestions) private var side
     let diff: NativeJSON
+    var messageId: String? = nil
+    var diffIndex: Int = 0
     private static let limit = 400
+    private var changedLines: [(line: PhoneDiffLine, offset: Int)] {
+        let old = diff["oldText"].string, new = diff["newText"].string ?? ""
+        func lineStarts(_ text: String) -> [Int] {
+            [0] + text.utf16.enumerated().compactMap { index, unit in unit == 10 ? index + 1 : nil }
+        }
+        let oldStarts = lineStarts(old ?? ""), newStarts = lineStarts(new)
+        var oldLine = 0, newLine = 0
+        return PhoneConversation.diffLines(old: old, new: new).compactMap { line in
+            switch line.kind {
+            case .context:
+                oldLine += 1; newLine += 1
+                return nil
+            case .remove:
+                defer { oldLine += 1 }
+                return (line, oldStarts[oldLine])
+            case .add:
+                defer { newLine += 1 }
+                return (line, newStarts[newLine])
+            }
+        }
+    }
     var body: some View {
-        let lines = PhoneConversation.diffLines(old: diff["oldText"].string, new: diff["newText"].string ?? "").filter { $0.kind != .context }
+        let lines = changedLines
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.prefix(Self.limit).enumerated()), id: \.offset) { _, line in
-                Text((line.kind == .add ? "+ " : "- ") + line.text).font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(line.kind == .add ? PhoneTheme.green : PhoneTheme.red).frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(Array(lines.prefix(Self.limit).enumerated()), id: \.offset) { _, row in
+                let line = row.line
+                let color = line.kind == .add ? PhoneTheme.green : PhoneTheme.red
+                let text = PhoneConversation.visible((line.kind == .add ? "+ " : "- ") + line.text)
+                let version = line.kind == .add ? "new" : "old"
+                if let side, side.canWrite, !side.targets.isEmpty, let messageId {
+                    ConversationText(rich: NSAttributedString(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+                        .foregroundColor: UIColor(color)]))
+                        .environment(\.codeSideTextSelection, CodeSideTextSelection(raw: line.text, fields: ["kind": .string("tool-diff"),
+                            "messageId": .string(messageId), "diffIndex": .number(Double(diffIndex)), "side": .string(version)], ask: side.ask,
+                            sourceOffset: row.offset, decorationLength: 2))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(text).font(.system(size: 12, design: .monospaced)).foregroundStyle(color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             if lines.count > Self.limit { Text("还有 \(lines.count - Self.limit) 行").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).padding(.top, 4) }
+            if let side, let messageId {
+                CodeSideQuestionCards(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool-diff" && $0["anchor"]["messageId"].string == messageId
+                    && $0["anchor"]["diffIndex"].integer == UInt64(diffIndex) }, session: side.session)
+            }
         }.padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
     }
 }
