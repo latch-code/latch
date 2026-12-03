@@ -645,17 +645,19 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               await vi.waitFor(
                 async () => {
                   await captureReadableFrame(udid, scene, theme)
-                  const [agent, excerpt, question, answer, askAgain, insert, followUp, waiting] = [
+                  const [agent, excerpt, question, answer, askAgain, insert, code, draft, followUp, waiting] = [
                     '网络诊断',
                     'Retry request',
                     '重试会重复提交',
                     '会复用结果',
                     '继续问',
-                    '带入 Code 草稿',
+                    '带入',
+                    'Code',
+                    '草稿',
                     '什么时候可以再次提交',
                     '正在回复',
                   ] as const
-                  const words = [agent, excerpt, question, answer, askAgain, insert, followUp, waiting]
+                  const words = [agent, excerpt, question, answer, askAgain, insert, code, draft, followUp, waiting]
                   const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...words])).stdout) as Record<
                     string,
                     number[]
@@ -664,6 +666,13 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   const first = (word: string) => Math.min(...positions[word]!)
                   expect(first(question)).toBeLessThan(first(answer))
                   expect(first(askAgain)).toBeGreaterThan(first(answer))
+                  // The iPad also has a Code tab. Match the three pieces of the button on the same line.
+                  for (const word of [code, draft]) {
+                    expect(
+                      positions[word]!.some(y => Math.abs(first(insert) - y) < 0.02),
+                      word,
+                    ).toBe(true)
+                  }
                   expect(first(insert)).toBeGreaterThan(first(answer))
                   expect(first(insert)).toBeLessThan(first(followUp))
                   expect(first(waiting)).toBeGreaterThan(first(followUp))
