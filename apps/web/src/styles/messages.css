@@ -713,17 +713,20 @@
 .process-unknown {
   color: var(--amber-icon);
 }
-/* The chevron sits right after the words, in the muted ink; opening turns it a quarter. */
+/* The chevron sits right after the words, in the muted ink; opening turns it a quarter, closing in 70% on the exit curve. */
 .process-chevron {
   flex-shrink: 0;
   margin-left: var(--sp-6);
   color: var(--muted);
   transition:
-    transform var(--m-panel) var(--e-panel),
+    transform calc(var(--m-panel) * 0.7) var(--e-exit),
     opacity var(--m-micro) var(--e-micro);
 }
 :is(.process-row, .tool-card-header, .work-fold, .plan-card-head)[aria-expanded='true'] > .process-chevron {
   transform: rotate(90deg);
+  transition:
+    transform var(--m-panel) var(--e-panel),
+    opacity var(--m-micro) var(--e-micro);
 }
 /* A tool row is read, not operated: its chevron waits for the pointer or the focus, unless the row is open. */
 @media (hover: hover) {
@@ -1137,6 +1140,7 @@
   text-align: left;
   font-size: var(--fs-prose);
   line-height: var(--lh-ui);
+  transition: color var(--m-micro) var(--e-micro);
 }
 .work-fold:hover {
   color: var(--ink-2);
@@ -1268,10 +1272,11 @@
   color: var(--ink-2);
 }
 .changed-files-toggle > svg {
-  transition: transform var(--m-panel) var(--e-panel);
+  transition: transform calc(var(--m-panel) * 0.7) var(--e-exit);
 }
 .changed-files-toggle[aria-expanded='true'] > svg {
   transform: rotate(180deg);
+  transition: transform var(--m-panel) var(--e-panel);
 }
 .changed-files-why {
   color: var(--muted);
@@ -1432,15 +1437,21 @@ button.summary-file:hover {
   min-width: 0;
   margin-top: var(--sp-2);
 }
-/* Inserted cards stand below the full action row, including larger touch targets. */
+/* Inserted cards and blocks after a mid-turn steered prompt stand below the full action row, including larger touch targets. */
 .turn[data-has-insert] > .turn-reply > .turn-footer,
-.turn[data-has-insert] > .message-user:last-child > .message-meta {
+.turn[data-has-insert] > .message-user:last-child > .message-meta,
+.turn-reply > .message-user > .message-meta {
   position: relative;
   top: auto;
 }
-.turn[data-has-insert] > .message-user:last-child > .message-meta {
+.turn[data-has-insert] > .message-user:last-child > .message-meta,
+.turn-reply > .message-user > .message-meta {
   height: auto;
   min-height: 24px;
+}
+.turn-reply > .message-user + :not(.ui-collapse),
+.turn-reply > .message-user + .ui-collapse > .ui-collapse-inner > .work-rows {
+  margin-top: var(--sp-4);
 }
 .turn-footer-row {
   display: flex;
@@ -1797,6 +1808,10 @@ button.summary-file:hover {
 }
 
 /* Reduced motion: chevrons turn at once. */
+:root[data-motion='reduce']
+  :is(.process-chevron, .changed-files-toggle > svg, .info-block-chevron, .info-disclosure-chevron, .info-track > i) {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .process-chevron,
   .changed-files-toggle > svg,

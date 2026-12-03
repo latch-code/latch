@@ -87,10 +87,19 @@
 .diff-file-header .chevron {
   flex-shrink: 0;
   color: var(--muted);
-  transition: transform var(--m-panel) var(--e-panel);
+  transition: transform calc(var(--m-panel) * 0.7) var(--e-exit);
 }
 .diff-file-header[aria-expanded='true'] .chevron {
   transform: rotate(90deg);
+  transition: transform var(--m-panel) var(--e-panel);
+}
+:root[data-motion='reduce'] .diff-file-header .chevron {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .diff-file-header .chevron {
+    transition: none;
+  }
 }
 .diff-paper {
   min-width: 0;

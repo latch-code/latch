@@ -1286,10 +1286,10 @@
  * Each sits in a disclosure, which keeps its 8 above it only while it is open.
  */
 .composer-stack > .ui-collapse {
-  margin-top: calc(-1 * var(--sp-8));
+  margin-top: calc(-1 * var(--stack-gap));
 }
 .composer-stack > .ui-collapse > .ui-collapse-inner > :first-child {
-  margin-top: var(--sp-8);
+  margin-top: var(--stack-gap);
 }
 /*
  * Adding a harness or a model service where it is chosen: the picker's layer turns into this panel. A head (the way
