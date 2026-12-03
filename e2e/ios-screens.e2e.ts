@@ -690,7 +690,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   const selected = scene === 'code-side-question-diff-selected'
                   const log = scene === 'code-side-question-log'
                   const visible = [selected ? '问网络诊断' : '问助手', ...(log ? ['HTTP 503', '选择助手'] : ['PhoneAgents.swift'])]
-                  const hidden = [selected ? '问助手' : '问网络诊断', '问我的 Agent']
+                  // On iPad the log editor leaves the earlier named replies visible behind its sheet.
+                  const hidden = log ? ['问我的 Agent'] : [selected ? '问助手' : '问网络诊断', '问我的 Agent']
                   const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
                     string,
                     number[]
@@ -705,7 +706,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               await vi.waitFor(
                 async () => {
                   await captureReadableFrame(udid, scene, theme)
-                  const [agent, excerpt, question, answer, askAgain, insert, code, draft, followUp, waiting] = [
+                  const [agent, excerpt, question, answer, askAgain, insert, code, draft, followUp, waiting, person] = [
                     '网络诊断',
                     'Retry request',
                     '重试会重复提交',
@@ -716,8 +717,9 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     '草稿',
                     '什么时候可以再次提交',
                     '正在回复',
+                    '你问',
                   ] as const
-                  const words = [agent, excerpt, question, answer, askAgain, insert, code, draft, followUp, waiting]
+                  const words = [agent, excerpt, question, answer, askAgain, insert, code, draft, followUp, waiting, person]
                   const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...words])).stdout) as Record<
                     string,
                     number[]
@@ -725,7 +727,10 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   for (const word of words) expect(positions[word], `${device.name} ${theme} shows ${word}`).not.toHaveLength(0)
                   const first = (word: string) => Math.min(...positions[word]!)
                   expect(first(question)).toBeLessThan(first(answer))
-                  expect(positions[askAgain]!.some(y => y > first(answer) && y < first(followUp))).toBe(true)
+                  const answerButton = positions[askAgain]!.some(
+                    y => y > first(answer) && y < first(followUp) && positions[person]!.every(title => Math.abs(y - title) > 0.01),
+                  )
+                  expect(answerButton).toBe(true)
                   // The iPad also has a Code tab. Match the three pieces of the button on the same line.
                   for (const word of [code, draft]) {
                     expect(
