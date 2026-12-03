@@ -8,15 +8,18 @@ import {
   type AppSnapshot,
 } from '@latch-code/protocol'
 import { Button, ChevronRightGlyph, Icon, InlineNotice } from '@latch-code/ui'
+import { runningHarness } from '../composerChoice.ts'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { SpeakerLine } from '../components/MessageRow.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { storageDeviceCurrent } from '../core/deviceStorageScope.ts'
+import { sessionReadOnly } from '../core/permissions.ts'
 import { readStorage } from '../core/storageKeys.ts'
+import { rebuiltFrom } from '../history/model.ts'
 import { splitStreamBlocks } from '../markdown/streamBlocks.ts'
 import { AgentReplyContent } from './AgentReplyContent.tsx'
-import { ownerName, personalChat, topicOwner } from './chat.ts'
+import { isPersonalChat, ownerName, personalChat, topicOwner } from './chat.ts'
 import { readsAgents } from './model.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
@@ -36,7 +39,7 @@ export const MENTION_COPY = defineCopy(
     expand: '展开回复',
     collapse: '收起回复',
     from: (source: string, target: string) => `${source}联系了${target}`,
-    open: '查看对方聊天',
+    open: '查看原对话',
     continue: '继续聊',
     destination: (name: string) => `前往${name}的聊天`,
     approval: '查看待审批操作',
@@ -77,7 +80,7 @@ export const MENTION_COPY = defineCopy(
     expand: 'Expand reply',
     collapse: 'Collapse reply',
     from: (source: string, target: string) => `${source} asked ${target}`,
-    open: 'View recipient chat',
+    open: 'View original conversation',
     continue: 'Continue chatting',
     destination: (name: string) => `Go to the chat with ${name}`,
     approval: 'Review pending approval',
@@ -482,7 +485,7 @@ export function AgentMentionHistory({
     AgentMentions,
     'source' | 'rows' | 'readError' | 'reload' | 'attempt' | 'canRun' | 'online' | 'expanded' | 'toggleReply' | 'retry'
   >
-  snapshot: Pick<AppSnapshot, 'customAgents' | 'tasks' | 'approvals'>
+  snapshot: Pick<AppSnapshot, 'agentChats' | 'catalog' | 'customAgents' | 'tasks' | 'approvals'>
   open: (item: AgentMention) => void
   items?: AgentMention[]
   reportError?: boolean
@@ -501,6 +504,16 @@ export function AgentMentionHistory({
         const route = byAgent ? MENTION_COPY.from(sender, name) : MENTION_COPY.byPerson(name)
         const session = snapshot.tasks.find(task => task.id === item.targetSessionId)
         const targetAvailable = !!session && topicOwner(session) === item.targetAgentId
+        const canContinue =
+          targetAvailable
+          && mentions.canRun
+          && mentions.online
+          && !session.archived
+          && isPersonalChat(snapshot, session)
+          && !sessionReadOnly(session)
+          && !session.permissionDrift
+          && !rebuiltFrom(snapshot.tasks, session.id)
+          && runningHarness(snapshot.catalog, session)?.status !== 'unavailable'
         const decision = item.approval
         const approval =
           decision
@@ -519,9 +532,9 @@ export function AgentMentionHistory({
           item.status === 'failed' ? 'error' : item.status === 'unknown' || item.status === 'waiting-approval' ? 'warn' : undefined
         const openLabel = approval
           ? MENTION_COPY.approval
-          : item.reply?.more
+          : canContinue && item.reply?.more
             ? MENTION_COPY.full
-            : complete
+            : canContinue && complete
               ? MENTION_COPY.continue
               : MENTION_COPY.open
         return (

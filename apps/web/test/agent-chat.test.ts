@@ -50,19 +50,28 @@ describe('Agent exchanges in the chat', () => {
     ...extra,
   })
   const target = general('target-1', 0, { runId: 'run-1' })
-  const render = (
-    item: AgentMention,
-    expanded = false,
-    snapshot: Parameters<typeof AgentMentionHistory>[0]['snapshot'] = { tasks: [target], approvals: [] },
-  ) => {
+  const catalogue: HostCatalog = {
+    harnesses: [],
+    providers: [],
+    workspaces: [],
+    defaults: { harnessId: 'standard', mode: 'agent', workspaceId: 'default' },
+    features: { singleAgentChat: true },
+  }
+  const snapshotWithChat: Parameters<typeof AgentMentionHistory>[0]['snapshot'] = {
+    tasks: [target],
+    approvals: [],
+    catalog: catalogue,
+    agentChats: { general: { state: 'ready', sessionId: target.id } },
+  }
+  const render = (item: AgentMention, expanded = false, snapshot = snapshotWithChat, { canRun = true, online = true } = {}) => {
     const history = createElement(AgentMentionHistory, {
       mentions: {
         source: item.sourceAgentId,
         rows: [item],
         readError: undefined,
         attempt: undefined,
-        canRun: true,
-        online: true,
+        canRun,
+        online,
         reload: () => {},
         expanded: new Set(expanded ? [item.id] : []),
         toggleReply: () => {},
@@ -94,6 +103,24 @@ describe('Agent exchanges in the chat', () => {
     expect(html).not.toContain('展开回复')
     expect(html).not.toContain('已完成')
     expect(html).toMatch(/data-open-agent-mention=""[^>]*>继续聊/u)
+  })
+
+  it('still opens the recorded conversation when it can only be read', () => {
+    const item = exchange({ reply: { messageId: 'reply-1', text: '可以了。' } })
+    const previousTopic = { ...snapshotWithChat, agentChats: { general: { state: 'ready' as const, sessionId: 'new-chat' } } }
+    const archived = { ...snapshotWithChat, tasks: [{ ...target, archived: true }] }
+    const permissionDrift = { ...snapshotWithChat, tasks: [{ ...target, permissionDrift: true as const }] }
+    const olderHost = { ...snapshotWithChat, catalog: { ...catalogue, features: {} } }
+    for (const html of [
+      render(item, false, snapshotWithChat, { canRun: false }),
+      render(item, false, snapshotWithChat, { online: false }),
+      render(item, false, previousTopic),
+      render(item, false, archived),
+      render(item, false, permissionDrift),
+      render(item, false, olderHost),
+    ]) {
+      expect(html).toMatch(/data-open-agent-mention=""[^>]*>查看原对话/u)
+    }
   })
 
   it('leaves a long, incomplete reply expandable and links to the recorded full reply', () => {
