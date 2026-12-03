@@ -16,9 +16,21 @@ public enum PhoneSideQuestions {
             && snapshot["device"]["scopes"].array.contains(.string("view"))
     }
 
+    public static let questionLimit = 4_000
     public static let answerHeading = "我的 Agent 回答："
+
     public static func quote(_ answer: String) -> String {
-        answerHeading + "\n" + answer.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
+        quote(answer.trimmingCharacters(in: .whitespacesAndNewlines), heading: answerHeading)
+    }
+
+    public static func followUpQuestion(_ question: String, quoting answer: String?) -> String {
+        let words = phonePromptTrim(question)
+        guard !words.isEmpty, let answer = answer.map(phonePromptTrim), !answer.isEmpty else { return words }
+        return words + "\n\n" + quote(answer, heading: "旁支回答：")
+    }
+
+    private static func quote(_ answer: String, heading: String) -> String {
+        heading + "\n" + answer.components(separatedBy: "\n")
             .map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
     }
 

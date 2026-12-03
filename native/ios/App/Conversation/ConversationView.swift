@@ -236,6 +236,11 @@ struct ConversationView: View {
                     if let placed = results[turn.id] { resultStack(placed) }
                     ForEach(proposals[turn.id] ?? []) { proposalRow($0) }
                 }
+                if let side, side.session == id {
+                    CodeSideQuestionTurns(rows: side.rows.filter {
+                        $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil
+                    }, session: id)
+                }
                 if let frame, PhoneAgentChat.isCurrent(model.snapshot, task: summary) { AgentConsultations(consultation: frame.mentions) }
                 if let submission, submission.awaitingEcho { submittingRow(submission) }
                 if running && !sendingTurn {
@@ -336,20 +341,12 @@ struct ConversationView: View {
             }
             if hasContent {
                 if let side, side.session == id {
-                    let direct = side.rows.filter {
-                        $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil
-                    }
                     let anchored = side.rows.filter {
                         $0["anchor"]["kind"].string != "session" || $0["anchor"]["messageId"].string != nil
                     }
-                    if !direct.isEmpty || !anchored.isEmpty {
+                    if !anchored.isEmpty {
                         BoundedScroll(limit: 184) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                CodeSideQuestionCards(rows: direct, session: id)
-                                if !anchored.isEmpty {
-                                    DisclosureGroup("提问记录") { CodeSideQuestionCards(rows: anchored, session: id) }.font(PhoneTheme.caption)
-                                }
-                            }
+                            DisclosureGroup("提问记录") { CodeSideQuestionTurns(rows: anchored, session: id) }.font(PhoneTheme.caption)
                         }.padding(.horizontal, 16)
                     }
                 }

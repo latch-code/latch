@@ -150,7 +150,9 @@ const SCENES = [
   'agent-new',
   'agent-mentions',
   'agent-consultation',
+  'agent-consultation-person',
   'agent-consultation-approval',
+  'agent-consultation-failed',
   'agent-delegated',
   'agent-delegated-chat',
   'agent-delegated-open',
@@ -480,6 +482,38 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: 20_000, interval: 500 },
               )
               await copyFile(candidate, shot)
+            } else if (scene.startsWith('agent-consultation')) {
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const checked =
+                    scene === 'agent-consultation-approval'
+                      ? ['代码审阅问每日简报', '按自身权限接单', '等待批准', '在对方聊天查看审批']
+                      : scene === 'agent-consultation-failed'
+                        ? ['你问每日简报', '模型服务暂时不可用']
+                        : [
+                            scene === 'agent-consultation' ? '代码审阅问每日简报' : '你问每日简报',
+                            '先补齐空列表测试',
+                            '核对重复提交',
+                            '查看原对话',
+                          ]
+                  const absent = ['已回复', '**']
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...checked, ...absent])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  let last = 0
+                  for (const word of checked) {
+                    expect(positions[word], word).toHaveLength(1)
+                    const [position] = positions[word]!
+                    expect(position, word).toBeGreaterThan(last)
+                    last = position!
+                  }
+                  for (const word of absent) expect(positions[word], word).toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
             } else if (scene === 'agent-permission') {
               await vi.waitFor(
                 async () => {
@@ -610,17 +644,34 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
             } else if (scene === 'code-side-question') {
               await vi.waitFor(
                 async () => {
-                  await simctl('io', udid, 'screenshot', shot)
-                  const words = ['网络诊断', 'Retry request', '同一请求标识会复用结果', '带入输入框']
-                  const positions = JSON.parse((await run(textReader, [shot, '--settled', '--vertical', ...words])).stdout) as Record<
+                  await captureReadableFrame(udid, scene, theme)
+                  const [agent, excerpt, question, answer, askAgain, insert, followUp, waiting] = [
+                    '网络诊断',
+                    'Retry request',
+                    '重试会重复提交',
+                    '会复用结果',
+                    '继续问',
+                    '带入 Code 草稿',
+                    '什么时候可以再次提交',
+                    '正在回复',
+                  ] as const
+                  const words = [agent, excerpt, question, answer, askAgain, insert, followUp, waiting]
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...words])).stdout) as Record<
                     string,
                     number[]
                   >
                   for (const word of words) expect(positions[word], `${device.name} ${theme} shows ${word}`).not.toHaveLength(0)
-                  expect(positions['带入输入框']![0]).toBeGreaterThan(positions['同一请求标识会复用结果']![0]!)
+                  const first = (word: string) => Math.min(...positions[word]!)
+                  expect(first(question)).toBeLessThan(first(answer))
+                  expect(first(askAgain)).toBeGreaterThan(first(answer))
+                  expect(first(insert)).toBeGreaterThan(first(answer))
+                  expect(first(insert)).toBeLessThan(first(followUp))
+                  expect(first(waiting)).toBeGreaterThan(first(followUp))
+                  expect(positions[excerpt]!.some(y => y > first(answer) && y < first(followUp))).toBe(true)
                 },
                 { timeout: 20_000, interval: 500 },
               )
+              await copyFile(candidate, shot)
             } else if (scene === 'agent-history-sources') {
               await vi.waitFor(
                 async () => {

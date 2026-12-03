@@ -377,7 +377,7 @@ struct ReviewView: View {
     @ViewBuilder private func sideQuestionCards(_ file: NativeJSON) -> some View {
         if let side, side.session == target.sessionId, let root = file["root"].string, let path = file["path"].string {
             let turn = target.scope == .turn ? store.list?["turnId"].string : nil
-            CodeSideQuestionCards(rows: side.rows.filter {
+            CodeSideQuestionTurns(rows: side.rows.filter {
                 let anchor = $0["anchor"]
                 return anchor["kind"].string == "diff" && anchor["scope"].string == target.scope.rawValue
                     && anchor["turnId"].string == turn && anchor["root"].string == root && anchor["path"].string == path

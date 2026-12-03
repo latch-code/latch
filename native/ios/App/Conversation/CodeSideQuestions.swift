@@ -7,6 +7,7 @@ struct CodeSideQuestionContext: Sendable {
     let rows: [NativeJSON]
     let canWrite: Bool
     let ask: @MainActor @Sendable (NativeJSON, String?) -> Void
+    let askAgain: @MainActor @Sendable (NativeJSON) -> Void
 }
 
 private struct CodeSideQuestionKey: EnvironmentKey {
@@ -29,6 +30,8 @@ private struct SideForm: Identifiable {
     let id = UUID()
     let anchor: NativeJSON
     let target: String?
+    let followUp: Bool
+    let previousAnswer: String?
     let window: SideWindow
 }
 
@@ -46,30 +49,46 @@ struct CodeSideQuestionsModifier: ViewModifier {
 
     private var window: SideWindow? {
         let summary = model.summary(of: session)
-        guard scene == .active, model.transportReady, model.hasContentWindow, model.privateSnapshot.confirmed,
+        guard scene == .active, model.tab == .code, model.sessionId == session || model.reviewTarget?.sessionId == session,
+              model.transportReady, model.hasContentWindow, model.privateSnapshot.confirmed,
               PhoneSideQuestions.available(model.snapshot), summary["id"].string == session, summary["agent"] == .null,
               summary["personal"] == .null, !summary["generalChat"].bool, summary["automationId"] == .null,
               summary["origin"] == .null, summary["pluginCreation"] == .null else { return nil }
         return SideWindow(session: session, host: model.generation, window: model.privateSnapshot.epoch, transport: model.installedTransport)
     }
 
+    private var canWrite: Bool {
+        model.canRun && !model.summary(of: session)["archived"].bool
+    }
+
     private var context: CodeSideQuestionContext? {
         guard let stamp = window, loaded == stamp else { return nil }
-        let canWrite = model.canRun && !model.summary(of: session)["archived"].bool
-        return .init(session: session, targets: canWrite ? listing["targets"].array : [], rows: listing["questions"].array, canWrite: canWrite) { anchor, target in
-            guard window == stamp, canWrite, !listing["targets"].array.isEmpty else { return }
-            notice = nil
-            form = .init(anchor: anchor, target: target, window: stamp)
-        }
+        return .init(session: session, targets: canWrite ? listing["targets"].array : [], rows: listing["questions"].array,
+            canWrite: canWrite, ask: { anchor, target in
+                open(anchor: anchor, target: target, followUp: false, stamp: stamp)
+            }, askAgain: { row in
+                guard listing["questions"].array.contains(row), let target = row["target"]["id"].string else { return }
+                open(anchor: row["anchor"], target: target, followUp: true, previousAnswer: row["answer"].string, stamp: stamp)
+            })
+    }
+
+    private func open(anchor: NativeJSON, target: String?, followUp: Bool, previousAnswer: String? = nil, stamp: SideWindow) {
+        let targets = listing["targets"].array
+        guard window == stamp, loaded == stamp, canWrite, sending == nil, !targets.isEmpty,
+              target == nil || targets.contains(where: { $0["id"].string == target }) else { return }
+        notice = nil
+        form = .init(anchor: anchor, target: target, followUp: followUp, previousAnswer: previousAnswer, window: stamp)
     }
 
     func body(content: Content) -> some View {
         content.environment(\.codeSideQuestions, context)
             .sheet(item: $form) { shown in
                 if let scope = context, shown.window == window {
-                    SideQuestionEditor(anchor: shown.anchor, initialTarget: shown.target, targets: scope.targets,
-                        busy: sending != nil, notice: notice, send: { target, words in
-                            guard let path = PhoneSideQuestions.path(session), shown.window == window,
+                    SideQuestionEditor(anchor: shown.anchor, initialTarget: shown.target, followUp: shown.followUp,
+                        previousAnswer: shown.previousAnswer, targets: scope.targets, busy: sending != nil, notice: notice, send: { target, words in
+                            guard let path = PhoneSideQuestions.path(session), shown.window == window, canWrite,
+                                  !shown.followUp || target == shown.target,
+                                  listing["targets"].array.contains(where: { $0["id"].string == target }),
                                   let write = try? NativePendingWrite(method: .post, path: path, fields: [
                                     "targetAgentId": .string(target), "question": .string(words), "anchor": shown.anchor
                                   ]) else { return }
@@ -96,6 +115,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
             .onChange(of: window) { _, _ in
                 form = nil; listing = .null; loaded = nil; pending = []; sending = nil; notice = nil
             }
+            .onChange(of: canWrite) { _, allowed in if !allowed { form = nil } }
             .task(id: ReadKey(window: window, refresh: refresh)) {
                 guard let stamp = window else { return }
                 #if LATCH_SCREENS
@@ -135,7 +155,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
     private struct Sending: Equatable { let window: SideWindow; let requestId: String }
 
     @MainActor private func submit(_ write: NativePendingWrite, stamp: SideWindow, retry: Bool) async {
-        guard sending == nil, window == stamp, loaded == stamp, let workspace = model.workspace, model.canRun else { return }
+        guard sending == nil, window == stamp, loaded == stamp, canWrite, let workspace = model.workspace else { return }
         let attempt = Sending(window: stamp, requestId: write.requestId)
         sending = attempt
         defer { if sending == attempt { sending = nil } }
@@ -158,12 +178,30 @@ private struct SideQuestionEditor: View {
     @Environment(\.dismiss) private var dismiss
     let anchor: NativeJSON
     let initialTarget: String?
+    let followUp: Bool
+    let previousAnswer: String?
     let targets: [NativeJSON]
     let busy: Bool
     let notice: String?
     let send: (String, String) -> Void
     @State private var selection: String?
     @State private var question = ""
+    @State private var citation: String?
+    @State private var composingQuestion = false
+    @State private var composingCitation = false
+
+    private var words: String { PhoneSideQuestions.followUpQuestion(question, quoting: citation) }
+    private var tooLong: Bool { words.utf16.count > PhoneSideQuestions.questionLimit }
+    private var sendingContext: String {
+        let hasExcerpt = anchor["text"].string != nil
+        let hasCitation = citation.map { !phonePromptTrim($0).isEmpty } ?? false
+        return switch (hasExcerpt, hasCitation) {
+        case (true, true): "发送新问题、原摘录和你保留的上条回答。"
+        case (true, false): "只发送这次写的问题和上面的摘录。"
+        case (false, true): "发送新问题和你保留的上条回答。"
+        case (false, false): "只发送这次写的问题。"
+        }
+    }
     private var selected: String? {
         let id = selection ?? initialTarget ?? (targets.count == 1 ? targets[0]["id"].string : nil)
         return targets.contains { $0["id"].string == id } ? id : nil
@@ -172,30 +210,67 @@ private struct SideQuestionEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("询问哪位 Agent", selection: Binding(get: { selected ?? "" }, set: { selection = $0 })) {
-                    Text("选择 Agent").tag("")
-                    ForEach(targets.compactMap { target in target["id"].string.map { ($0, target["name"].string ?? "") } }, id: \.0) { pair in
-                        Text(PhoneConversation.visible(pair.1)).tag(pair.0)
+                if followUp {
+                    let name = targets.first { $0["id"].string == selected }?["name"].string
+                    LabeledContent("询问对象", value: name.map(PhoneConversation.visible) ?? "原 Agent 暂不可用")
+                } else {
+                    Picker("询问哪位 Agent", selection: Binding(get: { selected ?? "" }, set: { selection = $0 })) {
+                        Text("选择 Agent").tag("")
+                        ForEach(targets.compactMap { target in target["id"].string.map { ($0, target["name"].string ?? "") } }, id: \.0) { pair in
+                            Text(PhoneConversation.visible(pair.1)).tag(pair.0)
+                        }
                     }
                 }
                 if let text = anchor["text"].string {
-                    Section("所选内容") { ScrollView { Text(PhoneConversation.visible(text)).font(.system(.footnote, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 150) }
+                    Section(followUp ? "沿用的摘录" : "所选内容") {
+                        ScrollView {
+                            Text(PhoneConversation.visible(text)).font(.system(.footnote, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 150)
+                    }
                 }
-                Section("问题") { TextField("想问什么？", text: $question, axis: .vertical).lineLimit(2...8) }
+                Section {
+                    ZStack(alignment: .topLeading) {
+                        if question.isEmpty { PromptHint(text: "想问什么？") }
+                        LocalTextEditor(text: $question, placeholder: "想问什么？", maximumLines: 8, minimumLines: 2,
+                            composing: $composingQuestion)
+                    }
+                } header: {
+                    Text(followUp ? "新问题" : "问题")
+                } footer: {
+                    Text(sendingContext)
+                }
+                if let previousAnswer, !phonePromptTrim(previousAnswer).isEmpty {
+                    if citation != nil {
+                        Section("上条回答") {
+                            LocalTextEditor(text: Binding(get: { citation ?? "" }, set: { citation = $0 }),
+                                placeholder: "编辑引用的上条回答", maximumLines: 8, minimumLines: 2, composing: $composingCitation)
+                            Button("移除引用") {
+                                citation = nil
+                                composingCitation = false
+                            }
+                        }
+                    } else {
+                        Button("引用上条回答", systemImage: "quote.bubble") { citation = previousAnswer }
+                    }
+                }
+                if tooLong {
+                    Text("问题和引用合计最多 4000 字符。请缩短后再发送。").foregroundStyle(PhoneTheme.amber)
+                }
                 if let notice { Text(notice).foregroundStyle(PhoneTheme.red) }
-            }.navigationTitle("询问我的 Agent").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle(followUp ? "继续问" : "询问我的 Agent").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("提问") { if let selected { send(selected, phonePromptTrim(question)) } }
-                            .disabled(busy || selected == nil || phonePromptTrim(question).isEmpty || question.utf16.count > 4000)
+                        Button("提问") { if let selected { send(selected, words) } }
+                            .disabled(busy || selected == nil || words.isEmpty || tooLong || composingQuestion || composingCitation)
                     }
                 }.disabled(busy)
         }
     }
 }
 
-struct CodeSideQuestionCards: View {
+struct CodeSideQuestionTurns: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.codeSideQuestions) private var context
     let rows: [NativeJSON]
@@ -209,34 +284,51 @@ struct CodeSideQuestionCards: View {
     }
     var body: some View {
         if let scope = context, scope.session == session {
-            ForEach(rows.compactMap { row in row["id"].string.map { ($0, row) } }, id: \.0) { pair in
+            let entries = PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
+            let ordered = rows.sorted { ($0["createdAt"].string ?? "") < ($1["createdAt"].string ?? "") }
+            ForEach(ordered.compactMap { row in row["id"].string.map { ($0, row) } }, id: \.0) { pair in
                 let row = pair.1
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(PhoneConversation.visible(row["target"]["name"].string ?? "我的 Agent"), systemImage: "at")
-                        .font(.subheadline.weight(.semibold))
-                    if let quote = row["anchor"]["text"].string {
-                        Text(PhoneConversation.visible(quote)).font(.system(.caption, design: .monospaced)).lineLimit(4)
-                            .foregroundStyle(PhoneTheme.muted)
+                let target = row["target"]
+                let name = target["name"].string ?? "我的 Agent"
+                let avatar = entries.first { $0.id == target["id"].string }?.avatar ?? .general
+                let status = row["status"].string
+                VStack(alignment: .leading, spacing: 10) {
+                    ConsultationQuestion(title: "你问 \(name)", text: row["question"].string ?? "", isPerson: true,
+                        excerpt: row["anchor"]["text"].string)
+                    let answer = row["answer"].string
+                    if let answer, !answer.isEmpty {
+                        ConsultationReply(name: name, avatar: avatar, text: answer)
                     }
-                    Text(PhoneConversation.visible(row["question"].string ?? ""))
-                    if let answer = row["answer"].string {
-                        ConversationText(text: PhoneConversation.visible(answer), size: 15)
-                        if scope.canWrite, draftAvailable {
-                            let used = inserted.contains(pair.0)
-                            Button(used ? "已带入输入框" : "带入输入框") {
-                                guard let current = context, current.session == session, current.canWrite, draftAvailable,
-                                      !inserted.contains(pair.0), PhoneSideQuestions.available(model.snapshot), current.rows.contains(row) else { return }
-                                model.addToDraft(PhoneSideQuestions.quote(answer), session: session)
-                                inserted.insert(pair.0)
-                            }.buttonStyle(PhoneActionStyle(.quiet)).disabled(used)
-                        }
-                    } else {
-                        Text(PhoneConversation.visible(row["failure"].string ?? (row["status"].string == "running" ? "正在回答…" : "旁问已结束")))
-                            .font(.caption).foregroundStyle(PhoneTheme.muted)
+                    if status != "completed" {
+                        let label = status == "running" ? "正在回复" : status == "failed" ? "提问失败" : "回复中断"
+                        ConsultationStatus(label: label, detail: row["failure"].string, failed: status == "failed")
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                    actions(row, answer: answer, id: pair.0, scope: scope)
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
+
+    private func actions(_ row: NativeJSON, answer: String?, id: String, scope: CodeSideQuestionContext) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { actionButtons(row, answer: answer, id: id, scope: scope) }
+            VStack(alignment: .leading, spacing: 0) { actionButtons(row, answer: answer, id: id, scope: scope) }
+        }.buttonStyle(PhoneActionStyle(.quiet))
+    }
+
+    @ViewBuilder private func actionButtons(_ row: NativeJSON, answer: String?, id: String, scope: CodeSideQuestionContext) -> some View {
+        if scope.canWrite, let target = row["target"]["id"].string,
+           scope.targets.contains(where: { $0["id"].string == target }) {
+            Button("继续问", systemImage: "bubble.left") { scope.askAgain(row) }
+        }
+        if scope.canWrite, draftAvailable, let answer, !answer.isEmpty {
+            let used = inserted.contains(id)
+            Button(used ? "已带入 Code 草稿" : "带入 Code 草稿", systemImage: used ? "checkmark" : "text.insert") {
+                guard let current = context, current.session == session, current.canWrite, draftAvailable,
+                      !inserted.contains(id), PhoneSideQuestions.available(model.snapshot), current.rows.contains(row) else { return }
+                model.addToDraft(PhoneSideQuestions.quote(answer), session: session)
+                inserted.insert(id)
+            }.disabled(used)
         }
     }
 }

@@ -1,5 +1,8 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { AppSnapshot, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import type { AgentMention, AppSnapshot, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import { AgentMentionHistory } from '../src/agents/AgentMentions.tsx'
 import {
   agentTopics,
   generalMode,
@@ -15,7 +18,10 @@ import {
 import { agentActivity, agentSessions, sessionAgent } from '../src/agents/model.ts'
 import { delegationRows, spaceOf } from '../src/sessions.ts'
 import { submissionRequest } from '../src/core/api.ts'
+import { FileSession } from '../src/components/FileChip.tsx'
 import { markMounted } from '../src/hooks/useMounted.ts'
+import { FillPlace } from '../src/panel/terminal/fills.ts'
+import { FileOpenContext } from '../src/preview/fileContext.ts'
 
 const task = (id: string, minute: number, extra: Partial<TaskSummary> = {}): TaskSummary => ({
   harnessId: 'standard',
@@ -28,6 +34,117 @@ const task = (id: string, minute: number, extra: Partial<TaskSummary> = {}): Tas
 const mine = (id: string, minute: number, extra: Partial<TaskSummary> = {}) =>
   task(id, minute, { agent: { customAgentId: 'agt_a' }, ...extra })
 const general = (id: string, minute: number, extra: Partial<TaskSummary> = {}) => task(id, minute, { generalChat: true, ...extra })
+
+describe('Agent exchanges in the chat', () => {
+  const createdAt = new Date(2026, 10, 12, 9, 0).toISOString()
+  const exchange = (extra: Partial<AgentMention> = {}): AgentMention => ({
+    id: 'contact-1',
+    requestId: 'request-1',
+    sourceAgentId: 'agt_a',
+    targetAgentId: 'general',
+    targetSessionId: 'target-1',
+    initiator: 'person',
+    text: '帮我看看同步方案',
+    createdAt,
+    status: 'completed',
+    ...extra,
+  })
+  const target = general('target-1', 0, { runId: 'run-1' })
+  const render = (
+    item: AgentMention,
+    expanded = false,
+    snapshot: Parameters<typeof AgentMentionHistory>[0]['snapshot'] = { tasks: [target], approvals: [] },
+  ) => {
+    const history = createElement(AgentMentionHistory, {
+      mentions: {
+        source: item.sourceAgentId,
+        rows: [item],
+        readError: undefined,
+        attempt: undefined,
+        canRun: true,
+        online: true,
+        reload: () => {},
+        expanded: new Set(expanded ? [item.id] : []),
+        toggleReply: () => {},
+        retry: async () => false,
+      },
+      snapshot,
+      open: () => {},
+    })
+    const terminal = createElement(FillPlace.Provider, { value: 'source-1' }, history)
+    const preview = createElement(FileOpenContext.Provider, { value: () => {} }, terminal)
+    return renderToStaticMarkup(createElement(FileSession.Provider, { value: { id: 'source-1', folder: '/work/source' } }, preview))
+  }
+
+  it('shows a person’s question once and reads a medium Markdown answer without an expansion', () => {
+    const html = render(
+      exchange({
+        reply: {
+          messageId: 'reply-1',
+          text: '建议先测三种场景。\n\n1. **离线编辑后重连**\n2. 重复提交\n3. 两台设备同时编辑',
+        },
+      }),
+    )
+    expect(html).toContain('message agent-exchange-prompt message-user')
+    expect(html.match(/帮我看看同步方案/gu)).toHaveLength(1)
+    expect(html).toContain('发给通用')
+    expect(html).toContain('assistant-meta-name">通用')
+    expect(html).toContain('<strong>离线编辑后重连</strong>')
+    expect(html).toContain('两台设备同时编辑')
+    expect(html).not.toContain('展开回复')
+    expect(html).not.toContain('已完成')
+    expect(html).toMatch(/data-open-agent-mention=""[^>]*>继续聊/u)
+  })
+
+  it('leaves a long, incomplete reply expandable and links to the recorded full reply', () => {
+    const item = exchange({
+      initiator: 'agent',
+      consultationMode: 'text-only',
+      reply: { messageId: 'reply-1', text: `**验收方案**\n\n${'前置步骤。'.repeat(400)}\n\n最后一步`, more: true },
+    })
+    const collapsed = render(item)
+    expect(collapsed).toContain('message agent-exchange-prompt message-assistant')
+    expect(collapsed).toContain('仅回复文字')
+    expect(collapsed).toContain('<strong>验收方案</strong>')
+    expect(collapsed).toContain('aria-expanded="false"')
+    expect(collapsed).not.toContain('最后一步')
+    expect(collapsed).toMatch(/data-open-agent-mention=""[^>]*>查看完整回复/u)
+    const expanded = render(item, true)
+    expect(expanded).toContain('aria-expanded="true"')
+    expect(expanded).toContain('最后一步')
+  })
+
+  it('keeps safe links and code copy without using the source session’s files or terminal', () => {
+    const html = render(
+      exchange({
+        reply: {
+          messageId: 'reply-1',
+          text: '[网页](https://example.org/sync) 和 [./report.md](./report.md)\n\n```sh\npwd\n```',
+        },
+      }),
+    )
+    expect(html).toContain('href="https://example.org/sync"')
+    expect(html).toContain('aria-label="./report.md"')
+    expect(html).not.toContain('aria-label="预览文件：')
+    expect(html).toContain('aria-label="复制代码"')
+    expect(html).not.toContain('aria-label="在终端里打开"')
+  })
+
+  it('keeps receipt states and opens an approval only if it still belongs to the recorded run', () => {
+    const waiting = exchange({ status: 'waiting-approval', approval: { id: 'approval-1', runId: 'run-1' } })
+    const approvals = [{ id: 'approval-1', sessionId: target.id, toolName: 'write', reason: '', requestedAt: createdAt }]
+    const html = render(waiting, false, { tasks: [target], approvals })
+    expect(html).toContain('等待批准')
+    expect(html).toMatch(/data-open-agent-mention=""[^>]*>查看待审批操作/u)
+    expect(render(waiting, false, { tasks: [{ ...target, runId: 'run-2' }], approvals })).not.toContain('查看待审批操作')
+
+    const failed = render(exchange({ status: 'failed', failure: '无法处理这条请求。' }), false, { tasks: [], approvals: [] })
+    expect(failed).toContain('无法处理这条请求。')
+    expect(failed).not.toContain('data-open-agent-mention')
+    expect(render(exchange({ status: 'unknown', canRetry: true }))).toContain('重试同一请求')
+    expect(render(exchange())).toContain('没有收到文字回复。')
+  })
+})
 
 describe('topics', () => {
   const tasks = [

@@ -329,7 +329,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 个人助手用 `agent-chat-history.test.ts` 验证已结算历史、授权和原消息身份，`helper-chat.e2e.ts` 验证点击来源。派给 Code 的任务在 `my-agents.e2e.ts` 中从总览和原聊天打开同一审批；iOS 对应 `agent-delegated`、`agent-delegated-chat`、`agent-delegated-open` 截图场景。
 
-`e2e/code-side-question.e2e.ts` 在运行中的 Code 会话里选取日志和差异，并经输入框提及个人 Agent。临时 Host 和本地模型核对实际发送的文字、来源与目标聊天的运行、权限收窄和插入草稿后的显式发送。`apps/host/test/side-questions.test.ts` 覆盖回执、选区修订、撤权、隔离模型请求与重启。
+`e2e/code-side-question.e2e.ts` 在运行中的 Code 会话里选取日志和差异，并经输入框提及个人 Agent。临时 Host 和本地模型核对实际发送的文字、原处续问及可选的上条答复摘录、双方聊天的运行、权限收窄和插入草稿后的显式发送。个人聊天的协作问答用 `helper-chat.e2e.ts` 核对 Markdown 正文、真实收件人、审批和往返焦点。`apps/host/test/side-questions.test.ts` 覆盖回执、选区修订、撤权、隔离模型请求与重启。
 
 内置 Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host 和本地模型上运行，覆盖 Code、个人固定聊天、借用助手指令、重复使用同一聊天以及人工审核名单。权限收窄、团队停止与结果回传由 `apps/host/test/teams.test.ts` 覆盖。
 

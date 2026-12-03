@@ -838,6 +838,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
         ])}
         connected={connection === 'connected'}
         canAsk={canAskQuestion}
+        agents={snapshot.customAgents}
         onInsert={
           canInsertAnswer
             ? text => {

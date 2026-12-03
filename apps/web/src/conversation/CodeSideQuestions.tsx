@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -11,13 +12,17 @@ import {
   type RefObject,
 } from 'react'
 import {
+  GENERAL_AGENT_ID,
   SIDE_QUESTION_CHARS,
+  type CustomAgentSummary,
   type SideQuestion as Question,
   type SideQuestionAnchor,
   type SideQuestionList,
   type SideQuestionTarget,
 } from '@latch-code/protocol'
-import { Button, Dialog, InlineNotice, MessageGlyph, StatusWord } from '@latch-code/ui'
+import { Button, CodeGlyph, Dialog, InlineNotice, MessageGlyph, StatusWord, TerminalGlyph } from '@latch-code/ui'
+import { AgentAvatar } from '../agents/AgentAvatar.tsx'
+import { AgentReplyContent } from '../agents/AgentReplyContent.tsx'
 import { ApiError, api, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { quotedExcerpt } from '../composer/quotedExcerpt.ts'
@@ -38,8 +43,18 @@ export const SIDE_QUESTION_COPY = defineCopy(
     agents: '我的 Agent',
     target: '回答的 Agent',
     ask: '提问',
+    followUp: '继续问',
+    followUpExcerpt: '本次发送输入框里的文字和原选区。',
+    followUpQuestion: '本次只发送输入框里的文字。',
+    quoteAnswer: '引用上条回答',
+    answerExcerpt: '回答摘录',
+    quoteTooLong: '问题和引用合计最多 4,000 字符，请缩短摘录。',
+    addQuote: '添加引用',
+    cancelQuote: '取消引用',
+    targetUnavailable: '这位 Agent 暂时无法回答。',
     question: '问题',
     excerpt: '引用原文',
+    consultation: 'Code 旁问',
     selection: '请选择这里一段连续的文字再提问。',
     cancel: '取消',
     discard: '放弃等待回执',
@@ -56,6 +71,7 @@ export const SIDE_QUESTION_COPY = defineCopy(
     history: '提问记录',
     originalTurn: '定位原回合',
     changedDiff: '差异已变化 · 保留原选区',
+    selectAgain: '请重新选择要引用的文字。',
     message: '消息',
     tool: '工具输出',
     diff: '差异',
@@ -65,8 +81,18 @@ export const SIDE_QUESTION_COPY = defineCopy(
     agents: 'My Agents',
     target: 'Agent to ask',
     ask: 'Ask',
+    followUp: 'Ask a follow-up',
+    followUpExcerpt: 'This sends the text in the question box and the original excerpt.',
+    followUpQuestion: 'This sends only the text in the question box.',
+    quoteAnswer: 'Quote previous answer',
+    answerExcerpt: 'Answer excerpt',
+    quoteTooLong: 'The question and quote can total up to 4,000 characters. Shorten the excerpt to fit.',
+    addQuote: 'Add quote',
+    cancelQuote: 'Cancel quote',
+    targetUnavailable: 'This Agent can’t answer right now.',
     question: 'Question',
     excerpt: 'Source excerpt',
+    consultation: 'Code side question',
     selection: 'Select a continuous passage here first.',
     cancel: 'Cancel',
     discard: 'Stop waiting for receipt',
@@ -83,6 +109,7 @@ export const SIDE_QUESTION_COPY = defineCopy(
     history: 'Agent questions',
     originalTurn: 'Find original turn',
     changedDiff: 'Diff changed · Original excerpt kept',
+    selectAgain: 'Select the text you want to quote again.',
     message: 'Message',
     tool: 'Tool output',
     diff: 'Diff',
@@ -93,20 +120,26 @@ type Draft = {
   anchor: SideQuestionAnchor
   targetAgentId: string
   question: string
+  followUp?: { targetName: string }
   receipt?: { id: string; phase: 'sending' | 'unknown' }
   error?: string
+  sourceStale?: boolean
   minimized?: boolean
 }
 type Questions = SideQuestionList
 
 interface Controls {
   targets: readonly SideQuestionTarget[]
+  canOpen: boolean
   open(anchor: SideQuestionAnchor, targetAgentId?: string): void
+  followUp: (item: Question, question: string) => boolean
+  canFollowUp: (agentId: string) => boolean
   insert?: (text: string) => boolean
 }
 
 const NO_TARGETS: readonly SideQuestionTarget[] = []
 const QuestionsContext = createContext<Questions['questions'] | undefined>(undefined)
+const AgentsContext = createContext<readonly CustomAgentSummary[] | undefined>(undefined)
 const PendingContext = createContext<ReactNode>(null)
 const SelectedMessageContext = createContext<string | undefined>(undefined)
 const ControlsContext = createContext<Controls | undefined>(undefined)
@@ -119,6 +152,7 @@ export function CodeSideQuestions({
   identity,
   canAsk,
   connected,
+  agents,
   children,
   onInsert,
 }: {
@@ -128,6 +162,7 @@ export function CodeSideQuestions({
   identity: string
   canAsk: boolean
   connected: boolean
+  agents?: readonly CustomAgentSummary[] | undefined
   children: ReactNode
   onInsert?: ((text: string) => void) | undefined
 }) {
@@ -158,10 +193,13 @@ export function CodeSideQuestions({
     return true
   })
   const targets = data?.targets
+  const orderedQuestions = useMemo(() => data?.questions.toReversed(), [data?.questions])
   const targetAvailable = Boolean(targets?.length)
   const unknown = draft?.receipt?.phase === 'unknown' || (marker !== undefined && !draft?.receipt)
   const held = draft?.minimized === true || marker !== undefined
   const rapidPoll = unknown || data?.questions.some(question => question.status === 'running') === true
+  const canOpen = canAsk && connected && !denied && !held && draft === undefined
+  const hasTarget = useCallback((id: string) => targets?.some(target => target.id === id) === true, [targets])
 
   if (source !== identity) {
     setSource(identity)
@@ -263,14 +301,23 @@ export function CodeSideQuestions({
 
   const open = useCallback(
     (anchor: SideQuestionAnchor, targetAgentId?: string) => {
-      if (!canAsk || !connected || denied || held || !targets?.length) return
+      if (!canOpen || !targets?.length) return
       const target = targetAgentId === undefined ? targets[0] : targets.find(agent => agent.id === targetAgentId)
       if (target) setDraft(previous => previous ?? { anchor, targetAgentId: target.id, question: '' })
     },
-    [canAsk, connected, denied, held, targets],
+    [canOpen, targets],
   )
   const send = useStableCallback(async (current: Draft) => {
-    if (!path || !key || !canAsk || !connected || current.receipt?.phase === 'sending' || sending.current || !current.question.trim())
+    if (
+      !path
+      || !key
+      || !canAsk
+      || !connected
+      || current.receipt?.phase === 'sending'
+      || sending.current
+      || !current.question.trim()
+      || (!current.receipt && (!hasTarget(current.targetAgentId) || current.sourceStale))
+    )
       return
     const id = current.receipt?.id ?? newRequestId()
     const controller = new AbortController()
@@ -324,10 +371,10 @@ export function CodeSideQuestions({
         await settle(key, id)
         if (controller.signal.aborted || currentSource.current !== identity) return
         setDraft({
-          anchor: current.anchor,
-          targetAgentId: current.targetAgentId,
-          question: current.question,
+          ...current,
+          receipt: undefined,
           error: errorMessage(cause),
+          sourceStale: cause instanceof ApiError && cause.code === 'side-question-source-changed',
           minimized: true,
         })
       }
@@ -336,45 +383,59 @@ export function CodeSideQuestions({
       if (!controller.signal.aborted && currentSource.current === identity) setRefresh(value => value + 1)
     }
   })
+  const followUp = useCallback(
+    (item: Question, question: string) => {
+      if (!canOpen || !hasTarget(item.target.id) || sending.current || !question.trim()) return false
+      void send({ anchor: item.anchor, targetAgentId: item.target.id, question, followUp: { targetName: item.target.name } })
+      return true
+    },
+    [canOpen, hasTarget, send],
+  )
   const controls = useMemo<Controls | undefined>(
     () =>
       !path || denied || source !== identity
         ? undefined
         : {
-            targets: canAsk && connected && !held ? (targets ?? NO_TARGETS) : NO_TARGETS,
+            targets: canOpen ? (targets ?? NO_TARGETS) : NO_TARGETS,
+            canOpen,
             open,
+            followUp,
+            canFollowUp: agentId => canAsk && hasTarget(agentId),
             ...(canAsk && insertionAvailable ? { insert } : {}),
           },
-    [path, denied, source, identity, canAsk, connected, held, targets, open, insertionAvailable, insert],
+    [path, denied, source, identity, canAsk, canOpen, targets, open, followUp, hasTarget, insertionAvailable, insert],
   )
   const close = () => {
     setDraft(previous => (previous?.receipt ? { ...previous, minimized: true } : undefined))
   }
+  const targetPresent = draft !== undefined && hasTarget(draft.targetAgentId)
   return (
-    <QuestionsContext.Provider value={!path || denied || source !== identity ? undefined : data?.questions}>
+    <QuestionsContext.Provider value={!path || denied || source !== identity ? undefined : orderedQuestions}>
       <ControlsContext.Provider value={controls}>
-        <PendingContext.Provider
-          value={
-            canAsk && controls && (draft?.minimized || (marker && !draft)) ? (
-              <div className="code-side-pending">
-                <StatusWord tone={unknown ? 'warn' : draft?.error ? 'failed' : 'running'}>
-                  {unknown ? SIDE_QUESTION_COPY.unknown : draft?.error ? SIDE_QUESTION_COPY.failed : SIDE_QUESTION_COPY.sending}
-                </StatusWord>
-                {draft && draft.receipt?.phase !== 'sending' && (
-                  <Button size="sm" variant="ghost" onClick={() => setDraft({ ...draft, minimized: false })}>
-                    {SIDE_QUESTION_COPY.review}
-                  </Button>
-                )}
-                {!draft && key && marker && (
-                  <Button size="sm" variant="ghost" onClick={() => void settle(key, marker)}>
-                    {SIDE_QUESTION_COPY.discard}
-                  </Button>
-                )}
-              </div>
-            ) : null
-          }>
-          <SelectedMessageContext.Provider value={selectedMessage}>{children}</SelectedMessageContext.Provider>
-        </PendingContext.Provider>
+        <AgentsContext.Provider value={agents}>
+          <PendingContext.Provider
+            value={
+              canAsk && controls && (draft?.minimized || (marker && !draft)) ? (
+                <div className="code-side-pending">
+                  <StatusWord tone={unknown ? 'warn' : draft?.error ? 'failed' : 'running'}>
+                    {unknown ? SIDE_QUESTION_COPY.unknown : draft?.error ? SIDE_QUESTION_COPY.failed : SIDE_QUESTION_COPY.sending}
+                  </StatusWord>
+                  {draft && draft.receipt?.phase !== 'sending' && (
+                    <Button size="sm" variant="ghost" onClick={() => setDraft({ ...draft, minimized: false })}>
+                      {SIDE_QUESTION_COPY.review}
+                    </Button>
+                  )}
+                  {!draft && key && marker && (
+                    <Button size="sm" variant="ghost" onClick={() => void settle(key, marker)}>
+                      {SIDE_QUESTION_COPY.discard}
+                    </Button>
+                  )}
+                </div>
+              ) : null
+            }>
+            <SelectedMessageContext.Provider value={selectedMessage}>{children}</SelectedMessageContext.Provider>
+          </PendingContext.Provider>
+        </AgentsContext.Provider>
         {draft && !draft.minimized && canAsk && controls && (
           <Dialog
             open
@@ -405,7 +466,7 @@ export function CodeSideQuestions({
                     !connected
                     || !draft.question.trim()
                     || draft.receipt?.phase === 'sending'
-                    || (!draft.receipt && !targets?.some(target => target.id === draft.targetAgentId))
+                    || (!draft.receipt && (!targetPresent || draft.sourceStale))
                   }>
                   {draft.receipt?.phase === 'sending'
                     ? SIDE_QUESTION_COPY.sending
@@ -424,18 +485,24 @@ export function CodeSideQuestions({
               }}>
               <label>
                 {SIDE_QUESTION_COPY.target}
-                <select
-                  value={draft.targetAgentId}
-                  disabled={!!draft.receipt}
-                  onChange={event => setDraft({ ...draft, targetAgentId: event.target.value })}>
-                  {targets?.map(target => (
-                    <option key={target.id} value={target.id}>
-                      {target.name}
-                    </option>
-                  ))}
-                </select>
+                {draft.followUp ? (
+                  <strong>
+                    <VisibleText text={draft.followUp.targetName} />
+                  </strong>
+                ) : (
+                  <select
+                    value={draft.targetAgentId}
+                    disabled={!!draft.receipt}
+                    onChange={event => setDraft({ ...draft, targetAgentId: event.target.value })}>
+                    {targets?.map(target => (
+                      <option key={target.id} value={target.id}>
+                        {target.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </label>
-              <SourceQuote anchor={draft.anchor} />
+              {'text' in draft.anchor && <SourceQuote anchor={draft.anchor} />}
               <label>
                 {SIDE_QUESTION_COPY.question}
                 <textarea
@@ -447,6 +514,7 @@ export function CodeSideQuestions({
                   onChange={event => setDraft({ ...draft, question: event.target.value })}
                 />
               </label>
+              {draft.followUp && <FollowUpScope anchor={draft.anchor} />}
               {draft.error && (
                 <InlineNotice tone={unknown ? 'warn' : 'error'}>
                   {unknown ? SIDE_QUESTION_COPY.unknown + ' · ' + draft.error : draft.error}
@@ -460,15 +528,21 @@ export function CodeSideQuestions({
   )
 }
 
-function SourceQuote({ anchor }: { anchor: SideQuestionAnchor }) {
-  if (!('text' in anchor)) return null
+function SourceQuote({ anchor }: { anchor: Exclude<SideQuestionAnchor, { kind: 'session' }> }) {
+  const Icon = anchor.kind === 'message' ? MessageGlyph : anchor.kind === 'tool' ? TerminalGlyph : CodeGlyph
+  const label =
+    anchor.kind === 'message' ? SIDE_QUESTION_COPY.message : anchor.kind === 'tool' ? SIDE_QUESTION_COPY.tool : SIDE_QUESTION_COPY.diff
   return (
     <blockquote className="code-side-quote" aria-label={SIDE_QUESTION_COPY.excerpt}>
-      {anchor.kind === 'diff' && (
-        <code>
-          <VisibleText text={anchor.path} />
-        </code>
-      )}
+      <div className="code-side-source">
+        <Icon size={12} aria-hidden="true" />
+        {label}
+        {anchor.kind === 'diff' && (
+          <code>
+            <VisibleText text={anchor.path} />
+          </code>
+        )}
+      </div>
       <pre>
         <VisibleText text={anchor.text} />
       </pre>
@@ -476,51 +550,209 @@ function SourceQuote({ anchor }: { anchor: SideQuestionAnchor }) {
   )
 }
 
-function Answer({ item, where }: { item: Question; where?: string | undefined }) {
-  const controls = useCodeSideQuestions()
-  const [inserted, setInserted] = useState(false)
+function FollowUpScope({ anchor, id }: { anchor: SideQuestionAnchor; id?: string }) {
   return (
-    <aside className="code-side-answer" data-question-id={item.id} aria-label={SIDE_QUESTION_COPY.open}>
-      <div className="code-side-byline">
-        <MessageGlyph size={14} aria-hidden="true" />
-        <strong>
-          <VisibleText text={item.target.name} />
-        </strong>
-        {where && <span>{where}</span>}
-        {item.status === 'running' && <StatusWord tone="running">{SIDE_QUESTION_COPY.waiting}</StatusWord>}
-      </div>
-      <SourceQuote anchor={item.anchor} />
-      <p className="code-side-question">
-        <VisibleText text={item.question} />
-      </p>
-      <div className="code-side-response" aria-live="polite">
-        {item.status === 'failed' || item.status === 'interrupted' ? (
-          <InlineNotice tone={item.status === 'failed' ? 'error' : 'warn'}>
-            {item.status === 'failed' ? SIDE_QUESTION_COPY.failed : SIDE_QUESTION_COPY.interrupted}
-            {item.failure && (
-              <>
-                {' '}
-                · <VisibleText text={item.failure} />
-              </>
-            )}
-          </InlineNotice>
-        ) : item.answer ? (
-          <VisibleText text={item.answer} />
-        ) : item.status === 'completed' ? (
-          SIDE_QUESTION_COPY.empty
-        ) : null}
-      </div>
-      {item.status === 'completed' && item.answer && controls?.insert && (
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={inserted}
-          onClick={() => {
-            if (controls.insert?.(item.answer!)) setInserted(true)
-          }}>
-          {inserted ? SIDE_QUESTION_COPY.inserted : SIDE_QUESTION_COPY.insert}
-        </Button>
+    <p id={id} className="agent-exchange-note">
+      {'text' in anchor ? SIDE_QUESTION_COPY.followUpExcerpt : SIDE_QUESTION_COPY.followUpQuestion}
+    </p>
+  )
+}
+
+function InlineQuestion({
+  id,
+  anchor,
+  answer,
+  disabled,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  id: string
+  anchor: SideQuestionAnchor
+  answer: string | undefined
+  disabled: boolean
+  error: string | undefined
+  onClose: () => void
+  onSubmit: (question: string) => boolean
+}) {
+  const hintId = useId()
+  const input = useRef<HTMLTextAreaElement>(null)
+  const quoteInput = useRef<HTMLTextAreaElement>(null)
+  const [question, setQuestion] = useState('')
+  const [quoteDraft, setQuoteDraft] = useState<string>()
+  const editingQuote = quoteDraft !== undefined
+  useLayoutEffect(() => {
+    if (editingQuote) quoteInput.current?.focus()
+    else input.current?.focus()
+  }, [editingQuote])
+  const withQuote = (text: string) => `${question}${question ? '\n\n' : ''}${quotedExcerpt('side', text)}`
+  const quoteFits = quoteDraft !== undefined && quoteDraft.trim() && withQuote(quoteDraft).length <= SIDE_QUESTION_CHARS
+  const sendAllowed = !error && !disabled && !editingQuote && !!question.trim()
+  return (
+    <form
+      id={id}
+      className="code-side-form code-side-inline"
+      onSubmit={event => {
+        event.preventDefault()
+        if (sendAllowed && onSubmit(question)) onClose()
+      }}>
+      <label>
+        {SIDE_QUESTION_COPY.question}
+        <textarea
+          ref={input}
+          aria-describedby={hintId}
+          rows={Math.min(6, Math.max(2, question.split('\n').length))}
+          maxLength={SIDE_QUESTION_CHARS}
+          value={question}
+          onChange={event => setQuestion(event.target.value)}
+        />
+      </label>
+      <FollowUpScope anchor={anchor} id={hintId} />
+      {editingQuote && (
+        <div className="code-side-quote-editor">
+          <label>
+            {SIDE_QUESTION_COPY.answerExcerpt}
+            <textarea ref={quoteInput} value={quoteDraft} rows={3} onChange={event => setQuoteDraft(event.target.value)} />
+          </label>
+          {quoteDraft.trim() && !quoteFits && <p className="agent-exchange-note">{SIDE_QUESTION_COPY.quoteTooLong}</p>}
+          <div className="agent-exchange-actions">
+            <Button size="sm" variant="ghost" onClick={() => setQuoteDraft(undefined)}>
+              {SIDE_QUESTION_COPY.cancelQuote}
+            </Button>
+            <Button
+              size="sm"
+              disabled={!quoteFits}
+              onClick={() => {
+                setQuestion(withQuote(quoteDraft))
+                setQuoteDraft(undefined)
+              }}>
+              {SIDE_QUESTION_COPY.addQuote}
+            </Button>
+          </div>
+        </div>
       )}
+      {error && <InlineNotice tone="warn">{error}</InlineNotice>}
+      <div className="agent-exchange-actions">
+        {!editingQuote && answer && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              const combined = withQuote(answer)
+              if (combined.length > SIDE_QUESTION_CHARS) setQuoteDraft(answer)
+              else {
+                setQuestion(combined)
+                input.current?.focus()
+              }
+            }}>
+            {SIDE_QUESTION_COPY.quoteAnswer}
+          </Button>
+        )}
+        <div className="agent-exchange-actions code-side-inline-submit">
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            {SIDE_QUESTION_COPY.cancel}
+          </Button>
+          <Button size="sm" variant="primary" type="submit" disabled={!sendAllowed}>
+            {SIDE_QUESTION_COPY.ask}
+          </Button>
+        </div>
+      </div>
+    </form>
+  )
+}
+
+function Answer({ item, sourceChanged = false }: { item: Question; sourceChanged?: boolean }) {
+  const controls = useCodeSideQuestions()
+  const agents = useContext(AgentsContext)
+  const location = useId()
+  const followUpButton = useRef<HTMLButtonElement>(null)
+  const [isEditing, setEditing] = useState(false)
+  const [inserted, setInserted] = useState(false)
+  const avatar = item.target.id === GENERAL_AGENT_ID ? 'general' : agents?.find(agent => agent.id === item.target.id)?.avatar
+  const answer = item.status === 'completed' && item.answer ? item.answer : undefined
+  const targetAvailable = controls?.canFollowUp(item.target.id) === true
+  const followUp = item.status !== 'running' && !sourceChanged && targetAvailable
+  const close = () => {
+    setEditing(false)
+    followUpButton.current?.focus()
+  }
+  return (
+    <aside className="agent-exchange code-side-answer" data-question-id={item.id} aria-label={SIDE_QUESTION_COPY.consultation}>
+      <div className="agent-exchange-prompt message message-user">
+        <div className="agent-exchange-byline">{SIDE_QUESTION_COPY.consultation}</div>
+        <div className="user-bubble code-side-question">
+          {'text' in item.anchor && <SourceQuote anchor={item.anchor} />}
+          <p>
+            <VisibleText text={item.question} />
+          </p>
+        </div>
+        {sourceChanged && <StatusWord tone="warn">{SIDE_QUESTION_COPY.changedDiff}</StatusWord>}
+      </div>
+      <div className="agent-exchange-reply message message-assistant">
+        <div className="code-side-byline">
+          {avatar ? <AgentAvatar avatar={avatar} size={20} still /> : <MessageGlyph size={16} aria-hidden="true" />}
+          <strong>
+            <VisibleText text={item.target.name} />
+          </strong>
+        </div>
+        <div className="code-side-response message-text" aria-live="polite">
+          {item.status === 'failed' || item.status === 'interrupted' ? (
+            <InlineNotice tone={item.status === 'failed' ? 'error' : 'warn'}>
+              {item.status === 'failed' ? SIDE_QUESTION_COPY.failed : SIDE_QUESTION_COPY.interrupted}
+              {item.failure && (
+                <>
+                  {' '}
+                  · <VisibleText text={item.failure} />
+                </>
+              )}
+            </InlineNotice>
+          ) : answer ? (
+            <AgentReplyContent text={answer} />
+          ) : item.status === 'running' ? (
+            <StatusWord tone="running">{SIDE_QUESTION_COPY.waiting}</StatusWord>
+          ) : (
+            <span className="agent-exchange-status">{SIDE_QUESTION_COPY.empty}</span>
+          )}
+        </div>
+        {((answer && controls?.insert) || followUp) && (
+          <div className="agent-exchange-actions">
+            {((followUp && controls) || isEditing) && (
+              <Button
+                size="sm"
+                variant="secondary"
+                ref={followUpButton}
+                aria-expanded={isEditing}
+                aria-controls={isEditing ? location : undefined}
+                disabled={!controls?.canOpen && !isEditing}
+                onClick={() => setEditing(!isEditing)}>
+                {SIDE_QUESTION_COPY.followUp}
+              </Button>
+            )}
+            {answer && controls?.insert && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={inserted}
+                onClick={() => {
+                  if (controls.insert?.(answer)) setInserted(true)
+                }}>
+                {inserted ? SIDE_QUESTION_COPY.inserted : SIDE_QUESTION_COPY.insert}
+              </Button>
+            )}
+          </div>
+        )}
+        {isEditing && (
+          <InlineQuestion
+            id={location}
+            anchor={item.anchor}
+            answer={answer}
+            disabled={!controls?.canOpen}
+            error={sourceChanged ? SIDE_QUESTION_COPY.selectAgain : !targetAvailable ? SIDE_QUESTION_COPY.targetUnavailable : undefined}
+            onClose={close}
+            onSubmit={question => controls?.followUp(item, question) === true}
+          />
+        )}
+      </div>
     </aside>
   )
 }
@@ -535,7 +767,7 @@ export function CodeSideAnswers({
   const questions = useContext(QuestionsContext)
   return questions
     ?.filter(item => match(item.anchor))
-    .map(item => <Answer key={item.id} item={item} where={sourceChanged?.(item.anchor) ? SIDE_QUESTION_COPY.changedDiff : undefined} />)
+    .map(item => <Answer key={item.id} item={item} sourceChanged={sourceChanged?.(item.anchor) === true} />)
 }
 
 export function CodeSideQuestionHistory({
@@ -548,8 +780,9 @@ export function CodeSideQuestionHistory({
   const questions = useContext(QuestionsContext)
   const pending = useContext(PendingContext)
   if (!questions?.length && !pending) return null
-  const sessionOnly = (questions ?? []).filter(item => item.anchor.kind === 'session' && item.anchor.messageId === undefined)
-  const linked = (questions ?? []).filter(item => item.anchor.kind !== 'session' || item.anchor.messageId !== undefined)
+  const ordered = questions ?? []
+  const sessionOnly = ordered.filter(item => item.anchor.kind === 'session' && item.anchor.messageId === undefined)
+  const linked = ordered.filter(item => item.anchor.kind !== 'session' || item.anchor.messageId !== undefined)
   return (
     <div className="code-side-history">
       {pending}
@@ -575,13 +808,7 @@ export function CodeSideQuestionHistory({
                 <Answer key={item.id} item={item} />
               )
             }
-            const where =
-              anchor.kind === 'message'
-                ? SIDE_QUESTION_COPY.message
-                : anchor.kind === 'tool'
-                  ? SIDE_QUESTION_COPY.tool
-                  : SIDE_QUESTION_COPY.diff
-            return <Answer key={item.id} item={item} where={where} />
+            return <Answer key={item.id} item={item} />
           })}
         </details>
       )}

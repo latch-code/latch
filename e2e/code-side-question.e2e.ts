@@ -27,6 +27,12 @@ const LOG_QUESTION = '日志里的三次重试是在哪里触发的？'
 const DIFF_QUESTION = '改完后重试上限是多少？'
 const AT_QUESTION = '这条排查下一步看哪里？'
 const LOG_ANSWER = '缓存没有命中时触发。'
+const LOG_FOLLOW_UP = '缓存未命中后，第二步怎么验？'
+const LOG_FOLLOW_UP_EXCERPT = '缓存没有命中'
+const LOG_FOLLOW_UP_QUOTED = `${LOG_FOLLOW_UP}\n\n旁支回答：\n> ${LOG_FOLLOW_UP_EXCERPT}`
+const LOG_FOLLOW_UP_ANSWER = '检查第二次尝试的请求号。'
+const LOG_FOLLOW_UP_PLAIN = '在哪一行记录请求号？'
+const LOG_FOLLOW_UP_PLAIN_ANSWER = '在第二次尝试的日志中。'
 const DIFF_ANSWER = '上限是三次。'
 const AT_ANSWER = '先核对重试上限，再看缓存命中率。'
 const RECOVERY_QUESTION = '回执晚到时，先检查哪条记录？'
@@ -131,6 +137,10 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
   const finishCode = new Promise<void>(resolve => {
     release = resolve
   })
+  let replyToFollowUp: (() => void) | undefined
+  const finishFollowUp = new Promise<void>(resolve => {
+    replyToFollowUp = resolve
+  })
   const received: Array<{ model: string | undefined; messages: ModelMessage[]; toolCount: number; sessionId?: string }> = []
   const provider: ModelProvider = {
     id: 'code-side-question-model',
@@ -149,6 +159,10 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
         yield { type: 'text', text: '正在检查当前代码。' }
         await finishCode
       } else if (prompt.includes(LOG_QUESTION)) yield { type: 'text', text: LOG_ANSWER }
+      else if (prompt.includes(LOG_FOLLOW_UP)) {
+        await finishFollowUp
+        yield { type: 'text', text: `**${LOG_FOLLOW_UP_ANSWER}**` }
+      } else if (prompt.includes(LOG_FOLLOW_UP_PLAIN)) yield { type: 'text', text: LOG_FOLLOW_UP_PLAIN_ANSWER }
       else if (prompt.includes(DIFF_QUESTION)) yield { type: 'text', text: DIFF_ANSWER }
       else if (prompt.includes(AT_QUESTION)) yield { type: 'text', text: AT_ANSWER }
       else if (prompt.includes(RECOVERY_QUESTION)) yield { type: 'text', text: RECOVERY_ANSWER }
@@ -293,6 +307,54 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     await reachable(row.getByRole('button', { name: '插入到 Code 草稿', exact: true }))
     await capture(page, 'tool-result')
 
+    const logExchange = row.locator('.code-side-answer', { hasText: LOG_QUESTION })
+    await selectText(logExchange.locator('.code-side-response'), LOG_ANSWER)
+    await settleShell(page)
+    expect(await page.getByRole('button', { name: '引用这句话', exact: true }).count()).toBe(0)
+    await logExchange.getByRole('button', { name: '继续问', exact: true }).click()
+    const followUp = logExchange.locator('.code-side-inline')
+    const followUpInput = followUp.getByRole('textbox', { name: '问题', exact: true })
+    await expect.poll(() => followUpInput.evaluate(node => node === document.activeElement)).toBe(true)
+    expect(await page.getByRole('dialog', { name: '问我的 Agent', exact: true }).count()).toBe(0)
+    expect(await promptValue(input)).toBe(DRAFT)
+    await followUp.getByText('本次发送输入框里的文字和原选区。', { exact: true }).waitFor()
+    const quoteButton = followUp.getByRole('button', { name: '引用上条回答', exact: true })
+    const longQuestion = '问'.repeat(3998)
+    await followUpInput.fill(longQuestion)
+    await quoteButton.click()
+    const answerExcerpt = followUp.getByRole('textbox', { name: '回答摘录', exact: true })
+    expect(await answerExcerpt.inputValue()).toBe(LOG_ANSWER)
+    expect(await followUpInput.inputValue()).toBe(longQuestion)
+    const addQuote = followUp.getByRole('button', { name: '添加引用', exact: true })
+    expect(await addQuote.isDisabled()).toBe(true)
+    await followUpInput.fill(LOG_FOLLOW_UP)
+    await answerExcerpt.fill(LOG_FOLLOW_UP_EXCERPT)
+    await addQuote.click()
+    expect(await followUpInput.inputValue()).toBe(LOG_FOLLOW_UP_QUOTED)
+    expect(received.some(call => call.messages.some(message => message.content.includes(LOG_FOLLOW_UP)))).toBe(false)
+    await capture(page, 'follow-up')
+    await followUp.getByRole('button', { name: '提问', exact: true }).click()
+    await followUp.waitFor({ state: 'detached' })
+    const nextExchange = row.locator('.code-side-answer', { hasText: LOG_FOLLOW_UP })
+    await nextExchange.getByText('正在回答', { exact: true }).waitFor()
+    await input.fill(`${DRAFT}继续写 Code 草稿。`)
+    expect(await promptValue(input)).toBe(`${DRAFT}继续写 Code 草稿。`)
+    await input.fill(DRAFT)
+    replyToFollowUp?.()
+    await nextExchange.locator('.code-side-response strong', { hasText: LOG_FOLLOW_UP_ANSWER }).waitFor()
+    expect(await row.locator('.code-side-question > p').allTextContents()).toEqual([LOG_QUESTION, LOG_FOLLOW_UP_QUOTED])
+
+    await nextExchange.getByRole('button', { name: '继续问', exact: true }).click()
+    const plainFollowUp = nextExchange.locator('.code-side-inline')
+    await plainFollowUp.getByRole('textbox', { name: '问题', exact: true }).fill(LOG_FOLLOW_UP_PLAIN)
+    await plainFollowUp.getByRole('button', { name: '提问', exact: true }).click()
+    await row.getByText(LOG_FOLLOW_UP_PLAIN_ANSWER, { exact: true }).waitFor()
+    expect(await row.locator('.code-side-question > p').allTextContents()).toEqual([
+      LOG_QUESTION,
+      LOG_FOLLOW_UP_QUOTED,
+      LOG_FOLLOW_UP_PLAIN,
+    ])
+
     const changes = page.locator('.changes-panel').filter({ visible: true })
     if (!(await changes.count())) {
       const toggle = page.getByRole('button', { name: '改动', exact: true }).first()
@@ -318,6 +380,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     const savedQuote = changes.locator('.code-side-answer', { hasText: DIFF_ANSWER }).locator('.code-side-quote pre')
     await expect.poll(() => savedQuote.textContent()).toBe(DIFF_SELECTION)
     await changes.getByText('差异已变化 · 保留原选区', { exact: true }).waitFor()
+    expect(await changes.getByRole('button', { name: '继续问', exact: true }).count()).toBe(0)
 
     await input.press('End')
     await input.pressSequentially(`@${TARGET}`)
@@ -355,10 +418,14 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     const consultationCalls = received.filter(call => call.model === 'consultation' && call.sessionId !== targetChatId)
     for (const [question, include, omit] of [
       [LOG_QUESTION, LOG_SELECTION, LOG_OTHER],
+      [LOG_FOLLOW_UP_QUOTED, LOG_SELECTION, LOG_QUESTION],
+      [LOG_FOLLOW_UP_PLAIN, LOG_SELECTION, LOG_FOLLOW_UP_ANSWER],
       [DIFF_QUESTION, DIFF_SELECTION, DIFF_OTHER],
       [AT_QUESTION, undefined, LOG_SELECTION],
     ] as const) {
-      const call = consultationCalls.find(entry => entry.messages.some(message => message.content.includes(question)))!
+      const call = consultationCalls.find(entry =>
+        entry.messages.some(message => message.role === 'user' && JSON.parse(message.content).question === question),
+      )!
       expect(call, question).toBeDefined()
       const request = call.messages.find(message => message.role === 'user')!
       expect(JSON.parse(request.content)).toEqual({ question, ...(include ? { excerpt: include } : {}) })
@@ -369,7 +436,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
       expect(context).not.toContain(RUNNING_CODE)
       expect(call.toolCount).toBe(0)
     }
-    expect(consultationCalls).toHaveLength(3)
+    expect(consultationCalls).toHaveLength(5)
     expect(received.filter(call => call.sessionId === sessionId)).toHaveLength(codeCallsBefore)
     expect(transcript(await getDetail())).toEqual(transcript(sourceBefore))
     expect(transcript(await getDetail(targetChatId))).toEqual(targetBefore)
@@ -472,6 +539,18 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
         })
         .toBe(true)
       await capture(narrow, 'answer')
+      const continueAsking = directAnswer(narrow).getByRole('button', { name: '继续问', exact: true })
+      await continueAsking.click()
+      const narrowFollowUp = directAnswer(narrow).locator('.code-side-inline')
+      const narrowFollowUpInput = narrowFollowUp.getByRole('textbox', { name: '问题', exact: true })
+      await narrowFollowUp.getByText('本次只发送输入框里的文字。', { exact: true }).waitFor()
+      await narrowFollowUpInput.fill(LOG_FOLLOW_UP_PLAIN)
+      await narrowFollowUp.getByRole('button', { name: '引用上条回答', exact: true }).click()
+      expect(await narrowFollowUpInput.inputValue()).toBe(`${LOG_FOLLOW_UP_PLAIN}\n\n旁支回答：\n> ${AT_ANSWER}`)
+      await reachable(narrowFollowUp.getByRole('button', { name: '提问', exact: true }))
+      await capture(narrow, 'follow-up')
+      await narrowFollowUp.getByRole('button', { name: '取消', exact: true }).click()
+      expect(await promptValue(narrowInput)).toBe(DRAFT)
       if (view.name === 'tablet') {
         await narrow.getByRole('button', { name: '插入到 Code 草稿', exact: true }).click()
         await expect.poll(() => promptValue(narrowInput)).toContain(AT_ANSWER)
@@ -509,6 +588,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     expect(forwarded.steered).toBeUndefined()
     expect(transcript(await getDetail(targetChatId))).toEqual(targetBefore)
   } finally {
+    replyToFollowUp?.()
     release?.()
     await browser.close()
     await host.close()

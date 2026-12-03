@@ -439,7 +439,7 @@ import UIKit
                 }
                 detail["messages"] = .array(Array(conversation.prefix(2)) + intervening + Array(conversation.dropFirst(2)))
             }
-        case "agent-new", "agent-mentions", "agent-consultation", "agent-consultation-approval":
+        case "agent-new", "agent-mentions", "agent-consultation", "agent-consultation-person", "agent-consultation-approval", "agent-consultation-failed":
             if name == "agent-mentions" {
                 model.snapshot = patched(model.snapshot) { root in
                     root["catalog"] = patched(root["catalog"]!) { catalog in
@@ -598,11 +598,18 @@ import UIKit
                       "text":"把这次审阅的待办整理成三条。","status":"waiting-approval","approval":{"id":"consultation-approval","runId":"consultation-run"}}]}
                     """))
             }
-            if scene == "agent-consultation", path == PhoneAgentMentions.path(review) {
+            if scene == "agent-consultation-failed", path == PhoneAgentMentions.path(review) {
+                return .ready(json("""
+                    {"mentions":[{"id":"example-failed","requestId":"example-0000000003","sourceAgentId":"\(review)","targetAgentId":"\(daily)",
+                      "initiator":"person","text":"把这次审阅的待办整理成三条。","status":"failed","failure":"模型服务暂时不可用。"}]}
+                    """))
+            }
+            if ["agent-consultation", "agent-consultation-person"].contains(scene), path == PhoneAgentMentions.path(review) {
+                let initiator = scene == "agent-consultation-person" ? "person" : "agent"
                 return .ready(json("""
                     {"mentions":[{"id":"example","requestId":"example-0000000001","sourceAgentId":"\(review)","targetAgentId":"\(daily)",
-                      "initiator":"agent","consultationMode":"text-only","targetSessionId":"ses_daily_talk","targetMessageId":"request-1","text":"把这次审阅的待办整理成三条。","status":"completed",
-                      "reply":{"messageId":"reply-1","text":"先补齐空列表测试，再核对重复提交，最后在手机上确认回复的显示。"}}]}
+                      "initiator":"\(initiator)","consultationMode":"text-only","targetSessionId":"ses_daily_talk","targetMessageId":"request-1","text":"把这次审阅的待办整理成三条。","status":"completed",
+                      "reply":{"messageId":"reply-1","text":"**先补齐空列表测试。**\\n\\n1. 核对重复提交。\\n2. 在手机上确认回复的显示。"}}]}
                     """))
             }
             return .ready(json(#"{"mentions":[]}"#))
@@ -636,7 +643,7 @@ import UIKit
                 detail["approvals"] = json(#"[{"id":"consultation-approval","sessionId":"ses_daily_talk","risk":"R1","toolName":"write_file","tool":{"title":"写入「原审批.txt」"}}]"#)
             } else {
                 detail["messages"] = .array([message,
-                    json(#"{"id":"reply-1","role":"assistant","text":"先补齐空列表测试，再核对重复提交，最后在手机上确认回复的显示。"}"#),
+                    json(#"{"id":"reply-1","role":"assistant","text":"**先补齐空列表测试。**\n\n1. 核对重复提交。\n2. 在手机上确认回复的显示。"}"#),
                     json(#"{"id":"request-2","role":"user","text":"继续下一个任务。"}"#)
                 ])
             }
@@ -776,9 +783,12 @@ import UIKit
     """) }
     private static var sideQuestionListing: NativeJSON { json("""
     {"targets":[{"id":"\(review)","name":"网络诊断"}],"questions":[
+      {"id":"side-follow-up","requestId":"side-follow-up-request","target":{"id":"\(review)","name":"网络诊断"},
+       "anchor":{"kind":"message","messageId":"side-message","start":10,"end":23,"text":"Retry request"},
+       "createdAt":"{{-6}}","question":"什么时候可以再次提交？","status":"running"},
       {"id":"side-example","requestId":"side-example-request","target":{"id":"\(review)","name":"网络诊断"},
        "anchor":{"kind":"message","messageId":"side-message","start":10,"end":23,"text":"Retry request"},
-       "createdAt":"{{-13}}","question":"重试会重复提交吗？","status":"completed","answer":"同一请求标识会复用结果。"}]}
+       "createdAt":"{{-13}}","question":"重试会重复提交吗？","status":"completed","answer":"**会复用结果。** 使用原来的 `requestId`。"}]}
     """) }
 
     /** A sent screenshot and an agent's generated picture, drawn from bytes staged in memory. */

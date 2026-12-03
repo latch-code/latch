@@ -7,6 +7,13 @@ func sideQuestionFixture(_ workspace: NativeWorkspace, session: String) async th
     let answer = PhoneSideQuestions.quote("Only for Code.\nSecond line.")
     guard PhoneSideQuestions.withoutAnswers(answer).isEmpty,
           PhoneSideQuestions.withoutAnswers("Check the path.\n\n" + answer) == "Check the path." else { throw NativeFailure.invalidRecord }
+    let typed = "第二点呢？"
+    let cited = PhoneSideQuestions.followUpQuestion(typed, quoting: " 第一项\n\n第二项 ")
+    let longCitation = PhoneSideQuestions.followUpQuestion(typed, quoting: String(repeating: "🧪", count: 2_000))
+    guard PhoneSideQuestions.followUpQuestion(typed, quoting: nil) == typed,
+          PhoneSideQuestions.followUpQuestion("", quoting: "第二项").isEmpty,
+          cited == typed + "\n\n旁支回答：\n> 第一项\n>\n> 第二项",
+          longCitation.hasPrefix(typed), longCitation.utf16.count > PhoneSideQuestions.questionLimit else { throw NativeFailure.invalidRecord }
     guard PhoneSideQuestions.textRange(raw: raw, shown: shown, selection: "foobar", offset: 0) == nil,
           PhoneSideQuestions.textRange(raw: raw, shown: shown, selection: "foobar", offset: 9) == 13..<19,
           PhoneSideQuestions.textRange(raw: "**settings**", shown: "settings", selection: "settings", offset: 0) == 2..<10,

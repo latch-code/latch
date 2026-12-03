@@ -499,15 +499,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .code-side-action {
-  padding: 4px 8px;
+  padding: var(--sp-4) var(--sp-8);
 }
 
 .code-side-hint,
-.code-side-byline,
 .code-side-history > details > summary {
   color: var(--muted);
   font-size: var(--fs-caption);
@@ -519,45 +518,54 @@
   width: 100%;
   align-self: center;
   overflow: auto;
-  padding-inline: 8px;
+  padding-inline: var(--sp-8);
 }
 
 .code-side-history > details {
-  margin-block: 4px;
+  margin-block: var(--sp-4);
 }
 
 .code-side-history > details > summary {
   cursor: pointer;
-  padding: 8px;
+  padding: var(--sp-8);
 }
 
 .code-side-answer {
-  min-width: 0;
-  margin: 6px 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-8);
-  background: var(--surface);
+  margin: var(--sp-12) var(--sp-8);
+  padding-inline-start: var(--sp-12);
+  border-inline-start: 1px solid var(--line);
+  color: var(--ink);
+  font-family: var(--font);
   overflow-wrap: anywhere;
 }
 
-.code-side-answer > * + * {
-  margin-top: 6px;
+.code-side-answer + .code-side-answer {
+  margin-block-start: var(--sp-20);
 }
 
-.code-side-question {
-  margin-bottom: 0;
-  font-weight: 600;
+.code-side-answer .agent-exchange-byline {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
 }
 
-.code-side-response {
-  white-space: pre-wrap;
+.code-side-question > p {
+  margin: 0;
+}
+
+.code-side-byline {
+  min-width: 0;
+  flex-wrap: nowrap;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
 }
 
 .code-side-form,
-.code-side-form > label {
+.code-side-form label,
+.code-side-quote-editor {
   display: grid;
-  gap: 8px;
+  gap: var(--sp-8);
   min-width: 0;
 }
 
@@ -567,12 +575,15 @@
 
 .code-side-form :is(select, textarea) {
   width: 100%;
-  padding: 8px 10px;
+  min-width: 0;
+  padding: var(--sp-8) var(--sp-10);
   border: 1px solid var(--line);
   border-radius: var(--r-8);
   background: var(--surface);
   color: var(--ink);
-  font: inherit;
+  font-family: inherit;
+  font-size: var(--fs-input);
+  line-height: var(--lh-input);
 }
 
 .code-side-form textarea {
@@ -580,19 +591,63 @@
 }
 
 .code-side-quote {
-  margin-inline: 0;
-  padding-inline: 10px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding-inline: var(--sp-8);
   border-inline-start: 2px solid var(--line);
   color: var(--muted);
-  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  white-space: normal;
+}
+
+.code-side-question .code-side-quote {
+  margin-block-end: var(--sp-6);
+}
+
+.code-side-source {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  white-space: nowrap;
+}
+
+.code-side-source code {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .code-side-quote pre {
-  max-height: min(20vh, 180px);
+  max-block-size: calc(3 * var(--lh-code));
   overflow: auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  margin: 4px 0;
+  margin: var(--sp-2) 0 0;
+  font-family: var(--mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+}
+
+.code-side-inline {
+  gap: var(--sp-8);
+  padding-block-start: var(--sp-8);
+}
+
+.code-side-inline .agent-exchange-note {
+  margin: 0;
+}
+
+.code-side-inline textarea {
+  scroll-margin-block-end: var(--sp-64);
+}
+
+.code-side-inline-submit {
+  margin-inline-start: auto;
+}
+
+.code-side-quote-editor > .agent-exchange-actions {
+  justify-content: flex-end;
 }
 
 .code-side-action[data-focus-only]:not(:focus-within) {
