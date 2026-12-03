@@ -284,6 +284,16 @@ describe('how a turn of work is drawn', () => {
     if (scratch) await rm(scratch, { recursive: true, force: true })
   })
 
+  const choose = async (page: Page, label: string) => {
+    const settings = await openSettings(page)
+    await openSection(settings, '通用')
+    const control = settings.getByRole('radiogroup', { name: '工作过程', exact: true })
+    await control.scrollIntoViewIfNeeded()
+    await reachable(control.getByRole('radio', { name: label, exact: true }))
+    await control.getByRole('radio', { name: label, exact: true }).click()
+    return settings
+  }
+
   async function enrolled(touch: boolean): Promise<Page> {
     const context = await browser.newContext({
       viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 },
@@ -296,6 +306,8 @@ describe('how a turn of work is drawn', () => {
     page.setDefaultTimeout(15_000)
     await enrollBrowser(page, host, { name: touch ? '工作过程 手机' : '工作过程 电脑' })
     await connected(page)
+    // These fixtures inspect individual tools and the whole-turn fold in the full display.
+    await closeSettings(await choose(page, '全部显示'))
     return page
   }
   async function open(width: number, height: number, theme: 'light' | 'dark', sessionId: string): Promise<Page> {
@@ -544,8 +556,11 @@ describe('how a turn of work is drawn', () => {
     const page = await open(1440, 420, 'light', id)
     await page.locator('.reads-row').first().locator('> .process-row').click()
     // The reader looks at the first rows; the running read joining its group below must not move them.
-    await page.locator('.transcript').hover()
-    await page.mouse.wheel(0, -400)
+    const scroller = page.locator('.transcript')
+    await scroller.hover()
+    await page.mouse.wheel(0, -(await scroller.evaluate(element => element.scrollHeight)))
+    // Opening the group already detached follow. Measure only once the reader's wheel has reached the top.
+    await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBe(0)
     await expect.poll(() => page.locator('.jump-latest').count()).toBeGreaterThan(0)
     const anchor = page.locator('.tool-card[data-kind="read"]').filter({ hasText: 'a.txt' })
     const before = await anchor.evaluate(element => element.getBoundingClientRect().top)
@@ -809,15 +824,6 @@ describe('how a turn of work is drawn', () => {
   it('shows all of the work, only what went wrong, or the work folded, as the reader chose in settings', async () => {
     const id = await start('levels', '工作过程的会话')
     await poll(async () => (await detail(id)).approvals.length === 1, 'the approval')
-    const choose = async (page: Page, label: string) => {
-      const settings = await openSettings(page)
-      await openSection(settings, '通用')
-      const control = settings.getByRole('radiogroup', { name: '工作过程', exact: true })
-      await control.scrollIntoViewIfNeeded()
-      await reachable(control.getByRole('radio', { name: label, exact: true }))
-      await control.getByRole('radio', { name: label, exact: true }).click()
-      return settings
-    }
     const rows = (page: Page) => ({
       group: page.locator('.reads-row:not(.steps-row)'),
       steps: page.locator('.steps-row'),
@@ -831,7 +837,7 @@ describe('how a turn of work is drawn', () => {
       for (const theme of THEMES) {
         const page = await open(width, height, theme, id)
         try {
-          // 全部显示, as every device starts.
+          // 全部显示 keeps individual tools available.
           let settings = await choose(page, '全部显示')
           await shot(page, 'levels-setting', width, theme)
           await closeSettings(settings)
@@ -862,21 +868,22 @@ describe('how a turn of work is drawn', () => {
           await openSession(page, id)
           seen = rows(page)
           await seen.failed.waitFor()
-          expect(await seen.steps.locator('> .process-row').allInnerTexts()).toEqual(['工作过程 · 3 步', '工作过程 · 1 步'])
+          expect(await seen.steps.locator('> .process-row').allInnerTexts()).toEqual(['读取 1 个文件，搜索 2 次', '运行 1 条命令'])
           expect([await seen.waiting.count(), await seen.card.count()]).toEqual([1, 1])
           expect(await seen.done.isVisible()).toBe(false)
           await noHorizontalOverflow(page)
           await shot(page, 'levels-folded', width, theme)
           await seen.steps.first().locator('> .process-row').click()
           await seen.thinking.waitFor()
-          await seen.group.waitFor()
+          await seen.steps.first().locator('.tool-card[data-kind="read"] .tool-card-header').waitFor()
+          expect(await seen.group.count()).toBe(0)
           await shot(page, 'levels-folded-opened', width, theme)
         } catch (error) {
           await page.screenshot({ path: `${OUTPUT}/failed-levels-${width}-${theme}.png` })
           throw error
         }
       }
-    // The choice is this device's and stays across a reload; every device ends on the default again.
+    // The choice is this device's and stays across a reload; restore the full display for the remaining fixtures.
     const page = await open(1440, 900, 'light', id)
     expect(await rows(page).steps.count()).toBe(2)
     for (const device of [wide, phone]) await closeSettings(await choose(device, '全部显示'))

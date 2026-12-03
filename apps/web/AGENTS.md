@@ -16,7 +16,7 @@
 browser 禁 Node 全局与模块。Host、core、testkit 仅测试。
 
 - `src/core/` 仅导入本目录、`react` 与 `@latch-code/protocol`；禁用布局组件（lint）。
-- 正文滚动只由 `useReadingPosition` 写，以 `data-message-id` 为锚；刻度列独立滚动，定位（含待办回合）走 [`reveal`](../../docs/STREAMING.md#阅读位置)。
+- 段间折叠，插话与异常可见。只经 `useReadingPosition` 滚动，以 `data-message-id` 锚定；刻度独立，定位走 [reveal](../../docs/STREAMING.md#阅读位置)。
 - 预览只凭授权句柄，项目预览不伪造会话；文件树懒加载。不透明框与可信插件分开：`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂载；查源暂存只给本机完整管理设备；安装审阅绑已装与待装两版，成功留原窗，未知写绑 Host、设备。

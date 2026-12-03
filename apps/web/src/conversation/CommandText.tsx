@@ -6,6 +6,24 @@ import { shellTokens } from './shellTokens.ts'
 /** Output this long keeps one text node per run: a break chance after every separator would cost too many nodes. */
 const BREAKABLE_CHARS = 20_000
 
+// Only literal assignments and paths qualify. Quoting or expansion in the program leaves the heading plain.
+const HEADING_PROGRAM = /^[ \t]*(?:[A-Za-z_]\w*=[\w./:@%+,-]*[ \t]+)*(?:[\w./+-]*\/)?([\w][\w.+-]*)(?=$|[ \t\n;&|<>])/u
+
+/** Give the first command one visual accent and keep the rest of the line together, even for a long pipeline. */
+export const CommandHeading = memo(function CommandHeading({ command }: { command: string }) {
+  const match = HEADING_PROGRAM.exec(command)
+  if (!match) return <VisibleText text={command} />
+  const program = match[1]!
+  const end = match[0].length
+  return (
+    <>
+      {command.slice(0, end - program.length)}
+      <span className="command-program">{program}</span>
+      <VisibleText text={command.slice(end)} />
+    </>
+  )
+})
+
 /**
  * Text with a break chance after each path separator, so a long path wraps at a folder rather than inside a name; the
  * characters, what is copied and what is found stay the same.

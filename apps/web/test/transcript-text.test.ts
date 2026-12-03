@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { AnsiText, ShellLine } from '../src/conversation/CommandText.tsx'
+import { AnsiText, CommandHeading, ShellLine } from '../src/conversation/CommandText.tsx'
 import { VisibleText } from '../src/components/VisibleText.tsx'
 import { hasAnsi, parseAnsi, stripAnsi } from '../src/conversation/ansi.ts'
 import { shellTokens } from '../src/conversation/shellTokens.ts'
@@ -14,6 +14,15 @@ const ESC = '\u001b'
 const roles = (line: string) => shellTokens(line).map(token => `${token.role}:${token.text}`)
 
 describe('a command line in parts', () => {
+  it('accents the literal program in a heading and preserves its surroundings, including hidden-character markers', () => {
+    const heading = (command: string) => renderToStaticMarkup(createElement(CommandHeading, { command }))
+    const plain = (text: string) => renderToStaticMarkup(createElement(VisibleText, { text }))
+    const prefix = '  TMPDIR=/tmp CI=1 /usr/bin/'
+    const tail = ' --files | head -10 # x\u202Ey'
+    expect(heading(prefix + 'rg' + tail)).toBe(prefix + '<span class="command-program">rg</span>' + plain(tail))
+    for (const line of ['"$RUNNER" test', 'git\u200B status', 'CI=1', 'echo"$SUFFIX" arg']) expect(heading(line)).toBe(plain(line))
+  })
+
   it('joins back to the line exactly, whatever it holds', () => {
     for (const line of [
       "pwd; rg --files -g 'AGENTS.md' -g '!node_modules' /Users/me/work 2>/dev/null | head -50",

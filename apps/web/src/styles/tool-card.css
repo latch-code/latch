@@ -110,7 +110,7 @@
 }
 
 /*
- * A command says its line in mono after the run glyph, coloured as shell. Settled, it is a row on the rail like any
+ * A command says its line in mono after the run glyph. Settled, it is a row on the rail like any
  * other. While it runs, and once it failed or its result is unknown, it is a well across the column, off the rail: the
  * command once, how it stands and how long it ran, and folded under it the last lines of the output the tool reported,
  * one screen line each, fading out at the well's edge, with a block caret only while it still runs. A command the
@@ -143,6 +143,10 @@
 }
 .tool-card.is-command .process-object.is-mono {
   color: var(--ink-2);
+}
+.command-program {
+  color: color-mix(in srgb, var(--syn-function) 65%, var(--ink-2));
+  font-weight: 600;
 }
 .tool-card.is-block .process-chevron {
   margin-left: var(--sp-4);
@@ -240,9 +244,7 @@
   max-height: calc(var(--lh-code) * 12 + var(--sp-16));
 }
 .tool-output-scroll.is-capped {
-  overflow: hidden;
   max-height: calc(var(--lh-code) * 12 + var(--sp-8));
-  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--sp-24)), transparent);
 }
 .tool-output-more {
   display: inline-flex;

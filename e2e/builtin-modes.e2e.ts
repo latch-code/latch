@@ -244,8 +244,8 @@ describe('Latch 内置’s permission levels in a browser', () => {
       try {
         await openSession(page, sessionId)
         const rows = page.locator('.tool-card')
-        // Each turn folds its work; open them all, then the rows.
-        for (const fold of await page.getByRole('button', { name: /已工作/u }).all()) await fold.click()
+        // A successful call is inside its section. A refusal stays in the open.
+        for (const fold of await page.locator('.steps-row > .process-row').all()) await fold.click()
         await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(3)
         // The verdict in the row's state slot; who decided and why in its hint, since an edit's row opens in Changes.
         const judged = rows.filter({ has: page.locator('.tool-card-state', { hasText: '放行' }) }).first()

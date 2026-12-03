@@ -1,4 +1,4 @@
-import { argumentView } from '../format.ts'
+import type { ArgumentView } from '../format.ts'
 
 /** How many of a far folder's last names are shown; the whole path is in the row's tooltip. */
 const FOLDER_PARTS = 4
@@ -20,8 +20,7 @@ export function commandFolder(cwd: string | undefined, roots: readonly string[])
 }
 
 /** The folder a call says it ran in, from its arguments. */
-export function reportedFolder(input: string | undefined): string | undefined {
-  const view = argumentView(input)
+export function reportedFolder(view: ArgumentView): string | undefined {
   if (view.kind !== 'entries') return undefined
   return view.entries.find(([key, value]) => (key === 'cwd' || key === 'workdir') && value.trim() && !value.includes('\n'))?.[1]
 }

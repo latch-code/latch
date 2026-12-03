@@ -185,6 +185,12 @@ describe('tool rows and command blocks', () => {
     const name = touch ? '工具行 手机' : '工具行 电脑'
     await enrollBrowser(page, host, { name, dataScope: 'work' })
     await connected(page)
+    // These cases inspect every row on the rail, including the live and settled versions of the same command.
+    await page.evaluate(() => {
+      const key = 'latch.preferences'
+      const saved = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
+      localStorage.setItem(key, JSON.stringify({ ...saved, workDisplay: 'all' }))
+    })
     // Both ask for the work scope only; the owner lets the computer read project files, as its switch does.
     if (!touch) {
       const device = (await owner.json<{ devices: Device[] }>('devices')).devices.find(item => item.name === name)
@@ -246,6 +252,12 @@ describe('tool rows and command blocks', () => {
           const store = page.locator('.tool-card[data-kind="read"]').filter({ hasText: 'store.ts' }).first()
           expect(await store.locator('.process-folder').innerText()).toBe('src/settings/')
           expect(await store.locator('.process-name').innerText()).toBe('store.ts')
+          // Ordinary actions share the quiet path colour; failures and other states carry their own signal.
+          const ink = (element: Element) => getComputedStyle(element).color
+          const quietInk = await store.locator('.process-folder').evaluate(ink)
+          expect(await store.locator('.kind-glyph').evaluate(ink)).toBe(quietInk)
+          expect(await running.locator('.kind-glyph').evaluate(ink)).toBe(quietInk)
+          expect(rail.colour).not.toBe(quietInk)
           const long = page.locator('.tool-card').filter({ hasText: 'ToolRowLayout.tsx' })
           const name = long.locator('.process-name')
           expect(await name.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)

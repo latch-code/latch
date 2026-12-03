@@ -614,11 +614,11 @@ describe('tool rows and command blocks', () => {
     )
   const tail = (html: string) => /<pre class="command-tail"[^>]*>(.*?)<\/pre>/su.exec(html)?.[1]
 
-  it('draws a command as a block: the run glyph and the command once, coloured as shell, and nothing for an exit code', () => {
+  it('draws the run glyph and accents only the program in its command heading', () => {
     const html = run({})
     expect(html).toContain('tool-card tool-running is-command is-block')
     expect(html).toContain('class="kind-glyph" data-tint="run"')
-    expect(html).toContain('<span class="sh-command">pnpm</span>')
+    expect(html).toContain('<span class="command-program">pnpm</span> test')
     expect(words(html).match(/pnpm test/gu)).toHaveLength(1)
     // The verb stays for assistive technology; the glyph says it to the eye.
     expect(html).toContain('class="process-verb sr-only">运行</span>')

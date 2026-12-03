@@ -358,11 +358,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         `http://localhost:${sitePort}/person`,
       ])
 
-      // The tool row shows the picture, once the turn's steps are unfolded.
-      await page
-        .getByText(/^已工作/u)
-        .last()
-        .click()
+      // The tool’s picture stays visible beside the section.
       const card = page.locator(`[data-message-id="tool:${(shot.id ?? '').replace(/^tool:/u, '')}"]`)
       await card.locator('.tool-images').getByRole('button').first().waitFor()
       await card.scrollIntoViewIfNeeded()
@@ -420,10 +416,6 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         const phone = await context.newPage()
         await enrollBrowser(phone, testHost, { name: `手机-${scheme}` })
         await openSession(phone, sessionId)
-        await phone
-          .getByText(/^已工作/u)
-          .first()
-          .click()
         const phoneCard = phone.locator(`[data-message-id="${shot.id}"]`)
         await phoneCard.locator('.tool-images').getByRole('button').first().waitFor()
         await phoneCard.scrollIntoViewIfNeeded()

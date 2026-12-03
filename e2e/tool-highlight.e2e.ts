@@ -39,6 +39,7 @@ describe('read output highlighting', () => {
     await page?.close()
     page = await browser.newPage({ viewport: { width, height }, colorScheme, reducedMotion: 'reduce' })
     page.setDefaultTimeout(30_000)
+    await page.addInitScript(() => localStorage.setItem('latch.preferences', JSON.stringify({ workDisplay: 'all' })))
     await page.goto(`${server.resolvedUrls!.local[0]!}test/transcript-harness.html`)
     await page.waitForFunction(() => typeof window.showDetail === 'function')
   }
@@ -118,6 +119,37 @@ describe('read output highlighting', () => {
         .locator('.tool-output')
         .evaluate(pre => getComputedStyle(pre).fontWeight),
     )
+  })
+
+  it('accents only the first program in a command heading and highlights the full command when inspected', async () => {
+    const commands = Array.from({ length: 100 }, (_, index) => {
+      const command = `rg --line-number --fixed-strings 'setup ${index}' src/components && git diff --stat`
+      return {
+        id: `c${index}`,
+        role: 'tool',
+        state: 'completed',
+        text: '',
+        toolName: 'shell',
+        tool: { kind: 'execute', input: JSON.stringify({ command }), output: 'done' },
+      } as Message
+    })
+    await open(390, 844)
+    await show(detail(turn(commands), true))
+    const headings = page.locator('.tool-card-header .process-object')
+    await headings.last().waitFor({ state: 'attached' })
+    expect(await headings.count()).toBe(commands.length)
+    // One element per heading even for chained commands, quoted arguments and paths. The full lexer is for an open command.
+    expect(await headings.locator('*').count()).toBe(commands.length)
+    expect(await headings.locator('.command-program').allTextContents()).toEqual(Array.from({ length: commands.length }, () => 'rg'))
+    const first = headings.first()
+    expect(await first.textContent()).toBe("rg --line-number --fixed-strings 'setup 0' src/components && git diff --stat")
+    for (const colorScheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme })
+      const ink = (element: Element) => getComputedStyle(element).color
+      expect(await first.locator('.command-program').evaluate(ink)).not.toBe(await first.evaluate(ink))
+    }
+    await expand('c0')
+    await row('c0').locator('.command-line .sh-command').first().waitFor()
   })
 
   it('keeps a long line from costing the rest of an HTML file its colours', async () => {

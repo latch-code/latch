@@ -20,6 +20,7 @@ import {
   alwaysShown,
   linesBelow,
   workFolds,
+  workSectionWords,
   foldWords,
   failureReason,
   deliveryWords,
@@ -341,7 +342,7 @@ describe("a turn's blocks and its fold", () => {
             item.kind === 'reads'
               ? `reads:${item.messages.length}`
               : item.kind === 'steps'
-                ? `steps:${item.count}`
+                ? `steps:${item.items.filter(step => step.kind === 'tool').length}`
                 : `${item.kind}:${item.message.id}`,
           )
         : block.message.id,
@@ -534,6 +535,32 @@ describe("a turn's blocks and its fold", () => {
     ])
     // The block keeps its key at every level, so a change of level remounts nothing above it.
     for (const level of ['all', 'failures', 'folded'] as const) expect(turnBlocks(turn, level)[0]).toMatchObject({ key: 'work:a1' })
+  })
+
+  it('keeps a section under its first step as live commands settle and other rows interrupt it', () => {
+    const command = (id: string, state: 'running' | 'completed', line = id) =>
+      tool(id, { state, tool: { kind: 'execute', input: JSON.stringify({ command: line }) } })
+    const first = command('first', 'completed')
+    const active = command('second', 'running')
+    const agent = tool('child', { subagent: { title: 'Review', status: 'done', steps: [] } })
+    const picture = tool('shot', {
+      attachments: [{ id: 'image', name: 'result.png', mime: 'image/png', kind: 'image', size: 3, sha256: '0'.repeat(64) }],
+    })
+    const turn = (...items: Message[]) => turnBlocks(firstTurn([user('u'), ...items]), 'folded')
+    const summary = (rows: TurnBlock[]) =>
+      rows.flatMap(block =>
+        block.kind === 'work'
+          ? block.items.flatMap(item => (item.kind === 'steps' ? [item.items[0]!.message.id, workSectionWords(item.items)] : []))
+          : [],
+      )
+    expect(summary(turn(first, active))).toEqual(['first', '进行中 · 运行 second'])
+    expect(summary(turn(first, command('second', 'completed')))).toEqual(['first', '运行 2 条命令'])
+    const thinking = { kind: 'thinking' as const, message: reply('thinking', '', { reasoning: '想' }) }
+    expect(workSectionWords([{ kind: 'tool', message: first }, thinking], 'thinking')).toBeUndefined()
+    const steered = user('more', { steered: true })
+    expect(shape(turn(first, agent, picture, active, steered, command('cua', 'completed', 'cua do click'), reply('answer', '好')))).toEqual(
+      [['steps:1', 'tool:child', 'tool:shot', 'steps:1'], 'more', ['tool:cua'], 'answer'],
+    )
   })
 
   it('never hides a call that waits, went wrong, has an unknown result or contradicts its approval, nor a subagent that can be stopped', () => {
@@ -1040,11 +1067,12 @@ describe('a settled turn', () => {
     expect(footer).not.toMatch(/class="turn-fact"[^>]*>用时/)
   })
 
-  it('marks its working time for a phone to leave out when the fold above says it', () => {
+  it('keeps working time in the footer when each section folds in place', () => {
     const at = { createdAt: iso(14, 31, 5), turn: { endedAt: iso(14, 32, 37), activeMs: 72_000 } }
     const worked = settledTranscript([user('u', at), tool('t'), reply('a', '好')], 'idle')
-    expect(worked).toContain('已工作 1 分 12 秒')
-    expect(worked).toContain('<span class="turn-fact turn-fact-worked">1 分 12 秒</span>')
+    expect(worked).toContain('读取 1 个文件')
+    expect(worked).not.toContain('class="work-fold"')
+    expect(worked).toContain('<span class="turn-fact">1 分 12 秒</span>')
     const plain = settledTranscript([user('u', at), reply('a', '好')], 'idle')
     expect(plain).toContain('<span class="turn-fact">1 分 12 秒</span>')
   })

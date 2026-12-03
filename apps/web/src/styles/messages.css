@@ -483,7 +483,7 @@
 /*
  * The work rows hang on a thin rail at the answer's left edge, one small step (12) in: 26 high (28 on phones), the kind's
  * glyph in a 16px slot, the verb in the muted ink, the object after it (a file's path in mono with its folder quieter
- * than its name, commands coloured as shell, queries in mono), the lines it changed right after, and at the row's end
+ * than its name, commands and queries in mono), the lines it changed right after, and at the row's end
  * its state and, under the pointer, its duration. Whatever a row opens to starts under its words (24 past the row).
  * A row lights under the pointer; its chevron shows there, on focus, while open and on touch. A command that runs or
  * went wrong is a block across the column, off the rail (tool-card.css).
@@ -499,11 +499,11 @@
 .work-fold + .work-group > .ui-collapse-inner > .work-rows {
   margin-top: var(--sp-8);
 }
-/* The rail is drawn by each row it carries, so a command block between rows breaks it. */
+/* A segment summary carries its own rail when opened. Command blocks interrupt the rail too. */
 .work-rows > :not(.is-block) {
   position: relative;
 }
-.work-rows > :not(.is-block)::before {
+.work-rows > :not(.is-block, .steps-row)::before {
   content: '';
   position: absolute;
   top: -1px;
@@ -602,6 +602,10 @@
 }
 .kind-glyph[data-tint='agent'] {
   color: var(--kind-agent);
+}
+/* The transcript distinguishes tools by shape. Colour in this column draws attention to their state. */
+.work-rows .kind-glyph {
+  color: var(--faint);
 }
 .process-verb {
   flex-shrink: 0;
@@ -1056,6 +1060,20 @@
   margin: 0 0 var(--sp-4) var(--sp-8);
   padding: var(--sp-2) 0 var(--sp-2) var(--sp-16);
   box-shadow: inset 1px 0 0 var(--line);
+}
+.work-rows .steps-row > .process-row {
+  min-height: 32px;
+  color: var(--muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.work-rows .steps-row > .process-row:is(:hover, :focus-visible, [aria-expanded='true']) {
+  color: var(--ink-2);
+}
+@media (pointer: coarse) {
+  .work-rows .steps-row > .process-row {
+    min-height: 44px;
+  }
 }
 /* The agent's inline checklist card inside a turn: open while active or on the latest turn, foldable on earlier turns. */
 .plan-card {

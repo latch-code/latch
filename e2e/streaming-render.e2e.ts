@@ -360,6 +360,51 @@ describe('streaming render', () => {
     expect(await page.evaluate(() => window.transcriptEdits)).toEqual([{ messageId: 'user-298', before: 'reply-297' }])
   })
 
+  it('keeps each work segment at its own paragraph as tools arrive and the turn finishes', async () => {
+    await open(768, 640)
+    const command = (id: string, state: Message['state'] = 'completed'): Message => ({
+      id,
+      role: 'tool',
+      text: '',
+      state,
+      toolName: 'execute',
+      tool: { kind: 'execute', input: JSON.stringify({ command: `echo ${id}` }) },
+    })
+    const current: Message[] = [
+      { id: 'user', role: 'user', text: '检查最近的改动。' },
+      { id: 'intro', role: 'assistant', text: '我先查看改动记录。' },
+      ...Array.from({ length: 18 }, (_, index) => command(`first-${index}`)),
+      { id: 'update', role: 'assistant', text: '记录已经核对，接下来检查工作区。' },
+      command('second', 'running'),
+    ]
+    await show(detail(current, { running: true }))
+    const groups = page.locator('.steps-row > .process-row')
+    await expect.poll(() => groups.count()).toBe(2)
+    expect(await groups.first().getAttribute('aria-expanded')).toBe('false')
+    expect(await groups.last().innerText()).toContain('second')
+    await page.locator('[data-message-id="update"]').waitFor()
+    const y = () => groups.first().evaluate(button => button.getBoundingClientRect().top)
+    const before = await y()
+    await groups.first().focus()
+    await groups.first().press('Enter')
+    await page.locator('[data-message-id="first-0"]').waitFor()
+    await expect.poll(y).toBeCloseTo(before, 0)
+    const finished: Message[] = [
+      ...current.slice(0, -1),
+      command('second'),
+      command('check-failed', 'failed'),
+      { id: 'answer', role: 'assistant', text: '有一项检查需要处理。' },
+    ]
+    await show(detail(finished, { cursor: 2 }))
+    await page.locator('[data-message-id="answer"]').waitFor()
+    expect(await groups.first().getAttribute('aria-expanded')).toBe('true')
+    expect(await groups.last().getAttribute('aria-expanded')).toBe('false')
+    expect(await page.locator('[data-message-id="check-failed"]').isVisible()).toBe(true)
+    expect(await page.locator('[data-message-id="second"]').isVisible()).toBe(false)
+    expect(await groups.first().evaluate(button => button === document.activeElement)).toBe(true)
+    expect(await y()).toBeCloseTo(before, 0)
+  })
+
   it.each([2, 23])('keeps the old tail DOM, work expansion and text selection after %i earlier turns', async rounds => {
     await open()
     // The second case starts a new group when the old tail becomes history.
@@ -379,7 +424,7 @@ describe('streaming render', () => {
     ]
     await show(detail(current))
     const turn = page.locator('[data-turn="user-tail"]')
-    const fold = turn.locator('button.work-fold')
+    const fold = turn.locator('.steps-row > .process-row')
     await fold.click()
     expect(await fold.getAttribute('aria-expanded')).toBe('true')
     await page.locator('[data-message-id="reply-tail"]').evaluate(element => {
@@ -986,6 +1031,7 @@ describe('streaming render', () => {
       ]),
     )
     await page.evaluate(() => window.revealMessage('search'))
+    await page.locator('[data-turn="search"] .steps-row > .process-row').click()
     const row = page.locator('[data-message-id="result"]')
     await row.locator('.tool-card-header').click()
     if (mode === 'expanded') await row.getByRole('button', { name: /展开全部/u }).click()
@@ -1115,9 +1161,12 @@ describe('streaming render', () => {
         { running: true },
       ),
     )
+    await page.locator('.steps-row > .process-row').click()
     await page.locator('[data-message-id="tool-live"] .tool-card-header').click()
     const box = page.locator('.tool-output-scroll.is-live')
     const latest = page.getByRole('button', { name: /回到最新/u })
+    // Opening the work section pauses following; rejoin the stream before scrolling its command output.
+    if (await latest.isVisible()) await latest.click()
     await box.hover()
     await page.mouse.wheel(0, -100)
     await expect.poll(() => box.evaluate(element => element.scrollTop)).toBeLessThan(0)

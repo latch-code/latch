@@ -9,6 +9,7 @@ import {
   type TeamSummary,
   type TurnChanges,
 } from '@latch-code/protocol'
+import { THOUGHT_WORDS } from '../agents/personWords.ts'
 import { TeamResults } from '../teams/TeamResults.tsx'
 import { returnOf } from '../teams/model.ts'
 import {
@@ -16,6 +17,7 @@ import {
   foldWords,
   planStepActivity,
   quietGroupWords,
+  reasoningSections,
   rowKind,
   isBlocked,
   isPictureRow,
@@ -35,6 +37,7 @@ import {
   turnOutcome,
   turnTimes,
   workFolds,
+  workSectionWords,
   type TranscriptProjection,
   type Turn,
   type TurnOutcome,
@@ -54,7 +57,18 @@ import { isActive, messageTime } from '../format.ts'
 import { usePreferences } from '../preferences.ts'
 import { FileSession } from './FileChip.tsx'
 import { FileReferences } from './FileReferences.tsx'
-import { AuthorLine, MessageRow, SpeakerLine, ThinkingRow, TurnEditLocked, type LiveReasoning, type Speaker } from './MessageRow.tsx'
+import {
+  AuthorLine,
+  MessageRow,
+  SpeakerLine,
+  ThinkingRow,
+  ThinkingBody,
+  settledThoughtWords,
+  TurnEditLocked,
+  type LiveReasoning,
+  type Speaker,
+} from './MessageRow.tsx'
+import { MESSAGE_COPY } from './messageRow.copy.ts'
 import { ToolCard } from './ToolCard.tsx'
 import { GeneratedImage } from './GeneratedImage.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
@@ -65,15 +79,14 @@ import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { Button, Collapse, ICON_STROKE, StatusWord, useLivePrevious, ChevronRightGlyph, CloseGlyph, writeClipboard } from '@latch-code/ui'
+import { parseDuration, parseTime } from '../core/hostClock.ts'
 import { ThinkingLine } from './SessionStatus.tsx'
-import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
+import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
     forkBegin: '从「',
     forkEnd: (turn: number) => `」第 ${formatNumber(turn)} 轮分叉`,
-    steps: (count: number) => `工作过程 · ${formatNumber(count)} 步`,
-    trace: '工作过程',
     retry: '重试',
     cleared: '清空了上下文',
     cancel: '取消',
@@ -85,8 +98,6 @@ const COPY = defineCopy(
   {
     forkBegin: 'Forked from “',
     forkEnd: (turn: number) => `”, turn ${formatNumber(turn)}`,
-    steps: (count: number) => `Work trace · ${plural(count, { one: '{n} step', other: '{n} steps' })}`,
-    trace: 'Work trace',
     retry: 'Retry',
     cleared: 'Context cleared',
     cancel: 'Cancel',
@@ -177,22 +188,38 @@ const workItemKey = (item: WorkItem): string =>
       ? `steps:${workItemKey(item.items[0]!)}`
       : `${item.kind}:${item.message.id}`
 
-/** The work a reader keeps folded: one row that says how many steps it holds and opens to them. */
-function StepsRow({ items, count, context }: { items: WorkItem[]; count: number; context: RowContext }) {
+/** One disclosure at the section’s original position, from its first activity through the settled reply. */
+function StepsRow({ items, context }: { items: Extract<WorkItem, { kind: 'steps' }>['items']; context: RowContext }) {
+  const locale = useLocale()
+  const last = items.at(-1)
+  const thinking = last?.kind === 'thinking' && last.message.id === context.streamingId && !last.message.text
+  const thought = items.length === 1 && last?.kind === 'thinking' ? last.message : undefined
+  const liveThought = thought !== undefined && thought.id === context.streamingId
+  const duration = parseDuration(liveThought ? context.liveReasoning?.ms : thought?.reasoningMs)
+  const reasoningStreaming =
+    thinking || (liveThought && parseTime(context.liveReasoning?.startedAt) !== undefined && context.liveReasoning?.ms === undefined)
+  const words =
+    useMemo(() => workSectionWords(items, context.streamingId), [items, context.streamingId, locale])
+    ?? (thinking ? (context.person ? THOUGHT_WORDS.live : MESSAGE_COPY.thinking) : settledThoughtWords(duration, context.person))
+  const text = thought?.reasoning
+  const sections = useMemo(() => (text ? reasoningSections(text, reasoningStreaming) : undefined), [text, reasoningStreaming])
   const [open, setOpen] = useState(false)
   return (
-    <div className="reads-row steps-row" data-open={open ? '' : undefined}>
+    <div
+      className={`reads-row steps-row${thought ? ' thinking' : ''}${thought && thinking && !context.frozen ? ' is-live' : ''}`}
+      data-open={open ? '' : undefined}>
       <button
         type="button"
-        className="process-row"
+        className={thought ? 'process-row thinking-toggle' : 'process-row'}
         aria-expanded={open}
         onClick={() => {
           setOpen(!open)
         }}>
-        <KindGlyph kind="steps" />
+        <KindGlyph kind={thought ? 'think' : 'steps'} />
         <span className="process-label">
-          {/* Only tool steps are counted; a fold that holds nothing but thoughts says no number. */}
-          <span className="process-object">{count > 0 ? COPY.steps(count) : COPY.trace}</span>
+          <span className="process-object">
+            <VisibleText text={words} />
+          </span>
         </span>
         <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
       </button>
@@ -201,11 +228,20 @@ function StepsRow({ items, count, context }: { items: WorkItem[]; count: number;
         onReveal={() => {
           setOpen(true)
         }}>
-        <div className="reads-rows">
-          {items.map(item => (
-            <WorkRow key={workItemKey(item)} item={item} context={context} />
-          ))}
-        </div>
+        {sections ? (
+          <ThinkingBody
+            sections={sections}
+            open={open}
+            streaming={reasoningStreaming}
+            observe={context.observeStream === true && !context.frozen}
+          />
+        ) : (
+          <div className="reads-rows">
+            {items.map(item => (
+              <WorkRow key={workItemKey(item)} item={item} context={context} visible={open} />
+            ))}
+          </div>
+        )}
       </Collapse>
     </div>
   )
@@ -224,12 +260,22 @@ function gathered(items: WorkItem[]): Array<WorkItem | { kind: 'team'; messages:
   return rows.map(row => (row.kind === 'team' && row.messages.length === 1 ? { kind: 'tool' as const, message: row.messages[0]! } : row))
 }
 
-function WorkRow({ item, context, onRetry }: { item: WorkItem; context: RowContext; onRetry?: (() => void) | undefined }) {
-  if (item.kind === 'steps') return <StepsRow items={item.items} count={item.count} context={context} />
+function WorkRow({
+  item,
+  context,
+  onRetry,
+  visible = true,
+}: {
+  item: WorkItem
+  context: RowContext
+  onRetry?: (() => void) | undefined
+  visible?: boolean
+}) {
+  if (item.kind === 'steps') return <StepsRow items={item.items} context={context} />
   if (item.kind === 'reads') return <ReadsRow messages={item.messages} context={context} />
   if (item.kind === 'tool' && item.message.subagent) return <SubagentRow message={item.message} frozen={context.frozen} />
   if (item.kind === 'tool') return <ToolRow message={item.message} context={context} onRetry={onRetry} />
-  const streaming = item.message.id === context.streamingId
+  const streaming = visible && item.message.id === context.streamingId
   return (
     <ThinkingRow
       text={item.message.reasoning ?? ''}
@@ -511,10 +557,11 @@ const TurnView = memo(function TurnView({
       ),
     [blocks],
   )
-  const folds = !trailingLive && workFolds(turn, outcome)
-  const hasWork = blocks.some(block => block.kind === 'work' && block.items.some(item => item.kind !== 'thinking'))
+  // Only the full trace retains its turn-wide control. Other levels have independent sections and exposed exceptions.
+  const turnFold =
+    level === 'all' && !trailingLive && blocks.some(block => block.kind === 'work' && block.items.some(item => item.kind !== 'thinking'))
   // The rows stay in one tree from the first to the last, so the fold is seen to happen when the turn settles.
-  const workOpen = trailingLive || (foldChoice ?? !folds)
+  const workOpen = !turnFold || (foldChoice ?? !workFolds(turn, outcome))
   const end = turn.replies.at(-1) ?? turn.user
   const recorded = [...(turn.user ? [turn.user] : []), ...turn.replies].findLast(
     message => message.outputs !== undefined || message.outputsTruncated || message.outputsUnavailable,
@@ -595,7 +642,7 @@ const TurnView = memo(function TurnView({
               fallback={fallback}
             />
           )}
-          {!trailingLive && hasWork && (
+          {turnFold && (
             <button
               type="button"
               className="work-fold"
@@ -747,7 +794,7 @@ const TurnView = memo(function TurnView({
             outcome={outcome}
             pinned={tapped || (latest && rowContext.coarse)}
             context={reportedContext}
-            worked={hasWork}
+            worked={turnFold}
             person={speaker !== undefined}
             {...(onRetry ? { onRetry } : {})}
             actions={
@@ -1009,7 +1056,7 @@ export function Transcript(props: TranscriptProps) {
         if (message.subagent) collectRowIds(message.subagent.steps)
       }
     }
-    collectRowIds(turn.replies)
+    if (approvals.length || detail.questions?.length) collectRowIds(turn.replies)
     const ownApprovals = approvals.length
       ? approvals.filter(
           approval => rowIds.has(toolRowId(approval) ?? '') || (approval.subagentId ? rowIds.has(approval.subagentId) : false),

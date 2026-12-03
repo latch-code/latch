@@ -22,6 +22,7 @@ import { diffCounts, previousState } from './diff.ts'
 import { toolKind } from './icons.tsx'
 import { thinkingWord } from './composer/modelReasoning.ts'
 import { currentLocale, defineCopy, listText, plural } from './core/i18n.ts'
+import { bypassesComputer } from './conversation/computerBypass.ts'
 import { shownToolTitle } from './conversation/toolTitles.ts'
 
 const COPY = defineCopy(
@@ -63,6 +64,8 @@ const COPY = defineCopy(
     received: 'Mac 已收到',
     harnessStarted: 'Harness 已开始',
     changedFiles: (count: number) => `修改 ${count} 个文件`,
+    workSteps: (count: number) => `工作过程 · ${count} 步`,
+    workingOn: (activity: string) => `进行中 · ${activity}`,
     commands: (count: number) => `运行 ${count} 条命令`,
     otherTools: (count: number) => `调用 ${count} 次其他工具`,
     executed: (count: number, details: string) => `上一次已经执行了 ${count} 个操作：${details}。`,
@@ -142,6 +145,8 @@ const COPY = defineCopy(
     received: 'Received by Mac',
     harnessStarted: 'Harness started',
     changedFiles: (count: number) => plural(count, { one: 'Changed {n} file', other: 'Changed {n} files' }),
+    workSteps: (count: number) => `Work trace · ${plural(count, { one: '{n} step', other: '{n} steps' })}`,
+    workingOn: (activity: string) => `In progress · ${activity}`,
     commands: (count: number) => plural(count, { one: 'Ran {n} command', other: 'Ran {n} commands' }),
     otherTools: (count: number) => plural(count, { one: 'Called {n} other tool', other: 'Called {n} other tools' }),
     executed: (count: number, details: string) =>
@@ -999,11 +1004,9 @@ export function reasoningSections(text: string, live = false): ReasoningSection[
  * A row of the work: a tool, a block's reasoning, a run of finished quiet steps (reads, listings, searches) as one row,
  * or, where the reader chose to keep the work folded, the steps between the rows that always show.
  */
-export type WorkItem =
-  | { kind: 'tool'; message: Message }
-  | { kind: 'thinking'; message: Message }
-  | { kind: 'reads'; messages: Message[] }
-  | { kind: 'steps'; items: WorkItem[]; count: number }
+type WorkStep = { kind: 'tool' | 'thinking'; message: Message }
+
+export type WorkItem = WorkStep | { kind: 'reads'; messages: Message[] } | { kind: 'steps'; items: WorkStep[] }
 
 /** How much of the work a reader keeps in view (设置 › 通用 › 工作过程). */
 export type WorkLevel = 'all' | 'failures' | 'folded'
@@ -1027,9 +1030,6 @@ const isQuestion = (message: Message) => message.toolName === 'ask_user'
  */
 export const isPictureRow = (message: Message) => message.role === 'tool' && message.tool?.imageGeneration === true
 
-const itemKey = (item: WorkItem): string =>
-  item.kind === 'reads' ? item.messages[0]!.id : item.kind === 'steps' ? itemKey(item.items[0]!) : item.message.id
-
 /**
  * A row that shows whatever the reader chose to hide: a call that waits for them, one that failed, was refused,
  * cancelled or interrupted, one whose result is unknown or contradicts its approval, and a subagent that can still be
@@ -1045,25 +1045,41 @@ export function alwaysShown(message: Message): boolean {
   return subagent.stoppable === true || subagent.status === 'failed' || subagent.status === 'unknown' || subagent.steps.some(alwaysShown)
 }
 
-/** The tool steps a row stands for; a thought is no step. */
-const itemSteps = (item: WorkItem): number =>
-  item.kind === 'reads' ? item.messages.length : item.kind === 'steps' ? item.count : item.kind === 'tool' ? 1 : 0
+/** A folded section names the current activity, then the steps it contains once they settle. */
+export function workSectionWords(items: readonly WorkStep[], streamingId?: string): string | undefined {
+  const tools = items.filter(item => item.kind === 'tool').map(item => item.message)
+  const running = tools.findLast(message => message.state === 'running')
+  if (running) return COPY.workingOn(firstLine(toolText(running)) ?? COPY.toolCall)
+  const last = items.at(-1)
+  if (!tools.length || (last?.kind === 'thinking' && last.message.id === streamingId && !last.message.text)) return undefined
+  const kinds = tools.map(rowKind)
+  if (kinds.every(kind => kind === 'read' || kind === 'search')) return quietGroupWords(tools)
+  if (kinds.every(kind => kind === 'execute')) return COPY.commands(tools.length)
+  return COPY.workSteps(tools.length)
+}
 
-/** The rows a level leaves: every one, only those that always show, or those with the rest folded between them. */
-function atLevel(items: WorkItem[], level: WorkLevel): WorkItem[] {
-  if (level === 'all') return items
+/** Subagents have their own inspectable group. Attachments and attention labels stay beside the prose. */
+function separateWorkRow(message: Message): boolean {
+  if (message.subagent || message.attachments?.length || message.state === 'queued') return true
+  if (message.tool?.judged?.outcome === 'denied') return true
+  if (toolKind(message) !== 'execute') return false
+  return bypassesComputer(approvalCommand(message.tool)?.command ?? toolLabel(message).object)
+}
+
+/** The rows a level leaves: all, only the exceptions, or individually expandable sections between the exceptions. */
+function atLevel(items: WorkStep[], level: WorkLevel): WorkItem[] {
+  if (level === 'all') return joinQuiet(items)
   const out: WorkItem[] = []
-  let rest: WorkItem[] = []
+  let rest: WorkStep[] = []
   const flush = () => {
-    if (level === 'folded' && rest.length > 0)
-      out.push({ kind: 'steps', items: rest, count: rest.reduce((sum, item) => sum + itemSteps(item), 0) })
+    if (rest.length) out.push({ kind: 'steps', items: rest })
     rest = []
   }
   for (const item of items) {
-    if (item.kind === 'tool' && alwaysShown(item.message)) {
+    if (item.kind === 'tool' && (alwaysShown(item.message) || (level === 'folded' && separateWorkRow(item.message)))) {
       flush()
       out.push(item)
-    } else rest.push(item)
+    } else if (level === 'folded') rest.push(item)
   }
   flush()
   return out
@@ -1255,11 +1271,11 @@ export function subagentDuration(
  */
 export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string): TurnBlock[] {
   const blocks: TurnBlock[] = []
-  let work: WorkItem[] = []
+  let work: WorkStep[] = []
   const flush = () => {
     if (work.length === 0) return
-    const items = atLevel(joinQuiet(work), level)
-    if (items.length > 0) blocks.push({ kind: 'work', key: `work:${itemKey(work[0]!)}`, items })
+    const items = atLevel(work, level)
+    if (items.length > 0) blocks.push({ kind: 'work', key: `work:${work[0]!.message.id}`, items })
     work = []
   }
   for (const message of turn.replies) {
