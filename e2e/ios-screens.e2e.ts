@@ -156,6 +156,15 @@ const SCENES = [
   'agent-delegated',
   'agent-delegated-chat',
   'agent-delegated-open',
+  'agent-project',
+  'agent-project-selected',
+  'agent-project-empty',
+  'agent-project-sources',
+  'agent-project-open',
+  'agent-project-return',
+  'agent-project-ask',
+  'agent-project-page',
+  'agent-project-marked',
   'agent-consent',
   'agent-auto-team',
   'agent-create',
@@ -521,6 +530,34 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   const label = '不再询问'
                   const positions = JSON.parse((await run(textReader, [candidate, '--vertical', label])).stdout) as Record<string, number[]>
                   expect(positions[label], 'The current chat shows the Host-reported level once').toHaveLength(1)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene.startsWith('agent-project')) {
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const words: Record<string, string[]> = {
+                    'agent-project': ['项目会话', '通用', '每日简报'],
+                    'agent-project-empty': ['项目会话', '空项目', '没有可见'],
+                    'agent-project-selected': ['项目会话', '发布前', '弱网重连', '版本变更'],
+                    'agent-project-sources': ['发布前的核对', '项目会话来源', '等你批准', '部分会话来源'],
+                    'agent-project-open': ['发布前', '需要你允许', 'ReleaseChecklist'],
+                    'agent-project-return': ['项目会话', '发布前', '弱网重连'],
+                    'agent-project-ask': ['通用', '原有草稿', '回顾项目'],
+                    'agent-project-page': ['项目会话', '回归会话 50', '上一页', '下一页'],
+                    'agent-project-marked': ['上次标记后', '标记已查看', '发布前', '弱网重连'],
+                  }
+                  const visible = words[scene] ?? []
+                  const hidden = ['不应出现在项目列表', '检查官网页脚', '未经核实的标题']
+                  if (scene === 'agent-project-marked') hidden.push('版本变更', '旧版附件')
+                  const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const word of visible) expect(positions[word], word).not.toHaveLength(0)
+                  for (const word of hidden) expect(positions[word], word).toHaveLength(0)
                 },
                 { timeout: 20_000, interval: 500 },
               )

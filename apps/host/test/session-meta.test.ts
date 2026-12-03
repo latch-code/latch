@@ -55,6 +55,19 @@ async function stored(directory: string): Promise<{ version: number; sessions: A
   return JSON.parse(await readFile(join(directory, SESSION_META_FILE), 'utf8'))
 }
 
+it('only ordinary known sessions can make a project listing incomplete', async () => {
+  const store = await SessionMetaStore.open(await dataDir())
+  await store.update('ordinary', () => ({ workspaceId: 'latch' }))
+  await store.update('other', () => ({ workspaceId: 'another' }))
+  await store.update('automated', () => ({ workspaceId: 'latch', automationId: 'task' }))
+  await store.update('private', () => ({ workspaceId: 'latch', agentPrivate: true }))
+  await store.update('unpersisted-private', () => ({ workspaceId: 'latch' }))
+  const isPrivate = (id: string) => id === 'unpersisted-private'
+  expect(store.hasUnlistedCodeSession('latch', new Set(), isPrivate)).toBe(true)
+  expect(store.hasUnlistedCodeSession('latch', new Set(['ordinary']), isPrivate)).toBe(false)
+  expect(store.hasUnlistedCodeSession('default', new Set(), isPrivate)).toBe(false)
+})
+
 describe('session store receipts', () => {
   it('keeps receipts with their session across a reopen, and removes them with the session', async () => {
     const directory = await dataDir()

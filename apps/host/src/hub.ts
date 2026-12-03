@@ -689,15 +689,36 @@ export class HarnessHub implements Bridge {
 
   /**
    * Every session, and whether the list is whole: every mounted harness listed, and none failed to mount or is still
-   * starting. Only a whole list can prove that no session holds something.
+   * starting. A project read presents only its members and the initiating chat, without scheduling branch reads.
    */
-  async listTasksProven(): Promise<{ tasks: TaskSummary[]; complete: boolean; listed: ReadonlySet<string> }> {
-    const members = this.members()
-    const discovered = await this.discover()
+  async listTasksProven(scope?: {
+    projectId?: string
+    sourceSessionId: string
+  }): Promise<{ tasks: TaskSummary[]; complete: boolean; listed: ReadonlySet<string> }> {
+    const members = this.members().filter(
+      member => !scope || scope.projectId !== undefined || this.ownerOf(scope.sourceSessionId) === member.driver.id,
+    )
+    const discovered = await this.discover(members)
     const tasks: TaskSummary[] = []
-    for (const [member, list] of discovered)
-      for (const task of list) if (this.routes.get(task.id) === member.driver.id) tasks.push(listed(this.present(member.driver.id, task)))
-    const complete = discovered.length === members.length && [...this.entries.values()].every(entry => !entry.failure && !entry.starting)
+    for (const [member, list] of discovered) {
+      if (scope && this.member(member.driver.id) !== member) continue
+      for (const task of list) {
+        if (
+          scope
+          && task.id !== scope.sourceSessionId
+          && (this.meta.get(task.id)?.workspaceId ?? task.workspaceId ?? 'default') !== scope.projectId
+        )
+          continue
+        if (this.routes.get(task.id) === member.driver.id) tasks.push(listed(this.present(member.driver.id, task, scope !== undefined)))
+      }
+    }
+    const complete =
+      discovered.length === members.length
+      && [...this.entries.values()].every(entry => !entry.failure && !entry.starting)
+      && (scope?.projectId === undefined
+        || (this.members().length === members.length
+          && members.every(member => this.member(member.driver.id) === member)
+          && !this.meta.hasUnlistedCodeSession(scope.projectId, new Set(tasks.map(task => task.id)), id => this.agentPrivate(id))))
     return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)) }
   }
 
@@ -1722,7 +1743,7 @@ export class HarnessHub implements Bridge {
     return live && typeof live.lastEventAt === 'string' ? { sessionId, live } : undefined
   }
 
-  private present(harnessId: string, summary: DriverTaskSummary): TaskSummary {
+  private present(harnessId: string, summary: DriverTaskSummary, skipBranchRead = false): TaskSummary {
     if (summary.personal) this.rememberPersonal(summary.id, summary.personal)
     if (summary.agent) this.rememberAgent(summary.id, summary.agent)
     if (summary.agentPrivate) this.briefSessions.add(summary.id)
@@ -1756,7 +1777,7 @@ export class HarnessHub implements Bridge {
     const meta = this.meta.get(summary.id)
     const personal = this.personalOf(summary.id)
     const agent = this.agentOf(summary.id)
-    const presented = this.branches.decorate({
+    const authorized: TaskSummary = {
       ...rest,
       // A run ID a cancel could not carry is left out, so the page sends a plain stop rather than one the Host refuses.
       ...(typeof runId === 'string' && RUN_ID.test(runId) ? { runId } : {}),
@@ -1806,7 +1827,8 @@ export class HarnessHub implements Bridge {
           }
         : {}),
       ...(meta?.firstStart ? { firstStart: true as const } : {}),
-    })
+    }
+    const presented = skipBranchRead ? authorized : this.branches.decorate(authorized)
     const itemId = this.options.itemOf?.(summary.id)
     if (itemId) presented.itemId = itemId
     const teamOf = this.options.teamOf?.(summary.id)

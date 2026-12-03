@@ -96,12 +96,14 @@ export const startCodeSessionInput = z.strictObject({
 interface PersonPrompt {
   scope?: Exclude<ReturnType<typeof consultationScope>, 'off'>
   codeDispatch?: boolean
+  deviceScopeEpoch?: string
   owner: string
   requestId: string
   caller: DeviceCaller
 }
 
 type BoundPrompt = PersonPrompt & {
+  projectRead?: true
   agentsGrant: symbol
   externalGrant: symbol
   codeGrant: symbol
@@ -174,6 +176,11 @@ export class ConsultationTurns {
   isPersonPrompt(owner: string, requestId: string): boolean {
     const person = this.input.getStore()
     return person?.owner === owner && person.requestId === requestId
+  }
+
+  allowProjectRead(owner: string, requestId: string): void {
+    const person = this.input.getStore()
+    if (person?.owner === owner && person.requestId === requestId) person.projectRead = true
   }
 
   offeredTo(sessionId: string, runId: string): string | undefined {

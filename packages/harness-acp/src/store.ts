@@ -411,7 +411,7 @@ const subagent: z.ZodType = z.lazy(() =>
 )
 const message = z.object({
   agentBrief: agentBrief.optional(),
-  origin: z.enum(['mcp-prompt', 'conversation-reference', 'agent-mention', 'personal-chat-history']).optional(),
+  origin: z.enum(['mcp-prompt', 'conversation-reference', 'agent-mention', 'personal-chat-history', 'project-session-lookup']).optional(),
   personalChatInput: z.enum(['direct', 'other']).optional(),
   fileRefs: z.array(z.custom<FileMention>(isFileMention)).max(32).optional(),
   outputs: z.array(z.custom<FileChange>(isFileChange)).max(1000).optional(),

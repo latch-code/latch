@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Store } from 'lucide-react'
 
@@ -23,6 +23,9 @@ import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
+import { viewportFor } from '../breakpoints.ts'
+
+const PROJECT_FOCUS = '[data-project-session-link], [data-project-work-focus]'
 
 /**
  * The left of 我的 Agent on wide windows: the sidebar's own top (the switch, 总览, 新建 Agent, 搜索, 定时任务), the roster
@@ -81,6 +84,19 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
   const creating = importing ? COPY.importAgent : COPY.newAgent
   const topics = id === undefined && route.topics === true
   const home = id === undefined && !topics
+  const page = useRef<HTMLElement>(null)
+  const projectFocus = useRef<HTMLElement | null>(null)
+  const previousPhone = useRef(phone)
+  useLayoutEffect(() => {
+    const moved = previousPhone.current !== phone
+    previousPhone.current = phone
+    if (!home) projectFocus.current = null
+    if (!moved || document.activeElement !== document.body || !projectFocus.current) return
+    const taskId = projectFocus.current.dataset.projectSessionLink
+    const row = taskId && page.current?.querySelector<HTMLElement>(`[data-project-session-link="${CSS.escape(taskId)}"]:enabled`)
+    const control = row || page.current?.querySelector<HTMLElement>('[data-project-work-focus]')
+    control?.focus()
+  }, [home, phone])
   const locked = !readsAgents(snapshot)
   const refreshShell = shell.refresh
   const writes = useAgentWrites(
@@ -106,11 +122,20 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
   const canCreate = shell.access.scopes.has('run') && !locked
   return (
     <section
+      ref={page}
       aria-label={COPY.myAgents}
       className="settings-page agents-page"
       data-entry="agents"
       data-view={home ? 'home' : topics ? 'topics' : chat ? 'chat' : 'new'}
       data-chat={chat ? '' : undefined}
+      onFocusCapture={event => {
+        projectFocus.current = event.target.closest<HTMLElement>(PROJECT_FOCUS)
+      }}
+      onBlurCapture={event => {
+        // The media query can blur the old row before React mounts its replacement in the other pane.
+        const moving = (viewportFor(window.innerWidth) === 'phone') !== phone
+        if (!moving || (event.relatedTarget && event.relatedTarget !== document.body)) projectFocus.current = null
+      }}
       onKeyDown={escape}>
       {!locked && id !== 'new' && writes.held && writes.state?.write.key === 'agent:new' && (
         <InlineNotice

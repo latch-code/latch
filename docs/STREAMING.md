@@ -97,6 +97,7 @@ Provider.stream             Standard Runtime             Host                   
 - 浏览器入口每帧的 SSE `id` 是 revision，浏览器不使用它。`TaskDetail.cursor` 是 Driver 的状态版本（Standard 中随持久提交增加），区分不了内存里的每个文本片段。
 - 每条连接记住 `lastSentRevision` 并丢弃更旧的待发事件，所以慢 Bridge 的旧一轮不会在新订阅之后倒序到达；同 revision 的不同事件照发。
 - `task-state` 与它的 `detail.sync` 带 `{ instanceId, revision, hostTime }`，快照也带 `hostTime`。`GET` 单个会话的 detail 不带 `hostTime`，所以两台设备同时读到的 detail 完全相同。
+- 完整会话快照还带 `tasksAsOf`，取 Host 开始读会话列表时的时间。项目阅读标记用这个时间，比较更新时间时含起点。读取期间发生的更新仍有机会在标记后看到。列表不全或离线时不能更新标记。
 - `host-state`、`app.data`、`app.updated` 不参与 revision 顺序，不带 SSE `id`。
 
 **`host-state`。** 形状为 `{ type, instanceId, state: 'stopping' | 'sleeping' | 'awake', reason?: 'restart' | 'update' | 'sleep' | 'shutdown', retryAfter?: 秒, at }`；`stopping` 与 `sleeping` 必带 `reason` 与 `retryAfter`。Host 关闭时先向每条仍被接受的流写出 `stopping` 再结束它们，最多等 0.5 秒让最后一帧发出；`awake` 之后另发一次 `refresh`。谁报告、各原因的默认 `retryAfter` 见 [ARCHITECTURE.md](./ARCHITECTURE.md#host-的生命周期)。
@@ -452,6 +453,8 @@ iOS 在团队关系到达前展示可读的会话摘要。点选缓存行时，�
 Harness 的进程级换档在空闲时结束旧进程并恢复同一外部会话，准备与恢复期间拒绝发送、追加与其他配置写入（[HARNESSES.md](./HARNESSES.md)）。
 
 ### 旁问的回复归属
+
+项目会话概览复用设备已获准读取的会话摘要；切项目、筛标题和查看项目计数都不逐条读取会话正文。聊天里的项目来源只根据已完成的项目查询工具结果解析 ID，显示和打开时重新按当前 Host 的项目、可见范围及会话归属核对。撤权或失去原聊天时撤下返回入口；断线时缓存状态不代表最新结果。
 
 Code 中的旁问只在发起设备和来源处展示。客户端按原请求 ID 核对结果，等待、答复与失败留在来源旁。同一选区的新问答排在已接受的问答之后。「继续问」是新提问，固定原收件人和来源，用户可显式引用并编辑上一条回答的一段文字。只有重试同一笔未确认提交时才复用原请求 ID。切换会话、Host 或读取权限会使迟到的读取失效。重新打开来源时从 Host 读回可见记录。
 

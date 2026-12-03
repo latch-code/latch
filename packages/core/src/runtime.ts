@@ -1765,8 +1765,8 @@ class HarnessRuntime implements Bridge {
     await this.change(sessionId, task => {
       task.outsideRead = true
       const message = turn ? task.messages.find(item => item.id === turn && item.role === 'user') : undefined
-      // Keep the MCP label and retain other sources when a search reads earlier messages in this same chat.
-      if (message && message.origin !== 'mcp-prompt' && (origin !== 'personal-chat-history' || !message.origin)) message.origin = origin
+      const lookup = origin === 'personal-chat-history' || origin === 'project-session-lookup'
+      if (message && message.origin !== 'mcp-prompt' && (!lookup || !message.origin)) message.origin = origin
     })
   }
 

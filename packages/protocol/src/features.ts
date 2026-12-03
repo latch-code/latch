@@ -96,6 +96,8 @@ export interface HostFeatures {
   agentWorkComputer?: true
   /** The Host owns the stable interactive conversation for each Personal Agent. */
   singleAgentChat?: true
+  /** A direct personal Agent turn can look up Code project session summaries. */
+  projectSessionLookup?: true
   automations?: true
   /** `/handoffs` exists: hand chosen material to a code session and take its result back. */
   handoffs?: true

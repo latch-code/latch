@@ -203,6 +203,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'git.unstage': { sessionId: 'short', requestHash: 'short', files: 'show', lines: 'show' },
   'task.conversation-reference.created': { source: 'short', target: 'short' },
   'agent.chat.history-searched': { sessionId: 'short' },
+  'agent.chat.project-sessions-read': { sessionId: 'short', projectId: 'short' },
   'task.conversation-reference.read': { source: 'short', target: 'short' },
   'handoff.created': {
     handoffId: 'short',

@@ -1352,6 +1352,20 @@ public actor NativeWorkspace {
         guard revocation == nil, value.seen.count <= PhoneSeen.limit else { throw NativeFailure.invalidRecord }
         try await vault.storeMetadata(JSONEncoder().encode(value), name: "review-seen")
     }
+    public func projectMarks() async throws -> PhoneProjectMarks {
+        guard revocation == nil else { throw NativeFailure.revoked }
+        return try await vault.projectMarks()
+    }
+
+    public func markProjectViewed(_ project: String, at timestamp: String, transport: NativeTransportEpoch) async throws -> PhoneProjectMarks {
+        let access = accessEpoch
+        let lease = await verification.currentLease()
+        guard revocation == nil, accessEpoch == access, let lease, transport.valid,
+              installedTransport === transport, metadata["device"]["id"].string == device.deviceId,
+              PhoneProjectActivity.markTimestamp(metadata, project: project) == timestamp else { throw NativeFailure.contextChanged }
+        return try await vault.markProjectViewed(project, at: timestamp, transport: transport, lease: lease)
+    }
+
     public func pendingWrites(sideSession: String? = nil) async throws -> [NativePendingWrite] {
         let current = epoch, access = accessEpoch
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }

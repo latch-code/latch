@@ -382,6 +382,8 @@ import UIKit
             model.tab = .code; query = "relay"
             model.contentSearch = PhoneContentSearch(query: "relay", hits: PhoneSearch.results(json(hitsText)).hits, truncated: false)
         case "agents", "agents-locked", "agent-create": model.tab = .agents
+        case let name where name.hasPrefix("agent-project"):
+            stageProjectActivity(model, name: name)
         case "agent-delegated", "agent-delegated-chat", "agent-delegated-open":
             stageDelegatedTask(model, name: name)
         case "agents-loading":
@@ -648,6 +650,123 @@ import UIKit
                 ])
             }
         }
+    }
+
+    private static let projectSession = "ses_project_waiting"
+    private static var projectSessionDetail: NativeJSON {
+        let waiting = json(approvalText)
+        return patched(waiting) { detail in
+            detail["summary"] = json(#"{"id":"ses_project_waiting","title":"核对发布前的改动","workspaceId":"latch","harnessId":"standard","status":"waiting-approval","pendingQuestions":0,"board":{"group":"attention","reason":"approval"},"updatedAt":"{{-90}}"}"#)
+            detail["messages"] = json(#"[{"id":"release-request","role":"user","text":"核对发布并更新测试清单。"}]"#)
+            detail["approvals"] = .array(waiting["approvals"].array.map { approval in
+                patched(approval) {
+                    $0["sessionId"] = .string(projectSession)
+                    $0["tool"] = json(#"{"kind":"edit","locations":["ReleaseChecklist.md"]}"#)
+                }
+            })
+        }
+    }
+
+    private static func stageProjectActivity(_ model: PhoneModel, name: String) {
+        model.tab = .agents
+        model.snapshot = patched(model.snapshot) { snapshot in
+            snapshot["catalog"] = patched(snapshot["catalog"] ?? .null) { catalog in
+                catalog["features"] = patched(catalog["features"] ?? .null) { $0["projectSessionLookup"] = .bool(true) }
+                catalog["workspaces"] = .array((catalog["workspaces"]?.array ?? []) + [json(#"{"id":"empty","name":"空项目"}"#)])
+            }
+            snapshot["tasksComplete"] = .bool(true)
+            snapshot["tasksAsOf"] = .string(stamp.string(from: Date()))
+            snapshot["tasks"] = .array([
+                json(#"{"id":"ses_project_archive","title":"清理旧版附件","harnessId":"standard","workspaceId":"latch","archived":true,"updatedAt":"{{-90000}}","status":"idle"}"#),
+                json(#"{"id":"ses_project_running","title":"检查弱网重连","harnessId":"standard","workspaceId":"latch","board":{"group":"running"},"status":"running","updatedAt":"{{-600}}"}"#),
+                json(#"{"id":"ses_project_delivery","title":"整理版本变更","harnessId":"standard","workspaceId":"latch","board":{"group":"deliver"},"status":"idle","updatedAt":"{{-1200}}"}"#),
+                projectSessionDetail["summary"],
+                json(#"{"id":"ses_project_done","title":"补齐会话回执测试","harnessId":"standard","workspaceId":"latch","board":{"group":"done"},"status":"idle","updatedAt":"{{-2300}}"}"#),
+                json(#"{"id":"ses_project_hidden","title":"不应出现在项目列表","harnessId":"standard","workspaceId":"latch","status":"idle","agentPrivate":true}"#),
+                json(#"{"id":"ses_unrelated_site","title":"检查官网页脚","harnessId":"standard","workspaceId":"site","status":"idle","updatedAt":"{{-10}}"}"#)
+            ] + (snapshot["tasks"]?.array ?? []).filter { PhoneSpaces.of($0) == .agents })
+        }
+        chat(model, owner: PhoneAgents.generalId, session: nil)
+        if name == "agent-project-page" {
+            model.snapshot = patched(model.snapshot) { snapshot in
+                snapshot["tasks"] = .array((1...52).map { number in
+                    .object(["id": .string("project-example-\(number)"), "title": .string("回归会话 \(number)"),
+                        "workspaceId": .string("latch"), "status": .string("idle"),
+                        "updatedAt": .string(stamp.string(from: Date().addingTimeInterval(Double(-number * 60))))])
+                })
+            }
+        }
+        if name == "agent-project-marked" {
+            model.snapshot = patched(model.snapshot) {
+                $0["tasksComplete"] = .bool(true)
+                $0["tasksAsOf"] = .string(stamp.string(from: Date().addingTimeInterval(-900)))
+            }
+            let selection = AgentProjectSelection(project: "latch", host: model.generation, epoch: model.privateSnapshot.epoch)
+            model.agentProjectSelection = selection
+            Task {
+                if await model.markProjectViewed(selection) {
+                    var marked = selection
+                    marked.filter = .marked
+                    model.agentProjectSelection = marked
+                }
+            }
+        }
+        if ["agent-project-selected", "agent-project-empty", "agent-project-open", "agent-project-return", "agent-project-ask", "agent-project-page"].contains(name) {
+            let selection = AgentProjectSelection(project: name == "agent-project-empty" ? "empty" : "latch",
+                filter: name == "agent-project-ask" ? .day : .all, page: name == "agent-project-page" ? 4 : 0,
+                host: model.generation, epoch: model.privateSnapshot.epoch)
+            model.agentProjectSelection = selection
+            if name == "agent-project-ask" {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    model.heldDrafts.set("原有草稿", for: PhoneModel.topicTray(PhoneAgents.generalId), opening: model.heldDrafts.opening, permitted: true)
+                    model.draftProjectQuestion(selection)
+                }
+            } else if name == "agent-project-open" || name == "agent-project-return" {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    let reference = PhoneProjectActivity.Reference(project: "latch", session: projectSession)
+                    await model.openProjectSession(reference, from: selection)
+                    if name == "agent-project-return", let route = model.agentProjectReturn {
+                        try? await Task.sleep(for: .milliseconds(1200))
+                        model.returnToProjectActivity(route)
+                    }
+                }
+            }
+        }
+        if name == "agent-project-sources" {
+            let id = "ses_project_ask"
+            let detail = projectActivityChat
+            chat(model, owner: PhoneAgents.generalId, session: id)
+            model.snapshot = patched(model.snapshot) { snapshot in
+                snapshot["tasks"] = .array((snapshot["tasks"]?.array ?? []) + [detail["summary"]])
+            }
+            model.agentPath = [PhoneAgents.generalId]
+            model.sessionId = id
+            model.detail = detail
+        }
+    }
+
+    private static var projectActivityChat: NativeJSON {
+        let output = #"{"source":"Host Code project sessions: summary data","status":"ok","partial":true,"project":{"id":"latch","name":"latch"},"sessions":[{"sessionId":"ses_project_waiting","title":"未经核实的标题"},{"sessionId":"ses_unrelated_site"}]}"#
+        let detail = json(#"""
+        {"summary":{"id":"ses_project_ask","title":"项目近况","harnessId":"standard","mode":"agent","status":"idle","generalChat":true,"agentPrivate":true},"approvals":[],
+         "messages":[{"id":"project-request","role":"user","text":"告诉我 latch 过去 24 小时有哪些进展。"},
+         {"id":"project-reply","role":"assistant","text":"发布前的核对正在等你批准。弱网重连已经在检查。"}]}
+        """#)
+        return patched(detail) {
+            var messages = ($0["messages"] ?? .null).array
+            messages.insert(.object([
+                "id": .string("project-tool"), "role": .string("tool"), "toolName": .string("list_project_sessions"),
+                "state": .string("completed"), "tool": .object(["toolTitle": .string("查看项目会话"), "output": .string(output)])
+            ]), at: 1)
+            $0["messages"] = .array(messages)
+        }
+    }
+
+    static func openProjectExample(_ session: String, model: PhoneModel) {
+        if session == projectSession { model.detail = projectSessionDetail }
+        else if session == "ses_project_ask" { model.detail = projectActivityChat }
     }
 
     private static let delegatedSession = "ses_agent_delegated"
@@ -1137,6 +1256,8 @@ import UIKit
                         case "inbox-attention", "inbox-attention-large": ScreensStage.openInboxAttention(session, model: model)
                         case "question-reminder": ScreensStage.openWorkSession(session, model: model)
                         case "session-team": ScreensStage.openTeamExample(session, model: model)
+                        case let name where name.hasPrefix("agent-project"):
+                            ScreensStage.openProjectExample(session, model: model)
                         case "agent-delegated", "agent-delegated-chat", "agent-delegated-open":
                             ScreensStage.openDelegatedExample(session, model: model)
                         default: break

@@ -26,6 +26,13 @@ import {
   startCodeSessionInput,
 } from './agent-consultations.ts'
 import { CHAT_HISTORY_TOOL, historyUnavailable, searchOwnChat } from './agent-chat-history.ts'
+import {
+  PROJECT_SESSIONS_TOOL,
+  parseProjectSessionLookup,
+  projectSessionLookupDenied,
+  selectProjectForSessionLookup,
+  summarizeProjectSessions,
+} from './project-session-lookup.ts'
 import { CustomAgents, harnessFixed, rememberRequest, type AgentActor, type FirstChatStart } from './custom-agents.ts'
 import { DataExports } from './data-export.ts'
 import { AgentFolders, HomeHelper, archiveLabel } from './agent-folders.ts'
@@ -2911,7 +2918,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       Buffer.byteLength(toolGatewayPath) <= MAX_SOCKET_PATH
         ? new ToolGatewayServer({
             socketPath: toolGatewayPath,
-            // Without the desktop browser provider, a personal chat may receive a lease confined to peer consultation, code dispatch and web tools.
+            // Without the desktop browser provider, a personal chat can still lease its own tools.
             admits: sessionId => {
               if (browserBroker.available()) return true
               return sessionOwner(sessionId) || hub?.startingAgentId()
@@ -2921,6 +2928,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                     LIST_CODE_PROJECTS,
                     START_CODE_SESSION,
                     CHAT_HISTORY_TOOL.name,
+                    PROJECT_SESSIONS_TOOL.name,
                     WEB_SEARCH_TOOL,
                     WEB_FETCH_TOOL,
                   ]
@@ -2932,7 +2940,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               const canSearch = Boolean(owner && webSearchGrant(owner))
               const searchReady = canSearch && webSearchStore.ready(policy.get().confirmedAddresses ?? [])
               return [
-                ...(!sessionId || owner ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS, CHAT_HISTORY_TOOL] : []),
+                ...(!sessionId || owner ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS, CHAT_HISTORY_TOOL, PROJECT_SESSIONS_TOOL] : []),
                 ...WEB_TOOLS.filter(tool => !sessionId || (canSearch && (tool.name !== WEB_SEARCH_TOOL || searchReady))),
                 REFERENCE_TOOL,
                 ...BROWSER_TOOL_DEFINITIONS,
@@ -2979,6 +2987,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   return {
                     isError: true,
                     content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法读取聊天记录。' }],
+                  }
+                }
+              }
+              if (input.tool === PROJECT_SESSIONS_TOOL.name) {
+                try {
+                  if (input.context.turn !== 'running' || !input.context.runId) throw projectSessionLookupDenied()
+                  const text = await readProjectSessions(input.sessionId, input.context.runId, input.args, input.signal)
+                  return { content: [{ type: 'text', text }] }
+                } catch (error) {
+                  return {
+                    isError: true,
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法查看代码项目会话。' }],
                   }
                 }
               }
@@ -5111,7 +5131,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const scope = owner && consultationGrant(owner)
       const codeDispatch = owner ? codeDispatchGrant(owner) : false
       return consultationTurns.prompt(
-        owner ? { owner, caller, requestId, ...(scope ? { scope } : {}), ...(codeDispatch ? { codeDispatch } : {}) } : undefined,
+        owner
+          ? {
+              owner,
+              caller,
+              requestId,
+              deviceScopeEpoch: devices.prFollowEpoch(caller.device.id),
+              ...(scope ? { scope } : {}),
+              ...(codeDispatch ? { codeDispatch } : {}),
+            }
+          : undefined,
         start,
       )
     }
@@ -9029,6 +9058,91 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return searchOwnChat(sessionId, detail.messages, person.requestId, args)
     }
 
+    function authorizeProjectSessionLookup(sessionId: string, runId: string) {
+      const person = consultationTurns.personForRun(sessionId, runId)
+      if (
+        !person?.projectRead
+        || person.deviceScopeEpoch !== devices.prFollowEpoch(person.caller.device.id)
+        || customAgents.hasPending()
+        || harnessHub.sessionRecord(sessionId)?.archived
+        || harnessHub.unattended(sessionId)
+        || harnessHub.pageOriginOf(sessionId)
+        || autoTeamTurns.has(sessionId)
+        || teamVerifications.has(sessionId)
+        || agentMentions.wasDispatched(person.owner, person.requestId)
+      )
+        throw projectSessionLookupDenied()
+      const harnessId = harnessHub.ownerOf(sessionId)
+      if (!harnessId || (harnessId !== STANDARD && harnessHub.trustOf(harnessId)?.kind !== 'acp')) throw projectSessionLookupDenied()
+      agentAccess(person.caller, true)
+      agentAccess(person.caller)
+      customAgents.assertWorksHere(person.owner)
+      const slot = customAgents.chats()[person.owner]
+      if (
+        !slot
+        || sessionOwner(sessionId) !== person.owner
+        || ((slot.state !== 'ready' || slot.sessionId !== sessionId)
+          && !(slot.state === 'starting' && customAgents.knowsChatStart(person.owner, person.caller.device.id, person.requestId)))
+      )
+        throw projectSessionLookupDenied()
+      return person
+    }
+
+    function canOfferProjectSessionLookup(sessionId: string, runId: string): boolean {
+      try {
+        return !!authorizeProjectSessionLookup(sessionId, runId)
+      } catch {
+        return false
+      }
+    }
+
+    async function readProjectSessions(sessionId: string, runId: string, args: unknown, signal: AbortSignal): Promise<string> {
+      const authorize = () => {
+        signal.throwIfAborted()
+        return authorizeProjectSessionLookup(sessionId, runId)
+      }
+      const person = authorize()
+      const query = parseProjectSessionLookup(args)
+      const resolveProject = () =>
+        selectProjectForSessionLookup([{ id: 'default', name: START_DIRECTORY }, ...config.settings().workspaces], query.project)
+      const selected = resolveProject()
+      await audited({
+        action: 'agent.chat.project-sessions-read',
+        actor: actorOf(person.caller),
+        target: sessionId,
+        detail: { sessionId, ...('project' in selected ? { projectId: selected.project.id } : {}) },
+      })
+      authorize()
+      await harnessHub.markOutsideContent(sessionId, 'project-session-lookup')
+      authorize()
+      const available = resolveProject()
+      if ('project' in available && ('result' in selected || selected.project.id !== available.project.id))
+        throw projectSessionLookupDenied()
+      const listing = await harnessHub.listTasksProven({
+        ...('project' in available ? { projectId: available.project.id } : {}),
+        sourceSessionId: sessionId,
+      })
+      authorize()
+      const source = listing.tasks.find(task => task.id === sessionId)
+      if (
+        source?.runId !== runId
+        || source.mode !== 'agent'
+        || source.status !== 'running'
+        || source.live?.activity === 'cancelling'
+        || source.permissionDrift
+        || source.archived
+        || source.forkOf
+        || source.imported
+      )
+        throw projectSessionLookupDenied()
+      const current = resolveProject()
+      if ('result' in current) return JSON.stringify(current.result)
+      if ('result' in available || current.project.id !== available.project.id) throw projectSessionLookupDenied()
+      return JSON.stringify(
+        summarizeProjectSessions({ project: current.project, query, tasks: listing.tasks, complete: wholeListing(listing) }),
+      )
+    }
+
     async function callPersonalAgent(sessionId: string, runId: string, tool: string, args: unknown, signal: AbortSignal): Promise<string> {
       const { caller, owner, requestId } = consultationTurns.forRun(sessionId, runId)
       const authorize = () => {
@@ -9375,6 +9489,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           kind: 'read',
           requiresApproval: false,
           execute: async (args, context) => ({ text: await readOwnChat(sessionId, runId, args, context.signal) }),
+        })
+      }
+      if (
+        runId
+        && unattended === false
+        && summary.mode === 'agent'
+        && canOfferProjectSessionLookup(sessionId, runId)
+        && toolOwner(PROJECT_SESSIONS_TOOL.name) === undefined
+      ) {
+        remote.push({
+          ...PROJECT_SESSIONS_TOOL,
+          kind: 'read',
+          requiresApproval: false,
+          execute: async (args, context) => ({ text: await readProjectSessions(sessionId, runId, args, context.signal) }),
         })
       }
       const owner = runId && consultationTurns.offeredTo(sessionId, runId)
@@ -11544,6 +11672,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           pluginExternalSources: true,
           ...(makeOwnFolders ? { pluginCreation: true as const } : {}),
           singleAgentChat: true,
+          projectSessionLookup: true,
           usage: true,
           modelUsage: true,
           providerUpdateTarget: true,
@@ -13737,6 +13866,27 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             )
           recheck(caller, 'run')
         }
+        const directPersonalInput =
+          input.customAgentId
+          && consultationTurns.isPersonPrompt(input.customAgentId, input.requestId)
+          && !outsideStart
+          && !fork
+          && !edited
+          && !seed
+          && !pageStart
+          && !mentionsConversationReference(input.prompt)
+        if (
+          directPersonalInput
+          && input.customAgentId
+          && mode === 'agent'
+          && !auto
+          && !teamMember
+          && !teamLeadWait
+          && !input.pluginCreation
+          && !attachments.length
+          && !startRefs.length
+        )
+          consultationTurns.allowProjectRead(input.customAgentId, input.requestId)
         const task: HubCreateInput = {
           prompt,
           ...(authorizeMention ? { authorizeMention } : {}),
@@ -13780,20 +13930,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(startRefs.length ? { fileRefs: startRefs } : {}),
           ...(attachments.length ? { attachments } : {}),
           requestId: input.requestId,
-          ...(input.customAgentId
-            ? {
-                personalChatInput:
-                  consultationTurns.isPersonPrompt(input.customAgentId, input.requestId)
-                  && !outsideStart
-                  && !fork
-                  && !edited
-                  && !seed
-                  && !pageStart
-                  && !mentionsConversationReference(input.prompt)
-                    ? ('direct' as const)
-                    : ('other' as const),
-              }
-            : {}),
+          ...(input.customAgentId ? { personalChatInput: directPersonalInput ? ('direct' as const) : ('other' as const) } : {}),
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
           ...(agentContext ? { agentContext } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
@@ -14409,6 +14546,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         authorizeDispatch()
         const historyOwner = sessionOwner(id)
         const carriesOutsideContent = outsideContent || mentionsConversationReference(input.prompt)
+        const directPersonalInput =
+          historyOwner
+          && consultationTurns.isPersonPrompt(historyOwner, input.requestId)
+          && !withoutPrivateContext
+          && !carriesOutsideContent
+          && !input.teamRequest
+          && !unattended
+        if (directPersonalInput && historyOwner && !auto && !attachments.length && !fileRefs.length)
+          consultationTurns.allowProjectRead(historyOwner, input.requestId)
         await withSimulatorPrompt(
           [caller.device.id, ...coauthors],
           mentionsConversationReference(input.prompt)
@@ -14433,18 +14579,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ...(attachments.length ? { attachments } : {}),
                   ...(input.freshContext ? { freshContext: true as const } : {}),
                   ...(input.teamRequest ? { teamRequest: true } : {}),
-                  ...(historyOwner
-                    ? {
-                        personalChatInput:
-                          consultationTurns.isPersonPrompt(historyOwner, input.requestId)
-                          && !withoutPrivateContext
-                          && !carriesOutsideContent
-                          && !input.teamRequest
-                          && !unattended
-                            ? ('direct' as const)
-                            : ('other' as const),
-                      }
-                    : {}),
+                  ...(historyOwner ? { personalChatInput: directPersonalInput ? ('direct' as const) : ('other' as const) } : {}),
                   ...(splitGuide || writers.guide ? { turnGuide: [splitGuide, writers.guide].filter(Boolean).join('\n\n') } : {}),
                   ...(auto
                     ? { teamPlanning: true as const, teamPlanningRequest: { deviceId: caller.device.id, bodyHash: turnBodyHash(input) } }
@@ -17081,6 +17216,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/snapshot' && method === 'GET') {
         requireScope(caller, 'view')
         const snapshotRevision = revision
+        const tasksAsOf = hostTime()
         const mayDefine = caller.device.scopes.includes('admin') && isLocalListener(caller.connection.listener)
         const defaultId = defaultHarnessId(mayDefine ? presetsToOffer() : [])
         const providerId = defaultProviderId()
@@ -17109,7 +17245,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           device: currentDevice(caller),
           host: await hostView(),
           tasks,
-          ...(whole ? { tasksComplete: true as const } : {}),
+          ...(whole ? { tasksComplete: true as const, tasksAsOf } : {}),
           approvals: nativeOpening
             ? []
             : await decorateAll(
@@ -17188,6 +17324,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (teamSummaries.length) snapshot.teams = teamSummaries
         if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, ...task }) => task)
         if (await reconcileNotifications(listing.tasks.map(questionSummary))) nativePush?.schedule()
+        recheck(caller, 'view')
+        const current = currentDevice(caller)
+        if (
+          scope !== current.dataScope
+          || caller.device.scopes.length !== current.scopes.length
+          || current.scopes.some(scope => !caller.device.scopes.includes(scope))
+        )
+          throw new AppError(403, 'device-scope-changed', '设备权限已变化，请重新读取。')
         snapshot.notifications = notificationHub.viewFor({ dataScope: scope, nativeWithoutWindow: !hasBodyWindow() })
         traffic.response('snapshot', json(res, snapshot))
         return

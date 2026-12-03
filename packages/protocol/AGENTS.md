@@ -23,6 +23,7 @@ isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变
 - 文件上下文区分 session 和带 Harness 的 workspace；目录 DTO 不含绝对路径，旧会话 `FileOpenTarget` 仍兼容。
 - `pluginCreation` 由 Host 投影；`source.kind` 区分创作包与页面。
 - 插件资产摘要含不可用原因，无私有路径。审阅绑修订与基版。`HostCatalog.workspacePages` 只报启用的内置页标识与版本。
-- 类型：插件页面 `apps.ts` 与 `app-bridge.ts` 不含凭据（[APP-PAGES](../../docs/APP-PAGES.md)）；`terminal.ts` 区分会话和项目，仅 `host.sock`；`git-delivery.ts` 定义交付与历史，`workbench.ts` 定义带时间的摘要。
+- 项目会话按 ID 归属，旧记录缺省为默认目录；`project-sessions.ts` 只传普通 Code 摘要。
+- 插件页面 DTO 无凭据（[APP-PAGES](../../docs/APP-PAGES.md)）；`terminal.ts` 区分会话和项目，仅 `host.sock`。
 
 要跑什么按 `pnpm check -- --plan`。消息与快照见 [docs/STREAMING.md](../../docs/STREAMING.md)，代码地图见 [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md)。

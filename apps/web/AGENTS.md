@@ -6,7 +6,7 @@
 | --- | --- |
 | `src/core/` | API、流同步、阅读位置、身份权限、确认、桌面桥 |
 | `src/shell/` | 壳层、路由、会话；概要分列团队成员和子 Agent |
-| `src/agents/` | 按 Host 记录开原聊天、运行、工作电脑与子任务审批 |
+| `src/agents/` | 原聊天、项目会话、委托与审批 |
 | `src/handoffs/` | 交接 |
 | `src/markdown/` | 流式 Markdown |
 | `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |
@@ -35,7 +35,7 @@ browser 禁 Node 全局与模块。Host、core、testkit 仅测试。
 - Mac 缺听写桥时提示重开桌面端。
 - 电脑菜单按来源识别当前电脑，经 `computers.switchTo` 切换。
 - 头像 URL 在最后一个使用者释放时回收。
-- Host 计量，窗口同口径。本会话引用整删不补全。仅消息用 `motionAllowed` 淡入。
+- Host 计量，窗口同口径。会话引用整删不补全。仅消息用 `motionAllowed` 淡入。项目会话导航查当前快照。
 - 删会话勾选才清临时产物，过期重选。
 - 设置留草稿、授权读回/准备原号；终端按需挂载保活，可删摘录。壳层原样重试未知写，自行组队限本条。ProfileLayer 跨断点只移容器、留同一实例（草稿、焦点、未知写），失去 `view`/`all` 即卸载。
 - [排队](../../docs/DESIGN.md#后续输入托盘)附件绑原上传，「引导」按本轮能力追加，未知写用原号。裸 @ 无预选。私聊回执定位原轮；旁问续问按原选区。粘贴替换选区。

@@ -74,6 +74,8 @@ export interface AppSnapshot {
    * scope and privacy filter) no longer exists. Absent: the list may be partial.
    */
   tasksComplete?: true
+  /** Host time captured before a complete tasks listing began, for conservative project reading marks. */
+  tasksAsOf?: string
   approvals: Approval[]
   demo: boolean
   hostName: string

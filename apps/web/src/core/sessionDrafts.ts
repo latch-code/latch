@@ -2,6 +2,7 @@ import { looksSecret } from '@latch-code/protocol'
 import { forgetSlashHistory } from './slashHistory.ts'
 import { forgetAgentCreations } from './agentCreation.ts'
 import { storageDeviceCurrent } from './deviceStorageScope.ts'
+import { forgetProjectReadingMarks } from './projectReadingMarks.ts'
 
 interface Draft {
   text: string
@@ -85,6 +86,7 @@ let forgotten = 0
 export function forgetStoredDrafts(origin: string, keep?: string): void {
   forgetSlashHistory(origin, keep)
   forgetAgentCreations(origin, keep)
+  forgetProjectReadingMarks(origin, keep)
   if (keep === undefined) forgotten++
   try {
     if (keep === undefined) localStorage.setItem(forgottenKey(origin), `${Date.now()}.${Math.random().toString(36).slice(2)}`)

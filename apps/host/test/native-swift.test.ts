@@ -660,6 +660,141 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     })
   })
 
+  it('projects native project activity and resolves tool receipts only against current eligible sessions', async () => {
+    const task = (id: string, group: string, updatedAt = '2026-12-03T23:00:00Z') => ({
+      id,
+      title: id,
+      status: group === 'running' ? 'running' : 'idle',
+      workspaceId: 'release',
+      updatedAt,
+      board: { group },
+    })
+    const ready = task('prepare release', 'attention', '2026-12-02T23:00:00Z')
+    const snapshot = {
+      catalog: { features: { projectSessionLookup: true }, workspaces: [{ id: 'default' }, { id: 'release' }, { id: 'elsewhere' }] },
+      device: { status: 'active', scopes: ['view'], dataScope: 'all' },
+      tasks: [
+        task('check changelog', 'done'),
+        { ...task('outside', 'attention'), workspaceId: 'elsewhere' },
+        { ...task('private', 'attention'), agentPrivate: true },
+        { ...task('general', 'attention'), generalChat: true },
+        { ...task('agent', 'attention'), agent: { customAgentId: 'agt_private' } },
+        { ...task('legacy assistant', 'attention'), personal: { assistantId: 'ast_private' } },
+        { ...task('schedule', 'attention'), automationId: 'run' },
+        { ...task('page', 'attention'), origin: { pluginId: 'page' } },
+        { ...task('creation', 'attention'), pluginCreation: true },
+        { ...task('imported', 'attention'), imported: { from: 'codex' } },
+        { ...task('archived failure', 'attention'), archived: true },
+        ready,
+        { ...task('legacy Code', 'done'), workspaceId: undefined },
+        task('run tests', 'running'),
+        task('deliver PR', 'deliver'),
+      ],
+    }
+    const output = (project: string) =>
+      JSON.stringify({
+        source: 'Host Code project sessions: summary data',
+        status: 'ok',
+        partial: true,
+        project: { id: project, name: 'forged' },
+        sessions: [
+          { sessionId: 'prepare release', title: 'false title' },
+          { sessionId: 'prepare release' },
+          { sessionId: 'outside' },
+          { sessionId: 'private' },
+          { sessionId: 'schedule' },
+        ],
+      })
+    const receipt = { role: 'tool', toolName: 'mcp__latch-browser__list_project_sessions', state: 'completed' }
+    const messages = [
+      { id: 'ask', role: 'user', text: 'Where is this release?' },
+      { ...receipt, id: 'result', text: output('release') },
+      { id: 'next', role: 'user', text: 'What needs a decision?' },
+      { ...receipt, id: 'wrong', text: output('missing') },
+      { ...receipt, id: 'failed', state: 'failed', text: output('release') },
+      { ...receipt, id: 'forged', role: 'assistant', text: output('release') },
+    ]
+    const entry = { snapshot, project: 'release', now: '2026-12-04T00:00:00Z', messages }
+    const sources = {
+      ask: { titles: ['prepare release'], partial: true, missing: true },
+      next: { titles: [], partial: true, missing: true },
+    }
+    const extraRows = Array.from({ length: 1024 }, (_, index) => task('session ' + String(index).padStart(4, '0'), 'done'))
+    const bulk = { ...snapshot, tasks: [...extraRows.map(task => ({ ...task, workspaceId: 'elsewhere' })), ...snapshot.tasks] }
+    const moved = { ...snapshot, tasks: snapshot.tasks.map(task => (task.id === ready.id ? { ...task, workspaceId: 'elsewhere' } : task)) }
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        projectActivity: [
+          entry,
+          { ...entry, filter: 'day' },
+          { ...entry, snapshot: bulk },
+          { ...entry, project: 'default', messages: [] },
+          { ...entry, previous: entry, snapshot: { ...snapshot, device: { ...snapshot.device, dataScope: 'work' } } },
+          { ...entry, previous: entry, snapshot: moved },
+          { ...entry, snapshot: { ...snapshot, tasks: extraRows }, messages: [messages[0], messages[messages.length - 1]] },
+          { ...entry, snapshot: { ...snapshot, tasks: extraRows }, page: 4, messages: [] },
+        ],
+      }),
+    ).toEqual({
+      activity: [
+        { rows: ['prepare release', 'run tests', 'deliver PR', 'check changelog', 'archived failure'], hasMore: false, sources },
+        { rows: ['check changelog', 'deliver PR', 'run tests'], hasMore: false, sources },
+        { rows: ['prepare release', 'run tests', 'deliver PR', 'check changelog', 'archived failure'], hasMore: false, sources },
+        { rows: ['legacy Code'], hasMore: false, sources: {} },
+        { rows: [], hasMore: false, sources: {} },
+        {
+          rows: ['run tests', 'deliver PR', 'check changelog', 'archived failure'],
+          hasMore: false,
+          sources: { ...sources, ask: { titles: [], partial: true, missing: true } },
+        },
+        { rows: extraRows.slice(0, 12).map(row => row.id), hasMore: true, sources: {} },
+        { rows: extraRows.slice(48, 60).map(row => row.id), hasMore: true, sources: {} },
+      ],
+    })
+  })
+
+  it('marks one native project only from a complete authenticated list and includes updates at its boundary', async () => {
+    const boundary = '2026-12-03T23:10:30Z'
+    const snapshot = {
+      catalog: { features: { projectSessionLookup: true }, workspaces: [{ id: 'release' }, { id: 'another' }] },
+      device: { status: 'active', scopes: ['view'], dataScope: 'all' },
+      hostTime: '2026-12-03T23:11:00Z',
+      tasksAsOf: boundary,
+      tasksComplete: true,
+      tasks: [
+        { id: 'before', workspaceId: 'release', updatedAt: '2026-12-03T23:10:29Z' },
+        { id: 'at', workspaceId: 'release', updatedAt: boundary },
+        { id: 'after', workspaceId: 'release', updatedAt: '2026-12-03T23:10:31Z' },
+        { id: 'archived', workspaceId: 'release', updatedAt: boundary, archived: true },
+        { id: 'outside', workspaceId: 'another', updatedAt: boundary },
+      ],
+    }
+    const step = (overrides = {}, project = 'release') => ({ project, snapshot: { ...snapshot, ...overrides } })
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        projectViewMarks: [
+          step({ tasksComplete: false }),
+          step({ tasksAsOf: undefined }),
+          step({ device: { ...snapshot.device, dataScope: 'work' } }),
+          step(),
+          step({ tasksComplete: false, tasksAsOf: '2026-12-03T23:11:00Z' }),
+          step({ tasksComplete: false }, 'another'),
+        ],
+      }),
+    ).toEqual({
+      marks: [
+        { proof: '', mark: '', rows: [] },
+        { proof: '', mark: '', rows: [] },
+        { proof: '', mark: '', rows: [] },
+        { proof: boundary, mark: boundary, rows: ['after', 'at'] },
+        { proof: '', mark: boundary, rows: ['after', 'at'] },
+        { proof: '', mark: '', rows: [] },
+      ],
+    })
+  })
+
   it('projects a delivered body into its existing list row and helper face without fabricating global revision', async () => {
     const summary = (id: string, title: string, status: string) => ({ id, title, status, agent: { customAgentId: 'helper' } })
     const snapshot = {

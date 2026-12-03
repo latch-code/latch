@@ -8,6 +8,7 @@ import { AppError, type HarnessDriver, type ModelProvider, type Bridge } from '@
 import { createRuntime } from '@latch-code/core'
 import { harnessPromptSource } from '@latch-code/harness-acp'
 import { HarnessHub, listSignature, type HarnessMount } from '../src/hub.ts'
+import { BranchReader } from '../src/branch-reader.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -87,6 +88,37 @@ function mount(bridge: Bridge, extra: Partial<HarnessMount> = {}): HarnessMount 
 function approval(id: string, sessionId: string): Approval {
   return { id, sessionId, toolName: 'write', reason: 'fixture', requestedAt: new Date().toISOString() }
 }
+
+it('reads one summary list per driver for a project and never reads target details or warms branches', async () => {
+  const source = external([
+    summary('source'),
+    { ...summary('member'), workspaceId: 'project', cwd: '/fixture/project' },
+    { ...summary('neighbor'), workspaceId: 'other', cwd: '/fixture/project' },
+  ])
+  const unavailable = external([])
+  const { hub: value } = await hub()
+  await value.attach(driver('source'), mount(source.bridge))
+  await value.attach(driver('unavailable'), mount(unavailable.bridge))
+  source.bridge.listTasks.mockClear()
+  unavailable.bridge.listTasks.mockClear()
+  unavailable.bridge.listTasks.mockRejectedValueOnce(new Error('fixture driver unavailable'))
+  const branch = vi.spyOn(BranchReader.prototype, 'decorate')
+  try {
+    const result = await value.listTasksProven({ projectId: 'project', sourceSessionId: 'source' })
+    expect(result.complete).toBe(false)
+    expect(result.tasks.map(task => task.id)).toEqual(['source', 'member'])
+    expect(source.bridge.listTasks).toHaveBeenCalledOnce()
+    expect(unavailable.bridge.listTasks).toHaveBeenCalledOnce()
+    expect(source.bridge.detail).not.toHaveBeenCalled()
+    expect(unavailable.bridge.detail).not.toHaveBeenCalled()
+    expect(branch).not.toHaveBeenCalled()
+    const chooser = await value.listTasksProven({ sourceSessionId: 'source' })
+    expect(chooser.tasks.map(task => task.id)).toEqual(['source'])
+    expect(unavailable.bridge.listTasks).toHaveBeenCalledOnce()
+  } finally {
+    branch.mockRestore()
+  }
+})
 
 describe('run silence', () => {
   const T0 = Date.parse('2026-10-31T06:00:00.000Z')

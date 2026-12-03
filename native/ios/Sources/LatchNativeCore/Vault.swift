@@ -122,6 +122,19 @@ public actor EncryptedVault {
     public func storeMetadata(_ data: Data, name: String) throws { try store(data, name: name, body: false) }
     public func metadata(name: String) throws -> Data? { try read(name: name, body: false) }
 
+    func projectMarks() throws -> PhoneProjectMarks {
+        try metadata(name: "project-session-marks").map(PhoneProjectMarks.decode) ?? PhoneProjectMarks()
+    }
+
+    func markProjectViewed(_ project: String, at timestamp: String, transport: NativeTransportEpoch, lease: BodyLease) throws -> PhoneProjectMarks {
+        let previous = try projectMarks()
+        guard let next = previous.marking(project, at: timestamp) else { throw NativeFailure.invalidRecord }
+        try lease.requireValid()
+        guard transport.valid else { throw NativeFailure.contextChanged }
+        if next != previous { try storeMetadata(JSONEncoder().encode(next), name: "project-session-marks") }
+        return next
+    }
+
     /** The actor can receive newer writes before older callers cross their await. Check and replace in one turn. */
     func storeSnapshot(_ write: NativeSnapshotWrite) throws {
         guard write.order >= snapshotOrder, write.order != storedSnapshotOrder else { return }

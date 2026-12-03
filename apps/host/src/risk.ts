@@ -1,5 +1,6 @@
 import { CONSULT_AGENT, LIST_AGENTS, LIST_CODE_PROJECTS, START_CODE_SESSION } from './agent-consultations.ts'
 import { CHAT_HISTORY_TOOL } from './agent-chat-history.ts'
+import { PROJECT_SESSIONS_TOOL_NAME } from '@latch-code/protocol'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './web-search.ts'
 import { posix, win32 } from 'node:path'
 import type { ApprovalRiskReason, RiskLevel } from '@latch-code/protocol'
@@ -116,7 +117,12 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
   // A read, like the file reads. Only the tool the Host offered this run: a plugin's tool of this name is not it,
   // with an owner or (its plugin switched off mid-run) without one.
   if (input.hostReference === true && input.pluginId === undefined && input.toolName === REFERENCE_READ_TOOL) return { risk: 'R0' }
-  if (input.hostOwnChat && input.pluginId === undefined && input.toolName === CHAT_HISTORY_TOOL.name) return { risk: 'R0' }
+  if (
+    input.hostOwnChat
+    && input.pluginId === undefined
+    && (input.toolName === CHAT_HISTORY_TOOL.name || input.toolName === PROJECT_SESSIONS_TOOL_NAME)
+  )
+    return { risk: 'R0' }
   if (input.hostConsultation && input.pluginId === undefined) {
     // Consultation and code dispatch are pre-authorized by this Agent's own switches on a human turn.
     if (

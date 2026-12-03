@@ -14,7 +14,7 @@ Cordis 插件注册表（`src/registry.ts`）、Standard 执行循环（`src/run
 - 新秘密格式补 `redactSecrets`。凭据格式供 `containsSecret` 检查，携带它的 Cookie、头、URL 参数与 userinfo 规则只用于日志。改 `canonicalJson` 前读根「共享安全编码」。
 - 引导在工具批次结算后随下一步交给模型，沿用原轮次和步数上限。
 - 附件历史只持久化引用；每轮经注入的 `readAttachment` 读取并核对字节，图片必须由所选模型明确声明 vision，绝不把 base64 写入快照。
-- 工具结果按最终请求计量，限量保存字节数、纳入状态和来源引用。引用不发给模型。
+- 工具结果按最终请求计量，限量保存字节数、纳入状态和来源引用。引用不发给模型。查项目标外部来源。
 - 文件产物只表示运行时间窗口中的观察；旧运行的晚到结算只更新原消息，不改新运行或会话排序。范围与预算见 ARCHITECTURE。
 - `propose_memory`、`propose_schedule` 与只读的 `recall_memory` 只给上下文带 `proposals` 且 Host 给了回调的运行，文字委托中全部关闭，普通只对话运行可用，不经分级；提议待人确认，自上次清空上下文以来有过 R2 调用、查到外部记忆或带 `unattended` 时标为外部（`tests/{propose,recall}-memory.test.ts`）。
 - `teamPlanning` 只读本轮输入和指引，只给 `propose_todos`，保留历史和外部标记。运行时填组大小和消息 ID，Host 授权。无人值守轮次须有 `teamReview` 与名单才给带队工具。

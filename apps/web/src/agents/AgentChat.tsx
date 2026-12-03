@@ -16,6 +16,8 @@ import { takeDelegateFocus } from './delegateFocus.ts'
 import { NewTopic } from './NewTopic.tsx'
 import { agentHarnesses, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
+import { ProjectQuestion } from './ProjectWork.tsx'
+import { projectQueryAvailable } from './projectWork.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { TopicFrame } from './TopicFrame.tsx'
 import { ResultStack } from './TopicResults.tsx'
@@ -127,15 +129,25 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   const mentions = shell.agentMentions.source === owner ? shell.agentMentions : undefined
   const hasMentions = !!(mentions?.rows.length || mentions?.readError)
   const opening = !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere
-  const fill = (text: string) => {
-    setDraft(previous => fillDraft(previous, text))
-    requestAnimationFrame(() => {
-      const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
-      if (!input) return
-      input.focus({ preventScroll: true })
-      input.setSelectionRange(input.value.length, input.value.length)
-    })
-  }
+  const fill = useCallback(
+    (text: string) => {
+      setDraft(previous => fillDraft(previous, text))
+      requestAnimationFrame(() => {
+        const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
+        if (!input) return
+        input.focus({ preventScroll: true })
+        input.setSelectionRange(input.value.length, input.value.length)
+      })
+    },
+    [setDraft],
+  )
+  const seed = shell.projectDraftSeed?.owner === owner ? shell.projectDraftSeed : undefined
+  useEffect(() => {
+    if (!seed || locked || missing || confirming) return
+    fill(seed.text)
+    shell.consumeProjectDraftSeed(owner)
+  }, [seed, locked, missing, confirming, fill, owner, shell.consumeProjectDraftSeed])
+  const queryProjects = projectQueryAvailable(snapshot, owner, undefined, agent) ? shell.projectWorkIndex?.projects : undefined
   return (
     <div className="agent-chat" data-profile={shell.profileShown && !phone ? '' : undefined}>
       <div className="agent-chat-main">
@@ -168,6 +180,14 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
         )}
         {!locked && !missing && !confirming && (
           <div className="agent-chat-composer">
+            {queryProjects && chat?.state === 'empty' && shell.access.scopes.has('run') && (
+              <ProjectQuestion
+                projects={queryProjects}
+                picked={shell.projectWorkSelection.projectId}
+                disabled={connection !== 'connected' || shell.delegation.sending || !!shell.delegation.pending}
+                onAsk={projectId => shell.askAgentAboutProject(owner, projectId)}
+              />
+            )}
             {agent?.workComputer && !pendingHere ? (
               <AgentWorkDestination owner={owner} target={agent.workComputer} />
             ) : (

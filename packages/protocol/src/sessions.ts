@@ -516,7 +516,7 @@ export interface ToolAction {
 }
 
 /** How outside content reached a user's turn (`Message.origin`). */
-export type MessageOrigin = 'mcp-prompt' | 'conversation-reference' | 'agent-mention' | 'personal-chat-history'
+export type MessageOrigin = 'mcp-prompt' | 'conversation-reference' | 'agent-mention' | 'personal-chat-history' | 'project-session-lookup'
 
 /** The Host's result envelope keeps personal-chat excerpts labeled as past material. */
 export const CHAT_HISTORY_RESULT_SOURCE = 'Current personal chat: historical material'
@@ -614,7 +614,8 @@ export interface Message {
    * User: outside content was allowed into this turn by a way the message itself does not show. `mcp-prompt`: the local
    * `latch-mcp` bridge was allowed to fetch an MCP prompt (来自 MCP 提示). `conversation-reference`: the Host was about
    * to hand over a referenced conversation's messages (读取了引用的会话). `personal-chat-history`: the Host searched
-   * earlier messages in this same chat. The context's proposals are marked external until it starts over.
+   * earlier messages in this same chat. `project-session-lookup`: the Host read saved Code session summaries. The
+   * context's proposals are marked external until it starts over.
    */
   origin?: MessageOrigin
   /** When this input entered the Host queue, before it was actually sent. */

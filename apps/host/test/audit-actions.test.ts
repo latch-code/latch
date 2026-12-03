@@ -352,6 +352,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'automation.ran': { trigger: 'schedule', attempt: hex },
   'task.conversation-reference.created': { source: sessionId, target: 'target' },
   'agent.chat.history-searched': { sessionId },
+  'agent.chat.project-sessions-read': { sessionId, projectId: 'default' },
   'task.conversation-reference.read': { source: sessionId, target: 'target' },
   'handoff.created': {
     handoffId: 'hof_1',

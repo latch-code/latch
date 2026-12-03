@@ -2277,3 +2277,194 @@ button.helper-card:focus-visible {
 .agent-exchange-status[data-tone='error'] {
   color: var(--red);
 }
+
+.project-work {
+  min-width: 0;
+  margin-block-end: var(--sp-16);
+  padding-block-end: var(--sp-16);
+  border-block-end: 1px solid var(--line);
+}
+.project-work-heading,
+.project-work-title,
+.project-work-toolbar,
+.project-work-time,
+.project-work-actions,
+.project-question-controls,
+.project-work-sources-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+}
+.project-work-heading,
+.project-work-toolbar {
+  justify-content: space-between;
+}
+.project-work-title {
+  flex-wrap: nowrap;
+  color: var(--ink-2);
+}
+.project-work-title h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 600;
+}
+.project-work-picker {
+  max-width: min(55%, 17rem);
+}
+.project-work-select {
+  max-width: 100%;
+  min-width: 0;
+  min-height: var(--touch);
+  padding-inline: var(--sp-8);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  color: var(--ink);
+  background: var(--canvas);
+  font: inherit;
+}
+.project-work-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.project-work-toolbar {
+  margin-block-start: var(--sp-12);
+  padding-block-end: var(--sp-4);
+  border-block-end: 1px solid var(--line);
+}
+.project-work-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+}
+.project-work-filters .ui-button[aria-pressed='true'] {
+  background: var(--hover);
+  color: var(--ink);
+  font-weight: 600;
+}
+.project-work-count {
+  min-inline-size: 1ch;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.project-work-recipient {
+  max-width: min(100%, 13rem);
+}
+.project-work-note,
+.project-work-period {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.project-work-note {
+  margin: var(--sp-12) 0 0;
+}
+.project-work-search {
+  max-width: 22rem;
+  margin-block: var(--sp-8);
+}
+.project-work-actions {
+  margin-block-start: var(--sp-12);
+}
+.project-work-actions > .ui-button {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--touch);
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
+}
+.project-session-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.project-session-list li + li {
+  border-block-start: 1px solid var(--line);
+}
+.project-session-row.ui-button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  height: auto;
+  min-height: var(--touch);
+  padding: var(--sp-8) var(--sp-6);
+  text-align: start;
+  white-space: normal;
+}
+.project-session-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: var(--sp-2);
+}
+.project-session-title {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.project-session-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-8);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+.project-session-row > .ui-status-word {
+  flex-shrink: 0;
+}
+.project-question {
+  margin-block: var(--sp-4);
+}
+.composer-dock .project-question {
+  max-width: var(--content-width);
+  margin-inline: auto;
+}
+.project-question > .ui-button {
+  padding-inline: var(--sp-6);
+  color: var(--ink-2);
+}
+.project-question-controls {
+  padding: var(--sp-6);
+}
+.project-question-controls .project-work-select {
+  max-width: min(100%, 17rem);
+}
+.project-work-sources {
+  min-width: 0;
+  margin-block: var(--sp-12);
+  padding-inline-start: var(--sp-12);
+  border-inline-start: 2px solid var(--line);
+}
+.project-work-sources-heading {
+  margin-block-end: var(--sp-4);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+.project-work-sources-heading h3 {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: inherit;
+}
+@media (max-width: 767px) {
+  .project-work-title h2 {
+    font-size: var(--fs-heading);
+    line-height: var(--lh-heading);
+  }
+  .project-work-select,
+  .project-work-filters .ui-button,
+  .project-work-time .ui-button,
+  .project-work-actions .ui-button,
+  .project-work-search,
+  .project-question .ui-button,
+  .project-session-row.ui-button {
+    min-height: max(44px, var(--touch));
+  }
+  .project-work-select {
+    font-size: var(--fs-input);
+  }
+}

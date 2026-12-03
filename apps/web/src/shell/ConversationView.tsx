@@ -40,7 +40,10 @@ import type { ShellState } from './useShellLayout.tsx'
 import { SourceHandoffDock, type HandoffRequest } from '../handoffs/SourceHandoff.tsx'
 import { TargetHandoffDock } from '../handoffs/TargetHandoff.tsx'
 import { AgentMentionHistory } from '../agents/AgentMentions.tsx'
-import { topicOwner } from '../agents/chat.ts'
+import { isPersonalChat, topicOwner } from '../agents/chat.ts'
+import { ProjectQuestion } from '../agents/ProjectWork.tsx'
+import { projectQueryAvailable } from '../agents/projectWork.ts'
+import type { ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
 import { placeByTime, quotedSummary } from '../handoffs/model.ts'
 import { useTopicProposals } from '../agents/TopicProposals.tsx'
@@ -64,6 +67,7 @@ import { useEditFrom } from '../conversation/EditFrom.tsx'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { SendingMessage } from '../components/SendingMessage.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { hostNow } from '../core/hostClock.ts'
 
 const COPY = defineCopy(
   {
@@ -143,6 +147,7 @@ export function ConversationView({
     workspaceChanged,
     catalog,
     access,
+    gate,
     approvals,
     active,
     harnessInfo,
@@ -219,6 +224,24 @@ export function ConversationView({
   const handing = catalog?.features?.handoffs === true && current !== null && !current.summary.personal
   // A topic of 我的 Agent is a conversation with the helper: it answers, under its own face and name.
   const speaker = current ? speakerOf(snapshot, current.summary) : undefined
+  const projectOwner = current && isPersonalChat(snapshot, current.summary) ? topicOwner(current.summary) : undefined
+  const projectIndex = projectOwner ? shell.projectWorkIndex : undefined
+  const queryAvailable = !!projectOwner && projectQueryAvailable(snapshot, projectOwner, current?.summary, personalAgent)
+  const projectTime = Math.floor(hostNow() / 60_000) * 60_000
+  const projectContext = useMemo<ProjectSessionContextValue | undefined>(
+    () =>
+      projectIndex
+        ? {
+            index: projectIndex,
+            approvals: shell.projectWorkDecisions,
+            stopping: shell.stopping,
+            now: projectTime,
+            connected: connection === 'connected',
+            onOpen: shell.openProjectSession,
+          }
+        : undefined,
+    [projectIndex, shell.projectWorkDecisions, shell.stopping, projectTime, connection, shell.openProjectSession],
+  )
   const placeProposals = useTopicProposals(shell, current)
   const placeResults = useTopicResults(shell, current)
   const placeBoard = useSessionBoardProposals(shell, current)
@@ -566,6 +589,7 @@ export function ConversationView({
                                 <SentCatalogue.Provider value={sentCatalogue}>
                                   <Transcript
                                     detail={current}
+                                    projectSessionContext={projectContext}
                                     observeStream={showTranscript && frozenAt === undefined}
                                     projection={projection}
                                     replyViewport={reading.containerRef}
@@ -786,6 +810,15 @@ export function ConversationView({
               <PrFollowNotice key={selectedId} sessionId={selectedId} open={() => shell.showSurface({ kind: 'delivery' })} />
             )}
             <div inert={sideQuestionPage || undefined}>
+              {projectOwner && queryAvailable && projectIndex && visible && access.scopes.has('run') && gate.kind === 'open' && (
+                <ProjectQuestion
+                  key={current?.summary.id}
+                  projects={projectIndex.projects}
+                  picked={shell.projectWorkSelection.projectId}
+                  disabled={connection !== 'connected' || !!submission.pending || submission.sending}
+                  onAsk={projectId => shell.askAgentAboutProject(projectOwner, projectId)}
+                />
+              )}
               {personalAgent?.workComputer
               && !shell.submission.pending
               && !shell.stopping.has(selectedId ?? '')

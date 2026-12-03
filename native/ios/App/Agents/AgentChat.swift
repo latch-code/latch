@@ -144,7 +144,7 @@ struct AgentChat: View {
             AgentProfileSheet(id: id, openTopic: { topic in profile = false; reach(topic) }).presentationCornerRadius(28)
         }
         // The topic shown is the one this page keeps open; a topic opened elsewhere meanwhile is replaced when it shows again.
-        .task(id: [shown ?? "", model.verifiedUntil == nil ? "closed" : "open", mentions.visit == nil ? "source" : "visit"]) {
+        .task(id: [shown ?? "", model.verifiedUntil == nil ? "closed" : "open", mentions.visit == nil ? "source" : "visit", model.tab.rawValue]) {
             if mentions.visit == nil { await follow() }
         }
         .onChange(of: model.questionTopic, initial: true) { _, target in
@@ -167,7 +167,7 @@ struct AgentChat: View {
         Task { model.tab = .code; await model.openSession(session) }
     }
     private func follow() async {
-        guard model.agentAccess == .ready else { return }
+        guard model.tab == .agents, model.agentAccess == .ready else { return }
         if let shown {
             if model.sessionId != shown { await model.openSession(shown) }
         } else if model.sessionId != nil { model.closeSession() }
@@ -335,6 +335,7 @@ private struct NewTopicView: View {
             NavigationStack { ModelList(models: PhoneStart.models(catalog), chosen: $choice.model, initialQuery: modelQuery) }.presentationCornerRadius(28)
         }
         .onChange(of: prompt) { _, value in slash.changed(value) }
+        .onChange(of: model.draftInserts[attachKey]) { _, _ in insertDraft() }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in slash.clear(); modelPicker = false; dictation.cancel() }
         .onChange(of: mentions.context) { _, _ in mentionState.clear() }
@@ -342,6 +343,7 @@ private struct NewTopicView: View {
         .onAppear {
             openedHost = model.generation; openedContent = model.privateSnapshot.epoch
             if let held = model.takeDraft(for: attachKey) { prompt = held }
+            insertDraft()
             #if LATCH_SCREENS
             if ScreensStage.scene == "agent-mentions" {
                 prompt = "@"; slash.selection = NSRange(location: 1, length: 0); focused = true
@@ -358,6 +360,11 @@ private struct NewTopicView: View {
                model.verifiedUntil.map({ $0 > Date() }) == true { model.holdDraft(prompt, for: attachKey) }
             if PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: sending, verifying: model.verifying, covered: false) { model.dropAttachments(attachKey) }
         }
+    }
+    private func insertDraft() {
+        guard model.tab == .agents, model.agentPath.first == frame.owner, model.hasContentWindow,
+              let added = model.takeInsert(for: attachKey) else { return }
+        prompt = PhonePending.joined(prompt, added)
     }
     private var dock: some View {
         VStack(spacing: 8) {

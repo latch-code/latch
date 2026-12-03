@@ -8,6 +8,7 @@ struct ConversationView: View {
     let id: String
     /** Set where the navigation has no back of its own. */
     var back: (() -> Void)? = nil
+    var backLabel = "返回"
     /** A topic of 我的 Agent: the Agent's frame takes the header, and its memory proposals follow their turns. */
     var frame: AgentFrame? = nil
     var work: PhoneWorkDecisionContext? = nil
@@ -102,7 +103,7 @@ struct ConversationView: View {
     private var filesInTopicMenu: Bool { width == .compact && showsTopicActions && canOpenFiles }
 
     @ToolbarContentBuilder private var header: some ToolbarContent {
-        if let back { ToolbarItem(placement: .topBarLeading) { Button("返回", systemImage: "chevron.left", action: back).labelStyle(.iconOnly) } }
+        if let back { ToolbarItem(placement: .topBarLeading) { Button(backLabel, systemImage: "chevron.left", action: back).labelStyle(.iconOnly) } }
         let placement: ToolbarItemPlacement = width == .compact ? .principal : .topBarLeading
         if let frame {
             AgentFrameItems(frame: frame, topic: topic, compact: width == .compact)
@@ -175,6 +176,9 @@ struct ConversationView: View {
     private var transcript: some View {
         let turns = PhoneConversation.turns(PhoneConversation.rendered(model.detail))
         let historySources = frame != nil && model.hasContentWindow ? PhoneConversation.historySources(turns, session: id) : [:]
+        let projectSources = frame != nil && model.connected && model.hasContentWindow && !model.detailCached
+            && PhoneAgentChat.isCurrent(model.snapshot, task: model.detail["summary"])
+            ? model.projectSources() : [:]
         let switches = PhoneConversation.switches(turns)
         let status = summary["status"].string ?? model.detail["summary"]["status"].string
         let running = status == "running" || status == "waiting-approval"
@@ -231,6 +235,7 @@ struct ConversationView: View {
                             reseeds: canSend && PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) != nil),
                         index: index, open: { openFile($0, $1) }).equatable().id(turn.id)
                     if let sources = historySources[turn.id] { ChatHistorySources(session: id, sources: sources) }
+                    if let sources = projectSources[turn.id] { ProjectSessionSources(chat: id, sources: sources) }
                     ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
                     ForEach(returned[turn.id] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
                     if let placed = results[turn.id] { resultStack(placed) }

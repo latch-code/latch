@@ -49,6 +49,12 @@ import { TurnCards } from '../conversation/TurnCards.tsx'
 import { RunEndNote, StatusLine, type StatusLineProps } from '../conversation/StatusLine.tsx'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { ChatHistorySources, isChatHistoryResult } from '../conversation/ChatHistorySources.tsx'
+import {
+  ProjectSessionContext,
+  ProjectSessionSources,
+  isProjectSessionResult,
+  type ProjectSessionContextValue,
+} from '../conversation/ProjectSessionSources.tsx'
 import { PlanRow } from '../conversation/PlanRow.tsx'
 import { TurnSummaryOptions, type TurnSummaryOptionsValue } from '../conversation/summaryOptions.ts'
 import { announceChangesWrite, useChangesRevision, useTurnChanges } from '../conversation/useTurnChanges.ts'
@@ -690,6 +696,7 @@ const TurnView = memo(function TurnView({
               onReveal={onRevealSource}
             />
           )}
+          {speaker && turn.replies.some(isProjectSessionResult) && <ProjectSessionSources replies={turn.replies} />}
           {plan && plan.length > 0 && (
             <PlanRow plan={plan} active={planActive} defaultOpen={trailingLive || latest} activity={planActivity} />
           )}
@@ -876,7 +883,7 @@ interface TranscriptProps {
   teams?: readonly TeamSummary[] | undefined
 }
 
-export function Transcript(props: TranscriptProps) {
+export function Transcript({ projectSessionContext, ...props }: TranscriptProps & { projectSessionContext?: ProjectSessionContextValue }) {
   const locale = useLocale()
   const {
     login,
@@ -1179,7 +1186,9 @@ export function Transcript(props: TranscriptProps) {
                 </p>
               )}
               {inserts?.get('')}
-              <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+              <ProjectSessionContext.Provider value={projectSessionContext}>
+                <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+              </ProjectSessionContext.Provider>
             </FileReferences>
           </TurnSummaryOptions.Provider>
         </SubagentInspect.Provider>

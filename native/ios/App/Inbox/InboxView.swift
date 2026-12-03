@@ -80,6 +80,10 @@ struct InboxView: View {
             if key != nil { Task { await model.loadTeamList() } }
         }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in query = "" }
+        .onChange(of: model.agentProjectReturn, initial: true) { previous, route in
+            if route != nil { column = .detail }
+            else if previous != nil, model.sessionId == nil { column = .sidebar }
+        }
         .onChange(of: model.reviewTarget, initial: true) { old, next in
             if next != nil { column = .detail }
             else if old != nil, model.sessionId == nil { column = .sidebar }
@@ -172,7 +176,9 @@ struct InboxView: View {
         NavigationStack {
             Group {
                 if let id = model.sessionId {
-                    ConversationView(id: id, openChanges: {
+                    let projectReturn = model.agentProjectReturn.flatMap { route in route.target.session == id ? route : nil }
+                    ConversationView(id: id, back: projectReturn.map { route in { model.returnToProjectActivity(route) } },
+                                     backLabel: projectReturn.map { $0.chat == nil ? "返回项目会话" : "返回 Agent 聊天" } ?? "返回", openChanges: {
                         guard model.tab == .code, !model.workItemsShown, model.sessionId == id else { return false }
                         model.openReview(id, fromConversation: true)
                         return true

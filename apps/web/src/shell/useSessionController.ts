@@ -1197,9 +1197,10 @@ export function useSessionController({
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()
-  const openApproval = useStableCallback((sessionId: string, approvalId: string) => {
+  const openApproval = useStableCallback((sessionId: string, approvalId: string, afterSelect?: () => void) => {
     const target = snapshot.approvals.find(approval => approval.id === approvalId && approval.sessionId === sessionId)
     choose(sessionId, () => {
+      afterSelect?.()
       if (!target) return
       approvalCursor.current = target.id
       setApprovalTarget({ sessionId, approvalId })
