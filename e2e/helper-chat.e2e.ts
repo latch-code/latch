@@ -28,6 +28,57 @@ function createPeer(owner: TestDevice, name: string, description: string) {
   })
 }
 
+it('finds an earlier decision and opens the original message from the personal chat', async () => {
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const page = await browser.newPage({ locale: 'zh-CN', reducedMotion: 'reduce' })
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await createPeer(owner, '小管家', '整理发布决定')
+    await fullScopeBrowser(page, host, owner, '历史查找')
+    await place(page, '我的 Agent').click()
+    await page.locator(`button[data-agent-id="${agent.id}"]`).filter({ visible: true }).first().click()
+    const input = page.getByRole('textbox', { name: '给小管家发消息', exact: true })
+    await input.fill('这个版本定在周四发布。')
+    await input.press('Meta+Enter')
+    await page.getByText('好的，我来整理。', { exact: true }).waitFor()
+    const followup = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
+    await followup.fill('我们约定的发布时间是什么？')
+    await followup.press('Meta+Enter')
+    await page.getByText('我们定在周四。', { exact: true }).waitFor()
+    expect(await page.getByText('读取了引用的会话', { exact: true }).count()).toBe(0)
+    await page.getByText('查看 1 条聊天原文', { exact: true }).click()
+    const citation = page.getByRole('button', { name: '这个版本定在周四发布。', exact: true })
+    await citation.waitFor()
+    await mkdir(OUT, { recursive: true })
+    for (const [width, height, scheme] of [
+      [390, 844, 'dark'],
+      [834, 1112, 'light'],
+      [1440, 900, 'light'],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await page.emulateMedia({ colorScheme: scheme })
+      await citation.scrollIntoViewIfNeeded()
+      await shoot(page, `chat-history-${width}-${scheme}`)
+    }
+    const original = page.locator('.message-user').filter({ hasText: '这个版本定在周四发布。' }).first()
+    const originalVisible = () =>
+      original.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        const viewport = el.closest('.transcript')!.getBoundingClientRect()
+        return box.top >= viewport.top && box.bottom <= viewport.bottom
+      })
+    await page.setViewportSize({ width: 390, height: 430 })
+    await citation.scrollIntoViewIfNeeded()
+    await expect.poll(originalVisible).toBe(false)
+    await citation.click()
+    await expect.poll(originalVisible).toBe(true)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
 it('addresses one other personal Agent from an empty or existing chat and reads its own reply', async () => {
   const host = await startTestHost({ plugins: [fixture] })
   const browser = await chromium.launch(browserLaunchOptions())
@@ -863,6 +914,17 @@ const fixture: HarnessPlugin = {
       models: ['fixture-one', 'fixture-two'],
       async *stream({ messages, tools }) {
         const last = messages.at(-1)
+        if (last?.role === 'user' && last.content === '我们约定的发布时间是什么？') {
+          yield { type: 'tool-call', call: { id: 'history', name: 'search_own_chat', arguments: { query: '周四发布' } } }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
+        if (last?.role === 'tool' && last.toolCallId === 'history') {
+          if (!last.content.includes('这个版本定在周四发布。')) throw new Error('Missing historical source')
+          yield { type: 'text', text: '我们定在周四。' }
+          yield { type: 'finish', reason: 'stop' }
+          return
+        }
         if (last?.role === 'user' && last.content === consultRequest && tools?.some(tool => tool.name === 'list_personal_agents')) {
           yield { type: 'tool-call', call: { id: 'peer-list', name: 'list_personal_agents', arguments: {} } }
           yield { type: 'finish', reason: 'tool-calls' }
@@ -1103,6 +1165,9 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
     // The model panel lists one source at a time (66e1b331); its search reaches every source.
     await page.getByRole('searchbox', { name: '搜索模型', exact: true }).filter({ visible: true }).first().fill('fixture-two')
     await modelChoice(page, 'fixture-two').click()
+    const defaults = panel.getByRole('form', { name: '晨报 的设置' })
+    await defaults.getByRole('button', { name: '权限：先问你', exact: true }).click()
+    await page.getByRole('radio', { name: '只看不改', exact: true }).filter({ visible: true }).click()
     await panel.getByRole('button', { name: '保存', exact: true }).click()
     await expect
       .poll(async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === morning.id)?.model)
@@ -1121,6 +1186,8 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${first!.id}`)).summary.model, { timeout: 15_000 })
       .toBe('fixture-two')
     expect(await topics()).toHaveLength(1)
+    // Choosing a default for new chats did not change this existing chat, even after another foreground turn.
+    expect((await owner.json<TaskDetail>(`tasks/${first!.id}`)).permission?.expectedMode).toBe('ask')
     await expect
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${first!.id}`)).messages.filter(message => message.role === 'user').length)
       .toBe(2)

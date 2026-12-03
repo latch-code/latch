@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
-import { AGENT_BRACKETS, AGENT_HUES, GENERAL_AGENT_ID } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { AGENT_BRACKETS, AGENT_HUES, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
 import { avatarFor, CustomAgents, firstTurnBrief, privateInstructions, type AgentActor } from '../src/custom-agents.ts'
 
 const roots: string[] = []
@@ -174,6 +175,16 @@ test('a start keeps its first selection even if the agent changes since', async 
   await expect(store.reserveStart(other.id, rid, () => ({ harnessId: 'standard', mode: 'agent' }), actor)).rejects.toMatchObject({
     code: 'request-conflict',
   })
+})
+
+test('changing only a foreground default leaves the schedule grant with its owner', async () => {
+  const { store } = await fixture()
+  const { id } = (await store.create(definition(), actor)).value
+  const before = store.definitionHash(id)
+  await store.patch(id, { requestId: randomUUID(), baseRevision: 1, engineOptions: { mode: 'never' } }, actor)
+  expect(store.definitionHash(id)).toBe(before)
+  await store.patch(id, { requestId: randomUUID(), baseRevision: 2, engineOptions: { mode: 'plan' } }, actor)
+  expect(store.definitionHash(id)).not.toBe(before)
 })
 
 test('keeps the start configuration through definition changes and a restart', async () => {
@@ -388,7 +399,7 @@ const v1Agent = (glyph: string, index: number) => ({
   updatedAt: '2026-11-01T00:00:00.000Z',
 })
 
-test('version 1 becomes version 2: each of the 12 glyphs gets its fixed avatar, written back and read again', async () => {
+test('version 1 upgrades to the current format: each of the 12 glyphs gets its fixed avatar, written back and read again', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'latch-custom-agents-'))
   roots.push(dataDir)
   const rows = V1_GLYPHS.map(v1Agent)
@@ -432,7 +443,7 @@ test('version 1 becomes version 2: each of the 12 glyphs gets its fixed avatar, 
     receipts: unknown
     general: unknown
   }
-  expect(disk.version).toBe(2)
+  expect(disk.version).toBe(3)
   expect([disk.memories, disk.starts, disk.receipts, disk.general]).toEqual([memories, starts, receipts, general])
   expect(disk.agents.every(agent => !('glyph' in agent) && 'avatar' in agent)).toBe(true)
   expect(audit.append).not.toHaveBeenCalled()
@@ -441,6 +452,76 @@ test('version 1 becomes version 2: each of the 12 glyphs gets its fixed avatar, 
   stores.push(again)
   expect(again.list().map(agent => agent.avatar)).toEqual(avatars)
   expect(again.list().map(agent => agent.id)).toEqual(rows.map(row => row.id))
+})
+
+test('a legacy Standard option cannot silently grant foreground approvals after upgrading', async () => {
+  const { store, dataDir, open: reopen } = await fixture()
+  const { id } = (await store.create({ ...definition(), engineOptions: { mode: 'never' } }, actor)).value
+  const external = (await store.create({ ...definition(), harnessId: 'codex', engineOptions: { mode: 'auto' } }, actor)).value
+  const readOnly = (await store.create({ ...definition(), engineOptions: { '~mode': 'plan' } }, actor)).value
+  const ask = (await store.create({ ...definition(), engineOptions: { mode: 'ask' } }, actor)).value
+  await store.close()
+  const path = join(dataDir, 'agents/custom.json')
+  const disk = JSON.parse(await readFile(path, 'utf8'))
+  disk.version = 2
+  disk.general.engineOptions = { '~mode': 'never' }
+  await writeFile(path, JSON.stringify(disk), { mode: 0o600 })
+  const again = await reopen()
+  stores.push(again)
+  expect(again.get(id).engineOptions).toBeUndefined()
+  expect(again.general().engineOptions).toBeUndefined()
+  expect(again.get(external.id).engineOptions).toEqual({ mode: 'auto' })
+  expect(again.get(readOnly.id).engineOptions).toEqual({ mode: 'plan' })
+  expect(again.get(ask.id).engineOptions).toEqual({ mode: 'ask' })
+})
+
+test('migration only preserves old schedule hashes that still describe how the schedule runs', async () => {
+  const { store, dataDir, open: reopen } = await fixture()
+  const cases: (Partial<Pick<CustomAgentCreate, 'engineOptions' | 'mode'>> & { retain: boolean })[] = [
+    { retain: true },
+    { engineOptions: {}, retain: true },
+    { engineOptions: { '~mode': 'ask' }, retain: true },
+    { engineOptions: { '~mode': 'plan' }, retain: true },
+    { engineOptions: { mode: 'plan' }, mode: 'chat', retain: false },
+    ...['rule', 'model', 'never'].map(mode => ({ engineOptions: { mode }, retain: false })),
+  ]
+  const rows = await Promise.all(
+    cases.map(async ({ retain, ...config }) => ({ agent: (await store.create({ ...definition(), ...config }, actor)).value, retain })),
+  )
+  await store.close()
+  const path = join(dataDir, 'agents/custom.json')
+  const disk = JSON.parse(await readFile(path, 'utf8'))
+  disk.version = 2
+  disk.general.engineOptions = { mode: 'ask' }
+  await writeFile(path, JSON.stringify(disk), { mode: 0o600 })
+  const again = await reopen()
+  stores.push(again)
+  const oldGeneralHash = sha256Hex(canonicalJson({ instructions: '', skills: null, memories: [], engineOptions: { mode: 'ask' } }))
+  expect(again.definitionHash(GENERAL_AGENT_ID)).toBe(oldGeneralHash)
+  await again.patchGeneral({ requestId: randomUUID(), baseRevision: 1, engineOptions: { mode: 'rule' } }, actor)
+  expect(again.definitionHash(GENERAL_AGENT_ID)).toBe(oldGeneralHash)
+  for (const { agent, retain } of rows) {
+    const oldHash = sha256Hex(
+      canonicalJson({
+        id: agent.id,
+        instructions: agent.instructions,
+        skills: agent.skills,
+        tools: null,
+        harness: agent.harnessId,
+        mode: agent.mode,
+        model: null,
+        ...(agent.engineOptions ? { engineOptions: agent.engineOptions } : {}),
+        memories: [],
+      }),
+    )
+    expect(again.definitionHash(agent.id) === oldHash).toBe(retain)
+    if (agent.engineOptions?.['~mode'] === 'plan') {
+      await again.patch(agent.id, { requestId: randomUUID(), baseRevision: 1, engineOptions: { mode: 'plan' } }, actor)
+      expect(again.definitionHash(agent.id)).toBe(oldHash)
+      await again.patch(agent.id, { requestId: randomUUID(), baseRevision: 2, engineOptions: { mode: 'ask' } }, actor)
+      expect(again.definitionHash(agent.id)).not.toBe(oldHash)
+    }
+  }
 })
 
 test('a failed write-back of the upgrade leaves the version 1 file, read and upgraded again next time', async () => {
@@ -466,7 +547,7 @@ test('a failed write-back of the upgrade leaves the version 1 file, read and upg
   const again = await CustomAgents.open({ dataDir, audit })
   stores.push(again)
   expect(again.list().map(agent => agent.avatar.bracket)).toEqual(['round', 'curly', 'square'])
-  expect(JSON.parse(await readFile(join(dataDir, 'agents/custom.json'), 'utf8'))).toMatchObject({ version: 2 })
+  expect(JSON.parse(await readFile(join(dataDir, 'agents/custom.json'), 'utf8'))).toMatchObject({ version: 3 })
 })
 
 test('a version 1 file with an unknown glyph, or a version 2 file with an unknown avatar, is refused and kept', async () => {

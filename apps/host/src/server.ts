@@ -25,6 +25,7 @@ import {
   consultInput,
   startCodeSessionInput,
 } from './agent-consultations.ts'
+import { CHAT_HISTORY_TOOL, historyUnavailable, searchOwnChat } from './agent-chat-history.ts'
 import { CustomAgents, harnessFixed, rememberRequest, type AgentActor, type FirstChatStart } from './custom-agents.ts'
 import { DataExports } from './data-export.ts'
 import { AgentFolders, HomeHelper, archiveLabel } from './agent-folders.ts'
@@ -2688,11 +2689,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     await registry.enable('standard-harness')
     const consultationTurns = new ConsultationTurns()
     const consultationReplies = new ConsultationReplies()
+    const webRevocations = new Map<string, symbol>()
     const customAgents = await CustomAgents.open({
       dataDir,
       audit,
       now,
-      consultationChanged: (owner, change) => consultationTurns.changed(owner, change),
+      consultationChanged: (owner, change) => {
+        if (change.webSearchOff) webRevocations.set(owner, Symbol())
+        consultationTurns.changed(owner, change)
+      },
     })
     // A deleted memory's text goes when its undo window ends, whether or not anything is written meanwhile.
     const purgeMemories = () => void customAgents.purgeExpired().catch(error => log(`过期的已删除记忆没有清除：${errorText(error)}`))
@@ -2849,7 +2854,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             admits: sessionId => {
               if (browserBroker.available()) return true
               return sessionOwner(sessionId) || hub?.startingAgentId()
-                ? [LIST_AGENTS, CONSULT_AGENT, LIST_CODE_PROJECTS, START_CODE_SESSION, WEB_SEARCH_TOOL, WEB_FETCH_TOOL]
+                ? [
+                    LIST_AGENTS,
+                    CONSULT_AGENT,
+                    LIST_CODE_PROJECTS,
+                    START_CODE_SESSION,
+                    CHAT_HISTORY_TOOL.name,
+                    WEB_SEARCH_TOOL,
+                    WEB_FETCH_TOOL,
+                  ]
                 : false
             },
             // The simulator tools join while the last list found Xcode on this Mac.
@@ -2858,8 +2871,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               const canSearch = Boolean(owner && webSearchGrant(owner))
               const searchReady = canSearch && webSearchStore.ready(policy.get().confirmedAddresses ?? [])
               return [
-                ...(!sessionId || owner ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS] : []),
-                ...(canSearch ? WEB_TOOLS.filter(tool => tool.name !== WEB_SEARCH_TOOL || searchReady) : []),
+                ...(!sessionId || owner ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS, CHAT_HISTORY_TOOL] : []),
+                ...WEB_TOOLS.filter(tool => !sessionId || (canSearch && (tool.name !== WEB_SEARCH_TOOL || searchReady))),
                 REFERENCE_TOOL,
                 ...BROWSER_TOOL_DEFINITIONS,
                 ...(simulators.ready
@@ -2880,26 +2893,31 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (input.tool === WEB_SEARCH_TOOL || input.tool === WEB_FETCH_TOOL) {
                 try {
                   if (input.context.turn !== 'running') throw new AppError(409, 'no-turn', '当前没有正在运行的回合。')
-                  const owner = sessionOwner(input.sessionId)
-                  if (!owner || !webSearchGrant(owner))
-                    throw new AppError(403, 'web-search-disabled', '当前 Agent 未开启联网搜索与读取网页。')
-                  await hub!.markOutsideContent(input.sessionId)
-                  const text =
-                    input.tool === WEB_SEARCH_TOOL
-                      ? await webSearchStore.search(input.args, {
-                          confirmedAddresses: policy.get().confirmedAddresses ?? [],
-                          fetch: egressFetch,
-                          signal: input.signal,
-                        })
-                      : await fetchPublicWebPage(input.args, {
-                          publicFetch: publicWebFetch,
-                          signal: input.signal,
-                        })
+                  const text = await runWebTool(
+                    input.tool,
+                    input.args,
+                    input.sessionId,
+                    input.context.runId,
+                    input.signal,
+                    input.tool === WEB_FETCH_TOOL,
+                  )
                   return { content: [{ type: 'text', text }] }
                 } catch (error) {
                   return {
                     isError: true,
                     content: [{ type: 'text', text: error instanceof AppError ? error.message : '联网请求失败。' }],
+                  }
+                }
+              }
+              if (input.tool === CHAT_HISTORY_TOOL.name) {
+                try {
+                  if (input.context.turn !== 'running' || !input.context.runId) throw historyUnavailable()
+                  const text = await readOwnChat(input.sessionId, input.context.runId, input.args, input.signal)
+                  return { content: [{ type: 'text', text }] }
+                } catch (error) {
+                  return {
+                    isError: true,
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法读取聊天记录。' }],
                   }
                 }
               }
@@ -3848,6 +3866,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       bindAttachments: (actor, sessionId, ids) => bindPromptAttachments(actor.deviceId, ids, sessionId),
       async prepare(actor, sessionId, model) {
         await checkQueuedPrompt(actor, sessionId, model, undefined, true)
+        await checkQueuedAgentMode(actor, sessionId)
         const turn = await queuedAgentTurn(sessionId, actor.dataScope)
         return turn?.binding && turn.model ? { binding: turn.binding, model: turn.model } : undefined
       },
@@ -3897,6 +3916,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (input.editor) checkPrivateSession(queuedCaller(input.editor), sessionId, true)
           for (const { actor: uploader } of uploads) checkPrivateSession(queuedCaller(uploader), sessionId, true)
         }
+        const writers = [
+          actor,
+          ...(input.sender ? [input.sender] : []),
+          ...(input.editor ? [input.editor] : []),
+          ...uploads.map(group => group.actor),
+        ]
+        const authorizeBuiltinMode = queuedAgentModeGuard(sessionId, writers)
         await withSimulatorPrompt(
           [actor.deviceId, ...(input.editor ? [input.editor.deviceId] : []), ...(input.coauthors ?? [])],
           reference || actor.dataScope !== 'all' || (input.editor !== undefined && input.editor.dataScope !== 'all'),
@@ -3912,6 +3938,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...(input.teamRequest ? { teamRequest: true } : {}),
                 ...(attachments ? { attachments } : {}),
                 ...(reference ? { outsideContent: true as const } : {}),
+                ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}),
               },
               () => {
                 assertWritable(sessionId)
@@ -3936,6 +3963,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await assertQueueable(sessionId, input.text)
         const uploads = queueUploads(actor, input.attachmentIds ?? [], input.attachmentRequestId ?? input.requestId)
         const writers = [actor, input.sender, ...(input.editor ? [input.editor] : []), ...uploads.map(group => group.actor)]
+        const authorizeBuiltinMode = queuedAgentModeGuard(sessionId, writers)
         const authorize = async () => {
           await input.authorize()
           // An earlier writer's grant or native window can expire while a later writer's session checks await I/O.
@@ -3957,7 +3985,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             sessionId,
             input.text,
             input.requestId,
-            { runId: input.runId, queuedAt: input.queuedAt, authorize, beforeSteer },
+            {
+              runId: input.runId,
+              queuedAt: input.queuedAt,
+              authorize,
+              beforeSteer,
+              ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}),
+            },
             attachments,
           )
         } catch (error) {
@@ -4249,6 +4283,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // Only once it is really gone: a deletion still being confirmed keeps its budget.
         removed: async id => {
           if (customAgents.list().some(agent => agent.id === id)) return
+          webRevocations.delete(id)
           consultationTurns.forget(id)
           await agentMentions.forget('agent', id).catch(error => log(`清理已删除 Agent 的提及失败：${errorText(error)}`))
           await modelSpend.forget('agent', id).catch(error => log(`清除预算失败：${errorText(error)}`))
@@ -4887,14 +4922,49 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return !!agent?.canSearchWeb
     }
 
+    async function runWebTool(
+      tool: typeof WEB_SEARCH_TOOL | typeof WEB_FETCH_TOOL,
+      args: unknown,
+      sessionId: string,
+      runId: string | undefined,
+      signal: AbortSignal,
+      needsPerson: boolean,
+    ): Promise<string> {
+      const owner = sessionOwner(sessionId) ?? hub?.startingAgentId()
+      const grant = owner && webRevocations.get(owner)
+      const person = runId ? consultationTurns.personForRun(sessionId, runId) : undefined
+      const authorize = () => {
+        signal.throwIfAborted()
+        if (!owner || !webSearchGrant(owner) || webRevocations.get(owner) !== grant)
+          throw new AppError(403, 'web-search-disabled', '当前 Agent 未开启联网搜索与读取网页。')
+        if (person) {
+          if (!runId || consultationTurns.personForRun(sessionId, runId) !== person || person.owner !== owner)
+            throw new AppError(403, 'web-turn-changed', '发起联网请求的回合已变化。')
+          agentAccess(person.caller, true)
+        } else if (needsPerson) {
+          throw new AppError(403, 'web-fetch-needs-person', '请在与这位 Agent 的聊天中发起网页读取。')
+        }
+      }
+      authorize()
+      await hub!.markOutsideContent(sessionId)
+      const fetch: FetchLike = (url, init) => {
+        authorize()
+        return (tool === WEB_SEARCH_TOOL ? egressFetch : publicWebFetch)(url, init)
+      }
+      const text =
+        tool === WEB_SEARCH_TOOL
+          ? await webSearchStore.search(args, { confirmedAddresses: policy.get().confirmedAddresses ?? [], fetch, signal })
+          : await fetchPublicWebPage(args, { publicFetch: fetch, signal })
+      authorize()
+      return text
+    }
+
     /** Bind only a directly submitted personal-chat prompt. A peer's run has no authority to contact another peer or dispatch code. */
     function personChatTurn<T>(owner: string | undefined, caller: DeviceCaller, requestId: string, start: () => T): T {
       const scope = owner && consultationGrant(owner)
       const codeDispatch = owner ? codeDispatchGrant(owner) : false
       return consultationTurns.prompt(
-        owner && (scope || codeDispatch)
-          ? { owner, caller, requestId, ...(scope ? { scope } : {}), ...(codeDispatch ? { codeDispatch } : {}) }
-          : undefined,
+        owner ? { owner, caller, requestId, ...(scope ? { scope } : {}), ...(codeDispatch ? { codeDispatch } : {}) } : undefined,
         start,
       )
     }
@@ -5124,12 +5194,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     function agentAccess(caller: Caller, write = false): AgentActor {
       requireScope(caller, write ? 'run' : 'view')
-      const authorize = () => {
+      const authorize = (mode?: BuiltinMode) => {
         recheck(caller, write ? 'run' : 'view')
         requireAgentData(caller)
+        if (mode) for (const scope of modeScopes(mode)) recheck(caller, scope)
       }
       authorize()
       return { actor: { ...actorOf(caller), deviceId: caller.device.id }, authorize }
+    }
+
+    function isStandardAgentChat(sessionId: string): boolean {
+      if (hub!.ownerOf(sessionId) !== STANDARD) return false
+      const owner = sessionOwner(sessionId)
+      const chat = owner && customAgents.chats()[owner]
+      return !!chat && chat.state === 'ready' && chat.sessionId === sessionId
     }
     /** 「它做过什么」, set once schedules and handoffs are open; until then no turn carries a digest. */
     let digestOf: ((owner: string) => AgentNote | undefined) | undefined
@@ -7602,7 +7680,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function classifyCall(
-      input: { toolName: string; arguments: Record<string, unknown>; sessionId?: string; fromHost?: true } & SessionScope,
+      input: { toolName: string; arguments: Record<string, unknown>; sessionId?: string; runId?: string; fromHost?: true } & SessionScope,
     ) {
       const pluginId = toolOwner(input.toolName)
       const browser = pluginId === BROWSER_PLUGIN && isBrowserTool(input.toolName) ? browserFacts(input) : undefined
@@ -7613,7 +7691,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         demo: options.demo,
         folders: await callFolders(input),
         ...(browser ? { browser } : {}),
-        ...(input.fromHost ? { hostConsultation: true, hostReference: true, hostWebSearch: true } : {}),
+        directWebRead: !!(input.sessionId && input.runId && consultationTurns.personForRun(input.sessionId, input.runId)),
+        ...(input.fromHost ? { hostOwnChat: true, hostConsultation: true, hostReference: true, hostWebSearch: true } : {}),
       })
     }
 
@@ -8380,6 +8459,51 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return redactKnownSecrets(conversationRefs.page(ref, shownDetail(currentCaller, currentSource).messages, offset))
     }
 
+    async function readOwnChat(sessionId: string, runId: string, args: unknown, signal: AbortSignal): Promise<string> {
+      const authorize = () => {
+        signal.throwIfAborted()
+        const person = consultationTurns.personForRun(sessionId, runId)
+        if (
+          !person
+          || customAgents.hasPending()
+          || harnessHub.unattended(sessionId)
+          || harnessHub.pageOriginOf(sessionId)
+          || harnessHub.automationOf(sessionId)
+          || agentMentions.wasDispatched(person.owner, person.requestId)
+        )
+          throw historyUnavailable()
+        agentAccess(person.caller, true)
+        agentAccess(person.caller)
+        const slot = customAgents.chats()[person.owner]
+        if (
+          !slot
+          || sessionOwner(sessionId) !== person.owner
+          || ((slot.state !== 'ready' || slot.sessionId !== sessionId)
+            && !(slot.state === 'starting' && customAgents.knowsChatStart(person.owner, person.caller.device.id, person.requestId)))
+        )
+          throw historyUnavailable()
+        return person
+      }
+      const person = authorize()
+      const detail = await harnessHub.detail(sessionId)
+      const prompt = detail.messages.findLast(message => message.role === 'user' && !message.steered)
+      if (
+        detail.summary.status !== 'running'
+        || detail.summary.runId !== runId
+        || detail.summary.archived
+        || detail.summary.forkOf
+        || detail.summary.imported
+        || prompt?.turnId !== runId
+        || prompt.requestId !== person.requestId
+      )
+        throw historyUnavailable()
+      authorize()
+      await audited({ action: 'agent.chat.history-searched', actor: actorOf(person.caller), target: sessionId, detail: { sessionId } })
+      await harnessHub.markOutsideContent(sessionId, 'personal-chat-history')
+      authorize()
+      return searchOwnChat(sessionId, detail.messages, person.requestId, args)
+    }
+
     async function callPersonalAgent(sessionId: string, runId: string, tool: string, args: unknown, signal: AbortSignal): Promise<string> {
       const { caller, owner, requestId } = consultationTurns.forRun(sessionId, runId)
       const authorize = () => {
@@ -8722,6 +8846,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ]
         }),
       )
+      if (
+        runId
+        && unattended === false
+        && consultationTurns.personForRun(sessionId, runId)
+        && toolOwner(CHAT_HISTORY_TOOL.name) === undefined
+      ) {
+        remote.push({
+          ...CHAT_HISTORY_TOOL,
+          kind: 'read',
+          requiresApproval: false,
+          execute: async (args, context) => ({ text: await readOwnChat(sessionId, runId, args, context.signal) }),
+        })
+      }
       const owner = runId && consultationTurns.offeredTo(sessionId, runId)
       if (runId && unattended === false && owner && consultationGrant(owner)) {
         for (const tool of CONSULT_TOOLS) {
@@ -8748,6 +8885,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const webOwner = sessionOwner(sessionId) ?? hub?.startingAgentId()
       if (webOwner && webSearchGrant(webOwner)) {
+        const direct = !!(runId && consultationTurns.personForRun(sessionId, runId))
         const searchReady = webSearchStore.ready(policy.get().confirmedAddresses ?? [])
         for (const tool of WEB_TOOLS) {
           if (tool.name === WEB_SEARCH_TOOL && !searchReady) continue
@@ -8756,22 +8894,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...tool,
             kind: 'fetch',
             requiresApproval: false,
-            execute: async (args, context) => {
-              if (!webSearchGrant(webOwner)) throw new AppError(403, 'web-search-disabled', '当前 Agent 未开启联网搜索与读取网页。')
-              await hub!.markOutsideContent(sessionId)
-              const text =
-                tool.name === WEB_SEARCH_TOOL
-                  ? await webSearchStore.search(args, {
-                      confirmedAddresses: policy.get().confirmedAddresses ?? [],
-                      fetch: egressFetch,
-                      signal: context.signal,
-                    })
-                  : await fetchPublicWebPage(args, {
-                      publicFetch: publicWebFetch,
-                      signal: context.signal,
-                    })
-              return { text }
-            },
+            execute: async (args, context) => ({
+              text: await runWebTool(tool.name, args, sessionId, runId, context.signal, direct),
+            }),
           })
         }
       }
@@ -13031,6 +13156,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(startRefs.length ? { fileRefs: startRefs } : {}),
           ...(attachments.length ? { attachments } : {}),
           requestId: input.requestId,
+          ...(input.customAgentId
+            ? {
+                personalChatInput:
+                  consultationTurns.isPersonPrompt(input.customAgentId, input.requestId)
+                  && !outsideStart
+                  && !fork
+                  && !edited
+                  && !seed
+                  && !pageStart
+                  && !mentionsConversationReference(input.prompt)
+                    ? ('direct' as const)
+                    : ('other' as const),
+              }
+            : {}),
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
           ...(agentContext ? { agentContext } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
@@ -13446,6 +13585,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return 'replayed'
       }
       customAgents.assertWorksHere(hub!.agentOf(id)?.customAgentId)
+      const authorizeBuiltinMode =
+        isStandardAgentChat(id) && !unattended && !writers.agentConsultation
+          ? (mode: BuiltinMode) => agentAccess(caller, true).authorize(mode)
+          : undefined
       if (input.teamRequest) {
         const harnessId = await hub!.harnessOf(id)
         const agent = config.settings().agents.find(item => item.id === harnessId)
@@ -13514,7 +13657,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             [caller.device.id, ...coauthors],
             withoutPrivateContext || caller.device.dataScope !== 'all' || writers.narrower === true,
           )
-          const steered = await hub!.steer(id, input.prompt, input.requestId, { authorize, beforeSteer }, attachments)
+          const steered = await hub!.steer(
+            id,
+            input.prompt,
+            input.requestId,
+            { authorize, beforeSteer, ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}) },
+            attachments,
+          )
           if (steered === 'injected') {
             turnReceipts.set(turnKey, turnBodyHash(input))
             await recordAgentPrompt(caller, id, input, 'steered')
@@ -13587,6 +13736,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       try {
         authorizeDispatch()
+        const historyOwner = sessionOwner(id)
+        const carriesOutsideContent = outsideContent || mentionsConversationReference(input.prompt)
         await withSimulatorPrompt(
           [caller.device.id, ...coauthors],
           mentionsConversationReference(input.prompt)
@@ -13610,10 +13761,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...(attachments.length ? { attachments } : {}),
                 ...(input.freshContext ? { freshContext: true as const } : {}),
                 ...(input.teamRequest ? { teamRequest: true } : {}),
+                ...(historyOwner
+                  ? {
+                      personalChatInput:
+                        consultationTurns.isPersonPrompt(historyOwner, input.requestId)
+                        && !withoutPrivateContext
+                        && !carriesOutsideContent
+                        && !input.teamRequest
+                        && !unattended
+                          ? ('direct' as const)
+                          : ('other' as const),
+                    }
+                  : {}),
                 ...(splitGuide || writers.guide ? { turnGuide: [splitGuide, writers.guide].filter(Boolean).join('\n\n') } : {}),
-                ...(outsideContent || mentionsConversationReference(input.prompt) ? { outsideContent: true as const } : {}),
+                ...(carriesOutsideContent ? { outsideContent: true as const } : {}),
                 ...(unattended ? { unattended: true as const } : {}),
                 ...(writers.keepMode ? { keepMode: true as const } : {}),
+                ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}),
               },
               authorizeDispatch,
             ),
@@ -13753,6 +13917,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return new AppError(409, 'queue-paused', '原手机验证窗口已结束；请移除此项后重新排队')
     }
 
+    function queuedAgentModeGuard(sessionId: string, writers: readonly QueueActor[]): PromptOptions['authorizeBuiltinMode'] {
+      if (!isStandardAgentChat(sessionId)) return undefined
+      return mode => {
+        for (const writer of writers) agentAccess(queuedCaller(writer), true).authorize(mode)
+      }
+    }
+
+    async function checkQueuedAgentMode(actor: QueueActor, sessionId: string): Promise<void> {
+      const authorize = queuedAgentModeGuard(sessionId, [actor])
+      if (!authorize) return
+      const mode = builtinMode((await harnessHub.detail(sessionId)).permission?.expectedMode)
+      if (mode) authorize(mode)
+    }
+
     function queuedCaller(actor: QueueActor): DeviceCaller {
       if (closing) throw new AppError(503, 'host-closing', 'Host 正在停止，队列已暂停')
       const native = isNativeListener(actor.listener)
@@ -13861,6 +14039,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           .parse(await jsonBody(req, TASK_BODY_LIMIT))
         await assertQueueable(sessionId, input.text)
         await promptQueues.edit(sessionId, itemId, input, queueActor(caller), async () => {
+          await checkQueuedAgentMode(queueActor(caller), sessionId)
           await audited({ action: 'task.prompt.edited', actor: actorOf(caller), detail: { sessionId, itemId } })
         })
         json(res, { edited: true })
@@ -13877,7 +14056,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (method === 'POST' && match[3] === '/send') {
         // 立即发送 starts a turn: not inside the install window, while the item is still waiting to be sent.
         if (updateWindow.isOpen() && promptQueues.view(sessionId).some(item => item.id === itemId)) refuseWhileUpdating('turn')
-        await promptQueues.send(sessionId, itemId, authorize)
+        await promptQueues.send(sessionId, itemId, authorize, queueActor(caller))
         json(res, { accepted: true })
         return true
       }

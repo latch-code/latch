@@ -47,6 +47,7 @@ import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { TurnCards } from '../conversation/TurnCards.tsx'
 import { RunEndNote, StatusLine, type StatusLineProps } from '../conversation/StatusLine.tsx'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
+import { ChatHistorySources, isChatHistoryResult } from '../conversation/ChatHistorySources.tsx'
 import { PlanRow } from '../conversation/PlanRow.tsx'
 import { TurnSummaryOptions, type TurnSummaryOptionsValue } from '../conversation/summaryOptions.ts'
 import { announceChangesWrite, useChangesRevision, useTurnChanges } from '../conversation/useTurnChanges.ts'
@@ -246,6 +247,8 @@ function WorkRow({ item, context, onRetry }: { item: WorkItem; context: RowConte
 
 interface TurnViewProps {
   turn: Turn
+  sourceMessages?: readonly Message[]
+  onRevealSource?: (messageId: string) => void
   context: RowContext
   replyViewport?: RefObject<Element | null>
   /** Stands in for the Harness in what the status says, and beside it on the author line: only the demo model does. */
@@ -450,6 +453,8 @@ function OutcomeRecord({ turn, outcome, onRetry }: { turn: Turn; outcome: TurnOu
 const TurnView = memo(function TurnView({
   login,
   turn,
+  onRevealSource,
+  sourceMessages,
   replyViewport,
   engine,
   harnessName,
@@ -673,6 +678,15 @@ const TurnView = memo(function TurnView({
               )
             })}
           </PictureGroup>
+          {sourceMessages && onRevealSource && (
+            <ChatHistorySources
+              replies={turn.replies}
+              messages={sourceMessages}
+              sessionId={rowContext.sessionId}
+              turnKey={turn.key}
+              onReveal={onRevealSource}
+            />
+          )}
           {plan && plan.length > 0 && (
             <PlanRow plan={plan} active={planActive} defaultOpen={trailingLive || latest} activity={planActivity} />
           )}
@@ -900,6 +914,7 @@ export function Transcript(props: TranscriptProps) {
   const tail = liveTurn(projection, detail)
   const switches = projection.switches
   const liveId = isLive(detail) ? liveMessageId(detail) : undefined
+  const revealSource = useStableCallback((id: string) => onReveal?.(id))
   const forkFrom = useStableCallback((messageId: string) => onFork?.(messageId))
   const copyUpTo = useStableCallback((messageId: string) => {
     const index = detail.messages.findIndex(message => message.id === messageId)
@@ -1037,6 +1052,9 @@ export function Transcript(props: TranscriptProps) {
         <TurnView
           key={turn.key}
           turn={turn}
+          {...(onReveal && speaker && turn.replies.some(isChatHistoryResult)
+            ? { onRevealSource: revealSource, sourceMessages: detail.messages }
+            : {})}
           replyViewport={replyViewport}
           context={{
             sessionId,

@@ -17,9 +17,9 @@ const COPY = defineCopy(
   {
     model: '模型',
     thinking: '思考',
-    beforeActing: '做事前',
+    beforeActing: '新聊天的权限',
     confirmingWrite: '正在确认修改结果',
-    defaultModel: '用默认模型',
+    resetDefaults: '恢复默认模型和权限',
     defaultHarness: '用 Harness 默认',
     viewOnly: '这台设备只能查看',
     afterTurn: '这一轮结束后可用',
@@ -29,9 +29,9 @@ const COPY = defineCopy(
   {
     model: 'Model',
     thinking: 'Thinking',
-    beforeActing: 'Before acting',
+    beforeActing: 'Permissions for new chats',
     confirmingWrite: 'Confirming the change',
-    defaultModel: 'Use default model',
+    resetDefaults: 'Restore default model and permissions',
     defaultHarness: 'Use Harness default',
     viewOnly: 'This device is read only',
     afterTurn: 'Available after this turn',
@@ -106,7 +106,9 @@ export function AgentDefaults({
                 ? { ...permission, rows: permission.rows?.map(row => ({ ...row, disabledReason: COPY.confirmingWrite })) }
                 : permission
             }
-            onChoose={(option, value) => update({ config: { ...choice.config, [option.id]: value } })}
+            onChoose={(option, value) =>
+              update({ config: usesHostModels(harness) ? { [option.id]: value } : { ...choice.config, [option.id]: value } })
+            }
             onOpenChange={open => {
               if (open && !disabled && readsOnPermission(harness, access)) readOnSelect(harness, onRead)
             }}
@@ -125,7 +127,7 @@ export function AgentDefaults({
                 const { model: _model, engineOptions: _options, ...rest } = draft
                 onDraft(rest)
               }}>
-              {usesHostModels(harness) ? COPY.defaultModel : COPY.defaultHarness}
+              {usesHostModels(harness) ? COPY.resetDefaults : COPY.defaultHarness}
             </Button>
           </dd>
         </>
@@ -134,7 +136,7 @@ export function AgentDefaults({
   )
 }
 
-/** Live options for the currently bound external Harness, with the same receipts as Code. */
+/** Live options for the currently bound Harness, with the same receipts as Code. */
 export function CurrentAgentOptions({ shell, owner }: { shell: ShellState; owner: string }) {
   const { current, catalog, harnessInfo, access } = shell
   if (!current || !catalog || !harnessInfo || topicOwner(current.summary) !== owner || !isPersonalChat(shell.snapshot, current.summary))

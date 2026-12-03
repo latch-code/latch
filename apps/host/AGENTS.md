@@ -15,7 +15,7 @@
 - 请求来源只信 `ListenerContext`，不信请求头。
 - 授权与执行先审计，写不进即拒绝；撤销、拒绝、取消、删除与收紧照常（永久删 Agent 家除外），响应带 `x-latch-audit: failed`。审计 detail 只含 ID、哈希、枚举、布尔、计数。
 - 拒绝附言在审计前后复核 `run` 与私有权限。
-- 出站经注入的 `fetch` 和策略，限预置、已确认（含插件接线）或固定地址，插件 SSH 源除外；密钥限绑定的源和路径，更新前与锁内复核目标（`test/providers.test.ts`）。
+- 出站经注入的 `fetch`，限预置、已确认或固定地址（插件 SSH 除外）。密钥绑源及路径，更新前与锁内复核；公网搜索、读页与重定向拒含凭据。撤权、换机均丢弃在途结果。
 - Standard 由 `classifyStandardCall` 分级；`requiresApproval` 不能降级，未列工具（含插件工具）、异常或未知值均按 R2（`test/risk.test.ts`）。
 - 插件目录只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与种类目录下的共用文件，不导入 Host 或其他插件目录；只有 `standard` 用 `@latch-code/core`（`.oxlintrc.json`）。
 - 数据面板调用与返回前核对会话当前读取权限（`test/ui-panels.test.ts`）。
@@ -23,7 +23,7 @@
 - 项目内变更与启动串行，跨项目及撤销收紧可并行。会话冻结目录；项目摘要复核当前成员与文件权限。
 - 确认只经 `PresenceService`，无设备签名批准；确认组件按[固定身份](../../docs/ARCHITECTURE.md#应用包与命令行)核验后才运行。
 - 终端、工作电脑限 `host.sock`、`run`、`all`；终端复核目录身份，环境用 `terminalEnvironment`。
-- 我的 Agent：@ 投唯一聊天；家验身份，缺失可重建，删经 `latch-home`；后台核实际等级，手动不授后台权。默认项走 startConfig。
+- 我的 Agent：@ 投固定聊天，搜索只读本人已结算回合，复核设备。家验身份、可重建、经 `latch-home` 删。Standard 默认走 startConfig，写档与每次输入核 scope；定时另核等级，迁移只保留等价授权。
 - 改绑核设备、请求 ID、体哈希；互询回执核权限、原轮，忙闲供参考。
 - 本机 MCP [提示](../../docs/MCP.md#提示)先审计、持久化来源再转发；远程拒绝。
 - 构建禁测试代码；组件自检；私有框架只读画面，输入走 idb socket。
@@ -35,4 +35,4 @@
 - [外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
 - 插件连接仅随原生入口启用。
 
-配置回执、通用旧根、权限、基线、推送及产物清理见 ARCHITECTURE、GIT-REVIEW、IOS-NOTIFICATIONS；投影、远程审阅、正文窗口与真实关闭见 STREAMING。
+详见 ARCHITECTURE、GIT-REVIEW、IOS-NOTIFICATIONS 与 STREAMING。

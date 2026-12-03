@@ -31,6 +31,12 @@ public struct PhoneTurn: Equatable, Sendable, Identifiable {
     public let user: NativeJSON?
     public var replies: [NativeJSON]
 }
+
+public struct PhoneChatHistorySource: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let turnId: String
+    public let excerpt: String
+}
 /** A local send only until the Host echoes this exact request in this session. */
 public struct PhoneSubmittingPrompt: Sendable {
     public let requestId: String
@@ -152,6 +158,40 @@ public enum PhoneConversation {
             else { result[result.count - 1].replies.append(message) }
         }
         return result
+    }
+    private static let chatHistoryTools: Set<String> = [
+        "search_own_chat", "mcp__latch-browser__search_own_chat", "latch-browser.search_own_chat", "latch-browser: search_own_chat"
+    ]
+    /** Only excerpts verified against an earlier visible user or assistant message in this session. */
+    public static func historySources(_ turns: [PhoneTurn], session: String) -> [String: [PhoneChatHistorySource]] {
+        var visible = [String: (turnId: String, role: String, text: String)]()
+        var sources = [String: [PhoneChatHistorySource]]()
+        for turn in turns {
+            var used = Set<String>()
+            for row in turn.replies {
+                guard row["role"].string == "tool", row["state"].string == "completed",
+                      let tool = row["toolName"].string, chatHistoryTools.contains(tool),
+                      let output = row["tool"]["output"].string ?? row["text"].string, output.utf8.count <= 32_768,
+                      let decoded = try? NativeJSON.decode(Data(output.utf8)),
+                      decoded["source"].string == "Current personal chat: historical material",
+                      decoded["sessionId"].string == session else { continue }
+                for match in decoded["matches"].array.prefix(8) {
+                    guard let id = match["messageId"].string, !id.isEmpty, id.utf16.count <= 256,
+                          let source = visible[id], match["role"].string == source.role,
+                          let excerpt = match["excerpt"].string, excerpt.utf16.count <= 480,
+                          !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          source.text.range(of: excerpt, options: .literal) != nil,
+                          used.insert(id).inserted else { continue }
+                    sources[turn.id, default: []].append(PhoneChatHistorySource(id: id, turnId: source.turnId, excerpt: excerpt))
+                }
+            }
+            for message in [turn.user].compactMap({ $0 }) + turn.replies {
+                guard let id = message["id"].string, let role = message["role"].string,
+                      role == "user" || role == "assistant", let text = message["text"].string else { continue }
+                visible[id] = (turn.id, role, text)
+            }
+        }
+        return sources
     }
     public static func toolKind(_ message: NativeJSON) -> String {
         if let kind = message["tool"]["kind"].string { return kind }

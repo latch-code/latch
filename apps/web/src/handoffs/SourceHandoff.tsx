@@ -27,6 +27,7 @@ import { ModelPicker, ProjectPicker } from '../components/Pickers.tsx'
 import { Menu } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { projectFor, readChoice, resolveChoice, worktreeProject, type ComposerChoice } from '../composerChoice.ts'
+import { DelegatedAttention, delegatedAttention } from '../agents/DelegatedAttention.tsx'
 import { delegationMode, usesHostModels } from '../agents/model.ts'
 import { basename } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -396,17 +397,26 @@ export function SourceHandoffDock({
     pin(next, current.messages)
   }
 
+  const delegated = delegatedAttention(shell.snapshot, shell.stopping, sourceId)
   const unsettled = handoffs.handoffs.filter(
     item =>
       item.sourceSessionId === sourceId
       && (item.status === 'starting' || item.status === 'start-unknown' || item.status === 'start-failed' || item.id === shownId)
-      && item.status !== 'withdrawn',
+      && item.status !== 'withdrawn'
+      && !(item.targetSessionId && delegated.has(item.targetSessionId)),
   )
   const replies = replyGroup(chips, failure?.chips)
   const addable = files ? sessionFiles(current.messages).filter(file => !chips.some(chip => chip.key === chipKey.file(file))) : []
 
   return (
     <>
+      {delegated.size > 0 && (
+        <div className="handoff-status handoff-delegated">
+          {[...delegated.values()].map(task => (
+            <DelegatedAttention key={task.target.id} shell={shell} task={task} />
+          ))}
+        </div>
+      )}
       {unsettled.map(item => (
         <HandoffStatus
           key={item.id}

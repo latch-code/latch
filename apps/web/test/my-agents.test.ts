@@ -119,6 +119,7 @@ describe('我的 Agent model', () => {
     expect(initial.canSearchWeb).toBe(false)
 
     const updated = withAgentDefaultChoice(catalog(), { ...initial, canSearchWeb: true }, { config: { mode: 'rule' } })
+    expect(updated.model).toBeUndefined()
     expect(updated.engineOptions).toEqual({ mode: 'rule' })
     expect(agentDefaultChoice(catalog(), updated)).toMatchObject({
       harnessId: 'standard',

@@ -37,6 +37,13 @@ describe('classifyStandardCall', () => {
     expect(classifyStandardCall(call('third-party', 'update_plan'))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
   })
 
+  it('pre-authorizes only Host web reads bound to a directly requested turn', () => {
+    const web = call(undefined, 'web_fetch', {}, { hostWebSearch: true })
+    expect(classifyStandardCall(web)).toEqual({ risk: 'R2', reason: 'web-fetch' })
+    expect(classifyStandardCall({ ...web, directWebRead: true })).toEqual({ risk: 'R0' })
+    expect(classifyStandardCall({ ...web, directWebRead: true, pluginId: 'third-party' })).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+  })
+
   it('validates update_plan steps strictly in the built-in plan plugin', async () => {
     let registered: ToolDefinition | undefined
     await createPlanPlugin().activate({

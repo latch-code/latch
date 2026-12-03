@@ -141,7 +141,19 @@ struct AgentProfileSheet: View {
                         }.buttonStyle(.plain)
                     }
                     if general {
-                        section("Harness · 模型") { Text("每个话题自己选").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2) }
+                        let general = value["general"]
+                        let harnessId = general["harnessId"].string ?? "standard"
+                        let harness = model.engineInfo(harnessId)
+                        section("Harness · 模型") {
+                            Text(model.engineName(harnessId) + (PhoneStart.usesServices(harness) ? " · "
+                                + PhoneAgents.modelName(model.snapshot["catalog"], model: general["model"]) : ""))
+                                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                        }
+                        if model.canRun, harness["id"].string == "standard", !PhoneHelperCreate.permissionModes(harness).isEmpty {
+                            NavigationLink { HelperDefaultsEditor(agent: general, general: true, saved: reload) } label: {
+                                PhoneNavigationLabel { Text("新聊天的权限").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink) }
+                            }.buttonStyle(.plain)
+                        }
                     }
                     AgentSettingsSection(detail: value, general: general)
                 }

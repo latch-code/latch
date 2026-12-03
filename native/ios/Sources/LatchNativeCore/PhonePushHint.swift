@@ -23,10 +23,13 @@ public struct PhonePushTarget: Equatable, Sendable {
     public var approval: Bool { kind == .approval }
     public var isSettlement: Bool { kind == .completed || kind == .failed }
     public init?(_ value: NativeJSON) {
-        guard let session = value["session"].string, PhoneComputers.listable(session),
-              let id = value["id"].string, !id.isEmpty, id.utf8.count <= 320,
-              let rawKind = value["kind"].string, let parsed = Kind(rawValue: rawKind) else { return nil }
-        self.session = session; self.id = id; self.kind = parsed
+        guard let session = value["session"].string, let id = value["id"].string,
+              let rawKind = value["kind"].string, let kind = Kind(rawValue: rawKind) else { return nil }
+        self.init(session: session, id: id, kind: kind)
+    }
+    init?(session: String, id: String, kind: Kind) {
+        guard PhoneComputers.listable(session), !id.isEmpty, id.utf8.count <= 320 else { return nil }
+        self.session = session; self.id = id; self.kind = kind
     }
     public func record(in detail: NativeJSON) -> NativeJSON? {
         guard detail["summary"]["id"].string == session else { return nil }

@@ -3228,6 +3228,7 @@ export class AgentRuntime implements Bridge {
       attachments,
       fileRefs,
       requestId: input.requestId,
+      personalChatInput: input.personalChatInput,
       key,
       payloadHash,
       cwd,
@@ -3282,6 +3283,7 @@ export class AgentRuntime implements Bridge {
     key: string
     payloadHash: string
     requestId: string
+    personalChatInput: CreateTaskInput['personalChatInput']
     cwd: string
     launch: Launch
     commandContext?: NonNullable<AcpRecord['commandContext']>
@@ -3417,6 +3419,7 @@ export class AgentRuntime implements Bridge {
           text: prompt,
           turnId: run.id,
           requestId: create.requestId,
+          ...(create.personalChatInput ? { personalChatInput: create.personalChatInput } : {}),
           createdAt: at,
           ...(attachments?.length ? { attachments } : {}),
           ...(fileRefs.length ? { fileRefs } : {}),
@@ -3664,6 +3667,7 @@ export class AgentRuntime implements Bridge {
           ...(options.teamRequest ? { teamRequest: true } : {}),
           turnId: run.id,
           requestId,
+          ...(options.personalChatInput ? { personalChatInput: options.personalChatInput } : {}),
           ...(options.queuedAt ? { queuedAt: options.queuedAt } : {}),
           ...(fileRefs.length ? { fileRefs } : {}),
           createdAt: isoTime(run.clock.startedAt),
@@ -3724,8 +3728,8 @@ export class AgentRuntime implements Bridge {
     task.acp.outsideRead = true
     const turn = isActive(task.summary) ? this.runs.get(sessionId)?.userMessageId : undefined
     const message = turn ? task.messages.find(item => item.id === turn && item.role === 'user') : undefined
-    // An MCP prompt's label is always said: a later reference read in the same turn does not replace it.
-    if (message && message.origin !== 'mcp-prompt') message.origin = origin
+    // Keep the MCP label and retain other sources when a search reads earlier messages in this same chat.
+    if (message && message.origin !== 'mcp-prompt' && (origin !== 'personal-chat-history' || !message.origin)) message.origin = origin
     this.touch(task)
     this.mark()
     this.notify(sessionId)

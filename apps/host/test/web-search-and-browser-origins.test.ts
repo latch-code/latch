@@ -3,8 +3,16 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot, CustomAgent, GeneralAgent, MemoryProposalList, TaskDetail, WebSearchSettingsView } from '@latch-code/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  AppSnapshot,
+  CustomAgent,
+  CustomAgentPatch,
+  GeneralAgent,
+  MemoryProposalList,
+  TaskDetail,
+  WebSearchSettingsView,
+} from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { createPublicWebFetch, fetchPublicWebPage, WebSearchStore } from '../src/web-search.ts'
@@ -58,6 +66,21 @@ describe('WebSearchStore and public web_fetch safety', () => {
     expect(JSON.stringify(first.view)).not.toContain(secretKey)
     const mode = (await stat(join(dir, 'web-search.json'))).mode & 0o777
     expect(mode).toBe(0o600)
+
+    const send = vi.fn(async () => new Response('unexpected'))
+    const signal = new AbortController().signal
+    await expect(store.search({ query: secretKey }, { confirmedAddresses: [], signal, fetch: send })).rejects.toMatchObject({
+      code: 'web-credential',
+    })
+    const url = new URL('https://article.example/')
+    url.searchParams.set('q', secretKey)
+    await expect(fetchPublicWebPage({ url: url.href }, { signal, publicFetch: send })).rejects.toMatchObject({ code: 'web-credential' })
+    expect(send).not.toHaveBeenCalled()
+    const redirect = vi.fn(async () => new Response(null, { status: 302, headers: { location: url.href } }))
+    await expect(fetchPublicWebPage({ url: 'https://article.example/first' }, { signal, publicFetch: redirect })).rejects.toMatchObject({
+      code: 'web-credential',
+    })
+    expect(redirect).toHaveBeenCalledTimes(1)
 
     // Changing destination without re-entering the key drops the old bound key rather than sending it elsewhere.
     const moved = await store.update(
@@ -177,7 +200,7 @@ describe('Host web search routes, external tainting, General Harness switching, 
     })
 
     let exposedTools: string[] = []
-    let turnStep = 0
+    let lastOutput = ''
     const scriptedProvider: HarnessPlugin = {
       id: 'search-scripted',
       name: 'scripted',
@@ -188,15 +211,28 @@ describe('Host web search routes, external tainting, General Harness switching, 
           id: 'search-scripted',
           name: 'scripted',
           model: 'm1',
-          async *stream({ tools }) {
+          async *stream({ tools, messages }) {
+            const last = messages.at(-1)
+            if (last?.role === 'tool') lastOutput = last.content
             exposedTools = (tools ?? []).map(t => t.name)
-            turnStep += 1
-            if (turnStep === 2) {
+            if (last?.role === 'user' && last.content === '去搜一下并记下来') {
               yield { type: 'tool-call', call: { id: 'c_search', name: 'web_search', arguments: { query: 'fact' } } }
               yield { type: 'finish', reason: 'tool-calls' }
               return
             }
-            if (turnStep === 3) {
+            if ((last?.role === 'tool' && last.toolCallId === 'c_search') || (last?.role === 'user' && last.content === '再读一页')) {
+              yield {
+                type: 'tool-call',
+                call: {
+                  id: last.role === 'user' ? randomUUID() : 'c_read',
+                  name: 'web_fetch',
+                  arguments: { url: 'https://article.example/' },
+                },
+              }
+              yield { type: 'finish', reason: 'tool-calls' }
+              return
+            }
+            if (last?.role === 'tool' && last.toolCallId === 'c_read') {
               yield {
                 type: 'tool-call',
                 call: {
@@ -215,7 +251,8 @@ describe('Host web search routes, external tainting, General Harness switching, 
       },
     }
 
-    const host = await startTestHost({ plugins: [scriptedProvider] })
+    const webPublicFetch = vi.fn(async () => new Response('Public article'))
+    const host = await startTestHost({ plugins: [scriptedProvider], webPublicFetch })
     hosts.push(host)
     const owner = await host.enroll({ listener: 'unix' })
 
@@ -282,6 +319,7 @@ describe('Host web search routes, external tainting, General Harness switching, 
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status).toBe('idle')
     expect(exposedTools).toContain('web_search')
     expect(exposedTools).toContain('web_fetch')
+    expect(webPublicFetch).toHaveBeenCalledTimes(1)
 
     const proposals = await owner.json<MemoryProposalList>(`custom-agents/${helper.id}/proposals`)
     expect(proposals.proposals).toHaveLength(1)
@@ -289,6 +327,46 @@ describe('Host web search routes, external tainting, General Harness switching, 
       content: 'External summary note',
       external: true,
     })
+
+    // Restoring the connection for a new request cannot release an older response.
+    const agentPath = `custom-agents/${helper.id}`
+    const otherComputer = { hostId: 'b'.repeat(52), agentId: `agt_${randomUUID()}` }
+    const revocations: Pick<CustomAgentPatch, 'canSearchWeb' | 'workComputer'>[][] = [
+      [{ canSearchWeb: false }, { canSearchWeb: true }],
+      [{ workComputer: otherComputer }, { workComputer: null }],
+    ]
+    for (const patches of revocations) {
+      let resume = () => {}
+      const pending = new Promise<void>(resolve => {
+        resume = resolve
+      })
+      const requests = webPublicFetch.mock.calls.length
+      lastOutput = ''
+      webPublicFetch.mockImplementationOnce(async () => {
+        await pending
+        return new Response('Revoked article')
+      })
+      try {
+        await owner.json(`tasks/${started.sessionId}/prompt`, { method: 'POST', body: { prompt: '再读一页', requestId: randomUUID() } })
+        await expect.poll(() => webPublicFetch.mock.calls.length).toBe(requests + 1)
+        for (const change of patches) {
+          const { agent } = await owner.json<{ agent: CustomAgent }>(agentPath)
+          const updated = await owner.json<CustomAgent>(agentPath, {
+            method: 'PATCH',
+            body: { requestId: randomUUID(), baseRevision: agent.revision, ...change },
+          })
+          expect(!!updated.canSearchWeb).toBe(change.canSearchWeb ?? true)
+          expect(updated.workComputer).toEqual(change.workComputer ?? undefined)
+        }
+      } finally {
+        resume()
+      }
+      await expect
+        .poll(async () => (await owner.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status, { timeout: 10000 })
+        .toBe('idle')
+      expect(lastOutput).not.toContain('Revoked article')
+      expect(lastOutput).toContain('联网搜索')
+    }
   })
 
   it('allows 通用 to switch to an external Harness, retiring its idle Standard chat and starting the next chat on the new Harness', async () => {

@@ -43,7 +43,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @Published var selectedHost: RegisteredHost?
     @Published var snapshot = NativeJSON.null { didSet { shelfCache = nil } }
     @Published private(set) var questionAttention: PhoneQuestionAttention?
-    @Published var pushFocus: (target: PhonePushTarget, reject: Bool)?
+    @Published var decisionFocus: (target: PhonePushTarget, reject: Bool)?
     @Published var questionTopic: String?
     private var pendingQuestionLink: (computer: String?, expires: Date)?
     @Published var detail = NativeJSON.null { didSet { detailCached = false; if detail != .null { detailFailed = nil }; subagentStops.observe(detail) } }
@@ -56,7 +56,10 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @Published var sessionId: String? {
         didSet {
             if resumeAfterListing?.requiresRetainedLease == false { resumeAfterListing = nil }
-            if oldValue != sessionId { clearBodyReading() }
+            if oldValue != sessionId {
+                clearBodyReading()
+                if let focus = decisionFocus, focus.target.session != sessionId { decisionFocus = nil }
+            }
         }
     }
     @Published var pending: [NativePendingWrite] = []
@@ -1568,7 +1571,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     private func clearPrivateContent() {
         if questionAttention != nil { questionAttention = nil }
         questionTopic = nil
-        pushFocus = nil
+        decisionFocus = nil
         resumeAfterListing = nil
         privateSnapshot.clear()
         clearWorkContent()
@@ -1634,6 +1637,15 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
                 Task { await openNotifiedSession(computer: next.computer, session: session) }
             }
         }
+    }
+
+    func openDelegatedTask(_ task: PhoneDelegatedTask, sourceId: String? = nil) async {
+        guard tab == .agents, connected, storageAvailable, !hold.holding, sourceId == nil || sessionId == sourceId,
+              delegatedAttention(sourceId: sourceId).contains(task) else { return }
+        PhoneKeyboard.dismiss()
+        showWorkItems(false); reviewTarget = nil; tab = .code
+        decisionFocus = task.approval.map { ($0, false) }
+        await openSession(task.id, fromInbox: true)
     }
 
     /** Opens a notified session on the selected computer through its live, authorized list. */

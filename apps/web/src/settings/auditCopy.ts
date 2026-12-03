@@ -89,6 +89,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'task.subagent.stopped': 'Stopped sub-agent',
   'task.tool.judged': 'Assessed tool risk',
   'task.conversation-reference.created': 'Referenced a conversation',
+  'agent.chat.history-searched': 'Searched own chat history',
   'task.conversation-reference.read': 'Read a conversation reference',
   'handoff.created': 'Created handoff',
   'handoff.returned': 'Returned handoff',

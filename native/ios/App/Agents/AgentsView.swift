@@ -121,6 +121,14 @@ private struct AgentList: View {
                         }.plainAgentRow()
                     }
                 }
+                let delegated = model.delegatedAttention()
+                if !delegated.isEmpty {
+                    Section {
+                        ForEach(delegated) { DelegatedTaskRow(task: $0).plainAgentRow() }
+                    } header: {
+                        Text("等你处理").font(.headline).foregroundStyle(PhoneTheme.ink).textCase(nil)
+                    }.listSectionSeparator(.hidden)
+                }
                 if let general = entries.first(where: \.general) {
                     AgentRow(entry: general, selected: general.id == selection)
                         .padding(16)

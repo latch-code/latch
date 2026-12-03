@@ -339,6 +339,7 @@ export function HelperCreate({
       avatar: previous?.avatar ?? firstFace(candidate.card, agents),
       ...(previous?.defaultProjectId ? { defaultProjectId: previous.defaultProjectId } : {}),
       ...(previous?.harnessId === candidate.harness.id && previous.model ? { model: previous.model } : {}),
+      ...(previous?.harnessId === candidate.harness.id && previous.engineOptions ? { engineOptions: previous.engineOptions } : {}),
     }))
     setChoosing(false)
   }

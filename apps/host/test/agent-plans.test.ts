@@ -69,6 +69,18 @@ describe("the model of an Agent's scheduled run", () => {
     expect(run(agent({}), { projectId: undefined }).model).toBeUndefined()
   })
 
+  it('keeps wider Standard defaults in foreground Agent chats and preserves read-only automations', () => {
+    const saved = agent({ harnessId: 'standard', engineOptions: { '~mode': 'never' } })
+    const configured = plans(saved)
+    expect(configured.selection(saved, {}).config).toEqual([{ configId: 'mode', value: 'never' }])
+    expect(configured.selection(saved, { mode: 'chat' }).config).toBeUndefined()
+    for (const trigger of ['manual', 'schedule'] as const) {
+      expect(configured.automation({ customAgentId: saved.id }, trigger).config).toBeUndefined()
+    }
+    const readOnly = { ...saved, engineOptions: { mode: 'plan' } }
+    expect(plans(readOnly).automation({ customAgentId: saved.id }).config).toEqual([{ configId: 'mode', value: 'plan' }])
+  })
+
   it("leaves an Agent's own picks for its Harness alone: a model among them is the Agent's choice, before the project's default", () => {
     const picked = agent({ engineOptions: { model: 'gpt-own', thought_level: 'high' } })
     const plan = run(picked)

@@ -12,6 +12,11 @@ struct CreatedHelper: Equatable {
 }
 
 extension PhoneModel {
+    func delegatedAttention(sourceId: String? = nil) -> [PhoneDelegatedTask] {
+        guard agentAccess == .ready else { return [] }
+        return PhoneHandoffs.delegatedAttention(snapshot, sourceId: sourceId) { self.controlsInFlight.contains(Self.cancelPath($0)) }
+    }
+
     func agentDestination(_ owner: String?) -> PhoneAgentDestination {
         guard let owner, let agent = snapshot["customAgents"].array.first(where: { $0["id"].string == owner }) else { return .local }
         return PhoneAgentDestination(agent)

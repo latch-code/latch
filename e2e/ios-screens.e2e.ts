@@ -145,16 +145,21 @@ const SCENES = [
   'agents-faces',
   'agents-locked',
   'agent-chat',
+  'agent-history-sources',
   'agent-new',
   'agent-mentions',
   'agent-consultation',
   'agent-consultation-approval',
+  'agent-delegated',
+  'agent-delegated-chat',
+  'agent-delegated-open',
   'agent-consent',
   'agent-create',
   'agent-work-computer',
   'agent-waiting',
   'agent-unavailable',
   'agent-profile',
+  'agent-permission',
   'agent-memory',
   'agent-schedules',
   'agent-computer',
@@ -473,6 +478,36 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: 20_000, interval: 500 },
               )
               await copyFile(candidate, shot)
+            } else if (scene === 'agent-permission') {
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const label = '不再询问'
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', label])).stdout) as Record<string, number[]>
+                  expect(positions[label], 'The current chat shows the Host-reported level once').toHaveLength(1)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene.startsWith('agent-delegated')) {
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const opened = scene === 'agent-delegated-open'
+                  const visible = opened
+                    ? ['更新发布说明', '需要你允许', 'ReleaseNotes.md']
+                    : ['更新发布说明', '派出的代码任务', '查看原请求']
+                  const hidden = opened ? ['Package.swift', '查看原请求'] : ['需要你允许', 'ReleaseNotes.md']
+                  const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const word of visible) expect(positions[word], word).not.toHaveLength(0)
+                  for (const word of hidden) expect(positions[word], word).toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
             } else if (scene === 'inbox-attention' || scene === 'inbox-attention-large') {
               await vi.waitFor(
                 async () => {
@@ -570,6 +605,20 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: 20_000, interval: 500 },
               )
               await copyFile(candidate, shot)
+            } else if (scene === 'agent-history-sources') {
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const words = ['验收定在周四', '查看1条聊天原文']
+                  const positions = JSON.parse((await run(textReader, [shot, '--settled', '--vertical', ...words])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  expect(positions[words[0]!]!).not.toHaveLength(0)
+                  expect(positions[words[1]!]!).not.toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
             } else if (scene === 'conversation-find') {
               await vi.waitFor(
                 async () => {

@@ -95,6 +95,10 @@ export const webFetchCallSchema = z.strictObject({
   maxChars: z.number().int().min(1000).max(20_000).optional(),
 })
 
+function rejectWebCredentials(value: string): void {
+  if (redactKnownSecrets(value) !== value) throw new AppError(400, 'web-credential', '搜索词或网页地址包含凭据，请移除后重试。')
+}
+
 function canonicalOriginAndPath(raw: string): { origin: string; path: string; address: string; url: URL } {
   let url: URL
   try {
@@ -321,6 +325,7 @@ export class WebSearchStore {
     options: { confirmedAddresses: readonly string[]; fetch: FetchLike; signal: AbortSignal },
   ): Promise<string> {
     const { query, maxResults = 5 } = webSearchCallSchema.parse(rawArgs)
+    rejectWebCredentials(query)
     if (!this.ready(options.confirmedAddresses))
       throw new AppError(409, 'web-search-unavailable', '联网搜索尚未启用或地址未确认，请在「设置 › 模型」中检查联网搜索配置。')
 
@@ -545,6 +550,15 @@ export async function fetchPublicWebPage(rawArgs: unknown, options: { publicFetc
     throw new AppError(400, 'invalid-url', '请输入有效的公开 http:// 或 https:// 网址。')
   }
   const validatePublicUrl = (target: URL) => {
+    rejectWebCredentials(target.href)
+    for (const value of target.searchParams.values()) rejectWebCredentials(value)
+    let path: string
+    try {
+      path = decodeURIComponent(target.pathname)
+    } catch {
+      throw new AppError(400, 'invalid-url', '网页地址的路径编码无效。')
+    }
+    rejectWebCredentials(path)
     if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.username || target.password)
       throw new AppError(400, 'invalid-url', '只允许不带凭据的公开 http:// 或 https:// 网址。')
   }

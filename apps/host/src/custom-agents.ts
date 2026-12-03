@@ -8,6 +8,9 @@ import {
   AGENT_FILE_SCHEDULES,
   AGENT_FILE_VERSION,
   AGENT_HUES,
+  builtinMode,
+  LADDER_MODE,
+  type BuiltinMode,
   consultationScope,
   GENERAL_AGENT_ID,
   CUSTOM_AGENT_ID,
@@ -39,6 +42,7 @@ import {
   MEMORY_UNDO_DAYS,
   outsideMemory,
 } from '@latch-code/protocol'
+import { MODE_CONFIG_ID } from '@latch-code/core'
 import { AppError, type MemoryRecallResult, type RecalledMemory } from '@latch-code/sdk'
 import {
   canonicalJson,
@@ -425,9 +429,13 @@ const chatSlotSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('ready'), sessionId: chatSessionId, first: firstChatStartSchema.optional() }),
 ])
 
+// Compatibility for the hash only. These values are never used to choose an execution mode.
+const legacyScheduleMode = z.enum(['ask', 'plan']).optional()
+const legacyScheduleModeSchema = z.strictObject({ [MODE_CONFIG_ID]: legacyScheduleMode, [LADDER_MODE]: legacyScheduleMode })
+
 const stateSchema = z
   .strictObject({
-    version: z.literal(2),
+    version: z.literal(3),
     general: generalSchema,
     agents: z.array(agentSchema).max(MAX_AGENTS),
     memories: z.record(memoryOwner, z.array(memorySchema).max(MAX_MEMORIES)),
@@ -436,6 +444,7 @@ const stateSchema = z
     recalls: z.record(memoryOwner, z.array(recallSchema).max(MAX_RECALLS)).default({}),
     starts: z.record(hash, startSchema),
     chats: z.record(memoryOwner, chatSlotSchema).default({}),
+    legacyScheduleModes: z.record(memoryOwner, legacyScheduleModeSchema).optional(),
     receipts: z.record(hash, z.strictObject({ hash, target: z.string().max(128), audited: z.boolean() })),
   })
   .superRefine((state, ctx) => {
@@ -463,8 +472,33 @@ type State = z.infer<typeof stateSchema>
 
 export interface AgentActor {
   actor: AuditActor & { deviceId: string }
-  authorize(): void
+  authorize(mode?: BuiltinMode): void
 }
+
+/** The built-in permission picker can save the reported option ID or its pre-catalogue alias. */
+export function standardAgentMode(harnessId: string, options?: Record<string, string> | null): BuiltinMode | undefined {
+  return harnessId === 'standard' ? builtinMode(options?.[MODE_CONFIG_ID] ?? options?.[LADDER_MODE]) : undefined
+}
+
+/** The schedule grant stays with its owner when only a foreground Standard default changes. */
+function scheduledEngineOptions(
+  harnessId: string,
+  mode: 'agent' | 'chat',
+  options: Record<string, string> | undefined,
+  legacy: z.infer<typeof legacyScheduleModeSchema> | undefined,
+) {
+  if (harnessId !== 'standard') return options
+  const { [MODE_CONFIG_ID]: _reported, [LADDER_MODE]: _declared, ...rest } = options ?? {}
+  const readOnly = mode === 'agent' && standardAgentMode(harnessId, options) === 'plan'
+  if (legacy) {
+    const legacyMode = builtinMode(legacy[MODE_CONFIG_ID] ?? legacy[LADDER_MODE])
+    // Keep the old hash only while the original and new schedule use the same effective permission.
+    if (readOnly ? legacyMode === 'plan' : legacyMode === 'ask' || !Object.keys(legacy).length) return { ...rest, ...legacy }
+  }
+  if (readOnly) rest[MODE_CONFIG_ID] = 'plan'
+  return Object.keys(rest).length ? rest : undefined
+}
+
 export interface AgentMutation<T> {
   value: T
   audited: boolean
@@ -509,7 +543,7 @@ export class CustomAgents {
       'custom.json',
       stateSchema,
       {
-        version: 2,
+        version: 3,
         general: { id: GENERAL_AGENT_ID, instructions: '', revision: 1 },
         agents: [],
         memories: {},
@@ -776,7 +810,9 @@ export class CustomAgents {
   }
   /** Changes with anything a run would receive; names and timestamps stay out. */
   definitionHash(owner: string): string {
-    const held = this.memories(owner)
+    const state = this.journal.read()
+    const held = state.memories[owner] ?? []
+    const legacy = state.legacyScheduleModes?.[owner]
     // Which of them go as material changes what a run receives; absent while none does, so older bases stay as they were.
     const material = held.flatMap((memory, index) => (outsideMemory(memory) ? [index] : []))
     const memories = material.length ? { texts: held.map(memory => memory.content), material } : held.map(memory => memory.content)
@@ -788,17 +824,20 @@ export class CustomAgents {
         model: chosenModel,
         engineOptions: chosenOptions,
         canSearchWeb,
-      } = this.general()
+      } = state.general
+      const options = scheduledEngineOptions(chosenHarness ?? 'standard', 'agent', chosenOptions, legacy)
       return digest({
         instructions: text,
         skills: chosen ?? null,
         memories,
         ...(chosenHarness && chosenHarness !== 'standard' ? { harnessId: chosenHarness } : {}),
         ...(chosenModel ? { model: chosenModel } : {}),
-        ...(chosenOptions && Object.keys(chosenOptions).length ? { engineOptions: chosenOptions } : {}),
+        ...(options && Object.keys(options).length ? { engineOptions: options } : {}),
         ...(canSearchWeb ? { canSearchWeb: true } : {}),
       })
     }
+    const agent = state.agents.find(agent => agent.id === owner)
+    if (!agent) throw missing()
     const {
       id,
       instructions: text,
@@ -810,7 +849,8 @@ export class CustomAgents {
       engineOptions,
       workComputer: destination,
       canSearchWeb,
-    } = this.get(owner)
+    } = agent
+    const options = scheduledEngineOptions(harness, mode, engineOptions, legacy)
     return digest({
       id,
       instructions: text,
@@ -820,7 +860,7 @@ export class CustomAgents {
       mode,
       model: selected ?? null,
       ...(destination ? { workComputer: destination } : {}),
-      ...(engineOptions ? { engineOptions } : {}),
+      ...(options ? { engineOptions: options } : {}),
       ...(canSearchWeb ? { canSearchWeb: true } : {}),
       memories,
     })
@@ -842,7 +882,7 @@ export class CustomAgents {
         id = `agt_${randomUUID()}`
       state.agents.push({ ...definition, id, avatar: chosen ?? avatarFor(state.agents), revision: 1, createdAt: at, updatedAt: at })
       state.chats[id] = { state: 'empty' }
-      return { target: id, customAgentId: id }
+      return { target: id, customAgentId: id, permission: standardAgentMode(parsed.harnessId, parsed.engineOptions) }
     }).then(result => ({ ...result, value: this.get(result.value) }))
   }
 
@@ -875,6 +915,7 @@ export class CustomAgents {
           canConsultLocalAgents: local,
           useOwnPermissionsForConsultations: ownPermissions,
           canDispatchCode: dispatchCode,
+          canSearchWeb: searchWeb,
           keepAwakeForSchedules: wake,
           generalFacts: knows,
           ...rest
@@ -888,6 +929,7 @@ export class CustomAgents {
           canConsultLocalAgents: local,
           useOwnPermissionsForConsultations: ownPermissions,
           canDispatchCode: dispatchCode,
+          canSearchWeb: searchWeb,
         })
         assign(found, 'keepAwakeForSchedules', wake === undefined ? undefined : wake ? true : null)
         // On is the default, so it is stored only as off.
@@ -904,7 +946,8 @@ export class CustomAgents {
         return {
           target: id,
           customAgentId: id,
-          consultationChange: moves ? { outgoing: 'all', receiverChanged: true, codeDispatchOff: true } : consultation,
+          permission: standardAgentMode(found.harnessId, nextOptions),
+          consultationChange: moves ? { outgoing: 'all', receiverChanged: true, codeDispatchOff: true, webSearchOff: true } : consultation,
           ...(moves && pauseSchedules ? { beforeCommit: pauseSchedules } : {}),
         }
       },
@@ -970,6 +1013,7 @@ export class CustomAgents {
         delete state.proposals[id]
         delete state.changes[id]
         delete state.recalls[id]
+        if (state.legacyScheduleModes) delete state.legacyScheduleModes[id]
         return { target: id, customAgentId: id }
       },
       true,
@@ -991,6 +1035,7 @@ export class CustomAgents {
         if (parsed.instructions !== undefined) state.general.instructions = parsed.instructions
         if (parsed.harnessId !== undefined) {
           const normalized = !parsed.harnessId || parsed.harnessId === 'standard' ? null : parsed.harnessId
+          if ((state.general.harnessId ?? 'standard') !== (normalized ?? 'standard')) delete state.general.engineOptions
           assign(state.general, 'harnessId', normalized)
         }
         if (parsed.model !== undefined) assign(state.general, 'model', parsed.model)
@@ -1002,7 +1047,11 @@ export class CustomAgents {
         assign(state.general, 'skills', parsed.skills)
         state.general.revision++
         state.general.updatedAt = this.at()
-        return { target: GENERAL_AGENT_ID, consultationChange: consultation }
+        return {
+          target: GENERAL_AGENT_ID,
+          permission: standardAgentMode(state.general.harnessId ?? 'standard', parsed.engineOptions),
+          consultationChange: consultation,
+        }
       },
       removesConsultationOnly(parsed),
     ).then(result => ({ ...result, value: this.general() }))
@@ -1673,6 +1722,7 @@ export class CustomAgents {
       target: string
       customAgentId?: string
       via?: 'proposal' | 'undo' | 'own'
+      permission?: BuiltinMode | undefined
       consultationChange?: ConsultationChange
       /** A scope reduction that must be durable before this agent change becomes visible. */
       beforeCommit?: () => Promise<void>
@@ -1681,7 +1731,9 @@ export class CustomAgents {
     },
     lowering = false,
   ): Promise<AgentMutation<string>> {
-    actor.authorize()
+    let permission: BuiltinMode | undefined
+    const authorize = () => actor.authorize(permission)
+    authorize()
     const key = digest([actor.actor.deviceId, input.requestId]),
       payload = digest([operation, kind, subject, input])
     const receipt = await this.journal.change(
@@ -1697,6 +1749,8 @@ export class CustomAgents {
         const before = digest([state.general, state.agents, state.memories, state.proposals]),
           result = apply(state),
           after = digest([state.general, state.agents, state.memories, state.proposals])
+        permission = result.permission
+        authorize()
         let audited = true
         try {
           if (result.record) await this.options.audit.append({ ...result.record, actor: actor.actor, target: result.target })
@@ -1719,7 +1773,7 @@ export class CustomAgents {
           audited = false
         }
         if (result.beforeCommit) {
-          actor.authorize()
+          authorize()
           await result.beforeCommit()
         }
         const stored = { hash: payload, target: result.target, audited }
@@ -1728,12 +1782,12 @@ export class CustomAgents {
         const change = result.consultationChange
         return {
           value: stored,
-          ...(change && (change.outgoing || change.receiverChanged)
+          ...(change && (change.outgoing || change.receiverChanged || change.codeDispatchOff || change.webSearchOff)
             ? { afterPublish: () => this.options.consultationChanged?.(result.target, change) }
             : {}),
         }
       },
-      actor.authorize,
+      authorize,
     )
     return { value: receipt.target, audited: receipt.audited }
   }
@@ -1815,9 +1869,35 @@ export function avatarOfGlyph(glyph: string): AgentAvatar | undefined {
     hue: AGENT_HUES[index % AGENT_HUES.length]!,
   }
 }
-/** Version 1 named a glyph; version 2 has the avatar in its place. Anything else is left for the schema to refuse. */
+/** Previously Standard ignored its saved engine mode. A dormant value must not start answering approvals after an upgrade. */
 function upgradeState(raw: unknown): unknown {
-  if (typeof raw !== 'object' || raw === null || (raw as { version?: unknown }).version !== 1) return raw
+  if (typeof raw !== 'object' || raw === null || !('version' in raw)) return raw
+  if (raw.version === 2) {
+    const next = stateSchema.parse({ ...raw, version: 3 })
+    for (const agent of [next.general, ...next.agents]) {
+      if ((agent.harnessId ?? 'standard') !== 'standard' || !agent.engineOptions) continue
+      const mode = standardAgentMode('standard', agent.engineOptions)
+      const reported = agent.engineOptions[MODE_CONFIG_ID]
+      const declared = agent.engineOptions[LADDER_MODE]
+      const readOnlySchedule = mode === 'plan' && (!('mode' in agent) || agent.mode === 'agent')
+      if (mode === 'ask' || readOnlySchedule || !Object.keys(agent.engineOptions).length) {
+        const aliases = legacyScheduleModeSchema.safeParse({
+          ...(reported !== undefined ? { [MODE_CONFIG_ID]: reported } : {}),
+          ...(declared !== undefined ? { [LADDER_MODE]: declared } : {}),
+        })
+        if (aliases.success) {
+          const legacy = (next.legacyScheduleModes ??= {})
+          legacy[agent.id] = aliases.data
+        }
+      }
+      delete agent.engineOptions[MODE_CONFIG_ID]
+      delete agent.engineOptions[LADDER_MODE]
+      if (mode === 'ask' || mode === 'plan') agent.engineOptions[MODE_CONFIG_ID] = mode
+      if (!Object.keys(agent.engineOptions).length) delete agent.engineOptions
+    }
+    return next
+  }
+  if (raw.version !== 1) return raw
   const state = raw as { version: number; agents?: unknown }
   if (!Array.isArray(state.agents)) return raw
   const agents = state.agents.map((agent: unknown) => {
@@ -1826,7 +1906,7 @@ function upgradeState(raw: unknown): unknown {
     const mapped = typeof glyph === 'string' ? avatarOfGlyph(glyph) : undefined
     return mapped ? { ...rest, avatar: mapped } : agent
   })
-  return { ...state, version: 2, agents }
+  return upgradeState({ ...state, version: 2, agents })
 }
 
 export interface AgentDelivery {

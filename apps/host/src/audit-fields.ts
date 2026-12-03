@@ -201,6 +201,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'git.switch.result': { workspaceId: 'short', requestHash: 'short', outcome: 'show', code: 'show', head: 'short' },
   'git.unstage': { sessionId: 'short', requestHash: 'short', files: 'show', lines: 'show' },
   'task.conversation-reference.created': { source: 'short', target: 'short' },
+  'agent.chat.history-searched': { sessionId: 'short' },
   'task.conversation-reference.read': { source: 'short', target: 'short' },
   'handoff.created': {
     handoffId: 'short',

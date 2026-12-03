@@ -173,6 +173,7 @@ struct ConversationView: View {
     }
     private var transcript: some View {
         let turns = PhoneConversation.turns(PhoneConversation.rendered(model.detail))
+        let historySources = frame != nil && model.hasContentWindow ? PhoneConversation.historySources(turns, session: id) : [:]
         let switches = PhoneConversation.switches(turns)
         let status = summary["status"].string ?? model.detail["summary"]["status"].string
         let running = status == "running" || status == "waiting-approval"
@@ -228,6 +229,7 @@ struct ConversationView: View {
                         actions: model.detailCached ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
                             reseeds: canSend && PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) != nil),
                         index: index, open: { openFile($0, $1) }).equatable().id(turn.id)
+                    if let sources = historySources[turn.id] { ChatHistorySources(session: id, sources: sources) }
                     ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
                     ForEach(returned[turn.id] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
                     if let placed = results[turn.id] { resultStack(placed) }
@@ -332,7 +334,7 @@ struct ConversationView: View {
                 }.padding(.horizontal, 16)
             }
             if hasContent {
-                if let focus = model.pushFocus, focus.target.session == id {
+                if let focus = model.decisionFocus, focus.target.session == id {
                     if !model.connected || model.detailCached || !model.hasContentWindow {
                         Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
                     } else if let record = focus.target.record(in: model.detail) {
@@ -345,7 +347,7 @@ struct ConversationView: View {
                     } else {
                         Text("这条审批或提问已经处理。").font(PhoneTheme.caption)
                     }
-                    Button("查看会话中的其他事项") { model.pushFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
+                    Button("查看会话中的其他事项") { model.decisionFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
                 } else if PhoneSessions.presentsApprovalFirst(summary, detail: model.detail), let approval = model.detail["approvals"].array.first {
                     ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count)
                 } else if let question = model.detail["questions"].array.first {
@@ -354,6 +356,18 @@ struct ConversationView: View {
                 if model.hasContentWindow, !model.detail["queue"].array.isEmpty {
                     QueueChips(items: model.detail["queue"].array, sessionId: id, canSend: inputReason == nil && !model.lostSessions.contains(id)
                         && PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id) == nil)
+                }
+                if frame != nil {
+                    let delegated = model.delegatedAttention(sourceId: id)
+                    if delegated.count == 1, let task = delegated.first {
+                        DelegatedTaskRow(task: task, sourceId: id).padding(.horizontal, 16)
+                    } else if !delegated.isEmpty {
+                        BoundedScroll(limit: 144) {
+                            VStack(spacing: 4) {
+                                ForEach(delegated) { DelegatedTaskRow(task: $0, sourceId: id) }
+                            }
+                        }.padding(.horizontal, 16)
+                    }
                 }
                 ClearingDrawer(sessionId: id, engine: engine)
                 if let handoff = PhoneHandoffs.returnable(model.openHandoffs, sessionId: id, status: summary["status"].string) { HandBackDrawer(handoff: handoff) }

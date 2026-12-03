@@ -518,7 +518,7 @@ Latch 内置的会话有五档（`BUILTIN_MODES`，[permission-modes.ts](../pack
 - **模型的判断。** 用会话这一轮的模型，不带工具，系统提示固定（`JUDGE_PROMPT`）；用户消息只有工具名、R2 原因、参数与人最近一条消息，后两者标为外部内容。回答必须恰好是 `{"decision":"allow"|"ask","reason":"…"}`；别的回答、出错、30 秒超时都问人，取消这一轮就是取消。结论记在这一行（`ToolDetail.judged`，`own: true`，理由脱敏后限 300 字），它的 tokens 计入会话与这一轮的用量。
 - **记录。** 每个模型结论（`source: 'latch-model'`，`approved`、`referred`、`timed-out`、`unknown`）与每个没问人就运行的 R2（`source: 'mode'`、`ran-unasked`）在调用运行前写 `task.tool.judged`；写不进去时这一轮停止，调用不运行。没问人就运行的 R1 不另记，与「本会话始终允许」相同。
 - **无人值守。** 定时运行与团队派的一轮（`unattended`）最多按「先问你」回答，「只看不改」照样拒绝；更宽的档位到不了它们，所以 Standard 仍按 L1 对照 `unattended.maxLevel`。
-- **持久化。** 档位存在会话里（`permissionMode`，读不懂按「先问你」）；`TaskDetail.config` 的 `mode` 项与 `TaskDetail.permission`（`expectedMode`、`defaultMode`、`modeTiers`）报告它。开始请求可以带一项 `{ configId: 'mode' 或 '~mode', value }`，只对 Agent 会话；插件页面、我的 Agent、通用与团队成员的开始不带。
+- **持久化。** 档位存在会话里（`permissionMode`，读不懂按「先问你」）；`TaskDetail.config` 的 `mode` 项与 `TaskDetail.permission`（`expectedMode`、`defaultMode`、`modeTiers`）报告它。开始请求可以带一项 `{ configId: 'mode' 或 '~mode', value }`，只对 Agent 会话。我的 Agent 与通用从 Host 保存的定义取选项；客户端不能在开始请求另传权限。已有聊天的档位从「当前聊天」修改。插件页面的开始不带权限档位。
 - **谁能改。** 与其他 Harness 同一接口（`POST /tasks/:id/config`）：`run`，加上该档代答的批准权限（`modeScopes`：「按规则放行」`approve:standard`，「由模型判断」「不再询问」再加 `approve:elevated`）。放宽写 `task.mode.widened`；从更宽的一档开始时，Driver 在会话建立之前经 `HarnessHostOptions.modeWidened` 让 Host 写这一条，写不进去就不建会话，之后开始失败则记 `action.failed`。
 
 ## 注册模型 Provider
@@ -745,7 +745,7 @@ Driver 上的其他声明：
 | `workspaces()`、`projects()` | 会话的 `cwd` 必须属于 `workspaces()` |
 | `registry` | 运行开始时 `acquire(providerId, { tools })`，租约持有到运行真正结束 |
 | `clock()` | 消息与运行的时间用它记录，不直接读 `Date.now`：客户端按 Host 的 `hostTime` 校准（[STREAMING.md](./STREAMING.md#时间与用量)） |
-| `classifyToolCall` | 内置 Harness 只在实际调用 Host 提供的工具时附 `fromHost: true`，用于区分同名插件工具 |
+| `classifyToolCall` | 内置 Harness 只在实际调用 Host 提供的工具时附当前 `runId` 和 `fromHost: true`。Host 据此区分同名插件工具，并核对直接来自人的个人聊天回合 |
 | `mcpTools({ sessionId, signal, runId, unattended })` | Standard 在每轮开始时提供当前轮次 ID 与无人值守状态。Host 据此选择本轮可用的会话工具，并在会话引用读取前和返回前核对轮次 |
 | `securityEvent(event)` | 上报 `permission-drift`、`permission-unverified`、`model-route-bypassed`、`approval-auto-rejected`、`tool-judged`，只带哈希与枚举。Host 写审计（`task.permission-drift`、`task.model.bypassed`、`task.approval-auto-rejected`、`task.tool.judged`；`permission-unverified` 只写日志）并刷新会话，不向 Driver 抛错。只有 `tool-judged` 返回 Promise：审计写不进去时它被拒绝，Driver 应取消这一轮 |
 | `modelGateway` | 给声明了 `models.wires` 的 Driver：按进程 `open` 一个凭据，进程结束时 `close`，`active()` 为假后换进程；一轮发出时与结束时各调用一次 `takeTurn()`，把结果记进 `TurnStats.routed`。凭据不进参数、URL、日志与消息（网关的规则见 [ARCHITECTURE.md](ARCHITECTURE.md#模型网关)） |
@@ -776,7 +776,7 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 | --- | --- |
 | `start` / `close` | 关闭时等待执行、取消与资源清理 |
 | `listTasks` / `detail` | 返回产品 DTO：稳定的消息 ID 与真实状态，不把 Harness 私有类型传给客户端。`detail()` 是可独立渲染的当前状态，不是增量 |
-| `createTask` / `prompt` | 按 `requestId` 持久化去重，并把它原样写入用户消息；不支持的模式报错，不把 chat 当 agent。L3 Driver 的 `createTask` 另收到 `expectedLaunchHash`。带 `title` 时（分叉、换 Harness 继续、定时运行）用它作会话的第一个标题，不从 `prompt` 取：分叉的 `prompt` 以 Host 写的原会话记录开头；`title` 不计入请求的去重。`PromptOptions.queuedAt` 保留在实际接纳的用户消息上；`turnGuide` 只在执行侧附加给本轮模型而不写入用户消息；`CreateTaskInput.teamLeadWait`（Driver 声明 `teamLeadWait` 时）只记下首条用户消息并保持空闲等待成员结果；`PromptOptions.keepMode` 在外部内容轮次（团队派活）中保留会话已选定的权限档位 |
+| `createTask` / `prompt` | 按 `requestId` 持久化去重，并把它原样写入用户消息；不支持的模式报错，不把 chat 当 agent。L3 Driver 的 `createTask` 另收到 `expectedLaunchHash`。带 `title` 时（分叉、换 Harness 继续、定时运行）用它作会话的第一个标题，不从 `prompt` 取：分叉的 `prompt` 以 Host 写的原会话记录开头；`title` 不计入请求的去重。Host 提供的 `personalChatInput` 随用户消息保留，供个人聊天的历史搜索核对来源。`PromptOptions.queuedAt` 保留在实际接纳的用户消息上；`turnGuide` 只在执行侧附加给本轮模型而不写入用户消息；`CreateTaskInput.teamLeadWait`（Driver 声明 `teamLeadWait` 时）只记下首条用户消息并保持空闲等待成员结果；`PromptOptions.keepMode` 在外部内容轮次（团队派活）中保留会话已选定的权限档位 |
 | `steer?(sessionId, prompt, requestId, options?)` | 运行中能接收文字时报告 `TaskDetail.steer`。在新消息实际交付前复核 `options.authorize`，再用 `options.beforeSteer(runId)` 取得结算回调。消息可能已送达时以 `true` 结算，确定未送达时以 `false` 结算。队列和附件追加采用同一约定，重放回执不重新触发回调。 |
 | `steerWithAttachments?(sessionId, prompt, requestId, attachments, options?)` | 轮次能接收附件时报告 `TaskDetail.steerAttachments: true`。按普通输入交付全部附件，允许正文为空。准备附件后调用 `options?.authorize()`，带 `runId` 时遵守排队追加的轮次与回执约定。用户消息保存附件引用。 |
 | `steerQueued?(sessionId, prompt, requestId, options)` | 只向 `options.runId` 所指的运行追加。实际交付前调用 `options.authorize()` 并核对运行身份，目标已结束时回答 `prompt-required`。确认接收才返回 `injected`，用户消息保留 `requestId`、`steered` 与 `options.queuedAt`。未知结果的重试不得再次投递。只实现 `steer` 的 Driver 仍可接收输入框直接追加的消息。 |
@@ -819,6 +819,8 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 外部 Driver 必须说明崩溃后的恢复方式、未知副作用的处理与无法取消的操作；Host 不替它提供内置 Harness 的原子回执与崩溃修复。
 
 ### 清空上下文
+
+个人聊天的前台续聊或追加交给内置 Harness 时，Host 通过 `PromptOptions.authorizeBuiltinMode` 或 `SteerOptions.authorizeBuiltinMode` 检查设备权限。内置 Harness 用写入新消息时的实际档位调用它，已经接收的同一请求直接读回执。回调仅在 Host 进程内使用。
 
 `PromptOptions.teamRequest: true` 只来自较早从团队面板发给 Codex 的轮次的重试：该选项参与请求去重并随用户消息保存。
 

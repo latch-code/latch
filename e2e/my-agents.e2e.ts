@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { AppSnapshot, CustomAgent, CustomAgentDetail, CustomAgentList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { AppSnapshot, CustomAgent, CustomAgentDetail, CustomAgentList, Handoff, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
@@ -837,6 +837,51 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     await card.waitFor({ state: 'detached' })
     // The Code session's own approval was never touched from here.
     expect((await owner.json<AppSnapshot>('snapshot')).approvals.some(item => item.id === codeApproval)).toBe(true)
+
+    const child = await owner.json<Handoff>('handoffs', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        sourceSessionId: waiting,
+        target: { kind: 'new-session', mode: 'agent', model },
+        requirements: '把任务结论记下来',
+        decisions: [],
+        materials: [],
+        returnScope: 'summary',
+      },
+    })
+    const childId = child.targetSessionId!
+    await expect.poll(async () => (await owner.json<AppSnapshot>('snapshot')).approvals.some(item => item.sessionId === childId)).toBe(true)
+    const childApproval = await approvalOf(childId)
+    const notice = page.locator(`[data-delegated-session="${childId}"]`).filter({ visible: true })
+    await notice.waitFor()
+    expect(await notice.innerText()).toContain('小满派出的代码任务')
+    const captureNotice = async (place: 'overview' | 'chat') => {
+      for (const width of [390, 820, 1440]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme })
+          await notice.waitFor()
+          if (place === 'overview') expect(await page.locator('.toast').filter({ hasText: '另一个会话等你处理' }).count()).toBe(0)
+          await noHorizontalOverflow(page)
+          await page.screenshot({ path: `${OUT}/delegated-approval-${place}-${width}-${colorScheme}.png`, animations: 'disabled' })
+        }
+      }
+    }
+    await captureNotice('overview')
+    await notice.click()
+    const original = page.locator(`main.workspace [data-approval-id="${childApproval}"]`).filter({ visible: true })
+    await original.waitFor()
+    // Opening the notice leaves the decision pending. The original chat has the same route back to it.
+    await place(page, '我的 Agent').click()
+    await agentRow(page, agent.id).click()
+    await captureNotice('chat')
+    await notice.click()
+    await original.getByRole('button', { name: '允许', exact: true }).click()
+    await expect.poll(async () => (await owner.json<AppSnapshot>('snapshot')).approvals.some(item => item.id === childApproval)).toBe(false)
+    await place(page, '我的 Agent').click()
+    await overview()
+    expect(await notice.count()).toBe(0)
     await context.close()
   } finally {
     await browser.close()

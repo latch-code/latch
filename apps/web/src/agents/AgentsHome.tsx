@@ -20,6 +20,7 @@ import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
+import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
 import { generalChoice, readsAgents, RUN_WORDS } from './model.ts'
@@ -100,12 +101,13 @@ function WorkRow({
 
 /** Only the Host's current chat can be resumed. A recent scheduled run or retired chat has its own destination. */
 export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapshot' | 'stopping'>) {
-  const { attention, running } = agentsOverview(snapshot.tasks, stopping)
+  const delegated = delegatedAttention(snapshot, stopping)
+  const { attention, running } = agentsOverview(snapshot.tasks, stopping, delegated)
   const { results, upcoming } = scheduleOverview(snapshot.automations, attention)
   const recent = snapshot.tasks
     .filter(task => !task.archived && !task.automationId && isPersonalChat(snapshot, task))
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))[0]
-  return { attention, running, results, upcoming, recent }
+  return { attention, delegated, running, results, upcoming, recent }
 }
 
 function FirstTask({ shell }: { shell: ShellState }) {
@@ -148,7 +150,7 @@ function FirstTask({ shell }: { shell: ShellState }) {
 /** Decisions come first, then a way back to the work represented by the snapshot. */
 export function AgentsHome({ shell, compact = false }: { shell: ShellState; compact?: boolean }) {
   const { snapshot, now } = shell
-  const { attention, running, results, upcoming, recent } = agentsHomeData(shell)
+  const { attention, delegated, running, results, upcoming, recent } = agentsHomeData(shell)
   const frozen = useLastConfirmed(shell.connection, snapshot)
   const locked = !readsAgents(snapshot)
   const rows = locked ? [] : shellRoster(shell)
@@ -161,7 +163,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
         <LockedAgents />
       </div>
     )
-  const activeDecision = attention.some(task => task.id === opened) ? opened : attention[0]?.id
+  const activeDecision = attention.some(task => task.id === opened) ? opened : attention.find(task => !delegated.has(task.id))?.id
   const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === (automation.customAgentId ?? GENERAL_AGENT_ID))
   return (
     <div className={compact ? 'agents-home agents-home-compact' : 'workbench-home agents-home'}>
@@ -175,18 +177,25 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
               <Count value={attention.length} />
             </header>
             <ul className="work-overview-list">
-              {(expanded ? attention : attention.slice(0, OVERVIEW_ROWS)).map(task => (
-                <li key={task.id}>
-                  <WorkbenchDecision
-                    task={task}
-                    shell={shell}
-                    person={personOf(rows, task)}
-                    emphasis={task.id === activeDecision}
-                    expanded={task.id === activeDecision}
-                    onExpand={() => setOpened(task.id)}
-                  />
-                </li>
-              ))}
+              {(expanded ? attention : attention.slice(0, OVERVIEW_ROWS)).map(task => {
+                const child = delegated.get(task.id)
+                return (
+                  <li key={task.id}>
+                    {child ? (
+                      <DelegatedAttention shell={shell} task={child} />
+                    ) : (
+                      <WorkbenchDecision
+                        task={task}
+                        shell={shell}
+                        person={personOf(rows, task)}
+                        emphasis={task.id === activeDecision}
+                        expanded={task.id === activeDecision}
+                        onExpand={() => setOpened(task.id)}
+                      />
+                    )}
+                  </li>
+                )
+              })}
             </ul>
             <More total={attention.length} open={expanded} onToggle={() => setExpanded(value => !value)} />
           </section>

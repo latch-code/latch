@@ -59,7 +59,7 @@ const COPY = defineCopy(
     openSearchSettings: '打开搜索服务设置…',
     effect: '何时生效',
     effectDetail:
-      '内置 Harness 从下一轮起读取所选模型、指令和记忆。外部 Harness 在首次聊天或清空上下文后读取指令和记忆。要修改外部 Harness 的模型或权限，请使用当前聊天中的可用选项。',
+      '内置 Harness 从下一轮起读取所选模型、指令和记忆。外部 Harness 在首次聊天或清空上下文后读取指令和记忆。在这里选的权限用于新聊天。已有聊天请在「当前聊天」中调整权限。',
     unknown: '结果未知',
     retry: '重试同一请求',
     abandon: '放弃等待',
@@ -125,7 +125,7 @@ const COPY = defineCopy(
     openSearchSettings: 'Open search service settings…',
     effect: 'When changes take effect',
     effectDetail:
-      'The built-in Harness reads the selected model, instructions, and memory from the next turn. An external Harness reads instructions and memory when you first start a chat or clear its context. Use the options in the current chat to change an external Harness’s model or permissions.',
+      'The built-in Harness reads the selected model, instructions, and memory from the next turn. An external Harness reads instructions and memory when you first start a chat or clear its context. The permission default applies to new chats. Use Current chat to change permissions in the open chat.',
     unknown: 'Outcome unknown',
     retry: 'Retry the same request',
     abandon: 'Stop waiting',

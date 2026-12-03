@@ -13,11 +13,18 @@ import type {
   SkillInfo,
   TaskSummary,
 } from '@latch-code/protocol'
-import { BUILTIN_DEFAULT_MODE, builtinMode, canPropose, GENERAL_AGENT_ID, LADDER_MODE } from '@latch-code/protocol'
+import { BUILTIN_DEFAULT_MODE, canPropose, GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { MODE_CONFIG_ID } from '@latch-code/core'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import { agentContext, assertAgentWorksHere, generalFacts, type AgentSessionSelection, type CustomAgents } from './custom-agents.ts'
+import {
+  agentContext,
+  assertAgentWorksHere,
+  generalFacts,
+  standardAgentMode,
+  type AgentSessionSelection,
+  type CustomAgents,
+} from './custom-agents.ts'
 import type { AutomationPlan } from './automations.ts'
 
 const WORK_COMPUTER = '这个助手在另一台电脑上工作。请打开它的工作电脑继续。'
@@ -27,11 +34,15 @@ const STANDARD_PLUGIN = 'standard-harness'
 function engineChoices(
   harness: HarnessInfo | undefined,
   engineOptions: Record<string, string> | undefined,
+  mode: 'agent' | 'chat',
+  automation = false,
 ): Array<{ configId: string; value: string }> {
   if (!engineOptions) return []
   if (harness?.capabilities.models.owner === 'latch') {
-    const raw = engineOptions[MODE_CONFIG_ID] ?? engineOptions[LADDER_MODE]
-    const picked = builtinMode(raw)
+    if (mode === 'chat') return []
+    const picked = standardAgentMode(harness.id, engineOptions)
+    // A chat default cannot grant an automation wider permissions, including when the person presses Run now.
+    if (automation && picked !== 'plan') return []
     return picked && picked !== BUILTIN_DEFAULT_MODE ? [{ configId: MODE_CONFIG_ID, value: picked }] : []
   }
   return Object.entries(engineOptions).map(([configId, value]) => ({ configId, value }))
@@ -156,7 +167,7 @@ export class AgentPlans {
     const harnessId = general.harnessId ?? STANDARD
     const harness = this.options.harness(harnessId)
     const model = chosen.model ?? general.model
-    const config = engineChoices(harness, general.engineOptions)
+    const config = engineChoices(harness, general.engineOptions, 'agent')
     return {
       harnessId,
       mode: 'agent',
@@ -176,10 +187,11 @@ export class AgentPlans {
     const own = harnessId === agent.harnessId
     const model = chosen.model ?? (own ? agent.model : undefined)
     const workspaceId = chosen.workspaceId ?? agent.defaultProjectId
-    const config = own ? engineChoices(this.options.harness(harnessId), agent.engineOptions) : []
+    const mode = chosen.mode ?? (own ? agent.mode : 'agent')
+    const config = own ? engineChoices(this.options.harness(harnessId), agent.engineOptions, mode) : []
     return {
       harnessId,
-      mode: chosen.mode ?? (own ? agent.mode : 'agent'),
+      mode,
       ...(model ? { model } : {}),
       ...(workspaceId ? { workspaceId } : {}),
       ...(config.length ? { config } : {}),
@@ -286,7 +298,7 @@ export class AgentPlans {
     const context = agent ? this.build(agent, harnessId, false) : this.generalContext(harnessId)
     const definition = this.options.agents.definitionHash(owner)
     const mode = agent?.mode ?? 'agent'
-    const choices = engineChoices(harness, configuredOptions)
+    const choices = engineChoices(harness, configuredOptions, mode, true)
     return {
       basis: sha256Hex(
         canonicalJson({

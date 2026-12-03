@@ -1265,6 +1265,7 @@ class HarnessRuntime implements Bridge {
               text: input.prompt,
               ...(mode === 'chat' ? {} : { turnId: run.id }),
               requestId: input.requestId,
+              ...(input.personalChatInput ? { personalChatInput: input.personalChatInput } : {}),
               createdAt: at,
               ...(attachments.length ? { attachments } : {}),
               ...(fileRefs.length ? { fileRefs } : {}),
@@ -1335,6 +1336,8 @@ class HarnessRuntime implements Bridge {
         if (this.runs.has(sessionId) || task.summary.status === 'running' || task.summary.status === 'waiting-approval') {
           throw new AppError(409, 'task-running', '任务仍在运行，请等待完成或先取消')
         }
+        if (task.summary.mode !== 'chat' && !options.consultation && (!options.unattended || options.keepMode))
+          options.authorizeBuiltinMode?.(storedMode(task.permissionMode))
         const chosenModel = model ?? (agentContext?.defaultModel === undefined ? undefined : modelRef(agentContext.defaultModel))
         const selection: Selection = chosenModel
           ? { ...chosenModel, source: 'request', persist: true }
@@ -1396,6 +1399,7 @@ class HarnessRuntime implements Bridge {
           ...(fresh ? { freshContext: true as const } : {}),
           ...(task.summary.mode === 'chat' ? {} : { turnId: run.id }),
           requestId,
+          ...(options.personalChatInput ? { personalChatInput: options.personalChatInput } : {}),
           ...(options.queuedAt ? { queuedAt: options.queuedAt } : {}),
           ...(fileRefs.length ? { fileRefs } : {}),
           createdAt: at,
@@ -1475,6 +1479,7 @@ class HarnessRuntime implements Bridge {
           }
           if (task.summary.personal) throw new AppError(409, 'session-read-only', '这个会话来自已移除的 Agent，只能查看。')
           if (!this.stillListed(task.summary)) throw workspaceChanged()
+          if (run.mode === 'agent' && (!run.unattended || run.keepMode)) options?.authorizeBuiltinMode?.(storedMode(task.permissionMode))
           finishAuthority = options?.beforeSteer?.(run.id)
           const id = randomUUID()
           const at = this.now()
@@ -1675,8 +1680,8 @@ class HarnessRuntime implements Bridge {
     await this.change(sessionId, task => {
       task.outsideRead = true
       const message = turn ? task.messages.find(item => item.id === turn && item.role === 'user') : undefined
-      // An MCP prompt's label is always said: a later reference read in the same turn does not replace it.
-      if (message && message.origin !== 'mcp-prompt') message.origin = origin
+      // Keep the MCP label and retain other sources when a search reads earlier messages in this same chat.
+      if (message && message.origin !== 'mcp-prompt' && (origin !== 'personal-chat-history' || !message.origin)) message.origin = origin
     })
   }
 
@@ -1800,7 +1805,7 @@ class HarnessRuntime implements Bridge {
         cwd: run.cwd,
         sessionId: run.sessionId,
         folders: structuredClone(run.folders),
-        ...(run.hostTools?.includes(tool) ? { fromHost: true as const } : {}),
+        ...(run.hostTools?.includes(tool) ? { fromHost: true as const, runId: run.id } : {}),
       })
     } catch {
       return { risk: 'R2' }

@@ -27,6 +27,8 @@ export interface ToolRisk {
 export interface ToolRiskInput {
   /** The selected definition is one of this run's Host-supplied tools. A leased plugin cannot set this. */
   fromHost?: true
+  /** Execution that requested this classification, when the driver can identify it. */
+  runId?: string
   toolName: string
   arguments: Record<string, unknown>
   cwd: string

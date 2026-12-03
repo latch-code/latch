@@ -628,6 +628,36 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     ).toEqual({ hits: [hits.slice(0, 3), hits, hits, [], [], [hit('next', 'next', 2, true, '', 'Quoted context', '')], []] })
   })
 
+  it('links native personal chat history excerpts only to the verified earlier turn in that chat', async () => {
+    const result = (sessionId: string, matches: { messageId: string; role: string; excerpt: string }[]) =>
+      JSON.stringify({ source: 'Current personal chat: historical material', sessionId, partial: false, matches })
+    const row = (id: string, text: string, toolName = 'search_own_chat') => ({ id, role: 'tool', state: 'completed', toolName, text })
+    const valid = { messageId: 'answer', role: 'assistant', excerpt: '周四验收' }
+    const messages = [
+      { id: 'earlier', role: 'user', text: '什么时候验收？' },
+      { id: 'answer', role: 'assistant', text: '周四验收。' },
+      { id: 'current', role: 'user', text: '我们约好了哪一天？' },
+      row('wrong-chat', result('other', [valid])),
+      row('invalid', '{"matches":'),
+      row(
+        'unverified',
+        result('selected', [
+          { ...valid, role: 'user' },
+          { ...valid, excerpt: '伪造的原话' },
+        ]),
+      ),
+      row(
+        'approved',
+        result('selected', [valid, { messageId: 'current', role: 'user', excerpt: '我们约好了哪一天' }]),
+        'latch-browser: search_own_chat',
+      ),
+      row('repeat', result('selected', [valid])),
+    ]
+    expect(await invoke({ operation: 'phoneProjection', chatHistorySession: 'selected', messages })).toEqual({
+      sources: { current: [{ id: 'answer', turn: 'earlier', excerpt: '周四验收' }] },
+    })
+  })
+
   it('projects a delivered body into its existing list row and helper face without fabricating global revision', async () => {
     const summary = (id: string, title: string, status: string) => ({ id, title, status, agent: { customAgentId: 'helper' } })
     const snapshot = {
@@ -1247,6 +1277,64 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       })
       expect(stale.status).toBe(409)
       expect(await stale.json()).toMatchObject({ error: 'agent-changed' })
+    } finally {
+      await host.close()
+    }
+  })
+
+  it('keeps native Standard defaults and the current personal chat permission separate', async () => {
+    const host = await startTestHost()
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const limited = await host.enroll({ listener: 'unix', scopes: ['view', 'run', 'approve:standard'], dataScope: 'all' })
+      const { catalog } = await owner.json<AppSnapshot>('snapshot')
+      const wire = { operation: 'phoneHelperCreate', catalog }
+      const drafted = await invoke({ ...wire, cases: [{ harnessId: 'standard', selectPermission: 'never' }] })
+      const [{ body }] = drafted.cases as [{ body: Record<string, unknown> }]
+      expect(body.engineOptions).toEqual({ mode: 'never' })
+      const created = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { customAgentId: created.id, requestId: randomUUID(), prompt: 'Hello' },
+      })
+      const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+      const general = await owner.json<{ general: { revision: number } }>('custom-agents/general')
+      const current = await detail()
+      const checked = await invoke({
+        ...wire,
+        changes: [
+          { agent: created },
+          { agent: { ...created, engineOptions: { '~mode': 'never' } }, selectPermission: 'rule', requestId: randomUUID() },
+          { agent: general.general, general: true, selectPermission: 'plan', requestId: randomUUID() },
+        ],
+        permissions: [
+          { detail: current, standard: true, select: 'rule' },
+          { detail: current, standard: true, elevated: true },
+          { detail: { ...current, summary: { ...current.summary, agent: undefined } }, standard: true, elevated: true },
+        ],
+      })
+      const changes = checked.changes as Array<{ path: string; savedMode: string | null; body: Record<string, unknown> }>
+      expect(changes[0]!.body).not.toHaveProperty('engineOptions')
+      expect(changes[1]).toMatchObject({ savedMode: 'never', body: { engineOptions: { mode: 'rule' } } })
+      expect(changes[1]!.body.engineOptions).toEqual({ mode: 'rule' })
+      expect(changes[2]).toMatchObject({ path: '/link/api/custom-agents/general', body: { engineOptions: { mode: 'plan' } } })
+      await limited.json(`custom-agents/${created.id}`, { method: 'PATCH', body: changes[1]!.body })
+      await limited.json('custom-agents/general', { method: 'PATCH', body: changes[2]!.body })
+      expect((await detail()).permission?.expectedMode).toBe('never')
+      const permissions = checked.permissions as Array<{ current?: string; allowed?: string[]; body?: Record<string, unknown> }>
+      expect(permissions).toMatchObject([
+        { current: '不再询问', allowed: ['plan', 'ask', 'rule'], body: { configId: 'mode', value: 'rule' } },
+        { current: '不再询问', allowed: ['plan', 'ask', 'rule', 'model', 'never'] },
+        {},
+      ])
+      expect(permissions[2]).toEqual({})
+      const requestBody = permissions[0]!.body!
+      const request = { method: 'POST' as const, body: requestBody }
+      const response = await limited.json(`tasks/${sessionId}/config`, request)
+      expect(await limited.json(`tasks/${sessionId}/config`, request)).toEqual(response)
+      expect(await limited.json(`tasks/${sessionId}/config-requests/${requestBody.requestId}`)).toEqual({ state: 'applied' })
+      expect((await detail()).permission?.expectedMode).toBe('rule')
     } finally {
       await host.close()
     }
@@ -8471,6 +8559,78 @@ S4 -->|是\n继续| End["保留\\n"]`
       await rm(scratch, { recursive: true, force: true })
     }
   }, 90_000)
+  it('brings delegated Code attention back to the original agent chat and the original approval', async () => {
+    const owner = 'agt_23232323-2323-2323-2323-232323232323'
+    const status = { group: 'attention', reason: 'approval' }
+    const handoff = (targetSessionId: string, sourceSessionId = 'source', updatedAt = '2026-05-05', handoffStatus = 'started') => ({
+      id: [targetSessionId, sourceSessionId, updatedAt].join('-'),
+      sourceSessionId,
+      targetSessionId,
+      status: handoffStatus,
+      updatedAt,
+    })
+    const snapshot = {
+      catalog: { features: { customAgents: true } },
+      customAgents: [{ id: owner, name: '代码审阅' }],
+      device: { status: 'active', dataScope: 'all', scopes: ['view'] },
+      tasks: [
+        { id: 'source', agent: { customAgentId: owner } },
+        { id: 'other', generalChat: true },
+        { id: 'approval', title: '核对发布说明', board: status },
+        { id: 'question', board: { group: 'attention', reason: 'question' } },
+        { id: 'archived', board: status, archived: true },
+        { id: 'cancelled', board: status },
+        { id: 'returned', board: status },
+        { id: 'code-source' },
+        { id: 'code-target', board: status },
+        { id: 'agent-target', generalChat: true, board: status },
+      ],
+      approvals: [{ sessionId: 'approval', id: 'apr_original' }],
+      handoffs: [
+        handoff('approval', 'other', '2026-05-03'),
+        handoff('approval', 'source', '2026-05-06'),
+        handoff('approval', 'source', '2026-05-04'),
+        handoff('question', 'other'),
+        handoff('archived'),
+        handoff('cancelled'),
+        handoff('code-target', 'code-source'),
+        handoff('agent-target'),
+        handoff('returned', 'source', '2026-05-05', 'returned'),
+        handoff('hidden'),
+      ],
+    }
+    const after = {
+      ...snapshot,
+      approvals: [],
+      tasks: snapshot.tasks.map(task => (task.id === 'approval' ? { ...task, board: { group: 'running' } } : task)),
+    }
+    const details = [
+      { summary: { id: 'approval' }, approvals: [{ id: 'apr_different' }, { id: 'apr_original' }] },
+      { summary: { id: 'approval' }, approvals: [{ id: 'apr_different' }] },
+      { summary: { id: 'question' }, approvals: [{ id: 'apr_original' }] },
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneAgents',
+        delegatedProbe: true,
+        snapshot,
+        after,
+        details,
+        sourceId: 'source',
+        stopping: ['cancelled'],
+      }),
+    ).toEqual({
+      all: [
+        ['approval', '代码审阅', '查看原请求', 'apr_original'],
+        ['question', '通用', '查看问题', ''],
+      ],
+      source: ['approval'],
+      after: ['question'],
+      closed: [],
+      records: ['apr_original', '', ''],
+    })
+  })
+
   it('derives the tabs, 我的 Agent and 应用 the phone shows, and the memory writes it sends', async () => {
     const at = (minute: number) => `2026-11-01T10:${String(minute).padStart(2, '0')}:00.000Z`
     const review = `agt_${'1'.repeat(8)}-1111-4111-8111-${'1'.repeat(12)}`

@@ -350,6 +350,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'automation.changed': { operation: 'create', before: hex, after: hex },
   'automation.ran': { trigger: 'schedule', attempt: hex },
   'task.conversation-reference.created': { source: sessionId, target: 'target' },
+  'agent.chat.history-searched': { sessionId },
   'task.conversation-reference.read': { source: sessionId, target: 'target' },
   'handoff.created': {
     handoffId: 'hof_1',

@@ -377,6 +377,8 @@ iOS 在团队关系到达前展示可读的会话摘要。点选缓存行时，�
 
 ## 消息、审批与取消
 
+内置个人聊天用当前档位核对发送、追加和排队派发所需的审批权限。已接收的相同请求仍能核对原回执。排队文字因档位变化暂时发不出时保留在队列里。
+
 自建助手改绑工作电脑后，原 Host 仍能核对已经接收的发送和追加。Host 在 `sessions-meta.json` 保存原会话、设备、请求 ID、请求体的 SHA-256 和接收方式，保留最近 4096 条，删除会话时一并清除。重试需来自原设备且请求内容一致。仅有旧消息或尚未结算的请求时，Host 保留「发送结果尚未确认」。排队请求继续沿用原有的队列回执。
 
 源码：[runtime.ts](../packages/core/src/runtime.ts)、[Transcript.tsx](../apps/web/src/components/Transcript.tsx)、[ToolCard.tsx](../apps/web/src/components/ToolCard.tsx)、[conversation.ts](../apps/web/src/conversation.ts)、[approvalDecision.ts](../apps/web/src/core/approvalDecision.ts)、[cancelRequest.ts](../apps/web/src/core/cancelRequest.ts)。

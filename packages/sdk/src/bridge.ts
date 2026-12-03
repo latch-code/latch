@@ -19,6 +19,7 @@ import type {
   HarnessQuotaRead,
   CatalogueRead,
   ModelCapabilities,
+  PermissionTier,
   ServiceModelOptions,
 } from '@latch-code/protocol/types'
 
@@ -76,6 +77,8 @@ export interface ConsultationGuardEvidence {
 }
 
 export interface CreateTaskInput {
+  /** Host-only. Persist on the first user message for the personal chat's history search. */
+  personalChatInput?: Message['personalChatInput']
   /** Host-only. Enforce a tool-free turn for this delegated question. */
   consultation?: true
   /** Recheck the active foreground grant immediately before sending the delegated prompt. Never persisted. */
@@ -162,6 +165,10 @@ export interface CreateTaskInput {
 }
 
 export interface PromptOptions {
+  /** Host-only. Persist on the accepted user message for the personal chat's history search. */
+  personalChatInput?: Message['personalChatInput']
+  /** Host-only. Standard checks the current approval mode before committing a new foreground prompt. */
+  authorizeBuiltinMode?: (mode: PermissionTier) => void
   /** This turn was explicitly submitted from the team panel to the Harness's own subagents. */
   teamRequest?: true
   /** Host-only execution-side guide for this turn only, never written into user message text. */
@@ -278,6 +285,8 @@ export type SteerOutcome = 'injected' | 'prompt-required'
 export interface SteerOptions {
   /** Recheck the device and session immediately before accepting the message. */
   authorize?(): Promise<void>
+  /** Host-only. Standard checks the run's current approval mode before committing a new steer. */
+  authorizeBuiltinMode?: (mode: PermissionTier) => void
   /** Pause input authority before a new message can reach the run. Settle only for an attempted delivery. */
   beforeSteer?(runId: string): ((couldBeInjected: boolean) => void) | undefined
 }

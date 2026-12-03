@@ -148,17 +148,20 @@ export function rosterTopics(rows: readonly RosterRow[]): TaskSummary[] {
 export const OVERVIEW_ROWS = 5
 
 /**
- * 我的 Agent's unarchived topics that wait for you and that work, by the Host's group (`board`), newest first; approvals
- * lead 等你处理, then what else a live run waits on. A stop this device asked for moves a live topic to the working ones.
+ * The Host's groups for the Agent's topics and visible delegated decisions. Approvals lead, then other waits.
+ * A topic this device is stopping stays with running work until its turn settles.
  */
 export function agentsOverview(
   tasks: readonly TaskSummary[],
   cancelling: ReadonlySet<string> = new Set(),
+  delegated?: { has(id: string): boolean },
 ): { attention: TaskSummary[]; running: TaskSummary[] } {
   const attention: TaskSummary[] = []
   const running: TaskSummary[] = []
   const live = (task: TaskSummary) => task.status === 'running' || task.status === 'waiting-approval'
-  for (const task of tasks.filter(task => !task.archived && spaceOf(task) === 'agents').toSorted(newestFirst)) {
+  for (const task of tasks
+    .filter(task => !task.archived && (spaceOf(task) === 'agents' || delegated?.has(task.id)))
+    .toSorted(newestFirst)) {
     if (cancelling.has(task.id) && live(task)) running.push(task)
     else if (task.board?.group === 'attention') attention.push(task)
     else if (task.board?.group === 'running') running.push(task)

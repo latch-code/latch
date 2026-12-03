@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { GENERAL_AGENT_ID, LADDER_MODE, type AutomationSummary, type CustomAgentList } from '@latch-code/protocol'
+import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentList } from '@latch-code/protocol'
 import {
   Button,
   EmptyState,
@@ -27,7 +27,7 @@ import { AgentExport } from './AgentTransfer.tsx'
 import { AgentForm, GeneralForm, WriteNotice } from './AgentForm.tsx'
 import { CurrentAgentOptions } from './AgentDefaults.tsx'
 import { AvatarPicker } from './AvatarPicker.tsx'
-import { isPersonalChat, topicOwner, type ProfileSection } from './chat.ts'
+import type { ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
 import { MemoryTab } from './Memory.tsx'
@@ -281,17 +281,6 @@ export function AgentProfile({
   const generalHarnessId =
     value?.kind === 'general' ? (value.detail.general.harnessId ?? 'standard') : (snapshot.generalAgent?.harnessId ?? 'standard')
   const harness = catalog?.harnesses.find(item => item.id === (general ? generalHarnessId : summary?.harnessId))
-  const syncLiveMode = (savedHarness: string, engineOptions: Record<string, string> | undefined) => {
-    const open = shell.current
-    if (!open || shell.active || open.summary.harnessId !== savedHarness) return
-    if (topicOwner(open.summary) !== owner || !isPersonalChat(snapshot, open.summary)) return
-    const modeOpt = open.config?.find(opt => opt.category === 'mode')
-    if (!modeOpt) return
-    const nextMode = engineOptions?.[modeOpt.id] ?? engineOptions?.[LADDER_MODE] ?? engineOptions?.['mode']
-    if (nextMode && modeOpt.options.some(opt => opt.value === nextMode) && modeOpt.currentValue !== nextMode) {
-      void shell.setConfig(modeOpt.id, nextMode)
-    }
-  }
   const plugins = 'value' in listRead && listRead.value ? listRead.value.plugins : NO_PLUGINS
   const skills = value?.kind === 'custom' ? value.detail.agent.skills : value?.kind === 'general' ? value.detail.general.skills : undefined
   const tools = value?.kind === 'custom' ? value.detail.agent.tools : undefined
@@ -623,10 +612,7 @@ export function AgentProfile({
             plugins={plugins}
             writes={writes}
             disabled={held}
-            onSaved={saved => {
-              syncLiveMode(saved.harnessId, saved.engineOptions)
-              settle()
-            }}
+            onSaved={settle}
             onOptionsRead={settle}
             onDeleted={notice => {
               onClose()
@@ -648,10 +634,7 @@ export function AgentProfile({
             detail={value.detail}
             writes={writes}
             disabled={held}
-            onSaved={saved => {
-              syncLiveMode(saved.harnessId ?? 'standard', saved.engineOptions)
-              settle()
-            }}
+            onSaved={settle}
             onOptionsRead={settle}
             onReload={() => {
               writes.clear()

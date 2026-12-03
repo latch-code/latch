@@ -395,6 +395,8 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 - Codex 直连时这些服务器随线程的 `config.mcp_servers` 交给 app-server（桥带 `startup_timeout_sec: 60`）。Codex 可能把线程配置写进它自己的会话文件：留下的是套接字与令牌文件的路径，没有令牌。
 - 会话归档后，同一进程上的浏览器工具回答要等会话恢复；取消归档后要等进程重新启动才回来。
 
+个人固定聊天的人发起回合还可通过 `latch-browser` 用 `search_own_chat` 查询本聊天已结算的历史正文与原消息标识。Host 按当前回合和设备权限复核，规则见[我的 Agent 与定时](ARCHITECTURE.md#我的-agent-与定时)。
+
 外部 Harness 的指令与记忆随话题的首轮块发送；记忆与定时提议的来源按当前上下文已送达的资料标记：导入的与读过外部内容之后存的记忆是资料，不是用户的话（见 [ARCHITECTURE.md](ARCHITECTURE.md#我的-agent-与定时)）。
 
 个人 Agent 接单沿用自己聊天的模型。人给该目标开启「允许按自身权限接单」后，外部 Harness 使用正常的聊天回合与权限。默认的文字委托要求驱动能核验这一轮已禁用工具。目前接入此能力的外部适配是已确认的官方 DSH 0.2.2-rc.5 或更高版本。DSH 驱动为这个回合启动专用进程，复用目标聊天，通过 DSH 的工具服务禁止本轮的工具执行。驱动在 `session/prompt` 前核对进程、会话、权限模式、工具限制和发起方的授权。该进程不接收 Latch 工具桥，也不接受 ACP 工具审批，结算后退出。人的下一轮使用该聊天原先的权限设置。DSH 仍是以本机账户执行的 L3 程序。授权范围见[个人 Agent 主动协作](ARCHITECTURE.md#个人-agent-主动协作)。
@@ -927,7 +929,7 @@ ACP 没有会话之外的模型接口，模型、思考与模式随 `session/new
 - `session/new` 之后、第一条提示之前，依次设置模型、Agent 为这个模型提供的其他选项、模式；模式交给「权限模式」的设置与读回。Cursor 的 force 和 Antigravity 的「不再询问」只报告启动配置完成。
 - **不再提供时。** 选的模型、模式或其他选项 Agent 不再提供、被拒绝或没采用：这一轮失败、不发提示，文字说出它的名字与下一次会用什么。失败之前照常设好草稿里的其他选择并读回模式，所以会话显示的就是之后运行的。Agent 要先登录时，还没设好的选择留到登录后的那次发送（尚未实现：会话详情不带还没设好的选择）。
 - **审计。** `task.l3.start-requested` 与 `task.l3.started` 带 `configHash`（所选内容的摘要，不原样记录）。
-- **我的 Agent 默认项。** Host 从定义的 `engineOptions` 生成同一份开始配置并冻结在原 `requestId` 的选择回执里；开始请求不接受另传的 `config`。
+- **我的 Agent 默认项。** Host 从定义的 `engineOptions` 生成开始配置，随原 `requestId` 的选择回执冻结。开始请求不接受另传的 `config`。内置 Harness 按人选择的档位开始前台 Agent 聊天；后台任务最多使用「先问你」。已有聊天通过自己的权限控件和回执修改。
 
 **会话里修改选项。** 未知结果通过 Host 的配置回执查询，不自动再发 `set_config_option`：Agent 超时或连接关闭无法证明没有执行（见 [ARCHITECTURE.md](ARCHITECTURE.md#会话配置修改回执)）。
 

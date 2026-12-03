@@ -139,7 +139,8 @@ export interface CustomAgentConfig {
   /** On engines that run on the Host's model services. Absent: the Host's default model. */
   model?: ModelRef
   /**
-   * External engines' own defaults (their model, 思考 and 权限), as `configId` to value. Saved here and offered to the
+   * An explicit foreground permission mode for Standard, or an external engine’s own model, thinking and permission defaults.
+   * Keys are config IDs. Saved here and offered to the
    * Host, which applies them through the Harness's start configuration and verifies them before its first prompt.
    */
   engineOptions?: Record<string, string>

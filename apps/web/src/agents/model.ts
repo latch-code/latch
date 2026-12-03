@@ -307,7 +307,7 @@ export function withAgentDefaultChoice(catalog: HostCatalog, draft: AgentDraft, 
   if (usesHostModels(harness)) {
     const engineOptions = choice.config && Object.keys(choice.config).length ? { ...choice.config } : undefined
     const { engineOptions: _prev, ...rest } = draft
-    return { ...rest, model: choice.model, ...(engineOptions ? { engineOptions } : {}) }
+    return { ...rest, model: 'model' in patch ? patch.model : draft.model, ...(engineOptions ? { engineOptions } : {}) }
   }
   const prior = draft.model && withServicePick(undefined, draft.model)
   const retained = prior && Object.entries(prior).every(([key, value]) => choice.config?.[key] === value)

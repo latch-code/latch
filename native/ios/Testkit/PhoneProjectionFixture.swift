@@ -134,6 +134,12 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             }
         }]
     }
+    if let session = value["chatHistorySession"].string {
+        let turns = PhoneConversation.turns(value["messages"].array)
+        return ["sources": PhoneConversation.historySources(turns, session: session).mapValues { rows in
+            rows.map { ["id": $0.id, "turn": $0.turnId, "excerpt": $0.excerpt] }
+        }]
+    }
     if case let .array(cases) = value["bodyAvailability"] {
         return ["allowed": cases.map { PhoneSessions.mayReadBody(snapshot: $0, sessionId: "selected") }]
     }

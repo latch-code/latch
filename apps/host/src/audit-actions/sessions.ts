@@ -12,6 +12,7 @@ const attachmentEvent = z.strictObject({
 
 /** Sessions: prompts, queue, questions, attachments, approvals, cancels and full-access starts. */
 export const SESSION_ACTIONS = {
+  'agent.chat.history-searched': z.strictObject({ sessionId: opaqueId }),
   'task.conversation-reference.created': z.strictObject({ source: opaqueId, target: opaqueId }),
   'task.conversation-reference.read': z.strictObject({ source: opaqueId, target: opaqueId }),
 

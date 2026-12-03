@@ -120,10 +120,22 @@ struct AgentChat: View {
             if let entry, model.agentAccess == .ready, entry.destination != .local {
                 AgentWorkComputer(entry: entry)
                     .padding(.horizontal, 16).padding(.vertical, 8)
-            } else if let entry, model.agentAccess == .ready, model.engineInfo(entry.harnessId)["level"].string == "L3" {
+            } else if let entry, model.agentAccess == .ready {
                 let detail = shown != nil && model.detail["summary"]["id"].string == shown ? model.detail : .null
-                HelperPermissionLine(name: entry.name, note: PhoneHelperSpeech.permission(detail, harness: model.engineInfo(entry.harnessId)))
-                    .padding(.horizontal, 16).padding(.vertical, 6)
+                let harness = model.engineInfo(detail["summary"]["harnessId"].string ?? entry.harnessId)
+                if harness["level"].string == "L3" {
+                    HelperPermissionLine(name: entry.name, note: PhoneHelperSpeech.permission(detail, harness: harness))
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                } else if PhoneAgentChat.isCurrent(model.snapshot, task: detail["summary"]) {
+                    let controls = PhoneSessionConfig.controls(detail, harness: harness).filter { $0.kind == .permission }
+                    if !controls.isEmpty {
+                        HStack {
+                            ConfigChips(controls: controls, chip: { AnyView($0.font(PhoneTheme.caption).frame(minHeight: 44).contentShape(Rectangle())) })
+                                .disabled(!model.canRun)
+                            Spacer(minLength: 0)
+                        }.padding(.horizontal, 16)
+                    }
+                }
             }
         }
         // A pushed conversation on a phone needs the room, a new topic as much as a topic.

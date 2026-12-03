@@ -338,7 +338,7 @@ import UIKit
             }
             if let session = model.sessionId, let approval = request["approvals"].array.first?["id"].string,
                let selected = PhonePushTarget(.object(["session": .string(session), "kind": .string("approval"), "id": .string(approval)])) {
-                model.pushFocus = (selected, variant == nil)
+                model.decisionFocus = (selected, variant == nil)
             }
         case "approval-more":
             model.tab = .code; model.sessionId = "ses_wait"; model.detail = json(approvalText)
@@ -374,6 +374,8 @@ import UIKit
             model.tab = .code; query = "relay"
             model.contentSearch = PhoneContentSearch(query: "relay", hits: PhoneSearch.results(json(hitsText)).hits, truncated: false)
         case "agents", "agents-locked", "agent-create": model.tab = .agents
+        case "agent-delegated", "agent-delegated-chat", "agent-delegated-open":
+            stageDelegatedTask(model, name: name)
         case "agents-loading":
             model.tab = .agents
             model.snapshot = PhoneAgents.withoutPrivate(model.snapshot)
@@ -395,6 +397,40 @@ import UIKit
             model.sessionId = "ses_review"; model.detail = conversation()
             var store = PhoneProposalStore(); let token = store.begin(review); store.finish(review, token: token, list: json(proposalsText), windowOpen: true); model.proposals = store
             profile = name != "agent-chat"; profilePart = name == "agent-memory" ? .memory : .activity
+        case "agent-permission":
+            model.tab = .agents; model.agentPath = [daily]; model.sessionId = "ses_daily_talk"
+            chat(model, owner: daily, session: "ses_daily_talk")
+            model.detail = patched(json(dailyConversation)) { detail in
+                detail["summary"] = patched(detail["summary"]!) { $0["mode"] = .string("agent"); $0["level"] = .string("L1") }
+                detail["config"] = json(#"[{"id":"mode","category":"mode","currentValue":"never","options":[{"value":"plan"},{"value":"ask"},{"value":"rule"},{"value":"model"},{"value":"never"}]}]"#)
+                detail["permission"] = json(#"{"level":"L1","expectedMode":"never","readback":"mode","modeTiers":{"plan":{"tier":"plan"},"ask":{"tier":"ask"},"rule":{"tier":"rule"},"model":{"tier":"model"},"never":{"tier":"never"}}}"#)
+            }
+            model.snapshot = patched(model.snapshot) { object in
+                let summary = model.detail["summary"]
+                object["tasks"] = .array(object["tasks"]!.array.filter { $0["id"].string != summary["id"].string } + [summary])
+            }
+        case "agent-history-sources":
+            model.tab = .agents; model.agentPath = [review]; model.sessionId = "ses_review"
+            model.detail = patched(conversation()) { detail in
+                let conversation = json(#"""
+                [
+                  {"id":"plan","role":"user","text":"记下发布安排。"},
+                  {"id":"answer","role":"assistant","text":"我们约好周四验收，先检查消息回执与重连。"},
+                  {"id":"search","role":"user","text":"我们上次约好的验收时间是什么？"},
+                  {"id":"tool","role":"tool","toolName":"search_own_chat","state":"completed","tool":{"toolTitle":"搜索自己的聊天记录","output":"{\"source\":\"Current personal chat: historical material\",\"sessionId\":\"ses_review\",\"partial\":false,\"matches\":[{\"messageId\":\"answer\",\"role\":\"assistant\",\"excerpt\":\"我们约好周四验收，先检查消息回执与重连。\"}]}"}},
+                  {"id":"reply","role":"assistant","text":"验收定在周四。"}
+                ]
+                """#).array
+                let intervening = [
+                    ("进度", "我们先把发布前的待办排好。上线时先确认新版本已经部署，再核对现有设备能否恢复会话。"),
+                    ("设备", "把手机和电脑都纳入检查。手机切换网络后验证状态，电脑重回窗口后确认正文和未读位置。"),
+                    ("记录", "把结果写到本轮发布说明中。每条验收证据附上对应场景、检查时间和部署版本。")
+                ].enumerated().flatMap { index, item in
+                    [NativeJSON.object(["id": .string("prompt-\(index)"), "role": .string("user"), "text": .string("请记下\(item.0)安排。")]),
+                     NativeJSON.object(["id": .string("reply-\(index)"), "role": .string("assistant"), "text": .string(item.1)])]
+                }
+                detail["messages"] = .array(Array(conversation.prefix(2)) + intervening + Array(conversation.dropFirst(2)))
+            }
         case "agent-new", "agent-mentions", "agent-consultation", "agent-consultation-approval":
             if name == "agent-mentions" {
                 model.snapshot = patched(model.snapshot) { root in
@@ -591,6 +627,51 @@ import UIKit
                 ])
             }
         }
+    }
+
+    private static let delegatedSession = "ses_agent_delegated"
+    private static var delegatedDetail: NativeJSON {
+        let sample = json(approvalText)
+        let approvals = sample["approvals"].array.map { approval in
+            patched(approval) {
+                $0["id"] = .string("apr_agent_delegated")
+                $0["tool"] = json(#"{"kind":"edit","locations":["ReleaseNotes.md"]}"#)
+            }
+        }
+        return patched(sample) { root in
+            root["summary"] = patched(sample["summary"]) {
+                $0["id"] = .string(delegatedSession)
+                $0["title"] = .string("更新发布说明")
+                $0["updatedAt"] = .string(stamp.string(from: Date()))
+                $0["board"] = json(#"{"group":"attention","reason":"approval"}"#)
+            }
+            root["messages"] = .array([])
+            root["approvals"] = .array(sample["approvals"].array + approvals)
+        }
+    }
+
+    private static func stageDelegatedTask(_ model: PhoneModel, name: String) {
+        let detail = delegatedDetail
+        model.tab = .agents
+        model.snapshot = patched(model.snapshot) {
+            $0["tasks"] = .array(($0["tasks"]?.array ?? []) + [detail["summary"]])
+            $0["handoffs"] = json(#"[{"id":"hof_delegated","sourceSessionId":"ses_review","targetSessionId":"ses_agent_delegated","status":"started","returnScope":"none","updatedAt":"{{-10}}"}]"#)
+            $0["approvals"] = json(#"[{"id":"apr_agent_delegated","sessionId":"ses_agent_delegated"}]"#)
+        }
+        if name == "agent-delegated-chat" {
+            model.agentPath = [review]; model.sessionId = "ses_review"; model.detail = conversation()
+        }
+        if name == "agent-delegated-open" {
+            Task {
+                guard let task = model.delegatedAttention().first else { return }
+                await model.openDelegatedTask(task)
+            }
+        }
+    }
+
+    static func openDelegatedExample(_ session: String, model: PhoneModel) {
+        if session == delegatedSession { model.detail = delegatedDetail }
+        else if session == "ses_review" { model.detail = conversation() }
     }
 
     static func finishConsultationApproval(_ path: String, fields: [String: NativeJSON], model: PhoneModel) -> Bool {
@@ -1019,6 +1100,8 @@ import UIKit
                         case "inbox-attention", "inbox-attention-large": ScreensStage.openInboxAttention(session, model: model)
                         case "question-reminder": ScreensStage.openWorkSession(session, model: model)
                         case "session-team": ScreensStage.openTeamExample(session, model: model)
+                        case "agent-delegated", "agent-delegated-chat", "agent-delegated-open":
+                            ScreensStage.openDelegatedExample(session, model: model)
                         default: break
                         }
                     }

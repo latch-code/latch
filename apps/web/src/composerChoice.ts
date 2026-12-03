@@ -192,13 +192,13 @@ export function draftConfig(
  * without one, or none at all. The pick is kept as `LADDER_MODE`; the start sets it as whatever mode the agent reports.
  */
 export function ladderMode(
-  harness: Pick<HarnessInfo, 'permission'> | undefined,
+  harness: (Pick<HarnessInfo, 'permission'> & { id?: string }) | undefined,
   picks: Record<string, string> | undefined,
 ): SessionConfigOption | undefined {
   const declared = harness?.permission
   const modes = declared?.modes
   if (!modes?.length || !declared?.startMode) return undefined
-  const picked = picks?.[LADDER_MODE]
+  const picked = (harness?.id === 'standard' ? picks?.mode : undefined) ?? picks?.[LADDER_MODE]
   return {
     id: LADDER_MODE,
     name: COMPOSER_WORDS.permissions,
@@ -210,12 +210,16 @@ export function ladderMode(
 
 /** The draft's options with the declared modes when what it knows has none. */
 export function withLadderMode(
-  harness: Pick<HarnessInfo, 'permission'> | undefined,
+  harness: (Pick<HarnessInfo, 'permission'> & { id?: string }) | undefined,
   config: readonly SessionConfigOption[] | undefined,
   picks: Record<string, string> | undefined,
 ): SessionConfigOption[] | undefined {
   const reported = config?.find(option => option.category === 'mode')
   if (reported) {
+    if (harness?.id === 'standard' && picks?.mode !== undefined) {
+      const currentValue = offers(reported, picks.mode) ? picks.mode : (harness.permission?.startMode ?? reported.currentValue)
+      return config!.map(option => (option === reported ? { ...option, currentValue } : option))
+    }
     const early = picks?.[LADDER_MODE]
     return config!.map(option =>
       option === reported && !offers(option, picks?.[option.id]) && offers(option, early) ? { ...option, currentValue: early! } : option,
@@ -227,11 +231,13 @@ export function withLadderMode(
 
 /** The picks a start carries: only what the person chose, and only what the list still offers. */
 export function startConfig(
-  harness: Pick<HarnessInfo, 'catalogue' | 'customModels' | 'permission'> | undefined,
+  harness: (Pick<HarnessInfo, 'catalogue' | 'customModels' | 'permission'> & { id?: string }) | undefined,
   picks: Record<string, string> | undefined,
 ) {
   const shown = withLadderMode(harness, draftConfig(harness, picks)?.config, picks) ?? []
   const mode = shown.find(option => option.category === 'mode')
+  if (harness?.id === 'standard' && picks?.mode !== undefined)
+    return offers(mode, picks.mode) ? [{ configId: 'mode', value: picks.mode }] : []
   return Object.entries(picks ?? {}).flatMap(([configId, value]) => {
     if (configId === LADDER_MODE && mode?.id !== LADDER_MODE) {
       // A catalogue arriving after a choice must not replace it with the Harness's default.

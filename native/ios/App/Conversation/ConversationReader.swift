@@ -60,11 +60,7 @@ struct ConversationReader<Content: View>: View {
                         content
                         Color.clear.frame(height: 1).id(ConversationAnchor.latest).accessibilityHidden(true)
                     }
-                    .environment(\.revealTurn, RevealTurn(session: session) { turn in
-                        movement.jumpingToLatest = false
-                        away = true
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(turn, anchor: .top) }
-                    })
+                    .environment(\.revealTurn, RevealTurn(session: session) { selectedTurn = $0 })
                     .background {
                         GeometryReader { transcript in
                             let frame = transcript.frame(in: .named(viewport))
@@ -153,11 +149,7 @@ private struct ModernConversationReader<Content: View>: View {
                     content()
                     Color.clear.frame(height: 1).id(ConversationAnchor.latest).accessibilityHidden(true)
                 }
-                .environment(\.revealTurn, RevealTurn(session: session) { turn in
-                    movement.jumpingToLatest = false
-                    away = true
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(turn, anchor: .top) }
-                })
+                .environment(\.revealTurn, RevealTurn(session: session) { selectedTurn = $0 })
             }
             .scrollPosition($scrollPosition)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
