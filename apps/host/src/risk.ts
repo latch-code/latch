@@ -1,4 +1,5 @@
 import { CONSULT_AGENT, LIST_AGENTS, LIST_CODE_PROJECTS, START_CODE_SESSION } from './agent-consultations.ts'
+import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './web-search.ts'
 import { posix, win32 } from 'node:path'
 import type { ApprovalRiskReason, RiskLevel } from '@latch-code/protocol'
 import { BROWSER_READS, isBrowserTool, type OriginClass } from './browser-broker.ts'
@@ -30,6 +31,8 @@ export interface StandardCallInput {
   /** The Host itself put its conversation-reference read among this run's tools; no plugin's tool has that name in it. */
   hostReference?: boolean
   hostConsultation?: boolean
+  /** The Host offered its controlled `web_search` and `web_fetch` tools on this Agent's session. */
+  hostWebSearch?: boolean
 }
 
 /** What the Host knows of the tab a browser call names, from the desktop app's reports. */
@@ -119,6 +122,10 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
       || input.toolName === START_CODE_SESSION
     )
       return { risk: 'R0' }
+  }
+  if (input.hostWebSearch && input.pluginId === undefined) {
+    if (input.toolName === WEB_SEARCH_TOOL) return { risk: 'R0' }
+    if (input.toolName === WEB_FETCH_TOOL) return { risk: 'R2', reason: 'web-fetch' }
   }
   const key = `${input.pluginId ?? ''}:${input.toolName}`
   const builtin = input.pluginId !== undefined

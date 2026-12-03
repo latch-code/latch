@@ -192,6 +192,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   // 终端与浏览器
   'terminal.open': ['tools', '打开终端'],
   'browser.call': ['tools', 'Agent 使用浏览器'],
+  'browser.origin.changed': ['tools', '变更浏览器外部站点授权'],
   'browser.provider.registered': ['tools', '浏览器接入'],
   'browser.provider.ended': ['tools', '浏览器断开'],
   'simulator.action': ['tools', '模拟器操作'],
@@ -228,4 +229,5 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'plugin.agent.triggered': ['plugins', '插件触发 Agent 会话'],
   'app.data.migrate': ['plugins', '迁移应用数据'],
   'app.data.removed': ['plugins', '删除应用数据'],
+  'web.search.configured': ['models', '配置联网搜索服务'],
 }

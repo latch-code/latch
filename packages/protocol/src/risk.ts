@@ -13,6 +13,7 @@ export const RISK_REASON_TEXT: Readonly<Record<ApprovalRiskReason, string>> = {
   'unparsable-arguments': '参数无法解析',
   'sensitive-field': '密码等敏感输入框',
   'mcp-tool': '远程 MCP 服务器的工具',
+  'web-fetch': '读取外部网页',
 }
 
 /**

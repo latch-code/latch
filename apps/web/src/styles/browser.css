@@ -310,6 +310,18 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
+.browser-foot-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 60%;
+}
+.browser-foot-origin-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .browser-foot-logs {
   display: inline-flex;
   align-items: center;

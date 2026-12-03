@@ -780,6 +780,7 @@ export type ApprovalRiskReason =
   | 'unparsable-arguments'
   | 'sensitive-field'
   | 'mcp-tool'
+  | 'web-fetch'
 
 export interface Approval {
   id: string

@@ -24,6 +24,8 @@ const TITLES: Readonly<Record<string, readonly [recorded: string, en: string]>> 
   propose_schedule: ['提议定时任务', 'Propose scheduled task'],
   list_code_projects: ['查看代码项目', 'List code projects'],
   start_code_session: ['派出代码任务', 'Start code session'],
+  web_search: ['联网搜索', 'Search the web'],
+  web_fetch: ['读取外部网页', 'Read web page'],
   browser_tabs: ['列出浏览器标签', 'List browser tabs'],
   browser_open: ['打开浏览器标签', 'Open browser tab'],
   browser_navigate: ['浏览器导航', 'Navigate browser'],

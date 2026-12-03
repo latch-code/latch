@@ -97,6 +97,12 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     approvalId: 'short',
     via: 'show',
   },
+  'browser.origin.changed': {
+    sessionId: 'short',
+    originHash: 'short',
+    allowed: 'show',
+    via: 'show',
+  },
   'browser.provider.ended': {},
   'browser.provider.registered': {},
   'change.discard': {
@@ -420,6 +426,12 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     external: 'show',
     sessionId: 'short',
     customAgentId: 'short',
+  },
+  'web.search.configured': {
+    preset: 'show',
+    enabled: 'show',
+    keyChanged: 'show',
+    cleared: 'show',
   },
   'workspace.added': { workspaceId: 'short', pathHash: 'short', folderCount: 'show', foldersHash: 'short', via: 'show' },
   'workspace.changed': {

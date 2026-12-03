@@ -61,12 +61,12 @@ export function AgentDefaults({
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const choice = agentDefaultChoice(catalog, draft)
   const reading = useReading(harness)
-  // Latch 内置's levels are a session's, chosen in Code: an Agent on it starts at 先问你.
   const permission = draftPermission(
     harness,
     draft.mode,
-    harness?.level === 'L3' ? withLadderMode(harness, draftConfig(harness, choice.config)?.config, choice.config) : undefined,
+    withLadderMode(harness, draftConfig(harness, choice.config)?.config, choice.config),
     draftRead(harness, access, reading),
+    access.scopes,
   )
   const update = (patch: Partial<ComposerChoice>) => {
     if (!disabled) onDraft(withAgentDefaultChoice(catalog, draft, patch))
@@ -114,18 +114,21 @@ export function AgentDefaults({
         )}
       </dd>
       {(draft.model || draft.engineOptions) && (
-        <dd>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={disabled}
-            onClick={() => {
-              const { model: _model, engineOptions: _options, ...rest } = draft
-              onDraft(rest)
-            }}>
-            {usesHostModels(harness) ? COPY.defaultModel : COPY.defaultHarness}
-          </Button>
-        </dd>
+        <>
+          <dt aria-hidden="true" />
+          <dd>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              onClick={() => {
+                const { model: _model, engineOptions: _options, ...rest } = draft
+                onDraft(rest)
+              }}>
+              {usesHostModels(harness) ? COPY.defaultModel : COPY.defaultHarness}
+            </Button>
+          </dd>
+        </>
       )}
     </>
   )
@@ -134,13 +137,7 @@ export function AgentDefaults({
 /** Live options for the currently bound external Harness, with the same receipts as Code. */
 export function CurrentAgentOptions({ shell, owner }: { shell: ShellState; owner: string }) {
   const { current, catalog, harnessInfo, access } = shell
-  if (
-    !current
-    || !catalog
-    || harnessInfo?.level !== 'L3'
-    || topicOwner(current.summary) !== owner
-    || !isPersonalChat(shell.snapshot, current.summary)
-  )
+  if (!current || !catalog || !harnessInfo || topicOwner(current.summary) !== owner || !isPersonalChat(shell.snapshot, current.summary))
     return null
   const id = current.summary.id
   const busy = shell.configBusy.get(id) ?? null
@@ -177,6 +174,7 @@ export function CurrentAgentOptions({ shell, owner }: { shell: ShellState; owner
     onConfig: shell.setConfig,
     onRefresh: shell.refreshConfig,
   }
+  const hostModels = usesHostModels(harnessInfo)
   return (
     <section className="agent-form-section" aria-label={COPY.currentChat}>
       <header>
@@ -184,8 +182,8 @@ export function CurrentAgentOptions({ shell, owner }: { shell: ShellState; owner
       </header>
       {config.length > 0 && (
         <div className="agent-current-options">
-          <SessionModelControl {...options} reported={current.summary.model} route={current.summary.modelRoute} />
-          <SessionThinkingControl {...options} reported={current.summary.model} route={current.summary.modelRoute} />
+          {!hostModels && <SessionModelControl {...options} reported={current.summary.model} route={current.summary.modelRoute} />}
+          {!hostModels && <SessionThinkingControl {...options} reported={current.summary.model} route={current.summary.modelRoute} />}
           {permission?.option && (
             <PermissionChip
               view={permission}

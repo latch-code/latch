@@ -7,6 +7,7 @@ import {
   type CustomAgentDetail,
   type CustomAgentPatch,
   type CustomAgentSummary,
+  type GeneralAgentSummary,
   type HandoffSummary,
   type HarnessInfo,
   type HostCatalog,
@@ -73,14 +74,27 @@ export function agentHarnesses(catalog: HostCatalog | undefined): HarnessInfo[] 
 }
 
 /**
- * New 通用 topics use Standard Agent in their fixed home, independently of Code's current default Harness.
+ * New 通用 topics use 通用's own Harness (Standard Agent by default) in its fixed home, independently of Code's default.
  */
-export function generalChoice(catalog: HostCatalog | undefined): ComposerChoice {
+export function generalChoice(
+  catalog: HostCatalog | undefined,
+  general?: Pick<GeneralAgentSummary, 'harnessId' | 'model' | 'engineOptions'>,
+): ComposerChoice {
+  const harnessId = general?.harnessId ?? 'standard'
+  const harness = catalog?.harnesses.find(item => item.id === harnessId)
+  const model = general?.model ?? catalog?.defaults.model
+  const hostModels = !harness || usesHostModels(harness)
+  const config = hostModels
+    ? general?.engineOptions && Object.keys(general.engineOptions).length
+      ? { ...general.engineOptions }
+      : undefined
+    : withServicePick(general?.engineOptions, general?.model, harness?.catalogue?.options.find(option => option.category === 'model')?.id)
   return {
     mode: 'agent',
     workspaceId: 'default',
-    harnessId: 'standard',
-    ...(catalog?.defaults.model ? { model: catalog.defaults.model } : {}),
+    harnessId,
+    ...(hostModels && model ? { model } : {}),
+    ...(config ? { config } : {}),
   }
 }
 
@@ -227,6 +241,7 @@ export interface AgentDraft {
   consultation?: ConsultationScope
   useOwnPermissionsForConsultations?: boolean
   canDispatchCode?: boolean
+  canSearchWeb?: boolean
   /** Absent: every enabled plugin (no extra limit). */
   tools?: string[]
 }
@@ -245,6 +260,7 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     consultation: consultationScope(agent),
     useOwnPermissionsForConsultations: !!agent.useOwnPermissionsForConsultations,
     canDispatchCode: !!agent.canDispatchCode,
+    canSearchWeb: !!agent.canSearchWeb,
     ...(agent.tools ? { tools: agent.tools } : {}),
   }
 }
@@ -271,7 +287,10 @@ export function agentDefaultChoice(catalog: HostCatalog, draft: AgentDraft): Com
     workspaceId: draft.defaultProjectId ?? 'default',
     mode: draft.mode,
     ...(usesHostModels(harness)
-      ? { model: draft.model ?? catalog.defaults.model }
+      ? {
+          model: draft.model ?? catalog.defaults.model,
+          ...(draft.engineOptions && Object.keys(draft.engineOptions).length ? { config: { ...draft.engineOptions } } : {}),
+        }
       : {
           config: withServicePick(
             draft.engineOptions,
@@ -285,7 +304,11 @@ export function agentDefaultChoice(catalog: HostCatalog, draft: AgentDraft): Com
 export function withAgentDefaultChoice(catalog: HostCatalog, draft: AgentDraft, patch: Partial<ComposerChoice>): AgentDraft {
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const choice = { ...agentDefaultChoice(catalog, draft), ...patch }
-  if (usesHostModels(harness)) return { ...draft, model: choice.model }
+  if (usesHostModels(harness)) {
+    const engineOptions = choice.config && Object.keys(choice.config).length ? { ...choice.config } : undefined
+    const { engineOptions: _prev, ...rest } = draft
+    return { ...rest, model: choice.model, ...(engineOptions ? { engineOptions } : {}) }
+  }
   const prior = draft.model && withServicePick(undefined, draft.model)
   const retained = prior && Object.entries(prior).every(([key, value]) => choice.config?.[key] === value)
   return {
@@ -308,6 +331,7 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (!!base.useOwnPermissionsForConsultations !== !!next.useOwnPermissionsForConsultations)
     patch.useOwnPermissionsForConsultations = !!next.useOwnPermissionsForConsultations
   if (!!base.canDispatchCode !== !!next.canDispatchCode) patch.canDispatchCode = !!next.canDispatchCode
+  if (!!base.canSearchWeb !== !!next.canSearchWeb) patch.canSearchWeb = !!next.canSearchWeb
   if (base.mode !== next.mode) patch.mode = next.mode
   if (!same(base.model, next.model)) patch.model = next.model ?? null
   if (!same(base.engineOptions, next.engineOptions)) patch.engineOptions = next.engineOptions ?? null
@@ -329,6 +353,7 @@ const DRAFT_FIELDS = [
   'consultation',
   'useOwnPermissionsForConsultations',
   'canDispatchCode',
+  'canSearchWeb',
   'skills',
   'tools',
 ] as const

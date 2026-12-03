@@ -58,6 +58,7 @@ import {
   boardSettleOf,
   normalizeBoardTags,
   isMcpToolOn,
+  findWebSearchPreset,
   onModelChoice,
   parseModelChoice,
   PLUGIN_MARKETPLACE_PAGE,
@@ -311,7 +312,26 @@ import {
   type BrowserCallFacts,
   type CallFolder,
 } from './risk.ts'
-import { BrowserBroker, isBrowserTool, isLoopbackName, type BrokerOutcome, type BrowserTool } from './browser-broker.ts'
+import {
+  BROWSER_READS,
+  BrowserBroker,
+  canonicalInternetOrigin,
+  isBrowserTool,
+  isLoopbackName,
+  type BrokerOutcome,
+  type BrowserTool,
+} from './browser-broker.ts'
+import {
+  searchEndpoint,
+  createPublicWebFetch,
+  fetchPublicWebPage,
+  WEB_FETCH_TOOL,
+  WEB_SEARCH_TOOL,
+  WEB_TOOLS,
+  WebSearchStore,
+  webSearchDestination,
+  webSearchUpdateSchema,
+} from './web-search.ts'
 import { BROWSER_TOOL_DEFINITIONS, browserFailure, browserResultText, createBrowserToolsPlugin } from './plugins/tools/browser/index.ts'
 import {
   DEVICE_INPUTS,
@@ -1036,6 +1056,8 @@ export interface ServerOptions {
   nativeRelayCa?: string | Buffer
   /** Composition-root injection; production uses a public-only, DNS-checked fetch without the model allowlist. */
   nativeDirectoryFetch?: FetchLike
+  /** Composition-root injection for `web_fetch`; production uses a public-only, DNS-checked fetch without the model allowlist. */
+  webPublicFetch?: FetchLike
   /** Tests; default per-user runtime dir. */
   runtimeParent?: string
   agentsDir?: string
@@ -2804,6 +2826,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** The class each session's browser call got right before it ran: main gets the class the call was approved at. */
     const conversationRefs = await ConversationReferences.open(dataDir)
     startupCleanup.push(() => conversationRefs.close())
+    const webSearchStore = await WebSearchStore.open(dataDir)
+    const publicWebFetch =
+      options.webPublicFetch
+      ?? createPublicWebFetch({
+        ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
+      })
     const browserRisks = new Map<string, { key: string; risk: RiskLevel }>()
     registry.register(createBrowserToolsPlugin({ call: (tool, args, context) => browserCall(tool, args, context) }), {
       managed: 'core',
@@ -2817,17 +2845,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       Buffer.byteLength(toolGatewayPath) <= MAX_SOCKET_PATH
         ? new ToolGatewayServer({
             socketPath: toolGatewayPath,
-            // Without the desktop browser provider, a personal chat may receive a lease confined to peer consultation and code dispatch.
+            // Without the desktop browser provider, a personal chat may receive a lease confined to peer consultation, code dispatch and web tools.
             admits: sessionId => {
               if (browserBroker.available()) return true
               return sessionOwner(sessionId) || hub?.startingAgentId()
-                ? [LIST_AGENTS, CONSULT_AGENT, LIST_CODE_PROJECTS, START_CODE_SESSION]
+                ? [LIST_AGENTS, CONSULT_AGENT, LIST_CODE_PROJECTS, START_CODE_SESSION, WEB_SEARCH_TOOL, WEB_FETCH_TOOL]
                 : false
             },
             // The simulator tools join while the last list found Xcode on this Mac.
-            tools: sessionId =>
-              [
-                ...(!sessionId || sessionOwner(sessionId) || hub?.startingAgentId() ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS] : []),
+            tools: sessionId => {
+              const owner = sessionId ? sessionOwner(sessionId) : hub?.startingAgentId()
+              const canSearch = Boolean(owner && webSearchGrant(owner))
+              const searchReady = canSearch && webSearchStore.ready(policy.get().confirmedAddresses ?? [])
+              return [
+                ...(!sessionId || owner ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS] : []),
+                ...(canSearch ? WEB_TOOLS.filter(tool => tool.name !== WEB_SEARCH_TOOL || searchReady) : []),
                 REFERENCE_TOOL,
                 ...BROWSER_TOOL_DEFINITIONS,
                 ...(simulators.ready
@@ -2842,8 +2874,35 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 name,
                 description,
                 inputSchema: parameters,
-              })),
+              }))
+            },
             call: async input => {
+              if (input.tool === WEB_SEARCH_TOOL || input.tool === WEB_FETCH_TOOL) {
+                try {
+                  if (input.context.turn !== 'running') throw new AppError(409, 'no-turn', '当前没有正在运行的回合。')
+                  const owner = sessionOwner(input.sessionId)
+                  if (!owner || !webSearchGrant(owner))
+                    throw new AppError(403, 'web-search-disabled', '当前 Agent 未开启联网搜索与读取网页。')
+                  await hub!.markOutsideContent(input.sessionId)
+                  const text =
+                    input.tool === WEB_SEARCH_TOOL
+                      ? await webSearchStore.search(input.args, {
+                          confirmedAddresses: policy.get().confirmedAddresses ?? [],
+                          fetch: egressFetch,
+                          signal: input.signal,
+                        })
+                      : await fetchPublicWebPage(input.args, {
+                          publicFetch: publicWebFetch,
+                          signal: input.signal,
+                        })
+                  return { content: [{ type: 'text', text }] }
+                } catch (error) {
+                  return {
+                    isError: true,
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '联网请求失败。' }],
+                  }
+                }
+              }
               if (input.tool === LIST_AGENTS || input.tool === CONSULT_AGENT) {
                 try {
                   if (input.context.turn !== 'running' || !input.context.runId) throw consultDenied()
@@ -2887,12 +2946,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function agentSummaries(
       caller: Caller,
       tasks: readonly TaskSummary[],
-    ): Pick<AppSnapshot, 'customAgents' | 'automations' | 'agentProposals' | 'agentResults' | 'computer'> {
+    ): Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'automations' | 'agentProposals' | 'agentResults' | 'computer'> {
       if (!privateAgentView(caller)) return {}
       // Absent, as on a Host without them, while a write is being confirmed: the rest of the app has nothing to wait for.
       if (customAgents.hasPending() || automations.hasPending()) return {}
       return {
         customAgents: customAgents.list().map(agent => agentPlans.summary(agent, tasks)),
+        generalAgent: agentPlans.generalSummary(),
         automations: automations.list().map(automationSummary),
         agentProposals: customAgents.proposalStates(),
         agentResults: automations.resultStates(),
@@ -3685,6 +3745,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await conversationRefs.forget(id)
         await promptQueues.forgetSession(id)
         await questions.forgetSession(id)
+        browserBroker.forgetSession(id)
         fileRoutes.forgetSession(id)
         await attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件'))
         await fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录'))
@@ -4819,6 +4880,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return !!agent?.canDispatchCode
     }
 
+    function webSearchGrant(owner: string): boolean {
+      if (customAgents.hasPending()) return false
+      const agent =
+        owner === GENERAL_AGENT_ID ? customAgents.general() : customAgents.list().find(item => item.id === owner && !item.workComputer)
+      return !!agent?.canSearchWeb
+    }
+
     /** Bind only a directly submitted personal-chat prompt. A peer's run has no authority to contact another peer or dispatch code. */
     function personChatTurn<T>(owner: string | undefined, caller: DeviceCaller, requestId: string, start: () => T): T {
       const scope = owner && consultationGrant(owner)
@@ -5487,7 +5555,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const projectId = requestedProjectId === 'default' ? undefined : (requestedProjectId ?? agent?.defaultProjectId)
         if (projectId && !savedProject(projectId)) throw new AppError(400, 'workspace-unavailable', '找不到所选项目。')
-        const harnessId = agent?.harnessId ?? STANDARD
+        const harnessId = agent?.harnessId ?? customAgents.general().harnessId ?? STANDARD
         const level = hub!.levelOf(harnessId)
         if (!level || !levelAtMost(level, current.unattended.maxLevel))
           throw new AppError(
@@ -5583,7 +5651,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         authorize()
         const agent = item.targetAgentId === GENERAL_AGENT_ID ? undefined : customAgents.get(item.targetAgentId)
         const automated = item.initiator === 'agent'
-        const harnessId = agent?.harnessId ?? STANDARD
+        const harnessId = agent?.harnessId ?? customAgents.general().harnessId ?? STANDARD
         const receiver = automated ? (item.consultationMode ?? 'text-only') : undefined
         const authorizeDelivery = () => {
           authorize()
@@ -7545,7 +7613,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         demo: options.demo,
         folders: await callFolders(input),
         ...(browser ? { browser } : {}),
-        ...(input.fromHost ? { hostConsultation: true, hostReference: true } : {}),
+        ...(input.fromHost ? { hostConsultation: true, hostReference: true, hostWebSearch: true } : {}),
       })
     }
 
@@ -7567,6 +7635,112 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /**
+     * Ensures any public internet origins touched by a browser tool call are granted to `sessionId`, asking the person
+     * once per origin via the session's inline question card unless already granted from the 浏览器 panel. Private LAN
+     * addresses and unattended sessions are refused.
+     */
+    async function ensureBrowserOriginAllowed(
+      sessionId: string,
+      tool: BrowserTool,
+      args: Record<string, unknown>,
+      signal: AbortSignal,
+      waitForUser?: () => () => void,
+    ): Promise<{ ok: true; readsInternet: boolean } | { ok: false; error: string }> {
+      if (!browserBroker.available()) return { ok: false, error: 'browser-unavailable' }
+      const check = browserBroker.ungrantedInternetOrigins(sessionId, tool, args)
+      if (check.kind === 'private') return { ok: false, error: 'not-local' }
+      if (check.readsInternet && hub!.unattended(sessionId)) return { ok: false, error: 'not-local' }
+      if (check.origins.length === 0) return { ok: true, readsInternet: check.readsInternet }
+      for (const origin of check.origins) {
+        if (browserBroker.isOriginAllowed(sessionId, origin)) continue
+        const callId = `browser-origin:${randomUUID()}`
+        const raceAbort = new AbortController()
+        const onOuterAbort = () => raceAbort.abort()
+        signal.addEventListener('abort', onOuterAbort, { once: true })
+        const stopWait = waitForUser?.()
+        try {
+          const panelGranted = browserBroker
+            .waitUntil(() => browserBroker.isOriginAllowed(sessionId, origin), raceAbort.signal, 10 * 60_000)
+            .then(granted => (granted ? ('panel' as const) : ('expired' as const)))
+          const asked = questions
+            .ask(
+              {
+                prompt: `允许 Agent 在预览浏览器中访问外部站点 ${escapeSecurityText(origin)} 吗？`,
+                questions: [
+                  {
+                    id: 'decision',
+                    label: `是否允许当前会话读取与操作 ${escapeSecurityText(origin)}？`,
+                    multiple: false,
+                    options: [
+                      {
+                        id: 'allow',
+                        label: '允许本会话访问此站点',
+                        description: '本会话可读取与操作该站点。输入密码等敏感字段仍需单独批准。',
+                      },
+                      {
+                        id: 'deny',
+                        label: '拒绝，由我接手',
+                        description: '保持仅限本机地址',
+                      },
+                    ],
+                  },
+                ],
+              },
+              { sessionId, callId, signal: raceAbort.signal },
+            )
+            .then(res => ({ kind: 'answered' as const, text: res.text }))
+          const winner: { kind: 'answered'; text: string } | { kind: 'panel' | 'expired' } = await Promise.race([
+            asked,
+            panelGranted.then(kind => ({ kind })),
+          ])
+          if (winner.kind !== 'answered') {
+            raceAbort.abort()
+            if (winner.kind === 'panel') continue
+            return { ok: false, error: 'timeout' }
+          }
+          raceAbort.abort()
+          let allowed = false
+          try {
+            const parsed = JSON.parse(winner.text) as { answers?: Array<{ optionIds?: string[] }> }
+            allowed = parsed.answers?.[0]?.optionIds?.includes('allow') === true
+          } catch {
+            allowed = false
+          }
+          if (!allowed) {
+            await questions.resultCommitted({ sessionId, callId, state: 'completed' })
+            return { ok: false, error: 'not-local' }
+          }
+          try {
+            await audited({
+              action: 'browser.origin.changed',
+              actor: { listener: 'host' },
+              target: sessionId,
+              detail: { sessionId, originHash: sha256Hex(origin), allowed: true, via: 'prompt' },
+            })
+          } catch {
+            await questions.resultCommitted({ sessionId, callId, state: 'failed' })
+            return { ok: false, error: 'audit-failed' }
+          }
+          if (signal.aborted) {
+            await questions.resultCommitted({ sessionId, callId, state: 'cancelled' })
+            return { ok: false, error: 'cancelled' }
+          }
+          browserBroker.setOriginAllowed(sessionId, origin, true)
+          await questions.resultCommitted({ sessionId, callId, state: 'completed' })
+        } catch (error) {
+          if (signal.aborted) return { ok: false, error: 'cancelled' }
+          if (browserBroker.isOriginAllowed(sessionId, origin)) continue
+          return { ok: false, error: error instanceof AppError && error.code === 'question-closed' ? 'cancelled' : 'not-local' }
+        } finally {
+          raceAbort.abort()
+          stopWait?.()
+          signal.removeEventListener('abort', onOuterAbort)
+        }
+      }
+      return { ok: true, readsInternet: check.readsInternet }
+    }
+
+    /**
      * One browser tool call of the built-in harness: only for a session of a project, with the class it was approved at
      * (a class nobody approved, say R2 that came up only now, goes to main as R1, which then refuses a sensitive field).
      */
@@ -7581,6 +7755,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await assertSessionWorkspace(context.sessionId)
       } catch {
         return { ok: false, error: 'no-project', dispatched: false }
+      }
+      const originGate = await ensureBrowserOriginAllowed(context.sessionId, tool, args, context.signal, context.waitForUser)
+      if (!originGate.ok) return { ok: false, error: originGate.error, dispatched: false }
+      if (originGate.readsInternet && (BROWSER_READS.has(tool) || tool === 'browser_open' || tool === 'browser_navigate')) {
+        await hub!.markOutsideContent(context.sessionId)
       }
       const approved = browserRisks.get(context.sessionId)
       browserRisks.delete(context.sessionId)
@@ -7633,6 +7812,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await assertSessionWorkspace(sessionId)
       } catch {
         return failed({ ok: false, error: 'no-project', dispatched: false })
+      }
+      const originGate = await ensureBrowserOriginAllowed(sessionId, tool, args, signal, context.waitForUser)
+      if (!originGate.ok) return failed({ ok: false, error: originGate.error, dispatched: false })
+      if (originGate.readsInternet && (BROWSER_READS.has(tool) || tool === 'browser_open' || tool === 'browser_navigate')) {
+        await hub!.markOutsideContent(sessionId)
       }
       const { risk } = classifyStandardCall({
         pluginId: BROWSER_PLUGIN,
@@ -8231,7 +8415,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw consultDenied()
       const localTargets = (only?: string) => {
         const grant = authorize()
-        const general = { ...customAgents.general(), harnessId: STANDARD, name: '通用', description: '' }
+        const rawGeneral = customAgents.general()
+        const general = { ...rawGeneral, harnessId: rawGeneral.harnessId ?? STANDARD, name: '通用', description: '' }
         return [general, ...customAgents.list()].flatMap(agent => {
           if (agent.id === owner || (only !== undefined && agent.id !== only)) return []
           if ('mode' in agent && agentPlans.unavailable(agent)) return []
@@ -8558,6 +8743,35 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             kind: tool.name === LIST_CODE_PROJECTS ? 'read' : 'other',
             requiresApproval: false,
             execute: async (args, context) => ({ text: await callCodeDispatch(sessionId, runId, tool.name, args, context.signal) }),
+          })
+        }
+      }
+      const webOwner = sessionOwner(sessionId) ?? hub?.startingAgentId()
+      if (webOwner && webSearchGrant(webOwner)) {
+        const searchReady = webSearchStore.ready(policy.get().confirmedAddresses ?? [])
+        for (const tool of WEB_TOOLS) {
+          if (tool.name === WEB_SEARCH_TOOL && !searchReady) continue
+          if (toolOwner(tool.name) !== undefined) continue
+          remote.push({
+            ...tool,
+            kind: 'fetch',
+            requiresApproval: false,
+            execute: async (args, context) => {
+              if (!webSearchGrant(webOwner)) throw new AppError(403, 'web-search-disabled', '当前 Agent 未开启联网搜索与读取网页。')
+              await hub!.markOutsideContent(sessionId)
+              const text =
+                tool.name === WEB_SEARCH_TOOL
+                  ? await webSearchStore.search(args, {
+                      confirmedAddresses: policy.get().confirmedAddresses ?? [],
+                      fetch: egressFetch,
+                      signal: context.signal,
+                    })
+                  : await fetchPublicWebPage(args, {
+                      publicFetch: publicWebFetch,
+                      signal: context.signal,
+                    })
+              return { text }
+            },
           })
         }
       }
@@ -12031,22 +12245,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!input.prompt && !input.forkOf && !input.attachmentIds?.length)
         throw new AppError(400, 'invalid-prompt', '请输入任务内容或添加附件。')
       if (input.customAgentId) agentAccess(caller, true)
-      assertGeneralStartCompatible(input)
+      assertGeneralStartCompatible(input, caller.device.id)
       const agentHarness =
-        input.customAgentId && input.customAgentId !== GENERAL_AGENT_ID
-          ? customAgents.list().find(agent => agent.id === input.customAgentId)?.harnessId
-          : undefined
-      const recorded = agentHarness ? customAgents.recordedStart(input.customAgentId!, caller.device.id, input.requestId) : undefined
+        input.customAgentId === GENERAL_AGENT_ID
+          ? (customAgents.general().harnessId ?? 'standard')
+          : input.customAgentId
+            ? customAgents.list().find(agent => agent.id === input.customAgentId)?.harnessId
+            : undefined
+      const recorded = input.customAgentId ? customAgents.recordedStart(input.customAgentId, caller.device.id, input.requestId) : undefined
       // An Agent's start on another Harness is refused before anything else: no confirmation is asked and nothing is
       // written for a Harness it will not run on. A retry of a start recorded before this rule keeps its receipt below.
-      if (agentHarness && input.harnessId && input.harnessId !== agentHarness && !recorded) throw harnessFixed(400)
+      if (
+        input.customAgentId
+        && input.customAgentId !== GENERAL_AGENT_ID
+        && agentHarness
+        && input.harnessId
+        && input.harnessId !== agentHarness
+        && !recorded
+      )
+        throw harnessFixed(400)
       const start = async (dispatched?: () => void) => {
         await bindUnconfirmedHarness(
           req,
           caller,
-          recorded?.harnessId
-            ?? agentHarness
-            ?? (input.customAgentId === GENERAL_AGENT_ID ? 'standard' : (input.harnessId ?? config.settings().defaults.harnessId)),
+          recorded?.harnessId ?? agentHarness ?? input.harnessId ?? config.settings().defaults.harnessId,
         )
         return personChatTurn(input.customAgentId, caller, input.requestId, () => startSession(caller, input, res, dispatched))
       }
@@ -12137,7 +12359,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const listing = await hub!.listTasksProven()
       const harnessId =
         customAgents.recordedStart(owner, actor.actor.deviceId, input.requestId)?.harnessId
-        ?? (owner === GENERAL_AGENT_ID ? STANDARD : customAgents.get(owner).harnessId)
+        ?? (owner === GENERAL_AGENT_ID ? (customAgents.general().harnessId ?? STANDARD) : customAgents.get(owner).harnessId)
       if (!listing.listed.has(harnessId)) throw agentChatUnconfirmed()
       let found: string | undefined
       for (const task of listing.tasks) {
@@ -12292,7 +12514,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      */
     function precheckMovedStart(owner: string, input: z.infer<typeof createTaskSchema>): void {
       refuseWhileUpdating('session')
-      const harnessId = owner === GENERAL_AGENT_ID ? STANDARD : customAgents.get(owner).harnessId
+      const harnessId = owner === GENERAL_AGENT_ID ? (customAgents.general().harnessId ?? STANDARD) : customAgents.get(owner).harnessId
       if (owner !== GENERAL_AGENT_ID) {
         const reason = agentPlans.unavailable(customAgents.get(owner))
         if (reason) throw new AppError(409, 'agent-unavailable', reason)
@@ -12332,14 +12554,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (input.fileRefs?.length) throw new AppError(409, 'file-reference-refused', '引用的文件不在这个 Agent 新的家里，请重新选择。')
       if (!retry) await assertChatMovable(id)
       const summary = await hub!.summary(id)
+      const generalHarness = customAgents.general().harnessId ?? STANDARD
       const model =
-        input.model ?? (summary.providerId && summary.model ? { providerId: summary.providerId, model: summary.model } : undefined)
+        input.model
+        ?? (summary.providerId && summary.model && summary.harnessId === generalHarness
+          ? { providerId: summary.providerId, model: summary.model }
+          : undefined)
       return createTaskSchema.parse({
         customAgentId: owner,
         requestId: input.requestId,
         prompt: input.prompt,
         ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
-        ...(owner === GENERAL_AGENT_ID ? { harnessId: STANDARD, mode: 'agent', workspaceId: 'default' } : {}),
+        ...(owner === GENERAL_AGENT_ID ? { harnessId: generalHarness, mode: 'agent', workspaceId: 'default' } : {}),
         ...(model && owner === GENERAL_AGENT_ID ? { model } : {}),
       })
     }
@@ -12380,10 +12606,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     // Old General starts had no Host selection receipt. Native and Standard chat requests cannot be replayed through
-    // the new Standard Agent/home path: rejection or a payload conflict would incorrectly clear their unknown outcome.
-    function assertGeneralStartCompatible(input: z.infer<typeof createTaskSchema>): void {
+    // the new General Agent/home path: rejection or a payload conflict would incorrectly clear their unknown outcome.
+    function assertGeneralStartCompatible(input: z.infer<typeof createTaskSchema>, deviceId?: string): void {
       if (input.customAgentId !== GENERAL_AGENT_ID) return
-      if ((input.harnessId !== undefined && input.harnessId !== 'standard') || input.mode === 'chat')
+      const recorded = deviceId ? customAgents.recordedStart(GENERAL_AGENT_ID, deviceId, input.requestId) : undefined
+      const expectedHarness = recorded?.harnessId ?? customAgents.general().harnessId ?? 'standard'
+      if ((input.harnessId !== undefined && input.harnessId !== expectedHarness) || input.mode === 'chat')
         throw new AppError(503, 'general-start-unconfirmed', '这次旧版通用启动尚未确认。请核对已有话题，或放弃这次提交后再开始。')
       if (
         input.forkOf
@@ -12393,7 +12621,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || (input.workspaceId !== undefined && input.workspaceId !== 'default')
       )
         throw new AppError(400, 'general-chat-project', '和通用的对话不带项目、工作树或分叉。')
-      if (input.config?.length) throw new AppError(400, 'config-unsupported', '通用不使用外部 Harness 的设置。')
+      if (input.config?.length) throw new AppError(400, 'config-unsupported', '请在通用的设置里修改默认选项。')
     }
 
     /**
@@ -12453,24 +12681,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       let made: Worktree | undefined
       let startedIn = false
       recheck(caller, 'run')
-      // New topics of 通用 use Standard Agent; ordinary Code sessions still choose their own Harness and context.
+      // New topics of 通用 use its configured Harness in its fixed home; ordinary Code sessions choose their own context.
       const generalChat = input.customAgentId === GENERAL_AGENT_ID
       const customAgentId = generalChat ? undefined : input.customAgentId
       if (generalChat) {
         const actor = agentAccess(caller, true)
-        assertGeneralStartCompatible(input)
+        assertGeneralStartCompatible(input, caller.device.id)
+        const { harnessId, model } = input
         const chosen = await customAgents.reserveStart(
           GENERAL_AGENT_ID,
           input.requestId,
-          () => ({
-            harnessId: 'standard',
-            mode: 'agent',
-            workspaceId: 'default',
-            ...(input.model ? { model: input.model } : {}),
-          }),
+          () =>
+            agentPlans.generalSelection({
+              ...(harnessId ? { harnessId } : {}),
+              ...(model ? { model } : {}),
+            }),
           actor,
         )
-        input = { ...input, ...chosen }
+        const { model: startModel, workspaceId: startWorkspace, ...choice } = chosen
+        input = {
+          ...input,
+          ...choice,
+          ...(startModel ? { model: startModel } : {}),
+          ...(startWorkspace ? { workspaceId: startWorkspace } : {}),
+        }
       }
       // A custom Agent's start fixes its project before it queues: the journal keeps one answer per request, so the
       // project's queue is known before entering it. The project itself is checked again inside.
@@ -12526,7 +12760,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
         const gateway =
           !customAgentId && seed === undefined && !withoutPrivateContext && !privateFrom && !ownPick ? savedGateway(harnessId) : undefined
-        const project = !input.config?.length ? projectDefaultModel(input.workspaceId, harnessId) : undefined
+        const project = !generalChat && !input.config?.length ? projectDefaultModel(input.workspaceId, harnessId) : undefined
         const preferred = project ?? gateway
         if (preferred) input = { ...input, model: preferred }
       }
@@ -13486,7 +13720,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const owner = hub!.agentOf(sessionId)
       // A first-turn engine keeps its block in its own history; past the first turn only the digest note goes along.
       const noteOnly = contextKind === 'first-turn' && !freshContext && owner !== undefined && dataScope === 'all'
-      if (contextKind !== 'private' && !noteOnly && !(contextKind === 'first-turn' && freshContext && owner && dataScope === 'all'))
+      if (
+        contextKind !== 'private'
+        && !noteOnly
+        && !(contextKind === 'first-turn' && freshContext && (owner || hub!.generalChatOf(sessionId)) && dataScope === 'all')
+      )
         return undefined
       if (!owner) {
         const general = generalContextFor(dataScope, harnessId)
@@ -13831,6 +14069,46 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，没有记下已核对，请重试。')
           }
         json(res, { summary: await hub!.attend(id, input) })
+        return true
+      }
+      if (method === 'POST' && action === 'browser-origins') {
+        requireScope(caller, 'run')
+        limits.classC.take(caller.device.id)
+        const input = z.strictObject({ origin: z.string().min(8).max(512), allowed: z.boolean() }).parse(await jsonBody(req))
+        const origin = canonicalInternetOrigin(input.origin)
+        if (!origin)
+          throw new AppError(
+            400,
+            'browser-origin-invalid',
+            '只能对公网 http(s) 站点开启或收回操作许可；本机地址默认可用，局域网与私网地址不开放。',
+          )
+        checkPrivateSession(caller, id, true)
+        await assertSessionAccess(caller, id)
+        const summary = await hub!.summary(id)
+        recheck(caller, 'run')
+        checkPrivateSession(caller, id, true)
+        assertWritable(id)
+        if (input.allowed && summary.automationId)
+          throw new AppError(409, 'browser-origin-unattended', '定时运行不在场，不能开启外部站点操作许可。')
+        const seq = await audited(
+          {
+            action: 'browser.origin.changed',
+            actor: actorOf(caller),
+            target: id,
+            detail: { sessionId: id, originHash: sha256Hex(origin), allowed: input.allowed, via: 'panel' },
+          },
+          input.allowed ? undefined : res,
+        )
+        try {
+          recheck(caller, 'run')
+          checkPrivateSession(caller, id, true)
+          assertWritable(id)
+          browserBroker.setOriginAllowed(id, origin, input.allowed)
+        } catch (error) {
+          if (input.allowed) auditFailed(seq, caller)
+          throw error
+        }
+        json(res, { origin, allowed: input.allowed })
         return true
       }
       if (method === 'DELETE' && !action) {
@@ -14754,6 +15032,65 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         json(res, await remoteModels(res, { kind: input.kind, baseURL: input.baseURL, apiKey: apiKey ?? '' }, true, fetch))
+        return true
+      }
+      if (path === '/link/api/web-search' && method === 'GET') {
+        requireScope(caller, 'view')
+        json(res, { webSearch: webSearchStore.view(policy.get().confirmedAddresses ?? []) })
+        return true
+      }
+      if (path === '/link/api/web-search' && method === 'PUT') {
+        requireScope(caller, 'admin')
+        const input = webSearchUpdateSchema.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
+        const preset = findWebSearchPreset(input.presetId)
+        if (!preset) throw new AppError(400, 'invalid-preset', '不支持的搜索服务预设。')
+        const baseURL = searchEndpoint(input.presetId, input.baseURL.trim() || preset.baseURL)
+        recheck(caller, 'admin')
+        const newKey = input.apiKey !== undefined ? input.apiKey.trim() : undefined
+        if (newKey) requireKeyEntry(caller)
+        const isPreset = baseURL !== '' && webSearchDestination(input.presetId, baseURL, policy.get().confirmedAddresses ?? []) === 'preset'
+        const plan =
+          baseURL && !isPreset && (input.enabled || Boolean(newKey))
+            ? await planDestination(baseURL, { key: Boolean(newKey), confirm: input.enabled })
+            : undefined
+        if (newKey && isPreset)
+          await presence.assertNotHeldBack(
+            'provider.confirm-origin',
+            !!caller.device && devices.get(caller.device.id)?.scopes.includes('view') === true,
+          )
+        const stepup = confirmsDestination(plan)
+          ? await confirmDestination(req, caller, plan, {
+              baseURL,
+              provider: { id: 'web-search', name: preset.name },
+              ...(newKey ? { apiKey: newKey } : {}),
+            })
+          : 'none'
+        const updated = await serial(caller, 'admin', async () => {
+          if (newKey) recheck(caller, 'secrets')
+          const undo = confirmsDestination(plan) ? await addDestination(caller, plan, stepup) : undefined
+          try {
+            return await webSearchStore.update(
+              caller.device.id,
+              { ...input, baseURL },
+              policy.get().confirmedAddresses ?? [],
+              async detail => {
+                await audited({
+                  action: 'web.search.configured',
+                  actor: actorOf(caller),
+                  target: input.presetId,
+                  stepup,
+                  detail,
+                })
+              },
+            )
+          } catch (error) {
+            await undo?.(res)
+            throw error
+          }
+        })
+        if (!updated.audited && !res.headersSent) res.setHeader('x-latch-audit', 'failed')
+        refresh()
+        json(res, { webSearch: updated.view })
         return true
       }
       if (path === '/link/api/agents' && method === 'GET') {
@@ -16250,7 +16587,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return
       }
       const task = path.match(
-        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|attend|computer-stop|conversation-references))?$/,
+        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|attend|computer-stop|conversation-references|browser-origins))?$/,
       )
       if (task && (await handleTask(req, res, caller, safeDecode(task[1]!), task[2], method))) return
       const approval = path.match(/^\/link\/api\/approvals\/([^/]+)$/)

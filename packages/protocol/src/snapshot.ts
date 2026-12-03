@@ -1,6 +1,6 @@
 import type { SkillInfo, UiPanelInfo } from './ui.ts'
 import type { BundledWorkspacePage, HostFeatures } from './features.ts'
-import type { AgentProposalState, CustomAgentSummary, HostComputerState, PersonalAgentChat } from './custom-agents.ts'
+import type { AgentProposalState, CustomAgentSummary, GeneralAgentSummary, HostComputerState, PersonalAgentChat } from './custom-agents.ts'
 import type { AgentResultState, AutomationSummary } from './automations.ts'
 import type { HandoffSummary } from './handoffs.ts'
 import type { TeamSummary } from './teams.ts'
@@ -84,6 +84,8 @@ export interface AppSnapshot {
   catalog?: HostCatalog
   /** 我的 Agent, for devices that may read them; absent otherwise and on older Hosts. */
   customAgents?: CustomAgentSummary[]
+  /** 通用's execution settings and availability, under the same scope as customAgents; absent on older Hosts. */
+  generalAgent?: GeneralAgentSummary
   /** Stable interactive chats by Agent owner, under the same scope as customAgents. */
   agentChats?: Record<string, PersonalAgentChat>
   /** 定时任务, under the same condition. */

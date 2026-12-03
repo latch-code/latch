@@ -597,8 +597,41 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         json(res, detail)
       } else if (method === 'PATCH') {
         const body = await jsonBody(req, CONFIG_BODY_LIMIT)
-        if (general) await edit(id, () => agents.patchGeneral(body as Parameters<CustomAgents['patchGeneral']>[0], actor))
-        else {
+        if (general) {
+          const patch = body as Parameters<CustomAgents['patchGeneral']>[0]
+          const nextHarness =
+            patch && typeof patch === 'object' && 'harnessId' in patch
+              ? typeof patch.harnessId === 'string' && patch.harnessId
+                ? patch.harnessId
+                : 'standard'
+              : undefined
+          if (nextHarness && nextHarness !== 'standard' && !deps.plans().harnessFor(nextHarness).ready)
+            throw new AppError(400, 'agent-harness-unavailable', '这个 Harness 现在不能运行通用聊天。')
+          const currentSlot = nextHarness !== undefined ? agents.chats()[GENERAL_AGENT_ID] : undefined
+          let retireSessionId: string | undefined
+          if (currentSlot?.state === 'ready' && nextHarness !== undefined) {
+            const currentDetail = await deps.detail(currentSlot.sessionId).catch(() => undefined)
+            if (currentDetail && currentDetail.summary.harnessId !== nextHarness) {
+              if (
+                currentDetail.summary.status === 'running'
+                || currentDetail.summary.status === 'waiting-approval'
+                || (currentDetail.questions?.length ?? 0) > 0
+              )
+                throw new AppError(409, 'general-chat-busy', '通用当前有对话正在运行或等你处理，请等结束后再更换 Harness。')
+              retireSessionId = currentSlot.sessionId
+            }
+          }
+          const saved = await deps.automations().edit(
+            undefined,
+            actor,
+            () => agents.patchGeneral(patch, actor),
+            () => agents.definitionHash(GENERAL_AGENT_ID),
+          )
+          if (retireSessionId && typeof patch?.requestId === 'string') {
+            await agents.retireChat(GENERAL_AGENT_ID, retireSessionId, patch.requestId, 'harness-changed', actor)
+          }
+          reply(saved)
+        } else {
           checkWorkComputer(body)
           await edit(id, pauseForMove => agents.patch(id, body as Parameters<CustomAgents['patch']>[1], actor, pauseForMove))
           // A face chosen in a picture's place leaves that picture unused.

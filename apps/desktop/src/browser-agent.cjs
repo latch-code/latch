@@ -217,7 +217,7 @@ function callInput(raw) {
   if (origin !== null && !str(origin, 2048)) return { callId, invalid: true }
   if (!['R0', 'R1', 'R2'].includes(risk)) return { callId, invalid: true }
   const ms = Number.isInteger(deadline) && deadline > 0 && deadline <= 60_000 ? deadline : 15_000
-  return { callId, sessionId, projectId, tool, args, origin, risk, deadline: ms }
+  return { invalid: /** @type {const} */ (false), callId, sessionId, projectId, tool, args, origin, risk, deadline: ms }
 }
 
 /** An address's origin, when it is http(s). */
@@ -878,14 +878,18 @@ function createAgentRunner({ access, controller, now = Date.now }) {
 
   const tabsOf = sessionId => access.tabs().filter(item => item.sessionId === sessionId)
 
-  /** The tab a call names, the session's own; refused when it is gone elsewhere or not on this Mac. */
+  function allowedTarget(call, raw) {
+    return localOrBlank(raw) || Boolean(access.mayActOn?.(call.sessionId, raw))
+  }
+
+  /** The tab a call names, the session's own; refused when it is gone elsewhere or not on an allowed origin. */
   function tabFor(call) {
     const found = access.tab(call.args.tabId)
     if (!found || found.sessionId !== call.sessionId) throw new AgentFailure('not-found')
     if (ANYWHERE.has(call.tool)) return found
     const url = found.contents.getURL()
     if (call.origin !== null && originOf(url) !== call.origin) throw new AgentFailure('origin-changed')
-    if (!localOrBlank(url)) throw new AgentFailure('not-local')
+    if (!allowedTarget(call, url)) throw new AgentFailure('not-local')
     if (found.control === 'person') throw new AgentFailure('taken-over')
     return found
   }
@@ -1045,7 +1049,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       if (call.args.url !== undefined) {
         target = addressUrl(call.args.url)
         if (!target) throw new AgentFailure('invalid-url')
-        if (!localOrBlank(target) || !access.verdict(target).ok) throw new AgentFailure('not-local')
+        if (!allowedTarget(call, target) || !access.verdict(target).ok) throw new AgentFailure('not-local')
       }
       // The tab must show in the session's panel; the page selects a tab the Agent opened as it hears of it.
       if (access.showing() !== call.sessionId) throw new AgentFailure('panel-closed')
@@ -1077,16 +1081,16 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       if (call.args.url !== undefined) {
         url = addressUrl(call.args.url)
         if (!url) throw new AgentFailure('invalid-url')
-        if (!localOrBlank(url) || !access.verdict(url).ok) throw new AgentFailure('not-local')
+        if (!allowedTarget(call, url) || !access.verdict(url).ok) throw new AgentFailure('not-local')
       }
       return acting(target, ACTIVITY_COPY.opening, async () => {
         prepare(target)
         const history = target.contents.navigationHistory
-        // Back and forward go only to an entry on this Mac.
+        // Back and forward go only to an entry on this Mac or a granted origin of this session.
         const entry = action => {
           const at = history.getActiveIndex() + (action === 'back' ? -1 : 1)
           const found = at >= 0 && at < history.length() ? history.getEntryAtIndex(at) : undefined
-          if (found && !localOrBlank(found.url)) throw new AgentFailure('not-local')
+          if (found && !allowedTarget(call, found.url)) throw new AgentFailure('not-local')
           return found !== undefined
         }
         if (url) access.load(target, url)
@@ -1212,7 +1216,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
         if (signal.aborted) throw new AgentFailure('cancelled')
         checkWorkbench()
         // The page may have gone elsewhere while the Agent waits.
-        if (!localOrBlank(target.contents.getURL())) throw new AgentFailure('not-local')
+        if (!allowedTarget(call, target.contents.getURL())) throw new AgentFailure('not-local')
         let met = true
         if (call.args.text !== undefined)
           met = met && (await inWorld(target, textScript(call.args.text), 2_000).catch(() => false)) === true
@@ -1326,6 +1330,13 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       const revision = access.workbenchRevision()
       const checkWorkbench = (sent = false) => {
         if (revision !== access.workbenchRevision()) throw new AgentFailure(sent ? 'result-unknown' : 'panel-closed', sent)
+        if (call.args.tabId && !ANYWHERE.has(call.tool) && call.tool !== 'browser_navigate') {
+          const tab = access.tab(call.args.tabId)
+          const url = tab?.contents.getURL()
+          if (!tab || !allowedTarget(call, url)) throw new AgentFailure(sent ? 'result-unknown' : 'not-local', sent)
+          if (call.origin !== null && originOf(url) !== call.origin)
+            throw new AgentFailure(sent ? 'result-unknown' : 'origin-changed', sent)
+        }
       }
       running.set(call.callId, { stop, tabId: typeof call.args.tabId === 'string' ? call.args.tabId : undefined })
       try {
@@ -1363,9 +1374,13 @@ function createAgentRunner({ access, controller, now = Date.now }) {
     cancel(callId) {
       running.get(callId)?.stop.abort('cancelled')
     },
-    /** The session ended: its tabs close. */
+    /** The session ended: its tabs close and its origin grants clear. */
     sessionEnded(sessionId) {
+      access.setSessionOrigins?.(sessionId, [])
       for (const item of tabsOf(sessionId)) access.drop(item)
+    },
+    setSessionOrigins(sessionId, origins) {
+      access.setSessionOrigins?.(sessionId, origins)
     },
     /** A turn ended: the person's takeover of the session's tabs ends with it, and the Agent no longer counts as there. */
     turnEnded(sessionId) {
@@ -1394,6 +1409,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       })
     },
     stopAll() {
+      access.clearAllOrigins?.()
       for (const entry of running.values()) entry.stop.abort('cancelled')
     },
   }
@@ -1472,6 +1488,7 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
   function handle(event, data) {
     if (event === 'call') void answer(data)
     else if (event === 'cancel' && typeof data?.callId === 'string') runner.cancel(data.callId)
+    else if (event === 'session-origins' && typeof data?.sessionId === 'string') runner.setSessionOrigins(data.sessionId, data.origins)
     else if (event === 'session-ended' && typeof data?.sessionId === 'string') runner.sessionEnded(data.sessionId)
     else if (event === 'turn-ended' && typeof data?.sessionId === 'string') runner.turnEnded(data.sessionId)
   }

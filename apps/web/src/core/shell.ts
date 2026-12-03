@@ -325,6 +325,10 @@ export interface BrowserTabState {
   control?: 'agent' | 'person' | null
   /** What the Agent is doing in it, in main's words: 「正在点击「保存」」. */
   activity?: string | null
+  /** Public internet origin (`https://example.com`) when the tab is on an external page; null on local/blank pages. */
+  externalOrigin?: string | null
+  /** Whether the tab's session currently holds a grant for `externalOrigin`. */
+  agentAllowed?: boolean
 }
 
 export interface BrowserImage {

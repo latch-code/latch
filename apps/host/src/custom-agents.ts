@@ -133,6 +133,7 @@ function consultationFields<T extends z.ZodType>(flag: T) {
     canConsultLocalAgents: flag,
     useOwnPermissionsForConsultations: flag,
     canDispatchCode: flag,
+    canSearchWeb: flag,
   }
 }
 const consultationSettings = consultationFields(z.boolean().optional())
@@ -163,6 +164,9 @@ const patchSchema = z.strictObject({
 })
 const generalPatchSchema = z.strictObject({
   ...consultationSettings,
+  harnessId: harnessId.nullable().optional(),
+  model: model.nullable().optional(),
+  engineOptions: engineOptions.nullable().optional(),
   instructions: instructions.optional(),
   skills: skills.nullable().optional(),
   requestId,
@@ -176,6 +180,7 @@ export interface ConsultationChange {
   outgoing?: 'all' | 'external'
   receiverChanged?: boolean
   codeDispatchOff?: boolean
+  webSearchOff?: boolean
 }
 
 function removesConsultationOnly(patch: ConsultationPatch): boolean {
@@ -189,6 +194,7 @@ function applyConsultationPatch(target: StoredConsultation, patch: ConsultationP
   const before = consultationScope(target)
   const receiverWasOn = !!target.useOwnPermissionsForConsultations
   const codeWasOn = !!target.canDispatchCode
+  const searchWasOn = !!target.canSearchWeb
   for (const key of Object.keys(consultationSettings) as (keyof ConsultationPatch)[]) {
     const value = patch[key]
     if (value !== undefined) assign(target, key, value ? true : null)
@@ -206,6 +212,7 @@ function applyConsultationPatch(target: StoredConsultation, patch: ConsultationP
   const change: ConsultationChange = {
     receiverChanged: receiverWasOn !== !!target.useOwnPermissionsForConsultations,
     ...(codeWasOn && !target.canDispatchCode ? { codeDispatchOff: true } : {}),
+    ...(searchWasOn && !target.canSearchWeb ? { webSearchOff: true } : {}),
   }
   if (before === after) return change
   if (after === 'off') change.outgoing = 'all'
@@ -387,6 +394,9 @@ const generalSchema = z.strictObject({
     .string()
     .regex(/^helpers\/general(?:-[0-9a-f]{8})?$/u)
     .optional(),
+  harnessId: harnessId.optional(),
+  model: model.optional(),
+  engineOptions: engineOptions.optional(),
   instructions,
   skills: skills.optional(),
   revision,
@@ -514,6 +524,33 @@ export class CustomAgents {
       { directory: 'agents', retryMs: 1000, upgrade: upgradeState, ...(options.atomicFs ? { atomicFs: options.atomicFs } : {}) },
     )
     return new CustomAgents(options, journal)
+  }
+
+  /** Retires `sessionId` from `owner`'s unique chat slot back to `empty` when its execution Harness changed while idle. */
+  async retireChat(
+    owner: string,
+    sessionId: string,
+    reqId: string,
+    reason: 'home-moved' | 'harness-changed',
+    actor: AgentActor,
+  ): Promise<void> {
+    await this.journal.change(
+      digest(['chat-retire', owner, actor.actor.deviceId, reqId]),
+      digest([sessionId, reason]),
+      async state => {
+        const slot = state.chats[owner]
+        if (!slot || slot.state !== 'ready' || slot.sessionId !== sessionId) return { value: undefined, changed: false }
+        await this.options.audit.append({
+          action: 'agent.chat.retired',
+          actor: actor.actor,
+          target: owner,
+          detail: { customAgentId: owner, sessionId, reason },
+        })
+        state.chats[owner] = { state: 'empty' }
+        return { value: undefined }
+      },
+      actor.authorize,
+    )
   }
 
   list(): CustomAgent[] {
@@ -744,8 +781,23 @@ export class CustomAgents {
     const material = held.flatMap((memory, index) => (outsideMemory(memory) ? [index] : []))
     const memories = material.length ? { texts: held.map(memory => memory.content), material } : held.map(memory => memory.content)
     if (owner === GENERAL_AGENT_ID) {
-      const { instructions: text, skills: chosen } = this.general()
-      return digest({ instructions: text, skills: chosen ?? null, memories })
+      const {
+        instructions: text,
+        skills: chosen,
+        harnessId: chosenHarness,
+        model: chosenModel,
+        engineOptions: chosenOptions,
+        canSearchWeb,
+      } = this.general()
+      return digest({
+        instructions: text,
+        skills: chosen ?? null,
+        memories,
+        ...(chosenHarness && chosenHarness !== 'standard' ? { harnessId: chosenHarness } : {}),
+        ...(chosenModel ? { model: chosenModel } : {}),
+        ...(chosenOptions && Object.keys(chosenOptions).length ? { engineOptions: chosenOptions } : {}),
+        ...(canSearchWeb ? { canSearchWeb: true } : {}),
+      })
     }
     const {
       id,
@@ -757,6 +809,7 @@ export class CustomAgents {
       model: selected,
       engineOptions,
       workComputer: destination,
+      canSearchWeb,
     } = this.get(owner)
     return digest({
       id,
@@ -768,6 +821,7 @@ export class CustomAgents {
       model: selected ?? null,
       ...(destination ? { workComputer: destination } : {}),
       ...(engineOptions ? { engineOptions } : {}),
+      ...(canSearchWeb ? { canSearchWeb: true } : {}),
       memories,
     })
   }
@@ -924,6 +978,8 @@ export class CustomAgents {
 
   patchGeneral(input: GeneralAgentPatch, actor: AgentActor): Promise<AgentMutation<GeneralAgent>> {
     const parsed = generalPatchSchema.parse(input)
+    if (parsed.harnessId && looksSecret(parsed.harnessId))
+      throw new AppError(422, 'agent-memory-secret', '内容里有像密钥或凭据的文字，没有保存。')
     return this.mutate(
       'update',
       'general',
@@ -933,6 +989,15 @@ export class CustomAgents {
       state => {
         if (state.general.revision !== parsed.baseRevision) throw changed()
         if (parsed.instructions !== undefined) state.general.instructions = parsed.instructions
+        if (parsed.harnessId !== undefined) {
+          const normalized = !parsed.harnessId || parsed.harnessId === 'standard' ? null : parsed.harnessId
+          assign(state.general, 'harnessId', normalized)
+        }
+        if (parsed.model !== undefined) assign(state.general, 'model', parsed.model)
+        if (parsed.engineOptions !== undefined) {
+          const normalized = parsed.engineOptions && Object.keys(parsed.engineOptions).length ? parsed.engineOptions : null
+          assign(state.general, 'engineOptions', normalized)
+        }
         const consultation = applyConsultationPatch(state.general, parsed)
         assign(state.general, 'skills', parsed.skills)
         state.general.revision++
@@ -1401,7 +1466,7 @@ export class CustomAgents {
     owner: string,
     first: FirstChatStart,
     authorize: () => void,
-    retire?: { sessionId: string; actor: AuditActor },
+    retire?: { sessionId: string; actor: AuditActor; reason?: 'home-moved' | 'harness-changed' },
   ): Promise<{ state: 'starting'; fresh: boolean } | { state: 'ready'; sessionId: string }> {
     let retired = false
     const reserved = this.journal.change<{ state: 'starting'; fresh: boolean } | { state: 'ready'; sessionId: string }>(
@@ -1422,7 +1487,7 @@ export class CustomAgents {
             action: 'agent.chat.retired',
             actor: retire.actor,
             target: owner,
-            detail: { customAgentId: owner, sessionId: retire.sessionId, reason: 'home-moved' },
+            detail: { customAgentId: owner, sessionId: retire.sessionId, reason: retire.reason ?? 'home-moved' },
           })
           retired = true
           state.chats[owner] = { state: 'starting', first, replaces: retire.sessionId }

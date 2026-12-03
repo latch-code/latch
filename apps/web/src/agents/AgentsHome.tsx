@@ -111,7 +111,7 @@ export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapsho
 function FirstTask({ shell }: { shell: ShellState }) {
   const { snapshot, access, connection, catalog } = shell
   const chat = personalChat(snapshot, GENERAL_AGENT_ID)
-  const block = startBlock(snapshot, generalChoice(catalog ?? undefined))
+  const block = startBlock(snapshot, generalChoice(catalog ?? undefined, snapshot.generalAgent))
   const canRun = access.scopes.has('run')
   const online = connection === 'connected'
   const model = block?.kind === 'model-required'

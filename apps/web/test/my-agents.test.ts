@@ -98,6 +98,39 @@ describe('我的 Agent model', () => {
       workspaceId: 'default',
     })
     expect(generalChoice(catalog({ harnesses: [testHarness('codex', { kind: 'agent' })] }))).toMatchObject({ harnessId: 'standard' })
+    // When 通用 explicitly selects an external Harness or default permission mode, generalChoice reflects it.
+    expect(generalChoice(catalog(), { harnessId: 'codex', engineOptions: { mode: 'on-request' } })).toMatchObject({
+      harnessId: 'codex',
+      mode: 'agent',
+      workspaceId: 'default',
+      config: { mode: 'on-request' },
+    })
+  })
+
+  it('preserves BuiltinMode engineOptions on Standard Agent drafts and tracks canSearchWeb patches', () => {
+    const baseAgent = {
+      ...summary(),
+      instructions: 'check sources',
+      skills: [],
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    } satisfies CustomAgentDetail['agent']
+    const initial = draftOf(baseAgent)
+    expect(initial.canSearchWeb).toBe(false)
+
+    const updated = withAgentDefaultChoice(catalog(), { ...initial, canSearchWeb: true }, { config: { mode: 'rule' } })
+    expect(updated.engineOptions).toEqual({ mode: 'rule' })
+    expect(agentDefaultChoice(catalog(), updated)).toMatchObject({
+      harnessId: 'standard',
+      config: { mode: 'rule' },
+    })
+    expect(patchOf(initial, updated)).toEqual({
+      canSearchWeb: true,
+      engineOptions: { mode: 'rule' },
+    })
+    const rebased = rebaseDraft(initial, draftOf({ ...baseAgent, description: 'remote edit' }), updated)
+    expect(rebased.conflicts).toEqual([])
+    expect(rebased.draft).toMatchObject({ description: 'remote edit', canSearchWeb: true, engineOptions: { mode: 'rule' } })
   })
 
   it('says the duty and where it works in one line each', () => {

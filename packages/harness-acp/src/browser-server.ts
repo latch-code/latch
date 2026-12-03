@@ -2,7 +2,7 @@ import type { ToolGatewayLease } from '@latch-code/sdk'
 
 /** What the agent is told at `initialize`: the few rules the browser tools need. */
 export const BROWSER_INSTRUCTIONS = [
-  "Latch's browser tools work on this session's tabs in the Latch desktop app on this Mac, and only on local addresses (localhost, *.localhost, 127.0.0.1, ::1). Start the dev server yourself or ask the person to.",
+  "Latch's browser tools work on this session's tabs in the Latch desktop app on this Mac. Local addresses (localhost, *.localhost, 127.0.0.1, ::1) run directly; public http(s) sites ask the person once per origin (or the person can grant the site in the 浏览器 panel). Private LAN addresses are refused.",
   '1. When the layout matters, set it first with browser_viewport (phone, tablet or desktop), then browser_read.',
   '2. Act only on references from your latest browser_read or browser_find; after a navigation or reload, read again.',
   '3. Sign-in, passwords, one-time codes and card numbers belong to the person: ask them, never type them yourself.',

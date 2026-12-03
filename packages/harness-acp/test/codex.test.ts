@@ -31,7 +31,7 @@ import {
   type AgentRecord,
 } from '../src/index.ts'
 import { CodexTeam, type CodexMemberUpdate } from '../src/wires/codex-team.ts'
-import { CodexWire, codexMcpServer, codexVersion, setCodexStopLimits } from '../src/wires/codex.ts'
+import { CodexWire, codexMcpServer, codexVersion, setCodexStopLimits, webSearchView } from '../src/wires/codex.ts'
 import { codexOptions, gatewayEffortOption } from '../src/codex-models.ts'
 import { configFromOptions } from '../src/mapping.ts'
 import { MCP_STATUS_METHOD } from '../src/protocol.ts'
@@ -3051,6 +3051,44 @@ describe('Codex over its app-server', () => {
       // A leading `-` would read as one of Codex's own options.
       expect(codexMcpServer('-h', 'needs-login').login).toBeUndefined()
       expect(codexMcpServer('--help', 'needs-login').login).toBeUndefined()
+    })
+
+    it('populates title, rawInput and output for Codex webSearch items instead of empty parameters/output', () => {
+      // At item/started Codex often reports empty query and null action.
+      const started = webSearchView({ type: 'webSearch', id: 'ws_1', query: '', action: null }, false)
+      expect(started).toEqual({ title: 'search' })
+
+      // At item/completed Codex reports queries / open_page / find_in_page and optional structured results.
+      const searched = webSearchView(
+        {
+          type: 'webSearch',
+          id: 'ws_1',
+          query: 'Latch 版本说明',
+          action: { type: 'search', query: 'Latch 版本说明', queries: ['Latch', 'Latch 版本说明'] },
+        },
+        true,
+      )
+      expect(searched.title).toBe('search Latch 版本说明')
+      expect(searched.rawInput).toEqual({
+        query: 'Latch 版本说明',
+        queries: ['Latch', 'Latch 版本说明'],
+      })
+      expect(searched.output).toContain('Latch')
+
+      const withResults = webSearchView(
+        {
+          type: 'webSearch',
+          id: 'ws_2',
+          query: 'Latch release',
+          action: { type: 'open_page', url: 'https://example.com/news' },
+          results: [{ title: 'Release Notes', url: 'https://example.com/news', snippet: 'Version 1.0 shipped.' }],
+        },
+        true,
+      )
+      expect(withResults.title).toBe('open https://example.com/news')
+      expect(withResults.rawInput).toMatchObject({ query: 'Latch release', url: 'https://example.com/news' })
+      expect(withResults.output).toContain('Release Notes')
+      expect(withResults.output).toContain('https://example.com/news')
     })
 
     it('gives the whole read one deadline, not one per page', async () => {

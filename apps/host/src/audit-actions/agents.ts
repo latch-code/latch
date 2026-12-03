@@ -65,7 +65,7 @@ export const AGENT_ACTIONS = {
    * The Agent's one chat can never run again because its home is under another start directory than the Host's now:
    * the chat stays to read and the person's message that found this starts the new chat (`sessionId` is the old one).
    */
-  'agent.chat.retired': z.strictObject({ customAgentId: opaqueId, sessionId: opaqueId, reason: z.enum(['home-moved']) }),
+  'agent.chat.retired': z.strictObject({ customAgentId: opaqueId, sessionId: opaqueId, reason: z.enum(['home-moved', 'harness-changed']) }),
   /** The retire above did not happen after all: the new chat's start was refused before it began, so `sessionId` is back. */
   'agent.chat.restored': z.strictObject({
     customAgentId: opaqueId,

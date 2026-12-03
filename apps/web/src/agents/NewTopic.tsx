@@ -188,7 +188,9 @@ export function NewTopic({
   const general = owner === GENERAL_AGENT_ID
   const ownDraft = useState('')
   const [draft, setDraft] = draftState ?? ownDraft
-  const [choice, setChoice] = useState<ComposerChoice>(() => (agent ? delegationChoice(agent) : generalChoice(catalog ?? undefined)))
+  const [choice, setChoice] = useState<ComposerChoice>(() =>
+    agent ? delegationChoice(agent) : generalChoice(catalog ?? undefined, snapshot.generalAgent),
+  )
   // The start point picked in 新工作树 (HEAD or another one), sent as picked.
   const [worktree, setWorktree] = useState<WorktreeStart | undefined>(undefined)
   const [carrying, setCarrying] = useState(false)
@@ -202,7 +204,15 @@ export function NewTopic({
   // A new definition from the Host starts the picks again from its defaults.
   useEffect(() => {
     if (agent) setChoice(delegationChoice(agent))
-  }, [agent?.id, agent?.revision])
+    else setChoice(generalChoice(catalog ?? undefined, snapshot.generalAgent))
+  }, [
+    agent?.id,
+    agent?.revision,
+    general,
+    snapshot.generalAgent?.harnessId,
+    snapshot.generalAgent?.model?.providerId,
+    snapshot.generalAgent?.model?.model,
+  ])
   // The helper's own Harness (Standard for new 通用 topics), never one picked here.
   const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === (agent ? agent.harnessId : choice.harnessId))
   const pending = delegation.pending
@@ -238,7 +248,7 @@ export function NewTopic({
   const project = general ? undefined : worktreeProject(catalog, choice, false)
   const place = general ? undefined : catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
   const sessions = agentSessions(snapshot.tasks, owner)
-  const generalBlock = general ? startBlock(snapshot, generalChoice(catalog)) : null
+  const generalBlock = general ? startBlock(snapshot, generalChoice(catalog, snapshot.generalAgent)) : null
   const available = agent ? agent.available : generalBlock === null
   const canStart = chat?.state === 'empty' && !offline && available && harness !== undefined && access.scopes.has('run')
   const blockReason = offline
@@ -272,7 +282,7 @@ export function NewTopic({
     const prompt = draft.trim()
     const submission = agent
       ? delegationSubmission({ agent, harness, choice, prompt, worktree, inProject: project !== undefined })
-      : generalSubmission({ model: choice.model ?? catalog.defaults.model, prompt })
+      : generalSubmission({ harness, model: choice.model ?? catalog.defaults.model, prompt })
     const ids = await attachments.wait()
     if (!ids || !mounted.current) return
     opened(await delegation.start({ ...submission, ...(ids.length ? { attachmentIds: ids } : {}) }))

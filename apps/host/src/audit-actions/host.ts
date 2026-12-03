@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { APPEARANCE_FIELDS, EXPORT_KINDS } from '@latch-code/protocol'
+import { APPEARANCE_FIELDS, EXPORT_KINDS, WEB_SEARCH_PRESET_IDS } from '@latch-code/protocol'
 import { AUDIT_FILE_TYPES } from '../files/kinds.ts'
 import { count, hex64, opaqueId, prefixed } from './fields.ts'
 
@@ -41,6 +41,12 @@ const fileAction = z.strictObject({ ...fileContext, pathHash: hex64, type: z.enu
 
 /** The Host itself: startup, settings, policy and local confirmation, model services, projects, files and plugins. */
 export const HOST_ACTIONS = {
+  'web.search.configured': z.strictObject({
+    preset: z.enum(WEB_SEARCH_PRESET_IDS),
+    enabled: z.boolean(),
+    keyChanged: z.boolean(),
+    cleared: z.boolean(),
+  }),
   'plugin.source.read': z.strictObject({ repositoryHash: hex64 }),
   /**
    * The Host's customisation changed: the new revision, the one before it, the document's hash and which fields of 外观

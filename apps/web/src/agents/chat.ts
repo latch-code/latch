@@ -2,6 +2,7 @@ import {
   GENERAL_AGENT_ID,
   type AppSnapshot,
   type CustomAgentSummary,
+  type HarnessInfo,
   type ModelRef,
   type TaskMode,
   type TaskSummary,
@@ -46,7 +47,12 @@ export function isPersonalChat(snapshot: Pick<AppSnapshot, 'agentChats' | 'catal
 }
 
 export function personalChatModel(snapshot: AppSnapshot, task: TaskSummary | undefined): ModelRef | undefined {
-  if (!task?.agent || task.harnessId !== 'standard' || !isPersonalChat(snapshot, task)) return undefined
+  if (!task || task.harnessId !== 'standard' || !isPersonalChat(snapshot, task)) return undefined
+  if (task.generalChat) {
+    const general = snapshot.generalAgent
+    return (general?.harnessId ?? 'standard') === task.harnessId ? general?.model : undefined
+  }
+  if (!task.agent) return undefined
   const agent = snapshot.customAgents?.find(item => item.id === task.agent?.customAgentId)
   return agent?.harnessId === task.harnessId ? agent.model : undefined
 }
@@ -81,18 +87,21 @@ export function generalMode(): TaskMode {
   return 'agent'
 }
 
-/** A new 通用 topic: Standard Agent and a Host model, with the Host choosing its private home. */
+/** A new 通用 topic: its configured Harness (Standard Agent by default), with the Host choosing its private home. */
 export function generalSubmission(input: {
+  harness?: Pick<HarnessInfo, 'id' | 'capabilities'>
   model: ModelRef | undefined
   prompt: string
 }): Omit<PendingSubmission, 'requestId'> & { customAgentId: string } {
+  const harnessId = input.harness?.id ?? 'standard'
+  const hostModels = !input.harness || input.harness.capabilities.models.owner === 'latch'
   return {
     customAgentId: GENERAL_AGENT_ID,
     prompt: input.prompt,
     mode: generalMode(),
-    harnessId: 'standard',
+    harnessId,
     workspaceId: 'default',
-    ...(input.model ? { model: input.model } : {}),
+    ...(hostModels && input.model ? { model: input.model } : {}),
   }
 }
 

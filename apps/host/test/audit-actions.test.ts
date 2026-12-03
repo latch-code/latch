@@ -46,6 +46,8 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     approvalId: 'approval-1',
   },
   'browser.provider.registered': {},
+  'browser.origin.changed': { sessionId, originHash: hex, allowed: true, via: 'panel' },
+  'web.search.configured': { preset: 'tavily', enabled: true, keyChanged: true, cleared: false },
   'simulator.action': { action: 'open-url', udid: '3767D0E9-F4D5-49E4-8023-F85C6FB82B13', scheme: 'https', originHash: hex },
   'simulator.call': {
     sessionId,

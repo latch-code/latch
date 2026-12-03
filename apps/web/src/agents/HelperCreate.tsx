@@ -247,6 +247,7 @@ interface HelperDraft {
   skills?: string[]
   tools?: string[]
   model?: ModelRef
+  engineOptions?: Record<string, string>
   defaultProjectId?: string
 }
 
@@ -267,6 +268,7 @@ export function helperRequest(
     ...(harness.agentContext === 'private' && draft.tools !== undefined ? { tools: draft.tools } : {}),
     avatar: draft.avatar,
     ...(draft.model && usesHostModels(harness) ? { model: draft.model } : {}),
+    ...(draft.engineOptions && Object.keys(draft.engineOptions).length ? { engineOptions: draft.engineOptions } : {}),
     ...(draft.defaultProjectId ? { defaultProjectId: draft.defaultProjectId } : {}),
   }
 }
@@ -616,7 +618,16 @@ export function HelperCreate({
             </dd>
             <dt>{COPY.beforeActing}</dt>
             <dd>
-              <BeforeActing harness={harness} mode={helperMode(harness)} />
+              <BeforeActing
+                harness={harness}
+                mode={helperMode(harness)}
+                choice={draft.engineOptions}
+                scopes={access.scopes}
+                disabled={locked}
+                onChoose={(option, value) => {
+                  update({ engineOptions: { ...draft.engineOptions, [option.id]: value } })
+                }}
+              />
             </dd>
             <dt>{COPY.workspace}</dt>
             <dd>

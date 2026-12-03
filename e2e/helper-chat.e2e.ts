@@ -1095,6 +1095,9 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
     const consult = panel.getByRole('switch', { name: '允许主动联系其他 Agent', exact: true })
     expect(await consult.getAttribute('aria-checked')).toBe('false')
     await consult.click()
+    const webSearch = panel.getByRole('switch', { name: '允许使用 Latch 联网搜索与读取网页', exact: true })
+    expect(await webSearch.getAttribute('aria-checked')).toBe('false')
+    await webSearch.click()
     await shoot(page, 'settings-1440-light')
     await panel.getByRole('button', { name: /^模型：/u }).click()
     // The model panel lists one source at a time (66e1b331); its search reaches every source.
@@ -1107,6 +1110,7 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
     expect((await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === morning.id)).toMatchObject({
       canConsultAgents: true,
       canConsultLocalAgents: true,
+      canSearchWeb: true,
     })
     await panel.getByRole('button', { name: '关闭资料', exact: true }).click()
     // The existing chat uses the selected default for its next turn.

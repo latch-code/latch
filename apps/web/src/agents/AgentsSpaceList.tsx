@@ -73,7 +73,7 @@ const COPY = defineCopy(
 /** The roster as the shell's snapshot gives it: your Agents, 通用 where this device reads Agents, and deleted ones with topics. */
 export function shellRoster(shell: Pick<ShellState, 'snapshot' | 'catalog'>): RosterRow[] {
   const general = readsAgents(shell.snapshot)
-  const blocked = general ? startBlock(shell.snapshot, generalChoice(shell.catalog ?? undefined)) : null
+  const blocked = general ? startBlock(shell.snapshot, generalChoice(shell.catalog ?? undefined, shell.snapshot.generalAgent)) : null
   return rosterRows(shell.snapshot, { general, generalBlocked: blocked?.message })
 }
 

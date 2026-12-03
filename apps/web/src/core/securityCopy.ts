@@ -289,6 +289,7 @@ const RISK_REASON_COPY = defineCopy<Readonly<Record<ApprovalRiskReason, string>>
   'unparsable-arguments': 'Arguments cannot be read',
   'sensitive-field': 'Sensitive input, such as a password',
   'mcp-tool': 'Tool from a remote MCP server',
+  'web-fetch': 'Read an external web page',
 })
 
 /**
