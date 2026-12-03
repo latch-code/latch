@@ -64,7 +64,10 @@ const COPY = defineCopy(
     received: 'Mac 已收到',
     harnessStarted: 'Harness 已开始',
     changedFiles: (count: number) => `修改 ${count} 个文件`,
-    workSteps: (count: number) => `工作过程 · ${count} 步`,
+    fileOperations: (count: number) => `${count} 次文件改动`,
+    fetches: (count: number) => `获取 ${count} 次`,
+    toolCalls: (count: number) => `${count} 次工具调用`,
+    moreActions: (count: number) => `另 ${count} 项`,
     workingOn: (activity: string) => `进行中 · ${activity}`,
     commands: (count: number) => `运行 ${count} 条命令`,
     otherTools: (count: number) => `调用 ${count} 次其他工具`,
@@ -132,7 +135,7 @@ const COPY = defineCopy(
     files: (count: number) => `${count} files`,
     create: 'Create',
     lines: (path: string, count: number) => `${path} · ${count} lines`,
-    readFiles: (count: number) => `Read ${count} files`,
+    readFiles: (count: number) => plural(count, { one: 'Read {n} file', other: 'Read {n} files' }),
     listFolders: (count: number) => plural(count, { one: 'Listed {n} folder', other: 'Listed {n} folders' }),
     searches: (count: number) => plural(count, { one: '{n} search', other: '{n} searches' }),
     list: 'List',
@@ -145,7 +148,10 @@ const COPY = defineCopy(
     received: 'Received by Mac',
     harnessStarted: 'Harness started',
     changedFiles: (count: number) => plural(count, { one: 'Changed {n} file', other: 'Changed {n} files' }),
-    workSteps: (count: number) => `Work trace · ${plural(count, { one: '{n} step', other: '{n} steps' })}`,
+    fileOperations: (count: number) => plural(count, { one: '{n} file change', other: '{n} file changes' }),
+    fetches: (count: number) => plural(count, { one: '{n} fetch', other: '{n} fetches' }),
+    toolCalls: (count: number) => plural(count, { one: '{n} tool call', other: '{n} tool calls' }),
+    moreActions: (count: number) => `${count} more`,
     workingOn: (activity: string) => `In progress · ${activity}`,
     commands: (count: number) => plural(count, { one: 'Ran {n} command', other: 'Ran {n} commands' }),
     otherTools: (count: number) => plural(count, { one: 'Called {n} other tool', other: 'Called {n} other tools' }),
@@ -624,12 +630,13 @@ function titledObject(tool: Message['tool']): { object: string; path: boolean } 
 const shortPath = (path: string) => basename(path) || path
 
 /** A file edit: 「编辑 providers.ts」, 「新建 providers.test.ts · 42 行」, 「编辑 3 个文件」. */
-function diffLabel(tool: Message['tool']): ToolLabel | undefined {
+function diffLabel(tool: Message['tool'], includeLineCount = true): ToolLabel | undefined {
   const diffs = tool?.diffs
   if (!diffs?.length) return undefined
   if (diffs.length > 1) return { verb: COPY.edit, object: COPY.files(diffs.length), mono: false }
   const diff = diffs[0]!
   if (previousState(diff) !== 'none') return { verb: COPY.edit, object: shortPath(diff.path), mono: false }
+  if (!includeLineCount) return { verb: COPY.create, object: shortPath(diff.path), mono: false }
   const lines = diff.newText === '' ? 0 : diff.newText.replace(/\n$/, '').split('\n').length
   return { verb: COPY.create, object: COPY.lines(shortPath(diff.path), lines), mono: false }
 }
@@ -698,7 +705,7 @@ export function quietWords(counts: { read: number; list: number; search: number 
     ...(counts.read ? [COPY.readFiles(counts.read)] : []),
     ...(counts.list ? [COPY.listFolders(counts.list)] : []),
     ...(counts.search ? [COPY.searches(counts.search)] : []),
-  ].join('，')
+  ].join(currentLocale() === 'en' ? ', ' : '，')
 }
 
 function actionLabel(actions: readonly ToolAction[]): ToolLabel {
@@ -1045,17 +1052,63 @@ export function alwaysShown(message: Message): boolean {
   return subagent.stoppable === true || subagent.status === 'failed' || subagent.status === 'unknown' || subagent.steps.some(alwaysShown)
 }
 
-/** A folded section names the current activity, then the steps it contains once they settle. */
-export function workSectionWords(items: readonly WorkStep[], streamingId?: string): string | undefined {
+/** The live action, or a compact account of what is inside a settled disclosure. Counts describe operations, not unique files. */
+export function workSectionSummary(
+  items: readonly WorkStep[],
+  thinkingId?: string,
+  executing = true,
+): { words: string | undefined; running: boolean } {
   const tools = items.filter(item => item.kind === 'tool').map(item => item.message)
   const running = tools.findLast(message => message.state === 'running')
-  if (running) return COPY.workingOn(firstLine(toolText(running)) ?? COPY.toolCall)
+  if (running) {
+    const label = toolLabel(running)
+    const activity = firstLine(label.verb ? `${label.verb} ${label.object}` : label.object) ?? COPY.toolCall
+    return { words: executing ? COPY.workingOn(activity) : activity, running: executing }
+  }
   const last = items.at(-1)
-  if (!tools.length || (last?.kind === 'thinking' && last.message.id === streamingId && !last.message.text)) return undefined
-  const kinds = tools.map(rowKind)
-  if (kinds.every(kind => kind === 'read' || kind === 'search')) return quietGroupWords(tools)
-  if (kinds.every(kind => kind === 'execute')) return COPY.commands(tools.length)
-  return COPY.workSteps(tools.length)
+  const thinking = last?.kind === 'thinking' && last.message.id === thinkingId
+  if (!tools.length || thinking) return { words: undefined, running: executing && thinking }
+
+  const counts = { edit: 0, read: 0, list: 0, search: 0, execute: 0, fetch: 0, other: 0 }
+  for (const message of tools) {
+    if (isReview(message.tool)) counts.other++
+    else if (message.tool?.diffs?.length) counts.edit++
+    else {
+      const actions = shownActions(message)
+      if (actions) {
+        for (const action of actions) counts[action.kind]++
+      } else {
+        const kind = toolKind(message)
+        counts[kind === 'move' || kind === 'delete' ? 'edit' : kind === 'think' ? 'other' : kind]++
+      }
+    }
+  }
+  // One named file or tool is more informative than a count. Commands stay compact even if their arguments are long.
+  if (tools.length === 1 && !counts.execute) {
+    const only = tools[0]!
+    const label = (counts.edit ? diffLabel(only.tool, false) : undefined) ?? toolLabel(only)
+    if (label.verb || (counts.other && label.object)) {
+      return { words: label.verb ? `${label.verb} ${label.object}` : label.object, running: false }
+    }
+  }
+  const kinds = [
+    [counts.edit, COPY.fileOperations],
+    [counts.read, COPY.readFiles],
+    [counts.list, COPY.listFolders],
+    [counts.search, COPY.searches],
+    [counts.execute, COPY.commands],
+    [counts.fetch, COPY.fetches],
+    [counts.other, COPY.toolCalls],
+  ] as const
+  const parts: string[] = []
+  let more = 0
+  for (const [count, describe] of kinds) {
+    if (!count) continue
+    if (parts.length < 2) parts.push(describe(count))
+    else more += count
+  }
+  if (more) parts.push(COPY.moreActions(more))
+  return { words: parts.join(currentLocale() === 'en' ? ', ' : '，'), running: false }
 }
 
 /** Subagents have their own inspectable group. Attachments and attention labels stay beside the prose. */

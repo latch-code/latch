@@ -875,7 +875,19 @@ describe('how a turn of work is drawn', () => {
           await shot(page, 'levels-folded', width, theme)
           await seen.steps.first().locator('> .process-row').click()
           await seen.thinking.waitFor()
-          await seen.steps.first().locator('.tool-card[data-kind="read"] .tool-card-header').waitFor()
+          const read = seen.steps.first().locator('.tool-card[data-kind="read"] .tool-card-header')
+          await read.waitFor()
+          await page.mouse.move(0, 0)
+          expect(await read.locator('.process-chevron').evaluate(element => getComputedStyle(element).opacity)).toBe('1')
+          // The focus outline sits inside the button; the disclosure must not crop its right edge.
+          expect(
+            await read.evaluate(
+              element => element.getBoundingClientRect().right - element.closest('.ui-collapse')!.getBoundingClientRect().right,
+            ),
+          ).toBeLessThanOrEqual(1)
+          if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) {
+            expect((await read.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+          }
           expect(await seen.group.count()).toBe(0)
           await shot(page, 'levels-folded-opened', width, theme)
         } catch (error) {

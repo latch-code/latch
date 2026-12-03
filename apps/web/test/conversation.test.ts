@@ -20,7 +20,7 @@ import {
   alwaysShown,
   linesBelow,
   workFolds,
-  workSectionWords,
+  workSectionSummary,
   foldWords,
   failureReason,
   deliveryWords,
@@ -550,17 +550,56 @@ describe("a turn's blocks and its fold", () => {
     const summary = (rows: TurnBlock[]) =>
       rows.flatMap(block =>
         block.kind === 'work'
-          ? block.items.flatMap(item => (item.kind === 'steps' ? [item.items[0]!.message.id, workSectionWords(item.items)] : []))
+          ? block.items.flatMap(item => (item.kind === 'steps' ? [item.items[0]!.message.id, workSectionSummary(item.items)] : []))
           : [],
       )
-    expect(summary(turn(first, active))).toEqual(['first', '进行中 · 运行 second'])
-    expect(summary(turn(first, command('second', 'completed')))).toEqual(['first', '运行 2 条命令'])
+    expect(summary(turn(first, active))).toEqual(['first', { words: '进行中 · 运行 second', running: true }])
+    expect(summary(turn(first, command('second', 'completed')))).toEqual(['first', { words: '运行 2 条命令', running: false }])
     const thinking = { kind: 'thinking' as const, message: reply('thinking', '', { reasoning: '想' }) }
-    expect(workSectionWords([{ kind: 'tool', message: first }, thinking], 'thinking')).toBeUndefined()
+    expect(workSectionSummary([{ kind: 'tool', message: first }, thinking], 'thinking')).toEqual({ words: undefined, running: true })
+    expect(workSectionSummary([thinking], 'thinking', false)).toEqual({ words: undefined, running: false })
+    expect(workSectionSummary([{ ...thinking, message: { ...thinking.message, text: '已有正文' } }], 'thinking')).toEqual({
+      words: undefined,
+      running: true,
+    })
+    expect(workSectionSummary([{ kind: 'tool', message: active }], undefined, false)).toEqual({ words: '运行 second', running: false })
     const steered = user('more', { steered: true })
     expect(shape(turn(first, agent, picture, active, steered, command('cua', 'completed', 'cua do click'), reply('answer', '好')))).toEqual(
       [['steps:1', 'tool:child', 'tool:shot', 'steps:1'], 'more', ['tool:cua'], 'answer'],
     )
+  })
+
+  it('names a single object and limits mixed summaries to two categories plus the remaining reported actions', () => {
+    const summary = (...messages: Message[]) => workSectionSummary(messages.map(message => ({ kind: 'tool', message }))).words
+    const edited = tool('edit', { tool: { kind: 'edit', diffs: [{ path: 'src/settings.ts', newText: 'updated' }] } })
+    const read = tool('read', { tool: { kind: 'read', locations: ['src/settings.ts'] } })
+    const classified = tool('class', {
+      tool: {
+        kind: 'execute',
+        input: '{"command":"inspect"}',
+        actions: [
+          { kind: 'list', path: 'src' },
+          { kind: 'search', query: 'import' },
+          { kind: 'search', query: 'export' },
+        ],
+      },
+    })
+    // The compound line is still one command even when the Harness classified part of it as a read.
+    const compound = tool('run', {
+      tool: { kind: 'execute', input: '{"command":"cat notes | wc -l"}', actions: [{ kind: 'read', path: 'notes' }] },
+    })
+    expect(summary(edited)).toBe('编辑 settings.ts')
+    expect(summary(read)).toBe('读取 settings.ts')
+    expect(summary(compound)).toBe('运行 1 条命令')
+    expect(summary(classified, compound, read, edited)).toBe('1 次文件改动，读取 1 个文件，另 4 项')
+    setLocale('en')
+    try {
+      expect(summary(edited)).toBe('Edit settings.ts')
+      expect(summary(classified, compound, read, edited)).toBe('1 file change, Read 1 file, 4 more')
+      expect(summary(compound, read)).toBe('Read 1 file, Ran 1 command')
+    } finally {
+      setLocale('zh-CN')
+    }
   })
 
   it('never hides a call that waits, went wrong, has an unknown result or contradicts its approval, nor a subagent that can be stopped', () => {
@@ -1275,6 +1314,32 @@ describe('a settled turn', () => {
     expect(line(render(undefined))).toContain('思考中')
   })
 
+  it('gives parallel work segments one turn clock and returns the status to the reply while queued or waiting', () => {
+    vi.useFakeTimers({ now: Date.parse('2026-11-11T10:01:12Z'), toFake: ['Date'] })
+    const started = '2026-11-11T10:00:00Z'
+    const live: RunLive = { runId: 'r', activity: 'tool', runStartedAt: started, since: started, lastEventAt: started }
+    const render = (state: 'running' | 'completed', queued = false, frozen = false) => {
+      const snapshot = detail([user('u'), tool('a', { state }), reply('progress', '我再检查另一处。'), tool('b', { state })], {}, 'running')
+      snapshot.summary.live = queued ? { ...live, harnessQueue: { position: 2 } } : live
+      return renderToStaticMarkup(
+        createElement(Transcript, {
+          detail: snapshot,
+          approvals: [],
+          active: true,
+          harnessName: 'Latch',
+          ...(frozen ? { frozenAt: Date.now() } : {}),
+        }),
+      )
+    }
+    const active = render('running')
+    expect(active.match(/本轮 1:12/gu)).toHaveLength(1)
+    expect(active.indexOf('本轮 1:12')).toBeGreaterThan(active.indexOf('我再检查另一处。'))
+    expect(active).not.toContain('thinking-line')
+    expect(render('running', false, true)).not.toMatch(/thinking-clock|thinking-line/u)
+    expect(render('running', true)).toMatch(/class="thinking-line".*排队中 · 第 2 位.*>1:12</su)
+    expect(render('completed')).toMatch(/class="thinking-line".*思考中.*>1:12</su)
+  })
+
   it('keeps a resumed run off the previous reply until its own prompt is recorded', () => {
     const live: RunLive = { runId: 'next', activity: 'starting', since: at(100), lastEventAt: at(100) }
     const render = (messages: Message[], stream: Partial<TaskDetail> = {}) =>
@@ -1302,7 +1367,8 @@ describe('a settled turn', () => {
     expect(render(answered)).not.toContain('thinking-line')
     for (const state of ['running', 'completed'] as const) {
       const afterTool = [...answered, tool('tool:read', { state })]
-      expect(render(afterTool)).toContain('thinking-line')
+      if (state === 'running') expect(render(afterTool)).not.toContain('thinking-line')
+      else expect(render(afterTool)).toContain('thinking-line')
       expect(render(afterTool, { liveMessageId: 'a3', liveText: '接下来' })).not.toContain('thinking-line')
     }
   })
