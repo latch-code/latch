@@ -14,6 +14,7 @@ import { searchSettings, SETTINGS_REVEAL_EVENT, type SettingsAnchor } from './se
 import { deferredComponent } from '../components/DeferredContent.tsx'
 import { ProvidersSection } from './ProvidersSection.tsx'
 import { ModelSettingsReads, settingsReadAudience } from './modelSettingsReads.ts'
+import { SectionMemory } from './sectionMemory.ts'
 import {
   CloseGlyph,
   Icon,
@@ -163,6 +164,23 @@ const WorkspacesSettings = deferredComponent(
   () => COPY.projectsLoading,
 )
 
+/** Each section's own code: fetched once 设置 has painted, so opening a section never waits on a download. */
+const SECTION_CODE: Partial<Record<SettingsSection, { preload: () => void }>> = {
+  about: AboutSettings,
+  engines: AgentsSettings,
+  devices: PhoneDevicesPage,
+  computers: ComputersSettings,
+  general: GeneralSettings,
+  appearance: AppearanceSettings,
+  plugins: PluginsSettings,
+  extensions: ExtensionsSettings,
+  mcp: McpSettings,
+  relays: RelaySettings,
+  data: DataSettings,
+  shortcuts: ShortcutsSettings,
+  workspaces: WorkspacesSettings,
+}
+
 /** The sections a search names: by their label, a group of theirs or the other words on their rows, case aside. */
 export function searchSections<T extends { id: SettingsSection; label: string }>(list: readonly T[], query: string): T[] {
   return searchSettings(list, query).map(hit => hit.section)
@@ -293,6 +311,8 @@ export function SettingsPage({
   const audience = settingsReadAudience(snapshot, access)
   const [reads, setReads] = useState(() => new ModelSettingsReads(audience))
   if (reads.audience !== audience) setReads(new ModelSettingsReads(audience))
+  const [memory, setMemory] = useState(() => new SectionMemory(audience))
+  if (memory.audience !== audience) setMemory(new SectionMemory(audience))
   const allowed = settingsSections(snapshot, access)
   const ids = settingsSectionsAt(phone).filter(id => allowed.includes(id))
   const available = ids.flatMap(id =>
@@ -311,6 +331,18 @@ export function SettingsPage({
     [onSection],
   )
   const found = searchSettings(available, query)
+  const listed = ids.join(' ')
+  useEffect(() => {
+    const warm = () => {
+      for (const id of listed.split(' ')) SECTION_CODE[id as SettingsSection]?.preload()
+    }
+    if (typeof window.requestIdleCallback !== 'function') {
+      const timer = window.setTimeout(warm, 200)
+      return () => window.clearTimeout(timer)
+    }
+    const handle = window.requestIdleCallback(warm, { timeout: 1000 })
+    return () => window.cancelIdleCallback(handle)
+  }, [listed])
   // A group of one section keeps only the space before it: a heading over a single row says nothing the row does not.
   const groupStarts = new Map<SettingsSection, string | null>()
   if (!query.trim() && available.length > 6) {
@@ -355,6 +387,7 @@ export function SettingsPage({
     section: current?.label ?? '',
     layers,
     setDepth,
+    memory,
   }
   const level = !phone ? undefined : depth > 0 && pushed ? 'page' : pushed ? 'section' : 'root'
 

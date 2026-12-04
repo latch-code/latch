@@ -5,7 +5,8 @@ import { ConfirmDialog } from '../components/overlays.tsx'
 import { describeFailure } from '../core/securityCopy.ts'
 import { computerState } from '../core/computers.ts'
 import { shellComputers, type ComputersView, type ComputerView, type ShellComputers, type SshHostView } from '../core/shell.ts'
-import { IconTile, Loading, NoteLine, ObjectRow, SettingsGroup } from './common.tsx'
+import { IconTile, NoteLine, ObjectRow, SettingsGroup, SkeletonRows } from './common.tsx'
+import { useSectionRead } from './sectionMemory.ts'
 import { MessageError } from '../core/api.ts'
 import { LATCH_COMMAND } from '../core/commands.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
@@ -236,7 +237,7 @@ const STATE_DETAIL: Partial<Record<ComputerView['state'], 'removed' | 'identityC
 export function ComputersSettings() {
   useLocale()
   const api = shellComputers()
-  const [view, setView] = useState<ComputersView | undefined>()
+  const [view, setView] = useSectionRead('computers')
   const [errorCode, setError] = useState('')
   const [removedComputer, setNotice] = useState('')
   const error = errorCode === 'list-failed' ? COPY.readFailed : errorCode ? describeFailure(0, errorCode) : ''
@@ -261,9 +262,9 @@ export function ComputersSettings() {
       active = false
       stop()
     }
-  }, [api])
+  }, [api, setView])
   if (!api) return null
-  if (!view) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading />
+  if (!view && error) return <InlineNotice tone="error">{error}</InlineNotice>
   const add = async (source: 'clipboard' | 'file') => {
     if (!api.add) return
     setError('')
@@ -271,8 +272,8 @@ export function ComputersSettings() {
     const result = await api.add(source)
     if (!result.ok && result.error !== 'canceled' && result.error !== 'add-cancelled') setError(result.error || 'add-failed')
   }
-  const adding = view.adding ?? null
-  const remote = view.computers.filter(computer => !computer.local)
+  const adding = view?.adding ?? null
+  const remote = view?.computers.filter(computer => !computer.local) ?? []
   return (
     <>
       <SettingsGroup
@@ -295,7 +296,8 @@ export function ComputersSettings() {
             </div>
           ) : undefined
         }>
-        {view.computers.map(computer => {
+        {!view && <SkeletonRows count={1} lead={32} />}
+        {view?.computers.map(computer => {
           const state = computerState(computer)
           const parts = computer.local
             ? [COPY.updateWithApp]
@@ -390,8 +392,8 @@ export function ComputersSettings() {
             ]
           : []
       })}
-      {remote.length === 0 && !adding && api.add && <p className="settings-caption">{COPY.empty}</p>}
-      {view.problem === 'credentials' && <InlineNotice tone="error">{COPY.credentialsUnavailable}</InlineNotice>}
+      {view && remote.length === 0 && !adding && api.add && <p className="settings-caption">{COPY.empty}</p>}
+      {view?.problem === 'credentials' && <InlineNotice tone="error">{COPY.credentialsUnavailable}</InlineNotice>}
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
       {notice && <InlineNotice>{notice}</InlineNotice>}
       {removing && api.remove && (

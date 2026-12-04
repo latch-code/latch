@@ -17,6 +17,7 @@ import {
   MoreGlyph,
   InfoGlyph,
   LockGlyph,
+  Skeleton,
   Tooltip,
 } from '@latch-code/ui'
 import type { Brief } from '../core/securityCopy.ts'
@@ -358,4 +359,35 @@ export function moreButton(label: string) {
 /** Settings sections loading their data: the design system's inline loading line. */
 export function Loading({ label }: { label?: string }) {
   return <InlineLoading label={label ?? SETTINGS_COPY.loading} />
+}
+
+const SKELETON_WIDTHS = ['34%', '46%', '28%', '40%']
+
+/**
+ * A group's rows while its list is read, in the box of the rows they stand for: a `lead` px tile where the rows lead
+ * with one, a name and a line under it. The section around them is already there; a screen reader hears 正在读取 once.
+ */
+export function SkeletonRows({ count = 3, lead }: { count?: number; lead?: number }) {
+  return (
+    <>
+      {Array.from({ length: count }, (_, index) => (
+        <div key={index} className="settings-row settings-skeleton-row" data-leading={lead ? '' : undefined}>
+          {lead !== undefined && (
+            <span className="settings-row-lead">
+              <Skeleton width={lead} height={lead} />
+            </span>
+          )}
+          <span className="settings-row-text">
+            {index === 0 && (
+              <span className="sr-only" role="status">
+                {SETTINGS_COPY.loading}
+              </span>
+            )}
+            <Skeleton width={SKELETON_WIDTHS[index % SKELETON_WIDTHS.length]} height={12} />
+            <Skeleton width="56%" height={10} />
+          </span>
+        </div>
+      ))}
+    </>
+  )
 }

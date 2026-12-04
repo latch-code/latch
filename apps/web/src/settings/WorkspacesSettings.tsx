@@ -44,7 +44,6 @@ const COPY = defineCopy(
     notAdded: '没有添加项目：这次操作没有完成，请重试。',
     choosing: '选择中…',
     addProject: '添加项目',
-    projects: '项目',
     dropFolders: '只能拖入文件夹',
     dropToAdd: '松开以用这些文件夹添加项目',
     noProjects: '还没有项目',
@@ -76,7 +75,6 @@ const COPY = defineCopy(
     notAdded: 'Project not added: the action didn’t finish. Try again.',
     choosing: 'Choosing…',
     addProject: 'Add project',
-    projects: 'Projects',
     dropFolders: 'Only folders can be dropped',
     dropToAdd: 'Drop to add these folders as projects',
     noProjects: 'No projects yet',
@@ -385,7 +383,6 @@ export function WorkspacesSettings({
             />
           )}
           <SettingsGroup
-            title={COPY.projects}
             meta={addAction}
             caption={caption}
             captionIcon="lock"

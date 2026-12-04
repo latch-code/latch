@@ -53,7 +53,18 @@ import {
 } from '@latch-code/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { IconTile, Loading, MiddleEllipsis, NavRow, NoteLine, ObjectRow, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'
+import {
+  IconTile,
+  MiddleEllipsis,
+  NavRow,
+  NoteLine,
+  ObjectRow,
+  SectionHeading,
+  SettingsGroup,
+  SettingsRow,
+  SkeletonRows,
+} from './common.tsx'
+import { useSectionRead } from './sectionMemory.ts'
 import { FieldDialog } from './dialogs.tsx'
 import { AgentProbe } from './AgentProbe.tsx'
 import { LoginGroup } from './LoginGroup.tsx'
@@ -361,7 +372,7 @@ const COPY = defineCopy(
   },
 )
 
-interface AgentsResponse {
+export interface AgentsResponse {
   agents: AgentSettings[]
   presets: AgentPresetSettings[]
 }
@@ -1856,7 +1867,7 @@ export function AgentsSettings({
   /** A page to open on, each time a new one is given. */
   initialPage?: AgentPageTarget | undefined
 }) {
-  const [data, setData] = useState<AgentsResponse | null>(null)
+  const [data, setData] = useSectionRead('agents')
   const [error, setError] = useState('')
   const [accountPreset, setAccountPreset] = useState<AgentPreset>()
   const [foldedAccounts, setFoldedAccounts] = useState<ReadonlySet<string>>(() => new Set())
@@ -1868,25 +1879,47 @@ export function AgentsSettings({
   // Keep a failed confirmation beside its Harness when the request settles and the button becomes available again.
   const [confirmationTarget, setConfirmationTarget] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
-  const [offers, setOffers] = useState<HarnessOfferInfo[]>([])
+  const [offered, setOffers] = useSectionRead('harnessOffers')
+  const offers = offered ?? []
   // 「插件提供」 is for this Mac's desktop app with 管理, the only device that may add one.
   const { local: offersLocal, admin: offersAdmin } = deviceAccess(snapshot, currentShell())
   const offersHere = offersLocal && offersAdmin
-  const load = useCallback(async () => {
-    try {
-      const [next, offered] = await Promise.all([
-        api<AgentsResponse>('agents'),
-        offersHere ? api<HarnessOffersResponse>('harness-offers').catch(() => undefined) : undefined,
-      ])
-      setData(next)
-      setOffers(offered?.offers ?? [])
-      setError('')
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
-  }, [offersHere])
+  // Reads overlap (the first paint, the re-check behind it, a toggle's own read): an answer counts only if no read issued
+  // after it has answered already, so a slow re-check never puts back what a later read replaced.
+  const issued = useRef(0)
+  const answered = useRef(0)
+  /** Reads the definitions; `recheck: false` takes the Host's last look for every command instead of looking again. */
+  const load = useCallback(
+    async (recheck = true) => {
+      const request = ++issued.current
+      try {
+        const [next, listed] = await Promise.all([
+          api<AgentsResponse>(recheck ? 'agents' : 'agents?recheck=0'),
+          offersHere ? api<HarnessOffersResponse>('harness-offers').catch(() => undefined) : undefined,
+        ])
+        if (request < answered.current) return
+        answered.current = request
+        setData(next)
+        setOffers(listed?.offers ?? [])
+        setError('')
+      } catch (cause) {
+        if (request > answered.current) setError(errorMessage(cause))
+      }
+    },
+    [offersHere, setData, setOffers],
+  )
+  const first = useRef(data === null)
   useEffect(() => {
-    void load()
+    let open = true
+    // Opened for the first time this visit: the Host's last look draws the list at once, and the re-check that runs the
+    // programs follows behind it while the section is still open. Opened again: the list kept from before is there, and
+    // the re-check alone follows.
+    if (first.current) {
+      first.current = false
+      void load(false).then(() => {
+        if (open) void load()
+      })
+    } else void load()
     // An agent installed in a terminal shows up when the person comes back to this window.
     const again = () => {
       if (document.visibilityState === 'visible') void load()
@@ -1894,6 +1927,7 @@ export function AgentsSettings({
     window.addEventListener('focus', again)
     document.addEventListener('visibilitychange', again)
     return () => {
+      open = false
       window.removeEventListener('focus', again)
       document.removeEventListener('visibilitychange', again)
     }
@@ -1951,29 +1985,30 @@ export function AgentsSettings({
       setBusy(false)
     }
   }
-  if (data === null) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading />
+  if (data === null && error) return <InlineNotice tone="error">{error}</InlineNotice>
 
   const builtin = builtinHarness(snapshot.catalog)
   const { local, admin } = deviceAccess(snapshot, currentShell())
   const on = onComputer(local, snapshot.hostName)
-  const { found, installable, installed, missing } = settingsEngines(data.presets, data.agents)
+  const { found, installable, installed, missing } = settingsEngines(data?.presets ?? [], data?.agents ?? [])
   const custom = (preset: AgentPreset) => {
     setEditing({ kind: 'new', preset })
   }
   const newOffers = offers.filter(offer => !offer.agentId)
   const canManageAccounts = local && admin && snapshot.catalog?.features?.harnessAccounts === true
-  const accountPresets = canManageAccounts
-    ? data.presets.filter(
-        preset =>
-          (harnessAccountDirectories(preset.id) || preset.id === 'cursor')
-          && (preset.detected?.found || data.agents.some(agent => agent.presetId === preset.id && agent.detected.found)),
-      )
-    : []
+  const accountPresets =
+    canManageAccounts && data
+      ? data.presets.filter(
+          preset =>
+            (harnessAccountDirectories(preset.id) || preset.id === 'cursor')
+            && (preset.detected?.found || data.agents.some(agent => agent.presetId === preset.id && agent.detected.found)),
+        )
+      : []
   const engineRow = (agent: AgentSettings, accountBrand?: string) => (
     <Fragment key={agent.id}>
       <AgentRow
         agent={agent}
-        preset={data.presets.find(item => item.id === agent.presetId)}
+        preset={data?.presets.find(item => item.id === agent.presetId)}
         harness={snapshot.catalog?.harnesses.find(item => item.id === agent.id)}
         busy={busy}
         accountBrand={accountBrand}
@@ -2065,10 +2100,16 @@ export function AgentsSettings({
             }
           />
         )}
-        {installed.map(renderEngine)}
-        {found.map(preset => (
-          <FoundRow key={preset.id} preset={preset} onOpen={() => custom(preset)} />
-        ))}
+        {data ? (
+          <>
+            {installed.map(renderEngine)}
+            {found.map(preset => (
+              <FoundRow key={preset.id} preset={preset} onOpen={() => custom(preset)} />
+            ))}
+          </>
+        ) : (
+          <SkeletonRows count={4} lead={24} />
+        )}
       </SettingsGroup>
       {offersHere && newOffers.length > 0 && (
         <SettingsGroup title={COPY.pluginOffers}>
@@ -2144,7 +2185,7 @@ export function AgentsSettings({
         />
       ),
     })
-  const agent = editing?.kind === 'agent' ? data.agents.find(item => item.id === editing.id) : undefined
+  const agent = editing?.kind === 'agent' ? data?.agents.find(item => item.id === editing.id) : undefined
   if (agent)
     levels.push({
       key: `agent:${agent.id}`,
@@ -2156,7 +2197,7 @@ export function AgentsSettings({
         <AgentPage
           key={agent.id}
           agent={agent}
-          preset={data.presets.find(item => item.id === agent.presetId)}
+          preset={data?.presets.find(item => item.id === agent.presetId)}
           harness={snapshot.catalog?.harnesses.find(item => item.id === agent.id)}
           checking={checking}
           probe={snapshot.catalog?.features?.agentProbe === true}
@@ -2198,7 +2239,7 @@ export function AgentsSettings({
             if (unknown) void refreshed()
           }}
           onAdded={(item, created) => {
-            setData({ ...data, agents: [...data.agents.filter(agent => agent.id !== item.id), item] })
+            setData(current => current && { ...current, agents: [...current.agents.filter(agent => agent.id !== item.id), item] })
             setAccountPreset(undefined)
             void refreshed()
             setEditing({ kind: 'agent', id: item.id })

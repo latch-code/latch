@@ -738,6 +738,18 @@
   flex-shrink: 0;
   margin-inline-start: auto;
 }
+/* Rows still being read take a described row's box; like a loading line, they come in one beat late so a quick read never flashes them. */
+.settings-skeleton-row {
+  min-height: 60px;
+}
+.settings-skeleton-row > .settings-row-text {
+  gap: var(--sp-8);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .settings-skeleton-row {
+    animation: ui-fade-in var(--m-enter) var(--e-enter) var(--m-enter) backwards;
+  }
+}
 .settings-row-value {
   color: var(--muted);
   font-size: var(--fs-ui);

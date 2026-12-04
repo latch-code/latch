@@ -9,7 +9,8 @@ import type { DeviceAccess } from '../../core/permissions.ts'
 import { computerName, DEVICES_COPY as COPY } from '../../core/securityCopy.ts'
 import { currentShell } from '../../core/shell.ts'
 import { defineCopy } from '../../core/i18n.ts'
-import { IconTile, Loading, moreButton, ObjectRow, SettingsGroup, SettingsRow } from '../common.tsx'
+import { IconTile, moreButton, ObjectRow, SettingsGroup, SettingsRow, SkeletonRows } from '../common.tsx'
+import { useSectionRead } from '../sectionMemory.ts'
 import { NavigationContext, SettingsPages } from '../navigation.tsx'
 import { AboutConnection, ConnectNew } from './ConnectDevices.tsx'
 import { deviceIcon } from './deviceIcon.ts'
@@ -23,7 +24,7 @@ const PHONE_COPY = defineCopy({ actions: (name: string) => `${name} 的操作` }
 
 /** The device list while this page is open. Without 管理此 Host the Host lists none, and a device sees only itself. */
 function useDevices(current: AppSnapshot['device'], admin: boolean) {
-  const [devices, setDevices] = useState<Device[] | null>(admin ? null : [current])
+  const [devices, setDevices] = useSectionRead('devices')
   const [error, setError] = useState('')
   const generation = useRef(0),
     mounted = useRef(false)
@@ -38,7 +39,7 @@ function useDevices(current: AppSnapshot['device'], admin: boolean) {
     } catch (cause) {
       if (mounted.current && request === generation.current) setError(errorMessage(cause))
     }
-  }, [admin])
+  }, [admin, setDevices])
   useEffect(() => {
     mounted.current = true
     void load()
@@ -140,28 +141,24 @@ export function PhoneDevicesPage({ snapshot, access, onChanged }: { snapshot: Ap
         main={
           <>
             {error && <InlineNotice tone="error">{error}</InlineNotice>}
-            {devices === null && !error ? (
-              <Loading />
-            ) : (
-              <div className="device-list">
-                {devices !== null && (
-                  <SettingsGroup title={access.local ? COPY.listTitle : COPY.shelf}>
-                    {rows.length > 0 ? rows : <SettingsRow title={COPY.empty} />}
-                  </SettingsGroup>
-                )}
-                <ConnectNew
-                  local={canPair}
-                  computer={computer}
-                  openInBrowser={openInBrowser}
-                  copyLink={copyLink}
-                  pairing={pairing}
-                  onPair={() => {
-                    setPairing(true)
-                  }}
-                />
-                <AboutConnection entry={snapshot.host.tls !== null} />
-              </div>
-            )}
+            <div className="device-list">
+              {(devices !== null || !error) && (
+                <SettingsGroup title={access.local ? COPY.listTitle : COPY.shelf}>
+                  {devices === null ? <SkeletonRows count={2} lead={32} /> : rows.length > 0 ? rows : <SettingsRow title={COPY.empty} />}
+                </SettingsGroup>
+              )}
+              <ConnectNew
+                local={canPair}
+                computer={computer}
+                openInBrowser={openInBrowser}
+                copyLink={copyLink}
+                pairing={pairing}
+                onPair={() => {
+                  setPairing(true)
+                }}
+              />
+              <AboutConnection entry={snapshot.host.tls !== null} />
+            </div>
           </>
         }
         levels={
