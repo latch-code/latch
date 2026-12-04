@@ -961,6 +961,14 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 - 主进程先读那台 Host 的 `GET /health` 得到 hostId（这台 Mac 自己与已添加的电脑被拒绝），再为它新生成设备密钥并登记；确认在那台电脑上用它自己的本机确认完成。
 - 凭据存入 `latch-devices/<hostId>.json`（safeStorage，0600），一台电脑一份，从不复制给另一台。成功后剪贴板里仍是这条链接时清除。
 
+**经 SSH 添加**（`ssh-computers.cjs`）。主进程读 `~/.ssh/config` 与它的 `Include`（一层，相对 `~/.ssh`，可用通配），把可能是另一台电脑的别名交给这台 Mac 的页面：跳过含 `*`、`?`、`!` 的模式、`User git` 的主机与 GitHub、GitLab、Bitbucket、Codeberg（按别名或 HostName）。页面只拿到别名与 HostName，没有密钥路径或其他指令；读不到时列表为空，页面不显示这一组。用 `--latch-user-data` 指定独立目录（测试）时不读 `~/.ssh`。
+
+- 点别名与添加一样要一秒内的真实点按；主进程只接受 `^[A-Za-z0-9][A-Za-z0-9._-]*$` 且在自己列出的别名，忙、只读与数量上限先拒绝，再运行 ssh，被拒绝的添加不会在那台电脑上生成邀请。
+- `/usr/bin/ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ClearAllForwardings=yes -o PermitLocalCommand=no -- <别名> "sh -c '…'"`：环境只留 `PATH`、`HOME`、`USER`、`LOGNAME`、`SSH_AUTH_SOCK`、`TMPDIR`，stdin 关闭。远端固定脚本只找远端 PATH 上的 `latch`，用 `mktemp -d` 的私有目录运行 `latch device invite --scopes view,run,approve:standard,approve:elevated --code-file "$d/code"`（与「复制链接」相同的权限），把文件打到 stdout，任何情况（含信号）都删掉目录；脚本里没有页面给的内容。
+- 邀请只经 ssh 通道进入主进程内存，然后走与剪贴板相同的添加路径（`GET /health`、hostId 拒绝、那台电脑的本机确认）。它不进日志、参数、环境、错误或页面。stdout 超过 4 KiB 或 30 秒未结束时杀掉 ssh；「取消」也杀掉它。
+- 失败只回主进程自己的码：ssh 退出 255 按它的诊断分成 `ssh-login`（密钥未载入、要密码或主机密钥未知：先在终端用 ssh 连一次）与 `ssh-unreachable`；远端脚本退出 3 为 `ssh-latch-missing`，5 为 `ssh-host-unavailable`（Host 没有运行或没有 HTTPS 入口，CLI 对两者都退出 1）；超时 `ssh-timeout`，其余 `ssh-failed`。远端与 ssh 的原文不转给页面。
+- 非交互 ssh 的 PATH 通常不含 `~/.local/bin`，那台电脑需让非交互 shell 也能找到 `latch`（如 `~/.zshenv`）；Latch 不改远端的 PATH 或配置。
+
 **来源与分区。** 这台 Mac 的页面是 `latch://app/`。每台其他电脑的页面是 `latch://h-<hostId>/`，在自己的会话分区 `persist:latch-host-<hostId>` 里。页面存储、缓存与协议处理互不相通，主窗口和单独打开的窗口都遵守同样的规则。
 
 - 分区里的 `latch:` 只转发到这台 Host；渲染进程的请求、导航与子框都限制在自己的来源。

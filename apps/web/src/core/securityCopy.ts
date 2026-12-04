@@ -1894,6 +1894,14 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'post-reply-not-found': '找不到这条回复。',
     'simulator-not-booted': '模拟器未启动。',
     'simulator-control-required': '请先在设备面板里接管这台设备。',
+    'ssh-login': '这台 Mac 不能免密码登录那台电脑：密钥没有载入、需要密码，或还没有记下那台电脑的主机密钥。先在终端里用 ssh 连接它一次。',
+    'ssh-unreachable': '经 SSH 连不上那台电脑。检查它是否开机、在同一网络，以及 SSH 配置里的地址。',
+    'ssh-timeout': '那台电脑 30 秒内没有回应。',
+    'ssh-latch-missing':
+      '那台电脑经 ssh 运行的 shell 找不到 latch 命令。在它的 Latch 里链接命令行，并确认非交互 shell 的 PATH 含有它（如写在 ~/.zshenv）。',
+    'ssh-host-unavailable': '那台电脑的 Latch 没有运行，或没有配置 HTTPS 入口。',
+    'ssh-failed': '没能经 SSH 取得那台电脑的连接链接。',
+    'ssh-host-unknown': '这个 SSH 主机已不在 ~/.ssh/config 里。',
     'preferences-failed': '无法保存设置，请重试。',
     'too-many-computers': '已连接的电脑太多，请先移除一台。',
     'workspace-invalid': '这个目录不能添加到项目。',
@@ -2015,6 +2023,16 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'post-reply-not-found': 'This reply could not be found.',
     'simulator-not-booted': 'The simulator is not running.',
     'simulator-control-required': 'Take control of this device in its panel first.',
+    'ssh-login':
+      'This Mac can’t sign in to that computer without a prompt: the key isn’t loaded, a password is needed, or its host key isn’t known yet. Connect to it once with ssh in Terminal.',
+    'ssh-unreachable':
+      'Couldn’t reach that computer over SSH. Check that it’s on, on the same network, and the address in your SSH config.',
+    'ssh-timeout': 'That computer didn’t answer within 30 seconds.',
+    'ssh-latch-missing':
+      'The shell that ssh runs on that computer can’t find the latch command. Link the command line in its Latch, and make sure a non-interactive shell’s PATH includes it (for example in ~/.zshenv).',
+    'ssh-host-unavailable': 'Latch isn’t running on that computer, or its HTTPS entry isn’t set up.',
+    'ssh-failed': 'Couldn’t get a connection link from that computer over SSH.',
+    'ssh-host-unknown': 'This SSH host is no longer in ~/.ssh/config.',
     'preferences-failed': 'Couldn’t save settings. Try again.',
     'too-many-computers': 'Too many computers are connected. Remove one before adding another.',
     'workspace-invalid': 'This path cannot be added to a project.',

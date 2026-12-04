@@ -35,12 +35,14 @@ const {
 const { constants: fsConstants } = require('node:fs')
 const { createHash } = require('node:crypto')
 const { lstat, open: openFile, readdir, readFile, realpath, rm, stat } = require('node:fs/promises')
-const { hostname } = require('node:os')
+const { homedir, hostname } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
 const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, socketRequest } = require('./host.cjs')
 const { openCredentialStore, secureStorageProblem } = require('./credentials.cjs')
 // Through the module objects, so the multi-computer end-to-end test's bootstrap can trust its test certificate.
 const remotes = require('./remote-proxy.cjs')
+// Through the module object, so the multi-computer end-to-end test's bootstrap can give it a fake ssh and home.
+const sshComputers = require('./ssh-computers.cjs')
 const {
   createComputers,
   createSenderOf,
@@ -1278,6 +1280,9 @@ const COMPUTER_CHANNELS = Object.freeze({
   startHere: 'latch:computers:start-here',
   add: 'latch:computers:add',
   cancelAdd: 'latch:computers:cancel-add',
+  /** This Mac's page: the SSH aliases of ~/.ssh/config, and adding one's computer over SSH. */
+  sshHosts: 'latch:computers:ssh-hosts',
+  addSsh: 'latch:computers:add-ssh',
   trustCertificate: 'latch:computers:trust-certificate',
   remove: 'latch:computers:remove',
   changed: 'latch:computers:changed',
@@ -1700,6 +1705,21 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
     return result
   })
   ipcMain.handle(COMPUTER_CHANNELS.cancelAdd, event => (senderOf(event) === 'full' ? computers.cancelAdd() : refused))
+  // ~/.ssh/config of the person who runs Latch; a separate user-data folder (as the tests use) reads none.
+  const sshHome = () => sshComputers.settings.home ?? (argument('latch-user-data') === undefined ? homedir() : undefined)
+  ipcMain.handle(COMPUTER_CHANNELS.sshHosts, async event => {
+    if (senderOf(event) !== 'full') return refused
+    return { ok: true, hosts: await sshComputers.readSshHosts({ home: sshHome() }).catch(() => []) }
+  })
+  ipcMain.handle(COMPUTER_CHANNELS.addSsh, async (event, alias) => {
+    if (senderOf(event) !== 'full') return refused
+    if (!sshComputers.validAlias(alias)) return { ok: false, error: 'ssh-host-unknown', message: '找不到这个 SSH 主机。' }
+    if (!gestureOf(event)) return noGesture
+    // Only an alias main itself offers: the page cannot point ssh at a name of its own.
+    const hosts = await sshComputers.readSshHosts({ home: sshHome() }).catch(() => [])
+    if (!hosts.some(host => host.alias === alias)) return { ok: false, error: 'ssh-host-unknown', message: '找不到这个 SSH 主机。' }
+    return computers.add(undefined, { alias, read: signal => sshComputers.fetchInvitation({ alias, signal }) })
+  })
   ipcMain.handle(COMPUTER_CHANNELS.trustCertificate, (event, hostId) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture

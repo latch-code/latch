@@ -365,7 +365,11 @@ const COMPUTER_STATES = new Set([
   'outdated',
 ])
 const HOST_STATE_REASONS = new Set(['restart', 'update', 'sleep', 'shutdown'])
-const ADD_STAGES = new Set(['checking', 'waiting'])
+const ADD_STAGES = new Set(['ssh', 'checking', 'waiting'])
+/** An SSH alias as main offers it (ALIAS in ssh-computers.cjs), and a HostName shown on its hover. */
+const SSH_ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const SSH_HOST_NAME = /^[A-Za-z0-9._:-]{1,253}$/
+const SSH_HOST_LIMIT = 64
 const FINGERPRINT = /^[A-Z2-7]{4}(?: [A-Z2-7]{4}){4}$/
 const ATTENTION_KINDS = new Set(['approval', 'question', 'stuck'])
 const ATTENTION_LIMIT = 50
@@ -462,13 +466,32 @@ function computersView(value, full) {
       adding
       && typeof adding === 'object'
       && ADD_STAGES.has(adding.stage)
-      && httpsOriginText(adding.origin)
+      // Over SSH there is no address until that computer's link arrives; afterwards there always is.
+      && (adding.stage === 'ssh' ? adding.origin === undefined : httpsOriginText(adding.origin))
+      && (adding.alias === undefined || (typeof adding.alias === 'string' && SSH_ALIAS.test(adding.alias)))
+      && (adding.stage !== 'ssh' || adding.alias !== undefined)
       && (adding.fingerprint === undefined || (typeof adding.fingerprint === 'string' && FINGERPRINT.test(adding.fingerprint)))
     )
-      view.adding = { stage: adding.stage, origin: adding.origin, ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}) }
+      view.adding = {
+        stage: adding.stage,
+        ...(adding.origin ? { origin: adding.origin } : {}),
+        ...(adding.alias ? { alias: adding.alias } : {}),
+        ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}),
+      }
     else return undefined
   }
   return view
+}
+/** main's SSH aliases, each an alias and maybe a HostName; anything else makes the list empty. */
+function sshHostsView(value) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.hosts) || value.hosts.length > SSH_HOST_LIMIT) return []
+  const hosts = []
+  for (const item of value.hosts) {
+    if (!item || typeof item !== 'object' || typeof item.alias !== 'string' || !SSH_ALIAS.test(item.alias)) return []
+    if (item.hostName !== undefined && (typeof item.hostName !== 'string' || !SSH_HOST_NAME.test(item.hostName))) return []
+    hosts.push({ alias: item.alias, ...(item.hostName ? { hostName: item.hostName } : {}) })
+  }
+  return hosts
 }
 /** A refusal or an outcome from main, as plain fields. */
 function computerResult(value) {
@@ -597,6 +620,13 @@ function computersApi(full) {
     /** `clipboard`: the link another computer's 复制链接 put there; `file`: a code file chosen in the system's panel. */
     api.add = source => ipcRenderer.invoke('latch:computers:add', source === 'file' ? 'file' : 'clipboard').then(computerResult)
     api.cancelAdd = () => ipcRenderer.invoke('latch:computers:cancel-add').then(computerResult)
+    /** The SSH aliases main read from ~/.ssh/config that may be another computer: names and HostNames only. */
+    api.sshHosts = () => ipcRenderer.invoke('latch:computers:ssh-hosts').then(sshHostsView)
+    /** Adds that alias's computer: main runs ssh, gets an invitation there and adds it as it adds a copied link. */
+    api.addOverSsh = alias =>
+      typeof alias === 'string' && SSH_ALIAS.test(alias)
+        ? ipcRenderer.invoke('latch:computers:add-ssh', alias).then(computerResult)
+        : Promise.resolve(computerResult(undefined))
     /** 信任新证书 of a computer whose certificate changed: main pins it only when that Host proves it serves it. */
     api.trustCertificate = hostId =>
       typeof hostId === 'string' && HOST_ID.test(hostId)

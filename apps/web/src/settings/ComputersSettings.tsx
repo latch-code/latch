@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 
-import { Button, Hint, InlineNotice, StatusWord, LaptopGlyph } from '@latch-code/ui'
+import { Button, Hint, InlineNotice, StatusWord, LaptopGlyph, TerminalGlyph, Tooltip } from '@latch-code/ui'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { describeFailure } from '../core/securityCopy.ts'
 import { computerState } from '../core/computers.ts'
-import { shellComputers, type ComputersView, type ComputerView } from '../core/shell.ts'
+import { shellComputers, type ComputersView, type ComputerView, type ShellComputers, type SshHostView } from '../core/shell.ts'
 import { IconTile, Loading, NoteLine, ObjectRow, SettingsGroup } from './common.tsx'
 import { MessageError } from '../core/api.ts'
 import { LATCH_COMMAND } from '../core/commands.ts'
@@ -39,6 +39,18 @@ const COPY = defineCopy(
     state: (name: string, status: string) => `${name}：${status}`,
     removeTitle: (name: string) => `移除 ${name}？`,
     removeThere: (name: string) => `在 ${name} 的 设置 › 设备 里移除这台设备。`,
+    sshHosts: 'SSH 主机',
+    sshAdd: '添加',
+    sshFailed: '未添加',
+    sshLogin: '需要登录',
+    sshUnreachable: '连不上',
+    sshTimeout: '没有回应',
+    sshLatchMissing: '没有 latch',
+    sshHostUnavailable: 'Latch 未就绪',
+    sshDenied: '对方拒绝',
+    sshExpired: '确认超时',
+    sshDeniedDetail: '那台电脑拒绝了这台设备。',
+    sshExpiredDetail: '那台电脑上没有及时确认。',
   },
   {
     removed: 'That computer removed this device. Remove the connection to add it again.',
@@ -69,6 +81,18 @@ const COPY = defineCopy(
     state: (name: string, status: string) => `${name} · ${status}`,
     removeTitle: (name: string) => `Remove ${name}?`,
     removeThere: (name: string) => `On ${name}, remove this device in Settings › Devices.`,
+    sshHosts: 'SSH hosts',
+    sshAdd: 'Add',
+    sshFailed: 'Not added',
+    sshLogin: 'Sign-in needed',
+    sshUnreachable: 'Unreachable',
+    sshTimeout: 'No response',
+    sshLatchMissing: 'No latch',
+    sshHostUnavailable: 'Latch not ready',
+    sshDenied: 'Declined',
+    sshExpired: 'Timed out',
+    sshDeniedDetail: 'That computer declined this device.',
+    sshExpiredDetail: 'No one confirmed on that computer in time.',
   },
 )
 
@@ -79,6 +103,119 @@ function host(origin: string): string {
   } catch {
     return origin
   }
+}
+
+/** A failed add over SSH: a short label in place on its row, and the reason on hover. */
+function sshFailure(code: string): { label: string; detail: string } {
+  switch (code) {
+    case 'ssh-login':
+      return { label: COPY.sshLogin, detail: describeFailure(0, code) }
+    case 'ssh-unreachable':
+      return { label: COPY.sshUnreachable, detail: describeFailure(0, code) }
+    case 'ssh-timeout':
+      return { label: COPY.sshTimeout, detail: describeFailure(0, code) }
+    case 'ssh-latch-missing':
+      return { label: COPY.sshLatchMissing, detail: describeFailure(0, code) }
+    case 'ssh-host-unavailable':
+      return { label: COPY.sshHostUnavailable, detail: describeFailure(0, code) }
+    case 'add-denied':
+      return { label: COPY.sshDenied, detail: COPY.sshDeniedDetail }
+    case 'add-expired':
+      return { label: COPY.sshExpired, detail: COPY.sshExpiredDetail }
+    default:
+      return { label: COPY.sshFailed, detail: describeFailure(0, code, { fallback: describeFailure(0, 'ssh-failed') }) }
+  }
+}
+
+/**
+ * The SSH aliases main read from ~/.ssh/config, under 添加电脑: 添加 makes main sign in over ssh, get a one-time link
+ * from that computer's own `latch` and add it as it adds a copied link. Each row shows its own progress and failure;
+ * only main runs ssh, and nothing it printed reaches this page. Absent when there are no aliases.
+ */
+function SshHosts({ api, adding }: { api: ShellComputers; adding: NonNullable<ComputersView['adding']> | null }) {
+  const [hosts, setHosts] = useState<SshHostView[]>([])
+  const [failures, setFailures] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!api.sshHosts) return undefined
+    let active = true
+    void api
+      .sshHosts()
+      .then(next => {
+        if (active) setHosts(next)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [api])
+  if (!api.addOverSsh || hosts.length === 0) return null
+  const addOverSsh = api.addOverSsh
+  const add = (alias: string) => {
+    setFailures(({ [alias]: _, ...rest }) => rest)
+    void addOverSsh(alias).then(
+      result => {
+        if (!result.ok && result.error !== 'add-cancelled' && result.error !== 'gesture-required')
+          setFailures(current => ({ ...current, [alias]: result.error || 'ssh-failed' }))
+      },
+      () => setFailures(current => ({ ...current, [alias]: 'ssh-failed' })),
+    )
+  }
+  return (
+    <SettingsGroup title={COPY.sshHosts}>
+      {hosts.map(host => {
+        const running = adding?.alias === host.alias ? adding : null
+        const failed = failures[host.alias]
+        const failure = failed ? sshFailure(failed) : undefined
+        return (
+          <ObjectRow
+            key={host.alias}
+            data={{ 'data-ssh-host': host.alias }}
+            leading={<IconTile icon={TerminalGlyph} />}
+            title={
+              <Tooltip content={host.hostName}>
+                <span tabIndex={host.hostName ? 0 : undefined}>{host.alias}</span>
+              </Tooltip>
+            }
+            description={
+              running ? (
+                running.stage === 'waiting' ? (
+                  <>
+                    <StatusWord tone="waiting">{COPY.confirmThere}</StatusWord>
+                    {running.fingerprint && (
+                      <span className="computers-code">
+                        {' '}
+                        {COPY.verificationCode} {running.fingerprint}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <StatusWord tone="running">{COPY.connecting}</StatusWord>
+                )
+              ) : failure ? (
+                <Tooltip content={failure.detail}>
+                  <StatusWord tone="failed" role="alert" tabIndex={0} data-ssh-failed={failed}>
+                    {failure.label}
+                  </StatusWord>
+                </Tooltip>
+              ) : undefined
+            }
+            label={host.alias}
+            trailing={
+              running ? (
+                <Button size="sm" variant="ghost" onClick={() => void api.cancelAdd?.()}>
+                  {COPY.cancel}
+                </Button>
+              ) : (
+                <Button size="sm" variant="secondary" disabled={adding !== null} onClick={() => add(host.alias)}>
+                  {COPY.sshAdd}
+                </Button>
+              )
+            }
+          />
+        )
+      })}
+    </SettingsGroup>
+  )
 }
 
 /** What a state asks of the person, behind ⓘ. */
@@ -213,7 +350,7 @@ export function ComputersSettings() {
             />
           )
         })}
-        {adding && (
+        {adding && !adding.alias && adding.origin && (
           <div className="settings-row" data-adding="">
             <span className="settings-row-text">
               <span className="settings-row-title">{host(adding.origin)}</span>
@@ -241,6 +378,7 @@ export function ComputersSettings() {
           </div>
         )}
       </SettingsGroup>
+      {api.add && <SshHosts api={api} adding={adding} />}
       {remote.flatMap(computer => {
         const detail = STATE_DETAIL[computer.state]
         return detail

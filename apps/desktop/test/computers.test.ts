@@ -97,7 +97,10 @@ const computers = require('../src/computers.cjs') as {
   createComputers(options: Record<string, unknown>): {
     start(): Promise<void>
     view(options?: { full?: boolean }): { computers: Array<Record<string, unknown>>; adding?: unknown }
-    add(text: string): Promise<{ ok: boolean; hostId?: string; error?: string; message?: string }>
+    add(
+      text: string | undefined,
+      via?: { alias: string; read: (signal: AbortSignal) => Promise<string> },
+    ): Promise<{ ok: boolean; hostId?: string; error?: string; message?: string }>
     known(hostId: string): boolean
     remove(hostId: string): Promise<{ ok: boolean; revokedThere?: boolean; error?: string }>
     proxyFor(hostId: string): RemoteProxy | undefined
@@ -110,6 +113,9 @@ const computers = require('../src/computers.cjs') as {
     stop(): void
     settled(): Promise<void>
   }
+}
+const ssh = require('../src/ssh-computers.cjs') as {
+  fetchInvitation(options: { alias: string; signal?: AbortSignal; sshPath: string }): Promise<string>
 }
 const credentials = require('../src/credentials.cjs') as {
   openCredentialStore(options: { directory: string; hostId: string; safeStorage: unknown }): Promise<Store>
@@ -649,6 +655,66 @@ describe('another computer’s Host over HTTPS', () => {
     expect(after).toHaveLength(before.length - 1)
     expect(before.filter(id => !after.includes(id))).toHaveLength(1)
     expect(changes.length).toBeGreaterThan(0)
+  })
+
+  it('adds a computer over SSH the way it adds a copied link: the link only passes through main', async () => {
+    const userData = await directory()
+    const logs: string[] = []
+    const registry = computers.createComputers({
+      directory: userData,
+      localHostId: a.host.hostId,
+      local: () => ({ name: 'studio', state: 'online' }),
+      openStore: (hostId: string) =>
+        credentials.openCredentialStore({ directory: join(userData, 'latch-devices'), hostId, safeStorage: fakeSafeStorage() }),
+      makeProxy: (input: { hostId: string; origin: string; store: Store; onStatus: (event: { kind: string }) => void }) =>
+        remote.createRemoteProxy(input),
+      enroll: (link: { origin: string; code: string }, hooks: Record<string, never>) =>
+        remote.enrollRemote({ link, name: 'studio 上的 Latch', wait: () => new Promise(done => setTimeout(done, 20)), ...hooks }),
+      parseLink: (text: string) => remote.parseComputerLink(text),
+      log: (line: string) => logs.push(line),
+    })
+    cleanups.push(async () => {
+      registry.stop()
+      await registry.settled()
+    })
+    await registry.start()
+    // A fake ssh that prints what B's `latch device invite --code-file` would have written.
+    const invitation = await b.invite()
+    const bin = await directory()
+    await writeFile(join(bin, 'link'), invitation.url, { mode: 0o600 })
+    await writeFile(join(bin, 'ssh'), `#!/bin/sh\ncat "${join(bin, 'link')}"\n`, { mode: 0o700 })
+    const views: unknown[] = []
+    const added = await registry.add(undefined, {
+      alias: 'build-mini',
+      read: signal => {
+        views.push(registry.view({ full: true }).adding)
+        return ssh.fetchInvitation({ alias: 'build-mini', signal, sshPath: join(bin, 'ssh') })
+      },
+    })
+    expect(added).toEqual({ ok: true, hostId: b.host.hostId })
+    expect(views).toEqual([{ stage: 'ssh', alias: 'build-mini' }])
+    expect(registry.view({ full: true }).computers[1]).toMatchObject({ hostId: b.host.hostId, state: 'online', origin: b.host.tlsOrigin })
+    // The same refusals as a copied link: B again, and this Mac itself.
+    await writeFile(join(bin, 'link'), (await b.invite()).url)
+    const again = await registry.add(undefined, {
+      alias: 'build-mini',
+      read: signal => ssh.fetchInvitation({ alias: 'build-mini', signal, sshPath: join(bin, 'ssh') }),
+    })
+    expect(again).toMatchObject({ ok: false, error: 'computer-refused' })
+    const own = (await a.invite()).url
+    await writeFile(join(bin, 'link'), own)
+    expect(
+      await registry.add(undefined, {
+        alias: 'studio',
+        read: signal => ssh.fetchInvitation({ alias: 'studio', signal, sshPath: join(bin, 'ssh') }),
+      }),
+    ).toMatchObject({ ok: false, error: 'computer-refused' })
+    const saved = await readFile(join(userData, 'computers.json'), 'utf8')
+    for (const code of [invitation.code, remote.parseComputerLink(own)!.code]) {
+      expect(saved).not.toContain(code)
+      expect(logs.join('\n')).not.toContain(code)
+    }
+    await registry.remove(b.host.hostId)
   })
 })
 

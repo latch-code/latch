@@ -30,7 +30,7 @@ async function freePort(): Promise<number> {
  * would be shown, as desktop-notifications.e2e.ts does), uses an in-memory clipboard and keeps the computers registry,
  * so the test can ask main to look at a computer now. Main, the preload, the proxies and both Hosts stay real.
  */
-async function trustBootstrap(directory: string, ca: string): Promise<string> {
+async function trustBootstrap(directory: string, ca: string, sshHome: string, sshPath: string): Promise<string> {
   const path = join(directory, 'multi-host-main.cjs')
   await writeFile(
     path,
@@ -44,6 +44,10 @@ const lookup = (_hostname, options, callback) => {
   else done(null, '127.0.0.1', 4)
 }
 remotes.tlsOptions = () => ({ ca: [ca], lookup })
+// 添加电脑 over SSH reads the test's own ~/.ssh and runs its fake ssh, never this computer's.
+const ssh = require(${JSON.stringify(resolve('apps/desktop/src/ssh-computers.cjs'))})
+ssh.settings.home = ${JSON.stringify(sshHome)}
+ssh.settings.sshPath = ${JSON.stringify(sshPath)}
 const Module = require('node:module'), { EventEmitter } = require('node:events')
 const originalLoad = Module._load, electron = require('electron')
 const fixture = globalThis.multiHostFixture = { shown: [], items: [], registry: undefined, clipboardText: '' }
@@ -103,6 +107,30 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       let b: TestHost | undefined = await startTestHost({ tls: listener, dataDir: bData, workspaceRoot: bWorkspace })
       let other: TestHost | undefined
       const userData = join(directory, 'electron')
+      // A fake ~/.ssh/config and ssh: `build-mini` prints the link in `ssh-link`, `locked-box` refuses the login.
+      const sshHome = join(directory, 'ssh-home')
+      await mkdir(join(sshHome, '.ssh'), { recursive: true })
+      await writeFile(
+        join(sshHome, '.ssh', 'config'),
+        [
+          'Host *',
+          '  IdentityFile ~/.ssh/id_test',
+          'Host build-mini',
+          '  HostName 10.0.0.12',
+          'Host locked-box',
+          'Host github.com',
+          'Host gitbox',
+          '  User git',
+          '',
+        ].join('\n'),
+      )
+      const sshLink = join(directory, 'ssh-link')
+      const sshPath = join(directory, 'fake-ssh')
+      await writeFile(
+        sshPath,
+        `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(directory, 'ssh-argv')}"\ncase " $* " in *" locked-box "*) echo 'Permission denied (publickey).' >&2; exit 255;; esac\ncat "${sshLink}"\n`,
+        { mode: 0o700 },
+      )
       let application: ElectronApplication | undefined
       try {
         const hostB = b.host
@@ -123,7 +151,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         )
         application = await _electron.launch({
           args: [
-            await trustBootstrap(directory, tls.ca),
+            await trustBootstrap(directory, tls.ca, sshHome, sshPath),
             '--latch-host-state=' + join(a.dataDir, 'host.json'),
             '--latch-user-data=' + userData,
             '--latch-onboarding=done',
@@ -595,6 +623,46 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         })
         await vi.waitFor(() => expect(bPage.isClosed()).toBe(true))
         expect(app.windows()).toHaveLength(1)
+
+        // 添加电脑 over SSH: only the aliases that may be another computer, by name.
+        await showComputers()
+        const sshRows = settings.locator('[data-ssh-host]')
+        await sshRows.first().waitFor()
+        expect(await sshRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-ssh-host')))).toEqual(['build-mini', 'locked-box'])
+        expect(await page.evaluate(() => document.documentElement.outerHTML.includes('id_test'))).toBe(false)
+        // Main runs ssh only after a click on the page, and only for an alias it offers.
+        const addOverSsh = (alias: string) =>
+          page.evaluate(
+            name =>
+              (
+                Reflect.get(globalThis, 'latchShell') as { computers: { addOverSsh(alias: string): Promise<{ error?: string }> } }
+              ).computers.addOverSsh(name),
+            alias,
+          )
+        // Past the one second a click on the page counts for.
+        await page.waitForTimeout(1_500)
+        expect(await addOverSsh('build-mini')).toMatchObject({ error: 'gesture-required' })
+        expect(await exists(join(directory, 'ssh-argv'))).toBe(false)
+        // A refused login stands on its row.
+        const locked = settings.locator('[data-ssh-host="locked-box"]')
+        await locked.getByRole('button', { name: '添加', exact: true }).click()
+        await locked.getByText('需要登录', { exact: true }).waitFor()
+        // B again, over SSH: the same confirmation there, then online here.
+        const sshInvitation = await b.invite([...COMPUTER_SCOPES])
+        await writeFile(sshLink, sshInvitation.url, { mode: 0o600 })
+        await settings.locator('[data-ssh-host="build-mini"]').getByRole('button', { name: '添加', exact: true }).click()
+        await row.getByText('在线', { exact: true }).waitFor({ timeout: 30_000 })
+        expect(await page.evaluate(() => document.documentElement.outerHTML)).not.toContain(sshInvitation.code)
+        expect((await readFile(join(directory, 'ssh-argv'), 'utf8')).trim().split('\n').slice(-3, -1)).toEqual(['--', 'build-mini'])
+        for (const theme of ['light', 'dark'] as const) {
+          await showComputers(theme)
+          await settings.locator('[data-ssh-host="build-mini"]').waitFor()
+          await locked.getByRole('button', { name: '添加', exact: true }).click()
+          await locked.getByText('需要登录', { exact: true }).waitFor()
+          await page.evaluate(() => document.fonts.ready)
+          await page.screenshot({ path: join(SHOTS, `computers-ssh--${theme}--1440.png`), animations: 'disabled' })
+        }
+        await showComputers('light')
       } finally {
         try {
           await application?.close()

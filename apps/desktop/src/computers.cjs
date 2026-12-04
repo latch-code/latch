@@ -706,7 +706,12 @@ function createComputers(options) {
       computers,
       ...(readOnly() ? { problem: 'credentials' } : {}),
       adding: adding
-        ? { stage: adding.stage, origin: adding.origin, ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}) }
+        ? {
+            stage: adding.stage,
+            ...(adding.origin ? { origin: adding.origin } : {}),
+            ...(adding.alias ? { alias: adding.alias } : {}),
+            ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}),
+          }
         : null,
     }
   }
@@ -714,18 +719,34 @@ function createComputers(options) {
   /**
    * Adds the computer of an invitation link (from the clipboard or a code file, read by main). Concurrent calls are
    * refused. A computer already in the list is refused unless it had removed this device, and is then replaced.
+   * With `ssh`, the link is what `ssh.read` fetched over SSH (ssh-computers.cjs) once every refusal here has passed, so a
+   * refused add makes no invitation there; while it runs the addition is in progress (`stage: 'ssh'`) and 取消 stops it.
+   * @param {string | undefined} text
+   * @param {{ alias: string, read: (signal: AbortSignal) => Promise<string> }} [ssh]
    */
-  async function add(text) {
+  async function add(text, ssh) {
     if (readOnly()) return refusal(409, 'computers-read-only', READ_ONLY)
     if (adding) return refusal(409, 'add-busy', '正在添加另一台电脑。')
-    const link = parseLink(text)
-    if (!link) return refusal(400, 'invalid-link', '没有找到电脑链接。请在那台电脑的 Latch 里点「复制链接」。')
+    const given = ssh ? undefined : parseLink(text ?? '')
+    if (!ssh && !given) return refusal(400, 'invalid-link', '没有找到电脑链接。请在那台电脑的 Latch 里点「复制链接」。')
     if (entries.size + 1 >= COMPUTER_LIMIT && ![...entries.values()].some(entry => entry.status.state === 'revoked'))
       return refusal(409, 'too-many-computers', `最多添加 ${COMPUTER_LIMIT - 1} 台其他电脑。`)
     const controller = new AbortController()
-    adding = { stage: 'checking', origin: link.origin, controller }
+    /** @type {{ stage: string, origin?: string, alias?: string, fingerprint?: string, controller: AbortController }} */
+    const progress = given ? { stage: 'checking', origin: given.origin, controller } : { stage: 'ssh', alias: ssh?.alias, controller }
+    adding = progress
     changed()
     try {
+      let link = given
+      if (!link) {
+        link = parseLink(ssh ? await ssh.read(controller.signal) : '')
+        if (!link) throw Object.assign(new Error('没能经 SSH 取得那台电脑的邀请。'), { code: 'ssh-failed', status: 502 })
+        if (controller.signal.aborted) throw Object.assign(new Error('已取消添加'), { code: 'add-cancelled', status: 499 })
+        progress.stage = 'checking'
+        progress.origin = link.origin
+        changed()
+      }
+      const origin = link.origin
       const result = await enroll(link, {
         signal: controller.signal,
         onWaiting: ({ fingerprint }) => {
@@ -747,13 +768,13 @@ function createComputers(options) {
         key: result.key,
         deviceId: result.deviceId,
         credential: result.credential,
-        ...(result.certificate ? { binding: { origin: link.origin, certificate: result.certificate } } : {}),
+        ...(result.certificate ? { binding: { origin, certificate: result.certificate } } : {}),
       })
       const record = {
         hostId: result.hostId,
         kind: 'https',
-        origin: link.origin,
-        name: nameFromOrigin(link.origin),
+        origin,
+        name: nameFromOrigin(origin),
         addedAt: new Date(now()).toISOString(),
       }
       const entry = await attach(record, store)
