@@ -16662,6 +16662,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         devMode: true,
       },
     })
+    await writeProjectContext(dataDir, {
+      workspaceRoot: realWorkspace,
+      agentsDir,
+      codeRoot: resolve(codeRoot),
+      ...(tlsKeyPath ? { tlsKeyPath } : {}),
+    })
     starting = false
     // Once after start: recent idle sessions' local Git for 可交付, in the background (board.ts).
     const boardWarm = setTimeout(() => {
@@ -16679,22 +16685,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       void harnessHub
         .listTasksProven()
         .then(async listing => {
-          if (!wholeListing(listing)) return
+          if (closing || !wholeListing(listing)) return
           const present = new Set(listing.tasks.map(task => task.id))
           const gone = new Set([...held].filter(id => !present.has(id)))
           if (!gone.size) return
-          for (const item of await workItems.dropSessions(gone)) itemChanged(item, [])
+          const changed = await workItems.dropSessions(gone)
+          if (closing) return
+          for (const item of changed) itemChanged(item, [])
         })
         .catch(error => log(`待办的会话未能核对：${errorText(error)}`))
     }, BOARD_WARM_DELAY_MS)
     itemsPrune.unref()
 
-    await writeProjectContext(dataDir, {
-      workspaceRoot: realWorkspace,
-      agentsDir,
-      codeRoot: resolve(codeRoot),
-      ...(tlsKeyPath ? { tlsKeyPath } : {}),
-    })
     return {
       hostId,
       hostId8,
@@ -16733,8 +16735,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       close() {
         return (shutdown ??= (async () => {
           closing = true
-          await nativePush?.close()
+          clearTimeout(itemsPrune)
           clearTimeout(boardWarm)
+          await nativePush?.close()
           modelRequests.close()
           // First, while the engines still answer: a check made against a closing Host would pause on its way out.
           await automations.close()
@@ -16789,6 +16792,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               }),
             // The listeners are closed, so requests have stopped arriving; this drains the device writes they queued.
             () => devices.close(),
+            () => workItems.flush(),
             () => discoveryRotation?.catch(() => {}) ?? Promise.resolve(),
             () => audit.close(),
           ]) {
