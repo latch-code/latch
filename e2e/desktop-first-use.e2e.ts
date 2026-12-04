@@ -55,6 +55,7 @@ async function launch(host: TestHost, directory: string): Promise<ElectronApplic
       resolve('apps/desktop/src/main.cjs'),
       '--latch-host-state=' + join(host.dataDir, 'host.json'),
       '--latch-user-data=' + directory,
+      '--latch-onboarding=done',
       '--use-mock-keychain',
     ],
     cwd: process.cwd(),

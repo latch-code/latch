@@ -245,6 +245,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           await notificationBootstrap(directory),
           '--latch-host-state=' + join(testHost.dataDir, 'host.json'),
           '--latch-user-data=' + join(directory, 'electron'),
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),

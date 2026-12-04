@@ -1,6 +1,6 @@
 'use strict'
 // Latch desktop shell. Started as:
-//   electron apps/desktop/src/main.cjs --latch-host-state=<data>/host.json [--latch-user-data=<dir>]
+//   electron apps/desktop/src/main.cjs --latch-host-state=<data>/host.json [--latch-user-data=<dir>] [--latch-onboarding=done]
 // The renderer loads latch://app/link/; main answers that scheme over the Host's unix socket and
 // holds the device key and credential. No environment variable carries a URL or a credential.
 const electron = require('electron')
@@ -133,8 +133,10 @@ const {
   appPermissionHandlers,
   LOCAL_HOME,
   LOCAL_NETWORK_SETTINGS,
+  NOTIFICATION_SETTINGS,
   unexpectedArguments,
 } = require('./proxy.cjs')
+const { handleOnboardingRequests } = require('./onboarding.cjs')
 
 const APP_URL = 'latch://app/link/'
 /** A development run is Electron's own bundle, whose version is Electron's; the desktop package says this app's. */
@@ -1990,7 +1992,21 @@ async function start() {
     onForget: hostId => notifications.forgetRemote(hostId),
   })
   notifications.configure(await readNotificationPreferences(app.getPath('userData')))
-  handleNotificationRequests({ ipcMain, trusted, controller: notifications })
+  handleNotificationRequests({
+    ipcMain,
+    trusted,
+    controller: notifications,
+    gesture: event => gestures.get(event.sender)?.take() === true,
+    ...(process.platform === 'darwin'
+      ? { openSettings: () => openExternal(NOTIFICATION_SETTINGS, mainWindow, { userGesture: true }) }
+      : {}),
+  })
+  handleOnboardingRequests({
+    ipcMain,
+    trusted,
+    directory: app.getPath('userData'),
+    preset: argument('latch-onboarding') === 'done',
+  })
   const notificationEvents = watchNotificationEvents({
     openStream: signal =>
       proxy.handle(

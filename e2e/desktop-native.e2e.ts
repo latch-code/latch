@@ -56,6 +56,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(host.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),

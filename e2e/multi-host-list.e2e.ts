@@ -133,6 +133,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           await trustBootstrap(directory, tls.ca),
           '--latch-host-state=' + join(a.dataDir, 'host.json'),
           '--latch-user-data=' + join(directory, 'electron'),
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),

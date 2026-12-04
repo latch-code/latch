@@ -43,6 +43,7 @@ import { AgentsSpaceList } from '../agents/AgentsSpaceList.tsx'
 import { ShellNewAgent, shellOverview, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
+import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
 import { EditLeaveGuard } from '../preview/EditLeaveGuard.tsx'
 import { EditorChooser } from '../components/OpenInEditor.tsx'
 import { RightPanel, SessionDraftEntry } from './RightPanel.tsx'
@@ -782,6 +783,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               {entries.includes('agents') && <ProfileLayer shell={shell} />}
               {phone && <DraftFilePanel shell={shell} />}
               <Overlays shell={shell} />
+              <OnboardingLayer shell={shell} />
               <EditLeaveGuard />
               <EditorChooser />
             </div>

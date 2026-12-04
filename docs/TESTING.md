@@ -601,12 +601,13 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 - `native-relay-edge.e2e.ts` 的 Electron 用例从设置导入文件，经 Host 的测试确认与本地 Linux/TLS 中继登记。丢失保存成功的回执后用同一请求重试，再核对手机配对读到的签名连接簿及 Host 的签发状态。截图不包含配对信息。另一用例让真实 Host 经本地 TLS 的 Workers 适配器导入 Workers 中继文件（两个地址），测试两次只留一条测试路由，签进手机连接簿，拒绝另一把中继密钥并移除。运营者的验收命令在 `apps/relay-edge/test/accept.test.ts` 对同一适配器运行。
 - `work-delegation.e2e.ts` 用两个临时 Host 和配对的 HTTPS 连接，从真实 Electron 待办点选助手。目标接单后丢弃响应，刷新原待办须能找到同一回合，执行一次，原文与结果分属各自的电脑。覆盖三种宽度和浅深色。
 - `remote-work-proposal.e2e.ts` 验证来源模型提议、人工接纳和已配对目标的回执。候选发现用测试插件；源模型不能直接投递。目标离线或接单后丢响应时，重试仍对应一次执行。Linux 首次 HTTPS 登记另由 `apps/host/test/auth.test.ts` 的正式 Linux 确认后端用例验证。
-- Host 在测试进程内用 `startTestHost` 启动，测试用 `writeHostState` 写出记录测试进程 PID 的 `host.json`，再启动 `apps/desktop/src/main.cjs --latch-host-state=<host.json> --latch-user-data=<临时目录> --use-mock-keychain`。
+- Host 在测试进程内用 `startTestHost` 启动，测试用 `writeHostState` 写出记录测试进程 PID 的 `host.json`，再启动 `apps/desktop/src/main.cjs --latch-host-state=<host.json> --latch-user-data=<临时目录> --latch-onboarding=done --use-mock-keychain`。`--latch-onboarding=done` 让首次引导视为已看过，只有 `desktop-onboarding.e2e.ts` 不带它。
 - 例外是 `desktop-rebuild.e2e.ts`：它用 `ensureDesktopHost` 从 `dist/start.js` 启动真实 Host（临时数据目录，`policy.json` 停用本机确认，离线连接码连接），在 Host 运行时执行 `pnpm build:web` 重写 `dist/web`，再检查启动器先重启它、窗口连上且没有「转发请求失败」。
 - 临时的 `--latch-user-data` 让凭据文件不碰用户的桌面端数据，`--use-mock-keychain` 让 safeStorage 不使用登录钥匙串。Electron 的环境来自 `desktopShellEnvironment`，不带 Host 设置、模型密钥与调试开关。
 - Electron 由 Playwright 的 `_electron.launch()` 启动；它从自己的安装位置解析 `electron` 包，只能找到根 `node_modules` 中的那一份，所以根 `package.json` 保留 `electron`（CI 的 `pnpm exec install-electron` 也用它）。
 - 原生对话框、`shell.openExternal`、`shell.showItemInFolder`、通知与剪贴板在主进程中替换成记录调用的内存实现：不打开真实面板，不投递系统通知，不读写系统剪贴板。系统剪贴板、原生粘贴快捷键、通知授权与专注模式要实机验证。
 - `desktop-recovery.e2e.ts` 终止隔离 Electron 的真实渲染进程，核对原窗口、原分区重新连上同一 Host，且读回已保存的草稿。主文档加载失败时检查原生重载，连续退出时检查「回到起始页」保留未确认的请求且没有重发。两台临时 Host 的用例覆盖主窗口内的远端视图、单独打开的远端窗口及恢复后的设备撤销。
+- `desktop-onboarding.e2e.ts` 走完首次引导的四步：Esc 不关闭、⌘↵ 前进、外观即时生效、测试通知与系统设置链接要一次真实点击、「继续」保存通知开关、末步写入记录后打开项目面板；已有会话的 Host 只写记录不显示。
 - `desktop-first-use.e2e.ts` 用临时的假 DeepSeek Harness 验证首次打开模型面板会添加已安装的预设，读到模型与思考档位，重开复用同一份结果。
 - `desktop.e2e.ts` 用移动后的假 Harness 验证列表取消、详情等待（手机宽度下确认详情滚入视图）、拒绝与重试后读回新路径。`shell.e2e.ts` 用两份假 pi 验证升级命令适用官方安装方式、npm 领先时官方安装只按 pi.dev 提示，以及重新检测会读同一入口的新版。
 - 模型服务用例阻断外部 DNS，只用本地假服务；终端用例用假终端组件，登录用例运行夹具里的假 `codex login`，从不运行真实 CLI 的登录。

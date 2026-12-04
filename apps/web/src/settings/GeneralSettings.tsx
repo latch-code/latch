@@ -33,6 +33,7 @@ import {
   PaletteTiles,
 } from './AppearanceTiles.tsx'
 import { CliSettings } from './CliSettings.tsx'
+import { requestOnboarding } from '../onboarding/gate.ts'
 
 const COPY = defineCopy(
   {
@@ -64,6 +65,8 @@ const COPY = defineCopy(
     editorFailed: '没有保存编辑器，请重试',
     login: '登录时打开 Latch',
     awake: '有任务时保持 Mac 唤醒',
+    onboarding: '首次引导',
+    reopen: '重新查看引导',
   },
   {
     appearance: 'Theme',
@@ -94,12 +97,14 @@ const COPY = defineCopy(
     editorFailed: 'Could not save the editor. Try again.',
     login: 'Open Latch at login',
     awake: 'Keep Mac awake during tasks',
+    onboarding: 'First-run guide',
+    reopen: 'View guide again',
   },
 )
 const THEMES: readonly ThemePreference[] = ['system', 'light', 'dark']
 
 /** The three looks as small windows; the tile itself is the choice. Arrows move between them, as a radio group does. */
-function ThemeTiles({ value, onValueChange }: { value: ThemePreference; onValueChange: (value: ThemePreference) => void }) {
+export function ThemeTiles({ value, onValueChange }: { value: ThemePreference; onValueChange: (value: ThemePreference) => void }) {
   return (
     <div
       className="theme-tiles"
@@ -324,6 +329,16 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
             title={COPY.autoOpen}
             checked={preferences.autoOpenDocuments}
             onCheckedChange={enabled => setPreference('autoOpenDocuments', enabled)}
+          />
+        )}
+        {admin && (
+          <SettingsRow
+            title={COPY.onboarding}
+            trailing={
+              <Button size="sm" onClick={requestOnboarding}>
+                {COPY.reopen}
+              </Button>
+            }
           />
         )}
       </SettingsGroup>

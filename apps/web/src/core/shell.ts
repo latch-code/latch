@@ -456,6 +456,15 @@ export interface LatchShell {
     set(value: Pick<NotificationPreferences, 'completion' | 'approval' | 'title'>): Promise<NotificationPreferences | undefined>
     subscribeState?(callback: (state: NotificationPreferences) => void): () => void
     subscribe(callback: (sessionId: string) => void): () => void
+    /** 「发送测试通知」: main's own fixed words, after a real press; true only says it was handed to the system. */
+    test?(): Promise<boolean>
+    /** 「打开系统设置」 for notifications, macOS only, after a real press; resolves whether it opened. */
+    openSettings?(): Promise<boolean>
+  }
+  /** Whether this Mac's app has shown its first-run flow; main keeps the record. Absent on other computers' pages. */
+  onboarding?: {
+    get(): Promise<{ done: boolean } | undefined>
+    finish(): Promise<{ done: boolean } | undefined>
   }
   kind: 'electron'
   devMode: boolean

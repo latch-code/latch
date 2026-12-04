@@ -53,6 +53,12 @@ function notificationState(value) {
   }
 }
 
+function onboardingState(value) {
+  return value !== null && typeof value === 'object' && Object.keys(value).length === 1 && typeof value.done === 'boolean'
+    ? { done: value.done }
+    : undefined
+}
+
 // `updates`: main's updater (updater.cjs). Only this checked view crosses: states, versions, counts, notes and codes,
 // never a URL or a path. 「检查更新…」 in the menu asks the page to show the update area; a request that arrives before
 // the page subscribes waits for the first subscriber.
@@ -816,6 +822,12 @@ if (!REMOTE)
                 .invoke('latch:notifications:set', { completion: value.completion, approval: value.approval, title: value.title })
                 .then(notificationState)
             : Promise.resolve(undefined),
+        /** 「发送测试通知」: main shows one with its own fixed words after a real press; true only means it was handed over. */
+        test: () => ipcRenderer.invoke('latch:notifications:test').then(value => value === true),
+        // 「打开系统设置」: macOS's Notifications settings, opened by main after a real press; nothing goes in.
+        ...(process.platform === 'darwin'
+          ? { openSettings: () => ipcRenderer.invoke('latch:notifications:open-settings').then(value => value === true) }
+          : {}),
         subscribeState: callback => {
           if (typeof callback !== 'function') return () => {}
           const listener = (_event, value) => {
@@ -836,6 +848,11 @@ if (!REMOTE)
           if (early !== undefined) callback(early)
           return () => ipcRenderer.removeListener('latch:notifications:open', listener)
         },
+      }),
+      // Whether this Mac's app showed its first-run flow (onboarding.cjs); main keeps the record, the page only asks.
+      onboarding: Object.freeze({
+        get: () => ipcRenderer.invoke('latch:onboarding:get').then(onboardingState),
+        finish: () => ipcRenderer.invoke('latch:onboarding:finish').then(onboardingState),
       }),
       // This app's own updates (Settings › 关于). Main owns the feed, the files and the install; the page gets the view.
       updates: Object.freeze({

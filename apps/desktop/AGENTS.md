@@ -4,14 +4,14 @@
 | --- | --- |
 | `src/main.cjs` | 窗口、协议、渲染限制、调试、原分区恢复 |
 | `src/proxy.cjs`、`credentials.cjs`、`host.cjs`、`preload.cjs` | host.sock 转发并附凭据；设备密钥；host.json 核对；`latchShell` |
-| `src/folders.cjs`、`files.cjs`、`editors.cjs`、`lifecycle.cjs` | 目录面板；`latchShell.files`、`editors`；Host 重启、防睡、登录项与睡眠报告 |
+| `src/folders.cjs`、`files.cjs`、`editors.cjs`、`lifecycle.cjs` | 目录面板；`files`、`editors`；Host 重启、防睡、登录项、睡眠报告 |
 
 electron-main：CommonJS，禁 TS；只依赖 `@latch-code/protocol`。
 
 - 页面无自有网络与凭据：顶层只走本电脑 `latch:`，固定文档用无凭据 `latch-frame:`。仅本来源顶层可 `clipboard-sanitized-write`（`h-` 页需 5 秒内真实手势）；`execCommand` 复制不经权限。
 - 每个 webContents 加载前禁非代理 WebRTC UDP；应用 session 用实际监听的回环黑洞代理并关隐式回环绕过。有这两项限制的壳才可声明 HTML 预览脚本开关。
 - [其他电脑](../../docs/ARCHITECTURE.md#桌面端与其他电脑)：页面限 `latch://app/` 或所属 `latch://h-<hostId>/`；切走时隐藏本机浏览器标签并拒 Agent 输入。远程页 IPC 只到电脑列表、窗口操作与当前页是否选中、spaces、设置菜单、全屏及关于配色。电脑写入、打开与切换要前台页一秒内真实手势；工作电脑限本机顶层真实手势并复核身份权限，原生菜单只回助手 ID；跨机待办原生确认目标与原文。
-- 本机真实点击直开网页、邮件与本地网络设置；远程页与脚本外链只开 https 且先确认；其他协议拒绝。`latch://app/about` 禁脚本。
+- 本机真实点击直开网页、邮件、本地网络与通知设置；远程页与脚本外链只开 https 且先确认；其他协议拒绝。`latch://app/about` 禁脚本。
 - preload 只暴露 `latchShell`，IPC 限顶层。配对链接不进页面或日志。听写限本机前台真实点按，音频在本机识别。
 - 通知只读 Host，取消或中断不报完成；首次后台事件开通知，已解即撤；串行写偏好，标题默认藏。
 - 主进程只按 `desktop-launch.json` 启动 `dist/start.js`，`--disable-sigusr1` 在首位、环境白名单；睡眠与停止只由主进程报（页面 403）。[包内](../../docs/ARCHITECTURE.md#应用包与命令行)重启核对并记录实际 Node，打包关三个 Node 入口，包内 CLI 路径只给本机顶层页。

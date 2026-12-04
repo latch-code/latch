@@ -210,6 +210,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),
