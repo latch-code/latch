@@ -112,11 +112,12 @@ struct PromptComposer: View {
     private var harness: NativeJSON { model.engineInfo(model.currentSummary["harnessId"].string) }
     private var attachKey: String? { draftId.flatMap { model.sessionId == $0 ? $0 : nil } }
     private var attachments: PhoneAttachTray { attachKey.map { model.tray($0) } ?? PhoneAttachTray() }
+    private var hasCodeQuote: Bool { PhoneSideQuestions.firstChatQuoteLine(rawDraft.wrappedValue) != nil }
     private var hasRoundMaterials: Bool {
-        !attachments.isEmpty || !mentions.references.isEmpty || rawDraft.wrappedValue.contains("[conversation-ref:")
+        !attachments.isEmpty || !mentions.references.isEmpty || rawDraft.wrappedValue.contains("[conversation-ref:") || hasCodeQuote
     }
     private var memberRound: PhoneMemberMentions.Round? {
-        guard gate == nil, !drawerOpen, PhoneSlash.actionOf(text) == nil, text.contains("@") else { return nil }
+        guard gate == nil, !drawerOpen, !hasCodeQuote, PhoneSlash.actionOf(text) == nil, text.contains("@") else { return nil }
         return mentions.team?.round(in: rawDraft.wrappedValue, hasMaterials: hasRoundMaterials, fileRefs: mentions.references)
     }
     private var heldBack: String? {
@@ -134,7 +135,7 @@ struct PromptComposer: View {
         // A question's drawer covers any approval, and typing answers what is on screen.
         guard model.engineInfo(model.currentSummary["harnessId"].string)["capabilities"]["permission"]["rejectionNote"].bool,
               model.detail["questions"].array.isEmpty, let approval = model.detail["approvals"].array.first,
-              PhoneSideQuestions.firstChatQuoteLine(rawDraft.wrappedValue) == nil else { return nil }
+              !hasCodeQuote else { return nil }
         return approval["id"].string
     }
     private var hint: String { rejecting != nil ? "输入内容会拒绝并告诉 Agent 改做什么" : placeholder ?? "回复 " + engine + "…" }

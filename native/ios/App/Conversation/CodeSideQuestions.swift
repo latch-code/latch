@@ -101,7 +101,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
         let targets = canWrite ? listing["targets"].array : []
         let selected = selectedTarget(stamp)
         let name = selected.flatMap { chosen in targets.first { $0["id"].string == chosen }?["name"].string }
-        let chats = Set(targets.compactMap { $0["id"].string }.filter { fixedChat($0) != nil })
+        let chats = Set(targets.compactMap { $0["id"].string }.filter { chatDestination($0) != nil })
         return .init(session: session, targets: targets, rows: listing["questions"].array,
             canWrite: canWrite, canAsk: canWrite && form == nil && pending.isEmpty, askLabel: assistantQuestionLabel(name),
             editor: form.flatMap { editor($0, targets: targets, stamp: stamp) }, availableChats: chats,
@@ -116,8 +116,8 @@ struct CodeSideQuestionsModifier: ViewModifier {
         return recipient.id
     }
 
-    private func fixedChat(_ owner: String) -> String? {
-        PhoneSideQuestions.fixedChat(model.snapshot, owner: owner)
+    private func chatDestination(_ owner: String) -> PhoneSideQuestions.ChatDestination? {
+        PhoneSideQuestions.chatDestination(model.snapshot, owner: owner)
     }
 
     private func openFromRow(_ row: NativeJSON, stamp: SideWindow, continueInChat: Bool) {
@@ -144,7 +144,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
 
     private func handoff(_ target: String, question: String, excerpt: String?, answer: String?, stamp: SideWindow) {
         guard window == stamp, canWrite, sending == nil, pending.isEmpty else { return }
-        guard let chat = fixedChat(target), listing["targets"].array.contains(where: { $0["id"].string == target }) else {
+        guard let destination = chatDestination(target), listing["targets"].array.contains(where: { $0["id"].string == target }) else {
             if form == nil { model.error = "这个固定聊天暂不可用。" }
             else { notice = "这个固定聊天暂不可用。" }
             return
@@ -155,7 +155,8 @@ struct CodeSideQuestionsModifier: ViewModifier {
             else { notice = words }
             return
         }
-        let existing = PhonePending.joined(model.heldDrafts.text(for: chat, visible: true), model.draftInserts[chat] ?? "")
+        let key = destination.session ?? PhoneModel.topicTray(target)
+        let existing = PhonePending.joined(model.heldDrafts.text(for: key, visible: true), model.draftInserts[key] ?? "")
         let quote = PhoneSideQuestions.chatQuote(excerpt: excerpt, answer: answer)
         guard let draft = PhoneSideQuestions.joinChatDraft(existing, question: question, quote: quote) else {
             let words = "草稿或引用过长，请缩短后重试。"
@@ -163,11 +164,11 @@ struct CodeSideQuestionsModifier: ViewModifier {
             else { notice = words }
             return
         }
-        model.heldDrafts.set(draft, for: chat, opening: model.heldDrafts.opening, permitted: true)
-        model.draftInserts[chat] = nil
+        model.heldDrafts.set(draft, for: key, opening: model.heldDrafts.opening, permitted: true)
+        model.draftInserts[key] = nil
         model.codeSideQuestionDrafts[session] = form
         PhoneKeyboard.dismiss()
-        model.openAgentDraft(owner: target, session: chat)
+        model.openAgentDraft(owner: target, session: destination.session)
     }
 
     private func restoreForm(_ stamp: SideWindow) {
@@ -183,7 +184,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
     private func editor(_ shown: CodeSideQuestionForm, targets: [NativeJSON], stamp: SideWindow) -> CodeSideQuestionEditorContext? {
         guard shown.window == stamp else { return nil }
         let selected = shown.target.flatMap { chosen in targets.first { $0["id"].string == chosen }?["id"].string }
-        let chat = selected.flatMap(fixedChat)
+        let chat = selected.flatMap(chatDestination)
         return CodeSideQuestionEditorContext(form: shown, targets: targets, canContinue: chat != nil, busy: sending != nil, notice: notice,
             current: { window == stamp && form?.id == shown.id ? form : nil },
             update: { edited in

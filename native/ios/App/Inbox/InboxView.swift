@@ -85,6 +85,10 @@ struct InboxView: View {
             if key != nil { Task { await model.loadTeamList() } }
         }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in query = ""; sideQuestionRecipient = nil }
+        .onChange(of: width == .regular && model.tab == .code && model.sessionId == nil && !reviewing && !model.workItemsShown,
+            initial: true) { _, showingCodeList in
+            if showingCodeList { visibility = .all }
+        }
         .onChange(of: model.agentProjectReturn, initial: true) { previous, route in
             if route != nil { column = .detail }
             else if previous != nil, model.sessionId == nil { column = .sidebar }
