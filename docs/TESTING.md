@@ -163,6 +163,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查并发、重启与未知结果。`e2e/prompt-queue.e2e.ts` 和原生的 `native-swift.test.ts` 核对消息顺序。Web 用例还检查编辑附件、恢复草稿、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。内置循环的审批、步数上限和重启回执见 `tests/runtime.test.ts` |
 | 风险分级与审批 | `risk.test.ts`、`tests/runtime.test.ts`、`hub.test.ts`；Latch 内置的权限档位是 `tests/permission-modes.test.ts`、`builtin-modes.test.ts`、`apps/web/test/builtin-permission.test.ts` 与 `e2e/builtin-modes.e2e.ts` |
 | 审批与取消的回执 | `server.test.ts` 的 `receipts and cancels`、`session-meta.test.ts` |
+| Agent 引用会话 | `conversation-references.test.ts` 检查旧授权、早中晚证据、长消息续页、变更和撤权，`e2e/conversation-references.e2e.ts` 覆盖搜索、选中、取消、授权范围、确认与发送；iOS 的 `conversation-reference` 场景显示同一选择器。 |
 | 事件流与阅读位置 | `streaming.test.ts`、`apps/web/test/reading-position.test.ts`、`e2e/streaming-ui.e2e.ts`、`e2e/takeover.e2e.ts` |
 | 助手身份、工作电脑与原回执 | `agent-routes.test.ts` 检查绑定、拒绝来源、发送前改绑、重启后重试；`automations.test.ts` 检查定时授权；`e2e/multi-host-list.e2e.ts` 用两台临时 Host 验证目标运行与失效路径；`e2e/helper-chat.e2e.ts` 核对身份草稿和技能、工具选择。原生对应 `native-swift.test.ts` 与 `e2e/ios-screens.e2e.ts`。 |
 | ACP 进程：环境白名单、启动指纹、权限模式、子 Agent | `packages/harness-acp/test/` 的 `acp.test.ts`、`subagents.test.ts`、`replay.test.ts`；Cursor 的 SDK 路线是 `cursor-sdk.test.ts`（假 SDK 模块 `fixtures/fake-cursor-sdk.mjs`，从不连 Cursor） |
@@ -171,6 +172,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | Git 受限运行器、工作树与交付 | `changes-git.test.ts`、`worktrees.test.ts`、`git-delivery.test.ts`、`git-hunks.test.ts`、`git-pr.test.ts`、`git-routes.test.ts`、`git-sync.test.ts`（获取、拉取、中止）、`git-clone.test.ts`（克隆，经假 `ssh`）、`branch-switch.test.ts` 与 `branch-routes.test.ts`（切换分支；`e2e/branch-switch.e2e.ts`）、`native.test.ts`（PR 自动续办的原生验证窗口与会话引用限制） |
 | 待办投递、来源与证据 | `work-threads.test.ts`（原请求、同轮提问与私有范围）、`native.test.ts`（正文窗口、PR 评论响应字节预算）、`apps/web/test/workbench-evidence.test.ts`（SHA）、`e2e/task-flow.e2e.ts`（浏览器、假 ACP 与假 GitHub CLI） |
 | 会话文件与预览 | `files.test.ts`、`file-content.test.ts`、`file-outside.test.ts`、`file-tree.test.ts` |
+| 运行文件观察与清理资格 | `output-tracker.test.ts` 覆盖目录补扫、创建证据、Git 分类和实时通知。`e2e/file-outputs.e2e.ts` 从真实回合检查文件清单与不完整原因。 |
 | 删除会话时清理临时产物 | `changes-routes.test.ts` 核对大批量清单、Git 忽略状态、哈希和删除范围。`apps/web/test/delete-session-dialog.test.ts` 核对重试与部分完成。`e2e/generated-outputs.e2e.ts` 从确认框分别走保留、清理和清单过期的流程，核对磁盘结果。 |
 | 输入框 `@` 文件搜索 | `apps/host/test/file-search-index.test.ts` 检查冷启动首批读取的目录数和续页复核，`apps/web/test/mention-file-search.test.ts` 检查旧请求、续页重试和游标失效，`e2e/attachments.e2e.ts` 检查滚动、键盘和触屏选取，并核对后缀图标从候选、草稿到发送后的显示 |
 | 输入框（块、原子删除、撤销、输入法、粘贴与拖入） | `apps/web/test/prompt-editor.test.ts`、`prompt-tokens.test.ts`、`e2e/prompt-marks.e2e.ts`（Chromium 与 WebKit）；`e2e/teams.e2e.ts` 核对同排块的上下边缘、Harness 图标中心和块内外数字基线，以及已选成员和文件在块尾输入、整删重选时的候选和网络请求 |

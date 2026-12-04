@@ -1,5 +1,5 @@
 import type { SessionOrigin } from './apps.ts'
-import type { FileChange } from './files.ts'
+import type { FileChange, FileObservationReason } from './files.ts'
 import type { FileMention } from './file-refs.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { PromptQueueItem } from './features.ts'
@@ -596,6 +596,7 @@ export interface Message {
   /** Changes observed during this run, including other writers; never attributed to the agent alone. */
   outputs?: FileChange[]
   outputsTruncated?: true
+  outputsReason?: FileObservationReason
   outputsPending?: true
   outputsUnavailable?: true
   fileRefs?: FileMention[]
@@ -907,7 +908,14 @@ export interface TaskDetail {
   /** Actual availability on this conversation's local Codex process, when known. */
   codexTeam?: 'available' | 'disabled'
   /** Authorized detail projection only, never an unverified list/status snapshot. */
-  fileChanges?: { runId: string; files: FileChange[]; state: 'watching' | 'settling'; truncated?: true; unavailable?: true }
+  fileChanges?: {
+    runId: string
+    files: FileChange[]
+    state: 'watching' | 'settling'
+    truncated?: true
+    unavailable?: true
+    reason?: FileObservationReason
+  }
   summary: TaskSummary
   messages: Message[]
   queue?: PromptQueueItem[]

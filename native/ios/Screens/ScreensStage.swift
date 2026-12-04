@@ -90,6 +90,28 @@ import UIKit
         await Activity<LatchQuestionAttributes>.activities.first { $0.id == id }?.end(nil, dismissalPolicy: .immediate)
     }
 
+    static func transcript(_ model: PhoneModel, index: Int?, details: Bool, part: Int) {
+        let row = index ?? 347
+        let value: String
+        if row < 0 { value = "会话状态" }
+        else if details { value = "已记录的消息信息" }
+        else if row < 347 { value = "较早的提问" }
+        else {
+            value = switch part {
+            case 0: "第一段原文"
+            case 2: "已到最后一段"
+            default: "列表按最后更新时间排序。打开较早的会话后，仍能找到第一次讨论时记录的决定。\n\n最初的验收记录要求入口在手机和桌面保持一致。下一次核对时，从当时的问题和原话开始。"
+            }
+        }
+        let parts = row == 347 && !details ? 3 : 1
+        let sample: NativeJSON = .object(["bodyFormat": .string("transcript-v1"), "instanceId": .string("screen"),
+            "sessionId": .string("ses_review"), "revision": .number(12), "index": .number(Double(row)), "count": .number(348),
+            "role": .string(row == -1 ? "state" : "assistant"), "fields": .string(details ? "details" : "text"),
+            "part": .number(Double(part)), "parts": .number(Double(parts)),
+            "version": parts == 1 ? .null : .string(String(repeating: "a", count: 64)), "text": .string(value)])
+        if let page = try? NativeTranscriptPage(sample, session: "ses_review", instance: "screen") { model.stageTranscriptPage(page) }
+    }
+
     static func stage(_ model: PhoneModel) {
         let name = scene
         locked = name == "agents-locked"
@@ -220,6 +242,12 @@ import UIKit
                 }
             }
             ReplyQuoteDraftFixture.stage(model, session: "ses_review", terminal: name == "terminal-draft")
+        case "conversation-reference":
+            model.tab = .code; model.sessionId = "ses_review"
+            model.detail = patched(conversation()) { $0["canReferenceConversation"] = .bool(true) }
+        case "conversation-transcript":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = .null
+            transcript(model, index: 347, details: false, part: 1)
         case "conversation-sending":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
             if let write = try? NativePendingWrite(method: .post, path: "/link/api/tasks/ses_review/prompt", fields: ["prompt": .string("再看一下发送回执")]) {
@@ -986,6 +1014,7 @@ import UIKit
 
 @main struct ScreensApp: App {
     @StateObject private var model = PhoneModel()
+    @State private var choosingReference = false
     /** Live mode's notifications reach the App the way the product's do. */
     @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
@@ -1002,10 +1031,23 @@ import UIKit
                 if forcesAccessibilitySize { PhoneRootView().dynamicTypeSize(.accessibility1) }
                 else { PhoneRootView() }
             }.frame(width: DictationFixture.previewWidth)
+                .modifier(ConversationReferenceSheet(isPresented: $choosingReference, target: model.sessionId) { id, request in
+                    guard model.sessionId == id, request.method == "POST",
+                          request.path == "/link/api/tasks/\(id)/conversation-references",
+                          let fields = try? JSONDecoder().decode(NativeJSON.self, from: request.body),
+                          fields["history"].string == "all-settled", let source = fields["source"].string,
+                          let title = model.summary(of: source)["title"].string else { return false }
+                    model.addToDraft(title, session: id)
+                    return true
+                })
                 .environmentObject(model).tint(.blue).preferredColorScheme(theme)
                 .task {
                     // Live mode (`-LatchLive 1`) opens the store and pairs like the product; otherwise a canned scene.
-                    if PhoneLive.isOn { await model.open() } else { ScreensStage.stage(model); ScreensStage.fitWindow(); await ScreensStage.showPendingActivity() }
+                    if PhoneLive.isOn { await model.open() } else {
+                        ScreensStage.stage(model); ScreensStage.fitWindow()
+                        choosingReference = ScreensStage.scene == "conversation-reference"
+                        await ScreensStage.showPendingActivity()
+                    }
                 }
                 .onChange(of: phase) { _, next in
                     if next == .active && !PhoneLive.isOn { Task { await ScreensStage.showPendingActivity() } }

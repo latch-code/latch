@@ -37,6 +37,22 @@ function state(text = '正文🙂', revision = 1): TaskStateEvent {
 const stream = (cache = new TaskDeltaCache()) => new TaskDeltaStream('subscription-a', cache)
 
 describe('scoped text delta encoding', () => {
+  it('keeps a bounded baseline for multi-megabyte settled history and sends an earlier edit in full', () => {
+    const cache = new TaskDeltaCache()
+    const encoder = stream(cache)
+    const history = 'x'.repeat(2_200_000)
+    const first = state()
+    first.detail.messages[0]!.text = history
+    expect(encoder.encode(first)).toMatchObject({ type: 'task-state', detail: { messages: [{ text: history }] } })
+    expect(cache.bytes).toBeLessThan(2048)
+    const next = state('正文🙂续', 2)
+    next.detail.messages[0]!.text = history
+    const delta = encoder.encode(next)
+    expect(delta).toMatchObject({ type: 'task-delta', text: { append: '续' } })
+    expect(Buffer.byteLength(JSON.stringify(delta))).toBeLessThan(1024)
+    next.detail.messages[0]!.text = 'y' + history.slice(1)
+    expect(encoder.encode(next).type).toBe('task-state')
+  })
   it('keeps full states when the live projection cannot confirm the current run identity', () => {
     const encoder = stream()
     const first = state(),

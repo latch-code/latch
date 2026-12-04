@@ -208,7 +208,7 @@ export function TurnCards({
   engine: string
   /** Another turn of the session runs. */
   active: boolean
-  outputs: Pick<Message, 'outputs' | 'outputsTruncated' | 'outputsUnavailable'> | undefined
+  outputs: Pick<Message, 'outputs' | 'outputsTruncated' | 'outputsUnavailable' | 'outputsReason'> | undefined
   onError?: ((error: unknown) => void) | undefined
 }) {
   const { undo: undoGate, offline = false, refresh } = useContext(TurnSummaryOptions)
@@ -348,7 +348,7 @@ export function TurnCards({
           <NotRestored receipt={receipt} />
         </div>
       )}
-      <OutputNotes truncated={outputs?.outputsTruncated} unavailable={outputs?.outputsUnavailable} />
+      <OutputNotes truncated={outputs?.outputsTruncated} unavailable={outputs?.outputsUnavailable} reason={outputs?.outputsReason} />
     </>
   )
   const hasRow = summary.files.length > 0

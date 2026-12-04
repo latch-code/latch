@@ -981,6 +981,7 @@ export function SessionComposer({
         <ConversationReferencePicker
           key={referenceTarget.id + shell.snapshot.device.id}
           target={referenceTarget}
+          catalog={catalog}
           tasks={shell.snapshot.tasks}
           phone={phone}
           close={() => setReferencing(undefined)}

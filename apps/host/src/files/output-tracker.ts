@@ -1,15 +1,26 @@
-import { watch, constants, type Stats } from 'node:fs'
-import { lstat, open, opendir, realpath } from 'node:fs/promises'
+import { watch } from 'node:fs'
+import { lstat, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
-import { isFileMention, type FileChange } from '@latch-code/protocol'
+import { isDeepStrictEqual } from 'node:util'
+import { isFileMention, type FileChange, type FileObservationReason } from '@latch-code/protocol'
 import type { FileTrackingHandle, FileTrackingInput, FileTrackingResult } from '@latch-code/sdk'
-import { hashHandle } from '../changes/objects.ts'
+import { fileKey, signature, splitKey } from '../changes/walk.ts'
 import { isInsidePath } from '../paths.ts'
-import { openRootGitIgnore } from './git-ignore-scope.ts'
-import { isIgnoredPath, isSecretLookingPath } from './ignore.ts'
+import { readGitLayout } from '../branch-reader.ts'
+import { findGit, GitReader } from '../changes/git.ts'
+import { hashObservedOutput, isOutputArtifact, OUTPUT_HASH_BYTES } from './output-digest.ts'
+import {
+  bornDuringRun,
+  changedOutputPaths,
+  fileIdentity,
+  ignoredOutput,
+  missingPath,
+  outputEntry,
+  scanOutputs,
+  type OutputScope,
+} from './output-scan.ts'
 import { fileFormat } from './metadata.ts'
 import { ProtectedPaths, resolveRecorded, type FileRoot, type ManagedHomeAccess } from './resolve.ts'
-type Stamp = { signature: string; birth: number }
 type WatchFiles = (root: string, changed: (path: string | null) => void, failed: () => void) => () => void
 interface TrackerOptions {
   protectedPaths: readonly string[]
@@ -20,19 +31,14 @@ interface TrackerOptions {
   scanMs?: number
   entryLimit?: number
   pathLimit?: number
+  hashBytes?: number
   watch?: WatchFiles
 }
-const stamp = (info: Stats): Stamp => ({
-  signature: `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`,
-  birth: info.birthtimeMs,
-})
-const keyOf = (root: string, path: string) => `${root}\n${path}`
-const splitKey = (key: string): { root: string; path: string } => {
-  const at = key.indexOf('\n')
-  return { root: key.slice(0, at), path: key.slice(at + 1) }
+const parentPath = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')))
+async function folderIdentity(path: string): Promise<string | undefined> {
+  const info = await lstat(path, { bigint: true }).catch(() => undefined)
+  return info?.isDirectory() ? fileIdentity(info) : undefined
 }
-const ignored = (path: string): boolean => isIgnoredPath(path) || isSecretLookingPath(path)
-const DOCUMENT_KINDS: ReadonlySet<string> = new Set(['pptx', 'pdf', 'docx', 'xlsx', 'csv', 'html', 'image', 'svg', 'audio', 'video'])
 const watchFiles: WatchFiles = (root, changed, failed) => {
   const watcher = watch(root, { recursive: true, persistent: false, encoding: 'utf8' }, (_event, filename) => changed(filename))
   watcher.on('error', failed)
@@ -48,6 +54,8 @@ export function createFileTrackingService(options: TrackerOptions) {
   const scanMs = Math.min(options.scanMs ?? 2000, 2000),
     settleMs = Math.min(options.settleMs ?? 2000, 2000)
   const platform = options.platform ?? process.platform
+  const binary = findGit()
+  const git = binary ? new GitReader({ binary, timeoutMs: 1000 }) : undefined
   const unavailable = (): FileTrackingHandle => ({ finish: async () => ({ files: [], unavailable: true }), dispose: () => {} })
   let closed = false,
     starting = 0
@@ -75,6 +83,7 @@ export function createFileTrackingService(options: TrackerOptions) {
       )
         return unavailable()
       const roots: FileRoot[] = []
+      const identities = new Map<string, string>()
       let guard = baseGuard
       let managedRoot: string | undefined
       for (const folder of input.folders) {
@@ -93,19 +102,23 @@ export function createFileTrackingService(options: TrackerOptions) {
         if (await guard.contains(path)) return unavailable()
         if (roots.some(root => root.id === folder.id || isInsidePath(root.path, path) || isInsidePath(path, root.path)))
           return unavailable()
+        const identity = await folderIdentity(path)
+        if (!identity) return unavailable()
+        identities.set(folder.id, identity)
         roots.push({ id: folder.id, path })
       }
-      const gitScopes = new Map(await Promise.all(roots.map(async root => [root.id, await openRootGitIgnore(root)] as const)))
-      const startedAt = Date.now(),
-        baseline = new Map<string, Stamp>(),
+      const startedAt = BigInt(Date.now()) * 1_000_000n,
+        // Date.now() rounds down, so birth in the opening millisecond could predate observation.
+        earliestBirth = startedAt + 1_000_000n,
+        rootsById = new Map(roots.map(root => [root.id, root])),
+        rescans = new Map<string, OutputScope>(),
         pending = new Set<string>(),
         observed = new Set<string>(),
-        changes = new Map<string, FileChange>()
+        changes = new Map<string, FileChange>(),
+        versions = new Map<string, string>()
       const stops: Array<() => void> = []
-      let truncated = false,
+      let reason: FileObservationReason | undefined,
         failedScan = false,
-        baselineComplete = true,
-        fallback = platform !== 'darwin' && platform !== 'win32',
         pathBytes = 0
       let disposed = false,
         finishing = false,
@@ -116,139 +129,143 @@ export function createFileTrackingService(options: TrackerOptions) {
       let refreshWork: Promise<void> = Promise.resolve(),
         completion: Promise<FileTrackingResult> | undefined,
         endWait: (() => void) | undefined
+      let filesChanged = false,
+        publishedReason: FileObservationReason | undefined,
+        publishedUnavailable = false
+      const projectionChanged = () => filesChanged || reason !== publishedReason || failedScan !== publishedUnavailable
+      const setChange = (key: string, change?: FileChange) => {
+        if (!change) {
+          if (changes.delete(key)) filesChanged = true
+        } else if (!isDeepStrictEqual(changes.get(key), change)) {
+          changes.set(key, change)
+          filesChanged = true
+        }
+      }
       const result = (): FileTrackingResult => ({
         files: [...changes.values()].toSorted((a, b) => a.root.localeCompare(b.root) || a.path.localeCompare(b.path)),
-        ...(truncated ? { truncated: true } : {}),
+        ...(reason ? { truncated: true, reason } : {}),
         ...(failedScan ? { unavailable: true } : {}),
       })
       const emit = () => {
-        if (!finished && !disposed) {
+        if (!finished && !disposed && projectionChanged()) {
           try {
+            filesChanged = false
+            publishedReason = reason
+            publishedUnavailable = failedScan
             input.onChange(structuredClone(result()))
           } catch {
             /* Projection failures do not affect execution. */
           }
         }
       }
+      const incomplete = (cause: FileObservationReason) => {
+        reason ??= cause
+      }
+      const unreadable = () => {
+        incomplete('unreadable')
+        failedScan = true
+      }
+      const scheduleScan = (root: FileRoot, path: string) => rescans.set(fileKey(root.id, path), { root, path })
+      const covered = (id: string, path: string): boolean => {
+        for (;;) {
+          if (rescans.has(fileKey(id, path))) return true
+          if (!path) return false
+          path = parentPath(path)
+        }
+      }
       const remember = (key: string): boolean => {
         if (observed.has(key)) return true
-        if (observed.size >= pathLimit || pathBytes + Buffer.byteLength(key) > 256 * 1024) {
-          truncated = true
+        const bytes = Buffer.byteLength(key)
+        if (observed.size >= pathLimit || pathBytes + bytes > 256 * 1024) {
+          incomplete('path-limit')
           return false
         }
         observed.add(key)
-        pathBytes += Buffer.byteLength(key)
+        pathBytes += bytes
         return true
       }
-      const homeStillUsable = async () => {
-        if (!managedRoot || (await managedHome?.permits(input.sessionId, managedRoot))) return true
-        changes.clear()
-        failedScan = true
-        return false
-      }
-      const scan = async (): Promise<{ entries: Map<string, Stamp>; complete: boolean }> => {
-        const entries = new Map<string, Stamp>(),
-          queue = roots.map(root => ({ root, path: '', depth: 0 })),
-          deadline = Date.now() + scanMs
-        if (!(await homeStillUsable())) return { entries, complete: false }
-        let count = 0,
-          complete = true
-        while (queue.length && !disposed) {
-          if (Date.now() > deadline || count >= entryLimit) {
-            complete = false
-            break
-          }
-          const next = queue.shift()!,
-            full = join(next.root.path, next.path)
-          const canonical = await realpath(full).catch(() => undefined)
-          if (!canonical) {
-            complete = false
-            continue
-          }
-          if (!isInsidePath(canonical, next.root.path) || (await guard.contains(canonical))) continue
-          const directory = await opendir(canonical).catch(() => undefined)
-          if (!directory) {
-            complete = false
-            continue
-          }
-          for await (const item of directory) {
-            if (++count > entryLimit || Date.now() > deadline || disposed) {
-              complete = false
-              break
-            }
-            const path = next.path ? `${next.path}/${item.name}` : item.name
-            if (ignored(path) || item.isSymbolicLink() || !isFileMention({ root: next.root.id, path })) continue
-            if (item.isDirectory()) {
-              if (next.depth < 32) queue.push({ root: next.root, path, depth: next.depth + 1 })
-              else complete = false
-              continue
-            }
-            if (!item.isFile() || (await guard.contains(join(canonical, item.name)))) continue
-            const info = await lstat(join(canonical, item.name)).catch(() => undefined)
-            if (!info) complete = false
-            if (info?.isFile() && !info.isSymbolicLink()) entries.set(keyOf(next.root.id, path), stamp(info))
-          }
-        }
-        if (disposed) complete = false
-        return { entries, complete }
-      }
-      const inspect = async (key: string) => {
-        const { root: id, path } = splitKey(key),
-          root = roots.find(root => root.id === id)
-        if (!root || ignored(path) || !remember(key)) return
-        const file = join(root.path, path),
-          info = await lstat(file).catch((error: unknown) => {
-            if (error && typeof error === 'object' && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))
-              return undefined
-            truncated = true
-            failedScan = true
-            return null
-          })
-        if (info === null) return
-        if (!info) {
-          if (baseline.has(key)) changes.set(key, { root: id, path, change: 'deleted' })
-          return
-        }
-        if (info.isDirectory()) {
-          fallback = true
-          // The end scan now decides what changed under it, against a baseline that did not reach everything.
-          if (!baselineComplete) truncated = true
-          return
-        }
-        if (!info.isFile() || info.isSymbolicLink()) return
-        const previous = baseline.get(key)
-        if (previous?.signature === stamp(info).signature) {
-          changes.delete(key)
-          return
-        }
-        // Outside an unfinished baseline there is no earlier state to compare with, but a file whose content and
-        // metadata were both last written before the run began was not changed by it.
-        if (!previous && !baselineComplete && info.mtimeMs < startedAt && info.ctimeMs < startedAt) {
-          changes.delete(key)
-          return
-        }
-        const resolved = await resolveRecorded(id, path, { roots: [root], protectedPaths: guard, home: '' })
-        if (resolved.status === 'unreadable') {
-          truncated = true
+      const foldersStillUsable = async () => {
+        if (managedRoot && !(await managedHome?.permits(input.sessionId, managedRoot).catch(() => false))) {
+          if (changes.size) filesChanged = true
+          changes.clear()
           failedScan = true
+          return false
         }
-        if (resolved.status !== 'ok' || resolved.file.secret) {
-          changes.delete(key)
+        // A watcher can keep following the original directory after its name has been given to another project.
+        for (const root of roots) {
+          if (!identities.has(root.id) || (await folderIdentity(root.path)) === identities.get(root.id)) continue
+          identities.delete(root.id)
+          unreadable()
+          for (const [key, file] of changes) if (file.root === root.id) setChange(key)
+        }
+        return identities.size > 0
+      }
+      const baselineIdentities = new Set<string>()
+      const scan = (scopes: OutputScope[], stopped: () => boolean, identitiesToCollect?: Set<string>) =>
+        scanOutputs(
+          scopes,
+          guard,
+          options.protectedPaths,
+          { entries: entryLimit, deadline: Date.now() + scanMs, stopped },
+          identitiesToCollect,
+        )
+      const inspect = async (key: string) => {
+        const { root: id, path } = splitKey(key)
+        if (!identities.has(id)) return
+        const root = rootsById.get(id)!
+        const previous = outputEntry(baseline.get(fileKey(id, ''))!.tree, path)
+        if (typeof previous.entry === 'object') scheduleScan(root, path)
+        const file = join(root.path, path)
+        const info = await lstat(file, { bigint: true }).catch((error: unknown) => {
+          if (missingPath(error)) return undefined
+          unreadable()
+          return null
+        })
+        if (info === null) return
+        if (!info || info.isDirectory()) {
+          // A removed directory can also contain files first seen live, outside the pre-run snapshot.
+          if (info || [...changes.keys()].some(child => child.startsWith(`${key}/`))) scheduleScan(root, path)
+          if (typeof previous.entry === 'string' && remember(key)) setChange(key, { root: id, path, change: 'deleted' })
+          else setChange(key)
+          if (!info && previous.gap) incomplete(previous.gap)
+          return
+        }
+        if (!info.isFile() || info.isSymbolicLink() || previous.entry === signature(info)) {
+          setChange(key)
+          return
+        }
+        // Beyond an unfinished listing, old timestamps alone do not establish a change during this run.
+        if (previous.gap && info.mtimeNs < startedAt && info.ctimeNs < startedAt) {
+          setChange(key)
+          return
+        }
+        if (!remember(key)) return
+        const resolved = await resolveRecorded(id, path, { roots: [root], protectedPaths: guard, home: '' })
+        if (resolved.status === 'unreadable') unreadable()
+        if (resolved.status !== 'ok' || resolved.file.secret || resolved.file.relativePath !== path) {
+          setChange(key)
           return
         }
         const { kind } = fileFormat(resolved.file),
-          born = info.birthtimeMs > 0 && info.birthtimeMs >= startedAt,
-          created = !previous && born && platform === 'darwin',
-          fresh = !created && !previous && baselineComplete,
-          gitIgnored = await gitScopes.get(id)?.isIgnored(resolved.file.relativePath)
-        changes.set(key, {
+          newPath = previous.entry === undefined && !previous.gap && !baselineIdentities.has(fileIdentity(info)),
+          version = signature(info),
+          creationVerified =
+            newPath
+            && bornDuringRun(info, earliestBirth, BigInt(Date.now() + 1) * 1_000_000n, platform)
+            && resolved.file.identity === version,
+          created = creationVerified && platform === 'darwin',
+          fresh = newPath && !created
+        // A same-size edit may change the version without changing the visible row.
+        if (creationVerified) versions.set(key, version)
+        else versions.delete(key)
+        setChange(key, {
           root: id,
           path: resolved.file.relativePath,
           change: created ? 'created' : 'modified',
           size: resolved.file.size,
           kind,
           ...(fresh ? { fresh: true as const } : {}),
-          ...(gitIgnored ? { gitIgnored: true as const } : {}),
+          ...(creationVerified ? { creationVerified: true as const } : {}),
         })
       }
       const refresh = () => {
@@ -257,77 +274,92 @@ export function createFileTrackingService(options: TrackerOptions) {
           .then(async () => {
             const keys = [...pending]
             pending.clear()
-            if (!(await homeStillUsable())) {
+            if (!(await foldersStillUsable())) {
               emit()
               return
             }
             const deadline = Date.now() + scanMs
-            for (const key of keys) {
+            for (const [index, key] of keys.entries()) {
               if (Date.now() > deadline) {
-                truncated = true
+                if (ready) {
+                  for (let i = index; i < keys.length; i++) pending.add(keys[i]!)
+                } else incomplete('scan-time')
                 break
               }
               await inspect(key)
             }
-            await homeStillUsable()
+            await foldersStillUsable()
             emit()
           })
         refreshWork = work
         return work
       }
+      const scheduleRefresh = () => {
+        if (!ready || (!pending.size && !projectionChanged()) || debounceTimer) return
+        debounceTimer = setTimeout(() => {
+          void refresh()
+            .catch(() => {
+              unreadable()
+              emit()
+            })
+            .finally(() => {
+              debounceTimer = undefined
+              scheduleRefresh()
+            })
+        }, 180)
+      }
       const changed = (root: FileRoot, filename: string | null) => {
-        if (disposed || finished) return
+        if (!identities.has(root.id) || disposed || finished || (finishing && !ready)) return
         if (!filename) {
-          fallback = true
-          truncated = true
+          scheduleScan(root, '')
+          incomplete('watch-gap')
+          scheduleRefresh()
           return
         }
         const absolute = isAbsolute(filename) ? filename : join(root.path, filename),
           path = relative(root.path, absolute).split(sep).join('/')
-        if (!isFileMention({ root: root.id, path }) || ignored(path)) return
-        const key = keyOf(root.id, path)
-        if (!remember(key)) return
-        pending.add(key)
-        if (!ready) return
-        clearTimeout(debounceTimer)
-        debounceTimer = setTimeout(() => {
-          void refresh().catch(() => {
-            truncated = true
-            failedScan = true
-            emit()
-          })
-        }, 180)
-      }
-      if (!fallback)
-        for (const root of roots) {
-          try {
-            stops.push(
-              (options.watch ?? watchFiles)(
-                root.path,
-                path => changed(root, path),
-                () => {
-                  fallback = true
-                  truncated = true
-                  emit()
-                },
-              ),
-            )
-          } catch {
-            fallback = true
-            truncated = true
-          }
+        if (!path) {
+          scheduleScan(root, '')
+          return
         }
-      const first = await scan().catch(() => {
-        failedScan = true
-        return { entries: new Map<string, Stamp>(), complete: false }
+        if (!isFileMention({ root: root.id, path }) || ignoredOutput(path)) return
+        const key = fileKey(root.id, path)
+        if (!remember(key)) {
+          scheduleRefresh()
+          return
+        }
+        pending.add(key)
+        scheduleRefresh()
+      }
+      if (!(await foldersStillUsable())) return unavailable()
+      const initialRoots = roots.filter(root => identities.has(root.id))
+      for (const root of initialRoots) {
+        if (platform !== 'darwin' && platform !== 'win32') {
+          scheduleScan(root, '')
+          continue
+        }
+        const lost = () => {
+          scheduleScan(root, '')
+          incomplete('watch-gap')
+          scheduleRefresh()
+        }
+        try {
+          stops.push((options.watch ?? watchFiles)(root.path, path => changed(root, path), lost))
+        } catch {
+          lost()
+        }
+      }
+      const baseline = await scan(
+        initialRoots.map(root => ({ root, path: '' })),
+        () => closed,
+        baselineIdentities,
+      ).catch((error: unknown) => {
+        for (const stop of stops.splice(0)) stop()
+        throw error
       })
-      for (const [key, value] of first.entries) baseline.set(key, value)
-      // With a watcher running, every change arrives as an event whether or not the folder was scanned to the end: a
-      // large repository's unfinished baseline costs only the telling apart of a file that was touched from one that
-      // changed, and of a deletion from a file that never was. Without one, the end scan compares against this
-      // baseline, so what it did not reach is not known.
-      if (!first.complete && fallback) truncated = true
-      baselineComplete = first.complete
+      for (const [key, first] of baseline) {
+        if (rescans.has(key) && first.reason) incomplete(first.reason)
+      }
       ready = true
       const handle: FileTrackingHandle = {
         finish() {
@@ -338,64 +370,85 @@ export function createFileTrackingService(options: TrackerOptions) {
                 endWait = resolve
                 settleTimer = setTimeout(resolve, settleMs)
               })
+            ready = false
             clearTimeout(debounceTimer)
             clearTimeout(settleTimer)
             for (const stop of stops.splice(0)) stop()
-            await refreshWork.catch(() => {
-              truncated = true
-              failedScan = true
-            })
-            if (!(await homeStillUsable())) return structuredClone(result())
-            if (fallback) {
-              // Shutdown can end observation early, but still gets one bounded final scan.
+            await refreshWork.catch(unreadable)
+            // A final directory notification may still be waiting for the debounce. It determines what must be scanned.
+            if (pending.size) await refresh().catch(unreadable)
+            if (!(await foldersStillUsable())) return structuredClone(result())
+            if (rescans.size) {
+              const scopes = [...rescans.values()].filter(
+                ({ root, path }) => identities.has(root.id) && (!path || !covered(root.id, parentPath(path))),
+              )
               const wasDisposed = disposed
-              disposed = false
-              const last = await scan().catch(() => {
-                failedScan = true
-                return { entries: new Map<string, Stamp>(), complete: false }
-              })
-              disposed = wasDisposed
-              if (!last.complete) truncated = true
-              const keys = new Set([...last.entries.keys(), ...baseline.keys()]),
-                deadline = Date.now() + scanMs
-              for (const key of keys) {
+              const last = await scan(scopes, () => disposed && !wasDisposed)
+              const deadline = Date.now() + scanMs
+              const compared = new Set<string>()
+              for (const { root, path } of scopes) {
+                const before = outputEntry(baseline.get(fileKey(root.id, ''))!.tree, path)
+                const after = last.get(fileKey(root.id, path))!
+                if (before.gap) incomplete(before.gap)
+                if (after.reason) incomplete(after.reason)
+                for (const changedPath of changedOutputPaths(path, before.entry, after.tree, incomplete)) {
+                  if (Date.now() > deadline) {
+                    incomplete('scan-time')
+                    break
+                  }
+                  const key = fileKey(root.id, changedPath)
+                  await inspect(key)
+                  if (changes.has(key)) compared.add(key)
+                }
+              }
+              // A live change may have disappeared again, leaving no entry in either scan.
+              for (const key of changes.keys()) {
                 if (Date.now() > deadline) {
-                  truncated = true
+                  incomplete('scan-time')
                   break
                 }
-                if (last.entries.get(key)?.signature === baseline.get(key)?.signature) continue
-                await inspect(key)
+                const { root, path } = splitKey(key)
+                if (!compared.has(key) && covered(root, path)) await inspect(key)
               }
             }
-            await refresh().catch(() => {
-              truncated = true
-              failedScan = true
-            })
+            if (!(await foldersStillUsable())) return structuredClone(result())
+            // The live list needs no Git process. Only label paths after Git has checked the index and repository rules.
+            if (git && changes.size && !disposed) {
+              const deadline = Date.now() + scanMs
+              const stop = () => disposed || Date.now() >= deadline
+              for (const root of roots) {
+                if (stop()) break
+                const candidates = [...changes.values()].filter(file => file.root === root.id && file.change !== 'deleted')
+                if (!candidates.length) continue
+                const layout = await readGitLayout(root.path, { requireRealPath: true })
+                if (!layout) continue
+                const ignored = await git
+                  .ignoredPaths(
+                    layout,
+                    candidates.map(file => file.path),
+                    stop,
+                  )
+                  .catch(() => undefined)
+                for (const file of candidates) if (ignored?.has(file.path)) file.gitIgnored = true
+              }
+            }
             if (!disposed) {
-              const hashLimit = 128 * 1024 * 1024
-              for (const entry of changes.values()) {
-                if (entry.change === 'deleted' || (entry.size !== undefined && entry.size > hashLimit)) continue
-                const isNew = entry.change === 'created' || entry.fresh === true
-                if (!isNew && !entry.gitIgnored && !(entry.kind !== undefined && DOCUMENT_KINDS.has(entry.kind))) continue
-                const root = roots.find(item => item.id === entry.root)
-                if (!root) continue
-                const target = join(root.path, ...entry.path.split('/'))
-                const fd = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK).catch(
-                  () => undefined,
-                )
-                if (!fd) continue
-                try {
-                  const stat = await fd.stat({ bigint: true })
-                  if (stat.isFile() && Number(stat.size) <= hashLimit) entry.sha256 = await hashHandle(fd)
-                } catch {
-                  /* Best-effort settlement digest. */
-                } finally {
-                  await fd.close().catch(() => {})
-                }
+              const deadline = performance.now() + scanMs
+              const budget = {
+                remainingBytes: Math.min(options.hashBytes ?? OUTPUT_HASH_BYTES, OUTPUT_HASH_BYTES),
+                stopped: () => disposed || closed || performance.now() >= deadline,
+              }
+              for (const [key, entry] of changes) {
+                if (budget.stopped()) break
+                if (!entry.creationVerified || entry.size === undefined || !isOutputArtifact(entry)) continue
+                const version = versions.get(key)
+                if (!version) continue
+                const target = join(rootsById.get(entry.root)!.path, entry.path)
+                const digest = await hashObservedOutput(target, version, entry.size, guard, budget)
+                if (digest) entry.sha256 = digest
               }
             }
-            finished = true
-            active.delete(handle)
+            await foldersStillUsable()
             return structuredClone(result())
           })().finally(() => {
             finished = true
@@ -408,7 +461,8 @@ export function createFileTrackingService(options: TrackerOptions) {
         dispose() {
           if (finished || disposed) return
           disposed = true
-          truncated = true
+          ready = false
+          incomplete('interrupted')
           for (const stop of stops.splice(0)) stop()
           clearTimeout(debounceTimer)
           clearTimeout(settleTimer)
@@ -418,8 +472,13 @@ export function createFileTrackingService(options: TrackerOptions) {
       }
       active.add(handle)
       if (closed) handle.dispose()
-      if (pending.size) await refresh()
-      else if (truncated) emit()
+      if (pending.size || projectionChanged()) {
+        await refresh().catch(() => {
+          unreadable()
+          emit()
+        })
+        scheduleRefresh()
+      }
       return handle
     },
     async close(): Promise<void> {

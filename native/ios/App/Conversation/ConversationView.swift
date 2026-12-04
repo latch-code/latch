@@ -46,6 +46,10 @@ struct ConversationView: View {
                 if let work { workTranscript(work) }
                 else { transcript }
             }
+            else if let page = model.transcriptPage, page.sessionId == id, model.hasContentWindow,
+                    work.map({ model.workStamp($0.itemId) == $0.stamp && model.workDestinationAllowed(.source($0.source), itemId: $0.itemId) }) ?? true {
+                TranscriptPageView(page: page)
+            }
             else if model.waitingForTappedSession && !model.offline {
                 ProgressView(model.connected ? "正在读取会话列表…" : "正在连接…")
                     .controlSize(.small).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -386,11 +390,11 @@ struct ConversationView: View {
                 .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 52)
                 .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))
                 .padding(.horizontal, 12).padding(.bottom, 8)
-            } else {
+            } else if model.transcriptPage == nil || running {
                 QuotaLimitLine(harnessId: model.runningEngine(summary) ?? "")
                 // A stop needs no window, so it stays in reach while the content is closed.
                 PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) }, gate: rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
-                    : hasContent || !model.connected ? inputReason : PromptComposer.closedWindow,
+                    : model.transcriptPage != nil ? "长会话分页只读" : hasContent || !model.connected ? inputReason : PromptComposer.closedWindow,
                     editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
                         && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
                     engine: engine, person: frame != nil, agent: frame,

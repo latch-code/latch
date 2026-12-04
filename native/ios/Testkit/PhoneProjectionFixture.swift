@@ -123,6 +123,21 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         }
         return ["positions": positions]
     }
+    if case let .string(text) = value["pageText"], let length = value["pageLength"].integer, length > 0 && length <= 16_000 {
+        let limit = Int(length)
+        func pages(from cursor: PhoneTranscriptTextPage.Cursor, backwards: Bool) -> [String] {
+            var page = PhoneTranscriptTextPage(text, at: cursor, limit: limit), result = [String(page.text)]
+            while let next = backwards ? page.earlier : page.later {
+                page = PhoneTranscriptTextPage(text, at: next, limit: limit)
+                result.append(String(page.text))
+            }
+            return result
+        }
+        let last = PhoneTranscriptTextPage(text, at: .last, limit: limit)
+        let anchored = last.earlier.map { PhoneTranscriptTextPage(text + "!", at: $0, limit: limit).text }
+        return ["forwards": pages(from: .first, backwards: false), "backwards": pages(from: .last, backwards: true),
+                "afterAppend": String(anchored ?? "")]
+    }
     if case let .array(cases) = value["conversationFindCases"] {
         var finder = PhoneConversationFinder()
         return ["hits": cases.map { item in

@@ -1119,25 +1119,6 @@ export class ChangesEngine {
     })
   }
 
-  /** Latest content hashes recorded in settled turns for files created during the session, as a fallback for older output records. */
-  async recordedHashes(input: { session: ChangesSession }): Promise<Map<string, string>> {
-    checkSession(input.session)
-    return this.track(async () => {
-      const project = await this.project(input.session.projectId)
-      const state = await this.session(project, input.session.id)
-      const hashes = new Map<string, string>()
-      for (const turn of state.turns) {
-        if (turn.state !== 'settled' || turn.undone) continue
-        for (const change of turn.changes) {
-          const key = fileKey(change.root, change.path)
-          if (!change.after) hashes.delete(key)
-          else if (change.after.hash) hashes.set(key, change.after.hash)
-        }
-      }
-      return hashes
-    })
-  }
-
   get gitReader(): GitReader | undefined {
     return this.git
   }

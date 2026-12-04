@@ -33,7 +33,11 @@ export async function optionalJsonBody(req: IncomingMessage, limit = 32 * KIB): 
 
 /** Returns the body's size in bytes. */
 export function json(res: ServerResponse, value: unknown, status = 200): number {
-  const body = JSON.stringify(value)
+  return jsonText(res, JSON.stringify(value), status)
+}
+
+/** Writes an already serialized JSON response without a second pass over its contents. */
+export function jsonText(res: ServerResponse, body: string, status = 200): number {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   res.end(body)
   return Buffer.byteLength(body)

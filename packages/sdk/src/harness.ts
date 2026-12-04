@@ -4,6 +4,7 @@ import type {
   ApprovalRiskReason,
   AttachmentRef,
   FileChange,
+  FileObservationReason,
   HarnessCapabilities,
   HarnessExtensionSupport,
   HarnessInfo,
@@ -78,6 +79,7 @@ export interface FileTrackingResult {
   files: FileChange[]
   truncated?: true
   unavailable?: true
+  reason?: FileObservationReason
 }
 export interface FileTrackingHandle {
   /** Observes late writes for two seconds, then resolves once; repeated calls return the same result. */

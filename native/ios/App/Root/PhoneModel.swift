@@ -51,6 +51,9 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @Published var detailCached = false
     /** The session whose content could not be read, with the Mac still in reach. */
     @Published var detailFailed: String?
+    @Published private(set) var transcriptPage: NativeTranscriptPage?
+    @Published private(set) var transcriptLoading = false
+    private var transcriptRequest = UUID()
     @Published var previewProgress: PhonePreviewProgress?
     var previewJob: UUID?
     @Published var sessionId: String? {
@@ -83,6 +86,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         return reconnectPresentation.permitsRequests(connected: connected, transportValid: installedTransport?.valid == true)
     }
     #if LATCH_SCREENS
+    func stageTranscriptPage(_ page: NativeTranscriptPage) { transcriptPage = page }
     func stageReconnect() { _ = reconnectPresentation.begin() }
     #endif
     /** The store has answered, so an empty host list means this phone has none. */
@@ -691,6 +695,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     }
     /** Selection changes withdraw App candidates immediately; the old handles can only close their own Core reader. */
     func clearBodyReading() {
+        transcriptRequest = UUID(); transcriptPage = nil; transcriptLoading = false
         let previous = bodyRead, opening = bodyOpening
         bodyRead = nil; bodyOpening = nil
         previous?.cancelPending(); opening?.task.cancel()
@@ -741,6 +746,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
                 guard self.bodyIsCurrent(context) else { return false }
             }
             if let detail = value.detail {
+                guard self.transcriptPage == nil else { return false }
                 self.detail = detail
                 self.snapshot = PhoneSessions.projectingCurrentSummary(snapshot: self.snapshot, detail: detail, sessionId: context.session, cached: false)
                 self.updateQuestionAttention()
@@ -756,9 +762,47 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @discardableResult func readSelectedBody(_ selected: String, workspace: NativeWorkspace) async throws -> Bool {
         let context = try await bodyContext(selected, workspace: workspace)
         guard !Task.isCancelled, bodyIsCurrent(context) else { throw CancellationError() }
-        let update = try await workspace.readBody(for: context.reading)
-        _ = try await publishBody(update, context: context)
-        return bodyIsCurrent(context)
+        if transcriptPage?.sessionId == selected { return true }
+        return try await applyBodyResult(workspace.readBodyResult(for: context.reading), context: context)
+    }
+    @discardableResult private func applyBodyResult(_ result: NativeBodyReadResult, context: PhoneBodyRead) async throws -> Bool {
+        switch result {
+        case let .complete(update):
+            _ = try await publishBody(update, context: context)
+            return bodyIsCurrent(context)
+        case let .transcript(update):
+            guard transcriptPage == nil, applyTranscript(update, context: context) else { return false }
+            // Switch a body stream that just outgrew its budget to metadata. An initial open starts its own list stream.
+            if context.source != nil { startEvents(listOnly: true) }
+            return true
+        }
+    }
+    private func applyTranscript(_ update: NativeTranscriptUpdate, context: PhoneBodyRead) -> Bool {
+        update.apply { page in
+            guard bodyIsCurrent(context), PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: context.session),
+                  page.revision >= (detail["sync"]["revision"].integer ?? 0),
+                  page.revision >= (transcriptPage?.revision ?? 0) else { return false }
+            detail = .null; detailFailed = nil; transcriptPage = page
+            return true
+        }
+    }
+    func openTranscriptRow(index: Int?, details: Bool = false, part: Int = 0, version: String? = nil) async {
+        #if LATCH_SCREENS
+        if staged, ScreensStage.scene == "conversation-transcript" { ScreensStage.transcript(self, index: index, details: details, part: part); return }
+        #endif
+        guard let context = bodyRead, bodyIsCurrent(context), transcriptPage != nil else { return }
+        let request = UUID(); transcriptRequest = request; transcriptLoading = true
+        defer { if transcriptRequest == request { transcriptLoading = false } }
+        do {
+            let update = try await context.workspace.readTranscript(for: context.reading, index: index, details: details, part: part, version: version)
+            guard request == transcriptRequest, !Task.isCancelled else { return }
+            _ = applyTranscript(update, context: context)
+        } catch {
+            guard request == transcriptRequest, bodyIsCurrent(context), !(error is CancellationError) else { return }
+            if [NativeFailure.expired, .forbidden, .revoked, .unsupported].contains(error as? NativeFailure)
+                || (error as? NativeReadFailure) == .bodyAccessChanged { clearPrivateContent() }
+            report(error)
+        }
     }
     private func queueBody(_ update: NativeBodyUpdate, context: PhoneBodyRead) {
         guard bodyIsCurrent(context) else { return }
@@ -789,9 +833,9 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
                     context.notice = nil
                     let update = try await PhoneUnlock.retryBodyRead(current: {
                         !Task.isCancelled && self.bodyIsCurrent(context) && context.pendingGeneration == pending && context.sourceId == source
-                    }) { try await context.workspace.refreshBody(for: context.reading, after: notice) }
+                    }) { try await context.workspace.readBodyResult(for: context.reading, after: notice) }
                     guard !Task.isCancelled, bodyIsCurrent(context) else { return }
-                    _ = try await publishBody(update, context: context)
+                    try await applyBodyResult(update, context: context)
                     await refreshControlPending()
                 }
             } catch { if !Task.isCancelled { await failBodyRead(error, context: context, source: source) } }
@@ -820,8 +864,8 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             guard PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: selected) else { detailFailed = selected; return }
             let next = try await bodyContext(selected, workspace: context.workspace)
             next.repaired = repaired
-            let update = try await context.workspace.readBody(for: next.reading)
-            _ = try await publishBody(update, context: next)
+            let update = try await context.workspace.readBodyResult(for: next.reading)
+            try await applyBodyResult(update, context: next)
             if bodyIsCurrent(next) { startEvents() }
         } catch {
             guard generation == host, streamGeneration == streamId, sessionId == selected,
@@ -886,7 +930,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         refreshTask?.cancel(); refreshTask = nil; refreshId = nil; pendingEvent = nil
         streamGeneration = UUID()
         guard let workspace, let transport = installedTransport, !hold.holding, !restoringTransport else { return }
-        let current = generation, selected = !listOnly && verifiedUntil != nil && !waitingForSessionList ? sessionId : nil, streamId = streamGeneration
+        let current = generation, selected = !listOnly && transcriptPage == nil && verifiedUntil != nil && !waitingForSessionList ? sessionId : nil, streamId = streamGeneration
         eventTask = Task {
             var streamLease: BodyLease?
             var selectedBody: PhoneBodyRead?
@@ -1004,9 +1048,9 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
                     do {
                         let full = try await PhoneUnlock.retryBodyRead(current: {
                             !Task.isCancelled && self.bodyIsCurrent(context) && context.pendingGeneration == pending && context.sourceId == sourceId
-                        }) { try await context.workspace.readBody(for: context.reading) }
+                        }) { try await context.workspace.readBodyResult(for: context.reading) }
                         guard !Task.isCancelled, bodyIsCurrent(context) else { return }
-                        _ = try await publishBody(full, context: context)
+                        try await applyBodyResult(full, context: context)
                     } catch { if !Task.isCancelled { await failBodyRead(error, context: context, source: sourceId) } }
                 }
             }
@@ -1603,6 +1647,9 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             windowOpen: windowOpen && !withdraw) else { return false }
         let previousSources = workItemsShown ? snapshot["tasks"].array : []
         snapshot = PhoneSessions.projectingCurrentSummary(snapshot: projected, detail: detail, sessionId: sessionId, cached: detailCached)
+        if let page = transcriptPage, !PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: page.sessionId) {
+            clearBodyReading(); detailFailed = page.sessionId
+        }
         reconcileWorkSources(previousSources)
         if live {
             updateQuestionAttention()

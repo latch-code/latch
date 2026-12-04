@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Message, TaskDetail } from '@latch-code/protocol'
 import { allApproval, allTaskContent, workApproval, workTaskContent } from '../src/task-content.ts'
+import { transcriptResponse } from '../src/transcript-page.ts'
 import { NativeReplay } from '../src/native-replay.ts'
 
 const secret = 'FILE_BODY_SENTINEL_4896'
@@ -31,6 +32,35 @@ const edit = (changes: Partial<Message> = {}): Message => ({
 })
 
 describe('restricted tool presentation', () => {
+  it('pages the current device projection including the earliest message, all metadata and surrogate boundaries', () => {
+    const older = 'a'.repeat(11_999) + '😀' + 'z'.repeat(40_000)
+    const original = source([{ id: 'first', role: 'user', text: older }, edit()])
+    original.liveReasoning = 'x'.repeat(1_050_000)
+    const page = (q: string, match?: string) =>
+      JSON.parse(transcriptResponse(original, workTaskContent, 'host', 4, new URLSearchParams(q), match))
+    expect(page('')).toMatchObject({ index: 1, count: 2, role: 'tool', bodyFormat: 'transcript-v1' })
+    const initial = page('row=0')
+    const value = [initial.text]
+    for (let i = 1; i < initial.parts; i++) value.push(page('row=0&part=' + i, '"' + initial.version + '"').text)
+    expect(value.join('')).toBe(older)
+    expect(value[0]).toMatch(/😀$/u)
+    expect(page('row=1&fields=details').text).not.toContain(secret)
+    const state = page('row=state')
+    expect(state.parts).toBeGreaterThan(80)
+    expect(state.text).toContain('"summary"')
+    original.messages[0]!.text = 'b' + older.slice(1)
+    expect(() => page('row=0&part=1', '"' + initial.version + '"')).toThrow()
+    expect(() => page('row=0&part=1')).toThrow()
+    expect(() => page('row=0&part=123456')).toThrow()
+    expect(() => page('row=3')).toThrow()
+    original.messages[0]!.text = String.fromCharCode(0xd800) + older
+    const malformed = page('row=0')
+    expect(malformed.encoding).toBe('json-string')
+    expect(JSON.parse(malformed.text).charCodeAt(0)).toBe(0xd800)
+    original.messages[0]!.text = '�' + older
+    expect(() => page('row=0&part=1', '"' + malformed.version + '"')).toThrow()
+  })
+
   it('shows a call named as simulator input with its real arguments unless they have the tool’s exact shape', () => {
     const approval = (args: Record<string, unknown>) => ({
       id: 'approval-1',

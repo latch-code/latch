@@ -92,6 +92,8 @@ import type {
 } from '@latch-code/protocol'
 import {
   AppError,
+  selectConversationText,
+  type ConversationSelection,
   type HarnessHostOptions,
   type HarnessSecurityEvent,
   type Bridge,
@@ -1338,6 +1340,7 @@ export class AgentRuntime implements Bridge {
           if (message.outputsPending) {
             delete message.outputsPending
             message.outputsTruncated = true
+            message.outputsReason ??= 'interrupted'
             task.revision++
             changed = true
           }
@@ -1415,6 +1418,33 @@ export class AgentRuntime implements Bridge {
     )
   }
 
+  async taskSummary(sessionId: string): Promise<DriverTaskSummary | undefined> {
+    await this.ready()
+    const task = Object.hasOwn(this.state.tasks, sessionId) ? this.state.tasks[sessionId] : undefined
+    return task && structuredClone(this.projected(task))
+  }
+
+  async conversationText(sessionId: string, selection: ConversationSelection, includeToolOutputs = false) {
+    await this.ready()
+    const task = this.task(sessionId)
+    return {
+      summary: structuredClone(this.projected(task)),
+      messages: selectConversationText(task.messages, selection, includeToolOutputs),
+    }
+  }
+
+  async taskMessage(
+    sessionId: string,
+    index: number | 'latest',
+  ): Promise<{ summary: DriverTaskSummary; count: number; message?: Message }> {
+    await this.ready()
+    const task = this.task(sessionId)
+    const count = task.messages.length
+    const message = structuredClone(task.messages[index === 'latest' ? count - 1 : index])
+    if (message) this.markStops(sessionId, [message])
+    return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
+  }
+
   async detail(sessionId: string): Promise<DriverTaskDetail> {
     await this.ready()
     const task = this.task(sessionId)
@@ -1423,15 +1453,14 @@ export class AgentRuntime implements Bridge {
     const segment = active ? run?.segment : undefined
     const wire = this.lives.get(sessionId)?.wire
     const codexTeam = this.selection.profile?.wire === 'codex' && !wire?.stopping ? wire?.codexTeam : undefined
+    const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
     const detail: DriverTaskDetail = structuredClone({
       summary: this.projected(task),
       messages: task.messages,
       approvals: this.openApprovals(sessionId),
       liveText: segment?.text ?? '',
       cursor: task.revision,
-      ...(this.fileTracking.projection(sessionId, task.summary.runId)
-        ? { fileChanges: this.fileTracking.projection(sessionId, task.summary.runId) }
-        : {}),
+      ...(fileChanges ? { fileChanges } : {}),
       ...(segment ? { liveMessageId: segment.id } : {}),
       ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
       ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
@@ -3721,14 +3750,18 @@ export class AgentRuntime implements Bridge {
   async markOutsideContent(sessionId: string, origin: MessageOrigin = 'mcp-prompt'): Promise<void> {
     await this.ready()
     const task = this.task(sessionId)
-    task.acp.outsideRead = true
     const turn = isActive(task.summary) ? this.runs.get(sessionId)?.userMessageId : undefined
     const message = turn ? task.messages.find(item => item.id === turn && item.role === 'user') : undefined
     // An MCP prompt's label is always said: a later reference read in the same turn does not replace it.
-    if (message && message.origin !== 'mcp-prompt') message.origin = origin
-    this.touch(task)
-    this.mark()
-    this.notify(sessionId)
+    const markMessage = message && message.origin !== 'mcp-prompt' && message.origin !== origin
+    if (!task.acp.outsideRead || markMessage) {
+      task.acp.outsideRead = true
+      if (markMessage) message.origin = origin
+      this.touch(task)
+      this.mark()
+      this.notify(sessionId)
+    }
+    // An earlier call can have changed the in-memory mark while its first write is still pending.
     await this.flush()
   }
 

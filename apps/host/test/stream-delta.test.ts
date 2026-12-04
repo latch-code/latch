@@ -66,7 +66,7 @@ async function reader(device: TestDevice, sessionId?: string, header?: string) {
   }
 }
 
-it('acknowledges a selected text stream with a full baseline before sending only appended text and live timestamps', async () => {
+it.each([0, 2_200_000])('sends complete history and scoped appends with %i extra history characters', async length => {
   const steps = [gate(), gate(), gate()]
   const provider: HarnessPlugin = {
     id: 'delta-fixture',
@@ -90,10 +90,29 @@ it('acknowledges a selected text stream with a full baseline before sending only
     },
   }
   const host = await startTestHost({ plugins: [provider] })
-  const controller = new AbortController()
-  let consume: Promise<void> | undefined
+  const readers: Array<Awaited<ReturnType<typeof reader>>> = []
   try {
     const device = await host.enroll({ listener: 'unix' })
+    const work = await host.enroll({ dataScope: 'work' })
+    const history = 'x'.repeat(length)
+    const detail = host.host.bridge.detail.bind(host.host.bridge)
+    vi.spyOn(host.host.bridge, 'detail').mockImplementation(async id => {
+      const current = await detail(id)
+      return {
+        ...current,
+        messages: [
+          { id: 'old', role: 'user', text: history },
+          {
+            id: 'edited-file',
+            role: 'tool',
+            toolName: 'write_file',
+            text: 'file value',
+            tool: { kind: 'edit', title: 'Edit', input: '{"path":"a","content":"private-file-bytes"}' },
+          },
+          ...current.messages,
+        ],
+      }
+    })
     const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
       method: 'POST',
       body: {
@@ -104,37 +123,18 @@ it('acknowledges a selected text stream with a full baseline before sending only
         model: { providerId: 'delta-fixture', model: 'fixture' },
       },
     })
-    const response = await device.request(`events?sessionId=${encodeURIComponent(sessionId)}`, {
-      headers: { 'x-latch-state': 'delta-v1' },
-      signal: controller.signal,
-    })
-    expect(response.status).toBe(200)
-    const reader = response.body!.getReader()
-    const frames: Array<Record<string, unknown>> = []
-    consume = (async () => {
-      const decoder = new TextDecoder()
-      let pending = ''
-      while (!controller.signal.aborted) {
-        const next = await reader.read()
-        if (next.done) return
-        pending += decoder.decode(next.value, { stream: true })
-        let end: number
-        while ((end = pending.indexOf('\n\n')) >= 0) {
-          const block = pending.slice(0, end)
-          pending = pending.slice(end + 2)
-          const data = block
-            .split('\n')
-            .find(line => line.startsWith('data: '))
-            ?.slice(6)
-          if (data) frames.push(JSON.parse(data) as Record<string, unknown>)
-        }
-      }
-    })().catch(error => {
-      if (!controller.signal.aborted) throw error
-    })
+    const fullReader = await reader(device, sessionId, 'delta-v1')
+    readers.push(fullReader)
+    const limited = await reader(work, sessionId, 'delta-v1')
+    readers.push(limited)
+    const { frames } = fullReader
     steps[0]!.release()
     await expect.poll(() => frames.find(frame => frame.type === 'task-state')).toBeDefined()
     const full = frames.find(frame => frame.type === 'task-state')!
+    expect((full as unknown as TaskStateEvent).detail.messages[0]?.text === history).toBe(true)
+    expect(JSON.stringify(full)).toContain('private-file-bytes')
+    await expect.poll(() => limited.states().length).toBeGreaterThan(0)
+    expect(JSON.stringify(limited.states())).not.toContain('private-file-bytes')
     expect(full.stream).toMatchObject({ protocol: 'delta-v1', subscriptionId: expect.any(String), stateSeq: 1 })
     // The baseline can go out before or after the first chunk; either way the reader has the first text before the second.
     await expect.poll(() => frames.some(frame => JSON.stringify(frame).includes('第一段🙂'))).toBe(true)
@@ -150,11 +150,13 @@ it('acknowledges a selected text stream with a full baseline before sending only
     expect(JSON.stringify(delta)).not.toContain('第一段')
     expect(delta.live).toMatchObject({ lastEventAt: expect.any(String), lastOutputAt: expect.any(String) })
     steps[2]!.release()
-    await expect.poll(() => frames.filter(frame => frame.type === 'task-state').length).toBe(2)
+    await expect.poll(() => fullReader.states().at(-1)).toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
+    await expect.poll(() => limited.states().at(-1)).toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
+    expect(limited.states().some(frame => frame.type === 'task-delta' && frame.text.append.includes('第二段'))).toBe(true)
+    expect(JSON.stringify(limited.states())).not.toContain('private-file-bytes')
   } finally {
     for (const step of steps) step.release()
-    controller.abort()
-    await consume
+    for (const stream of readers) await stream.close()
     await host.close()
   }
 })

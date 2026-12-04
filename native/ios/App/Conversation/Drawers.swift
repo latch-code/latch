@@ -38,7 +38,6 @@ struct ApprovalDrawer: View {
     @State private var details = false
     /** Cache only for the diff projection currently in view. */
     @State private var counted: (diffs: NativeJSON, stat: PhoneDiffStat?)?
-    private static let argumentsLimit = 16_000
     var body: some View {
         let gate = PhoneConversation.approvalGate(approval, canApproveStandard: model.canApproveStandard, canApproveElevated: model.canApproveElevated, canRun: model.canRun)
         // What may read as something else is drawn with its hidden characters marked, as the web does.
@@ -185,9 +184,8 @@ struct ApprovalDrawer: View {
         .task(id: id) { details = gate.hidden }
         .onChange(of: gate.hidden) { _, hidden in if hidden { details = true } }
     }
-    @ViewBuilder private func argumentText(_ text: String) -> some View {
-        ConversationText(text: String(text.prefix(Self.argumentsLimit)), monospaced: true, size: 14)
-        if text.count > Self.argumentsLimit { Text("还有 \(text.count - Self.argumentsLimit) 个字没有显示，到 Mac 上看全部").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
+    private func argumentText(_ text: String) -> some View {
+        PagedConversationText(text: text, initial: .first)
     }
     private func button(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {

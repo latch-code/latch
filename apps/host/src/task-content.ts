@@ -1,5 +1,18 @@
 import { simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from '@latch-code/protocol'
-import type { Approval, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
+import type { Approval, DataScope, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
+import type { ConversationText } from '@latch-code/sdk'
+
+// UTF-16 code units are a lower bound for JSON's UTF-8 bytes, including escaping. Avoid serializing an entire
+// long transcript just to conclude that a bounded native response cannot carry it.
+export function taskTextExceeds(detail: TaskDetail, limit: number): boolean {
+  let size = detail.liveText.length + (detail.liveReasoning?.length ?? 0)
+  for (const message of detail.messages) {
+    size +=
+      message.text.length + (message.reasoning?.length ?? 0) + (message.tool?.input?.length ?? 0) + (message.tool?.output?.length ?? 0)
+    if (size > limit) return true
+  }
+  return size > limit
+}
 
 const PATH_KEYS = new Set([
   'path',
@@ -141,24 +154,25 @@ function isFileEdit(tool: ToolDetail | undefined, name: string | undefined): boo
   return tool?.kind === 'edit' || !!tool?.diffs?.length || name === 'write_file'
 }
 
+function workToolOutput(tool: ToolDetail, name: string | undefined): string | undefined {
+  const { output, outputWithoutFiles } = tool
+  if (output === undefined || (outputWithoutFiles === undefined && !isFileEdit(tool, name))) return output
+  return outputWithoutFiles !== undefined && encodedSize(outputWithoutFiles) <= encodedSize(output)
+    ? outputWithoutFiles
+    : oldFileOutput(output, name)
+}
+
 function shownTool(tool: ToolDetail, name: string | undefined): ToolDetail {
   const editing = isFileEdit(tool, name)
   if (!editing && tool.outputWithoutFiles === undefined) return tool
-  const { diffs, input, output, outputWithoutFiles, ...rest } = tool
+  const { diffs, input, output, outputWithoutFiles: _source, ...rest } = tool
   const paths = [...new Set([...(rest.locations ?? []), ...(diffs?.map(diff => diff.path) ?? [])])]
   const shownInput = input === undefined || !editing ? input : filePayload(input)
   return {
     ...rest,
     ...(paths.length ? { locations: paths } : {}),
     ...(shownInput !== undefined ? { input: shownInput } : {}),
-    ...(output !== undefined
-      ? {
-          output:
-            outputWithoutFiles !== undefined && encodedSize(outputWithoutFiles) <= encodedSize(output)
-              ? outputWithoutFiles
-              : oldFileOutput(output, name),
-        }
-      : {}),
+    ...(output !== undefined ? { output: workToolOutput(tool, name) } : {}),
   }
 }
 
@@ -336,4 +350,29 @@ export function filesTaskContent(detail: TaskDetail, inside: (path: string) => b
 
 export function filesApproval(approval: Approval, inside: (path: string) => boolean): Approval {
   return bytesOutside(approval.tool, approval.toolName, inside, approval.arguments) ? workApproval(approval) : allApproval(approval)
+}
+
+/** Only the output field is shared. Apply the same protections as the device view without formatting tool inputs or diffs. */
+export function referenceOutputRows(
+  messages: readonly ConversationText[],
+  scope: DataScope,
+  inside: (path: string) => boolean,
+): ConversationText[] {
+  const rows: ConversationText[] = []
+  for (const message of messages) {
+    if (message.role !== 'tool') {
+      rows.push(message)
+      continue
+    }
+    const tool = message.tool
+    if (!tool?.output || tool.kind === 'think') continue
+    const input = simulatorInputTool(message.toolName, tool.kind, tool.input, tool.title)
+    const text = input
+      ? simulatorInputDetail(input, tool.input, tool).output
+      : scope === 'work' || (scope === 'files' && bytesOutside(tool, message.toolName, inside))
+        ? workToolOutput(tool, message.toolName)
+        : tool.output
+    if (text) rows.push({ id: message.id, index: message.index, role: 'tool', state: message.state, text })
+  }
+  return rows
 }

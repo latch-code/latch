@@ -578,13 +578,13 @@ public actor NativeWorkspace {
         }
         return value
     }
-    private func getJSON(_ path: String, body: Bool, on expectedTransport: NativeTransportEpoch?, post: Data? = nil, access: NativeFileAccess? = nil) async throws -> NativeJSON {
+    private func getJSON(_ path: String, body: Bool, on expectedTransport: NativeTransportEpoch?, post: Data? = nil, access: NativeFileAccess? = nil, headers: [String: String] = [:]) async throws -> NativeJSON {
         let (connection, current) = try transport()
         if let expectedTransport, expectedTransport !== installedTransport || !expectedTransport.valid { throw CancellationError() }
         let lease = await verification.currentLease()
         try access?.check(installedTransport, window: lease)
         if body { guard let lease else { throw NativeFailure.expired }; try lease.requireValid() }
-        let response = try await connection.request(post == nil ? .get : .post, path: path, body: post)
+        let response = try await connection.request(post == nil ? .get : .post, path: path, body: post, headers: headers)
         guard epoch == current else { throw NativeFailure.unavailable }
         if body { try lease?.requireValid() }
         guard response.status == 200 else {
@@ -1615,14 +1615,14 @@ public actor NativeWorkspace {
 
     /** A real HTTP read is an offer only: it neither seeds the stream shadow nor advances applied revisions. */
     public func readBody(for reading: NativeBodyReading) async throws -> NativeBodyUpdate {
-        try await readBody(reading, notice: nil)
+        try await readBodyResult(for: reading).completeUpdate()
     }
 
     public func refreshBody(for reading: NativeBodyReading, after notice: NativeBodyNotice) async throws -> NativeBodyUpdate {
-        try await readBody(reading, notice: notice)
+        try await readBodyResult(for: reading, after: notice).completeUpdate()
     }
 
-    private func readBody(_ reading: NativeBodyReading, notice: NativeBodyNotice?) async throws -> NativeBodyUpdate {
+    public func readBodyResult(for reading: NativeBodyReading, after notice: NativeBodyNotice? = nil) async throws -> NativeBodyReadResult {
         let state = try body(reading), current = epoch
         if let notice {
             guard notice.reading == reading.id, state.pending.contains(where: { $0.id == notice.id }),
@@ -1631,12 +1631,50 @@ public actor NativeWorkspace {
         let evidence = try state.authority.issue(lease: state.lease)
         let checkpoint = notice == nil ? nil : try await listCheckpoint()
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-        let detail = try await read("/link/api/tasks/" + reading.sessionId, body: true)
+        let detail: NativeJSON
+        do {
+            detail = try await getJSON("/link/api/tasks/" + reading.sessionId, body: true, on: installedTransport,
+                headers: ["x-latch-body": "reader-v1"])
+        } catch where (error as? NativeFailure) == .invalidRecord || error is DecodingError {
+            // A nested array or object can exceed NativeJSON's width/depth even in a sub-MiB HTTP response.
+            guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
+            return .transcript(try await readTranscript(for: reading, index: nil, details: false, part: 0, version: nil))
+        }
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
+        if detail["bodyFormat"].string == "transcript-v1" {
+            let page = try NativeTranscriptPage(detail, session: reading.sessionId, instance: state.instanceId)
+            guard page.index == page.count - 1, !page.details, page.part == 0 else { throw NativeFailure.invalidRecord }
+            return .transcript(NativeTranscriptUpdate(page: page, evidence: evidence))
+        }
         var check = NativeTaskPublicationGate(instanceId: state.instanceId, sessionId: reading.sessionId)
         let ticket = check.capture()
-        guard try check.acceptHTTP(detail.encoded(), ticket: ticket) != nil else { throw NativeFailure.invalidRecord }
-        return try state.offer(NativeBodyUpdate(http: detail, checkpoint: checkpoint, evidence: evidence), priority: 1)
+        guard detail["summary"]["id"].string?.utf8.elementsEqual(reading.sessionId.utf8) == true,
+              detail["sync"]["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true else { throw NativeFailure.invalidRecord }
+        let candidate: NativeTaskCandidate
+        do { candidate = try NativeTaskCandidate(http: detail) }
+        catch NativeFailure.invalidRecord {
+            return .transcript(try await readTranscript(for: reading, index: nil, details: false, part: 0, version: nil))
+        }
+        guard check.acceptHTTP(candidate, ticket: ticket) != nil else { throw NativeFailure.invalidRecord }
+        return .complete(try state.offer(NativeBodyUpdate(http: candidate, checkpoint: checkpoint, evidence: evidence), priority: 1))
+    }
+
+    /** A nil row chooses the latest record, -1 the non-message state. Pages are memory-only and never acknowledged. */
+    public func readTranscript(for reading: NativeBodyReading, index: Int?, details: Bool, part: Int, version: String?) async throws -> NativeTranscriptUpdate {
+        let state = try body(reading), current = epoch
+        let evidence = try state.authority.issue(lease: state.lease)
+        guard index.map({ (-1...9_999_999_999).contains($0) }) ?? true, (0...9_999_999_999).contains(part),
+              version.map({ LinkBytes.matches($0, "[a-f0-9]{64}") }) ?? (part == 0) else { throw NativeFailure.invalidRecord }
+        let row = index.map { $0 == -1 ? "state" : String($0) } ?? "latest"
+        let path = "/link/api/tasks/" + reading.sessionId + "?format=reader-v1&row=" + row
+            + "&fields=" + (details ? "details" : "text") + "&part=" + String(part)
+        let headers = version.map { ["if-match": "\"" + $0 + "\""] } ?? [:]
+        let value = try await getJSON(path, body: true, on: installedTransport, headers: headers)
+        guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
+        let page = try NativeTranscriptPage(value, session: reading.sessionId, instance: state.instanceId)
+        guard page.index == (index ?? page.count - 1), page.details == details, page.part == part,
+              version.map({ $0 == page.version }) ?? true else { throw NativeFailure.invalidRecord }
+        return NativeTranscriptUpdate(page: page, evidence: evidence)
     }
 
     /** Each actual frame reaches the shadow before a publication revision can suppress it. */
@@ -1920,7 +1958,7 @@ public actor NativeWorkspace {
             return .expired
         }
         if ["workspace-changed", "workspace-disabled", "permission-drift"].contains(code ?? "") { return .contextChanged }
-        if ["agent-changed", "agent-memory-deleted", "automation-changed", "queue-order", "queue-steer-unavailable", "queue-content-changed"].contains(code ?? "") { return .changedElsewhere }
+        if ["transcript-page-changed", "agent-changed", "agent-memory-deleted", "automation-changed", "queue-order", "queue-steer-unavailable", "queue-content-changed"].contains(code ?? "") { return .changedElsewhere }
         if code == "terminal-running" { return .terminalOpen }
         if response.status == 429 { return .busy }
         if code == "subagent-not-stoppable" { return .notStoppable }

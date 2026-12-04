@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import {
   COST_CURRENCIES,
+  FILE_OBSERVATION_REASONS,
   CONTEXT_STEP_LIMIT,
   CONTEXT_TOOL_CONTRIBUTION_LIMIT,
   isFileMention,
@@ -215,6 +216,7 @@ const messageSchema = z.object({
   outputs: z.array(z.custom<FileChange>(isFileChange)).max(1000).optional(),
   outputsPending: z.literal(true).optional(),
   outputsTruncated: z.literal(true).optional(),
+  outputsReason: z.enum(FILE_OBSERVATION_REASONS).optional(),
   outputsUnavailable: z.literal(true).optional(),
   attachments: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(8).optional(),
   id: z.string(),

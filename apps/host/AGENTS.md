@@ -3,8 +3,8 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/{server,task-delta,task-content}.ts`、`routes/` | HTTP/SSE、认证、投影、限速 |
-| `src/native*.ts`、`relay/` | 连接、发现、地址目录与设备撤销通知（见 RELAY.md） |
-| `src/auth.ts`、`presence*.ts`、`agent-probes.ts`、`audit.ts`、`policy.ts`、`egress.ts`、`model-*.ts`、`model-gateway/`、`risk.ts`、`paths.ts` | 登记、设备与本机确认；审计；`policy.json`；出站与模型网关；风险分级；路径 |
+| `src/native*.ts`、`relay/` | 连接、发现、地址目录与撤销通知（RELAY.md） |
+| `src/auth.ts`、`presence*.ts`、`agent-probes.ts`、`audit.ts`、`policy.ts`、`egress.ts`、`model-*.ts`、`model-gateway/`、`risk.ts`、`paths.ts` | 登记、确认、审计、策略、网关、风险、路径 |
 | `src/{host-state,crypto,identity,hub,session-meta,prompt-queues,questions,config,providers}.ts`、`src/agent-*.ts` | 状态、锁、加密与回执 |
 | `src/plugins/<种类>/<id>/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
 | `scripts/` | 启停、CLI、桌面启动与构建 |
@@ -18,7 +18,8 @@
 - 出站经注入的 `fetch` 和策略，限预置、已确认（含插件接线）或固定地址，插件 SSH 源除外；密钥限绑定的源和路径，更新前与锁内复核目标（`test/providers.test.ts`）。
 - Standard 由 `classifyStandardCall` 分级；`requiresApproval` 不能降级，未列工具（含插件工具）、异常或未知值均按 R2（`test/risk.test.ts`）。
 - 插件目录只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与种类目录下的共用文件，不导入 Host 或其他插件目录；只有 `standard` 用 `@latch-code/core`（`.oxlintrc.json`）。
-- 数据面板调用与返回前核对会话当前读取权限（`test/ui-panels.test.ts`）。
+- 引用绑 ID 与内容，工具输出须勾选；旧端限 128，逐批核权。
+- 数据面板调用与返回前复核会话读取权限。
 - `latchCodeRoot()` 固定；启动目录自动避开它，显式可选，写入仍 R2。
 - 项目内变更与启动串行，跨项目及撤销收紧可并行。会话冻结目录；项目摘要复核当前成员与文件权限。
 - 确认只经 `PresenceService`，无设备签名批准；确认组件按[固定身份](../../docs/ARCHITECTURE.md#应用包与命令行)核验后才运行。
@@ -35,4 +36,4 @@
 - [外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
 - 插件连接仅随原生入口启用。
 
-配置回执、通用旧根、权限、基线、推送及产物清理见 ARCHITECTURE、GIT-REVIEW、IOS-NOTIFICATIONS；投影、远程审阅、正文窗口与真实关闭见 STREAMING。
+配置回执、通用旧根、权限、基线、推送及产物清理见 ARCHITECTURE、GIT-REVIEW、IOS-NOTIFICATIONS；设备投影、重放、分页与正文窗口见 STREAMING。

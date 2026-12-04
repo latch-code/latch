@@ -125,6 +125,8 @@ const SCENES = [
   'pictures',
   'conversation-limited',
   'conversation-reading',
+  'conversation-transcript',
+  'conversation-reference',
   'conversation-find',
   'project-files',
   'conversation-actions',
@@ -414,6 +416,22 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 },
                 { timeout: 20_000, interval: 500 },
               )
+            } else if (scene === 'conversation-reference') {
+              const labels = ['引用会话', '搜索会话', '粘贴入口', '包含工具输出']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...labels])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const label of labels) expect(positions[label], label).toHaveLength(1)
+                  const rows = labels.map(label => positions[label]![0]!)
+                  expect(rows).toEqual(rows.toSorted((a, b) => a - b))
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
             } else if (probe) {
               const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
               const proof = join(container, 'tmp', `markdown-${probe}.json`)

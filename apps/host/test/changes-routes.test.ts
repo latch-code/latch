@@ -472,6 +472,48 @@ describe('splitChangeNote', () => {
 })
 
 describe('gitignored turn filtering and generated outputs cleanup', () => {
+  it('stops explicit cleanup when file access is withdrawn while the audit is being written', async () => {
+    const { t, sessionId, file } = await fixture()
+    const device = await t.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'] })
+    const registry = t.host.security.devices
+    await registry.setScopes(device.id, { dataScope: 'all' }, { listener: 'unix' }, 'lpc-local')
+    const path = 'report.html'
+    const contents = '<p>generated</p>'
+    await writeFile(file(path), contents)
+    const detail = structuredClone(await t.host.bridge.detail(sessionId))
+    const last = detail.messages.at(-1)!
+    delete last.outputsPending
+    last.outputs = [
+      {
+        root: 'default',
+        path,
+        change: 'created',
+        creationVerified: true,
+        kind: 'html',
+        sha256: createHash('sha256').update(contents).digest('hex'),
+      },
+    ]
+    vi.spyOn(t.host.bridge, 'detail').mockResolvedValue(detail)
+    const route = `tasks/${sessionId}/outputs/cleanup`
+    const files = [{ root: 'default', path }]
+    const preview = await device.json<OutputsCleanupPreview>(`${route}/preview`, { method: 'POST', body: { files } })
+    expect(preview.remove).toBe(1)
+    const { audit } = t.host.security
+    const append = audit.append.bind(audit)
+    vi.spyOn(audit, 'append').mockImplementation(async event => {
+      const receipt = await append(event)
+      if (event.action === 'change.outputs-clean')
+        await registry.setScopes(device.id, { dataScope: 'work' }, { listener: 'unix' }, 'lpc-local')
+      return receipt
+    })
+    const result = await device.request(route, {
+      method: 'POST',
+      body: { files, confirm: preview.planHash, requestId: randomUUID() },
+    })
+    expect(result.status).toBe(403)
+    expect(await result.json()).toMatchObject({ error: 'file-scope' })
+    expect(await readFile(file(path), 'utf8')).toBe(contents)
+  })
   async function screenshots() {
     const { t, sessionId, owner, file } = await fixture()
     const folder = 'test-results/visual'
@@ -492,7 +534,14 @@ describe('gitignored turn filtering and generated outputs cleanup', () => {
     const detail = structuredClone(await t.host.bridge.detail(sessionId))
     const last = detail.messages.at(-1)!
     delete last.outputsPending
-    last.outputs = outputs.map(output => ({ ...output, change: 'created', kind: 'image', gitIgnored: true, sha256 }))
+    last.outputs = outputs.map(output => ({
+      ...output,
+      change: 'created',
+      creationVerified: true,
+      kind: 'image',
+      gitIgnored: true,
+      sha256,
+    }))
     vi.spyOn(t.host.bridge, 'detail').mockResolvedValue(detail)
 
     const route = `tasks/${sessionId}/outputs/cleanup`
@@ -553,6 +602,7 @@ describe('gitignored turn filtering and generated outputs cleanup', () => {
       'excluded.log',
       'other.tmp',
       'legacy.log',
+      'missing-hash.log',
       'private-output.log',
     ]
     await writeFile(file('.gitignore'), '*.log\n!excluded.log\n')
@@ -564,8 +614,9 @@ describe('gitignored turn filtering and generated outputs cleanup', () => {
       root: 'default',
       path,
       change: 'created',
-      sha256,
-      ...(path === 'legacy.log' ? {} : { gitIgnored: true }),
+      ...(path === 'missing-hash.log' ? {} : { sha256 }),
+      gitIgnored: true,
+      ...(path === 'legacy.log' ? {} : { creationVerified: true }),
     }))
     const detail = structuredClone(await t.host.bridge.detail(sessionId))
     const last = detail.messages.at(-1)!
@@ -582,6 +633,13 @@ describe('gitignored turn filtering and generated outputs cleanup', () => {
         method: 'DELETE',
         body: { temporaryOutputs: { confirm, requestId: randomUUID() } },
       })
+    const protectedSelection = ['legacy.log', 'missing-hash.log', 'later-turn.log'].map(path => ({ root: 'default', path }))
+    const protectedFiles = (await owner.json<SessionOutputsList>(`${task}/outputs`)).files
+    for (const selected of protectedSelection)
+      expect(protectedFiles.find(file => file.path === selected.path)).toMatchObject({ removable: false })
+    const protectedBody = { files: protectedSelection }
+    const unchanged = await owner.json<OutputsCleanupPreview>(`${task}/outputs/cleanup/preview`, { method: 'POST', body: protectedBody })
+    expect(unchanged).toMatchObject({ remove: 0, skipped: 3 })
     const first = await preview()
     expect(first.skipped).toBe(2)
     expect(JSON.stringify(first)).not.toContain('private-output.log')

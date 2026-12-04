@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
 import type { Message, TaskDetail } from '@latch-code/protocol'
-import type { ModelProvider } from '@latch-code/sdk'
+import { selectConversationText, type ModelProvider } from '@latch-code/sdk'
 import { ConversationReferences, privateReferenceSource, REFERENCE_TOOL, referenceMarker } from '../src/conversation-references.ts'
 import { classifyStandardCall } from '../src/risk.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -41,18 +42,31 @@ describe('explicit on-demand conversation references', () => {
       expect(await first.add(actor, 'dest', 'source', request, messages, () => {})).toBe(reference)
       await expect(first.add(actor, 'dest', 'another', request, messages, () => {})).rejects.toMatchObject({ code: 'request-conflict' })
       await first.close()
-      expect(await readFile(join(dir, 'handoffs', 'conversation-references.json'), 'utf8')).not.toContain('Initial answer')
+      const path = join(dir, 'handoffs', 'conversation-references.json')
+      const journal = await readFile(path, 'utf8')
+      expect(journal).not.toContain('Initial answer')
+      // Simulate an existing grant that recorded only the role and original text digest.
+      const legacy = JSON.parse(journal)
+      delete legacy.refs[0].visibleDigest
+      await writeFile(path, JSON.stringify(legacy))
       const restored = await ConversationReferences.open(dir)
       const marker = referenceMarker(reference)
+      expect(restored.forRead('dest', { reference: marker }, marker).ref.id).toBe(reference)
+      expect(() => restored.forRead('dest', { reference: marker }, 'another prompt')).toThrow()
+      expect(() => restored.forRead('dest', { reference: marker + ' extra' }, marker)).toThrow()
       expect(() => restored.forRead('other', { reference }, marker)).toThrow()
       expect(() => restored.forRead('dest', { reference }, 'only a draft')).toThrow()
       const { ref } = restored.forRead('dest', { reference }, marker)
       messages[0]!.text = 'Changed answer'
       messages.push({ role: 'user', id: 'later', text: 'After the grant' })
-      const page = JSON.parse(restored.page(ref, messages, 0))
+      const page = JSON.parse(await restored.read(ref, { reference }, async selection => selectConversationText(messages, selection)))
       expect(page.text).not.toMatch(/Changed answer|Tool payload|After the grant/u)
       expect(page.nextOffset).toBe(8000)
-      expect(JSON.parse(restored.page(ref, messages, page.nextOffset)).text.length).toBeLessThan(200)
+      expect(
+        JSON.parse(
+          await restored.read(ref, { reference, offset: page.nextOffset }, async selection => selectConversationText(messages, selection)),
+        ).text.length,
+      ).toBeLessThan(200)
       expect(restored.owned('dest', 'other')).toEqual([])
       await restored.revoke('dest', 'other', reference, () => {})
       expect(restored.owned('dest', actor.deviceId)).toEqual([{ reference, source: 'source' }])
@@ -64,6 +78,260 @@ describe('explicit on-demand conversation references', () => {
       expect(() => restored.forRead('dest', { reference }, marker)).toThrow()
       await restored.close()
     } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['offset', 'search and cursor'])(
+    'keeps masked values outside a 128-message grant after restart and reconfiguration via %s',
+    async mode => {
+      const dir = await mkdtemp(join(tmpdir(), 'latch-ref-masked-'))
+      const source = randomUUID(),
+        secret = 'integration-value-' + randomUUID()
+      const messages: Message[] = [
+        { id: 'masked', role: 'assistant', text: 'evidence private ' + secret },
+        { id: 'visible', role: 'user', text: 'ordinary evidence' },
+      ]
+      let store = await ConversationReferences.open(dir)
+      try {
+        setKnownSecrets(source, [secret])
+        const reference = await store.add(
+          { deviceId: 'reader', dataScope: 'all', listener: 'unix' },
+          'dest',
+          'source',
+          randomUUID(),
+          messages,
+          () => {},
+        )
+        await store.close()
+        setKnownSecrets(source, [])
+        store = await ConversationReferences.open(dir)
+        const read = async (options: { offset?: number; query?: string; cursor?: string }) => {
+          const { ref, input } = store.forRead('dest', { reference, ...options }, referenceMarker(reference))
+          const result = await store.read(ref, input, async selection => selectConversationText(messages, selection))
+          expect(result).not.toContain(secret)
+          return JSON.parse(result)
+        }
+        if (mode === 'offset') {
+          expect((await read({ offset: 1 })).text).toContain('ordinary evidence')
+        } else {
+          expect((await read({ query: 'evidence' })).matches).toMatchObject([{ text: 'ordinary evidence' }])
+          expect((await read({ cursor: 'a0.0' })).messages).toMatchObject([{ text: 'ordinary evidence' }])
+        }
+      } finally {
+        setKnownSecrets(source, [])
+        await store.close()
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('searches frozen history including early evidence, reads exact passages, and keeps old grants narrow', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-session-ref-'))
+    const actor = { deviceId: 'reader', dataScope: 'all', listener: 'unix' } as const
+    const messages: Message[] = Array.from({ length: 2048 }, (_, i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      id: 'row-' + i,
+      text: 'Discussion ' + i,
+    }))
+    const long = '🙂'.repeat(9000) + ' revision.[v2] remains open.'
+    messages[0]!.text = 'revision.[v2] original requirement.'
+    messages[1024]!.text = long
+    messages.at(-1)!.text = 'revision.[v2] corrected the deadline.'
+    messages[20]!.text = 'confidential sk-' + 'a'.repeat(46)
+    messages.push(
+      { role: 'assistant', id: 'ongoing', state: 'running', text: 'revision.[v2] streaming' },
+      { role: 'tool', id: 'tool', text: 'revision.[v2] tool payload' },
+    )
+    const redaction = randomUUID()
+    const configuredSecret = 'fixture-' + randomUUID()
+    messages[18]!.text = 'was masked at grant ' + configuredSecret
+    setKnownSecrets(redaction, [configuredSecret])
+    let store = await ConversationReferences.open(dir)
+    try {
+      const legacyRequest = randomUUID()
+      const legacy = await store.add(actor, 'target', 'source', legacyRequest, messages, () => {})
+      await expect(store.add(actor, 'target', 'source', legacyRequest, messages, () => {}, false, 'all-settled')).rejects.toMatchObject({
+        code: 'request-conflict',
+      })
+      const grant = () => store.add(actor, 'target', 'source', randomUUID(), messages, () => {}, false, 'all-settled')
+      const reference = await grant()
+      const another = await grant()
+      const indexed = async () => (await readdir(join(dir, 'handoffs'))).filter(name => name.startsWith('conversation-ref-'))
+      expect(await indexed()).toHaveLength(16)
+      await store.close()
+      store = await ConversationReferences.open(dir)
+      const page = async (id: string, options: { query?: string; order?: 'oldest' | 'newest'; cursor?: string } = {}) => {
+        const { ref, input } = store.forRead('target', { reference: id, ...options }, referenceMarker(id))
+        const result = await store.read(ref, input, async selection => selectConversationText(messages, selection))
+        expect(result.length).toBeLessThan(8000)
+        return JSON.parse(result)
+      }
+      setKnownSecrets(redaction, [])
+      expect((await page(reference, { query: configuredSecret })).matches).toEqual([])
+      const query = 'ReViSiOn.[v2]'
+      expect((await page(legacy, { query })).matches.map((row: { text: string }) => row.text)).toEqual([
+        'revision.[v2] corrected the deadline.',
+      ])
+      expect((await page(reference)).messages[0].text).toContain('corrected')
+      expect((await page(reference, { order: 'oldest' })).messages[0].text).toContain('original')
+      let found = await page(reference, { query })
+      const snippets: { text: string; cursor: string }[] = [...found.matches]
+      let calls = 1
+      while (found.nextCursor) {
+        found = await page(reference, { query, cursor: found.nextCursor })
+        snippets.push(...found.matches)
+        calls++
+      }
+      expect(calls).toBe(1)
+      expect(snippets.map(item => item.text)).toEqual([
+        'revision.[v2] corrected the deadline.',
+        expect.stringContaining('remains open.'),
+        'revision.[v2] original requirement.',
+      ])
+      expect((await page(reference, { cursor: snippets[1]!.cursor })).messages[0].text).toContain('remains open.')
+      // Moving older rows after the grant cannot shift a continuation or authorize a new row.
+      let current = await page(reference, { cursor: 'a1024.0' })
+      let collected = current.messages[0].text
+      messages.splice(1, 1)
+      messages.push({ role: 'user', id: 'later', text: 'revision.[v2] future' })
+      while (current.nextCursor && collected.length < long.length) {
+        current = await page(reference, { cursor: current.nextCursor })
+        collected += current.messages
+          .filter((row: { message: number }) => row.message === 1025)
+          .map((row: { text: string }) => row.text)
+          .join('')
+      }
+      expect(collected).toBe(long)
+      messages[0]!.text = 'revision.[v2] rewritten'
+      messages.find(item => item.id === 'ongoing')!.state = 'completed'
+      const afterEdit = await page(reference, { query, order: 'oldest' })
+      expect(afterEdit.matches.map((row: { message: number }) => row.message)).toEqual([1025, 2048])
+      expect((await page(reference, { query: 'a'.repeat(20), order: 'oldest' })).matches).toEqual([])
+      expect((await page(reference, { query: 'confidential', order: 'oldest' })).matches[0].text).toMatch(/redacted/iu)
+      const miss = await page(reference, { query: 'no-such-phrase' })
+      expect(miss.matches).toEqual([])
+      expect(miss).toMatchObject({ searchComplete: true })
+      const journal = await readFile(join(dir, 'handoffs', 'conversation-references.json'), 'utf8')
+      expect(journal).not.toContain('Discussion')
+      await store.revoke('target', actor.deviceId, another, () => {})
+      expect(await indexed()).toHaveLength(16)
+      const last = JSON.parse(journal)
+        .refs.find((ref: { id: string }) => ref.id === reference)
+        .manifest.blocks.at(-1)
+      await writeFile(join(dir, 'handoffs', 'conversation-ref-' + last + '.json'), '[]')
+      await expect(page(reference)).rejects.toMatchObject({ code: 'reference-index-unavailable' })
+      await store.revoke('target', actor.deviceId, reference, () => {})
+      expect(await indexed()).toEqual([])
+    } finally {
+      setKnownSecrets(redaction, [])
+      await store.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('finds corrections in the same long message and rechecks earlier hits after reading later batches', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-ref-corrections-'))
+    const store = await ConversationReferences.open(dir)
+    const actor = { deviceId: 'reader', dataScope: 'all', listener: 'unix' } as const
+    const messages: Message[] = Array.from({ length: 1100 }, (_, index) => ({ id: String(index), role: 'user', text: 'other notes' }))
+    const marker = 'Gate.N'
+    messages[3]!.text = marker + ' first agreement'
+    const gap = '🙂'.repeat(180)
+    messages[610]!.text = Array.from({ length: 10 }, (_, index) => marker + ' revision ' + index + gap).join('')
+    messages[1098]!.text = marker + ' latest correction'
+    try {
+      const reference = await store.add(actor, 'target', 'source', randomUUID(), messages, () => {}, false, 'all-settled')
+      const read = async (
+        options: { query?: string; cursor?: string; limit?: number; order?: 'oldest' | 'newest' },
+        onFetch?: (n: number) => void,
+      ) => {
+        const { ref, input } = store.forRead('target', { reference, ...options }, referenceMarker(reference))
+        return JSON.parse(
+          await store.read(ref, input, async selection => {
+            onFetch?.(selection.length)
+            return selectConversationText(messages, selection)
+          }),
+        )
+      }
+      const batches: number[] = []
+      const oldest = await read({ query: marker, order: 'oldest', limit: 1 }, n => batches.push(n))
+      expect(batches).toEqual([128])
+      expect(oldest).toMatchObject({ matches: [{ text: marker + ' first agreement' }], searchComplete: false })
+      const following = await read({ query: marker, cursor: oldest.nextCursor, limit: 1 })
+      expect(following.matches).toHaveLength(1)
+      expect(following.matches[0].text).toContain('revision 0')
+      expect((await read({ query: marker, cursor: following.nextCursor, limit: 1 })).matches[0].text).toContain('revision 1')
+      const first = await read({ query: marker })
+      expect(first).toMatchObject({ contentScope: 'user-assistant-only', searchComplete: false })
+      expect(first.matches).toHaveLength(8)
+      expect(first.matches[0].text).toContain('latest correction')
+      const next = await read({ query: marker, cursor: first.nextCursor })
+      expect(next).toMatchObject({ searchComplete: true })
+      expect(next.matches.at(-1).text).toContain('first agreement')
+      const revisions = [...first.matches, ...next.matches].filter(row => row.message === 611)
+      expect(revisions.map(row => /revision (\d+)/u.exec(row.text)?.[1])).toEqual(Array.from({ length: 10 }, (_, i) => String(i)))
+      for (const row of revisions) expect(row.text).not.toMatch(/[\uD800-\uDFFF]/u)
+      const target = revisions.at(-1)
+      expect((await read({ cursor: target.cursor }, n => expect(n).toBeLessThanOrEqual(32))).messages[0].text).toContain('revision 9')
+      let calls = 0
+      const corrected = await read({ query: 'correction' }, () => {
+        if (++calls === 2) messages[1098]!.text = 'edited after the first batch'
+      })
+      expect(corrected).toMatchObject({ searchComplete: true, matches: [] })
+    } finally {
+      await store.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('recovers unfinished grants and keeps a search for a middle passage across empty batches inside the Host', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-ref-search-'))
+    const store = await ConversationReferences.open(dir)
+    const actor = { deviceId: 'reader', dataScope: 'all', listener: 'unix' } as const
+    const messages: Message[] = Array.from({ length: 12_288 }, (_, index) => ({
+      id: 'm-' + index,
+      role: 'assistant',
+      text: 'notes ' + index + ' ' + '.'.repeat(256),
+    }))
+    messages[5831]!.text = 'release gate 5831'
+    try {
+      let checks = 0
+      await expect(
+        store.add(
+          actor,
+          'dest',
+          'source',
+          randomUUID(),
+          messages,
+          () => {
+            if (++checks === 3) throw new Error('window closed')
+          },
+          false,
+          'all-settled',
+        ),
+      ).rejects.toThrow('window closed')
+      expect((await readdir(join(dir, 'handoffs'))).filter(name => name.startsWith('conversation-ref-'))).toEqual([])
+      const reference = await store.add(actor, 'dest', 'source', randomUUID(), messages, () => {}, false, 'all-settled')
+      const { ref, input } = store.forRead('dest', { reference, query: 'release gate' }, referenceMarker(reference))
+      let batches = 0
+      let response = ''
+      do {
+        response = await store.read(ref, input, async selection => {
+          batches++
+          expect(selection.length).toBeLessThanOrEqual(1024)
+          return selectConversationText(messages, selection)
+        })
+        const page = JSON.parse(response)
+        if (page.matches.length || page.searchComplete) break
+        expect(page.nextCursor).toBeTruthy()
+        input.cursor = page.nextCursor
+      } while (true)
+      expect(batches).toBeGreaterThan(5)
+      expect(JSON.parse(response).matches).toMatchObject([{ text: 'release gate 5831' }])
+      expect(Buffer.byteLength(response)).toBeLessThan(300)
+    } finally {
+      await store.close()
       await rm(dir, { recursive: true, force: true })
     }
   })
@@ -86,7 +354,10 @@ describe('explicit on-demand conversation references', () => {
           const reference = /\[conversation-ref:([0-9a-f-]{36})\]/u.exec(body)?.[1]
           if (reference) {
             expect(tools?.some(tool => tool.name === REFERENCE_TOOL.name)).toBe(true)
-            yield { type: 'tool-call', call: { id: randomUUID(), name: REFERENCE_TOOL.name, arguments: { reference } } }
+            yield {
+              type: 'tool-call',
+              call: { id: randomUUID(), name: REFERENCE_TOOL.name, arguments: { reference: referenceMarker(reference) } },
+            }
             yield { type: 'finish', reason: 'tool-calls' }
             return
           }
@@ -123,7 +394,7 @@ describe('explicit on-demand conversation references', () => {
       }
       const source = await start(sourceText)
       const target = await start('New task')
-      const add = { requestId: randomUUID(), source }
+      const add = { requestId: randomUUID(), source, history: 'all-settled' }
       const result = await reader.json<{ reference: string }>(`tasks/${target}/conversation-references`, { method: 'POST', body: add })
       const noRun = await host.enroll({ scopes: ['view'] })
       expect(
@@ -153,6 +424,18 @@ describe('explicit on-demand conversation references', () => {
       expect(call?.tool?.decision).toBeUndefined()
       // Unasked, the turn still says what entered it: the Host marked the context before handing the text over.
       expect(read.messages.findLast(message => message.role === 'user')).toMatchObject({ origin: 'conversation-reference' })
+      const originalRead = host.host.bridge.conversationText.bind(host.host.bridge)
+      let promptReads = 0
+      const revised = vi.spyOn(host.host.bridge, 'conversationText').mockImplementation(async (id, selection) => {
+        const result = await originalRead(id, selection)
+        if (id === target && selection === 'prompt' && ++promptReads === 2)
+          result.messages = result.messages.map(message => ({ ...message, text: 'Removed the reference in this same turn.' }))
+        return result
+      })
+      await ask()
+      expect(promptReads).toBe(2)
+      expect(outputs.at(-1)).not.toContain(sourceText)
+      revised.mockRestore()
       await owner.json(`devices/${reader.id}`, { method: 'PATCH', body: { scopes: ['view'] } })
       await ask()
       expect(outputs.at(-1)).not.toContain(sourceText)

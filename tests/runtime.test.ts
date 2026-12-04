@@ -2658,6 +2658,13 @@ describe('what a run is really doing', () => {
     // A usage report is a sign of life, not output.
     expect(waiting.live?.lastOutputAt).toBeUndefined()
     expect(bridge.liveRuns?.()).toEqual([{ sessionId, live: waiting.live }])
+    expect(await bridge.taskSummary!(sessionId)).toEqual(waiting)
+    expect(await bridge.taskMessage!(sessionId, 0)).toMatchObject({ summary: waiting, count: 1, message: { role: 'user', text: 'go' } })
+    expect(await bridge.taskMessage!(sessionId, 1)).not.toHaveProperty('message')
+    expect((await bridge.conversationText!(sessionId, 'prompt')).messages).toMatchObject([
+      { role: 'user', text: 'go', turnId: waiting.runId },
+    ])
+    expect(await bridge.taskSummary!('__proto__')).toBeUndefined()
     next.resolve()
     await running.promise
     expect((await bridge.listTasks())[0]?.live).toMatchObject({ activity: 'command', commandName: '运行测试' })
@@ -2846,7 +2853,7 @@ describe('Standard file observation', () => {
     await waitStatus(bridge, sessionId, 'idle')
     const latest = (await bridge.detail(sessionId)).summary
     inputs[0]!.onChange({ files: [{ root: 'default', path: 'wrong.txt', change: 'modified' }] })
-    finishes[0]!.resolve({ files: [{ root: 'default', path: 'first.txt', change: 'modified' }] })
+    finishes[0]!.resolve({ files: [{ root: 'default', path: 'first.txt', change: 'modified', fresh: true, creationVerified: true }] })
     await vi.waitFor(async () =>
       expect((await bridge.detail(sessionId)).messages.find(message => message.id === old.id)?.outputsPending).toBeUndefined(),
     )
@@ -2854,12 +2861,15 @@ describe('Standard file observation', () => {
     expect(settled.summary).toEqual(latest)
     expect(settled.fileChanges?.runId).toBe(inputs[1]!.runId)
     expect(settled.messages.find(message => message.id === old.id)?.outputs).toMatchObject([{ path: 'first.txt' }])
-    finishes[1]!.resolve({ files: [{ root: 'default', path: 'second.txt', change: 'modified' }], truncated: true })
+    finishes[1]!.resolve({ files: [{ root: 'default', path: 'second.txt', change: 'modified' }], truncated: true, reason: 'path-limit' })
     await vi.waitFor(async () => expect((await bridge.detail(sessionId)).fileChanges).toBeUndefined())
     await bridge.close()
     const loaded = await create().detail(sessionId)
-    expect(loaded.messages.find(message => message.id === old.id)?.outputs).toMatchObject([{ path: 'first.txt' }])
-    expect(loaded.messages.findLast(message => message.role === 'assistant')?.outputsTruncated).toBe(true)
+    expect(loaded.messages.find(message => message.id === old.id)?.outputs).toMatchObject([{ path: 'first.txt', creationVerified: true }])
+    expect(loaded.messages.findLast(message => message.role === 'assistant')).toMatchObject({
+      outputsTruncated: true,
+      outputsReason: 'path-limit',
+    })
   })
 })
 
@@ -2888,7 +2898,7 @@ describe('file observation recovery', () => {
     const bridge = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider), providerId: provider.id }))
     const detail = await bridge.detail('idle')
     expect(detail.summary).toEqual(state.tasks['idle']!.summary)
-    expect(detail.messages[0]).toMatchObject({ outputs: [{ path: 'result.txt' }], outputsTruncated: true })
+    expect(detail.messages[0]).toMatchObject({ outputs: [{ path: 'result.txt' }], outputsTruncated: true, outputsReason: 'interrupted' })
     expect(detail.messages[0]!.outputsPending).toBeUndefined()
     expect(detail.cursor).toBe(2)
   })

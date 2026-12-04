@@ -2198,13 +2198,273 @@ button.summary-file:hover {
   text-decoration: underline;
 }
 
-.conversation-reference-picker {
-  display: grid;
-  gap: var(--sp-8);
-  padding: var(--sp-16);
-  overflow: auto;
-  max-height: 60vh;
+/* The phone attachment menu can still be modal when the picker opens. Once it closes, the picker owns the scrim. */
+body:not(:has(dialog:modal:not(.reference-dialog))) .reference-dialog[data-stacked]::backdrop {
+  background: var(--scrim);
+  -webkit-backdrop-filter: blur(var(--scrim-blur));
+  backdrop-filter: blur(var(--scrim-blur));
 }
-.conversation-reference-picker button {
-  justify-content: flex-start;
+
+/* The search and authorization stay in place while the list scrolls. */
+.reference-dialog .ui-modal-header,
+.reference-dialog .ui-sheet-header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-height: 0;
+  padding: var(--sp-16) var(--sp-20) var(--sp-12) var(--sp-24);
+}
+
+.reference-dialog .ui-modal-header h2,
+.reference-dialog .ui-sheet-title {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+  text-align: start;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 600;
+}
+
+.reference-dialog h2 span:focus {
+  outline: none;
+}
+
+.reference-dialog .ui-sheet-title {
+  order: -2;
+}
+
+.reference-dialog .ui-sheet-action {
+  order: -1;
+}
+
+.reference-search {
+  flex: none;
+  padding: 0 var(--sp-24) var(--sp-12);
+}
+
+.reference-search .ui-search {
+  width: 100%;
+}
+
+.reference-results,
+.reference-grants {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(45dvh, 26rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--sp-8);
+  padding: 0 var(--sp-16) var(--sp-12);
+}
+
+.reference-results[data-many] {
+  height: min(45dvh, 26rem);
+}
+
+.reference-list-label {
+  margin: 0;
+  padding: var(--sp-4) var(--sp-8) var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+
+.reference-row,
+.reference-grant {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  min-height: 52px;
+  padding: var(--sp-8);
+}
+
+.reference-row {
+  border-radius: var(--r-8);
+  cursor: pointer;
+}
+
+.reference-row + .reference-row::before,
+.reference-grant + .reference-grant::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline: calc(var(--sp-8) + 28px + var(--sp-12)) var(--sp-8);
+  border-top: 1px solid var(--line);
+}
+
+.reference-row input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.reference-row:has(input:checked) {
+  background: var(--hover);
+}
+
+.reference-row:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .reference-row:hover:not(:has(input:disabled)) {
+    background: var(--hover);
+  }
+}
+
+.reference-row-mark {
+  display: grid;
+  flex: 0 0 28px;
+  height: 28px;
+  place-items: center;
+  color: var(--ink-2);
+}
+
+.reference-row-text {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: var(--sp-2);
+}
+
+.reference-row-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.reference-row-date,
+.reference-row-text small,
+.reference-scope,
+.reference-empty {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+  overflow-wrap: anywhere;
+}
+
+.reference-row-date {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.reference-row-check {
+  display: flex;
+  flex: 0 0 16px;
+  color: var(--ink);
+}
+
+.reference-grant + .reference-grant::before {
+  inset-inline-start: var(--sp-8);
+}
+
+.reference-empty {
+  display: grid;
+  min-height: 7rem;
+  align-content: center;
+  justify-items: center;
+  gap: var(--sp-4);
+  margin: 0;
+}
+
+.reference-empty p,
+.reference-scope p {
+  margin: 0;
+}
+
+.reference-footer {
+  display: grid;
+  flex: none;
+  gap: var(--sp-8);
+  border-top: 1px solid var(--line);
+  padding: var(--sp-12) var(--sp-24) var(--sp-16);
+}
+
+.reference-decision {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-20);
+  justify-content: space-between;
+}
+
+.reference-permission {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.reference-output-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-height: 28px;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  cursor: pointer;
+}
+
+.reference-scope {
+  display: grid;
+  gap: var(--sp-4);
+  margin-top: var(--sp-2);
+}
+
+.reference-confirm {
+  flex: none;
+  min-width: 5rem;
+}
+
+.reference-dialog.ui-sheet .ui-sheet-header {
+  padding: var(--sp-4) var(--sp-12) var(--sp-4) var(--sp-20);
+}
+
+.reference-dialog.ui-sheet .reference-search {
+  padding: var(--sp-4) var(--sp-20) var(--sp-12);
+}
+
+.reference-dialog.ui-sheet .reference-results,
+.reference-dialog.ui-sheet .reference-grants {
+  padding-inline: var(--sp-12);
+}
+
+.reference-dialog.ui-sheet .reference-footer {
+  padding: var(--sp-8) var(--sp-20) var(--sp-16);
+}
+
+.reference-dialog.ui-sheet .reference-decision {
+  align-items: stretch;
+  flex-direction: column;
+  gap: var(--sp-12);
+}
+
+.reference-dialog.ui-sheet .reference-output-choice {
+  min-height: 44px;
+}
+
+.reference-dialog.ui-sheet .reference-confirm {
+  min-height: 44px;
+}
+
+@media (max-height: 480px) {
+  .reference-dialog .ui-modal-surface,
+  .reference-dialog .ui-sheet-surface {
+    overflow-y: auto;
+  }
+
+  .reference-dialog .reference-results {
+    flex-shrink: 0;
+    max-height: 40dvh;
+  }
 }

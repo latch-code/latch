@@ -38,7 +38,7 @@ function external(tasks: TaskSummary[] = [], approvals: Approval[] = [], extra: 
     start: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
     listTasks: vi.fn(async () => structuredClone(tasks)),
-    detail: vi.fn(async (sessionId: string) => {
+    detail: vi.fn<Bridge['detail']>(async (sessionId: string) => {
       const found = tasks.find(task => task.id === sessionId)
       if (!found) throw new AppError(404, 'task-not-found', 'missing')
       return {
@@ -468,6 +468,55 @@ describe('harness hub routing', () => {
     expect(outside.bridge.prompt).toHaveBeenLastCalledWith('ext-1', 'switch', 'request-2', { model: { providerId: 'p', model: 'm' } })
     await expect(value.detail('nowhere')).rejects.toMatchObject({ status: 404, code: 'task-not-found' })
     await expect(value.createTask({ ...input, harnessId: 'missing' })).rejects.toMatchObject({ status: 409, code: 'harness-unavailable' })
+  })
+
+  it('reads a routed summary without enumerating sessions or loading messages, retaining the list projection', async () => {
+    const at = new Date().toISOString()
+    const row = {
+      ...summary('chosen', 'running'),
+      live: { runId: 'run', activity: 'command' as const, commandName: 'working', since: at, lastEventAt: at },
+    }
+    const taskSummary = vi.fn(async (id: string) => (id === row.id ? structuredClone(row) : undefined))
+    const source = external([row], [], { taskSummary })
+    const { hub: value } = await hub()
+    await value.attach(driver('ext'), mount(source.bridge))
+    await value.listTasks()
+    source.bridge.listTasks.mockClear()
+
+    expect((await value.listedTask(row.id))?.live).not.toHaveProperty('commandName')
+    expect((await value.detailSummary(row.id)).live?.commandName).toBe('working')
+    expect((await value.runSummary('ext', row.id))?.id).toBe(row.id)
+    expect(await value.updateMeta(row.id, { pinned: true })).toMatchObject({ id: row.id, pinned: true })
+    expect(source.bridge.listTasks).not.toHaveBeenCalled()
+    expect(source.bridge.detail).not.toHaveBeenCalled()
+    taskSummary.mockResolvedValue({ ...row, id: 'another' })
+    await expect(value.summary(row.id)).rejects.toMatchObject({ status: 404 })
+    expect(await value.runSummary('ext', row.id)).toBeUndefined()
+    expect((await value.listedTask(row.id))?.id).toBe(row.id)
+  })
+
+  it('continues to read detail-only summary fields from a driver without the optional lookup', async () => {
+    const row = summary('chosen')
+    const source = external([row])
+    source.bridge.detail.mockResolvedValue({
+      summary: { ...row, title: 'Detailed title' },
+      messages: [
+        { id: 'u', role: 'user', text: 'earlier', reasoning: 'private detail' },
+        { id: 't', role: 'tool', text: 'large tool output' },
+      ],
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+    })
+    const { hub: value } = await hub()
+    await value.attach(driver('ext'), mount(source.bridge))
+    expect((await value.listedTask(row.id))?.title).toBe(row.title)
+    expect((await value.detailSummary(row.id)).title).toBe('Detailed title')
+    const projected = await value.conversationText(row.id, 'all')
+    expect(projected.summary.title).toBe('Detailed title')
+    expect(projected.messages).toHaveLength(1)
+    expect(projected.messages[0]).toMatchObject({ id: 'u', text: 'earlier' })
+    expect(projected.messages[0]).not.toHaveProperty('reasoning')
   })
 
   it('discovers routes for sessions it has not seen, such as after a restart', async () => {

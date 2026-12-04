@@ -22,6 +22,91 @@ import type {
   ServiceModelOptions,
 } from '@latch-code/protocol/types'
 
+/** Minimal transcript projection for an explicit conversation reference. Positions are hints; IDs are authoritative. */
+export type ConversationSelection = 'all' | 'recent' | 'prompt' | readonly { id: string; index?: number }[]
+export type ConversationText = Pick<Message, 'id' | 'role' | 'text' | 'state' | 'turnId' | 'steered' | 'tool' | 'toolName'> & {
+  index: number
+}
+
+export function settledConversationText(message: Message): boolean {
+  return (
+    (message.role === 'user' || message.role === 'assistant')
+    && !!message.text
+    && message.state !== 'running'
+    && message.state !== 'queued'
+    && message.state !== 'awaiting-approval'
+  )
+}
+
+function finishedTool(message: Message): boolean {
+  return message.role === 'tool' && (message.state === 'completed' || message.state === 'failed' || message.state === 'cancelled')
+}
+
+/** Applied to the output text after the Host has projected it for both the source and destination. */
+export function settledReferenceText(message: Message, includeToolOutputs: boolean): boolean {
+  return settledConversationText(message) || (includeToolOutputs && finishedTool(message) && !!message.text)
+}
+
+/** A tool candidate carries the fields the Host needs to apply its file and simulator protections. */
+export function selectConversationText(
+  messages: readonly Message[],
+  selection: ConversationSelection,
+  includeToolOutputs = false,
+): ConversationText[] {
+  const rows: ConversationText[] = []
+  const take = (index: number) => {
+    const { id, role, text, state, turnId, steered, toolName, tool } = messages[index]
+    if (role === 'tool') {
+      if (!includeToolOutputs || !finishedTool(messages[index]) || !tool?.output || tool.kind === 'think') return
+      const { kind, title, input, output, outputWithoutFiles, locations, diffs } = tool
+      rows.push({
+        index,
+        id,
+        role,
+        state,
+        text: output,
+        toolName,
+        tool: {
+          kind,
+          title,
+          input,
+          output,
+          outputWithoutFiles,
+          ...(locations ? { locations: [...locations] } : {}),
+          ...(diffs ? { diffs: diffs.map(diff => ({ ...diff })) } : {}),
+        },
+      })
+    } else if (selection === 'prompt' || settledConversationText(messages[index])) {
+      rows.push({ index, id, role, text, state, turnId, steered })
+    }
+  }
+  if (selection === 'prompt') {
+    const index = messages.findLastIndex(message => message.role === 'user' && !message.steered)
+    if (index >= 0) take(index)
+  } else if (selection === 'recent') {
+    for (let index = messages.length - 1; index >= 0 && rows.length < 128; index--)
+      if (settledConversationText(messages[index])) take(index)
+    return rows.toReversed()
+  } else if (selection === 'all') {
+    for (let index = 0; index < messages.length; index++) take(index)
+  } else {
+    let byId: Map<string, number> | undefined
+    for (const hint of selection) {
+      let index = hint.index
+      if (index === undefined || messages[index]?.id !== hint.id) {
+        if (!byId) {
+          const wanted = new Set(selection.map(row => row.id))
+          byId = new Map()
+          for (const [at, message] of messages.entries()) if (wanted.has(message.id)) byId.set(message.id, at)
+        }
+        index = byId.get(hint.id)
+      }
+      if (index !== undefined) take(index)
+    }
+  }
+  return rows
+}
+
 /** One folder of a project: its ID inside the project (stable across reorders) and its absolute path. */
 export interface ProjectFolder {
   id: string
@@ -379,6 +464,17 @@ export interface Bridge {
   start(): Promise<void>
   close(): Promise<void>
   listTasks(): Promise<DriverTaskSummary[]>
+  /** One current, detached summary, including its live state. Undefined when this driver has no such session. */
+  taskSummary?(sessionId: string): Promise<DriverTaskSummary | undefined>
+  /** One authoritative reading of the summary and selected top-level rows. Opted-in tool rows carry
+   * the classification fields needed for Host-side projection; only their projected outputs may enter a reference. */
+  conversationText?(
+    sessionId: string,
+    selection: ConversationSelection,
+    includeToolOutputs?: boolean,
+  ): Promise<{ summary: DriverTaskSummary; messages: ConversationText[] }>
+  /** One detached row by its zero-based chronological index, read together with its current total and summary. */
+  taskMessage?(sessionId: string, index: number | 'latest'): Promise<{ summary: DriverTaskSummary; count: number; message?: Message }>
   detail(sessionId: string): Promise<DriverTaskDetail>
   createTask(input: CreateTaskInput): Promise<{ sessionId: string }>
   prompt(sessionId: string, prompt: string, requestId: string, options?: PromptOptions): Promise<void>

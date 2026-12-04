@@ -4,6 +4,7 @@ import {
   argumentView,
   basename,
   currencyAmount,
+  conversationDate,
   dayClockTime,
   formatDuration,
   formatElapsed,
@@ -42,6 +43,11 @@ describe('client formatting', () => {
     expect(relativeTime(new Date(2026, 8, 3).toISOString(), now)).toBe('09/03')
     expect(relativeTime(new Date(2025, 0, 2).toISOString(), now)).toBe('2025/01/02')
     expect(relativeTime('not a date', now)).toBe('')
+    expect(conversationDate(new Date(2026, 9, 23, 9, 5).toISOString(), now)).toBe('09:05')
+    expect(conversationDate(new Date(2026, 9, 22, 23).toISOString(), now)).toBe('昨天')
+    expect(conversationDate(new Date(2026, 9, 3, 8).toISOString(), now)).toBe('10月3日')
+    expect(conversationDate(new Date(2025, 0, 2).toISOString(), now)).toContain('2025')
+    expect(conversationDate('not a date', now)).toBe('')
   })
 
   it('abbreviates token counts and elapsed time', () => {

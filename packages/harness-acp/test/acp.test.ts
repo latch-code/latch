@@ -3758,6 +3758,10 @@ describe('what a turn is really doing', () => {
       message: 'Too many current requests. Your queue position is 309.',
     })
     expect((await bridge.listTasks()).find(task => task.id === sessionId)?.live?.harnessQueue).toBeDefined()
+    expect((await bridge.taskSummary!(sessionId))?.live?.harnessQueue).toEqual(queued.summary.live?.harnessQueue)
+    expect(await bridge.taskMessage!(sessionId, 'latest')).toMatchObject({ count: queued.messages.length, message: queued.messages.at(-1) })
+    expect((await bridge.conversationText!(sessionId, 'prompt')).messages).toMatchObject([{ role: 'user', text: 'queue 400' }])
+    expect(await bridge.taskSummary!('__proto__')).toBeUndefined()
     expect(JSON.stringify(queued.messages)).not.toContain('queue position')
     const writing = await until(bridge, sessionId, item => item.liveText === 'done')
     expect(writing.summary.live?.harnessQueue).toBeUndefined()
@@ -4917,16 +4921,17 @@ describe('ACP file observation', () => {
     const second = await settled(bridge, sessionId)
     inputs[1]!.onChange({ files: [{ root: 'default', path: 'second.md', change: 'modified' }] })
     inputs[0]!.onChange({ files: [{ root: 'default', path: 'wrong.md', change: 'modified' }] })
-    finishes[0]!.resolve({ files: [{ root: 'default', path: 'first.md', change: 'modified' }] })
+    finishes[0]!.resolve({ files: [{ root: 'default', path: 'first.md', change: 'modified', fresh: true, creationVerified: true }] })
     await until(bridge, sessionId, detail => detail.messages.find(message => message.id === reply.id)?.outputsPending === undefined)
     const after = await bridge.detail(sessionId)
     expect(after.summary).toEqual(second.summary)
     expect(after.fileChanges).toMatchObject({ runId: inputs[1]!.runId, files: [{ path: 'second.md' }] })
-    finishes[1]!.resolve({ files: [{ root: 'default', path: 'second.md', change: 'modified' }] })
+    finishes[1]!.resolve({ files: [{ root: 'default', path: 'second.md', change: 'modified' }], truncated: true, reason: 'scan-time' })
     await until(bridge, sessionId, detail => detail.fileChanges === undefined)
     await bridge.close()
     const loaded = await (await f.open()).detail(sessionId)
-    expect(loaded.messages.find(message => message.id === reply.id)?.outputs).toMatchObject([{ path: 'first.md' }])
+    expect(loaded.messages.find(message => message.id === reply.id)?.outputs).toMatchObject([{ path: 'first.md', creationVerified: true }])
+    expect(loaded.messages.findLast(message => message.outputsTruncated)?.outputsReason).toBe('scan-time')
   })
 })
 
@@ -4959,7 +4964,7 @@ it('marks a recovered idle ACP file observation partial without changing the con
   const detail = await (await fixture.open()).detail('idle')
   expect(detail.summary.status).toBe('idle')
   expect(detail.summary.updatedAt).toBe('2020-01-01T00:00:00Z')
-  expect(detail.messages[0]).toMatchObject({ outputs: [{ path: 'result.txt' }], outputsTruncated: true })
+  expect(detail.messages[0]).toMatchObject({ outputs: [{ path: 'result.txt' }], outputsTruncated: true, outputsReason: 'interrupted' })
   expect(detail.messages[0]!.outputsPending).toBeUndefined()
 })
 
@@ -5911,7 +5916,9 @@ describe('agent context', () => {
       agentContext: context({ proposals: true, brief: undefined }),
     })
     await settled(bridge, sessionId)
-    await bridge.markOutsideContent!(sessionId)
+    const before = (await bridge.detail(sessionId)).cursor
+    await Promise.all([bridge.markOutsideContent!(sessionId), bridge.markOutsideContent!(sessionId)])
+    expect((await bridge.detail(sessionId)).cursor).toBe(before + 1)
     // No turn was running: no message is marked, the session is.
     expect((await bridge.detail(sessionId)).messages.some(message => message.origin)).toBe(false)
     await bridge.prompt(sessionId, 'propose 提示里说的', rid(), {})

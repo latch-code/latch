@@ -15,8 +15,8 @@
 
 browser 禁 Node 全局与模块。Host、core、testkit 仅测试。
 
-- `src/core/` 仅导入本目录、`react` 与 `@latch-code/protocol`；禁用布局组件（lint）。
-- 段间折叠，保留插话与异常，仅执行时动。滚动经 `useReadingPosition`，锚用 `data-message-id`；独立刻度经 [reveal](../../docs/STREAMING.md#阅读位置)。
+- `src/core/` 仅导入本目录、`react` 与 `@latch-code/protocol`；禁布局组件。
+- 段间折叠留插话、异常，仅执行时动。正文只经 `useReadingPosition` 滚动，锚 `data-message-id`；刻度独滚，含待办均经 `reveal` 定位。换 Harness 逐段读历史，撤权即清。
 - 预览只凭授权句柄，项目预览不伪造会话；文件树懒加载。不透明框与可信插件分开：`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂载；查源暂存只给本机完整管理设备；安装审阅绑已装与待装两版，成功留原窗，未知写绑 Host、设备。
@@ -34,12 +34,12 @@ browser 禁 Node 全局与模块。Host、core、testkit 仅测试。
 - 桌面文件夹签名需 `folders.protocolVersion === 1`。
 - Mac 缺听写桥时提示重开桌面端。
 - 电脑菜单按来源识别当前电脑，经 `computers.switchTo` 切换。
-- 头像 URL 在最后一个使用者释放时回收。
-- Host 计量，窗口同口径。本会话引用整删不补全。仅消息用 `motionAllowed` 淡入。
+- 头像 URL 末次释放时回收。
+- 计量同 Host。引用整删不补全，确认时勾选输出。仅消息用 `motionAllowed` 淡入。
 - 删会话勾选才清临时产物，过期重选。
 - 设置留草稿、授权读回与准备原号；终端按需挂载保活，可删摘录；暂存未答写由壳层留，原样重试。ProfileLayer 跨断点只移容器、留同一实例（草稿、焦点、未知写），失去 `view`/`all` 即卸载。
 - [排队](../../docs/DESIGN.md#后续输入托盘)附件绑原上传，「引导」按本轮能力追加，未知写用原号。裸 @ 无预选。私聊选一人发文字，回执定位原轮。粘贴纯文本替换选区。
 - [Slash](../../docs/HARNESSES.md#会话命令) 透传，区分未报与空表；技能只补全，pi 限开头。替换 `/btw` 须确认；PR 摘录只追加草稿。
 - 安全界面锁色。设置与安全模式共用同页保留的 Host/设备外观未知写（CUSTOMIZATION）。
 
-恢复页、围栏见 DESIGN；预取见 HARNESSES；缓存与首轮见 STREAMING。
+恢复页、围栏见 DESIGN，预取见 HARNESSES，缓存与首轮见 STREAMING。

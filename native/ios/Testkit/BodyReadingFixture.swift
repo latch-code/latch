@@ -1,6 +1,26 @@
 import Foundation
 import LatchNativeCore
 
+@MainActor func bodyTranscriptFixture(_ workspace: NativeWorkspace, id: String) async throws -> [String: Any] {
+    let reading = try await workspace.beginBody(id)
+    var last: NativeTranscriptPage?
+    let result = try await workspace.readBodyResult(for: reading)
+    guard case let .transcript(update) = result else { throw NativeFailure.invalidRecord }
+    _ = update.apply { last = $0; return true }
+    guard let last, last.parts > 1 else { throw NativeFailure.invalidRecord }
+    let earliest = try await workspace.readTranscript(for: reading, index: 0, details: false, part: 0, version: nil)
+    var first = "", tail = "", state = ""
+    _ = earliest.apply { first = $0.text; return true }
+    let final = try await workspace.readTranscript(for: reading, index: last.index, details: false, part: last.parts - 1, version: last.version)
+    _ = final.apply { tail = String($0.text.suffix(6)); return true }
+    let meta = try await workspace.readTranscript(for: reading, index: -1, details: false, part: 0, version: nil)
+    _ = meta.apply { state = $0.text; return true }
+    let cached = try await workspace.cachedDetail(id)
+    await workspace.endBody(reading)
+    let stale = final.apply { _ in true }
+    return ["first": first, "tail": tail, "parts": last.parts, "state": state.contains("\"summary\""), "cached": cached != nil, "stale": stale]
+}
+
 @MainActor func bodyConnectionFixture(_ workspace: NativeWorkspace, keys: FixtureKeys, id: String,
     reopen: @escaping @Sendable () async throws -> NativeHTTPConnection) async throws -> [String: Any] {
     let reading = try await workspace.beginBody(id), first = try await workspace.readBody(for: reading)
