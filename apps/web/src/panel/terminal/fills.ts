@@ -19,26 +19,13 @@ export const DETACHED = ''
 /** How long a request waits for a terminal to take it and for its shell to reach the prompt. */
 const FILL_DEADLINE_MS = 15_000
 
-/** Where a command went: the terminal (by its list's path) and the prompt it was typed at. */
-export interface FillAt {
-  /** `terminalPath` of the surface's target, where the Host lists this terminal. */
-  path: string
-  terminalId: string
-  prompt: number
-}
-
 export interface FillAsk {
   id: number
   /** The session whose terminal takes it, or `DETACHED`. */
   place: string
   command: string
-  /**
-   * Run, not only typed in: a new terminal titled `title` opens for it and Enter follows the paste. Only `run` sets
-   * this, for a Harness's update command a person pressed 「更新」 for.
-   */
-  run?: { title: string }
-  /** Over: typed in (and where), or failed with the reason. Only the first call counts. */
-  settle(error?: string, at?: FillAt): void
+  /** Over: typed in, or failed with the reason. Only the first call counts. */
+  settle(error?: string): void
   readonly settled: boolean
   /** Runs once if the request fails, the deadline included. */
   onFail(listener: () => void): void
@@ -67,18 +54,6 @@ export class TerminalFills {
 
   /** Resolves once the command is at the prompt; rejects with the few words the block shows. */
   request(place: string, command: string): Promise<void> {
-    return this.ask(place, command).then(() => undefined)
-  }
-
-  /**
-   * 检查更新's 「更新」: the Harness update command the Host derived, run in a new terminal titled `title`. Resolves once
-   * it was sent with Enter, with where; the person stops it in that terminal.
-   */
-  run(place: string, command: string, title: string): Promise<FillAt | undefined> {
-    return this.ask(place, command, { title })
-  }
-
-  private ask(place: string, command: string, run?: { title: string }): Promise<FillAt | undefined> {
     this.asked?.settle(COPY.replaced)
     return new Promise((resolve, reject) => {
       let settled = false
@@ -87,14 +62,13 @@ export class TerminalFills {
         id: this.next++,
         place,
         command,
-        ...(run ? { run } : {}),
         get settled() {
           return settled
         },
         onFail: listener => {
           failed.push(listener)
         },
-        settle: (error, at) => {
+        settle: error => {
           if (settled) return
           settled = true
           clearTimeout(timer)
@@ -102,7 +76,7 @@ export class TerminalFills {
             this.asked = undefined
             this.changed()
           }
-          if (error === undefined) return resolve(at)
+          if (error === undefined) return resolve()
           for (const listener of failed) listener()
           reject(new MessageError(error))
         },

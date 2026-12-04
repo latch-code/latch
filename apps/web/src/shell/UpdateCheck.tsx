@@ -1,5 +1,18 @@
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, CopyButton, Hint, Icon, IconButton, Popover, RefreshGlyph, Spinner, useLayerClose, useLayerOpen } from '@latch-code/ui'
+import type { AppSnapshot } from '@latch-code/protocol'
+import {
+  Button,
+  CopyButton,
+  Hint,
+  Icon,
+  IconButton,
+  Popover,
+  RefreshGlyph,
+  Spinner,
+  TerminalGlyph,
+  useLayerClose,
+  useLayerOpen,
+} from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import {
   PAGE_BUILD,
@@ -16,9 +29,10 @@ import { useShellUpdates } from '../core/shellUpdates.ts'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { fillRefusal } from '../panel/terminal/fill.ts'
 import { DetachedPlace } from '../panel/terminal/fills.ts'
-import { useCommandRuns, type CommandRuns } from '../panel/terminal/runs.ts'
+import { commandRuns, useCommandRuns, type CommandRuns, type RunPlace } from '../panel/terminal/runs.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { ShellState } from './useShellLayout.tsx'
+import { detachedWorkspace } from './detached.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -50,6 +64,8 @@ const COPY = defineCopy(
     running: '正在更新',
     runAll: '全部更新',
     notRun: '没有开始更新',
+    notUpdated: '未能更新',
+    viewOutput: '查看输出',
   },
   {
     check: 'Check for updates',
@@ -79,6 +95,8 @@ const COPY = defineCopy(
     running: 'Updating',
     runAll: 'Update all',
     notRun: 'Didn’t start the update',
+    notUpdated: 'Didn’t update',
+    viewOutput: 'View output',
   },
 )
 
@@ -126,11 +144,21 @@ async function recheck(options?: {
   set({ served, checking: false, harnessChecking: false })
 }
 
-/** After an update ran: read the Harnesses again even while another check is out, so this one is never dropped. */
-async function recheckAfterRun(refresh: () => Promise<unknown>) {
+/**
+ * After an update ran: read the Harnesses again even while another check is out, so this one is never dropped. Resolves
+ * with the keys the Host still lists as needing an update, from its own answer rather than the page's next render.
+ */
+async function recheckAfterRun(refresh: () => Promise<unknown>, keys: readonly string[]): Promise<readonly string[]> {
   set({ harnessChecking: true })
-  await checkHarnesses(true, refresh).catch(() => {})
-  set({ harnessChecking: false })
+  try {
+    await api('agents')
+    const snapshot = await api<AppSnapshot>('snapshot')
+    const left = new Set(harnessUpdateItems(snapshot.catalog?.harnesses).map(item => item.id))
+    await refresh()
+    return keys.filter(key => left.has(key))
+  } finally {
+    set({ harnessChecking: false })
+  }
 }
 
 async function recheckHarnessesOnce(refresh: () => Promise<unknown>) {
@@ -160,6 +188,7 @@ function UpdateCheck({
   harnesses,
   editableHarnesses = false,
   refresh,
+  runPlace,
   restart,
   openAbout,
   openHarnesses,
@@ -174,6 +203,8 @@ function UpdateCheck({
   /** At least one saved, enabled external Harness can be checked by this admin device. */
   editableHarnesses?: boolean | undefined
   refresh?: (() => Promise<unknown>) | undefined
+  /** The project whose terminals run 「更新」. */
+  runPlace?: RunPlace | undefined
   /** Only the Latch app on that Mac restarts its Host. */
   restart?: (() => void) | undefined
   /** Settings › 关于, where the desktop app's own update moves on. */
@@ -237,6 +268,7 @@ function UpdateCheck({
         computer={computer}
         harnesses={harnesses}
         refresh={refresh}
+        runPlace={runPlace}
         restart={restart}
         openAbout={openAbout}
         openHarnesses={openHarnesses}
@@ -259,23 +291,23 @@ function updateLine(items: readonly RunnableItem[]): string {
 }
 
 /**
- * Runs the update commands in one new Latch terminal, one after another (`;`, so a failed one does not keep the rest
- * from running; Ctrl-C there stops the line), then reads the Harnesses again so a row that updated goes.
+ * Runs the update commands in one new Latch terminal of the default project, out of view, one after another (`;`, so a
+ * failed one does not keep the rest from running), then reads the Harnesses again: a row that updated goes, one that
+ * did not says so and keeps the output.
  */
 function runUpdates(
   runs: CommandRuns,
-  place: string,
+  place: RunPlace,
   items: readonly RunnableItem[],
   refresh: (() => Promise<unknown>) | undefined,
 ): Promise<void> {
+  const keys = items.map(item => item.id)
   return runs.run({
     place,
     command: updateLine(items),
     title: items.map(item => item.name).join(', '),
-    keys: items.map(item => item.id),
-    onFinished: () => {
-      if (refresh) void recheckAfterRun(refresh)
-    },
+    keys,
+    onFinished: async () => (refresh ? recheckAfterRun(refresh, keys) : keys),
   })
 }
 
@@ -327,6 +359,17 @@ function RunButton({
   )
 }
 
+/** A row's 「更新」: busy from the press until the Harnesses were read again, then its output if it did not update. */
+interface RowRun {
+  command: string
+  busy: boolean
+  failed: boolean
+  /** A terminal holds the run: 「查看输出」 shows it. */
+  viewable: boolean
+  view: () => void
+  start: () => Promise<void>
+}
+
 function HarnessUpdateRow({
   item,
   openAgent,
@@ -335,10 +378,16 @@ function HarnessUpdateRow({
   item: HarnessUpdateItem
   openAgent?: ((id: string) => void) | undefined
   /** Present where this device may run the row's command in a Latch terminal. */
-  run?: { command: string; busy: boolean; start: () => Promise<void> } | undefined
+  run?: RowRun | undefined
 }) {
   const close = useLayerClose()
-  const flag = item.kind === 'outdated' ? COPY.needsUpgrade : item.kind === 'moved' ? COPY.needsConfirm : undefined
+  const flag = run?.failed
+    ? COPY.notUpdated
+    : item.kind === 'outdated'
+      ? COPY.needsUpgrade
+      : item.kind === 'moved'
+        ? COPY.needsConfirm
+        : undefined
   const meta = item.kind === 'outdated' ? item.need : item.kind === 'moved' ? COPY.programMoved : `${item.current} → ${item.latest}`
   const text = (
     <>
@@ -346,7 +395,11 @@ function HarnessUpdateRow({
         <span className="update-check-title">
           <VisibleText text={item.name} />
         </span>
-        {flag && <span className="update-check-flag">{flag}</span>}
+        {flag && (
+          <span className="update-check-flag" data-failed={run?.failed ? 'true' : undefined}>
+            {flag}
+          </span>
+        )}
       </span>
       <span className="update-check-meta">{meta}</span>
     </>
@@ -374,6 +427,17 @@ function HarnessUpdateRow({
           <span className="update-check-copy" data-quiet={run ? 'true' : undefined}>
             <CopyButton text={item.command} label={COPY.copyUpdate} size="xs" />
           </span>
+          {run?.viewable && (
+            <IconButton
+              size="xs"
+              icon={TerminalGlyph}
+              label={COPY.viewOutput}
+              onClick={() => {
+                close()
+                run.view()
+              }}
+            />
+          )}
           {run && <RunButton label={COPY.run} name={COPY.runOne(item.name)} command={run.command} busy={run.busy} start={run.start} />}
         </span>
       ) : openAgent ? (
@@ -396,6 +460,7 @@ export function UpdateCheckBody({
   computer,
   harnesses = [],
   refresh,
+  runPlace,
   restart,
   openAbout,
   openHarnesses,
@@ -406,6 +471,8 @@ export function UpdateCheckBody({
   harnesses?: readonly HarnessUpdateItem[] | undefined
   /** Reads the Host's catalog again, after an update ran. */
   refresh?: (() => Promise<unknown>) | undefined
+  /** The project whose terminals run 「更新」, out of view. */
+  runPlace?: RunPlace | undefined
   restart?: (() => void) | undefined
   openAbout?: (() => void) | undefined
   openHarnesses?: (() => void) | undefined
@@ -413,13 +480,20 @@ export function UpdateCheckBody({
 }) {
   const close = useLayerClose()
   // Only where this Mac's desktop has Latch's terminals (the devices the Host lets use them); elsewhere only copy.
-  const place = useContext(DetachedPlace)
+  const place = useContext(DetachedPlace) === undefined ? undefined : runPlace
   const runs = useCommandRuns()
   const ready = place === undefined ? [] : harnesses.filter(runnable)
   const all = ready.length >= 2 && fillRefusal(updateLine(ready)) === undefined ? ready : undefined
-  const runOf = (item: HarnessUpdateItem) =>
+  const runOf = (item: HarnessUpdateItem): RowRun | undefined =>
     place !== undefined && runnable(item)
-      ? { command: item.command, busy: runs.running(item.id), start: () => runUpdates(runs, place, [item], refresh) }
+      ? {
+          command: item.command,
+          busy: runs.running(item.id),
+          failed: runs.failed(item.id),
+          viewable: runs.viewable(item.id),
+          view: () => runs.reveal(item.id),
+          start: () => runUpdates(runs, place, [item], refresh),
+        }
       : undefined
   const layerOpen = useLayerOpen()
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -558,6 +632,12 @@ export function ShellUpdateCheck({ shell }: { shell: ShellState }) {
   const catalogHarnesses = shell.snapshot.catalog?.harnesses
   const harnesses = harnessUpdateItems(catalogHarnesses, canManageHarnesses)
   const editableHarnesses = Boolean(canManageHarnesses && catalogHarnesses?.some(item => item.editable))
+  const catalog = shell.snapshot.catalog
+  const listed = canManageHarnesses && catalogHarnesses ? harnesses.map(item => item.id).join('\n') : undefined
+  // A failed run whose Harness a later check no longer lists did update after all: its kept terminal goes.
+  useEffect(() => {
+    if (listed !== undefined) commandRuns.settle(listed ? listed.split('\n') : [])
+  }, [listed])
   return (
     <UpdateCheck
       hostId={shell.snapshot.instanceId}
@@ -566,6 +646,7 @@ export function ShellUpdateCheck({ shell }: { shell: ShellState }) {
       harnesses={harnesses}
       editableHarnesses={editableHarnesses}
       refresh={shell.refresh}
+      runPlace={catalog ? detachedWorkspace(catalog) : undefined}
       restart={shell.shellHost ? () => restartLatch(shell) : undefined}
       openAbout={() => shell.openSettings('about')}
       openHarnesses={canManageHarnesses ? () => shell.openSettings('engines') : undefined}

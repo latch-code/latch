@@ -648,6 +648,33 @@
 .session-item:is(:hover, :has(:focus-visible), :has([aria-expanded='true'])) .session-status {
   opacity: 0;
 }
+/*
+ * Rows and shelf heads that slide under a still pointer while the list scrolls stay as they were (`useScrollHover`):
+ * hover comes back with the pointer's own next move. Focus and open menus still show their actions.
+ */
+@media (hover: hover) and (pointer: fine) {
+  .session-list[data-scrolling] .session-item:not(.is-selected, :has([aria-expanded='true'])):hover {
+    --row-tint: transparent;
+    background: transparent;
+  }
+  .session-list[data-scrolling] .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) .session-actions {
+    opacity: 0;
+  }
+  .session-list[data-scrolling]
+    .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true']))
+    :is(.session-status, .session-handoff) {
+    opacity: 1;
+  }
+  .session-list[data-scrolling] .shelf-head:hover:not(:focus-within, [data-folded]) .shelf-chevron {
+    opacity: 0;
+  }
+  .session-list[data-scrolling] .shelf-head:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) .shelf-actions {
+    opacity: 0;
+  }
+  .session-list[data-scrolling] .shelf-head:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) :is(.shelf-mark, .shelf-count) {
+    opacity: 1;
+  }
+}
 @media (hover: hover) and (pointer: fine) {
   @container session-row (max-width: 215.98px) {
     .session-item-pin ~ .session-item-archive ~ .session-item-more:not([aria-expanded='true']) {
@@ -942,6 +969,9 @@ button.update-check-item-main:focus-visible {
   color: var(--amber);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+}
+.update-check-flag[data-failed] {
+  color: var(--red);
 }
 .update-check-item .update-check-meta {
   overflow: hidden;

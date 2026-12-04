@@ -51,6 +51,7 @@ import {
   PinGlyph,
   PlusGlyph,
   UnpinGlyph,
+  useScrollHover,
 } from '@latch-code/ui'
 import { originTitle } from '../plugin-pages/model.ts'
 import { connectionTrouble, NavFoot, NavTop, NewSessionRow, type SpacesProps } from '../shell/SpaceNav.tsx'
@@ -717,6 +718,7 @@ const CodeList = memo(function CodeList({
   projectTree: boolean
 }) {
   const list = useRef<HTMLElement>(null)
+  useScrollHover(list)
   // The session last opened from this list: the list is already where that row is.
   const picked = useRef<string | null>(null)
   const pick = useCallback(

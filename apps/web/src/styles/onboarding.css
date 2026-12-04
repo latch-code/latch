@@ -24,7 +24,10 @@
   line-height: var(--lh-title);
   font-weight: 600;
 }
+/* The page stays put: a long list scrolls inside its own card. */
 .onboarding-main {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: calc(760px + 2 * var(--sp-40));
   min-height: 0;
@@ -35,6 +38,7 @@
 }
 .onboarding-progress {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--sp-6);
   margin: var(--sp-40) 0 var(--sp-32);
@@ -79,9 +83,19 @@
 }
 .onboarding-step {
   display: flex;
+  flex: 0 1 auto;
   flex-direction: column;
   gap: var(--sp-24);
+  min-height: 0;
   animation: ui-fade-in var(--m-enter) var(--e-enter);
+}
+.onboarding-step > * {
+  flex: none;
+}
+.onboarding-step > .onboarding-group,
+.onboarding-step > .onboarding-panel {
+  flex: 0 1 auto;
+  min-height: 0;
 }
 .onboarding-title {
   margin: 0;
@@ -93,6 +107,22 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-10);
+}
+.onboarding-group > * {
+  flex: none;
+}
+/* A folded list shrinks with its group too: its body is a column the list can scroll in. */
+.onboarding-group > .ui-collapse,
+.onboarding-group > .onboarding-list {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+.onboarding-group .ui-collapse-inner {
+  display: flex;
+  flex-direction: column;
+}
+.onboarding-group .ui-collapse-inner > .onboarding-list {
+  min-height: 0;
 }
 .onboarding-group-head {
   display: flex;
@@ -118,7 +148,9 @@
   border-radius: var(--r-12);
   background: var(--card);
   box-shadow: inset 0 0 0 1px var(--line);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .onboarding-row {
   display: flex;
@@ -229,7 +261,9 @@ button.onboarding-row:focus-visible {
   border-radius: var(--r-12);
   background: var(--card);
   box-shadow: inset 0 0 0 1px var(--line);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .onboarding-appearance {
   display: flex;

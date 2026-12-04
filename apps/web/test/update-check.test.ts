@@ -4,7 +4,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HarnessInfo } from '@latch-code/protocol'
+import type { HarnessInfo, TerminalSummary } from '@latch-code/protocol'
 import {
   buildStatus,
   buildStatusWords,
@@ -15,6 +15,7 @@ import {
 } from '../src/core/build.ts'
 import { UpdateCheckBody } from '../src/shell/UpdateCheck.tsx'
 import { DETACHED, DetachedPlace } from '../src/panel/terminal/fills.ts'
+import { commandRuns } from '../src/panel/terminal/runs.ts'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -40,7 +41,12 @@ const body = (
     createElement(
       DetachedPlace.Provider,
       { value: place },
-      createElement(UpdateCheckBody, { status: value, computer: '这台 Mac', ...extra }),
+      createElement(UpdateCheckBody, {
+        status: value,
+        computer: '这台 Mac',
+        ...(place === undefined ? {} : { runPlace: { workspaceId: 'default' } }),
+        ...extra,
+      }),
     ),
   )
 
@@ -221,6 +227,57 @@ describe('检查更新', () => {
     const one = body(status({}), { harnesses: harnessUpdateItems([list[0]!], true) }, DETACHED)
     expect(one).toContain('更新 Codex')
     expect(one).not.toContain('全部更新')
+  })
+
+  it('runs 「更新」 out of view and, when the Harness still needs it, says so beside 「查看输出」', async () => {
+    const terminal = (prompt: number): TerminalSummary => ({
+      id: 't1',
+      workspaceId: 'default',
+      shell: 'zsh',
+      folder: 'default',
+      cols: 80,
+      rows: 24,
+      status: 'running',
+      busy: false,
+      prompt,
+      services: [],
+      sizeOwner: true,
+      createdAt: '2026-12-04T00:00:00.000Z',
+    })
+    let listed = [terminal(1)]
+    const asked: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method ?? 'GET'} ${url}`)
+      const body = url.endsWith('/terminals') && init?.method === 'POST' ? { terminal: listed[0] } : { terminals: listed }
+      return Response.json(body)
+    })
+    const items = harnessUpdateItems(
+      [harnessInfo('codex', 'Codex', { update: { current: '0.167.0', latest: '0.170.0', command: 'npm i -g @openai/codex@latest' } })],
+      true,
+    )
+    await commandRuns.run({
+      place: { workspaceId: 'default' },
+      command: 'npm i -g @openai/codex@latest',
+      title: 'Codex',
+      keys: ['codex'],
+      onFinished: async () => ['codex'],
+    })
+    // Nothing asks for the terminal dialog: the line went to a terminal the page opened itself.
+    expect(asked).toEqual(['POST /link/api/workspaces/default/terminals', 'POST /link/api/workspaces/default/terminals/t1/input'])
+    const running = body(status({}), { harnesses: items }, DETACHED)
+    expect(running).toContain('aria-label="查看输出"')
+    expect(running).not.toContain('未能更新')
+    listed = [terminal(2)]
+    await commandRuns.poll()
+    await vi.waitFor(() => expect(commandRuns.failed('codex')).toBe(true))
+    const failed = body(status({}), { harnesses: items }, DETACHED)
+    expect(failed).toMatch(/data-failed="true">未能更新</u)
+    expect(failed).toContain('aria-label="查看输出"')
+    expect(failed).toContain('aria-label="更新 Codex"')
+    // A later check that no longer lists it: the kept terminal goes.
+    commandRuns.settle([])
+    expect(commandRuns.failed('codex')).toBe(false)
+    expect(asked.at(-1)).toBe('POST /link/api/workspaces/default/terminals/t1/close')
   })
 
   it('never offers to run a command that could not be typed in as one plain line', () => {

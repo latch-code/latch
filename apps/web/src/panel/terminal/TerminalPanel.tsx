@@ -33,7 +33,7 @@ import { errorMessage, MessageError } from '../../core/api.ts'
 import { readStorage } from '../../core/storageKeys.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { isTerminalPaneKey, shortcutKeys, type TerminalPaneAction } from '../../workbenchShortcuts.ts'
-import { draftText, endedText, keyLeavesTerminal, serviceLabel, tabName as plainTabName, terminalPath, type TerminalTab } from './model.ts'
+import { draftText, endedText, keyLeavesTerminal, serviceLabel, tabName as plainTabName, type TerminalTab } from './model.ts'
 import { useCommandRuns } from './runs.ts'
 import {
   evenPanes,
@@ -313,7 +313,6 @@ export function TerminalPanel({
   const tabName = (tab: TerminalTab) => plainTabName(tab, runs.title(tab.id))
   const fill = useTerminalFill({
     place: fillPlace,
-    path: terminalPath(target),
     tabs,
     active,
     read,

@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { TERMINALS_PER_SESSION } from '@latch-code/protocol'
-import { atPrompt, fillTab, pasteData, runData } from './fill.ts'
+import { atPrompt, fillTab, pasteData } from './fill.ts'
 import { terminalFills, useFillAsk, type FillAsk } from './fills.ts'
 import type { TerminalTab } from './model.ts'
-import { commandRuns } from './runs.ts'
 import type { TerminalMatch } from './find.ts'
 import type { TerminalsRead } from './useTerminals.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
@@ -41,13 +40,10 @@ type Step = { ask: FillAsk; phase: 'choose' } | { ask: FillAsk; phase: 'opening'
 /**
  * Takes the commands asked for `place` and types each into a terminal of this surface: the active tab while its shell
  * waits at the prompt, else a new one once its shell gets there. The command goes in as one bracketed paste and is not
- * run; the screen takes focus, so Enter is the person's. A run ask (检查更新's 「更新」) always gets a new terminal,
- * titled for it, and Enter follows the paste.
+ * run; the screen takes focus, so Enter is the person's.
  */
 export function useTerminalFill(input: {
   place: string | undefined
-  /** `terminalPath` of the surface's target, where the Host lists its terminals. */
-  path: string
   tabs: readonly TerminalTab[]
   active: string | undefined
   read: TerminalsRead
@@ -59,7 +55,7 @@ export function useTerminalFill(input: {
   /** The surface comes into view for the request. */
   onReveal?: (() => void) | undefined
 }) {
-  const { place, path, tabs, active, read, unavailable, open, close, setActive } = input
+  const { place, tabs, active, read, unavailable, open, close, setActive } = input
   const latest = useRef(tabs)
   latest.current = tabs
   /** The prompt each terminal last took a command at: one command per prompt, so two never join on one line. */
@@ -94,13 +90,12 @@ export function useTerminalFill(input: {
       if (unavailable) return fail(unavailable)
       if (read.kind === 'failed') return fail(read.text)
       if (read.kind !== 'ready') return
-      const tab = fillTab(tabs, active, filled.current, current.run !== undefined)
+      const tab = fillTab(tabs, active, filled.current)
       if (tab) return setStep({ ask: current, phase: 'wait', terminalId: tab.id })
       if (tabs.length >= TERMINALS_PER_SESSION) return fail(COPY.terminalLimit(TERMINALS_PER_SESSION))
       setStep({ ask: current, phase: 'opening' })
       void open().then(id => {
         if (id === undefined) return fail(COPY.notOpened)
-        if (current.run) commandRuns.name(id, current.run.title)
         // A shell that never reaches a prompt with bracketed paste on gets nothing, and the terminal opened for it goes.
         current.onFail(() => {
           const opened = latest.current.find(item => item.id === id)
@@ -119,7 +114,7 @@ export function useTerminalFill(input: {
     const handle = handles.current.get(tab.id)
     const prompt = tab.summary.prompt
     if (!atPrompt(tab.summary, filled.current) || !handle || prompt === undefined) return
-    const data = current.run ? runData(current.command) : pasteData(current.command)
+    const data = pasteData(current.command)
     if (data === undefined) return fail(COPY.cannotFill)
     setStep(undefined)
     setActive(tab.id)
@@ -127,11 +122,11 @@ export function useTerminalFill(input: {
     handle.paste(data).then(
       () => {
         handle.focus()
-        current.settle(undefined, { path, terminalId: tab.id, prompt })
+        current.settle()
       },
       (cause: unknown) => current.settle(cause instanceof Error ? cause.message : COPY.unknown),
     )
-  }, [step, path, tabs, active, read, unavailable, open, close, setActive, handleCount])
+  }, [step, tabs, active, read, unavailable, open, close, setActive, handleCount])
 
   /** A screen's handle, or null once it is gone. */
   const screen = useCallback((id: string, handle: ScreenHandle | null) => {

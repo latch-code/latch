@@ -86,17 +86,12 @@ export function atPrompt(summary: TerminalSummary, filled?: ReadonlyMap<string, 
   )
 }
 
-/**
- * The active tab when its shell waits at a fresh prompt; otherwise a new terminal is opened for the command. A run
- * (`runData`) always gets a new one: a line someone half typed in an open terminal would otherwise run joined to it.
- */
+/** The active tab when its shell waits at a fresh prompt; otherwise a new terminal is opened for the command. */
 export function fillTab(
   tabs: readonly TerminalTab[],
   active: string | undefined,
   filled?: ReadonlyMap<string, number>,
-  run = false,
 ): TerminalTab | undefined {
-  if (run) return undefined
   const tab = tabs.find(item => item.id === active)
   return tab && atPrompt(tab.summary, filled) ? tab : undefined
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { page, userEvent } from 'vitest/browser'
@@ -16,6 +16,7 @@ import {
   Toast,
   Tooltip,
   keyGlyphs,
+  useScrollHover,
 } from '../src/index.ts'
 
 afterEach(() => {
@@ -58,6 +59,53 @@ describe('keyGlyphs and the tooltip words', () => {
     }
     await expect.poll(() => tooltip()?.matches(':popover-open')).toBe(true)
     expect(tooltip()?.textContent).toBe('侧边面板(⌘B)')
+  })
+
+  it('waits for the pointer itself to move when a trigger slides under it, and goes when its list scrolls', async () => {
+    function List() {
+      const ref = useRef<HTMLDivElement>(null)
+      useScrollHover(ref)
+      return (
+        <div ref={ref} data-testid="list" style={{ height: 120, overflowY: 'auto' }}>
+          {['一', '二', '三', '四'].map(name => (
+            <Tooltip key={name} content={`会话${name}`} describe={false}>
+              <button type="button" style={{ display: 'block', height: 60, width: 200 }}>
+                {name}
+              </button>
+            </Tooltip>
+          ))}
+        </div>
+      )
+    }
+    const screen = await render(<List />)
+    const list = screen.getByTestId('list').element() as HTMLElement
+    const tip = (name: string) =>
+      [...screen.container.querySelectorAll('[role="tooltip"]')].find(item => item.textContent === `会话${name}`)
+    const at = { x: 0, y: 0 }
+    const record = (event: PointerEvent) => Object.assign(at, { x: event.clientX, y: event.clientY })
+    window.addEventListener('pointermove', record)
+    await screen.getByRole('button', { name: '一' }).hover()
+    window.removeEventListener('pointermove', record)
+    await expect.poll(() => tip('一')?.matches(':popover-open')).toBe(true)
+
+    // The list scrolls: the open tooltip goes, and the row that arrives under the still pointer shows nothing.
+    list.scrollTop = 60
+    list.dispatchEvent(new Event('scroll'))
+    await expect.poll(() => tip('一')?.matches(':popover-open')).toBe(false)
+    expect(list.hasAttribute('data-scrolling')).toBe(true)
+    const second = screen.getByRole('button', { name: '二' }).element()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      second.dispatchEvent(new PointerEvent('pointerenter', { clientX: at.x, clientY: at.y, pointerType: 'mouse' }))
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(tip('二')?.matches(':popover-open')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+    // The pointer moves on the row: hover is back, for the list's rows and the tooltip after its wait.
+    await screen.getByRole('button', { name: '二' }).hover({ position: { x: 20, y: 20 } })
+    expect(list.hasAttribute('data-scrolling')).toBe(false)
+    await expect.poll(() => tip('二')?.matches(':popover-open')).toBe(true)
   })
 
   it('wraps an unbroken URL inside its own box without pushing a shortcut onto multiple lines', async () => {
