@@ -1,5 +1,5 @@
 import { createContext, useMemo, useSyncExternalStore } from 'react'
-import type { CustomizationDocument, CustomizationReceipt, CustomizationView } from '@latch-code/protocol'
+import type { CustomizationDocument, CustomizationReceipt, CustomizationState } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, MessageError, newRequestId } from './api.ts'
 import { customization, type CustomizationStatus } from './customBoot.ts'
 import { defineCopy } from './i18n.ts'
@@ -26,9 +26,7 @@ export function useCustomizationStatus(): CustomizationStatus {
 const server = () => SERVER
 const idle = () => () => {}
 
-export const readCustomization = (signal?: AbortSignal) => api<CustomizationView>('customization', signal ? { signal } : {})
-
-export type CustomizationChange = { kind: 'apply'; doc: CustomizationDocument } | { kind: 'restore'; revision: number } | { kind: 'reset' }
+export type CustomizationChange = { kind: 'apply'; doc: CustomizationDocument } | { kind: 'reset' }
 
 type CustomizationRequest = CustomizationChange & { requestId: string; baseRevision: number }
 export type CustomizationIdentity = { hostId: string; deviceId: string }
@@ -37,7 +35,11 @@ type Pending = {
   sending: boolean
   unknown?: { retryable: boolean; text: string }
 }
-type WriteResult = { kind: 'done' | 'unknown' | 'busy' } | { kind: 'conflict' | 'refused'; text: string }
+/** `done` carries the Host's state from its receipt, so the page need not wait for the next snapshot to show it. */
+type WriteResult =
+  | { kind: 'done'; state?: CustomizationState }
+  | { kind: 'unknown' | 'busy' }
+  | { kind: 'conflict' | 'refused'; text: string }
 
 const keyOf = ({ hostId, deviceId }: CustomizationIdentity) => JSON.stringify([hostId, deviceId])
 
@@ -46,6 +48,7 @@ async function sendCustomization(request: CustomizationRequest) {
   const path = kind === 'apply' ? 'customization' : `customization/${kind}`
   const receipt = await api<CustomizationReceipt>(path, { method: 'POST', body })
   if (receipt?.requestId !== request.requestId) throw new MessageError(() => COPY.missingReceipt)
+  return { revision: receipt.revision, doc: receipt.doc }
 }
 
 /** Both recovery entries share one original request for each Host and device. */
@@ -53,7 +56,7 @@ export class CustomizationWrites {
   private readonly pending = new Map<string, Pending>()
   private readonly listeners = new Set<() => void>()
 
-  constructor(private readonly sendRequest = sendCustomization) {}
+  constructor(private readonly sendRequest: (request: CustomizationRequest) => Promise<CustomizationState | void> = sendCustomization) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -94,9 +97,9 @@ export class CustomizationWrites {
   private async send(key: string, pending: Pending): Promise<WriteResult> {
     this.update(key, pending)
     try {
-      await this.sendRequest(pending.request)
+      const state = await this.sendRequest(pending.request)
       this.update(key)
-      return { kind: 'done' }
+      return state ? { kind: 'done', state } : { kind: 'done' }
     } catch (error) {
       const code = error instanceof ApiError ? error.code : undefined
       const definite = code === 'customization-write-pending' || code === 'customization-write-unavailable'

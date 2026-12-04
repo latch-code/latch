@@ -10,7 +10,6 @@ import {
   type AppSnapshot,
   type CustomizationDocument,
   type CustomizationReceipt,
-  type CustomizationView,
   type Device,
   type TaskDetail,
 } from '@latch-code/protocol'
@@ -32,6 +31,19 @@ import {
 } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/customization'
+
+/** What the page shows on each frame around a save in 设置 › 外观, recorded in the page. */
+interface SaveWatch {
+  /** Each choice that became the checked one: `<radiogroup>:<choice>`. */
+  shownChoices: string[]
+  frames: Array<{ accent: string; radius: string; foot: number; reset: string | null; apply: boolean }>
+  stop?: true
+}
+declare global {
+  interface Window {
+    latchSaveWatch?: SaveWatch
+  }
+}
 
 /** A model that always calls a tool the Host does not know, so its approval waits (R2). */
 const highRiskFixture: HarnessPlugin = {
@@ -622,18 +634,66 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
       expect(bounds!.y).toBeGreaterThanOrEqual(0)
       expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(page.viewportSize()!.height)
       await page.screenshot({ path: `${OUTPUT}/settings-preview-actions-1440-light.png`, animations: 'disabled' })
+      // Every frame from 应用 until the Host's snapshot has settled it: the saved choice stays on the page, so the old
+      // look never flashes back, and nothing in the group dims, moves or changes its choice in between.
+      const preview = { accent: await rootToken(page, '--accent'), radius: await rootToken(page, '--r-8') }
+      await group.evaluate(element => {
+        const watch: SaveWatch = { shownChoices: [], frames: [] }
+        window.latchSaveWatch = watch
+        new MutationObserver(records => {
+          for (const { target } of records)
+            if (target instanceof Element && target.getAttribute('aria-checked') === 'true')
+              watch.shownChoices.push(
+                `${target.closest('[role="radiogroup"]')?.getAttribute('aria-label')}:${target.getAttribute('aria-label') ?? target.textContent}`,
+              )
+        }).observe(element, { subtree: true, attributeFilter: ['aria-checked'] })
+        const button = (name: string) => [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === name)
+        const sample = () => {
+          const style = getComputedStyle(document.documentElement)
+          watch.frames.push({
+            accent: style.getPropertyValue('--accent').trim(),
+            radius: style.getPropertyValue('--r-8').trim(),
+            foot: Math.round(element.querySelector('.custom-foot')!.getBoundingClientRect().top),
+            reset: button('恢复默认')?.getAttribute('aria-disabled') ?? null,
+            apply: button('应用')?.getAttribute('aria-disabled') === 'true',
+          })
+          if (!watch.stop) requestAnimationFrame(sample)
+        }
+        requestAnimationFrame(sample)
+      })
       await group.getByRole('button', { name: '应用', exact: true }).click()
       await expect.poll(async () => (await state()).doc).toEqual({ schema: 1, appearance: { accentHue: 305, radius: 'round' } })
       await expect.poll(() => rootToken(other.page, '--r-8')).toBe('12px')
-      const history = await owner.json<CustomizationView>('customization')
-      const round = history.revisions.find(item => item.revision === history.revision)!
-      const roundRow = group.locator('.settings-row').filter({ has: page.locator(`time[datetime="${round.at}"]`) })
-      await roundRow.getByText('当前', { exact: true }).waitFor()
+      const { revision: saved } = await state()
+      const { hostId } = (await owner.json<AppSnapshot>('snapshot')).host
+      // The page has taken the Host's snapshot of the new revision.
+      await expect
+        .poll(() => page.evaluate(id => JSON.parse(localStorage.getItem(`latch.customization.doc.${id}`) ?? 'null')?.revision, hostId))
+        .toBe(saved)
+      await group.getByRole('button', { name: '应用', exact: true }).and(page.locator('[aria-disabled="true"]')).waitFor()
+      const { frames, shownChoices } = await page.evaluate(async () => {
+        for (let frame = 0; frame < 3; frame++) await new Promise(done => requestAnimationFrame(done))
+        const watch = window.latchSaveWatch!
+        watch.stop = true
+        return watch
+      })
+      expect(frames.length).toBeGreaterThan(3)
+      expect(new Set(frames.map(frame => frame.accent))).toEqual(new Set([preview.accent]))
+      expect(new Set(frames.map(frame => frame.radius))).toEqual(new Set([preview.radius]))
+      expect(new Set(frames.map(frame => frame.foot)).size).toBe(1)
+      expect(frames.every(frame => frame.reset === null)).toBe(true)
+      // 应用 turns off once and stays off.
+      const off = frames.findIndex(frame => frame.apply)
+      expect(off).toBeGreaterThan(-1)
+      expect(frames.slice(off).every(frame => frame.apply)).toBe(true)
+      expect(shownChoices).toEqual([])
+      expect(await rootToken(page, '--r-8')).toBe('12px')
+      expect(await group.locator('.settings-row').count()).toBe(3)
+      await page.screenshot({ path: `${OUTPUT}/settings-saved-1440-light.png`, animations: 'disabled' })
       await group.getByRole('radiogroup', { name: '圆角' }).getByRole('radio', { name: '方', exact: true }).click()
       await group.getByRole('button', { name: '应用', exact: true }).click()
       await expect.poll(async () => (await state()).doc.appearance.radius).toBe('sharp')
-      await roundRow.getByRole('button', { name: '回退', exact: true }).click()
-      await expect.poll(async () => (await state()).doc.appearance.radius).toBe('round')
+      await group.getByRole('button', { name: '应用', exact: true }).and(page.locator('[aria-disabled="true"]')).waitFor()
       await group.getByRole('button', { name: '恢复默认', exact: true }).click()
       await expect.poll(async () => (await state()).doc).toEqual(DEFAULT)
       await expect.poll(() => rootToken(other.page, '--r-8')).toBe(before.radius)

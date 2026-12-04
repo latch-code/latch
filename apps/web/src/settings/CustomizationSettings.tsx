@@ -9,13 +9,12 @@ import {
   type AppearanceRadius,
   type AppearanceTextSize,
   type CustomizationDocument,
-  type CustomizationRevision,
+  type CustomizationState,
 } from '@latch-code/protocol'
 import { Button, SegmentedControl, StatusWord } from '@latch-code/ui'
 import { CustomizationRecovery } from '../components/CustomizationRecovery.tsx'
 import { customization } from '../core/customBoot.ts'
-import { readCustomization, useCustomizationStatus, type CustomizationActions, type CustomizationChange } from '../core/customization.ts'
-import { dateTime } from '../format.ts'
+import { useCustomizationStatus, type CustomizationActions, type CustomizationChange } from '../core/customization.ts'
 import { SettingsGroup, SettingsRow } from './common.tsx'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 
@@ -28,7 +27,6 @@ const COPY = defineCopy(
     purple: '紫',
     magenta: '洋红',
     apply: '应用',
-    restore: '回退',
     reset: '恢复默认',
     accent: '主色',
     default: '默认',
@@ -43,9 +41,7 @@ const COPY = defineCopy(
     large: '大',
     preview: '预览中',
     discard: '放弃',
-    current: '当前',
     hue: (value: number) => `色相 ${formatNumber(value)}`,
-    cliSuffix: ' · 命令行',
   },
   {
     cyan: 'Cyan',
@@ -55,7 +51,6 @@ const COPY = defineCopy(
     purple: 'Purple',
     magenta: 'Magenta',
     apply: 'Apply',
-    restore: 'Restore',
     reset: 'Reset to defaults',
     accent: 'Accent',
     default: 'Default',
@@ -70,9 +65,7 @@ const COPY = defineCopy(
     large: 'Large',
     preview: 'Previewing',
     discard: 'Discard',
-    current: 'Current',
     hue: (value: number) => `Hue ${formatNumber(value)}`,
-    cliSuffix: ' · Command line',
   },
 )
 
@@ -160,8 +153,8 @@ function HueChoice({
 
 /**
  * 设置 › 通用 › 自定义: the Host's 外观, the same on every device that connects to it. A choice shows on this page at once
- * and is saved only by 应用; 放弃, leaving the section or reloading puts the Host's back. Each saved revision can be
- * returned to, and 恢复默认 writes the default as a new one. Only a device with 管理此 Host sees the section.
+ * and is saved only by 应用; 放弃, leaving the section or reloading puts the Host's back. 恢复默认 writes the default as
+ * a new revision. Only a device with 管理此 Host can change it.
  */
 export function CustomizationSettings({
   admin,
@@ -177,36 +170,45 @@ export function CustomizationSettings({
   return (
     <SettingsGroup title={COPY.customize} anchor="customize" meta={COPY.allDevices}>
       <div className="custom-foot" data-secure="">
-        <CustomizationRecovery writer={writer} admin={false} onDone={onChanged} size="sm" />
+        <CustomizationRecovery
+          writer={writer}
+          admin={false}
+          onDone={() => {
+            onChanged()
+          }}
+          size="sm"
+        />
       </div>
     </SettingsGroup>
   )
 }
 
+/** A save quicker than this shows no spinner: the button would only blink. */
+const SAVE_SPINNER_MS = 300
+
 function EditableCustomizationSettings({ writer, onChanged }: { writer: CustomizationActions; onChanged: () => void }) {
   const status = useCustomizationStatus()
   const host = status.host ?? { revision: 0, doc: DEFAULT_CUSTOMIZATION }
   const [draft, setDraft] = useState<{ doc: CustomizationDocument; baseRevision: number } | null>(null)
-  const [revisions, setRevisions] = useState<CustomizationRevision[]>([])
+  // The Host's state from the receipt of this page's own write. Until a snapshot as new arrives it is the newest the
+  // page knows, so the saved look stays on and the old one never flashes back between the receipt and the snapshot.
+  const [receipt, setReceipt] = useState<CustomizationState | null>(null)
+  const latest = receipt && receipt.revision > host.revision ? receipt : host
   const [error, setError] = useState('')
   const safe = status.safe !== null
-  const shown = (draft?.doc ?? host.doc).appearance
-  const draftDoc = draft?.doc ?? null
-  const changed = draftDoc !== null && !sameDocument(draftDoc, host.doc)
-  const issue = draftDoc ? customizationIssues(draftDoc)[0] : undefined
+  const shown = (draft?.doc ?? latest.doc).appearance
+  const changed = draft !== null && !sameDocument(draft.doc, latest.doc)
+  const issue = draft ? customizationIssues(draft.doc)[0] : undefined
+  const pending = writer.pending
+  // While a write is in flight the page takes no new choice or click, without dimming anything for the moment it lasts.
+  const busy = pending !== undefined
+  const locked = safe || pending?.unknown !== undefined
+  const saving = pending && !pending.unknown ? pending.request.requestId : undefined
+  const [slowId, setSlowId] = useState<string>()
+  const slow = saving !== undefined && slowId === saving
+  /** What the page shows with no draft: the Host's own document, or the newer one its receipt gave. */
+  const settledPreview = latest === host ? null : latest.doc
 
-  useEffect(() => {
-    const controller = new AbortController()
-    readCustomization(controller.signal).then(
-      view => {
-        setRevisions(view.revisions)
-      },
-      () => {},
-    )
-    return () => {
-      controller.abort()
-    }
-  }, [host.revision])
   // Leaving the section puts the Host's document back: a preview is never left on the page.
   useEffect(
     () => () => {
@@ -214,37 +216,58 @@ function EditableCustomizationSettings({ writer, onChanged }: { writer: Customiz
     },
     [],
   )
+  useEffect(() => {
+    const timer =
+      saving === undefined
+        ? undefined
+        : setTimeout(() => {
+            setSlowId(saving)
+          }, SAVE_SPINNER_MS)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [saving])
+  // The snapshot has caught up with the receipt: the page shows the Host's document again, which now looks the same.
+  useEffect(() => {
+    if (draft === null && settledPreview === null && status.preview !== null) customization().setPreview(null)
+  }, [draft, settledPreview, status.preview])
 
   const choose = (change: Partial<Appearance>) => {
+    if (busy) return
     const doc = documentOf({ ...shown, ...change })
-    const preview = sameDocument(doc, host.doc) ? null : doc
-    setDraft(preview ? { doc: preview, baseRevision: draft?.baseRevision ?? host.revision } : null)
-    customization().setPreview(preview)
+    const next = sameDocument(doc, latest.doc) ? null : doc
+    setDraft(next ? { doc: next, baseRevision: draft?.baseRevision ?? latest.revision } : null)
+    customization().setPreview(next ?? settledPreview)
   }
   const discard = () => {
     setError('')
     setDraft(null)
-    customization().setPreview(null)
+    customization().setPreview(settledPreview)
   }
-  const finish = () => {
-    discard()
+  const saved = (state: CustomizationState | undefined) => {
+    setError('')
+    setDraft(null)
+    // The page may have taken a snapshot while the write was out: compare with what it holds now.
+    const known = customization().status().host?.revision ?? 0
+    const newer = state && state.revision > known ? state : null
+    setReceipt(newer)
+    customization().setPreview(newer?.doc ?? null)
     onChanged()
   }
-  const run = async (change: CustomizationChange, baseRevision = host.revision) => {
+  const run = async (change: CustomizationChange, baseRevision: number) => {
     setError('')
     const outcome = await writer.submit(change, baseRevision)
-    if (outcome.kind === 'done') finish()
+    if (outcome.kind === 'done') saved(outcome.state)
     if (outcome.kind === 'conflict') onChanged()
     if (outcome.kind === 'conflict') setError(change.kind === 'apply' ? COPY.changedElsewhere : outcome.text)
     if (outcome.kind === 'refused') setError(outcome.text)
   }
-  const disabled = safe || writer.pending !== undefined
 
   return (
     <SettingsGroup title={COPY.customize} anchor="customize" meta={COPY.allDevices}>
       <SettingsRow
         title={COPY.accent}
-        trailing={<HueChoice value={shown.accentHue} disabled={disabled} onValueChange={accentHue => choose({ accentHue })} />}
+        trailing={<HueChoice value={shown.accentHue} disabled={locked} onValueChange={accentHue => choose({ accentHue })} />}
       />
       <SettingsRow
         title={COPY.corners}
@@ -252,7 +275,7 @@ function EditableCustomizationSettings({ writer, onChanged }: { writer: Customiz
           <SegmentedControl<AppearanceRadius>
             label={COPY.corners}
             value={shown.radius ?? 'default'}
-            disabled={disabled}
+            disabled={locked}
             options={[
               { value: 'sharp', label: COPY.sharp },
               { value: 'default', label: COPY.default },
@@ -268,7 +291,7 @@ function EditableCustomizationSettings({ writer, onChanged }: { writer: Customiz
           <SegmentedControl<AppearanceTextSize>
             label={COPY.textSize}
             value={shown.textSize ?? 'default'}
-            disabled={disabled}
+            disabled={locked}
             options={[
               { value: 'small', label: COPY.small },
               { value: 'default', label: COPY.default },
@@ -280,8 +303,8 @@ function EditableCustomizationSettings({ writer, onChanged }: { writer: Customiz
       />
       {/* 恢复默认 and 应用 are drawn as a security surface: no customisation changes how the way back looks. */}
       <div className="custom-foot" data-secure="">
-        {writer.pending ? (
-          <CustomizationRecovery writer={writer} admin onDone={finish} size="sm" />
+        {pending?.unknown ? (
+          <CustomizationRecovery writer={writer} admin onDone={saved} size="sm" />
         ) : (
           <>
             {issue ? (
@@ -292,56 +315,38 @@ function EditableCustomizationSettings({ writer, onChanged }: { writer: Customiz
               <StatusWord tone="neutral">{COPY.preview}</StatusWord>
             ) : null}
             {changed && (
-              <Button size="sm" variant="ghost" onClick={discard}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  if (!busy) discard()
+                }}>
                 {COPY.discard}
               </Button>
             )}
             <Button
               size="sm"
               variant="secondary"
-              disabled={disabled || (isDefaultCustomization(host.doc) && !changed)}
+              pending={slow && pending?.request.kind === 'reset'}
+              disabled={locked || (isDefaultCustomization(latest.doc) && !changed)}
               onClick={() => {
-                void run({ kind: 'reset' })
+                if (!busy) void run({ kind: 'reset' }, latest.revision)
               }}>
               {COPY.reset}
             </Button>
             <Button
               size="sm"
               variant="primary"
-              disabled={disabled || !changed || issue !== undefined}
+              pending={slow && pending?.request.kind === 'apply'}
+              disabled={locked || !changed || issue !== undefined}
               onClick={() => {
-                if (draft) void run({ kind: 'apply', doc: draft.doc }, draft.baseRevision)
+                if (!busy && draft) void run({ kind: 'apply', doc: draft.doc }, draft.baseRevision)
               }}>
               {COPY.apply}
             </Button>
           </>
         )}
       </div>
-      {revisions.map(item => (
-        <SettingsRow
-          key={item.revision}
-          title={`${COPY[item.source]}${item.by === 'cli' ? COPY.cliSuffix : ''}`}
-          description={
-            <time className="custom-history-when" dateTime={item.at}>
-              {dateTime(item.at)}
-            </time>
-          }
-          trailing={
-            item.revision === host.revision ? (
-              <StatusWord tone="neutral">{COPY.current}</StatusWord>
-            ) : (
-              <Button
-                size="xs"
-                disabled={disabled}
-                onClick={() => {
-                  void run({ kind: 'restore', revision: item.revision })
-                }}>
-                {COPY.restore}
-              </Button>
-            )
-          }
-        />
-      ))}
     </SettingsGroup>
   )
 }
