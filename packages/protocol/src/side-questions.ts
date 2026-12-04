@@ -3,6 +3,35 @@ import type { Message } from './sessions.ts'
 
 export const SIDE_QUESTION_EXCERPT_CHARS = 8_000
 export const SIDE_QUESTION_CHARS = 4_000
+/** Rendered quote, including its heading and prefixes, leaves room for the person's question in an ordinary prompt. */
+export const CODE_CONTEXT_CHARS = 11_000
+export const CODE_CONTEXT_HEADINGS = { zh: '来自 Code 的引用（仅供参考）：', en: 'Quoted Code context (reference only):' } as const
+
+/** Everything from the first standalone heading onward is outside material, even if the person edits the quotation. */
+export function codeContextStart(prompt: string): number | undefined {
+  for (const line of prompt.matchAll(/[^\r\n\u0085\u2028\u2029]+/gu)) {
+    const heading = line[0].trim()
+    if (heading === CODE_CONTEXT_HEADINGS.zh || heading === CODE_CONTEXT_HEADINGS.en) return line.index
+  }
+  return undefined
+}
+
+/** Quotes each line so the excerpt cannot introduce another heading or appear as the person's own words. */
+export function codeContextQuote(text: string, language: keyof typeof CODE_CONTEXT_HEADINGS): string {
+  const quote = [
+    CODE_CONTEXT_HEADINGS[language],
+    ...text
+      .replace(/\r\n|[\r\u0085\u2028\u2029]/gu, '\n')
+      .split('\n')
+      .map(line => (line ? `> ${line}` : '>')),
+  ].join('\n')
+  if (quote.length <= CODE_CONTEXT_CHARS) return quote
+  const omitted = language === 'zh' ? '\n> …（引用过长，其余已省略。）' : '\n> … (The rest of the quote was omitted.)'
+  const end = CODE_CONTEXT_CHARS - omitted.length
+  const last = quote.charCodeAt(end - 1)
+  const safeEnd = last >= 0xd800 && last <= 0xdbff ? end - 1 : end
+  return quote.slice(0, safeEnd) + omitted
+}
 
 /** The exact selected range in the source's canonical text, measured in UTF-16 code units. */
 interface SideQuestionRange {

@@ -130,6 +130,14 @@ it('goes from the project overview or a personal chat to the exact Code session 
     const deviceId = await enroll(page, host, owner)
     await mkdir(output, { recursive: true })
     await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    const home = page.locator('.agents-home').filter({ visible: true })
+    await home.waitFor()
+    expect(await home.getByRole('region', { name: '项目会话', exact: true }).count()).toBe(0)
+    expect(await home.getByText(waitingTitle, { exact: true }).count()).toBe(0)
+    await home.getByText(privateTitle, { exact: true }).first().waitFor()
+    await capture(page, 'agent-home')
+    await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
     const region = page.getByRole('region', { name: '项目会话', exact: true })
     const picker = region.getByRole('combobox', { name: '项目', exact: true })
     await picker.selectOption(projectId)
@@ -150,12 +158,10 @@ it('goes from the project overview or a personal chat to the exact Code session 
         await capture(page, 'overview-' + width + '-' + theme)
       }
     }
-    // The focused phone row moves to the wide pane. Enter must still reach that exact action.
-    const phoneRow = page.locator('.settings-nav-pane').getByRole('button', { name: new RegExp(waitingTitle, 'u') })
-    await phoneRow.focus()
+    // The same project browser stays mounted when moving from phone to wide layout.
+    await row.focus()
     await page.setViewportSize({ width: 1440, height: 900 })
-    const wideRow = page.locator('.settings-panel').getByRole('button', { name: new RegExp(waitingTitle, 'u') })
-    await expect.poll(() => wideRow.evaluate(el => document.activeElement === el, undefined, { timeout: 500 })).toBe(true)
+    await expect.poll(() => row.evaluate(el => document.activeElement === el)).toBe(true)
     await page.keyboard.press('Enter')
     await page
       .locator('[data-approval-id="' + approval.id + '"]')
@@ -173,22 +179,21 @@ it('goes from the project overview or a personal chat to the exact Code session 
     await mark.waitFor()
     await capture(page, 'reading-mark')
     await region.getByRole('button', { name: '问助手', exact: true }).click()
-    const chooser = page.getByRole('dialog', { name: '问助手', exact: true })
-    const recipient = chooser.getByRole('combobox', { name: '提问对象', exact: true })
+    const recipient = region.getByRole('combobox', { name: '提问对象', exact: true })
     expect(await recipient.inputValue()).toBe('')
-    expect(await chooser.getByRole('button', { name: '填入项目问题', exact: true }).isDisabled()).toBe(true)
+    expect(await region.getByRole('button', { name: '问助手', exact: true }).isDisabled()).toBe(true)
     await recipient.selectOption(agent.id)
-    await page.getByRole('dialog', { name: '问' + firstName, exact: true }).waitFor()
-    // A second device renames the chosen assistant while the chooser is open. Keep its ID and show its current name.
+    await region.getByRole('button', { name: '问' + firstName, exact: true }).waitFor()
+    // A second device renames the chosen assistant. The project retains its ID and displays the current name.
     await owner.json('custom-agents/' + agent.id, {
       method: 'PATCH',
       body: { requestId: randomUUID(), baseRevision: agent.revision, name: recipientName },
     })
-    const selected = page.getByRole('dialog', { name: askRecipient, exact: true })
+    const selected = region.getByRole('button', { name: askRecipient, exact: true })
     await selected.waitFor()
     await capture(page, 'ask-selected')
     expect(toolResults).toEqual([])
-    await selected.getByRole('button', { name: '填入项目问题', exact: true }).click()
+    await selected.click()
     const input = page.locator('.composer .cm-content:visible')
     await expect.poll(() => promptValue(input)).toContain(projectName)
     const suggested = await promptValue(input)
@@ -266,7 +271,8 @@ it('keeps project filtering local and the project list bounded with a thousand C
       return route.fulfill({ response, json: { ...snapshot, tasks, tasksComplete: complete, tasksAsOf: complete ? asOf : undefined } })
     })
     await enroll(page, host, owner)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
     const section = page.getByRole('region', { name: '项目会话', exact: true })
     const picker = section.getByRole('combobox', { name: '项目', exact: true })
     await picker.selectOption(a)
@@ -329,7 +335,8 @@ it('keeps project filtering local and the project list bounded with a thousand C
     complete = false
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
     await picker.selectOption(a)
     await section.getByRole('button', { name: '最近', exact: true }).click()
     await range.selectOption('marked')

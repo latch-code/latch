@@ -39,7 +39,10 @@ import { AgentFolders, HomeHelper, archiveLabel } from './agent-folders.ts'
 import { withGeneralHomeSessions } from './agent-home-sessions.ts'
 import { AgentMentions } from './agent-mentions.ts'
 import {
+  checkCodeContext,
   checkSideQuestionExcerpt,
+  CODE_CONTEXT_GUIDE,
+  codeContextChatRequired,
   sideQuestionInput,
   sideQuestionPage,
   SideQuestions,
@@ -72,6 +75,7 @@ import {
   outsideMemory,
   BOARD_SETTLE_CHARS,
   boardSettleOf,
+  codeContextStart,
   normalizeBoardTags,
   isMcpToolOn,
   findWebSearchPreset,
@@ -4030,6 +4034,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (turn?.binding !== input.binding) throw queueContextChanged()
         const agentContext = turn?.agentContext
         const reference = mentionsConversationReference(input.text)
+        const codeContext = codeContextStart(input.text)
+        if (codeContext !== undefined) checkCodeContext(input.text, codeContext, input.teamRequest)
+        const outside = reference || codeContext !== undefined
         const uploads = queueUploads(actor, input.attachmentIds ?? [], input.attachmentRequestId ?? input.requestId)
         const attachments = uploads.length ? await queuedAttachmentRefs(uploads, input.attachmentIds!, sessionId, input.model) : undefined
         if (attachments) {
@@ -4048,7 +4055,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const authorizeBuiltinMode = queuedAgentModeGuard(sessionId, writers)
         await withSimulatorPrompt(
           [actor.deviceId, ...(input.editor ? [input.editor.deviceId] : []), ...(input.coauthors ?? [])],
-          reference || actor.dataScope !== 'all' || (input.editor !== undefined && input.editor.dataScope !== 'all'),
+          outside || actor.dataScope !== 'all' || (input.editor !== undefined && input.editor.dataScope !== 'all'),
           () =>
             harnessHub.prompt(
               sessionId,
@@ -4060,11 +4067,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...(input.queuedAt ? { queuedAt: input.queuedAt } : {}),
                 ...(input.teamRequest ? { teamRequest: true } : {}),
                 ...(attachments ? { attachments } : {}),
-                ...(reference ? { outsideContent: true as const } : {}),
+                ...(outside ? { outsideContent: true as const } : {}),
+                ...(codeContext !== undefined ? { turnGuide: CODE_CONTEXT_GUIDE } : {}),
                 ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}),
               },
               () => {
                 assertWritable(sessionId)
+                if (codeContext !== undefined) {
+                  const owner = sessionOwner(sessionId)
+                  for (const writer of writers) authorizeCodeContext(queuedCaller(writer), owner, sessionId)
+                }
                 checkPrivateSession(queuedCaller(actor), sessionId, true)
                 if (input.editor) checkPrivateSession(queuedCaller(input.editor), sessionId, true)
                 for (const { actor: uploader } of uploads) checkPrivateSession(queuedCaller(uploader), sessionId, true)
@@ -5571,7 +5583,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       prompt: string,
       requestId: string,
     ): Promise<string | undefined> {
-      const content = rememberRequest(prompt)
+      const quote = codeContextStart(prompt)
+      const content = rememberRequest(quote === undefined ? prompt : prompt.slice(0, quote))
       const owner = content === undefined ? undefined : sessionOwner(sessionId)
       if (content === undefined || owner === undefined || devices.get(person.deviceId)?.dataScope !== 'all') return undefined
       try {
@@ -5611,6 +5624,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       authorize()
       return { actor: { ...actorOf(caller), deviceId: caller.device.id }, authorize }
+    }
+
+    function authorizeCodeContext(caller: DeviceCaller, owner: string | undefined, sessionId?: string): void {
+      agentAccess(caller)
+      agentAccess(caller, true)
+      const slot = owner && customAgents.chats()[owner]
+      if (!owner || (sessionId !== undefined && (!slot || slot.state !== 'ready' || slot.sessionId !== sessionId)))
+        throw codeContextChatRequired()
+      customAgents.assertWorksHere(owner)
+      const harnessId = sessionId === undefined ? undefined : hub!.ownerOf(sessionId)
+      if (harnessId && hub!.trustOf(harnessId)?.kind === 'plugin')
+        throw new AppError(409, 'code-context-harness', '此 Harness 无法保留 Code 引用的来源，请移除引用后发送。')
     }
 
     function isStandardAgentChat(sessionId: string): boolean {
@@ -8989,7 +9014,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       checkTurn(destination.summary)
       const prompt = destination.messages.findLast(message => message.role === 'user' && !message.steered)
       if (!prompt || prompt.turnId !== runId) throw unavailableReference()
-      const { ref, offset } = conversationRefs.forRead(target, args, prompt.text)
+      const quote = codeContextStart(prompt.text)
+      const { ref, offset } = conversationRefs.forRead(target, args, quote === undefined ? prompt.text : prompt.text.slice(0, quote))
       const check = () => {
         signal.throwIfAborted()
         const caller = queuedCaller(ref.actor)
@@ -13085,12 +13111,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
         throw harnessFixed(400)
       const start = async (dispatched?: () => void) => {
+        const quote = codeContextStart(input.prompt)
+        if (quote !== undefined) checkCodeContext(input.prompt, quote)
         await bindUnconfirmedHarness(
           req,
           caller,
           recorded?.harnessId ?? agentHarness ?? input.harnessId ?? config.settings().defaults.harnessId,
         )
-        return personChatTurn(input.customAgentId, caller, input.requestId, () => startSession(caller, input, res, dispatched))
+        return personChatTurn(quote === undefined ? input.customAgentId : undefined, caller, input.requestId, () =>
+          startSession(caller, input, res, dispatched),
+        )
       }
       const started = input.customAgentId ? await startAgentChat(caller, input, start) : await start()
       const chat = input.customAgentId && !customAgents.hasPending() ? customAgents.chats()[input.customAgentId] : undefined
@@ -13142,6 +13172,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始 Code 会话。')
       const replay = await replayAutomaticTeamRequest(caller, input.requestId, sha256Hex(canonicalJson(input)))
       if (replay) return replay
+      if (codeContextStart(input.prompt) !== undefined) throw codeContextChatRequired()
       if (!input.prompt && !input.forkOf && !input.attachmentIds?.length)
         throw new AppError(400, 'invalid-prompt', '请输入任务内容或添加附件。')
       await bindUnconfirmedHarness(req, caller, input.harnessId ?? config.settings().defaults.harnessId)
@@ -13484,6 +13515,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           start.withoutPrivateContext === true
             || start.pageStart === true
             || start.withoutDeviceGrant === true
+            || codeContextStart(start.prompt) !== undefined
             || caller.device.dataScope !== 'all',
           () => startSessionChecked(caller, start, res, dispatched),
         )
@@ -13517,11 +13549,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ...requested
       } = start
       let input = requested
+      const codeContext = codeContextStart(input.prompt)
       // A request's folder or worktree is its device's: another device naming the same request ID gets one of its own.
       const folderRequest = `${caller.device.id}:${input.requestId}`
       let made: Worktree | undefined
       let startedIn = false
       recheck(caller, 'run')
+      if (codeContext !== undefined) {
+        checkCodeContext(input.prompt, codeContext)
+        if (withoutPrivateContext || pageStart || agentConsultation || teamMember || teamLeadWait || outsideStart)
+          throw codeContextChatRequired()
+        authorizeCodeContext(caller, input.customAgentId)
+      }
       // New topics of 通用 use its configured Harness in its fixed home; ordinary Code sessions choose their own context.
       if (!input.autoTeam && (input.autoTeamAgents || input.autoTeamEdits)) throw autoTeamDenied()
       if (
@@ -13532,6 +13571,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || input.pluginCreation
           || pageStart
           || outsideStart
+          || codeContext !== undefined
           || agentConsultation
           || teamMember
           || seed
@@ -13607,6 +13647,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
       }
       const harnessId = input.harnessId ?? defaultHarnessId()
+      if (codeContext !== undefined && hub!.trustOf(harnessId)?.kind === 'plugin')
+        throw new AppError(409, 'code-context-harness', '此 Harness 无法保留 Code 引用的来源，请移除引用后发送。')
       // Selecting a bound account names its own models unless this session or its Agent chose a model service.
       const selectedAccount =
         input.harnessId !== undefined
@@ -13749,7 +13791,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               privateLead: !!input.customAgentId,
             })
           : undefined
-        const turnGuide = auto ? automaticTeamGuide(auto) : originalGuide
+        const turnGuide = auto
+          ? automaticTeamGuide(auto)
+          : [originalGuide, codeContext === undefined ? undefined : CODE_CONTEXT_GUIDE].filter(Boolean).join('\n\n')
         const forkFolder =
           !chosen && !customAgentId && fork?.source.workspaceId === 'default' && fork.source.sessionFolder && mode === 'agent'
             ? fork.source.cwd
@@ -13870,6 +13914,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           input.customAgentId
           && consultationTurns.isPersonPrompt(input.customAgentId, input.requestId)
           && !outsideStart
+          && codeContext === undefined
           && !fork
           && !edited
           && !seed
@@ -13895,6 +13940,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // A text rebuild waits for the person's first message, which carries it.
           ...(seed ? { seed } : {}),
           ...(turnGuide ? { turnGuide } : {}),
+          ...(codeContext !== undefined ? { outsideContent: true as const } : {}),
           ...(auto
             ? {
                 teamPlanning: true as const,
@@ -13941,6 +13987,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // A fork's first message holds the source's record: outside content when that record carries any tool output,
           // or when the source itself ran unwatched or started from outside content.
           ...(outsideStart
+          || codeContext !== undefined
           || (input.worktree && input.worktree !== true && input.worktree.from === 'pr')
           || (fork
             && (fork.outside
@@ -13981,6 +14028,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const checkStart = () => {
           authorizeMention?.()
           recheck(caller, 'run')
+          if (codeContext !== undefined) authorizeCodeContext(caller, input.customAgentId)
           if (input.worktree && input.worktree !== true && input.worktree.from === 'pr') {
             recheck(caller, 'view')
             if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '此设备不能查看项目文件。')
@@ -14346,6 +14394,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return 'replayed'
       }
       customAgents.assertWorksHere(hub!.agentOf(id)?.customAgentId)
+      const codeContext = codeContextStart(input.prompt)
+      const reference = mentionsConversationReference(input.prompt)
+      const carriesOutsideContent = outsideContent || reference || codeContext !== undefined
+      if (codeContext !== undefined) {
+        checkCodeContext(input.prompt, codeContext, input.teamRequest)
+        if (withoutPrivateContext || outsideContent || unattended || writers.agentConsultation) throw codeContextChatRequired()
+        authorizeCodeContext(caller, sessionOwner(id), id)
+      }
       const authorizeBuiltinMode =
         isStandardAgentChat(id) && !unattended && !writers.agentConsultation
           ? (mode: BuiltinMode) => agentAccess(caller, true).authorize(mode)
@@ -14369,12 +14425,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || input.fileRefs?.length
           || input.attachmentIds?.length
           || withoutPrivateContext
-          || outsideContent
+          || carriesOutsideContent
           || unattended
           || writers.narrower
           || coauthors.length
           || writers.agentConsultation
-          || mentionsConversationReference(input.prompt)
         )
           throw autoTeamDenied()
         const detail = await hub!.detail(id)
@@ -14443,7 +14498,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (writers.narrower && (input.queue || input.steer))
         throw new AppError(409, 'queue-writers-unknown', '这条消息带有无法核对来源的内容，不能排队或追加，请等本轮结束后发送。')
       if (input.queue || input.steer) await assertQueueable(id, input.prompt)
-      if (input.steer && !input.teamRequest && !input.model && !mentionsConversationReference(input.prompt)) {
+      if (input.steer && !input.teamRequest && !input.model && !reference && codeContext === undefined) {
         const ids = input.attachmentIds ?? []
         const writer = queueActor(caller)
         const authorize = async () => {
@@ -14537,6 +14592,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const authorizeDispatch = () => {
         recheck(caller, 'run')
         assertWritable(id)
+        if (codeContext !== undefined) authorizeCodeContext(caller, sessionOwner(id), id)
         if (fileRefs.length && !projectFiles(caller)) throw new AppError(403, 'file-scope', '此设备的数据范围已变化。')
         if (agentTurn) agentAccess(caller, true)
         else checkPrivateSession(caller, id, true)
@@ -14545,7 +14601,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       try {
         authorizeDispatch()
         const historyOwner = sessionOwner(id)
-        const carriesOutsideContent = outsideContent || mentionsConversationReference(input.prompt)
+        const turnGuide = [splitGuide, writers.guide, codeContext === undefined ? undefined : CODE_CONTEXT_GUIDE]
+          .filter(Boolean)
+          .join('\n\n')
         const directPersonalInput =
           historyOwner
           && consultationTurns.isPersonPrompt(historyOwner, input.requestId)
@@ -14557,10 +14615,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           consultationTurns.allowProjectRead(historyOwner, input.requestId)
         await withSimulatorPrompt(
           [caller.device.id, ...coauthors],
-          mentionsConversationReference(input.prompt)
-            || withoutPrivateContext
-            || caller.device.dataScope !== 'all'
-            || writers.narrower === true,
+          reference || codeContext !== undefined || withoutPrivateContext || caller.device.dataScope !== 'all' || writers.narrower === true,
           async () =>
             autoTeamInput.run(auto, async () =>
               hub!.prompt(
@@ -14580,7 +14635,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ...(input.freshContext ? { freshContext: true as const } : {}),
                   ...(input.teamRequest ? { teamRequest: true } : {}),
                   ...(historyOwner ? { personalChatInput: directPersonalInput ? ('direct' as const) : ('other' as const) } : {}),
-                  ...(splitGuide || writers.guide ? { turnGuide: [splitGuide, writers.guide].filter(Boolean).join('\n\n') } : {}),
+                  ...(turnGuide ? { turnGuide } : {}),
                   ...(auto
                     ? { teamPlanning: true as const, teamPlanningRequest: { deviceId: caller.device.id, bodyHash: turnBodyHash(input) } }
                     : {}),
@@ -14850,8 +14905,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             contentRevision: z.number().int().nonnegative().optional(),
           })
           .parse(await jsonBody(req, TASK_BODY_LIMIT))
+        const quote = codeContextStart(input.text)
+        if (quote !== undefined) {
+          checkCodeContext(input.text, quote)
+          authorizeCodeContext(caller, sessionOwner(sessionId), sessionId)
+        }
         await assertQueueable(sessionId, input.text)
         await promptQueues.edit(sessionId, itemId, input, queueActor(caller), async () => {
+          if (quote !== undefined) authorizeCodeContext(caller, sessionOwner(sessionId), sessionId)
           await checkQueuedAgentMode(queueActor(caller), sessionId)
           await audited({ action: 'task.prompt.edited', actor: actorOf(caller), detail: { sessionId, itemId } })
         })
@@ -15206,8 +15267,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           json(res, { accepted: true, ...(await startAgentChatRequest(req, res, caller, moved)) })
           return true
         }
-        const sent = await personChatTurn(input.queue || input.steer ? undefined : sessionOwner(id), caller, input.requestId, () =>
-          sendPrompt(caller, id, input),
+        const sent = await personChatTurn(
+          input.queue || input.steer || codeContextStart(input.prompt) !== undefined ? undefined : sessionOwner(id),
+          caller,
+          input.requestId,
+          () => sendPrompt(caller, id, input),
         )
         // A queued message proposes when it is sent from the queue, not now.
         const refused =

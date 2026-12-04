@@ -24,9 +24,6 @@ struct AgentsTabView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
             }
         }
-        .sheet(isPresented: Binding(get: { model.agentProjectSelection != nil }, set: { if !$0 { model.agentProjectSelection = nil } })) {
-            if let selection = model.agentProjectSelection { AgentProjectActivityView(selection: selection) }
-        }
         .onChange(of: model.agentPath.first, initial: true) { _, id in column = id == nil ? .sidebar : .detail }
         .onChange(of: activeComputer, initial: true) { _, current in
             guard let current else { return }
@@ -131,16 +128,6 @@ private struct AgentList: View {
                     } header: {
                         Text("等你处理").font(.headline).foregroundStyle(PhoneTheme.ink).textCase(nil)
                     }.listSectionSeparator(.hidden)
-                }
-                if model.offersProjectActivity {
-                    Button(action: model.showProjectActivity) {
-                        PhoneNavigationLabel {
-                            Label("项目会话", systemImage: "folder").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
-                        }
-                    }
-                    .buttonStyle(.plain).plainAgentRow()
-                    .disabled(!model.transportReady)
-                    .accessibilityIdentifier("agents.project-activity.open")
                 }
                 if let general = entries.first(where: \.general) {
                     AgentRow(entry: general, selected: general.id == selection)

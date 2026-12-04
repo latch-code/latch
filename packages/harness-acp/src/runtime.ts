@@ -3128,6 +3128,7 @@ export class AgentRuntime implements Bridge {
       ...(input.fork ? { fork: forkKey(input.fork) } : {}),
       ...(input.seed ? { seed: digest(input.seed) } : {}),
       ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.outsideContent ? { outsideContent: true } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
@@ -3176,6 +3177,7 @@ export class AgentRuntime implements Bridge {
       ...(input.fork ? { fork: forkKey(input.fork) } : {}),
       ...(input.seed ? { seed: digest(input.seed) } : {}),
       ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.outsideContent ? { outsideContent: true } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
@@ -3247,6 +3249,7 @@ export class AgentRuntime implements Bridge {
       ...(fork ? { fork } : {}),
       ...(input.seed ? { seed: input.seed } : {}),
       ...(input.turnGuide ? { turnGuide: input.turnGuide } : {}),
+      ...(input.outsideContent ? { outsideContent: true as const } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true as const } : {}),
       ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
       ...(input.workProposals && this.options.proposeWork ? { workProposals: true as const } : {}),
@@ -3296,6 +3299,7 @@ export class AgentRuntime implements Bridge {
     fork?: NonNullable<AcpRecord['fork']>
     seed?: string
     turnGuide?: string
+    outsideContent?: true
     teamLeadWait?: true
     /** The Host lets this session's agent propose for the board (`CreateTaskInput.workProposals`). */
     workProposals?: true
@@ -3348,6 +3352,7 @@ export class AgentRuntime implements Bridge {
           cwd,
           commandContext: create.commandContext,
           turnSeq: 0,
+          ...(create.outsideContent ? { outsideRead: true as const } : {}),
           launchHash: launch.hash,
           definitionHash: launch.definitionHash,
           ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
@@ -3430,6 +3435,7 @@ export class AgentRuntime implements Bridge {
         cwd,
         commandContext: create.commandContext,
         turnSeq: 1,
+        ...(create.outsideContent ? { outsideRead: true as const } : {}),
         launchHash: launch.hash,
         definitionHash: launch.definitionHash,
         ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),

@@ -8,31 +8,36 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from 'react'
 import {
   GENERAL_AGENT_ID,
   SIDE_QUESTION_CHARS,
+  codeContextQuote,
   escapeSecurityText,
+  looksSecret,
   type CustomAgentSummary,
   type SideQuestion as Question,
   type SideQuestionAnchor,
   type SideQuestionList,
   type SideQuestionTarget,
 } from '@latch-code/protocol'
-import { Button, CodeGlyph, Dialog, InlineNotice, MessageGlyph, StatusWord, TerminalGlyph } from '@latch-code/ui'
+import { Button, CodeGlyph, ICON_STROKE, InlineNotice, MessageGlyph, SendGlyph, StatusWord, TerminalGlyph, Tooltip } from '@latch-code/ui'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { AgentReplyContent } from '../agents/AgentReplyContent.tsx'
 import { askAgentLabel } from '../agents/chat.ts'
 import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'
 import { ApiError, api, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
-import { defineCopy, useLocale } from '../core/i18n.ts'
-import { quotedExcerpt } from '../composer/quotedExcerpt.ts'
+import { currentLocale, defineCopy, useLocale } from '../core/i18n.ts'
+import { quoteHeading, quotedExcerpt } from '../composer/quotedExcerpt.ts'
+import { useCoarsePointer } from '../breakpoints.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { middleEllipsis } from '../format.ts'
 import { textRange } from './codeSideSelection.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import type { SendKey } from '../preferences.ts'
 import {
   claimSideQuestionReceipt,
   settleSideQuestionReceipt,
@@ -44,8 +49,17 @@ export const SIDE_QUESTION_COPY = defineCopy(
   {
     agents: '我的 Agent',
     target: '回答的 Agent',
-    chooseTarget: '请选择',
+    chooseTarget: '选择助手',
     ask: '提问',
+    sendTo: (name: string) => `发送给${name}`,
+    returnToCode: '返回 Code',
+    goToChat: '去助手聊天',
+    goToNamedChat: (name: string) => `去助手聊天，${name}`,
+    chatTooltip: '助手聊天可用记忆和工具',
+    questionOnly: '只发送问题',
+    questionWithSource: '只发送问题和选区',
+    chatUnavailable: '无法带入助手聊天。请确认这位助手仍可访问，问题和引用中没有凭据。',
+    questionDraft: '提问草稿',
     followUp: '继续问',
     followUpExcerpt: '本次发送输入框里的文字和原选区。',
     followUpQuestion: '本次只发送输入框里的文字。',
@@ -84,6 +98,16 @@ export const SIDE_QUESTION_COPY = defineCopy(
     target: 'Agent to ask',
     chooseTarget: 'Choose an assistant',
     ask: 'Ask',
+    sendTo: (name: string) => `Send to ${name}`,
+    returnToCode: 'Return to Code',
+    goToChat: 'Open assistant chat',
+    goToNamedChat: (name: string) => `Open assistant chat, ${name}`,
+    chatTooltip: 'The assistant’s chat can use memory and tools',
+    questionOnly: 'Question only',
+    questionWithSource: 'Question and selection only',
+    chatUnavailable:
+      'Couldn’t open the assistant’s chat with this draft. Check that the assistant is available and remove any credentials.',
+    questionDraft: 'Question draft',
     followUp: 'Ask a follow-up',
     followUpExcerpt: 'This sends the text in the question box and the original excerpt.',
     followUpQuestion: 'This sends only the text in the question box.',
@@ -123,6 +147,8 @@ type Draft = {
   anchor: SideQuestionAnchor
   targetAgentId: string
   question: string
+  place: string
+  restoreFocus?: ((cancelled: boolean) => void) | undefined
   followUp?: { targetName: string }
   receipt?: { id: string; phase: 'sending' | 'unknown'; targetName: string }
   error?: string
@@ -135,19 +161,27 @@ interface Controls {
   targets: readonly SideQuestionTarget[]
   selectedTargetName: string | undefined
   canOpen: boolean
-  open(anchor: SideQuestionAnchor, targetAgentId?: string): void
+  open: (anchor: SideQuestionAnchor, place: string, restoreFocus: (cancelled: boolean) => void, targetAgentId?: string) => void
+  hideEditor: (place: string) => void
   followUp: (item: Question, question: string) => boolean
   followUpTarget: (agentId: string) => SideQuestionTarget | undefined
   insert?: (text: string) => boolean
+  canContinue?: (agentId: string) => boolean
+  continueInChat?: (agentId: string, anchor: SideQuestionAnchor, question: string, answer?: string) => boolean
 }
 
 const NO_TARGETS: readonly SideQuestionTarget[] = []
 const QuestionsContext = createContext<Questions['questions'] | undefined>(undefined)
 const AgentsContext = createContext<readonly CustomAgentSummary[] | undefined>(undefined)
 const PendingContext = createContext<ReactNode>(null)
+const EditorContext = createContext<{ place: string; form: ReactNode } | undefined>(undefined)
 const SelectedMessageContext = createContext<string | undefined>(undefined)
 const ControlsContext = createContext<Controls | undefined>(undefined)
 export const useCodeSideQuestions = () => useContext(ControlsContext)
+export function useCodeSideQuestionEditor(place: string): ReactNode {
+  const editor = useContext(EditorContext)
+  return editor?.place === place ? editor.form : undefined
+}
 
 export function CodeSideQuestions({
   sessionId,
@@ -159,6 +193,10 @@ export function CodeSideQuestions({
   agents,
   children,
   onInsert,
+  canContinue,
+  onContinue,
+  focusCode,
+  sendKey,
 }: {
   sessionId: string | undefined
   deviceId: string
@@ -169,6 +207,10 @@ export function CodeSideQuestions({
   agents?: readonly CustomAgentSummary[] | undefined
   children: ReactNode
   onInsert?: ((text: string) => void) | undefined
+  canContinue?: ((agentId: string) => boolean) | undefined
+  onContinue?: ((agentId: string, text: string) => boolean) | undefined
+  focusCode(): void
+  sendKey: SendKey
 }) {
   useLocale()
   const path = sessionId ? `tasks/${encodeURIComponent(sessionId)}/side-questions` : undefined
@@ -185,6 +227,7 @@ export function CodeSideQuestions({
   const rememberedEpoch = useRef(privateEpoch)
   const sending = useRef<AbortController>(null)
   const read = useRef<AbortController>(null)
+  const reviewButton = useRef<HTMLButtonElement>(null)
   // Refresh the Host's redacted roster on an Agent edit without waiting for the next poll.
   const readKey = JSON.stringify([identity, refresh, agents?.map(({ id, revision }) => [id, revision])])
   const currentRead = useRef(readKey)
@@ -319,13 +362,28 @@ export function CodeSideQuestions({
   }, [canAsk, connected, targetAvailable, held])
 
   const open = useCallback(
-    (anchor: SideQuestionAnchor, targetAgentId?: string) => {
+    (anchor: SideQuestionAnchor, place: string, restoreFocus: (cancelled: boolean) => void, targetAgentId?: string) => {
       if (!canOpen || !targetAvailable || (targetAgentId !== undefined && !findTarget(targetAgentId))) return
       if (targetAgentId !== undefined) setSelectedTargetId(targetAgentId)
-      setDraft(previous => previous ?? { anchor, targetAgentId: targetAgentId ?? selectedTarget?.id ?? '', question: '' })
+      setDraft(
+        previous => previous ?? { anchor, place, restoreFocus, targetAgentId: targetAgentId ?? selectedTarget?.id ?? '', question: '' },
+      )
     },
     [canOpen, targetAvailable, findTarget, selectedTarget],
   )
+  const hideEditor = useCallback((place: string) => {
+    setDraft(previous =>
+      previous?.place === place ? { ...previous, place: 'history', restoreFocus: undefined, minimized: true } : previous,
+    )
+  }, [])
+  const returnFocus = useStableCallback((current: Draft, cancelled: boolean = false) => {
+    const restore = current.restoreFocus
+    if (!restore) return
+    const from = identity
+    requestAnimationFrame(() => {
+      if (currentSource.current === from) restore(cancelled)
+    })
+  })
   const send = useStableCallback(async (current: Draft) => {
     const targetName = current.receipt?.targetName ?? findTarget(current.targetAgentId)?.name
     if (
@@ -343,7 +401,13 @@ export function CodeSideQuestions({
     const id = current.receipt?.id ?? newRequestId()
     const controller = new AbortController()
     sending.current = controller
-    const retrying: Draft = { ...current, receipt: { id, phase: 'unknown', targetName }, minimized: true }
+    const retrying: Draft = {
+      ...current,
+      place: 'history',
+      restoreFocus: undefined,
+      receipt: { id, phase: 'unknown', targetName },
+      minimized: true,
+    }
     try {
       const claimed = await claimSideQuestionReceipt(key, id, !!current.receipt)
       if (controller.signal.aborted || currentSource.current !== identity) {
@@ -353,6 +417,7 @@ export function CodeSideQuestions({
       if (!claimed) {
         setMarker(sideQuestionReceipt(key))
         setDraft(undefined)
+        returnFocus(current)
         return
       }
       if (remembered.current.size >= 32) {
@@ -361,7 +426,8 @@ export function CodeSideQuestions({
       }
       remembered.current.set(id, retrying)
       setMarker(id)
-      setDraft({ ...current, receipt: { id, phase: 'sending', targetName }, minimized: true })
+      setDraft({ ...retrying, receipt: { id, phase: 'sending', targetName } })
+      returnFocus(current)
       const { question } = await api<{ question: Question }>(path, {
         method: 'POST',
         signal: controller.signal,
@@ -392,7 +458,7 @@ export function CodeSideQuestions({
         await settle(key, id)
         if (controller.signal.aborted || currentSource.current !== identity) return
         setDraft({
-          ...current,
+          ...retrying,
           receipt: undefined,
           error: errorMessage(cause),
           sourceStale: cause instanceof ApiError && cause.code === 'side-question-source-changed',
@@ -407,34 +473,129 @@ export function CodeSideQuestions({
   const followUp = useCallback(
     (item: Question, question: string) => {
       if (!canOpen || !findTarget(item.target.id) || sending.current || !question.trim()) return false
-      void send({ anchor: item.anchor, targetAgentId: item.target.id, question, followUp: { targetName: item.target.name } })
+      void send({
+        anchor: item.anchor,
+        targetAgentId: item.target.id,
+        question,
+        place: 'history',
+        followUp: { targetName: item.target.name },
+      })
       return true
     },
     [canOpen, findTarget, send],
   )
+  const mayContinue = useCallback(
+    (agentId: string) => !!(canAsk && connected && findTarget(agentId) && canContinue?.(agentId) && onContinue),
+    [canAsk, connected, findTarget, canContinue, onContinue],
+  )
+  const continueInChat: NonNullable<Controls['continueInChat']> = useStableCallback((agentId, anchor, question, answer) => {
+    if (currentSource.current !== identity || !mayContinue(agentId)) return false
+    const quotedAnswer = question.match(new RegExp(`^${quoteHeading.side}\\n>`, 'mu'))?.index
+    const prompt = quotedAnswer === undefined ? question : question.slice(0, quotedAnswer)
+    const excerpt = [
+      'text' in anchor && `${SIDE_QUESTION_COPY.excerpt}\n${anchor.text}`,
+      quotedAnswer !== undefined && question.slice(quotedAnswer).trim(),
+      answer?.trim() && `${SIDE_QUESTION_COPY.answerExcerpt}\n${answer.trim()}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    if (looksSecret(question) || looksSecret(excerpt)) return false
+    const text = [prompt.trim(), excerpt && codeContextQuote(excerpt, currentLocale() === 'en' ? 'en' : 'zh')].filter(Boolean).join('\n\n')
+    return !!text && onContinue?.(agentId, text) === true
+  })
   const controls = useMemo<Controls | undefined>(
     () =>
       !path || denied || source !== identity
         ? undefined
         : {
-            targets: canOpen ? (targets ?? NO_TARGETS) : NO_TARGETS,
+            targets: canAsk && connected ? (targets ?? NO_TARGETS) : NO_TARGETS,
             selectedTargetName: selectedTarget?.name,
             canOpen,
             open,
+            hideEditor,
             followUp,
             followUpTarget: agentId => (canAsk ? findTarget(agentId) : undefined),
             ...(canAsk && insertionAvailable ? { insert } : {}),
+            ...(canAsk && onContinue ? { canContinue: mayContinue, continueInChat } : {}),
           },
-    [path, denied, source, identity, canAsk, canOpen, targets, selectedTarget, open, followUp, findTarget, insertionAvailable, insert],
+    [
+      path,
+      denied,
+      source,
+      identity,
+      canAsk,
+      connected,
+      canOpen,
+      targets,
+      selectedTarget,
+      open,
+      hideEditor,
+      followUp,
+      findTarget,
+      insertionAvailable,
+      insert,
+      onContinue,
+      mayContinue,
+      continueInChat,
+    ],
   )
-  const close = () => {
-    setDraft(previous => (previous?.receipt ? { ...previous, minimized: true } : undefined))
+  const close = (current: Draft) => {
+    if (sending.current) return
+    setDraft(current.receipt ? { ...current, restoreFocus: undefined, minimized: true } : undefined)
+    returnFocus(current, true)
   }
   const draftTarget = draft && findTarget(draft.targetAgentId)
   const recordedTargetName = draft?.receipt?.targetName ?? draft?.followUp?.targetName
   const draftTargetName =
     draftTarget?.name ?? (recordedTargetName && draft?.targetAgentId === GENERAL_AGENT_ID ? generalName : recordedTargetName)
-  const askLabel = askAgentLabel(draftTargetName)
+  const label = askAgentLabel(draftTargetName)
+  const editor =
+    draft && !draft.minimized && canAsk && controls
+      ? {
+          place: draft.place,
+          form: (
+            <QuestionEditor
+              key={draft.place}
+              draft={draft}
+              label={label}
+              targetName={draftTargetName}
+              targets={targets ?? NO_TARGETS}
+              canSend={connected && (!!draftTarget || !!draft.receipt)}
+              sendKey={sendKey}
+              onTarget={targetAgentId => {
+                setSelectedTargetId(targetAgentId)
+                setDraft({ ...draft, targetAgentId })
+              }}
+              onChange={question => setDraft({ ...draft, question })}
+              onClose={() => close(draft)}
+              onSend={() => void send(draft)}
+              onDiscard={
+                key && draft.receipt
+                  ? () => {
+                      void settle(key, draft.receipt!.id).then(() => returnFocus(draft))
+                    }
+                  : undefined
+              }
+              onContinue={
+                draftTarget && !draft.receipt && !draft.sourceStale && mayContinue(draftTarget.id)
+                  ? () => {
+                      if (!continueInChat(draftTarget.id, draft.anchor, draft.question)) return false
+                      setDraft(undefined)
+                      return true
+                    }
+                  : undefined
+              }
+            />
+          ),
+        }
+      : undefined
+  const status = unknown
+    ? SIDE_QUESTION_COPY.unknown
+    : draft?.error
+      ? SIDE_QUESTION_COPY.failed
+      : draft?.receipt
+        ? SIDE_QUESTION_COPY.sending
+        : SIDE_QUESTION_COPY.questionDraft
   return (
     <QuestionsContext.Provider value={!path || denied || source !== identity ? undefined : orderedQuestions}>
       <ControlsContext.Provider value={controls}>
@@ -443,11 +604,25 @@ export function CodeSideQuestions({
             value={
               canAsk && controls && (draft?.minimized || (marker && !draft)) ? (
                 <div className="code-side-pending">
-                  <StatusWord tone={unknown ? 'warn' : draft?.error ? 'failed' : 'running'}>
-                    {unknown ? SIDE_QUESTION_COPY.unknown : draft?.error ? SIDE_QUESTION_COPY.failed : SIDE_QUESTION_COPY.sending}
+                  <StatusWord role="status" tone={unknown ? 'warn' : draft?.error ? 'failed' : draft?.receipt ? 'running' : 'neutral'}>
+                    {status}
                   </StatusWord>
                   {draft && draft.receipt?.phase !== 'sending' && (
-                    <Button size="sm" variant="ghost" onClick={() => setDraft({ ...draft, minimized: false })}>
+                    <Button
+                      ref={reviewButton}
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          place: 'history',
+                          minimized: false,
+                          restoreFocus: () => {
+                            if (reviewButton.current) reviewButton.current.focus({ preventScroll: true })
+                            else focusCode()
+                          },
+                        })
+                      }>
                       {SIDE_QUESTION_COPY.review}
                     </Button>
                   )}
@@ -459,109 +634,199 @@ export function CodeSideQuestions({
                 </div>
               ) : null
             }>
-            <SelectedMessageContext.Provider value={selectedMessage}>{children}</SelectedMessageContext.Provider>
+            <EditorContext.Provider value={editor}>
+              <SelectedMessageContext.Provider value={selectedMessage}>{children}</SelectedMessageContext.Provider>
+            </EditorContext.Provider>
           </PendingContext.Provider>
         </AgentsContext.Provider>
-        {draft && !draft.minimized && canAsk && controls && (
-          <Dialog
-            open
-            className="code-side-dialog"
-            title={<VisibleText text={askLabel} />}
-            size="lg"
-            onClose={close}
-            footer={
-              <>
-                {unknown ? (
-                  <Button
-                    size="md"
-                    onClick={() => {
-                      if (key && draft.receipt) void settle(key, draft.receipt.id)
-                    }}>
-                    {SIDE_QUESTION_COPY.discard}
-                  </Button>
-                ) : (
-                  <Button size="md" onClick={close}>
-                    {SIDE_QUESTION_COPY.cancel}
-                  </Button>
-                )}
-                <Button
-                  size="md"
-                  variant="primary"
-                  className="code-side-send"
-                  type="submit"
-                  form="code-side-question"
-                  disabled={
-                    !connected
-                    || !draft.question.trim()
-                    || draft.receipt?.phase === 'sending'
-                    || (!draft.receipt && (!draftTarget || draft.sourceStale))
-                  }>
-                  {draft.receipt?.phase === 'sending' ? (
-                    SIDE_QUESTION_COPY.sending
-                  ) : unknown ? (
-                    SIDE_QUESTION_COPY.retry
-                  ) : (
-                    <VisibleText text={askLabel} />
-                  )}
-                </Button>
-              </>
-            }>
-            <form
-              id="code-side-question"
-              className="code-side-form"
-              onSubmit={event => {
-                event.preventDefault()
-                void send(draft)
-              }}>
-              <label>
-                {SIDE_QUESTION_COPY.target}
-                {draft.followUp || draft.receipt ? (
-                  <strong>
-                    <VisibleText text={draftTargetName ?? ''} />
-                  </strong>
-                ) : (
-                  <select
-                    data-autofocus={draftTarget ? undefined : ''}
-                    value={draftTarget?.id ?? ''}
-                    onChange={event => {
-                      const targetAgentId = event.currentTarget.value
-                      setSelectedTargetId(targetAgentId)
-                      setDraft({ ...draft, targetAgentId })
-                    }}>
-                    <option value="" disabled>
-                      {SIDE_QUESTION_COPY.chooseTarget}
-                    </option>
-                    {targets?.map(target => (
-                      <option key={target.id} value={target.id}>
-                        {escapeSecurityText(target.name)}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </label>
-              {'text' in draft.anchor && <SourceQuote anchor={draft.anchor} />}
-              <label>
-                {SIDE_QUESTION_COPY.question}
-                <textarea
-                  data-autofocus={draftTarget && !draft.receipt ? '' : undefined}
-                  rows={4}
-                  value={draft.question}
-                  maxLength={SIDE_QUESTION_CHARS}
-                  disabled={!!draft.receipt}
-                  onChange={event => setDraft({ ...draft, question: event.target.value })}
-                />
-              </label>
-              {draft.followUp && <FollowUpScope anchor={draft.anchor} />}
-              {draft.error && (
-                <InlineNotice tone={unknown ? 'warn' : 'error'}>
-                  {unknown ? SIDE_QUESTION_COPY.unknown + ' · ' + draft.error : draft.error}
-                </InlineNotice>
-              )}
-            </form>
-          </Dialog>
-        )}
       </ControlsContext.Provider>
     </QuestionsContext.Provider>
+  )
+}
+
+function editorKey(event: KeyboardEvent, close: () => void, submit?: () => void) {
+  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) close()
+  } else if (event.key === 'Enter' && submit) {
+    event.preventDefault()
+    if (!event.repeat) submit()
+  }
+}
+
+function QuestionEditor({
+  draft,
+  label,
+  targetName,
+  targets,
+  canSend,
+  sendKey,
+  onTarget,
+  onChange,
+  onClose,
+  onSend,
+  onDiscard,
+  onContinue,
+}: {
+  draft: Draft
+  label: string
+  targetName: string | undefined
+  targets: readonly SideQuestionTarget[]
+  canSend: boolean
+  sendKey: SendKey
+  onTarget: (id: string) => void
+  onChange: (text: string) => void
+  onClose: () => void
+  onSend: () => void
+  onDiscard: (() => void) | undefined
+  onContinue: (() => boolean) | undefined
+}) {
+  const recipient = useRef<HTMLSelectElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const retry = useRef<HTMLButtonElement>(null)
+  const [chatFailed, setChatFailed] = useState(false)
+  const labelId = useId()
+  const scopeId = useId()
+  const coarse = useCoarsePointer()
+  const hasSource = 'text' in draft.anchor
+  const unknown = draft.receipt?.phase === 'unknown'
+  const choose = !targetName && !draft.receipt
+  const composer = draft.place === 'composer'
+  const showRecipientPicker = !draft.followUp && !draft.receipt && !composer
+  const showScope = !draft.followUp && !draft.receipt
+  const sendLabel = targetName ? SIDE_QUESTION_COPY.sendTo(targetName) : SIDE_QUESTION_COPY.ask
+  const sendAllowed = canSend && !!targetName && !!draft.question.trim() && !draft.sourceStale && draft.receipt?.phase !== 'sending'
+  useLayoutEffect(() => {
+    if (unknown) retry.current?.focus({ preventScroll: true })
+    else if (choose) recipient.current?.focus()
+    else input.current?.focus()
+  }, [unknown, choose])
+  return (
+    <form
+      className={`code-side-form code-side-compose${composer ? ' composer' : ''}`}
+      aria-labelledby={labelId}
+      onKeyDown={event => {
+        const enterSends =
+          (event.metaKey || event.ctrlKey || (!coarse && sendKey === 'enter'))
+          && !(event.metaKey && event.ctrlKey)
+          && !event.altKey
+          && !event.shiftKey
+          && event.target === input.current
+        editorKey(
+          event,
+          onClose,
+          enterSends && !unknown
+            ? () => {
+                if (sendAllowed) onSend()
+              }
+            : undefined,
+        )
+      }}
+      onSubmit={event => {
+        event.preventDefault()
+        if (sendAllowed) onSend()
+      }}>
+      <div className="code-side-compose-head">
+        <strong id={labelId} className={showRecipientPicker ? 'sr-only' : undefined}>
+          <MessageGlyph size={14} aria-hidden="true" />
+          <VisibleText text={label} />
+        </strong>
+        {showRecipientPicker && (
+          <select
+            className="code-side-recipient"
+            aria-label={SIDE_QUESTION_COPY.target}
+            ref={recipient}
+            value={draft.targetAgentId}
+            onChange={event => {
+              onTarget(event.currentTarget.value)
+              setChatFailed(false)
+              input.current?.focus()
+            }}>
+            <option value="" disabled>
+              {SIDE_QUESTION_COPY.chooseTarget}
+            </option>
+            {targets.map(target => (
+              <option key={target.id} value={target.id}>
+                {escapeSecurityText(target.name)}
+              </option>
+            ))}
+          </select>
+        )}
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          {composer ? SIDE_QUESTION_COPY.returnToCode : SIDE_QUESTION_COPY.cancel}
+        </Button>
+      </div>
+      {composer && !targetName && <InlineNotice tone="warn">{SIDE_QUESTION_COPY.targetUnavailable}</InlineNotice>}
+      {'text' in draft.anchor && <SourceQuote anchor={draft.anchor} />}
+      <textarea
+        ref={input}
+        aria-label={SIDE_QUESTION_COPY.question}
+        aria-describedby={showScope ? scopeId : undefined}
+        placeholder={SIDE_QUESTION_COPY.question}
+        rows={Math.min(4, Math.max(2, draft.question.split('\n').length))}
+        value={draft.question}
+        maxLength={SIDE_QUESTION_CHARS}
+        readOnly={!!draft.receipt}
+        onChange={event => {
+          setChatFailed(false)
+          onChange(event.target.value)
+        }}
+      />
+      {draft.followUp && <FollowUpScope anchor={draft.anchor} />}
+      {draft.error && (
+        <InlineNotice tone={unknown ? 'warn' : 'error'}>
+          {unknown ? `${SIDE_QUESTION_COPY.unknown} · ${draft.error}` : draft.error}
+        </InlineNotice>
+      )}
+      {chatFailed && <InlineNotice tone="error">{SIDE_QUESTION_COPY.chatUnavailable}</InlineNotice>}
+      <div className="code-side-compose-actions">
+        {showScope && (
+          <p className="code-side-hint" id={scopeId}>
+            {hasSource ? SIDE_QUESTION_COPY.questionWithSource : SIDE_QUESTION_COPY.questionOnly}
+          </p>
+        )}
+        {onDiscard && (
+          <Button size="sm" variant="ghost" onClick={onDiscard}>
+            {SIDE_QUESTION_COPY.discard}
+          </Button>
+        )}
+        {onContinue && targetName && (
+          <ContinueInChat name={targetName} disabled={!hasSource && !draft.question.trim()} onClick={() => setChatFailed(!onContinue())} />
+        )}
+        {unknown ? (
+          <Button ref={retry} size="sm" variant="primary" type="submit" disabled={!sendAllowed}>
+            {SIDE_QUESTION_COPY.retry}
+          </Button>
+        ) : (
+          <Tooltip content={<VisibleText text={sendLabel} />} describe={false}>
+            <button
+              type="submit"
+              className="send-button"
+              aria-label={escapeSecurityText(sendLabel)}
+              aria-disabled={!sendAllowed || undefined}>
+              <SendGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+    </form>
+  )
+}
+
+function ContinueInChat({ name, disabled = false, onClick }: { name: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className="code-side-chat"
+      disabled={disabled}
+      aria-label={escapeSecurityText(SIDE_QUESTION_COPY.goToNamedChat(name))}
+      tooltip={SIDE_QUESTION_COPY.chatTooltip}
+      onClick={onClick}>
+      {SIDE_QUESTION_COPY.goToChat}
+    </Button>
   )
 }
 
@@ -601,22 +866,27 @@ function InlineQuestion({
   answer,
   disabled,
   error,
+  targetName,
   onClose,
   onSubmit,
+  onContinue,
 }: {
   id: string
   anchor: SideQuestionAnchor
   answer: string | undefined
   disabled: boolean
   error: string | undefined
+  targetName: string | undefined
   onClose: () => void
   onSubmit: (question: string) => boolean
+  onContinue: ((question: string) => boolean) | undefined
 }) {
   const hintId = useId()
   const input = useRef<HTMLTextAreaElement>(null)
   const quoteInput = useRef<HTMLTextAreaElement>(null)
   const [question, setQuestion] = useState('')
   const [quoteDraft, setQuoteDraft] = useState<string>()
+  const [chatFailed, setChatFailed] = useState(false)
   const editingQuote = quoteDraft !== undefined
   useLayoutEffect(() => {
     if (editingQuote) quoteInput.current?.focus()
@@ -629,6 +899,12 @@ function InlineQuestion({
     <form
       id={id}
       className="code-side-form code-side-inline"
+      onKeyDown={event =>
+        editorKey(event, () => {
+          if (editingQuote) setQuoteDraft(undefined)
+          else onClose()
+        })
+      }
       onSubmit={event => {
         event.preventDefault()
         if (sendAllowed && onSubmit(question)) onClose()
@@ -641,7 +917,10 @@ function InlineQuestion({
           rows={Math.min(6, Math.max(2, question.split('\n').length))}
           maxLength={SIDE_QUESTION_CHARS}
           value={question}
-          onChange={event => setQuestion(event.target.value)}
+          onChange={event => {
+            setChatFailed(false)
+            setQuestion(event.target.value)
+          }}
         />
       </label>
       <FollowUpScope anchor={anchor} id={hintId} />
@@ -669,6 +948,7 @@ function InlineQuestion({
         </div>
       )}
       {error && <InlineNotice tone="warn">{error}</InlineNotice>}
+      {chatFailed && <InlineNotice tone="error">{SIDE_QUESTION_COPY.chatUnavailable}</InlineNotice>}
       <div className="agent-exchange-actions">
         {!editingQuote && answer && (
           <Button
@@ -686,6 +966,13 @@ function InlineQuestion({
           </Button>
         )}
         <div className="agent-exchange-actions code-side-inline-submit">
+          {onContinue && targetName && (
+            <ContinueInChat
+              name={targetName}
+              disabled={editingQuote || !question.trim()}
+              onClick={() => setChatFailed(!onContinue(question))}
+            />
+          )}
           <Button size="sm" variant="ghost" onClick={onClose}>
             {SIDE_QUESTION_COPY.cancel}
           </Button>
@@ -705,10 +992,12 @@ function Answer({ item, sourceChanged = false }: { item: Question; sourceChanged
   const followUpButton = useRef<HTMLButtonElement>(null)
   const [isEditing, setEditing] = useState(false)
   const [inserted, setInserted] = useState(false)
+  const [chatFailed, setChatFailed] = useState(false)
   const avatar = item.target.id === GENERAL_AGENT_ID ? 'general' : agents?.find(agent => agent.id === item.target.id)?.avatar
   const answer = item.status === 'completed' && item.answer ? item.answer : undefined
   const target = controls?.followUpTarget(item.target.id)
   const followUp = item.status !== 'running' && !sourceChanged && target !== undefined
+  const chat = !!(target && controls?.canContinue?.(target.id))
   const close = () => {
     setEditing(false)
     followUpButton.current?.focus()
@@ -751,7 +1040,7 @@ function Answer({ item, sourceChanged = false }: { item: Question; sourceChanged
             <span className="agent-exchange-status">{SIDE_QUESTION_COPY.empty}</span>
           )}
         </div>
-        {((answer && controls?.insert) || followUp) && (
+        {((answer && controls?.insert) || followUp || chat) && (
           <div className="agent-exchange-actions">
             {((followUp && controls) || isEditing) && (
               <Button
@@ -778,8 +1067,17 @@ function Answer({ item, sourceChanged = false }: { item: Question; sourceChanged
                 {inserted ? SIDE_QUESTION_COPY.inserted : SIDE_QUESTION_COPY.insert}
               </Button>
             )}
+            {chat && (
+              <ContinueInChat
+                name={target.name}
+                onClick={() => {
+                  setChatFailed(controls?.continueInChat?.(target.id, item.anchor, item.question, answer) !== true)
+                }}
+              />
+            )}
           </div>
         )}
+        {chatFailed && <InlineNotice tone="error">{SIDE_QUESTION_COPY.chatUnavailable}</InlineNotice>}
         {isEditing && (
           <InlineQuestion
             id={location}
@@ -787,8 +1085,12 @@ function Answer({ item, sourceChanged = false }: { item: Question; sourceChanged
             answer={answer}
             disabled={!controls?.canOpen}
             error={sourceChanged ? SIDE_QUESTION_COPY.selectAgain : !target ? SIDE_QUESTION_COPY.targetUnavailable : undefined}
+            targetName={target?.name}
             onClose={close}
             onSubmit={question => controls?.followUp(item, question) === true}
+            onContinue={
+              chat && !sourceChanged ? question => controls?.continueInChat?.(target.id, item.anchor, question) === true : undefined
+            }
           />
         )}
       </div>
@@ -818,13 +1120,15 @@ export function CodeSideQuestionHistory({
 }) {
   const questions = useContext(QuestionsContext)
   const pending = useContext(PendingContext)
-  if (!questions?.length && !pending) return null
+  const editor = useCodeSideQuestionEditor('history')
+  if (!questions?.length && !pending && !editor) return null
   const ordered = questions ?? []
   const sessionOnly = ordered.filter(item => item.anchor.kind === 'session' && item.anchor.messageId === undefined)
   const linked = ordered.filter(item => item.anchor.kind !== 'session' || item.anchor.messageId !== undefined)
   return (
     <div className="code-side-history">
       {pending}
+      {editor}
       {sessionOnly.map(item => (
         <Answer key={item.id} item={item} />
       ))}
@@ -866,9 +1170,14 @@ export function CodeSideAsk({
 }) {
   useLocale()
   const controls = useCodeSideQuestions()
-  const captured = useRef<{ anchor: SideQuestionAnchor | undefined }>(null)
+  const place = useId()
+  const editor = useCodeSideQuestionEditor(place)
+  const hideEditor = controls?.hideEditor
+  const trigger = useRef<HTMLButtonElement>(null)
+  const captured = useRef<{ anchor: SideQuestionAnchor | undefined; range: Range | undefined }>(null)
   const [error, setError] = useState(false)
-  if (!controls?.targets.length) return null
+  useEffect(() => () => hideEditor?.(place), [hideEditor, place])
+  if (!controls || (!controls.targets.length && !editor)) return null
   const selected = () => {
     const selection = window.getSelection()
     if (!selection?.rangeCount || selection.isCollapsed || !source.current) return undefined
@@ -876,33 +1185,49 @@ export function CodeSideAsk({
     return range.intersectsNode(source.current) ? range : undefined
   }
   return (
-    <div className="code-side-action" data-focus-only={hideUntilFocus && !error ? '' : undefined}>
-      <Button
-        size="sm"
-        variant="ghost"
-        icon={MessageGlyph}
-        onPointerDown={event => {
-          const range = selected()
-          if (range) event.preventDefault()
-          captured.current = { anchor: anchor(range) }
-        }}
-        onPointerCancel={() => {
-          captured.current = null
-        }}
-        onClick={() => {
-          const quote = captured.current ? captured.current.anchor : anchor(selected())
-          captured.current = null
-          setError(!quote)
-          if (quote) controls.open(quote)
-        }}>
-        <VisibleText text={askAgentLabel(controls.selectedTargetName)} />
-      </Button>
-      {error && (
-        <span className="code-side-hint" role="status">
-          {SIDE_QUESTION_COPY.selection}
-        </span>
-      )}
-    </div>
+    <>
+      <div className="code-side-action" hidden={!!editor} data-focus-only={hideUntilFocus && !error ? '' : undefined}>
+        <Button
+          ref={trigger}
+          size="sm"
+          variant="ghost"
+          icon={MessageGlyph}
+          disabled={!controls.canOpen}
+          onPointerDown={event => {
+            if (!controls.canOpen) return
+            const range = selected()
+            if (range) event.preventDefault()
+            captured.current = { anchor: anchor(range), range: range?.cloneRange() }
+          }}
+          onPointerCancel={() => {
+            captured.current = null
+          }}
+          onClick={() => {
+            if (!controls.canOpen) return
+            const range = captured.current ? captured.current.range : selected()?.cloneRange()
+            const quote = captured.current ? captured.current.anchor : anchor(range)
+            captured.current = null
+            setError(!quote)
+            if (quote)
+              controls.open(quote, place, cancelled => {
+                trigger.current?.focus({ preventScroll: true })
+                const content = source.current
+                if (!cancelled || !range || !content?.contains(range.startContainer) || !content.contains(range.endContainer)) return
+                const selection = window.getSelection()
+                selection?.removeAllRanges()
+                selection?.addRange(range)
+              })
+          }}>
+          <VisibleText text={askAgentLabel(controls.selectedTargetName)} />
+        </Button>
+        {error && (
+          <span className="code-side-hint" role="status">
+            {SIDE_QUESTION_COPY.selection}
+          </span>
+        )}
+      </div>
+      {editor}
+    </>
   )
 }
 

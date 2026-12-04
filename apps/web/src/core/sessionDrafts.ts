@@ -1,4 +1,4 @@
-import { looksSecret } from '@latch-code/protocol'
+import { codeContextStart, looksSecret } from '@latch-code/protocol'
 import { forgetSlashHistory } from './slashHistory.ts'
 import { forgetAgentCreations } from './agentCreation.ts'
 import { storageDeviceCurrent } from './deviceStorageScope.ts'
@@ -30,12 +30,17 @@ const agentAnswerBlock = /(?:^|\n\n|\n)我的 Agent 回答：\n>(?: [^\n]*)?(?:\
 export function holdsExcerpt(text: string): boolean {
   const answer = AGENT_ANSWER_HEADING + '\n> '
   return (
-    text.startsWith(answer) || text.includes('\n' + answer) || (/^\[引用 [^\]\n]+\]\n> /mu.test(text) && text.includes('（引用时文件：'))
+    text.startsWith(answer)
+    || text.includes('\n' + answer)
+    || codeContextStart(text) !== undefined
+    || (/^\[引用 [^\]\n]+\]\n> /mu.test(text) && text.includes('（引用时文件：'))
   )
 }
 
 export function removeAgentAnswers(text: string): string {
-  return text.replace(agentAnswerBlock, '')
+  const codeContext = codeContextStart(text)
+  const plain = codeContext === undefined ? text : text.slice(0, codeContext).trimEnd()
+  return plain.replace(agentAnswerBlock, '')
 }
 
 /**

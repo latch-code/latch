@@ -137,6 +137,21 @@
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
 }
+.project-browser-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.project-browser-link:hover,
+.project-browser-link:focus-visible {
+  color: var(--ink);
+}
 .sidebar-group-label + .session-group {
   margin-top: var(--sp-2);
 }

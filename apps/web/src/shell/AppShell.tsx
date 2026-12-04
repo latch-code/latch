@@ -350,6 +350,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
                     onNewIn={startIn}
                     onEditProject={openProjectEditor}
+                    onBrowseProjects={shell.browseCodeProjects}
                     onRefresh={resync}
                     sessionMenu={sessionMenu}
                     now={now}
@@ -406,6 +407,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     }
                     hostProblem={hostProblem}
                     onEditProject={openProjectEditor}
+                    onBrowseProjects={shell.browseCodeProjects}
                     newActive={false}
                     drawer={drawerMode}
                     onClose={() => {
@@ -855,6 +857,10 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
         connected={connection === 'connected'}
         canAsk={canAskQuestion}
         agents={snapshot.customAgents}
+        sendKey={shell.preferences.sendKey}
+        focusCode={() => shell.composerRef.current?.focus({ preventScroll: true })}
+        canContinue={shell.canContinueCodeQuestion}
+        onContinue={shell.continueCodeQuestion}
         onInsert={
           canInsertAnswer
             ? text => {

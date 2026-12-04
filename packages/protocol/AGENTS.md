@@ -7,7 +7,7 @@ isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变
 不变量：
 - 沉默仍算运行中。
 - 工作电脑只含 Host 与助手 ID，缺省本机。协作按 Agent ID，收发分别授权，缺省关。
-- `side-questions.ts` 的选区偏移按 UTF-16，改动选区带 Host 的修订号；问题与回答只走独立路由。
+- `side-questions.ts` 选区偏移按 UTF-16，差异带修订号。旁问走独立路由，转聊天用引用标题。
 - `autoTeam` 只表示用户授权 Host 为当前轮次启动符合条件的分工。临时专家代号仅指向人本轮选出的 Agent 指令。
 - `@latch-code/sdk` 的类型只用 `@latch-code/protocol/types`，见兼容用例（`tests/plugin-sdk.test.ts#type-check in an outside TypeScript project that does not allow .ts import extensions`）。外部项目只接受仅含类型的 .ts 路径导入与导出，所以 `src/types.ts` 只写 `export type`，值由 `src/index.ts` 导出；新模块两处都要加。
 - 技能无正文和私有路径，Harness 插件报告限短名与截断标记。React 面板只含模块摘要，源码经认证另取；数据面板禁 HTML、脚本、样式。

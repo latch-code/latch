@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { appendCodeQuestion } from '../core/draftHandoff.ts'
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 
 import { promptInputOf } from '../composer/PromptEditor.tsx'
 import { GENERAL_AGENT_ID } from '@latch-code/protocol'
@@ -121,7 +122,11 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
     })
   })
   const frame = !locked && !missing && <TopicFrame shell={shell} owner={owner} current={null} />
-  const draftState = useState('')
+  const draftState = useState(() => shell.firstChatDrafts.read(owner, !locked))
+  const [draft] = draftState
+  useLayoutEffect(() => {
+    if (!locked && shell.access.scopes.has('run')) shell.firstChatDrafts.save(owner, draft, true)
+  }, [shell.firstChatDrafts, shell.access.scopes, owner, draft, locked])
   const [, setDraft] = draftState
   const chat = personalChat(snapshot, owner)
   const pendingHere = shell.delegation.pending?.customAgentId === owner
@@ -130,8 +135,8 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   const hasMentions = !!(mentions?.rows.length || mentions?.readError)
   const opening = !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere
   const fill = useCallback(
-    (text: string) => {
-      setDraft(previous => fillDraft(previous, text))
+    (text: string, fromCode?: boolean) => {
+      setDraft(previous => (fromCode ? appendCodeQuestion(previous, text) : fillDraft(previous, text)))
       requestAnimationFrame(() => {
         const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
         if (!input) return
@@ -141,12 +146,12 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
     },
     [setDraft],
   )
-  const seed = shell.projectDraftSeed?.owner === owner ? shell.projectDraftSeed : undefined
+  const seed = shell.agentDraftSeed?.owner === owner ? shell.agentDraftSeed : undefined
   useEffect(() => {
     if (!seed || locked || missing || confirming) return
-    fill(seed.text)
-    shell.consumeProjectDraftSeed(owner)
-  }, [seed, locked, missing, confirming, fill, owner, shell.consumeProjectDraftSeed])
+    fill(seed.text, seed.fromCode)
+    shell.consumeAgentDraftSeed(owner)
+  }, [seed, locked, missing, confirming, fill, owner, shell.consumeAgentDraftSeed])
   const queryProjects = projectQueryAvailable(snapshot, owner, undefined, agent) ? shell.projectWorkIndex?.projects : undefined
   return (
     <div className="agent-chat" data-profile={shell.profileShown && !phone ? '' : undefined}>

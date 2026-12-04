@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { codeContextQuote } from '@latch-code/protocol'
 import { lineExcerpt, textExcerpt } from '../src/conversation/codeSideSelection.ts'
 import { holdsExcerpt, removeAgentAnswers } from '../src/core/sessionDrafts.ts'
 import { quotedExcerpt } from '../src/composer/quotedExcerpt.ts'
@@ -41,5 +42,11 @@ describe('Code side question excerpts', () => {
     expect(removeAgentAnswers(reply)).toBe('')
     expect(removeAgentAnswers(draft + '\n\n' + reply + '\n\nContinue here.')).toBe(draft + '\n\nContinue here.')
     expect(holdsExcerpt('Keep this draft\n\n' + quotedExcerpt('side', 'An unrelated side answer.'))).toBe(false)
+  })
+
+  it.each(['zh', 'en'] as const)('clears a Code excerpt after a scope downgrade even if its quote formatting was edited (%s)', language => {
+    const text = `Keep this draft\n\n${codeContextQuote('selected evidence', language).replace('> ', '')}`
+    expect(holdsExcerpt(text)).toBe(true)
+    expect(removeAgentAnswers(text)).toBe('Keep this draft')
   })
 })

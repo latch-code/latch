@@ -29,6 +29,65 @@ public enum PhoneSideQuestions {
         return words + "\n\n" + quote(answer, heading: "旁支回答：")
     }
 
+    /** A handoff targets the current local chat, never the bounded consultation or a historical chat. */
+    public static func fixedChat(_ snapshot: NativeJSON, owner: String) -> String? {
+        guard available(snapshot), snapshot["device"]["status"].string == "active",
+              snapshot["device"]["scopes"].array.contains(.string("run")),
+              let entry = PhoneAgents.entry(snapshot, id: owner), entry.available, entry.destination == .local,
+              let session = PhoneAgentChat.session(snapshot, owner: owner),
+              snapshot["tasks"].array.contains(where: {
+                  $0["id"].string == session && PhoneAgentChat.owner($0) == owner && $0["harnessId"].string == "standard"
+                      && !$0["archived"].bool && !$0["permissionDrift"].bool && $0["imported"] == .null && $0["forkOf"] == .null
+              }) else { return nil }
+        return session
+    }
+
+    private static let handoffQuoteLimit = 11_000
+    private static let chatQuoteHeading = "来自 Code 的引用（仅供参考）："
+
+    public static func chatQuote(excerpt: String?, answer: String?) -> String {
+        let evidence = [("所选内容", excerpt), ("旁问回答", answer)].compactMap { label, value -> String? in
+            guard let value, !phonePromptTrim(value).isEmpty else { return nil }
+            let lines = value.replacingOccurrences(of: #"\r\n|[\r\x{85}\x{2028}\x{2029}]"#, with: "\n", options: .regularExpression)
+            return label + "\n" + lines
+        }
+        guard !evidence.isEmpty else { return "" }
+        return quote(evidence.joined(separator: "\n\n"), heading: chatQuoteHeading)
+    }
+
+    private static let chatQuoteLines = try! NSRegularExpression(pattern: #"[^\r\n\x{85}\x{2028}\x{2029}]+"#)
+
+    public static func firstChatQuoteLine(_ draft: String) -> NSRange? {
+        let english = "Quoted Code context (reference only):"
+        guard draft.contains(chatQuoteHeading) || draft.contains(english) else { return nil }
+        let text = draft as NSString
+        var range: NSRange?
+        chatQuoteLines.enumerateMatches(in: draft, range: NSRange(location: 0, length: text.length)) { hit, _, stop in
+            guard let hit else { return }
+            let heading = phonePromptTrim(text.substring(with: hit.range))
+            if heading == chatQuoteHeading || heading == english {
+                range = hit.range
+                stop.pointee = true
+            }
+        }
+        return range
+    }
+
+    /** A marked draft already on the destination keeps its quotes separate from the next authored question. */
+    public static func joinChatDraft(_ draft: String, question: String, quote: String) -> String? {
+        let previous = firstChatQuoteLine(draft)
+        let source = draft as NSString
+        let personal = previous.map { source.substring(to: $0.location).trimmingCharacters(in: .newlines) } ?? draft
+        let oldQuote = previous.map { source.substring(from: NSMaxRange($0)).trimmingCharacters(in: .newlines) } ?? ""
+        let quoteBody = String(quote.dropFirst(min(quote.count, chatQuoteHeading.count + 1)))
+        let evidence = [oldQuote, quoteBody].filter { !$0.isEmpty }.joined(separator: "\n>\n")
+        let authored = [personal, phonePromptTrim(question)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let context = evidence.isEmpty ? "" : chatQuoteHeading + "\n" + evidence
+        let combined = [authored, context].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        guard context.utf16.count <= handoffQuoteLimit, PhoneConversation.promptLengthIssue(combined) == nil else { return nil }
+        return combined
+    }
+
     private static func quote(_ answer: String, heading: String) -> String {
         heading + "\n" + answer.components(separatedBy: "\n")
             .map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")

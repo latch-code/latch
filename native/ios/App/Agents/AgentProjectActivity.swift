@@ -17,24 +17,42 @@ struct AgentProjectReturn: Equatable {
 }
 
 extension PhoneModel {
-    var offersProjectActivity: Bool { PhoneProjectActivity.offered(snapshot) }
+    var offersProjectActivity: Bool { PhoneProjectActivity.readable(snapshot) }
 
     func currentProjectActivity(_ selection: AgentProjectSelection) -> Bool {
         generation == selection.host && privateSnapshot.accepts(selection.epoch)
-            && agentAccess == .ready && transportReady && PhoneProjectActivity.readable(snapshot)
+            && hasContentWindow && privateSnapshot.confirmed && transportReady && PhoneProjectActivity.readable(snapshot)
     }
 
-    func showProjectActivity() {
-        let selection = AgentProjectSelection(host: generation, epoch: privateSnapshot.epoch)
-        guard tab == .agents, currentProjectActivity(selection) else { return }
+    func showProjectActivity() async {
+        let host = generation
+        func stillInCode() -> Bool {
+            tab == .code && !workItemsShown && generation == host && offersProjectActivity && transportReady
+        }
+        guard stillInCode() else { return }
+        if !hasContentWindow || !privateSnapshot.confirmed {
+            do {
+                try await ensureVerified(whileCurrent: stillInCode)
+                guard stillInCode() else { return }
+                _ = await refresh()
+            } catch {
+                if stillInCode(), !wentAway(error), (error as? NativeFailure) != .declined, !(error is CancellationError) { report(error) }
+                return
+            }
+        }
+        let selection = AgentProjectSelection(host: host, epoch: privateSnapshot.epoch)
+        guard stillInCode(), currentProjectActivity(selection) else { return }
         agentProjectSelection = selection
     }
 
     func openProjectSession(_ target: PhoneProjectActivity.Reference, from selection: AgentProjectSelection, chat: String? = nil) async {
-        guard tab == .agents, currentProjectActivity(selection), PhoneProjectActivity.row(target, snapshot: snapshot) != nil,
-              chat.map({ sessionId == $0 && !detailCached && detail["summary"]["id"].string == $0
-                  && PhoneAgentChat.isCurrent(snapshot, task: detail["summary"]) })
-                  ?? (agentProjectSelection == selection && selection.project == target.project) else { return }
+        guard currentProjectActivity(selection), PhoneProjectActivity.row(target, snapshot: snapshot) != nil else { return }
+        if let chat {
+            guard tab == .agents, sessionId == chat, !detailCached, detail["summary"]["id"].string == chat,
+                  PhoneAgentChat.isCurrent(snapshot, task: detail["summary"]) else { return }
+        } else {
+            guard tab == .code, agentProjectSelection == selection, selection.project == target.project else { return }
+        }
         PhoneKeyboard.dismiss()
         agentProjectSelection = nil
         showWorkItems(false)
@@ -48,8 +66,8 @@ extension PhoneModel {
         guard tab == .code, sessionId == route.target.session, agentProjectReturn == route else { return }
         agentProjectReturn = nil
         closeSession()
-        tab = .agents
-        if route.chat == nil, currentProjectActivity(route.origin) { agentProjectSelection = route.origin }
+        if route.chat != nil { tab = .agents }
+        else if currentProjectActivity(route.origin) { agentProjectSelection = route.origin }
     }
 
     func loadProjectMarks(_ selection: AgentProjectSelection) async {
@@ -95,7 +113,7 @@ extension PhoneModel {
 
     func draftProjectQuestion(_ selection: AgentProjectSelection) {
         let projects = PhoneProjectActivity.projects(snapshot)
-        guard tab == .agents, agentProjectSelection == selection, currentProjectActivity(selection),
+        guard tab == .code, agentProjectSelection == selection, currentProjectActivity(selection),
               let owner = selection.recipient, projectQuestionRecipients.contains(where: { $0.id == owner }),
               let project = projects.first(where: { $0.id == selection.project }) else { return }
         let name = "「" + PhoneConversation.visible(project.name) + "」"
@@ -123,7 +141,7 @@ extension PhoneModel {
         let target = PhoneAgentChat.session(snapshot, owner: owner) ?? Self.topicTray(owner)
         addToDraft(prompt, session: target)
         agentProjectSelection = nil
-        agentPath = [owner]
+        openAgentDraft(owner: owner, session: PhoneAgentChat.session(snapshot, owner: owner))
     }
 
     private func projectTimeWords(_ date: Date, exact: Bool = false) -> String {
@@ -151,7 +169,7 @@ struct AgentProjectActivityView: View {
                     notice("Mac 不在线，连上后可以查看项目会话")
                 } else if !model.currentProjectActivity(selection) {
                     if model.agentAccess == .locked { notice("这台设备看不到项目会话") }
-                    else { notice("重新打开「我的 Agent」后可以查看项目会话") }
+                    else { notice("重新打开项目会话后可以查看") }
                 } else {
                     let projects = PhoneProjectActivity.projects(model.snapshot)
                     if projects.isEmpty { notice("这台 Mac 没有可用项目") }

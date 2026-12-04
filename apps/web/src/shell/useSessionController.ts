@@ -230,7 +230,7 @@ type TrackedApprovalStatus = ApprovalStatus & { sessionId: string }
 export interface SessionSelectionIntent {
   consumeDraft?: { inputId: string | null; text: string }
   draft?: string
-  appendDraft?: string
+  appendDraft?: string | ((previous: string) => string)
 }
 
 export interface AttentionToast {
@@ -1045,6 +1045,8 @@ export function useSessionController({
     if (id !== selectedId && selectedId !== null && requestLeave(selectedId, () => choose(id, afterSelect, intent))) return
     const targetDraftKey = id ?? (intent ? NEW_SESSION_DRAFT : newDraftKey)
     const outgoing = intent?.consumeDraft ? '' : submission.draft
+    const addition = intent?.appendDraft
+    const append = (previous: string) => (typeof addition === 'function' ? addition(previous) : joinDraft(previous, addition))
     const handed = id === null ? undefined : takeHandedDraft(id)
     if (handed && id === inputId) submission.setDraft(previous => joinDraft(previous, handed))
     if (id !== inputId || id === null) {
@@ -1075,7 +1077,7 @@ export function useSessionController({
       const restored =
         intent?.draft
         ?? (targetDraftKey === PLUGIN_CREATION_DRAFT ? pendingCreator()?.prompt : undefined)
-        ?? joinDraft(joinDraft(sessionDrafts.current.read(targetDraftKey, privateVisible), handed), intent?.appendDraft)
+        ?? append(joinDraft(sessionDrafts.current.read(targetDraftKey, privateVisible), handed))
       restoringDraft.current = restored
       submission.setDraft(restored)
       draftSessionId.current = targetDraftKey
@@ -1084,7 +1086,7 @@ export function useSessionController({
       restoringDraft.current = restored
       submission.setDraft(restored)
     } else if (intent?.appendDraft) {
-      submission.setDraft(previous => joinDraft(previous, intent.appendDraft))
+      submission.setDraft(append)
     }
     if (intent && id === null) {
       setCreator(false)

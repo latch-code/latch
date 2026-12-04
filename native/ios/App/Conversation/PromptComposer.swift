@@ -38,6 +38,7 @@ struct PromptComposer: View {
         nonmutating set { draftText.wrappedValue = newValue }
     }
     @State private var focused = false
+    @State private var consultationCaret: NSRange?
     @State private var nextModel: PhoneModelChoice?
     @State private var autoTeamAgents: [String] = []
     /** 「已送达」 for a moment, after 放弃这次提交 found the message already in its session. */
@@ -85,11 +86,12 @@ struct PromptComposer: View {
             context: MentionContext(model, scope: scope, owner: draftId),
             enabled: focused && slashSpace >= 44 && slashContext.bodyOpen && !slashContext.pending, sourceText: rawDraft.wrappedValue,
             consultation: side.flatMap { side in
-                guard !person, side.canWrite, draftId == side.session, !side.targets.isEmpty else { return nil }
+                guard !person, side.canAsk, draftId == side.session, !side.targets.isEmpty else { return nil }
                 return MentionComposer.Consultation(targets: side.targets) { target in
                     var anchor: [String: NativeJSON] = ["kind": .string("session")]
                     if let message = model.detail["messages"].array.last(where: { $0["role"].string == "user" && !$0["steered"].bool }),
                        let id = message["id"].string { anchor["messageId"] = .string(id) }
+                    consultationCaret = slash.selection
                     focused = false
                     side.ask(.object(anchor), target)
                 }
@@ -130,7 +132,9 @@ struct PromptComposer: View {
     private var trimmed: String { phonePromptTrim(text) }
     private var rejecting: String? {
         // A question's drawer covers any approval, and typing answers what is on screen.
-        guard model.engineInfo(model.currentSummary["harnessId"].string)["capabilities"]["permission"]["rejectionNote"].bool, model.detail["questions"].array.isEmpty, let approval = model.detail["approvals"].array.first else { return nil }
+        guard model.engineInfo(model.currentSummary["harnessId"].string)["capabilities"]["permission"]["rejectionNote"].bool,
+              model.detail["questions"].array.isEmpty, let approval = model.detail["approvals"].array.first,
+              PhoneSideQuestions.firstChatQuoteLine(rawDraft.wrappedValue) == nil else { return nil }
         return approval["id"].string
     }
     private var hint: String { rejecting != nil ? "输入内容会拒绝并告诉 Agent 改做什么" : placeholder ?? "回复 " + engine + "…" }
@@ -170,7 +174,54 @@ struct PromptComposer: View {
         let owner = PhoneAgentChat.owner(summary)
         return PhoneAutoTeam.specialists(model.snapshot, privateLead: owner != nil || summary["agentPrivate"].bool, owner: owner)
     }
+    private var consultationID: UUID? {
+        guard let side, side.session == draftId, let form = side.editor?.form,
+              form.anchor["kind"].string == "session" else { return nil }
+        return form.id
+    }
+
     var body: some View {
+        Group {
+            if consultationID != nil {
+                CodeSideQuestionInline { $0["kind"].string == "session" }.padding(.horizontal, 12)
+            } else { primaryComposer }
+        }
+        .onChange(of: consultationID) { previous, current in
+            guard previous != nil, current == nil, let caret = consultationCaret else { return }
+            consultationCaret = nil
+            if model.tab == .code, model.sessionId == draftId, model.hasContentWindow, gate == nil, !drawerOpen {
+                slash.selectionRequest = EditorSelectionRequest(text: text, range: caret)
+                focused = true
+            }
+        }
+        .padding(.bottom, 8).padding(.top, 4)
+        .onAppear { insert() }
+        // 加入对话 and 带入输入框 put text after what is written, never send it.
+        .onChange(of: draftId.flatMap { model.draftInserts[$0] }) { _, value in if value != nil { insert() } }
+        .onChange(of: drawerOpen) { _, open in if !open { insert() } }
+        .onDisappear { pasteID = nil; autoTeamAgents = []; slash.clear(); mentionState.clear(); dictation.cancel() }
+        .onChange(of: text) { _, value in slash.changed(value) }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; autoTeamAgents = []; choosingReference = false; slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
+        .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
+        .onChange(of: mentions.context) { _, _ in mentionState.clear() }
+        .onChange(of: autoTeamSpecialists.map(\.id)) { _, ids in autoTeamAgents.removeAll { !ids.contains($0) } }
+        .task(id: slashRead) { await slash.load(model, key: slashRead) }
+        .sheet(isPresented: $choosingReference) {
+            if let id = draftId, model.hasContentWindow, model.detail["canReferenceConversation"].bool { ConversationReferenceSources(target: id) }
+        }
+        .sheet(item: $slashControl) { SlashControlSheet(request: $0, nextModel: $nextModel) }
+        .sheet(item: $slashStart) { NewSessionSheet(fork: $0.fork, initialChoice: $0.choice, initialPrompt: $0.prompt).presentationCornerRadius(28) }
+        // An iPad keeps this composer while the session beside the list changes.
+        .onChange(of: draftId) { _, _ in
+            sendID = nil; pasteID = nil; choosingReference = false; nextModel = nil; autoTeamAgents = []
+            slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel()
+        }
+        .onChange(of: model.selectedHost?.id) { _, _ in nextModel = nil; dictation.cancel() }
+        // A turn that starts takes back 清空上下文, as the web's composer does.
+        .onChange(of: running) { _, now in if now, let id = draftId { model.clearing.remove(id) } }
+        .modifier(AttachSupport(key: attachKey, selection: attachKey.flatMap { model.attachSelection($0) }, harness: harness, source: $attachSource))
+    }
+    private var primaryComposer: some View {
         VStack(spacing: 8) {
             ForEach(model.writesAwaitingConfirmation.filter { agent == nil || PhoneAgentMentions.owner(of: $0) != agent?.owner }, id: \.requestId) { pending in
                 HStack {
@@ -240,32 +291,6 @@ struct PromptComposer: View {
             } else { field }
             if !dictation.isActive && showsChips { chips }
         }
-        .padding(.bottom, 8).padding(.top, 4)
-        .onAppear { insert() }
-        // 加入对话 and 带入输入框 put text after what is written, never send it.
-        .onChange(of: draftId.flatMap { model.draftInserts[$0] }) { _, value in if value != nil { insert() } }
-        .onChange(of: drawerOpen) { _, open in if !open { insert() } }
-        .onDisappear { pasteID = nil; autoTeamAgents = []; slash.clear(); mentionState.clear(); dictation.cancel() }
-        .onChange(of: text) { _, value in slash.changed(value) }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; autoTeamAgents = []; choosingReference = false; slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
-        .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
-        .onChange(of: mentions.context) { _, _ in mentionState.clear() }
-        .onChange(of: autoTeamSpecialists.map(\.id)) { _, ids in autoTeamAgents.removeAll { !ids.contains($0) } }
-        .task(id: slashRead) { await slash.load(model, key: slashRead) }
-        .sheet(isPresented: $choosingReference) {
-            if let id = draftId, model.hasContentWindow, model.detail["canReferenceConversation"].bool { ConversationReferenceSources(target: id) }
-        }
-        .sheet(item: $slashControl) { SlashControlSheet(request: $0, nextModel: $nextModel) }
-        .sheet(item: $slashStart) { NewSessionSheet(fork: $0.fork, initialChoice: $0.choice, initialPrompt: $0.prompt).presentationCornerRadius(28) }
-        // An iPad keeps this composer while the session beside the list changes.
-        .onChange(of: draftId) { _, _ in
-            sendID = nil; pasteID = nil; choosingReference = false; nextModel = nil; autoTeamAgents = []
-            slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel()
-        }
-        .onChange(of: model.selectedHost?.id) { _, _ in nextModel = nil; dictation.cancel() }
-        // A turn that starts takes back 清空上下文, as the web's composer does.
-        .onChange(of: running) { _, now in if now, let id = draftId { model.clearing.remove(id) } }
-        .modifier(AttachSupport(key: attachKey, selection: attachKey.flatMap { model.attachSelection($0) }, harness: harness, source: $attachSource))
     }
     private func insert() {
         guard let draftId, model.sessionId == draftId, model.hasContentWindow else { return }

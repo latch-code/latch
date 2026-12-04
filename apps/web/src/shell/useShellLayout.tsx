@@ -1,5 +1,8 @@
 import { openControlWhenShown } from '../composer/ComposerControl.tsx'
+import { SessionDrafts } from '../core/sessionDrafts.ts'
+import { appendCodeQuestion } from '../core/draftHandoff.ts'
 import { requestLeave } from '../preview/editDrafts.ts'
+import { codeSession } from '../board/items.ts'
 import { requestBoard } from '../board/requests.ts'
 import {
   GENERAL_AGENT_ID,
@@ -201,8 +204,9 @@ function focusNextFrame(target: RefObject<PromptInput | null>) {
 export function useShellLayout({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
   const { selectedId, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
   const proposalWrites = useProposalWrites(refresh, snapshot)
+  const [projectBrowserOpen, setProjectBrowserOpen] = useState(false)
   const [projectWorkSelection, setProjectWorkSelection] = useState(DEFAULT_PROJECT_SELECTION)
-  const [projectDraftSeed, setProjectDraftSeed] = useState<{ owner: string; text: string }>()
+  const [agentDraftSeed, setAgentDraftSeed] = useState<{ owner: string; text: string; scope: SessionDrafts; fromCode?: true }>()
   const [projectVisit, setProjectVisit] = useState<{
     target: ProjectSessionSource
     origin: { kind: 'overview'; scrollTop: number } | { kind: 'chat'; owner: string; sessionId: string; anchor: string; offset?: number }
@@ -319,8 +323,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (target.entry === 'marketplace') return
       if (!!target.start !== hasStart && !parkInput.current()) return
       setMentionVisit(undefined)
+      setProjectBrowserOpen(false)
       setProjectVisit(undefined)
-      setProjectDraftSeed(undefined)
+      setAgentDraftSeed(undefined)
       closeMarketplace()
       // 我的 Agent and 应用 are pages of 对话.
       if (target.entry !== 'sessions') leaveBoard()
@@ -342,8 +347,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
     onBeforeSelect: id => {
       setMentionVisit(undefined)
+      setProjectBrowserOpen(false)
       setProjectVisit(undefined)
-      setProjectDraftSeed(undefined)
+      setAgentDraftSeed(undefined)
       // A session opens in 对话, from a card, a notification, the palette or a key alike.
       if (id !== null) leaveBoard()
       clearTimeout(popTimer.current)
@@ -530,7 +536,24 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         ? topicOwner(summary)
         : undefined
   const projectWorkAllowed = readsAgents(snapshot) && access.scopes.has('view')
-  const projectView = projectWorkAllowed && (route.entry === 'agents' || mentionSource !== undefined)
+  // Unsent first messages belong to this device and private window. Keep them in memory across visits.
+  const firstChatDraftScope = JSON.stringify([
+    snapshot.instanceId,
+    snapshot.device.id,
+    snapshot.device.status,
+    projectWorkAllowed,
+    access.scopes.has('run'),
+  ])
+  const firstChatDrafts = useMemo(() => new SessionDrafts(), [firstChatDraftScope])
+  const activeFirstChatDrafts = useStableCallback(() => firstChatDrafts)
+  const canBrowseCodeProjects =
+    projectWorkAllowed
+    && route.entry === 'sessions'
+    && !board
+    && mentionSource === undefined
+    && catalog?.workspaces.some(project => project.id !== 'default') === true
+  const projectBrowserVisible = canBrowseCodeProjects && projectBrowserOpen
+  const projectView = projectWorkAllowed && (projectBrowserVisible || mentionSource !== undefined)
   const projectWorkIndex = useMemo(
     () => (projectView ? indexProjectWork(snapshot.tasks, catalog?.workspaces ?? []) : undefined),
     [projectView, snapshot.tasks, catalog?.workspaces],
@@ -547,11 +570,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const restoringProject = projectVisit?.phase === 'returning' && projectVisitAuthorized ? projectVisit : undefined
   useEffect(() => {
     if (projectVisit && !projectReturn && !restoringProject) setProjectVisit(undefined)
+    if (!canBrowseCodeProjects) setProjectBrowserOpen(false)
     if (!projectWorkAllowed) {
-      setProjectDraftSeed(undefined)
+      setAgentDraftSeed(undefined)
       setProjectWorkSelection(DEFAULT_PROJECT_SELECTION)
     }
-  }, [projectVisit, projectReturn, restoringProject, projectWorkAllowed])
+  }, [projectVisit, projectReturn, restoringProject, projectWorkAllowed, canBrowseCodeProjects])
   const agentMentions = useAgentMentions(snapshot, mentionSource, connection === 'connected', access.scopes.has('run'))
   const wasConversationVisible = useRef(conversationVisible)
   const settingsOpen = settings !== null && entries.includes('settings')
@@ -1236,9 +1260,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const page = opening.kind === 'topic' ? { id: opening.owner } : opening.target
     setRoute({ entry: 'agents', ...(page ? { myAgent: page } : {}) })
   }
-  const overviewOpen = route.entry === 'agents' && !route.myAgent && !route.topics
   const projectWorkRecipients = useMemo(() => {
-    if (!overviewOpen || !projectWorkAllowed || !access.scopes.has('run') || connection !== 'connected') return []
+    if (!projectBrowserVisible || !projectWorkAllowed || !access.scopes.has('run') || connection !== 'connected') return []
     if (catalog?.features?.projectSessionLookup !== true || !catalog.workspaces.some(project => project.id !== 'default')) return []
     const chats = new Map<string, NonNullable<typeof summary>>()
     for (const task of snapshot.tasks) {
@@ -1253,7 +1276,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (snapshot.generalAgent?.available !== false && projectQueryAvailable(snapshot, GENERAL_AGENT_ID, chats.get(GENERAL_AGENT_ID)))
       recipients.push({ id: GENERAL_AGENT_ID, name: ownerName(snapshot.customAgents, GENERAL_AGENT_ID) })
     return recipients.toSorted((a, b) => (chats.get(b.id)?.updatedAt ?? '').localeCompare(chats.get(a.id)?.updatedAt ?? ''))
-  }, [overviewOpen, projectWorkAllowed, access, connection, snapshot, catalog])
+  }, [projectBrowserVisible, projectWorkAllowed, access, connection, snapshot, catalog])
   const askAgentAboutProject = useStableCallback(
     (owner: string, projectId: string, scope: ProjectQueryScope = { filter: 'recent', recentRange: 'day' }) => {
       if (connection !== 'connected' || !projectWorkAllowed || !access.scopes.has('run') || !projectWorkIndex) return
@@ -1267,11 +1290,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (chat.state === 'empty') {
         if (delegation.pending || delegation.sending) return
         if (newTopicShowing(routeRef.current, owner)) {
-          setProjectDraftSeed({ owner, text })
+          setAgentDraftSeed({ owner, text, scope: firstChatDrafts })
           return
         }
         openMyAgent({ id: owner })
-        if (newTopicShowing(routeRef.current, owner)) setProjectDraftSeed({ owner, text })
+        if (newTopicShowing(routeRef.current, owner)) setAgentDraftSeed({ owner, text, scope: firstChatDrafts })
         return
       }
       if (chat.state !== 'ready' || submission.pending || submission.sending) return
@@ -1283,6 +1306,85 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       }
     },
   )
+  const canContinueCodeQuestion = useStableCallback((owner: string): boolean => {
+    if (
+      connection !== 'connected'
+      || !conversationVisible
+      || !projectWorkAllowed
+      || !access.scopes.has('run')
+      || snapshot.device.status !== 'active'
+      || !selectedId
+      || selectedId !== current?.summary.id
+      || summary?.id !== selectedId
+      || !codeSession(summary)
+      || summary.archived
+      || summary.origin
+      || summary.pluginCreation
+      || !catalog?.features?.sideQuestions
+      || submission.pending
+      || submission.sending
+    )
+      return false
+    const agent = snapshot.customAgents?.find(item => item.id === owner)
+    const general = owner === GENERAL_AGENT_ID
+    if (general ? snapshot.generalAgent?.available === false : !agent?.available || agent.workComputer) return false
+    const slot = personalChat(snapshot, owner)
+    if (slot?.state === 'empty') {
+      const harnessId = general ? (snapshot.generalAgent?.harnessId ?? 'standard') : agent?.harnessId
+      return harnessId === 'standard' && !delegation.sending && !delegation.pending
+    }
+    if (slot?.state !== 'ready') return false
+    const target = snapshot.tasks.find(task => task.id === slot.sessionId)
+    return (
+      !!target
+      && topicOwner(target) === owner
+      && target.harnessId === 'standard'
+      && !target.archived
+      && !target.forkOf
+      && !target.imported
+      && !target.permissionDrift
+    )
+  })
+  const codeQuestionKey = useStableCallback((owner: string) => {
+    const slot = personalChat(snapshot, owner)
+    return JSON.stringify([
+      snapshot.instanceId,
+      snapshot.device.id,
+      selectedId,
+      owner,
+      slot?.state,
+      slot?.state === 'ready' && slot.sessionId,
+    ])
+  })
+  const continueCodeQuestion = useStableCallback((owner: string, text: string): boolean => {
+    if (!text.trim() || !canContinueCodeQuestion(owner)) return false
+    const key = codeQuestionKey(owner)
+    if (
+      selectedId
+      && requestLeave(selectedId, () => {
+        if (activeFirstChatDrafts() === firstChatDrafts && codeQuestionKey(owner) === key) continueCodeQuestion(owner, text)
+      })
+    )
+      return false
+    const slot = personalChat(snapshot, owner)
+    if (slot?.state === 'empty') {
+      openMyAgent({ id: owner })
+      if (!newTopicShowing(routeRef.current, owner)) return false
+      setAgentDraftSeed({ owner, text, scope: firstChatDrafts, fromCode: true })
+      return true
+    }
+    if (slot?.state !== 'ready') return false
+    let opened = false
+    choose(
+      slot.sessionId,
+      () => {
+        opened = true
+        focusNextFrame(composerRef)
+      },
+      { appendDraft: previous => appendCodeQuestion(previous, text) },
+    )
+    return opened
+  })
   const openProjectSession = useStableCallback((source: ProjectSessionSource, control: HTMLButtonElement, anchor?: string): void => {
     if (connection !== 'connected' || !projectView || !projectWorkIndex || !control.isConnected) return
     const task = projectSourceTask(projectWorkIndex, source)
@@ -1300,8 +1402,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         anchor,
         offset: card.getBoundingClientRect().top - body.getBoundingClientRect().top,
       }
-    } else if (!anchor && overviewOpen) {
-      origin = { kind: 'overview', scrollTop: control.closest('.workbench-home, .settings-scroll')?.scrollTop ?? 0 }
+    } else if (!anchor && projectBrowserVisible) {
+      origin = { kind: 'overview', scrollTop: control.closest('.ui-dialog-body')?.scrollTop ?? 0 }
     } else return
     const retain = () => setProjectVisit({ target: source, origin, phase: 'target' })
     const approval = projectWorkDecisions.get(task.id)
@@ -1316,7 +1418,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       choose(projectReturn.origin.sessionId, restore)
     } else {
       if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
-      setRoute({ entry: 'agents' })
+      setProjectBrowserOpen(true)
       restore()
     }
   })
@@ -1328,8 +1430,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const frame = requestAnimationFrame(() => {
       const selector = `[data-project-session-link="${CSS.escape(target.sessionId)}"]`
       if (origin.kind === 'overview') {
-        const section = appShell.current?.querySelector<HTMLElement>('.agents-home .project-work')
-        const scroller = section?.closest<HTMLElement>('.workbench-home, .settings-scroll')
+        const section = document.querySelector<HTMLElement>('.code-project-browser .project-work')
+        const scroller = section?.closest<HTMLElement>('.ui-dialog-body')
         if (scroller) scroller.scrollTop = origin.scrollTop
         const trigger = section?.querySelector<HTMLButtonElement>(selector)
         const input = trigger && !trigger.disabled ? trigger : section?.querySelector<HTMLElement>('[data-project-work-focus]')
@@ -1347,8 +1449,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     })
     return () => cancelAnimationFrame(frame)
   }, [restoringProject, conversationVisible, selectedId, current?.summary.id, reading.contentRef, composerRef, reveal])
-  const consumeProjectDraftSeed = useStableCallback((owner: string) => {
-    if (projectDraftSeed?.owner === owner) setProjectDraftSeed(undefined)
+  const consumeAgentDraftSeed = useStableCallback((owner: string) => {
+    if (agentDraftSeed?.owner === owner) setAgentDraftSeed(undefined)
   })
   const showComputerDestination = useStableCallback((agentId?: string) => {
     if (!agentId) {
@@ -2883,11 +2985,18 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     projectWorkIndex,
     projectWorkSelection,
     setProjectWorkSelection,
+    projectBrowserVisible,
+    browseCodeProjects: canBrowseCodeProjects ? () => setProjectBrowserOpen(true) : undefined,
+    closeProjectBrowser: () => setProjectBrowserOpen(false),
     projectWorkDecisions,
     projectWorkRecipients,
-    projectDraftSeed,
-    consumeProjectDraftSeed,
+    firstChatDrafts,
+    firstChatDraftScope,
+    agentDraftSeed: agentDraftSeed?.scope === firstChatDrafts ? agentDraftSeed : undefined,
+    consumeAgentDraftSeed,
     askAgentAboutProject,
+    canContinueCodeQuestion,
+    continueCodeQuestion,
     openProjectSession,
     projectReturnLabel:
       projectReturn?.origin.kind === 'chat' ? PROJECT_WORK_COPY.backToChat : projectReturn ? PROJECT_WORK_COPY.back : undefined,

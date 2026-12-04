@@ -27,7 +27,6 @@ import { generalChoice, readsAgents, RUN_WORDS } from './model.ts'
 import { isPersonalChat, personalChat } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
 import { LockedAgents } from './parts.tsx'
-import { ProjectWork } from './ProjectWork.tsx'
 import { addressable, agentsOverview, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
 import { scheduleOverview, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
@@ -169,8 +168,6 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     )
   const activeDecision = attention.some(task => task.id === opened) ? opened : attention.find(task => !delegated.has(task.id))?.id
   const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === (automation.customAgentId ?? GENERAL_AGENT_ID))
-  const showProject = Boolean(shell.projectWorkIndex?.projects.size)
-  const projectHasWork = shell.projectWorkIndex?.hasSavedSessions === true
   return (
     <div className={compact ? 'agents-home agents-home-compact' : 'workbench-home agents-home'}>
       <div className="agents-home-content">
@@ -206,7 +203,6 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             <More total={attention.length} open={expanded} onToggle={() => setExpanded(value => !value)} />
           </section>
         )}
-        {showProject && projectHasWork && <ProjectWork key="project-work" shell={shell} />}
         {running.length > 0 && (
           <section aria-label={COPY.working} className="agents-home-working">
             <header className="work-overview-group-heading">
@@ -319,7 +315,6 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
           </section>
         )}
         {compact && <AgentsSpaceList shell={shell} page resume={!attention.length && !running.length ? recent : undefined} />}
-        {showProject && !projectHasWork && <ProjectWork key="project-work" shell={shell} />}
       </div>
     </div>
   )

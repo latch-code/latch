@@ -117,13 +117,14 @@ struct TurnView: View, Equatable {
         }
     }
     private func messageSelection(_ message: NativeJSON) -> CodeSideTextSelection? {
-        guard let side, side.session == session, side.canWrite, !side.targets.isEmpty,
+        guard let side, side.session == session, side.canAsk, !side.targets.isEmpty,
               let raw = message["text"].string, let id = message["id"].string else { return nil }
         return CodeSideTextSelection(raw: raw, fields: ["kind": .string("message"), "messageId": .string(id)], askLabel: side.askLabel, ask: side.ask)
     }
 
     @ViewBuilder private func messageCards(_ message: NativeJSON) -> some View {
         if let side, side.session == session, let id = message["id"].string {
+            CodeSideQuestionInline { $0["kind"].string == "message" && $0["messageId"].string == id }
             CodeSideQuestionTurns(rows: side.rows.filter {
                 let anchor = $0["anchor"]
                 return (anchor["kind"].string == "message" || anchor["kind"].string == "session")
@@ -382,6 +383,7 @@ private struct WorkRow: View {
             running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil,
             places: diffs.isEmpty ? message["tool"]["locations"].array.compactMap(\.string) : [], message: message)
         if let side, let id = message["id"].string {
+            CodeSideQuestionInline { $0["kind"].string == "tool" && $0["messageId"].string == id }
             CodeSideQuestionTurns(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool"
                 && $0["anchor"]["messageId"].string == id }, session: side.session)
         }
@@ -443,7 +445,7 @@ private struct WorkRow: View {
         }
     }
     private func toolSelection(_ message: NativeJSON?) -> CodeSideTextSelection? {
-        guard let side, side.canWrite, !side.targets.isEmpty, let message, let id = message["id"].string,
+        guard let side, side.canAsk, !side.targets.isEmpty, let message, let id = message["id"].string,
               let raw = message["tool"]["output"].string ?? message["text"].string else { return nil }
         return CodeSideTextSelection(raw: raw, fields: ["kind": .string("tool"), "messageId": .string(id)], askLabel: side.askLabel, ask: side.ask)
     }
@@ -486,7 +488,7 @@ struct DiffPreview: View {
                 let color = line.kind == .add ? PhoneTheme.green : PhoneTheme.red
                 let text = PhoneConversation.visible((line.kind == .add ? "+ " : "- ") + line.text)
                 let version = line.kind == .add ? "new" : "old"
-                if let side, side.canWrite, !side.targets.isEmpty, let messageId {
+                if let side, side.canAsk, !side.targets.isEmpty, let messageId {
                     ConversationText(rich: NSAttributedString(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular),
                         .foregroundColor: UIColor(color)]))
                         .environment(\.codeSideTextSelection, CodeSideTextSelection(raw: line.text, fields: ["kind": .string("tool-diff"),
@@ -500,6 +502,10 @@ struct DiffPreview: View {
             }
             if lines.count > Self.limit { Text("还有 \(lines.count - Self.limit) 行").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).padding(.top, 4) }
             if let side, let messageId {
+                CodeSideQuestionInline {
+                    $0["kind"].string == "tool-diff" && $0["messageId"].string == messageId
+                        && $0["diffIndex"].integer == UInt64(diffIndex)
+                }
                 CodeSideQuestionTurns(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool-diff" && $0["anchor"]["messageId"].string == messageId
                     && $0["anchor"]["diffIndex"].integer == UInt64(diffIndex) }, session: side.session)
             }

@@ -402,6 +402,7 @@ export function PhoneSessionList({
   onMarketplace,
   onNewIn,
   onEditProject,
+  onBrowseProjects,
   sessionMenu,
   now,
   banners,
@@ -409,6 +410,7 @@ export function PhoneSessionList({
   reviews,
   onReview,
 }: ProjectNavigationActions & {
+  onBrowseProjects?: () => void
   /** Rows whose changes wait on the person, with the words of their 「复核 N 处改动」. */
   reviews?: ReadonlyMap<string, string>
   onReview?: (id: string) => void
@@ -483,6 +485,7 @@ export function PhoneSessionList({
         ))}
       <header className="phone-list-head">
         <h1>{COPY.sessions}</h1>
+        {onBrowseProjects && <IconButton size="lg" label={COPY.browseProjects} icon={FolderGit2} onClick={onBrowseProjects} />}
         {onMarketplace && (
           <IconButton size="lg" label={SHELL_COPY.marketplace} icon={Store} data-marketplace-nav="" onClick={onMarketplace} />
         )}

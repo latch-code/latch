@@ -329,7 +329,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 个人助手用 `agent-chat-history.test.ts` 验证已结算历史、授权和原消息身份，`helper-chat.e2e.ts` 验证点击来源。派给 Code 的任务在 `my-agents.e2e.ts` 中从总览和原聊天打开同一审批；iOS 对应 `agent-delegated`、`agent-delegated-chat`、`agent-delegated-open` 截图场景。
 
-`e2e/code-side-question.e2e.ts` 在运行中的 Code 会话里选取日志和差异，并经输入框提及个人 Agent。临时 Host 和本地模型核对实际发送的文字、原处续问及可选的上条答复摘录、双方聊天的运行、权限收窄和插入草稿后的显式发送。个人聊天的协作问答用 `helper-chat.e2e.ts` 核对 Markdown 正文、真实收件人、审批和往返焦点。`apps/host/test/side-questions.test.ts` 覆盖回执、选区修订、撤权、隔离模型请求与重启。
+`e2e/code-side-question.e2e.ts` 在运行中的 Code 会话里选取日志和差异，并经输入框提及个人 Agent。临时 Host 和本地模型核对原处编辑、取消后焦点归还、输入法组字、请求 ID 不变的重试、可选的上条答复摘录、权限收窄，以及打开固定聊天时带入可编辑的内容、保留双方草稿且不发消息。另核对插入 Code 草稿后的显式发送。个人聊天的协作问答用 `helper-chat.e2e.ts` 核对 Markdown 正文、真实收件人、审批和往返焦点。`apps/host/test/side-questions.test.ts` 覆盖回执、选区修订、撤权、隔离模型请求与重启。
 
 `e2e/agent-project-sessions.e2e.ts` 在临时 Host 上核对个人助手的项目问答、原审批、返回焦点、已有草稿和撤权，检查阅读标记重载后仍在、只用于原项目且不会被不完整列表推进，再以 1,000 条合成摘要测量切项目到新行绘制的时间。输出位于 `test-results/agent-project-sessions`，包括 16 个样本的中位数和 p95、展开行数和正文读取次数。日常输入与空间切换的对照可使用下方的 `LATCH_SPACE_BENCH`。Host 的 `project-session-lookup.test.ts` 覆盖个人聊天入口、筛选、来源、部分可见和权限变化。
 

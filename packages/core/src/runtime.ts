@@ -1102,6 +1102,7 @@ class HarnessRuntime implements Bridge {
     if (
       input.teamPlanning
       && (input.consultation
+        || input.outsideContent
         || input.teamLeadWait
         || input.pluginCreation
         || input.seed
@@ -1123,6 +1124,7 @@ class HarnessRuntime implements Bridge {
       prompt: input.prompt,
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.outsideContent ? { outsideContent: true } : {}),
       ...(input.teamPlanning ? { teamPlanning: true } : {}),
       ...(teamPlanningRequest ? { teamPlanningRequest } : {}),
       ...(input.teamFileEdits ? { teamFileEdits: true } : {}),
@@ -1160,6 +1162,7 @@ class HarnessRuntime implements Bridge {
             mode === 'agent'
             && !attachments.length
             && !input.consultation
+            && !input.outsideContent
             && !input.teamPlanning
             && !input.teamFileEdits
             && !fileRefs.length
@@ -1250,6 +1253,7 @@ class HarnessRuntime implements Bridge {
             ],
             history: [],
             leadContext: { content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) },
+            ...(input.outsideContent ? { outsideRead: true as const } : {}),
             ...(input.workProposals ? { workProposals: true as const } : {}),
             ...(startMode !== undefined && startMode !== BUILTIN_DEFAULT_MODE ? { permissionMode: startMode } : {}),
             revision: 1,
@@ -1303,6 +1307,7 @@ class HarnessRuntime implements Bridge {
             },
           ],
           history: [{ role: 'user', content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) }],
+          ...(input.outsideContent ? { outsideRead: true as const } : {}),
           ...(skillContext(run.lease) ? { skillContext: skillContext(run.lease) } : {}),
           ...(input.workProposals ? { workProposals: true as const } : {}),
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),

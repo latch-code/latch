@@ -67,6 +67,9 @@ struct InboxView: View {
             }
         }
         .toolbar(width != .compact && reviewing ? .hidden : .automatic, for: .tabBar)
+        .sheet(isPresented: Binding(get: { model.agentProjectSelection != nil }, set: { if !$0 { model.agentProjectSelection = nil } })) {
+            if let selection = model.agentProjectSelection { AgentProjectActivityView(selection: selection) }
+        }
         .sheet(isPresented: $creating, onDismiss: { model.openPendingImport() }) { NewSessionSheet().presentationCornerRadius(28) }
         .sheet(isPresented: Binding(get: { creatingWorkItem != nil }, set: { if !$0 { creatingWorkItem = nil } })) {
             if let stamp = creatingWorkItem, stamp == model.workCreationStamp {
@@ -192,7 +195,7 @@ struct InboxView: View {
             }
             .navigationDestination(item: review) { target in
                 ReviewView(target: target, returnLabel: target.fromConversation ? "会话" : "会话列表", leaveReview: { returnFromReview(target) })
-                    .id(target).modifier(CodeSideQuestionsModifier(session: target.sessionId, recipient: $sideQuestionRecipient))
+                    .id(target).modifier(CodeSideQuestionsModifier(session: target.sessionId, recipient: $sideQuestionRecipient, review: true))
             }
         }
     }
@@ -214,6 +217,17 @@ struct InboxView: View {
         return List(selection: selection) {
             InboxSearchField(query: $query, prompt: model.showArchived ? "搜索已归档的会话" : "搜索会话或项目", identifier: "inbox.search").plainRow()
             if showsConnectionStatus { CodeConnectionRow() }
+            if model.offersProjectActivity && !model.showArchived && !filtering {
+                Button {
+                    Task { await model.showProjectActivity() }
+                } label: {
+                    PhoneNavigationLabel {
+                        Label("项目会话", systemImage: "folder").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
+                    }
+                }.buttonStyle(.plain).plainRow()
+                    .disabled(!model.transportReady || model.verifying)
+                    .accessibilityIdentifier("code.project-activity.open")
+            }
             if model.offersTeamListUnlock(faceID: faceID) {
                 Button {
                     Task { await model.loadTeamList(userInitiated: true) }

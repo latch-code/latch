@@ -191,9 +191,19 @@ struct ReviewView: View {
         .task(id: target.scope) {
             selection = nil; expanded = []; await store.load(model, target: target)
             #if LATCH_SCREENS
-            if model.staged { try? await Task.sleep(for: .milliseconds(300)); selection = ScreensStage.reviewSelection; delivering = ScreensStage.delivering }
+            if model.staged {
+                try? await Task.sleep(for: .milliseconds(300))
+                selection = ScreensStage.reviewSelection; delivering = ScreensStage.delivering
+            }
             #endif
         }
+        #if LATCH_SCREENS
+        .task(id: canSelectForQuestion && selection != nil) {
+            if model.staged, ScreensStage.scene == "code-side-question-diff-inline", let side, let anchor = selectedQuestionAnchor {
+                side.ask(anchor, nil)
+            }
+        }
+        #endif
         .task(id: revision) { await store.loadNotes(model, sessionId: target.sessionId, work: target.work) }
         .onChange(of: running) { _, isRunning in
             if !isRunning {
@@ -386,15 +396,20 @@ struct ReviewView: View {
     }
 
     private var canSelectForQuestion: Bool {
-        canRead && side?.canWrite == true && side?.targets.isEmpty == false && side?.session == target.sessionId
+        canRead && side?.canAsk == true && side?.targets.isEmpty == false && side?.session == target.sessionId
             && store.fileDetail?["revision"].string != nil && store.listFailure == nil
     }
 
+    private var selectedQuestionAnchor: NativeJSON? {
+        guard canSelectForQuestion, let selection, let file, let detail = store.fileDetail,
+              let root = file["root"].string, let path = file["path"].string else { return nil }
+        return PhoneSideQuestions.diffAnchor(detail, scope: target.scope.rawValue, turn: detail["turnId"].string,
+            root: root, path: path, selection: selection)
+    }
+
     @ViewBuilder private var askAboutSelection: some View {
-        if canSelectForQuestion, let side, let selection, let file, let detail = store.fileDetail,
-           let root = file["root"].string, let path = file["path"].string {
-            if let anchor = PhoneSideQuestions.diffAnchor(detail, scope: target.scope.rawValue, turn: detail["turnId"].string,
-                    root: root, path: path, selection: selection) {
+        if canSelectForQuestion, let side, selection != nil {
+            if let anchor = selectedQuestionAnchor {
                 Button(side.askLabel, systemImage: "bubble.left") { side.ask(anchor, nil) }.buttonStyle(PhoneActionStyle(.secondary))
             } else {
                 Text("请在同一段差异里选择连续的行。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
@@ -447,6 +462,13 @@ struct ReviewView: View {
 
     private var reviewPending: NativePendingWrite? { model.pending.first { $0.path.hasPrefix("/link/api/tasks/\(target.sessionId)/review-notes") } }
     @ViewBuilder private var foot: some View {
+        if side?.editor?.form.anchor["kind"].string == "diff" {
+            CodeSideQuestionInline { $0["kind"].string == "diff" }
+                .padding(.horizontal, 12).padding(.vertical, 6).background(PhoneTheme.canvas)
+        } else { reviewFoot }
+    }
+
+    @ViewBuilder private var reviewFoot: some View {
         let tally = PhoneReview.tally(notes)
         let open = PhoneReview.openSend(store.noteList)
         let action = PhoneReview.foot(tally: tally, selection: selection, running: running, canQueue: model.snapshot["catalog"]["features"]["queue"].bool,

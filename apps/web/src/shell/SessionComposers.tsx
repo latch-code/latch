@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { removeAgentAnswers } from '../core/sessionDrafts.ts'
-import { SIDE_QUESTION_COPY, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
+import { SIDE_QUESTION_COPY, useCodeSideQuestionEditor, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
 import { useEffect, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
@@ -427,6 +427,7 @@ export function SessionComposer({
     choose,
   } = shell
   const sideQuestions = useCodeSideQuestions()
+  const sideQuestionEditor = useCodeSideQuestionEditor('composer')
   const draftCommandsEnabled = visible && selectedId === null && (!home || shell.route.start === true)
   const draftPrefetchEnabled = draftCommandsEnabled && !newChoicesLocked && shell.connection === 'connected'
   const { catalogue: cachedCommands, loading: commandsLoading } = useDraftHarnessCommands(shell, draftCommandsEnabled)
@@ -1091,7 +1092,13 @@ export function SessionComposer({
             : undefined
         }
         sideQuestionMentions={
-          visible && !home && !asked && !noteComposer && selectedId === current?.summary.id && sideQuestions?.targets.length
+          visible
+          && !home
+          && !asked
+          && !noteComposer
+          && selectedId === current?.summary.id
+          && sideQuestions?.canOpen
+          && sideQuestions.targets.length
             ? {
                 label: SIDE_QUESTION_COPY.agents,
                 items: sideQuestions.targets.map(target => ({
@@ -1102,12 +1109,18 @@ export function SessionComposer({
                   media: <MessageGlyph size={16} aria-hidden="true" />,
                   onChoose: () => {
                     const latest = current.messages.findLast(message => message.role === 'user' && !message.steered)
-                    sideQuestions.open({ kind: 'session', ...(latest ? { messageId: latest.id } : {}) }, target.id)
+                    sideQuestions.open(
+                      { kind: 'session', ...(latest ? { messageId: latest.id } : {}) },
+                      'composer',
+                      () => composerRef.current?.focus({ preventScroll: true }),
+                      target.id,
+                    )
                   },
                 })),
               }
             : undefined
         }
+        sideQuestionEditor={visible && !home && selectedId === current?.summary.id ? sideQuestionEditor : undefined}
         members={
           choices && catalog
             ? {

@@ -72,6 +72,19 @@ private struct AgentProfileButtonStyle: ButtonStyle {
     }
 }
 
+struct AgentDraftDestination: Equatable {
+    let owner: String
+    let session: String?
+}
+
+extension PhoneModel {
+    func openAgentDraft(owner: String, session: String?) {
+        agentPath = [owner]
+        agentDraftDestination = AgentDraftDestination(owner: owner, session: session)
+        tab = .agents
+    }
+}
+
 /** The Host's chat is authoritative. A historical session opens only through an explicit link. */
 struct AgentChat: View {
     @EnvironmentObject private var model: PhoneModel
@@ -146,6 +159,12 @@ struct AgentChat: View {
         // The topic shown is the one this page keeps open; a topic opened elsewhere meanwhile is replaced when it shows again.
         .task(id: [shown ?? "", model.verifiedUntil == nil ? "closed" : "open", mentions.visit == nil ? "source" : "visit", model.tab.rawValue]) {
             if mentions.visit == nil { await follow() }
+        }
+        .onChange(of: model.tab == .agents ? model.agentDraftDestination : nil, initial: true) { _, target in
+            guard let target, target.owner == id, model.tab == .agents, model.agentPath.first == id,
+                  PhoneAgentChat.session(model.snapshot, owner: id) == target.session else { return }
+            picked = nil; firstPage = false; profile = false; mentions.visit = nil
+            model.agentDraftDestination = nil
         }
         .onChange(of: model.questionTopic, initial: true) { _, target in
             guard let target, model.agentPath.first == id,

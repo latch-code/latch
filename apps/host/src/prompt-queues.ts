@@ -8,6 +8,7 @@ import {
   DATA_SCOPES,
   LISTENER_CLASSES,
   SESSION_PROMPT_CHARS,
+  codeContextStart,
   refusedBeforeAccepting,
   type AttachmentRef,
   type QueuedPromptContent,
@@ -671,6 +672,7 @@ export class PromptQueues {
       && (!item.attachmentIds || (steerAttachments && !!this.options.bindAttachments))
       && !item.teamRequest
       && !mentionsConversationReference(item.text ?? '')
+      && codeContextStart(item.text ?? '') === undefined
       && !item.model
       && !item.binding
       && !!this.options.steer

@@ -227,13 +227,29 @@ import UIKit
                 model.submittingPromptId = write.requestId
                 model.busy = true
             }
-        case "code-side-question", "code-side-question-log":
+        case "code-side-question", "code-side-question-log", "code-side-question-mention", "code-side-question-handoff":
             model.tab = .code; model.sessionId = "ses_side_question"; model.detail = sideQuestionDetail
             model.snapshot = patched(value) { root in
                 root["tasks"] = .array((root["tasks"]?.array ?? []) + [sideQuestionDetail["summary"]])
                 root["catalog"] = patched(value["catalog"]) { catalog in
                     catalog["features"] = patched(value["catalog"]["features"]) { $0["sideQuestions"] = .bool(true) }
                 }
+            }
+            if name == "code-side-question-mention" || name == "code-side-question-handoff" {
+                model.snapshot = patched(model.snapshot) { root in
+                    root["customAgents"] = .array((root["customAgents"]?.array ?? []).map { agent in
+                        agent["id"].string == review ? patched(agent) { $0["name"] = .string("网络诊断"); $0["harnessId"] = .string("standard") } : agent
+                    })
+                    root["tasks"] = .array((root["tasks"]?.array ?? []).map { task in
+                        task["id"].string == "ses_review" ? patched(task) { $0["harnessId"] = .string("standard") } : task
+                    })
+                }
+            }
+            if name == "code-side-question-mention" {
+                model.heldDrafts.set("原有 Code 草稿", for: "ses_side_question", opening: model.heldDrafts.opening, permitted: true)
+            }
+            if name == "code-side-question-handoff" {
+                model.heldDrafts.set("原有聊天草稿", for: "ses_review", opening: model.heldDrafts.opening, permitted: true)
             }
         case "conversation-limited":
             // Codex used its 5-hour limit up: the conversation says so above its input.
@@ -690,6 +706,10 @@ import UIKit
             ] + (snapshot["tasks"]?.array ?? []).filter { PhoneSpaces.of($0) == .agents })
         }
         chat(model, owner: PhoneAgents.generalId, session: nil)
+        if name != "agent-project-sources" && name != "agent-project-agents-home" {
+            model.tab = .code
+            model.sessionId = nil; model.detail = .null
+        }
         if name.hasPrefix("agent-project-selected") || name == "agent-project-ask" {
             model.snapshot = patched(model.snapshot) { snapshot in
                 snapshot["customAgents"] = .array((snapshot["customAgents"]?.array ?? []).map { agent in
@@ -724,7 +744,7 @@ import UIKit
         }
         if ["agent-project-selected", "agent-project-selected-assistant", "agent-project-empty", "agent-project-open", "agent-project-return", "agent-project-ask", "agent-project-page"].contains(name) {
             let selection = AgentProjectSelection(project: name == "agent-project-empty" ? "empty" : "latch",
-                filter: name == "agent-project-ask" ? .day : .all, page: name == "agent-project-page" ? 4 : 0,
+                filter: (name == "agent-project-ask" || name == "agent-project-return") ? .day : .all, page: name == "agent-project-page" ? 4 : 0,
                 host: model.generation, epoch: model.privateSnapshot.epoch)
             model.agentProjectSelection = selection
             if name == "agent-project-selected-assistant" {
@@ -908,7 +928,22 @@ import UIKit
     private static func snapshot() -> NativeJSON { json(snapshotText) }
     private static func conversation() -> NativeJSON { json(conversationText) }
     static var sideQuestionRecipient: String? { scene == "code-side-question-diff-selected" ? review : nil }
-    static func sideQuestionLogAnchor(_ scope: CodeSideQuestionContext, detail: NativeJSON) -> NativeJSON? {
+    static func openSideHandoffExample(_ session: String, model: PhoneModel) {
+        guard session == "ses_review" else { return }
+        model.detail = patched(conversation()) {
+            $0["summary"] = patched(conversation()["summary"]) { $0["harnessId"] = .string("standard") }
+        }
+    }
+    static func openSideQuestion(_ scope: CodeSideQuestionContext, detail: NativeJSON) {
+        if scene == "code-side-question-mention" {
+            scope.ask(.object(["kind": .string("session"), "messageId": .string("side-source")]), review)
+        } else if scene == "code-side-question-handoff", let completed = scope.rows.first(where: { $0["status"].string == "completed" }) {
+            scope.continueInChat(completed)
+        } else if let anchor = sideQuestionLogAnchor(scope, detail: detail) {
+            scope.ask(anchor, nil)
+        }
+    }
+    private static func sideQuestionLogAnchor(_ scope: CodeSideQuestionContext, detail: NativeJSON) -> NativeJSON? {
         guard scene == "code-side-question-log", let log = detail["messages"].array.first(where: { $0["role"].string == "tool" }),
               let raw = log["tool"]["output"].string, let id = log["id"].string else { return nil }
         let selection = CodeSideTextSelection(raw: raw, fields: ["kind": .string("tool"), "messageId": .string(id)],
@@ -1281,6 +1316,7 @@ import UIKit
                         case "session-team": ScreensStage.openTeamExample(session, model: model)
                         case let name where name.hasPrefix("agent-project"):
                             ScreensStage.openProjectExample(session, model: model)
+                        case "code-side-question-handoff": ScreensStage.openSideHandoffExample(session, model: model)
                         case "agent-delegated", "agent-delegated-chat", "agent-delegated-open":
                             ScreensStage.openDelegatedExample(session, model: model)
                         default: break
@@ -1533,7 +1569,7 @@ extension ScreensStage {
             object["handoffs"] = json(#"[{"id":"hof_1","sourceSessionId":"ses_actions","targetSessionId":"ses_site","status":"started","returnScope":"summary","updatedAt":"{{-300}}"},{"id":"hof_2","sourceSessionId":"ses_review","targetSessionId":"ses_site","status":"returned","returnScope":"summary","updatedAt":"{{-200}}"}]"#)
         }
         switch name {
-        case "code-side-question-diff", "code-side-question-diff-selected":
+        case "code-side-question-diff", "code-side-question-diff-selected", "code-side-question-diff-inline":
             model.tab = .code
             model.snapshot = patched(withNotes) { object in
                 object["catalog"] = patched(withNotes["catalog"]) { catalog in

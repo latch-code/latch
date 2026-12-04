@@ -39,6 +39,7 @@ import { TeamFold, useFoldedShelves } from './TeamFold.tsx'
 import { Menu, rowOf, type MenuSection } from './overlays.tsx'
 import { SessionRowGlyph, SessionStatus, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
 import {
+  ChevronRightGlyph,
   Collapse,
   ICON_STROKE,
   Icon,
@@ -442,6 +443,7 @@ export function Sidebar({
   onNewWithoutProject,
   onSearch,
   onCreateProject,
+  onBrowseProjects,
   onEditProject,
   onSettings,
   hostProblem,
@@ -515,6 +517,7 @@ export function Sidebar({
   onArchiveSession?: ((task: TaskSummary) => void) | undefined
   clearing?: boolean | undefined
   now: number
+  onBrowseProjects?: () => void
   onCreateProject?: () => void
   /** 设置, where this device can open it. */
   onSettings?: (() => void) | undefined
@@ -556,6 +559,7 @@ export function Sidebar({
             onNewWithoutProject={onNewWithoutProject}
             onEditProject={onEditProject}
             onCreateProject={onCreateProject}
+            onBrowseProjects={onBrowseProjects}
             connection={connection}
             sessionMenu={sessionMenu}
             onPinSession={onPinSession}
@@ -605,6 +609,7 @@ const CodeList = memo(function CodeList({
   onNewWithoutProject,
   onEditProject,
   onCreateProject,
+  onBrowseProjects,
   connection,
   sessionMenu,
   onPinSession,
@@ -615,6 +620,7 @@ const CodeList = memo(function CodeList({
   projectTree,
 }: ProjectNavigationActions & {
   /** Adds a project: the + at the right of 「项目」, where this device can. */
+  onBrowseProjects?: () => void
   onCreateProject?: (() => void) | undefined
   snapshot: AppSnapshot
   selectedId: string | null
@@ -683,7 +689,18 @@ const CodeList = memo(function CodeList({
   const headAt = groups.findIndex(group => group.id !== 'waiting' && group.id !== 'pinned')
   const projectsHead = !archived && (
     <div className="sidebar-group-label">
-      <span>{COPY.projects}</span>
+      {onBrowseProjects ? (
+        <button
+          type="button"
+          className="project-browser-link"
+          aria-label={COPY.browseProjects}
+          title={COPY.browseProjects}
+          onClick={onBrowseProjects}>
+          {COPY.projects} <ChevronRightGlyph size={12} aria-hidden="true" />
+        </button>
+      ) : (
+        <span>{COPY.projects}</span>
+      )}
       {onCreateProject && (
         <IconButton size="xs" label={COPY.addProject} tooltip={COPY.addProject} icon={PlusGlyph} onClick={onCreateProject} />
       )}

@@ -8,7 +8,9 @@ import { ShellPalette } from '../palette/ShellPalette.tsx'
 import { PromptDialog } from '../components/overlays.tsx'
 import { toolRowId } from '../conversation.ts'
 import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
-import { Button, Toast } from '@latch-code/ui'
+import { ProjectWork } from '../agents/ProjectWork.tsx'
+import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
+import { Button, Dialog, Toast } from '@latch-code/ui'
 import { settingsSections } from '../settings/SettingsPage.tsx'
 import { ShortcutsOverlay } from './ShortcutsOverlay.tsx'
 import { UsageSurface } from '../usage/UsageSurface.tsx'
@@ -155,6 +157,16 @@ export function Overlays({ shell }: { shell: ShellState }) {
   const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
   return (
     <>
+      {shell.projectBrowserVisible && (
+        <Dialog
+          open
+          size="xl"
+          title={PROJECT_WORK_COPY.codeProjectTitle}
+          className="code-project-browser"
+          onClose={shell.closeProjectBrowser}>
+          <ProjectWork shell={shell} />
+        </Dialog>
+      )}
       {commandOpen && <ShellPalette shell={shell} />}
       <UsageSurface
         snapshot={snapshot}

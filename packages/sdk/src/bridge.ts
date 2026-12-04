@@ -91,6 +91,8 @@ export interface TeamFileEdits {
 export interface CreateTaskInput {
   /** Host-only. Persist on the first user message for the personal chat's history search. */
   personalChatInput?: Message['personalChatInput']
+  /** Host-only. Persist the first message and its outside-content provenance together. */
+  outsideContent?: true
   /** Host-only. Enforce a tool-free turn for this delegated question. */
   consultation?: true
   /** Recheck the active foreground grant immediately before sending the delegated prompt. Never persisted. */

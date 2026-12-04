@@ -506,18 +506,19 @@
   padding: var(--sp-4) var(--sp-8);
 }
 
+.code-side-action[hidden] {
+  display: none;
+}
+
 .code-side-action > .ui-button,
 .code-side-follow-up.ui-button,
-.code-side-send.ui-button {
+.code-side-chat.ui-button,
+.code-side-compose .ui-button {
   max-width: 100%;
   min-width: 0;
   height: auto;
   overflow-wrap: anywhere;
   white-space: normal;
-}
-
-.code-side-dialog .ui-dialog-title {
-  overflow-wrap: anywhere;
 }
 
 .code-side-hint,
@@ -602,6 +603,94 @@
 
 .code-side-form textarea {
   resize: vertical;
+}
+
+.code-side-compose {
+  gap: var(--sp-6);
+  margin: var(--sp-8);
+  padding: var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--work-composer);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+.code-side-compose.composer {
+  margin: 0;
+  border: 0;
+  border-radius: var(--r-16);
+}
+
+.code-side-compose-head,
+.code-side-compose-head > strong,
+.code-side-compose-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+
+.code-side-compose-head {
+  justify-content: space-between;
+}
+
+.code-side-compose-head > strong > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.code-side-compose-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.code-side-compose-head .code-side-recipient {
+  width: fit-content;
+  max-width: 75%;
+  padding: var(--sp-4) var(--sp-8);
+}
+
+.code-side-compose .code-side-hint {
+  margin: 0;
+  margin-inline-end: auto;
+}
+
+.code-side-compose .agent-exchange-note {
+  margin: 0;
+}
+
+.code-side-compose > textarea {
+  max-block-size: min(30vh, 16rem);
+  padding: var(--sp-6) var(--sp-2);
+  border: 0;
+  border-block-end: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  resize: none;
+  scroll-margin-block-end: var(--sp-32);
+}
+
+.code-side-compose > textarea:focus-visible {
+  outline: none;
+  box-shadow: inset 0 -1px var(--ink);
+}
+
+.code-side-compose.composer > textarea {
+  border-block-end: 0;
+}
+
+.code-side-compose.composer > textarea:focus-visible {
+  box-shadow: none;
+}
+
+@media (pointer: coarse) {
+  .code-side-compose-head .code-side-recipient {
+    min-height: var(--touch);
+  }
 }
 
 .code-side-quote {

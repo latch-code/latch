@@ -166,16 +166,14 @@ export function projectWorkIndex(tasks: readonly TaskSummary[], workspaces: read
   const projects = new Map(workspaces.filter(workspace => workspace.id !== 'default').map(project => [project.id, project]))
   const defaultProject = workspaces.find(workspace => workspace.id === 'default')
   const sessions = new Map<string, TaskSummary>()
-  let hasSavedSessions = false
   for (const task of tasks) {
     const projectId = task.workspaceId ?? 'default'
     if (!projectSessionEligible(task, projectId)) continue
     const saved = projects.has(projectId)
     if (!saved && projectId !== defaultProject?.id) continue
     sessions.set(task.id, task)
-    if (saved && !task.archived) hasSavedSessions = true
   }
-  return { projects, defaultProject, sessions, hasSavedSessions }
+  return { projects, defaultProject, sessions }
 }
 export type ProjectWorkIndex = ReturnType<typeof projectWorkIndex>
 

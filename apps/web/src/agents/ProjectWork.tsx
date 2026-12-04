@@ -1,6 +1,6 @@
-import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { escapeSecurityText, PROJECT_SESSIONS_LIMIT, type TaskSummary, type WorkspaceInfo } from '@latch-code/protocol'
-import { Button, ChevronRightGlyph, Dialog, FolderGlyph, Icon, MessageGlyph, SearchField, StatusWord } from '@latch-code/ui'
+import { Button, ChevronRightGlyph, FolderGlyph, Icon, MessageGlyph, SearchField, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { formatNumber, useLocale } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
@@ -79,6 +79,10 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
   const rangeId = useId()
   const recipientId = useId()
   const [choosingRecipient, setChoosingRecipient] = useState(false)
+  const recipientSelect = useRef<HTMLSelectElement>(null)
+  useEffect(() => {
+    if (choosingRecipient) recipientSelect.current?.focus()
+  }, [choosingRecipient])
   const searchRef = useRef<HTMLInputElement>(null)
   const { projectWorkIndex: index, projectWorkSelection: selection, projectWorkDecisions: decisions } = shell
   const { projectId: selectedProjectId, recentRange } = selection
@@ -145,7 +149,7 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
         id={recipientId}
         className="project-work-select project-work-recipient"
         value={addressee?.id ?? ''}
-        data-autofocus={choosingRecipient ? '' : undefined}
+        ref={recipientSelect}
         onChange={event => shell.setProjectWorkSelection({ ...selection, recipientId: event.currentTarget.value })}>
         <option value="" disabled>
           {COPY.chooseRecipient}
@@ -161,15 +165,9 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
   return (
     <section className="project-work" aria-label={COPY.title}>
       <header className="project-work-heading">
-        <div className="project-work-title">
-          <Icon icon={FolderGlyph} size={16} />
-          <h2>{COPY.codeProjectTitle}</h2>
-        </div>
+        <label htmlFor={projectId}>{COPY.project}</label>
         {index.projects.size > 0 && (
           <div className="project-work-picker">
-            <label className="sr-only" htmlFor={projectId}>
-              {COPY.project}
-            </label>
             <select
               id={projectId}
               className="project-work-select"
@@ -318,13 +316,13 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
           )}
           {(selectedCount > INITIAL_ROWS || selection.expanded || canAsk) && (
             <footer className="project-work-actions">
-              {canAsk && addressee && options.length > 1 && !choosingRecipient && recipientPicker}
+              {canAsk && (choosingRecipient || (addressee && options.length > 1)) && recipientPicker}
               {canAsk && (
                 <Button
                   size="sm"
                   variant="secondary"
                   icon={MessageGlyph}
-                  aria-haspopup={addressee ? undefined : 'dialog'}
+                  disabled={choosingRecipient && !addressee}
                   onClick={addressee ? ask : () => setChoosingRecipient(true)}>
                   <VisibleText text={askLabel} />
                 </Button>
@@ -350,20 +348,6 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
                 </span>
               )}
             </footer>
-          )}
-          {choosingRecipient && (
-            <Dialog
-              open
-              className="project-work-ask-dialog"
-              title={<VisibleText text={askLabel} />}
-              onClose={() => setChoosingRecipient(false)}
-              footer={
-                <Button size="md" variant="primary" disabled={!canAsk || !addressee} onClick={ask}>
-                  {COPY.askProject}
-                </Button>
-              }>
-              {recipientPicker}
-            </Dialog>
           )}
         </>
       )}

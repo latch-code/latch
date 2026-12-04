@@ -116,6 +116,10 @@ public struct PhoneInputReferences {
         var terminals: [Part] = []
         let fences = Self.codeRanges(text, terminals: &terminals)
         if collapseQuotes { parts += terminals }
+        if let outside = PhoneSideQuestions.firstChatQuoteLine(text)?.location {
+            // Tokens in a Code quote are literal even if the same text is a real reference in the authored message.
+            parts.removeAll { NSMaxRange($0.range) > outside }
+        }
         let rendered = NSMutableString()
         var occurrences: [String: Int] = [:], displacement = 0, consumed = 0, fenceIndex = 0
         var labels: [Label] = [], quotes: [Quote] = []

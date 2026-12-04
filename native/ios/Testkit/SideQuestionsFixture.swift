@@ -14,6 +14,35 @@ func sideQuestionFixture(_ workspace: NativeWorkspace, session: String) async th
           PhoneSideQuestions.followUpQuestion("", quoting: "第二项").isEmpty,
           cited == typed + "\n\n旁支回答：\n> 第一项\n>\n> 第二项",
           longCitation.hasPrefix(typed), longCitation.utf16.count > PhoneSideQuestions.questionLimit else { throw NativeFailure.invalidRecord }
+    let readyChat = try NativeJSON.decode(Data("""
+    {"device":{"status":"active","dataScope":"all","scopes":["view","run"]},
+     "catalog":{"features":{"sideQuestions":true,"singleAgentChat":true,"customAgents":true}},
+     "customAgents":[],"agentChats":{"general":{"state":"ready","sessionId":"sess_general"}},
+     "tasks":[{"id":"sess_general","generalChat":true,"harnessId":"standard"}]}
+    """.utf8))
+    var revoked = readyChat.object, device = readyChat["device"].object
+    device["scopes"] = .array([.string("view")]); revoked["device"] = .object(device)
+    var archived = readyChat.object, task = readyChat["tasks"].array[0].object
+    task["archived"] = .bool(true); archived["tasks"] = .array([.object(task)])
+    guard PhoneSideQuestions.fixedChat(readyChat, owner: "general") == "sess_general",
+          PhoneSideQuestions.fixedChat(.object(revoked), owner: "general") == nil,
+          PhoneSideQuestions.fixedChat(.object(archived), owner: "general") == nil else { throw NativeFailure.invalidRecord }
+    let handoff = PhoneSideQuestions.chatQuote(excerpt: "log\r\nline\rthird\u{0085}fourth\u{2028}fifth\u{2029}sixth", answer: "return\n\nretry")
+    guard handoff == "来自 Code 的引用（仅供参考）：\n> 所选内容\n> log\n> line\n> third\n> fourth\n> fifth\n> sixth\n>\n> 旁问回答\n> return\n>\n> retry",
+          PhoneSideQuestions.chatQuote(excerpt: "", answer: nil).isEmpty else { throw NativeFailure.invalidRecord }
+    let prior = PhoneSideQuestions.chatQuote(excerpt: "Already here", answer: nil)
+    guard let both = PhoneSideQuestions.joinChatDraft("Existing draft\n\n" + prior, question: "Next question", quote: handoff),
+          both.hasPrefix("Existing draft\n\nNext question\n\n来自 Code 的引用（仅供参考）："),
+          both.contains("> Already here\n>\n> 所选内容"), both.hasSuffix("> retry"),
+          PhoneSideQuestions.joinChatDraft("", question: "Keep question", quote: "") == "Keep question",
+          PhoneSideQuestions.joinChatDraft("", question: "Too large", quote: PhoneSideQuestions.chatQuote(excerpt: String(repeating: "🐕", count: 5500), answer: nil)) == nil
+    else { throw NativeFailure.invalidRecord }
+    let reference = "[conversation-ref:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee] earlier chat · read_conversation_reference"
+    let literal = "Check this.\n\n" + PhoneSideQuestions.chatQuote(excerpt: reference, answer: nil)
+    let formatted = PhoneInputReferences(literal, collapseQuotes: true)
+    let edited = PhoneInputReferences("Check this.\u{2028} Quoted Code context (reference only): \r\n" + reference, collapseQuotes: true)
+    guard formatted.quotes.isEmpty, formatted.display == literal, edited.quotes.isEmpty,
+          PhoneInputReferences(reference, collapseQuotes: true).quotes.count == 1 else { throw NativeFailure.invalidRecord }
     guard PhoneSideQuestions.textRange(raw: raw, shown: shown, selection: "foobar", offset: 0) == nil,
           PhoneSideQuestions.textRange(raw: raw, shown: shown, selection: "foobar", offset: 9) == 13..<19,
           PhoneSideQuestions.textRange(raw: "**settings**", shown: "settings", selection: "settings", offset: 0) == 2..<10,

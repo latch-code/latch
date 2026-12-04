@@ -120,14 +120,16 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @Published var tab = PhoneTab.code {
         didSet {
             if oldValue != tab {
-                if oldValue == .code { agentProjectReturn = nil }
-                if oldValue == .agents { agentProjectSelection = nil }
+                if oldValue == .code { agentProjectReturn = nil; agentProjectSelection = nil }
+                if oldValue == .agents { agentDraftDestination = nil }
                 withdrawCachedSelection()
             }
         }
     }
     /** 我的 Agent's pushed pages, by Agent; 应用's, by page. */
     @Published var agentPath: [String] = []
+    @Published var agentDraftDestination: AgentDraftDestination?
+    var codeSideQuestionDrafts: [String: CodeSideQuestionForm] = [:]
     @Published var agentProjectSelection: AgentProjectSelection?
     @Published var agentProjectReturn: AgentProjectReturn?
     @Published var agentProjectMarks: PhoneProjectMarks?
@@ -1596,6 +1598,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         Task { await refresh() }
     }
     private func clearPrivateContent() {
+        agentDraftDestination = nil; codeSideQuestionDrafts.removeAll()
         agentProjectSelection = nil
         agentProjectReturn = nil
         agentProjectMarks = nil

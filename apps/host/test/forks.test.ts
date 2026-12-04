@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TaskDetail } from '@latch-code/protocol'
+import { codeContextQuote } from '@latch-code/protocol'
 import { forkSeed, FORK_CONTEXT_LIMIT, FORK_LIMITS } from '../src/forks.ts'
 import { SessionMetaStore } from '../src/session-meta.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -171,6 +172,19 @@ describe('Host-generated forks', () => {
     source.messages.splice(1, 0, { id: 't', role: 'tool', text: 'Fetched page', tool: { title: 'Fetch', output: 'Fetched page' } })
     expect(forkSeed(source, 'a', undefined, true).outside).toBe(true)
     expect(forkSeed(detail(), 'a', undefined, true).outside).toBe(false)
+  })
+  it('keeps Code evidence marked when copying that turn or its note until the context is cleared', () => {
+    const source = detail()
+    source.messages[2]!.text += '\n\n' + codeContextQuote('Selected output', 'en')
+    source.messages.push(
+      { id: 'later-answer', role: 'assistant', text: 'Later answer', state: 'completed' },
+      { id: 'fresh', role: 'user', text: 'Start over', freshContext: true },
+      { id: 'fresh-answer', role: 'assistant', text: 'Started over', state: 'completed' },
+    )
+    expect(forkSeed(source, 'a').outside).toBe(false)
+    expect(forkSeed(source, 'later-answer').outside).toBe(true)
+    expect(forkSeed(source, 'later-answer', undefined, true).outside).toBe(true)
+    expect(forkSeed(source, 'fresh-answer').outside).toBe(false)
   })
   it('starts the seed at the last new context before the fork, still counting turns from the first', () => {
     const source = detail()

@@ -2280,12 +2280,8 @@ button.helper-card:focus-visible {
 
 .project-work {
   min-width: 0;
-  margin-block-end: var(--sp-16);
-  padding-block-end: var(--sp-16);
-  border-block-end: 1px solid var(--line);
 }
 .project-work-heading,
-.project-work-title,
 .project-work-toolbar,
 .project-work-time,
 .project-work-actions,
@@ -2299,17 +2295,6 @@ button.helper-card:focus-visible {
 .project-work-heading,
 .project-work-toolbar {
   justify-content: space-between;
-}
-.project-work-title {
-  flex-wrap: nowrap;
-  color: var(--ink-2);
-}
-.project-work-title h2 {
-  margin: 0;
-  color: var(--ink);
-  font-size: var(--fs-title);
-  line-height: var(--lh-title);
-  font-weight: 600;
 }
 .project-work-picker {
   max-width: min(55%, 17rem);
@@ -2358,9 +2343,6 @@ button.helper-card:focus-visible {
 }
 .project-work-recipient-field .project-work-select {
   max-width: 100%;
-}
-.project-work-ask-dialog .ui-dialog-title {
-  overflow-wrap: anywhere;
 }
 .project-work-note,
 .project-work-period {
@@ -2470,10 +2452,6 @@ button.helper-card:focus-visible {
   font-size: inherit;
 }
 @media (max-width: 767px) {
-  .project-work-title h2 {
-    font-size: var(--fs-heading);
-    line-height: var(--lh-heading);
-  }
   .project-work-select,
   .project-work-filters .ui-button,
   .project-work-time .ui-button,
