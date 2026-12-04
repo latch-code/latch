@@ -162,6 +162,35 @@
 .sidebar .shelf-head {
   height: 30px;
 }
+/*
+ * While a shelf scrolls, its name stays at the top of the list until the next shelf pushes it off: no rule, no shadow.
+ * Once the list has scrolled past its top padding the names take the sidebar's own ground, so rows pass under them
+ * unseen; before that they paint nothing. A focused row never stops under the name.
+ */
+.sidebar .session-group {
+  --shelf-head-height: 30px;
+}
+.sidebar .session-group > .shelf-head {
+  position: sticky;
+  /* Sticky offsets count from inside the list's padding; the name sits at the list's visible top edge. */
+  top: calc(-1 * var(--sp-12));
+  z-index: 1;
+}
+.sidebar .session-list[data-shelf-held] .session-group > .shelf-head {
+  background: var(--sidebar);
+}
+.sidebar .session-item-main {
+  scroll-margin-top: var(--shelf-head-height, 0px);
+}
+/* The arrow keys stop on a shelf's name as on a row: its focus ring goes round the whole head, inside its box. */
+.sidebar .session-group > .shelf-head:has(.shelf-toggle:focus-visible) {
+  border-radius: var(--r-6);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sidebar .session-group > .shelf-head .shelf-toggle:focus-visible {
+  outline: none;
+}
 .sidebar .shelf-toggle {
   font-size: var(--fs-ui);
   color: var(--ink-2);
@@ -169,6 +198,9 @@
 .sidebar .session-group > .ui-collapse {
   margin-left: var(--sp-12);
   border-left: 1px solid var(--line);
+}
+.sidebar .session-group[data-shelf='pinned'] {
+  --shelf-head-height: 24px;
 }
 .sidebar .session-group[data-shelf='pinned'] .shelf-head {
   height: 24px;

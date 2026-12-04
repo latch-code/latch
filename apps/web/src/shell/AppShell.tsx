@@ -411,6 +411,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     sessionMenu={shell.rowMenu}
                     onPinSession={shell.pinTask}
                     onArchiveSession={shell.archiveTask}
+                    onRenameSession={shell.renameTask}
                     clearing={shell.selectedClearing}
                     now={now}
                     apps={entries.includes('apps') ? { current: false, onOpen: () => shell.openApp() } : undefined}

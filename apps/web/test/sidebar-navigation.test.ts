@@ -3,7 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { foldSummary } from '../src/components/ProjectNavigation.tsx'
-import { neighbourRow, revealScroll } from '../src/components/Sidebar.tsx'
+import { arrowMove, listStops, neighbourRow, renameInPlace, revealScroll } from '../src/components/Sidebar.tsx'
 import { shortcutBindings } from '../src/core/shortcutBindings.ts'
 import { SpaceButtons } from '../src/shell/SpaceNav.tsx'
 import { ignoresRepeat } from '../src/shell/useShellLayout.tsx'
@@ -61,6 +61,123 @@ describe('revealing the open session in the sidebar', () => {
     // Under the fade counts as out of view.
     expect(revealScroll(view, [{ top: 470, bottom: 495 }], 0)).toBe(15)
     expect(revealScroll(view, [{ top: -500, bottom: -468 }], 100)).toBe(0)
+  })
+
+  it('counts a row under its shelf’s name, held at the top, as out of view and stops it just below', () => {
+    expect(revealScroll(view, [{ top: 110, bottom: 142, inset: 30 }], 300)).toBe(280)
+    expect(revealScroll(view, [{ top: 130, bottom: 162, inset: 30 }], 300)).toBeNull()
+    expect(revealScroll(view, [{ top: 60, bottom: 92, inset: 24 }], 300)).toBe(236)
+  })
+})
+
+describe('the arrow keys in the session list', () => {
+  /** Shelves of rows; a folded shelf's rows sit in a shut collapse, as `Collapse` leaves them while it folds. */
+  const list = (shelves: Array<{ name: string; open: boolean; rows: string[] }>) => {
+    const nav = document.body.appendChild(document.createElement('nav'))
+    nav.className = 'session-list'
+    nav.innerHTML = shelves
+      .map(
+        ({ name, open, rows }) =>
+          `<section class="session-group"><div class="shelf-head"><button class="shelf-toggle" data-name="${name}" aria-expanded="${open}"></button><span class="shelf-actions"><button class="ui-icon-button" data-new="${name}"></button></span></div>`
+          + `<div class="ui-collapse" data-state="${open ? 'open' : 'closed'}"><ul>${rows
+            .map(
+              id =>
+                `<li class="session-entry"><div class="session-item"><button class="session-item-main" data-task-id="${id}"></button><span class="session-actions"><button class="session-item-more"></button></span></div></li>`,
+            )
+            .join('')}</ul></div></section>`,
+      )
+      .join('')
+    return nav
+  }
+  const shelf = (name: string) => document.querySelector<HTMLElement>(`[data-name="${name}"]`)!
+  const row = (id: string) => document.querySelector<HTMLElement>(`[data-task-id="${id}"]`)!
+  const target = (move: ReturnType<typeof arrowMove>) =>
+    move?.kind === 'focus'
+      ? (move.to.dataset.taskId ?? move.to.dataset.name)
+      : move?.kind === 'fold'
+        ? `fold ${move.toggle.dataset.name}`
+        : null
+
+  it('steps through the shelves’ names and the rows of open shelves, in screen order', () => {
+    const nav = list([
+      { name: 'latch', open: true, rows: ['a', 'b'] },
+      { name: 'site', open: false, rows: ['hidden'] },
+      { name: 'other', open: true, rows: ['c'] },
+    ])
+    expect(listStops(nav).map(stop => stop.dataset.taskId ?? stop.dataset.name)).toEqual(['latch', 'a', 'b', 'site', 'other', 'c'])
+    expect(target(arrowMove(row('b'), 'ArrowDown'))).toBe('site')
+    expect(target(arrowMove(shelf('site'), 'ArrowDown'))).toBe('other')
+    expect(target(arrowMove(shelf('other'), 'ArrowUp'))).toBe('site')
+    expect(target(arrowMove(row('a'), 'Home'))).toBe('latch')
+    expect(target(arrowMove(row('a'), 'End'))).toBe('c')
+    // At either end there is nowhere further to go.
+    expect(arrowMove(row('c'), 'ArrowDown')).toBeNull()
+    expect(arrowMove(shelf('latch'), 'ArrowUp')).toBeNull()
+  })
+
+  it('leaves out a row that is leaving', () => {
+    const nav = list([{ name: 'latch', open: true, rows: ['a', 'b', 'c'] }])
+    row('b').closest('.session-entry')!.setAttribute('data-leaving', '')
+    expect(target(arrowMove(row('a'), 'ArrowDown'))).toBe('c')
+    expect(listStops(nav)).toHaveLength(3)
+  })
+
+  it('opens and shuts a shelf with → and ←, steps into an open one and goes from a row up to its shelf', () => {
+    list([
+      { name: 'latch', open: true, rows: ['a'] },
+      { name: 'site', open: false, rows: ['hidden'] },
+      { name: 'empty', open: true, rows: [] },
+      { name: 'other', open: true, rows: ['c'] },
+    ])
+    expect(target(arrowMove(shelf('site'), 'ArrowRight'))).toBe('fold site')
+    expect(arrowMove(shelf('site'), 'ArrowLeft')).toBeNull()
+    expect(target(arrowMove(shelf('latch'), 'ArrowLeft'))).toBe('fold latch')
+    expect(target(arrowMove(shelf('latch'), 'ArrowRight'))).toBe('a')
+    // An open shelf with no rows has nothing to step into: → does not jump to the next shelf's row.
+    expect(arrowMove(shelf('empty'), 'ArrowRight')).toBeNull()
+    expect(target(arrowMove(row('c'), 'ArrowLeft'))).toBe('other')
+    expect(arrowMove(row('c'), 'ArrowRight')).toBeNull()
+  })
+
+  it('leaves every other key, and keys on a row’s own buttons, to what has the focus', () => {
+    list([{ name: 'latch', open: true, rows: ['a', 'b'] }])
+    expect(arrowMove(row('a'), 'Enter')).toBeNull()
+    expect(arrowMove(row('a'), ' ')).toBeNull()
+    // ↓ on ⋯ opens its menu; ↓ on a shelf's + is the button's own.
+    expect(arrowMove(row('a').parentElement!.querySelector<HTMLElement>('.session-item-more')!, 'ArrowDown')).toBeNull()
+    expect(arrowMove(document.querySelector<HTMLElement>('[data-new="latch"]')!, 'ArrowDown')).toBeNull()
+  })
+})
+
+describe('重命名 from a sidebar row', () => {
+  it('edits in place instead of opening the dialog, and leaves every other item as it was', () => {
+    const dialog = vi.fn()
+    const pin = vi.fn()
+    const edit = vi.fn()
+    const sections = renameInPlace(
+      [
+        {
+          id: 'organize',
+          items: [
+            { id: 'rename', label: '重命名', onSelect: dialog },
+            { id: 'pin', label: '置顶', onSelect: pin },
+            { id: 'priority', label: '优先级', choices: [{ id: 'priority-high', label: '高', onSelect: vi.fn() }] },
+          ],
+        },
+      ],
+      edit,
+    )
+    const items = sections[0]!.items
+    const select = (id: string) => {
+      const item = items.find(entry => entry.id === id)
+      if (item && !('choices' in item)) item.onSelect()
+    }
+    select('rename')
+    select('pin')
+    expect(edit).toHaveBeenCalledOnce()
+    expect(dialog).not.toHaveBeenCalled()
+    expect(pin).toHaveBeenCalledOnce()
+    expect(items.find(entry => entry.id === 'priority')).toHaveProperty('choices')
   })
 })
 

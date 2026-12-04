@@ -1561,6 +1561,15 @@ export function useSessionController({
       return false
     }
   })
+  /**
+   * 重命名 in the sidebar's row: a plain request, no requestId and nothing kept pending. A refusal or no answer is said
+   * once and the list is read again, so the row shows the title the Host has.
+   */
+  const renameTask = useStableCallback(async (task: TaskSummary, title: string) => {
+    const done = await patchTask(task, { title })
+    if (!done) void refresh()
+    return done
+  })
   const [archivedLast, setArchivedLast] = useState<TaskSummary | null>(null)
   const undoArchive = useStableCallback(() => {
     if (archivedLast) void patchTask(archivedLast, { archived: false })
@@ -2196,6 +2205,7 @@ export function useSessionController({
     selectedClearing,
     pinTask,
     archiveTask,
+    renameTask,
     sessionMenu,
     clearable,
     armClear,
