@@ -67,15 +67,19 @@ export function SwitchRow({
   onCheckedChange,
   disabled = false,
   locked,
+  tooltip,
   className,
 }: {
   title: ReactNode
+  /** State only; what the switch does is its `tooltip`. */
   description?: ReactNode
   checked: boolean
   onCheckedChange: (checked: boolean) => void
   disabled?: boolean
   /** Why policy keeps it off; shown in place of the description. */
   locked?: ReactNode
+  /** What turning it on does, as the switch's tooltip and description for screen readers. */
+  tooltip?: string
   className?: string
 }) {
   const id = useId()
@@ -98,6 +102,7 @@ export function SwitchRow({
         checked={locked ? false : checked}
         onCheckedChange={onCheckedChange}
         disabled={disabled || locked !== undefined}
+        {...(tooltip ? { title: tooltip } : {})}
         aria-labelledby={`${id}-title`}
         aria-describedby={note ? `${id}-note` : undefined}
       />

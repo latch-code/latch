@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { closeSettings, noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
+import { closeSettings, noHorizontalOverflow, openAppearanceFold, openSection, openSettings } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
 import { homeInput } from './helpers/workbench.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -77,6 +77,7 @@ it('applies appearance commands locally and reads the same choices back in setti
     expect(await promptValue(input)).toBe('切换外观前保留的草稿')
     const settings = await openSettings(page)
     await openSection(settings, '外观')
+    await openAppearanceFold(settings)
     for (const [group, label] of [
       ['背景效果', '关'],
       ['动效', '减弱'],

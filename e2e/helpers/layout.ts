@@ -257,6 +257,13 @@ export async function openSection(settings: Locator, name: string): Promise<void
   await tab.click()
 }
 
+/** Opens 设置 › 外观's fold that holds the panel material, the background and motion, unless it is open already. */
+export async function openAppearanceFold(settings: Locator): Promise<void> {
+  const fold = settings.getByRole('button', { name: '材质、背景与动效', exact: true })
+  await reachable(fold)
+  if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click()
+}
+
 /** Closes the whole panel from any settings level. */
 export async function closeSettings(settings: Locator): Promise<void> {
   const panel = settings.and(settingsPage(settings.page()))

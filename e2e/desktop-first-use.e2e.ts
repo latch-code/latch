@@ -14,7 +14,15 @@ import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions, closeSettings, noHorizontalOverflow, openSection, openSettings, reachable } from './helpers/layout.ts'
+import {
+  backToPhoneSessions,
+  closeSettings,
+  noHorizontalOverflow,
+  openAppearanceFold,
+  openSection,
+  openSettings,
+  reachable,
+} from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 function localProvider(calls = { count: 0 }): HarnessPlugin {
@@ -421,6 +429,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await page.emulateMedia({ reducedMotion: 'no-preference' })
         const settings = await openSettings(page)
         await openSection(settings, '外观')
+        await openAppearanceFold(settings)
         await settings.getByRole('radiogroup', { name: '动效', exact: true }).getByRole('radio', { name: '减弱', exact: true }).click()
         await page.locator('html[data-motion="reduce"]').waitFor({ state: 'attached' })
         await closeSettings(settings)

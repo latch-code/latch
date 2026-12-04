@@ -6,7 +6,7 @@ import { chromium, type Browser, type CDPSession, type Page } from '@playwright/
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openSection, openSession, openSettings } from './helpers/layout.ts'
+import { openAppearanceFold, openSection, openSession, openSettings } from './helpers/layout.ts'
 import { homeInput } from './helpers/workbench.ts'
 
 /*
@@ -373,6 +373,7 @@ describe.runIf(enabled || shots !== undefined)('the start page background under 
             await page.screenshot({ path: join(shots!, `${kind}-${view.name}-${scheme}-session.png`) })
             const settings = await openSettings(page)
             await openSection(settings, '外观')
+            await openAppearanceFold(settings)
             await settings.getByRole('radiogroup', { name: '背景样式' }).waitFor()
             await page.waitForTimeout(1500)
             await page.screenshot({ path: join(shots!, `${kind}-${view.name}-${scheme}-settings.png`) })

@@ -134,7 +134,7 @@ describe('对话 or 看板 on this device', () => {
       })
     const tiles = renderToStaticMarkup(createElement(PaletteTiles, { value: 'cool', onValueChange: () => {} }))
     expect(tiles).toContain('aria-label="工作台配色"')
-    expect(tiles).toContain('仅此设备')
+    expect(tiles).not.toContain('仅此设备')
     expect(tiles.match(/data-palette="(?:mono|graphite|cool|warm)"/gu)).toEqual([
       'data-palette="mono"',
       'data-palette="graphite"',

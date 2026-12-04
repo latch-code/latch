@@ -76,6 +76,7 @@ const COPY = defineCopy(
     off: '未开启',
     official: '官方转发服务',
     closed: '已关闭',
+    onlyOnMac: '只能在这台 Mac 上修改',
     preferred: '优先使用',
     officialKind: '官方',
     ownKind: '自己的',
@@ -194,6 +195,7 @@ const COPY = defineCopy(
     off: 'Off',
     official: 'Official relay',
     closed: 'Off',
+    onlyOnMac: 'Change on this Mac only',
     preferred: 'Preferred',
     officialKind: 'Official',
     ownKind: 'Self-hosted',
@@ -622,6 +624,7 @@ export function RelaySettings({ access, hostId, active: showing }: { access: Dev
                 label={COPY.official}
                 checked={official.enabled}
                 disabled={!manage || configuring}
+                {...(manage ? {} : { title: COPY.onlyOnMac })}
                 onCheckedChange={enabled => void run(() => api('native/official-relay', { method: 'PUT', body: { enabled } }))}
               />
             }
@@ -636,8 +639,8 @@ export function RelaySettings({ access, hostId, active: showing }: { access: Dev
                 value={official.ownFirst ? 'own' : 'official'}
                 disabled={!manage || configuring}
                 options={[
-                  { value: 'official', label: COPY.officialKind },
-                  { value: 'own', label: COPY.ownKind },
+                  { value: 'official', label: COPY.officialKind, ...(manage ? {} : { title: COPY.onlyOnMac }) },
+                  { value: 'own', label: COPY.ownKind, ...(manage ? {} : { title: COPY.onlyOnMac }) },
                 ]}
                 onValueChange={value =>
                   void run(() => api('native/official-relay', { method: 'PUT', body: { ownFirst: value === 'own' } }))

@@ -23,7 +23,16 @@ import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { closeSettings, layersInWindow, openSection, openSettings, reachable, settleShell, tooltipText } from './helpers/layout.ts'
+import {
+  closeSettings,
+  layersInWindow,
+  openAppearanceFold,
+  openSection,
+  openSettings,
+  reachable,
+  settleShell,
+  tooltipText,
+} from './helpers/layout.ts'
 
 const MARK_TOOL = 'mark_release'
 const R2_PROMPT = '标记发布版本'
@@ -409,6 +418,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await click('settings')
         await settings.waitFor()
         await settings.getByText('外观', { exact: true }).first().click()
+        await openAppearanceFold(settings)
         await settings.getByRole('radiogroup', { name: '背景样式' }).waitFor()
       }
       await appearance()
@@ -510,6 +520,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
 
       // The effects can be enabled from settings.
       await palettes.getByRole('radio', { name: '黑白', exact: true }).click()
+      await openAppearanceFold(settings)
       const effects = settings.getByRole('radiogroup', { name: '背景效果' })
       expect(await effects.getByRole('radio', { name: '关', exact: true }).getAttribute('aria-checked')).toBe('true')
       await shot(page, 'settings-appearance')

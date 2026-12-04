@@ -110,6 +110,10 @@
 .settings-nav-heading:first-child {
   padding-top: var(--sp-2);
 }
+/* A group of one section: the space before it, without a heading. */
+.settings-nav-gap {
+  height: var(--sp-16);
+}
 @media (max-width: 767px) {
   .settings-nav > .settings-nav-heading {
     padding: var(--sp-12) var(--sp-16) var(--sp-6);
@@ -117,6 +121,10 @@
   }
   .settings-nav-heading:first-child {
     padding-top: var(--sp-8);
+  }
+  .settings-nav > .settings-nav-gap {
+    height: var(--sp-12);
+    background: var(--sidebar);
   }
 }
 /* A device without 管理此 Host: one quiet line under the sections says what is hidden and where to grant it. */
@@ -182,6 +190,25 @@
 }
 .settings-nav > button[aria-selected='true'] > .ui-icon {
   color: var(--ink);
+}
+/* A search hit on a group: the section's name, and under it where the words were found (组名 · 分区). */
+.settings-nav > button[data-group] {
+  height: auto;
+  min-height: 32px;
+  padding-block: var(--sp-6);
+}
+.settings-nav-hit {
+  display: grid;
+  min-width: 0;
+}
+.settings-nav-where {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .settings-panel {
@@ -398,6 +425,10 @@
   .settings-nav > button > .chevron {
     margin-left: auto;
   }
+  .settings-nav > button[data-group] {
+    min-height: 52px;
+    padding-block: var(--sp-8);
+  }
   .settings-nav > button[aria-selected='true'] {
     background: transparent;
     font-weight: 400;
@@ -480,7 +511,7 @@
   line-height: var(--lh-ui-para);
 }
 
-/* Groups: a heading with its action on the right, 8 above the rows; a caption 8 under them; 32 between groups. */
+/* Groups: a heading with its action on the right, 12 above the rows; a caption 8 under them; 32 between groups. */
 .settings-group {
   display: grid;
   gap: var(--sp-8);
@@ -495,6 +526,7 @@
   justify-content: space-between;
   gap: var(--sp-12);
   min-height: 28px;
+  margin-bottom: var(--sp-4);
   padding-inline-start: var(--sp-16);
 }
 /* Without a group title, the actions stand on the well's edge instead of taking the label's 16 inset. */
@@ -504,11 +536,18 @@
 .settings-group-head:not(:has(> h3)) > .settings-group-meta {
   flex-wrap: wrap;
 }
-/* A group's name is a quiet label over its well, on the rows' 16 inset; the section's name above is the heading. */
+/* Words alone (「仅此设备」) are not a title: they keep to the end, where a titled group has them. */
+.settings-group-head[data-words-only] {
+  justify-content: flex-end;
+}
+/*
+ * A group's name over its well, on the rows' 16 inset: a step above the rows' own words, so the page reads as groups;
+ * the section's name above is the heading.
+ */
 .settings-group-head h3 {
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
   font-weight: 500;
 }
 .settings-group-meta {
@@ -523,6 +562,30 @@
 .settings-group-meta > .ui-search {
   width: 180px;
 }
+/* A search landed here: the card lights up once and fades back (set only when motion is allowed). */
+[data-settings-anchor] [data-flash],
+[data-settings-anchor][data-flash] {
+  position: relative;
+}
+[data-settings-anchor] [data-flash]::after,
+[data-settings-anchor][data-flash]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--press);
+  pointer-events: none;
+  animation: settings-flash 1200ms var(--e-exit) forwards;
+}
+/* A group with no well (外观's tiles) lights up within the card radius. */
+.settings-group[data-bare][data-flash] {
+  border-radius: var(--r-12);
+}
+@keyframes settings-flash {
+  to {
+    opacity: 0;
+  }
+}
 .settings-caption {
   display: flex;
   align-items: flex-start;
@@ -531,6 +594,10 @@
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
+}
+/* The fold under 外观's tiles stands apart from the last of them. */
+.settings-group[data-bare] > .settings-disclosure {
+  margin-top: var(--sp-16);
 }
 /* A group whose children lay out themselves (the look tiles) has no well, so its words stand on the panel's edge too. */
 .settings-group[data-bare] > :is(.settings-group-head, .settings-caption) {

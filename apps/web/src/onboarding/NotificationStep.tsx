@@ -21,7 +21,7 @@ type Switches = Pick<NotificationPreferences, 'completion' | 'approval' | 'title
  */
 export function NotificationStep({ deviceId, commit }: { deviceId: string; commit: RefObject<StepCommit | null> }) {
   useLocale()
-  const { api, value, desktop, error, save, disabled, caption } = useNotificationPreferences(deviceId)
+  const { api, value, desktop, error, save, disabled, caption, scope } = useNotificationPreferences(deviceId)
   const [draft, setDraft] = useState<Switches | null>(null)
   const shown = draft ?? (value ? effectiveSwitches(value, desktop) : null)
   useEffect(() => {
@@ -42,7 +42,7 @@ export function NotificationStep({ deviceId, commit }: { deviceId: string; commi
           <NotificationSwitches value={shown} disabled={disabled} onChange={setDraft} />
         </div>
       )}
-      {caption && <p className="onboarding-caption">{caption}</p>}
+      {(caption ?? scope) && <p className="onboarding-caption">{caption ?? scope}</p>}
       {desktop && <NotificationTools />}
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
     </>

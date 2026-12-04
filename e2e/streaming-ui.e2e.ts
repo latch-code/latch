@@ -10,7 +10,15 @@ import { latchEnv } from '@latch-code/host/env'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions, closeSettings, openSection, openSession, openSettings, settleShell } from './helpers/layout.ts'
+import {
+  backToPhoneSessions,
+  closeSettings,
+  openAppearanceFold,
+  openSection,
+  openSession,
+  openSettings,
+  settleShell,
+} from './helpers/layout.ts'
 import { homeInput } from './helpers/workbench.ts'
 
 /** Shows the new draft, which is the home's input: already in sight, or where 新建会话 leads. */
@@ -321,6 +329,7 @@ describe('streamed messages in the real workspace', () => {
     try {
       const settings = await openSettings(page)
       await openSection(settings, '外观')
+      await openAppearanceFold(settings)
       await settings.getByRole('radiogroup', { name: '背景效果' }).getByRole('radio', { name: '标准', exact: true }).click()
       await closeSettings(settings)
       const { id, reply: history } = await start(page, '准备阅读旧的会话记录')
@@ -472,6 +481,7 @@ describe('streamed messages in the real workspace', () => {
       expect(await canvas.count()).toBe(0)
       const settings = await openSettings(page)
       await openSection(settings, '外观')
+      await openAppearanceFold(settings)
       const backdrop = settings.getByRole('radiogroup', { name: '背景效果' })
       expect(await backdrop.getByRole('radio', { name: '关', exact: true }).getAttribute('aria-checked')).toBe('true')
       await backdrop.getByRole('radio', { name: '轻', exact: true }).click()
@@ -490,6 +500,7 @@ describe('streamed messages in the real workspace', () => {
 
       await openSettings(page)
       await openSection(settings, '外观')
+      await openAppearanceFold(settings)
       expect(await backdrop.getByRole('radio', { name: '轻', exact: true }).getAttribute('aria-checked')).toBe('true')
       await backdrop.getByRole('radio', { name: '关', exact: true }).click()
       await closeSettings(settings)

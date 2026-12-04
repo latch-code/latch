@@ -175,7 +175,7 @@ export function CustomizationSettings({
   useLocale()
   if (admin) return <EditableCustomizationSettings writer={writer} onChanged={onChanged} />
   return (
-    <SettingsGroup title={COPY.customize} meta={COPY.allDevices}>
+    <SettingsGroup title={COPY.customize} anchor="customize" meta={COPY.allDevices}>
       <div className="custom-foot" data-secure="">
         <CustomizationRecovery writer={writer} admin={false} onDone={onChanged} size="sm" />
       </div>
@@ -241,7 +241,7 @@ function EditableCustomizationSettings({ writer, onChanged }: { writer: Customiz
   const disabled = safe || writer.pending !== undefined
 
   return (
-    <SettingsGroup title={COPY.customize} meta={COPY.allDevices}>
+    <SettingsGroup title={COPY.customize} anchor="customize" meta={COPY.allDevices}>
       <SettingsRow
         title={COPY.accent}
         trailing={<HueChoice value={shown.accentHue} disabled={disabled} onValueChange={accentHue => choose({ accentHue })} />}

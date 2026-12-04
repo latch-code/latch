@@ -5,6 +5,7 @@ import { browserNotificationsFor, type BrowserNotificationView } from '../core/b
 import { currentShell, type NotificationPreferences } from '../core/shell.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { SettingsGroup } from './common.tsx'
+import { SETTINGS_COPY } from './settings.copy.ts'
 
 const NOTIFY_COPY = defineCopy(
   {
@@ -101,26 +102,23 @@ export function useNotificationPreferences(deviceId?: string) {
   }
   const browserDenied = !desktop && value?.permission === 'denied'
   const disabled = !value?.supported || browserDenied
-  const caption = !value
-    ? undefined
-    : !value.supported
-      ? NOTIFY_COPY.unsupported
-      : browserDenied
-        ? NOTIFY_COPY.browserBlocked
-        : !desktop
-          ? NOTIFY_COPY.browserScope
-          : undefined
-  return { api, value, desktop, error, save, disabled, browserDenied, caption }
+  // What stops them, with what to do: a line on the page. Where browser notifications reach is the switches' tooltip.
+  const caption = !value ? undefined : !value.supported ? NOTIFY_COPY.unsupported : browserDenied ? NOTIFY_COPY.browserBlocked : undefined
+  const scope = value && !desktop && !caption ? NOTIFY_COPY.browserScope : undefined
+  return { api, value, desktop, error, save, disabled, browserDenied, caption, scope }
 }
 
 /** The three switches; each change goes to `onChange` with all three, as they are shown. */
 export function NotificationSwitches({
   value,
   disabled,
+  tooltip,
   onChange,
 }: {
   value: Switches
   disabled: boolean
+  /** Where they act (a browser's open tab), on each switch's hover. */
+  tooltip?: string | undefined
   onChange: (next: Switches) => void
 }) {
   useLocale()
@@ -132,6 +130,7 @@ export function NotificationSwitches({
         description={NOTIFY_COPY.decisionDetail}
         checked={value.approval}
         disabled={disabled}
+        {...(tooltip ? { tooltip } : {})}
         onCheckedChange={checked => onChange({ ...value, approval: checked })}
       />
       <SwitchRow
@@ -140,6 +139,7 @@ export function NotificationSwitches({
         description={NOTIFY_COPY.completionDetail}
         checked={value.completion}
         disabled={disabled}
+        {...(tooltip ? { tooltip } : {})}
         onCheckedChange={checked => onChange({ ...value, completion: checked })}
       />
       <SwitchRow
@@ -147,6 +147,7 @@ export function NotificationSwitches({
         title={NOTIFY_COPY.showTitle}
         checked={value.title}
         disabled={disabled}
+        {...(tooltip ? { tooltip } : {})}
         onCheckedChange={checked => onChange({ ...value, title: checked })}
       />
     </>
@@ -198,13 +199,23 @@ export function NotificationTools() {
 }
 
 export function NotificationSettings({ deviceId }: { deviceId?: string }) {
-  const { api, value, desktop, error, save, disabled, browserDenied, caption } = useNotificationPreferences(deviceId)
+  const { api, value, desktop, error, save, disabled, browserDenied, caption, scope } = useNotificationPreferences(deviceId)
   if (!api || !value) return error ? <InlineNotice tone="error">{error}</InlineNotice> : null
   if (!desktop && !value.supported) return null
   return (
     <>
-      <SettingsGroup title={NOTIFY_COPY.title} caption={caption} captionIcon={browserDenied ? 'info' : null}>
-        <NotificationSwitches value={effectiveSwitches(value, desktop)} disabled={disabled} onChange={next => void save(next)} />
+      <SettingsGroup
+        title={NOTIFY_COPY.title}
+        anchor="notifications"
+        meta={SETTINGS_COPY.onlyHere}
+        caption={caption}
+        captionIcon={browserDenied ? 'info' : null}>
+        <NotificationSwitches
+          value={effectiveSwitches(value, desktop)}
+          disabled={disabled}
+          tooltip={scope}
+          onChange={next => void save(next)}
+        />
         {desktop && <NotificationTools />}
       </SettingsGroup>
       {error && <InlineNotice tone="error">{error}</InlineNotice>}

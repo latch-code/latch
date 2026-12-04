@@ -205,6 +205,11 @@ export function paletteGroups({
   if (!typed)
     return [sessionGroup(COPY.recent, [...recent]), { label: COPY.commands, rows: commands.filter(command => command.root) }].filter(shown)
   const matchedSessions = matchEntries(sessions, typed)
+  const settingsGroup = { label: COPY.settings, rows: matchEntries(settings, typed) }
+  const commandsGroup = { label: COPY.commands, rows: matchEntries(commands, typed) }
+  // A section found only by a word on its page (密度 under 外观) stays below a command named by the words.
+  const named = (rows: readonly PaletteRow[]) => rows.some(row => row.mark !== undefined)
+  const settingsFirst = named(settingsGroup.rows) || !named(commandsGroup.rows)
   return [
     {
       ...sessionGroup(COPY.sessions, matchedSessions.slice(0, SESSION_ROWS)),
@@ -213,8 +218,7 @@ export function paletteGroups({
     { label: COPY.files, rows: files?.rows ?? [], notes: files ? searchNotes({ ...files, loading: false }, FILE_WORDS) : [] },
     { label: COPY.agents, rows: matchEntries(myAgents, typed) },
     { label: 'Harness', rows: matchEntries(agents, typed) },
-    { label: COPY.settings, rows: matchEntries(settings, typed) },
-    { label: COPY.commands, rows: matchEntries(commands, typed) },
+    ...(settingsFirst ? [settingsGroup, commandsGroup] : [commandsGroup, settingsGroup]),
     {
       label: COPY.inMessages,
       rows: messages?.rows ?? [],

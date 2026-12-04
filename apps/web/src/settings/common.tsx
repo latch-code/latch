@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { usePresence } from '../hooks/useListMotion.ts'
 import {
@@ -17,9 +17,11 @@ import {
   MoreGlyph,
   InfoGlyph,
   LockGlyph,
+  Tooltip,
 } from '@latch-code/ui'
 import type { Brief } from '../core/securityCopy.ts'
 import { SETTINGS_COPY } from './settings.copy.ts'
+import { SETTINGS_REVEAL_EVENT, type SettingsAnchor } from './search.ts'
 
 export { MiddleEllipsis } from '../components/MiddleEllipsis.tsx'
 
@@ -58,10 +60,13 @@ export function NoteLine({ brief, icon, action }: { brief: Brief; icon?: IconCom
 
 /**
  * A group: its heading (with meta text or an action on the right), its rows, at most one caption under them and a
- * `NoteLine` after it. A secure group is a security surface (data-secure, security.css).
+ * `NoteLine` after it. A secure group is a security surface (data-secure, security.css). A group kept only on this
+ * device says so once, as its meta (`SETTINGS_COPY.onlyHere`). The section's first group goes without a title when the
+ * section's name already says it.
  */
 export function SettingsGroup({
   title,
+  anchor,
   meta,
   caption,
   captionIcon = null,
@@ -71,6 +76,8 @@ export function SettingsGroup({
   children,
 }: {
   title?: string
+  /** Where 搜索设置 lands for this group's words (search.ts). */
+  anchor?: SettingsAnchor
   meta?: ReactNode
   caption?: ReactNode
   /** A glyph before the caption only where it says what kind of fact it is: a lock for 「only there」. */
@@ -86,11 +93,12 @@ export function SettingsGroup({
   return (
     <section
       className="settings-group"
+      data-settings-anchor={anchor}
       data-secure={secure ? '' : undefined}
       data-bare={bare ? '' : undefined}
       aria-labelledby={title ? id : undefined}>
       {(title || meta) && (
-        <div className="settings-group-head">
+        <div className="settings-group-head" data-words-only={!title && typeof meta === 'string' ? '' : undefined}>
           {title && <h3 id={id}>{title}</h3>}
           {meta && <span className="settings-group-meta">{meta}</span>}
         </div>
@@ -119,8 +127,10 @@ export function IconTile({ icon }: { icon: IconComponent }) {
 interface RowContent {
   leading?: ReactNode
   title: ReactNode
-  /** One sentence: the consequence of a preference, or the state of a record. */
+  /** State only (linked, last online, a count, a path); what a preference does goes in `tip`. */
   description?: ReactNode
+  /** What the row's setting does, as its title's tooltip: never a line on the page. */
+  tip?: string
   /** Record names are 500; preferences 400. */
   record?: boolean
   /** Offline or unavailable: the tile dims and the name turns ink-2; the state is in the description. */
@@ -128,12 +138,24 @@ interface RowContent {
   className?: string
 }
 
-function RowText({ title, description, record, ids }: Pick<RowContent, 'title' | 'description' | 'record'> & { ids?: string }) {
+function RowText({
+  title,
+  description,
+  tip,
+  record,
+  ids,
+}: Pick<RowContent, 'title' | 'description' | 'tip' | 'record'> & { ids?: string }) {
   return (
     <span className="settings-row-text">
-      <span id={ids ? `${ids}-title` : undefined} className="settings-row-title" data-record={record ? '' : undefined}>
-        {title}
-      </span>
+      <Tooltip content={tip}>
+        <span
+          id={ids ? `${ids}-title` : undefined}
+          className="settings-row-title"
+          data-record={record ? '' : undefined}
+          tabIndex={tip ? 0 : undefined}>
+          {title}
+        </span>
+      </Tooltip>
       {description && (
         <span id={ids ? `${ids}-description` : undefined} className="settings-row-description">
           {description}
@@ -144,14 +166,14 @@ function RowText({ title, description, record, ids }: Pick<RowContent, 'title' |
 }
 
 /** A row of a group, 52px or 60px with a description, with one trailing element (a picker, a switch, a button or a value) on the card's 16px line. */
-export function SettingsRow({ leading, title, description, record, dim, className, trailing }: RowContent & { trailing?: ReactNode }) {
+export function SettingsRow({ leading, title, description, tip, record, dim, className, trailing }: RowContent & { trailing?: ReactNode }) {
   return (
     <div
       className={className ? `settings-row ${className}` : 'settings-row'}
       data-leading={leading ? '' : undefined}
       data-dim={dim ? '' : undefined}>
       {leading && <span className="settings-row-lead">{leading}</span>}
-      <RowText title={title} description={description} record={record} />
+      <RowText title={title} description={description} tip={tip} record={record} />
       {trailing !== undefined && <span className="settings-row-end">{trailing}</span>}
     </div>
   )
@@ -281,13 +303,34 @@ export function FoldRows<T>({
 
 /**
  * A closed-by-default part of a card or form (a plugin's files, its ID): the design system's chevron fold instead of the
- * browser's disclosure triangle. With `lazy` the body is first rendered when it first opens.
+ * browser's disclosure triangle, labelled by what it holds, never 「更多」. With `lazy` the body is first rendered when it
+ * first opens. A search that lands on it or inside it opens it.
  */
-export function SettingsFold({ label, lazy = false, children }: { label: ReactNode; lazy?: boolean; children: ReactNode }) {
+export function SettingsFold({
+  label,
+  anchor,
+  lazy = false,
+  children,
+}: {
+  label: ReactNode
+  anchor?: SettingsAnchor
+  lazy?: boolean
+  children: ReactNode
+}) {
   const [open, setOpen] = useState(false)
   const body = useId()
+  const box = useRef<HTMLDivElement>(null)
+  // Listening from the commit itself: a search waiting for this part sees it in the same task and asks at once.
+  useLayoutEffect(() => {
+    const element = box.current
+    const reveal = () => {
+      setOpen(true)
+    }
+    element?.addEventListener(SETTINGS_REVEAL_EVENT, reveal)
+    return () => element?.removeEventListener(SETTINGS_REVEAL_EVENT, reveal)
+  }, [])
   return (
-    <div className="settings-disclosure">
+    <div ref={box} className="settings-disclosure" data-settings-anchor={anchor}>
       <FoldHeader open={open} onOpenChange={setOpen} aria-controls={body}>
         {label}
       </FoldHeader>

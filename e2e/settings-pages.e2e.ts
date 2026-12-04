@@ -121,7 +121,7 @@ describe('settings pages', () => {
           .getByRole('radiogroup', { name: '主题', exact: true })
           .getByRole('radio', { name: '跟随系统', exact: true })
           .waitFor()
-        await settings.getByRole('radiogroup', { name: '动效', exact: true }).waitFor()
+        await settings.getByRole('button', { name: '材质、背景与动效', exact: true }).waitFor()
         await noHorizontalOverflow(page, settings)
         await shot('appearance')
 

@@ -42,7 +42,7 @@ import { currentShell } from '../core/shell.ts'
 import { BACKDROP_CHOICES, DENSITY_CHOICES, MOTION_CHOICES, backdropLevel, setPreference, toggleWorkView } from '../preferences.ts'
 import { movedFrom, projectOf, rowStatus } from '../sessions.ts'
 import { sectionLabel, settingsSections } from '../settings/SettingsPage.tsx'
-import { settingsSectionsAt, type SettingsSection } from '../shell/routes.ts'
+import { paletteSettingsSections, settingsKeywords } from '../settings/search.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { composerActions } from '../shell/composerActions.ts'
 import { shortcutKeys, type ShortcutId } from '../workbenchShortcuts.ts'
@@ -54,12 +54,6 @@ import { defineCopy, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
-    generalKeywords: '外观 主题 通知 发送键',
-    providerKeywords: '模型 密钥',
-    projectKeywords: '文件夹',
-    deviceKeywords: '手机 连接手机 配对 浏览器',
-    shortcutKeywords: '键盘',
-    aboutKeywords: '版本 许可',
     archived: '已归档',
     untitled: '未命名会话',
     nextAttention: '下一个等你处理的请求',
@@ -94,12 +88,6 @@ const COPY = defineCopy(
     appearanceKeywords: '外观',
   },
   {
-    generalKeywords: 'appearance theme notifications send key language',
-    providerKeywords: 'models keys',
-    projectKeywords: 'folders',
-    deviceKeywords: 'phone connect pair browser',
-    shortcutKeywords: 'keyboard',
-    aboutKeywords: 'version license',
     archived: 'Archived',
     untitled: 'Untitled session',
     nextAttention: 'Next request that needs you',
@@ -136,49 +124,6 @@ const COPY = defineCopy(
 )
 
 const glyph = (icon: IconComponent) => <Icon icon={icon} size={16} />
-
-/** Each settings section, in the order of the page, with the words it also answers to. */
-const SETTINGS_ROWS: ReadonlyArray<{ section: SettingsSection; keywords?: string }> = [
-  {
-    section: 'general',
-    get keywords() {
-      return COPY.generalKeywords
-    },
-  },
-  { section: 'appearance' },
-  {
-    section: 'providers',
-    get keywords() {
-      return COPY.providerKeywords
-    },
-  },
-  { section: 'engines', keywords: 'agent' },
-  {
-    section: 'workspaces',
-    get keywords() {
-      return COPY.projectKeywords
-    },
-  },
-  { section: 'plugins' },
-  {
-    section: 'devices',
-    get keywords() {
-      return COPY.deviceKeywords
-    },
-  },
-  {
-    section: 'shortcuts',
-    get keywords() {
-      return COPY.shortcutKeywords
-    },
-  },
-  {
-    section: 'about',
-    get keywords() {
-      return COPY.aboutKeywords
-    },
-  },
-]
 
 /** The palette over the shell: what this device can reach now, and only that. */
 export function ShellPalette({ shell }: { shell: ShellState }) {
@@ -327,15 +272,13 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
         }))
     : []
 
-  const settings: PaletteEntry[] = SETTINGS_ROWS.filter(
-    row => allowed.includes(row.section) && settingsSectionsAt(phone).includes(row.section),
-  ).map(row => ({
-    id: `settings:${row.section}`,
-    label: sectionLabel(row.section),
-    ...(row.keywords ? { keywords: row.keywords } : {}),
+  const settings: PaletteEntry[] = paletteSettingsSections(allowed, phone).map(section => ({
+    id: `settings:${section}`,
+    label: sectionLabel(section),
+    keywords: settingsKeywords(section),
     icon: glyph(SettingsGlyph),
     run: () => {
-      openSettings(row.section)
+      openSettings(section)
     },
   }))
 

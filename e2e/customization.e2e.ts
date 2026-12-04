@@ -22,6 +22,7 @@ import { startTestHost, type TestHost } from './helpers/host.ts'
 import {
   closeSettings,
   noHorizontalOverflow,
+  openAppearanceFold,
   openSection,
   openSession,
   openSettings,
@@ -409,6 +410,7 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
         await picker.waitFor({ state: 'hidden' })
         const settings = await openSettings(page)
         await openSection(settings, '外观')
+        await openAppearanceFold(settings)
         await settings.getByRole('radiogroup', { name: '浮层材质' }).getByRole('radio', { name, exact: true }).click()
         await closeSettings(settings)
         await openModel()

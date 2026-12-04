@@ -83,6 +83,7 @@ export function PromptTemplatesSettings({ snapshot, onChanged }: { snapshot: App
   return (
     <SettingsGroup
       title={TEMPLATES_COPY.title}
+      anchor="templates"
       caption={
         <>
           {TEMPLATES_COPY.captionBefore}
