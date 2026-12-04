@@ -19,6 +19,14 @@ public struct PhoneHandoffMessage: Equatable, Sendable, Identifiable {
     public init(id: String, label: String, hash: String) { self.id = id; self.label = label; self.hash = hash }
 }
 
+public struct PhoneDelegatedTask: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let ownerName: String
+    public let approval: PhonePushTarget?
+    public let action: String
+}
+
 /**
  * Handoffs as the web shows them (`apps/web/src/handoffs`): 来自 on the target, 待交回 on its row, 交回结果 once its turn
  * ends, the returned result in the source's timeline, and 交给代码任务… from a turn. States are the Host's answers.
@@ -26,6 +34,47 @@ public struct PhoneHandoffMessage: Equatable, Sendable, Identifiable {
 public enum PhoneHandoffs {
     public static func sha256(_ text: String) -> String { LinkBytes.hex(LinkBytes.hash(Data(text.utf8))) }
     static func running(_ task: NativeJSON) -> Bool { ["running", "waiting-approval"].contains(task["status"].string ?? "") }
+    /** A visible, started handoff may bring a Code session's waiting decision back to its source. */
+    public static func delegatedAttention(_ snapshot: NativeJSON, sourceId: String? = nil, stopping: (String) -> Bool = { _ in false }) -> [PhoneDelegatedTask] {
+        guard PhoneAgents.access(snapshot) == .ready, snapshot["device"]["status"].string == "active",
+              snapshot["device"]["scopes"].array.contains(.string("view")) else { return [] }
+        let handoffs = snapshot["handoffs"].array.filter {
+            $0["status"].string == "started" && (sourceId == nil || $0["sourceSessionId"].string == sourceId)
+        }
+        guard !handoffs.isEmpty else { return [] }
+        let tasks = Dictionary(snapshot["tasks"].array.compactMap { task in task["id"].string.map { ($0, task) } },
+            uniquingKeysWith: { first, _ in first })
+        var approvals: [String: PhonePushTarget] = [:]
+        for approval in snapshot["approvals"].array {
+            guard let session = approval["sessionId"].string, let id = approval["id"].string, approvals[session] == nil else { continue }
+            approvals[session] = PhonePushTarget(session: session, id: id, kind: .approval)
+        }
+        var seen: Set<String> = []
+        return handoffs.sorted {
+            let a = ($0["updatedAt"].string ?? "", $0["id"].string ?? "")
+            let b = ($1["updatedAt"].string ?? "", $1["id"].string ?? "")
+            return a > b
+        }.compactMap { handoff in
+            guard let source = handoff["sourceSessionId"].string.flatMap({ tasks[$0] }),
+                  let name = PhoneAgents.ownerName(snapshot, task: source),
+                  let id = handoff["targetSessionId"].string, let target = tasks[id],
+                  !target["archived"].bool, PhoneSpaces.of(target) == .code, target["board"]["group"].string == "attention",
+                  !stopping(id), seen.insert(id).inserted else { return nil }
+            let approval = approvals[id]
+            let action: String
+            if approval != nil { action = "查看原请求" }
+            else {
+                switch target["board"]["reason"].string {
+                case "question": action = "查看问题"
+                case "failed": action = "查看失败"
+                case "unknown": action = "核对结果"
+                default: action = "查看任务"
+                }
+            }
+            let title = target["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "代码任务"
+            return PhoneDelegatedTask(id: id, title: title, ownerName: name, approval: approval, action: action)
+        }
+    }
     /** The handoff this session received: the newest the snapshot lists. */
     public static func incoming(_ snapshot: NativeJSON, sessionId: String?) -> NativeJSON? {
         guard let sessionId else { return nil }

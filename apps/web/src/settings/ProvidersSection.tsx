@@ -33,6 +33,7 @@ import {
 import { computerName, PROVIDER_COPY } from '../core/securityCopy.ts'
 import { Loading, moreButton, ObjectRow, SettingsGroup, SettingsRow } from './common.tsx'
 import { ConfirmedAddresses } from './ConfirmedAddresses.tsx'
+import { WebSearchSettings } from './WebSearchSettings.tsx'
 import { FieldDialog } from './dialogs.tsx'
 import { ModelVisibilitySettings } from './ModelVisibilitySettings.tsx'
 import { SettingsPages, type SettingsLevel } from './navigation.tsx'
@@ -741,6 +742,7 @@ export function ProvidersSection({
           ))}
         </SettingsGroup>
       )}
+      <WebSearchSettings access={access} canConfirm={abilities.confirm} onChanged={changed} />
       {data && access.local && access.admin && (
         <ConfirmedAddresses providers={data.providers} revision={(data.confirmedAddresses ?? []).join('\n')} onChanged={changed} />
       )}

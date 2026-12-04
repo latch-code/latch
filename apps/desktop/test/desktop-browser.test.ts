@@ -2366,6 +2366,74 @@ describe('the Agent in the preview browser', () => {
     expect(stream).toHaveBeenCalledTimes(2)
   })
 
+  it('allows the Agent on an external public origin only for the session that granted it, and never on private LAN or Host ports', async () => {
+    const view = agentSetup('<main><button id="go">Continue</button></main>')
+    const controller = view.controller
+
+    // Without a grant, opening an external origin fails before making a tab.
+    const denied = await view.call('browser_open', { url: 'https://docs.example.com/guide' })
+    expect(denied).toMatchObject({ ok: false, error: 'not-local' })
+
+    // Private LAN addresses are refused even if someone attempts to pass them in allowedOrigins.
+    const privateDenied = await view.call(
+      'browser_open',
+      { url: 'http://192.168.1.50:8080/' },
+      { allowedOrigins: ['http://192.168.1.50:8080'] },
+    )
+    expect(privateDenied).toMatchObject({ ok: false, error: 'not-local' })
+
+    // Granting https://docs.example.com to ses_one updates stateOf(tab) and allows ses_one to navigate and read there.
+    const access = controller.agentAccess()
+    controller.navigate({ tabId: view.tabId, url: 'https://docs.example.com/guide' })
+    view.contents.url = 'https://docs.example.com/guide'
+    expect(controller.state({ tabId: view.tabId })).toMatchObject({
+      ok: true,
+      state: { externalOrigin: 'https://docs.example.com', agentAllowed: false },
+    })
+
+    access.setSessionOrigins('ses_one', ['https://docs.example.com'])
+    expect(controller.state({ tabId: view.tabId })).toMatchObject({
+      ok: true,
+      state: { externalOrigin: 'https://docs.example.com', agentAllowed: true },
+    })
+
+    const readAllowed = await view.call(
+      'browser_read',
+      {},
+      { origin: 'https://docs.example.com', allowedOrigins: ['https://docs.example.com'] },
+    )
+    expect(readAllowed).toMatchObject({ ok: true })
+    expect(String(readAllowed!.text)).toContain('Continue')
+
+    // Another session (`ses_two`) cannot act on ses_one's tab or use ses_one's origin grant.
+    controller.showing({ sessionId: 'ses_two' })
+    const otherSession = await view.runner.run({
+      callId: `${CALL}8`,
+      sessionId: 'ses_two',
+      projectId: 'alpha',
+      tool: 'browser_open',
+      args: { url: 'https://docs.example.com/guide' },
+      origin: 'https://docs.example.com',
+      risk: 'R1',
+      deadline: 15_000,
+    })
+    expect(otherSession).toMatchObject({ ok: false, error: 'not-local' })
+
+    // Revoking ses_one's grant blocks subsequent reads immediately.
+    controller.showing({ sessionId: 'ses_one' })
+    access.setSessionOrigins('ses_one', [])
+    expect(controller.state({ tabId: view.tabId })).toMatchObject({
+      ok: true,
+      state: { externalOrigin: 'https://docs.example.com', agentAllowed: false },
+    })
+    const revokedRead = await view.call(
+      'browser_read',
+      {},
+      { origin: 'https://docs.example.com', allowedOrigins: ['https://docs.example.com'] },
+    )
+    expect(revokedRead).toMatchObject({ ok: false, error: 'not-local' })
+  })
+
   it('discards a provider response that arrives after the window closes and reopens', async () => {
     let deliver!: (response: Response) => void
     const lateResponse = new Promise<Response>(resolve => (deliver = resolve))

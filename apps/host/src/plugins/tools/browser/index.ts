@@ -37,7 +37,7 @@ export interface BrowserBackend {
 /** What the model hears when a call did not happen, by the broker's or main's code. */
 const FAILURES: Record<string, string> = {
   'browser-unavailable': '这台 Mac 上的 Latch 窗口没有打开，请人打开后再试。',
-  'not-local': '这个标签不在这台 Mac 的本机地址上；请人接手。',
+  'not-local': '这个地址不在本机地址上，也没有获得当前会话的外部站点授权；请由人授权或接手。',
   'taken-over': '人接手了这个标签超过 10 分钟，这次调用没有执行。',
   'stale-ref': '元素引用已失效（页面换了文档，或人操作过这个页面），请重新读取页面。',
   'origin-changed': '标签已经去了别的地址，这次调用没有执行，请重新读取页面。',
@@ -62,7 +62,7 @@ const FAILURES: Record<string, string> = {
   timeout: '调用超时，没有完成。',
   cancelled: '调用已取消。',
   invalid: '参数无效。',
-  'invalid-url': '地址无效：只接受这台 Mac 的本机地址，例如 localhost:5173。',
+  'invalid-url': '地址无效：请输入有效的 http(s) 网址或这台 Mac 的本机端口（例如 localhost:5173）。',
   blocked: '这个地址被拦下：它会到达 Latch 自己，或不在本机地址上。',
   'capture-failed': '截图失败。',
   'no-target': '没有找到元素。',
@@ -112,14 +112,15 @@ export const BROWSER_TOOL_DEFINITIONS: readonly Definition[] = [
     title: '打开浏览器标签',
     kind: 'fetch',
     description:
-      'Open a background tab of this session, optionally at an address on this Mac (a port such as 5173, or http://localhost:5173/path). Only localhost, *.localhost, 127.0.0.1 and ::1 are allowed; start the dev server yourself or ask the person to. After changing the app, look at it yourself.',
+      'Open a background tab of this session, at a local address on this Mac (a port such as 5173, or http://localhost:5173/path) or a public http(s) URL (which asks the person once per origin unless already granted in the 浏览器 panel). Private LAN addresses are refused.',
     parameters: object({ url: { type: 'string', maxLength: 2048 } }),
   },
   {
     name: 'browser_navigate',
     title: '浏览器导航',
     kind: 'fetch',
-    description: 'Go to an address on this Mac in a tab, or go back, forward or reload. Never to another address.',
+    description:
+      'Go to a local address on this Mac or a public http(s) URL (asking the person once per origin unless already granted), or go back, forward or reload. Private LAN addresses are refused.',
     parameters: object(
       { tabId, url: { type: 'string', maxLength: 2048 }, action: { type: 'string', enum: ['back', 'forward', 'reload'] } },
       ['tabId'],

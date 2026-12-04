@@ -356,6 +356,8 @@ it('marks the context external when the Host says outside content entered it, an
     bridge.markOutsideContent!(sessionId, 'conversation-reference'),
   ])
   expect((await bridge.detail(sessionId)).cursor).toBe(before + 1)
+  await bridge.markOutsideContent!(sessionId, 'project-session-lookup')
+  expect((await bridge.detail(sessionId)).cursor).toBe(before + 1)
   await bridge.markOutsideContent!(sessionId)
   await bridge.markOutsideContent!(sessionId, 'conversation-reference')
   expect((await bridge.detail(sessionId)).cursor).toBe(before + 2)

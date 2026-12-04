@@ -5,6 +5,7 @@ import { GitFork, RotateCcw } from 'lucide-react'
 import { splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
 import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
+import { CodeSideTextQuestion } from '../conversation/CodeSideQuestions.tsx'
 import { ownTextStart, reasoningSections, type ReasoningSection } from '../conversation.ts'
 import { hostNow, parseDuration, parseTime, useTicker } from '../core/hostClock.ts'
 import { useLocale } from '../core/i18n.ts'
@@ -322,6 +323,7 @@ function UserMessage({
   const queuedAt = parseTime(message.queuedAt)
   const [shown, setShown] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
+  const prompt = useRef<HTMLDivElement>(null)
   const prepareBubble = useHeightTransition(bubble)
   const [tall, setTall] = useState(false)
   const [whole, setWhole] = useState(false)
@@ -424,7 +426,9 @@ function UserMessage({
                 </pre>
               </details>
             )}
-            <UserText text={text} refs={message.fileRefs} />
+            <div ref={prompt} className="user-side-source">
+              <UserText text={text} refs={message.fileRefs} />
+            </div>
           </div>
           {!alwaysFits && tall && (
             <button
@@ -440,6 +444,7 @@ function UserMessage({
           )}
         </div>
       )}
+      {text && <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={prompt} />}
       {delivery ? (
         <p className="message-delivery" role="status">
           {delivery}
@@ -544,6 +549,7 @@ function AssistantMessage({
           <MessageContent text={text} streaming={streaming} />
         </div>
       )}
+      {message.text && <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={stream} ask={!frozen} />}
     </article>
   )
 }

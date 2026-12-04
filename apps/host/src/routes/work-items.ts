@@ -47,6 +47,7 @@ export interface WorkItemRouteDeps {
     res: ServerResponse | undefined,
     options: {
       withoutPrivateContext: boolean
+      withoutDeviceGrant?: true
       /** The 待办 is private: the session starts as private as it, whatever context it carries. */
       privateFrom?: string
       /** An agent proposed it from a turn that read outside content: the session's context holds outside content. */
@@ -55,6 +56,7 @@ export interface WorkItemRouteDeps {
       turnGuide?: string
       /** A team's member (`WorkItemStartExtra.teamMember`). */
       teamMember?: true
+      teamFileEdits?: () => void
     },
   ) => Promise<{ sessionId: string }>
   /** A saved project, or `default`. */
@@ -92,10 +94,12 @@ export interface WorkItemStartExtra {
   privateFrom?: string
   outsideStart?: boolean
   withoutPrivateContext?: boolean
+  withoutDeviceGrant?: true
   /** Execution-side text for the session's first turn (`teamMemberBrief`). */
   turnGuide?: string
   /** It starts as a team's member: its first turn already offers the member's team tools. */
   teamMember?: true
+  teamFileEdits?: () => void
 }
 const createSchema = z.strictObject({
   requestId,
@@ -257,7 +261,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
    * (`made` false). `asPrivate`: private from the start (a team's member of a private lead).
    */
   async function createItem(
-    res: ServerResponse,
+    res: ServerResponse | undefined,
     caller: DeviceCaller,
     body: WorkItemCreateBody,
     asPrivate = false,
@@ -554,6 +558,8 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
         revision: current.revision,
         input: finalInput,
         withoutPrivateContext,
+        ...(extra.withoutDeviceGrant ? { withoutDeviceGrant: true } : {}),
+        ...(extra.teamFileEdits ? { teamFileEdits: true } : {}),
         ...(extra.turnGuide ? { turnGuide: sha256Hex(extra.turnGuide) } : {}),
       }),
     )
@@ -597,10 +603,12 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
       const privateFrom = isPrivate(current) ? `item:${id}` : extra.privateFrom
       started = await deps.start(req, caller, input, res, {
         withoutPrivateContext,
+        ...(extra.withoutDeviceGrant ? { withoutDeviceGrant: true as const } : {}),
         ...(privateFrom ? { privateFrom } : {}),
         ...(current.from?.external || extra.outsideStart ? { outsideStart: true } : {}),
         ...(extra.turnGuide ? { turnGuide: extra.turnGuide } : {}),
         ...(extra.teamMember ? { teamMember: true as const } : {}),
+        ...(extra.teamFileEdits ? { teamFileEdits: extra.teamFileEdits } : {}),
       })
     } catch (error) {
       // Refused before anything started: the request is forgotten, as `POST /tasks` forgets a failed start.

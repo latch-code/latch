@@ -82,4 +82,14 @@ describe('Latch 内置’s levels in the composer', () => {
     expect(draftPermission(builtin, 'agent', withLadderMode(builtin, undefined, {}), undefined, all)).toMatchObject({ label: '先问你' })
     expect(draftPermission(builtin, 'chat', config)).toMatchObject({ asksNothing: true })
   })
+
+  it('shows and sends the canonical Standard mode when a legacy alias is also saved', () => {
+    const picks = { mode: 'never', [LADDER_MODE]: 'plan' }
+    expect(withLadderMode(builtin, undefined, picks)?.[0]?.currentValue).toBe('never')
+    expect(withLadderMode(builtin, [option('ask')], picks)?.[0]?.currentValue).toBe('never')
+    expect(startConfig(builtin, picks)).toEqual([{ configId: 'mode', value: 'never' }])
+    expect(withLadderMode(builtin, undefined, { ...picks, mode: 'unknown' })?.[0]?.currentValue).toBe('ask')
+    expect(startConfig(builtin, { ...picks, mode: 'unknown' })).toEqual([])
+    expect(withLadderMode({ ...builtin, id: 'external' }, undefined, picks)?.[0]?.currentValue).toBe('plan')
+  })
 })

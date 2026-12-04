@@ -347,6 +347,14 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 - **GUI 剪贴板验收。** 只在 `LATCH_IOS_LIVE_GUI_CLIPBOARD=1`、有 `HOLD`、且设备是本轮新建或 `DEVICE` 明确指定时进行。先在内存保存 Mac 剪贴板（读不全即拒绝，不替换原内容），用公开随机文本做双向同步的正控（各 5 秒内）与关闭共享后的负控（各 10 秒），没有成功的正控不接受负控；通过后才发一次码。两个 GUI 都退出且剪贴板仍属本次测试时才恢复原内容；人后来复制的内容保留。中断或等待不算通过，这也不是永久隔离保证。
 - **网络。** Host 的原生监听绑定默认路由接口的私网地址，只在这次运行期间存在、局域网可达，连接仍需连接码。测试 Host 不发布 Bonjour，配对码的局域网提示 2 分钟后失效。
 
+个人助手用 `agent-chat-history.test.ts` 验证已结算历史、授权和原消息身份，`helper-chat.e2e.ts` 验证点击来源。派给 Code 的任务在 `my-agents.e2e.ts` 中从总览和原聊天打开同一审批；iOS 对应 `agent-delegated`、`agent-delegated-chat`、`agent-delegated-open` 截图场景。
+
+`e2e/code-side-question.e2e.ts` 在运行中的 Code 会话里选取日志和差异，并经输入框提及个人 Agent。临时 Host 和本地模型核对原处编辑、取消后焦点归还、输入法组字、请求 ID 不变的重试、可选的上条答复摘录、权限收窄，以及打开固定聊天时带入可编辑的内容、保留双方草稿且不发消息。另核对插入 Code 草稿后的显式发送。个人聊天的协作问答用 `helper-chat.e2e.ts` 核对 Markdown 正文、真实收件人、审批和往返焦点。`apps/host/test/side-questions.test.ts` 覆盖回执、选区修订、撤权、隔离模型请求与重启。
+
+`e2e/agent-project-sessions.e2e.ts` 在临时 Host 上核对个人助手的项目问答、原审批、返回焦点、已有草稿和撤权，检查阅读标记重载后仍在、只用于原项目且不会被不完整列表推进，再以 1,000 条合成摘要测量切项目到新行绘制的时间。输出位于 `test-results/agent-project-sessions`，包括 16 个样本的中位数和 p95、展开行数和正文读取次数。日常输入与空间切换的对照可使用下方的 `LATCH_SPACE_BENCH`。Host 的 `project-session-lookup.test.ts` 覆盖个人聊天入口、筛选、来源、部分可见和权限变化。
+
+内置 Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host 和本地模型上运行，覆盖 Code、个人固定聊天、借用助手指令、重复使用同一聊天以及人工审核名单。权限收窄、团队停止与结果回传由 `apps/host/test/teams.test.ts` 覆盖。
+
 原生会话首屏用 `ios-screens` 的 `inbox-first-rows` 场景验收。夹具先提供会话摘要，测试从模拟器截图中确认项目行已经出现，再放行团队关系，核对同一成员只出现一次并缩进到带队会话下。
 
 `conversation-sending` 场景停在发送回执到达前。截图检查新消息、发送进度与输入栏从上到下的顺序，同时核对这段时间没有出现重试按钮。

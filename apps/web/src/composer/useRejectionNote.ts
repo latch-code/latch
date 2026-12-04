@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Approval } from '@latch-code/protocol'
 import { rejectionNoteFor } from '../core/approvalDecision.ts'
+import { removeAgentAnswers } from '../core/sessionDrafts.ts'
 import { APPROVAL_COPY } from '../core/securityCopy.ts'
 
 /**
@@ -41,8 +42,8 @@ export function rejectionFor(
   text: string,
   context: NoteContext,
 ): { problem: string } | { optionId: string | undefined; note?: string } {
-  if (!takesNote(approval, context) || !text.trim()) return { optionId }
-  const checked = rejectionNoteFor(text)
+  if (!takesNote(approval, context)) return { optionId }
+  const checked = rejectionNoteFor(removeAgentAnswers(text))
   if (checked.problem) return { problem: checked.problem }
   return { optionId, ...(checked.note ? { note: checked.note } : {}) }
 }
@@ -87,7 +88,7 @@ export function useRejectionNote(
         const option = context.rejectOption(approval)
         const rejection = rejectionFor(approval, option, context.draft, context)
         if ('problem' in rejection) setProblemDraft(context.draft)
-        else send(approval, option, rejection.note)
+        else if (rejection.note) send(approval, option, rejection.note)
       },
     },
   }

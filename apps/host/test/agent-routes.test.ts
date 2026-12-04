@@ -27,7 +27,7 @@ const hosts: TestHost[] = []
 afterEach(async () => {
   for (const host of hosts.splice(0).reverse()) await host.close()
 })
-const plugin = (seen: ModelMessage[][]): HarnessPlugin => ({
+const plugin = (seen: ModelMessage[][], beforeReply?: () => Promise<void>): HarnessPlugin => ({
   id: 'agent-provider',
   name: 'fixture',
   version: '1',
@@ -40,6 +40,7 @@ const plugin = (seen: ModelMessage[][]): HarnessPlugin => ({
       model: 'fixture',
       async *stream({ messages }) {
         seen.push(structuredClone(messages))
+        await beforeReply?.()
         yield { type: 'text', text: 'Answer' }
         yield { type: 'finish', reason: 'stop' }
       },
@@ -58,9 +59,9 @@ const definition = (overrides = {}) => ({
   skills: [],
   ...overrides,
 })
-async function fixture(options: Parameters<typeof startTestHost>[0] = {}) {
+async function fixture(options: Parameters<typeof startTestHost>[0] = {}, beforeReply?: () => Promise<void>) {
   const seen: ModelMessage[][] = []
-  const host = await startTestHost({ plugins: [plugin(seen)], ...options })
+  const host = await startTestHost({ plugins: [plugin(seen, beforeReply)], ...options })
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' })
   return { host, owner, seen }
@@ -298,6 +299,112 @@ test('rechecks a late work-computer change at dispatch and recognizes an already
     releaseNote()
     await host?.close()
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('saving a Standard foreground default requires the approvals it answers and leaves the open chat on its chosen mode', async () => {
+  const { host, owner } = await fixture()
+  const limited = await host.enroll({ listener: 'unix', scopes: ['run', 'view', 'approve:standard'], dataScope: 'all' })
+  const create = definition({ mode: 'agent', engineOptions: { '~mode': 'never' } })
+  const refused = await limited.request('custom-agents', { method: 'POST', body: create })
+  expect(refused.status).toBe(403)
+  const agent = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: create })
+  const deniedStart = await limited.request('tasks', {
+    method: 'POST',
+    body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'hello' },
+  })
+  expect(deniedStart.status).toBe(403)
+  expect(await deniedStart.json()).toMatchObject({ error: 'scope-required', required: 'approve:elevated' })
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'hello' },
+  })
+  await settled(owner, sessionId)
+  const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+  expect((await detail()).permission?.expectedMode).toBe('never')
+  const patch = (mode: string) => ({ baseRevision: agent.revision, engineOptions: { mode }, requestId: randomUUID() })
+  for (const target of [agent.id, 'general']) {
+    const denied = await limited.request(`custom-agents/${target}`, { method: 'PATCH', body: patch('never') })
+    expect(denied.status).toBe(403)
+  }
+  await limited.json(`custom-agents/${agent.id}`, { method: 'PATCH', body: patch('rule') })
+  expect((await detail()).permission?.expectedMode).toBe('never')
+  const follow = { method: 'POST' as const, body: { prompt: 'Follow up', requestId: randomUUID() } }
+  const deniedFollow = await limited.request(`tasks/${sessionId}/prompt`, follow)
+  expect(deniedFollow.status).toBe(403)
+  expect(await deniedFollow.json()).toMatchObject({ error: 'scope-required', required: 'approve:elevated' })
+  expect((await detail()).messages.some(message => message.requestId === follow.body.requestId)).toBe(false)
+  await limited.json(`tasks/${sessionId}/config`, { method: 'POST', body: { configId: 'mode', value: 'rule' } })
+  expect((await detail()).permission?.expectedMode).toBe('rule')
+  expect(await limited.json(`tasks/${sessionId}/prompt`, follow)).toMatchObject({ accepted: true })
+  await settled(owner, sessionId)
+  await owner.json(`tasks/${sessionId}/config`, { method: 'POST', body: { configId: 'mode', value: 'never' } })
+  expect(await limited.json(`tasks/${sessionId}/prompt`, follow)).toMatchObject({ accepted: true })
+  expect((await detail()).messages.filter(message => message.requestId === follow.body.requestId)).toHaveLength(1)
+
+  const code = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { prompt: 'Code', requestId: randomUUID(), harnessId: 'standard', model, config: [{ configId: 'mode', value: 'never' }] },
+  })
+  await settled(owner, code.sessionId)
+  expect(await limited.json(`tasks/${code.sessionId}/prompt`, follow)).toMatchObject({ accepted: true })
+})
+
+test('General checks the active Standard mode for steers, queue admission, and later queue delivery', async () => {
+  let release = () => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const { host, owner, seen } = await fixture({}, () => gate)
+  const limited = await host.enroll({ listener: 'unix', scopes: ['run', 'view', 'approve:standard'], dataScope: 'all' })
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { customAgentId: 'general', prompt: 'Hold the first turn', requestId: randomUUID(), model },
+  })
+  const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+  const submit = (prompt: string, extra: { queue?: true; steer?: true }) => ({
+    method: 'POST' as const,
+    body: { prompt, requestId: randomUUID(), ...extra },
+  })
+  const queue = submit('Wait for the next turn', { queue: true })
+  const steer = submit('Added while asking', { steer: true })
+  try {
+    await expect.poll(() => seen.length).toBe(1)
+    const { queued } = await limited.json<{ queued: { id: string } }>(`tasks/${sessionId}/prompt`, queue)
+    expect(await limited.json(`tasks/${sessionId}/prompt`, steer)).toMatchObject({ steered: true })
+    await owner.json(`tasks/${sessionId}/config`, { method: 'POST', body: { configId: 'mode', value: 'never' } })
+    expect((await detail()).permission?.expectedMode).toBe('never')
+    for (const request of [submit('Refused steering', { steer: true }), submit('Refused queuing', { queue: true })]) {
+      const response = await limited.request(`tasks/${sessionId}/prompt`, request)
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({ error: 'scope-required', required: 'approve:elevated' })
+    }
+    expect(await limited.json(`tasks/${sessionId}/prompt`, steer)).toMatchObject({ steered: true })
+    expect(await limited.json(`tasks/${sessionId}/prompt`, queue)).toEqual({ queued })
+    const { queued: ownerItem } = await owner.json<{ queued: { id: string } }>(
+      `tasks/${sessionId}/prompt`,
+      submit('The owner can add this', { queue: true }),
+    )
+    const steerQueued = { method: 'POST' as const, body: { runId: (await detail()).summary.runId, contentRevision: 0 } }
+    const deniedQueuedSteer = await limited.request(`tasks/${sessionId}/queue/${ownerItem.id}/steer`, steerQueued)
+    expect(deniedQueuedSteer.status).toBe(403)
+    expect(await deniedQueuedSteer.json()).toMatchObject({ error: 'scope-required', required: 'approve:elevated' })
+    expect(await owner.json(`tasks/${sessionId}/queue/${ownerItem.id}/steer`, steerQueued)).toMatchObject({ steered: true })
+    release()
+    await expect.poll(async () => (await detail()).queue?.[0]?.state).toBe('parked')
+    expect((await detail()).messages.some(message => message.requestId === queue.body.requestId)).toBe(false)
+    const refused = await owner.request(`tasks/${sessionId}/queue/${queued.id}/send`, { method: 'POST' })
+    expect(refused.status).toBe(403)
+    expect(await refused.json()).toMatchObject({ error: 'scope-required', required: 'approve:elevated' })
+    await owner.json(`tasks/${sessionId}/config`, { method: 'POST', body: { configId: 'mode', value: 'ask' } })
+    expect(await limited.json(`tasks/${sessionId}/queue/${queued.id}/send`, { method: 'POST' })).toMatchObject({ accepted: true })
+    await settled(owner, sessionId)
+    const messages = (await detail()).messages
+    expect(messages.filter(message => message.requestId === queue.body.requestId)).toHaveLength(1)
+    expect(messages.filter(message => message.requestId === steer.body.requestId)).toHaveLength(1)
+    expect(messages.some(message => message.text.startsWith('Refused'))).toBe(false)
+  } finally {
+    release()
   }
 })
 

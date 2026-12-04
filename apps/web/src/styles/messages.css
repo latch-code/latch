@@ -34,7 +34,7 @@
 .message {
   min-width: 0;
 }
-.message-user + .turn-reply {
+.message-user + :is(.turn-reply, .code-side-answer) {
   margin-top: var(--sp-32);
 }
 .transcript-skeleton .turn-reply {
@@ -2468,4 +2468,33 @@ body:not(:has(dialog:modal:not(.reference-dialog))) .reference-dialog[data-stack
     flex-shrink: 0;
     max-height: 40dvh;
   }
+}
+
+.chat-history-sources {
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+}
+.chat-history-sources summary {
+  min-height: var(--touch);
+  padding-block: var(--sp-8);
+  width: fit-content;
+  cursor: pointer;
+}
+.chat-history-sources ul {
+  margin-block: var(--sp-6);
+  padding-inline-start: var(--sp-16);
+}
+.chat-history-sources button {
+  min-height: var(--touch);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-decoration: underline;
+  max-width: 100%;
+  text-align: start;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
 }

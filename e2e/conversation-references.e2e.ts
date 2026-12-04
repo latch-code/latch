@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { chromium, type Locator } from '@playwright/test'
 import { expect, it } from 'vitest'
-import type { TaskDetail } from '@latch-code/protocol'
+import { codeContextQuote, codeContextStart, type TaskDetail } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { openSession } from './helpers/layout.ts'
@@ -43,7 +43,8 @@ it.each([
       },
     ],
   })
-  const browser = await chromium.launch({ ...browserLaunchOptions(), args: ['--enable-caret-browsing'] })
+  // The headless shell does not move a read-only caret, even with the caret-browsing flag.
+  const browser = await chromium.launch({ ...browserLaunchOptions(), channel: 'chromium', args: ['--enable-caret-browsing'] })
   try {
     const owner = await host.enroll({ listener: 'unix' })
     async function start(prompt: string) {
@@ -87,6 +88,9 @@ it.each([
     }
     await enrollBrowser(page, host, { name: '会话上下文' })
     await openSession(page, target)
+    const input = page.locator('.composer .cm-content:visible')
+    const codeQuote = codeContextQuote('配对页截取的旧提示。', 'zh')
+    if (width === 1440) await input.fill(`请比对两条提示。\n\n${codeQuote}`)
     const openPicker = async () => {
       await page.locator('.attachment-button:visible').click()
       await page.getByRole('menuitem', { name: '引用会话', exact: true }).click()
@@ -241,9 +245,18 @@ it.each([
     expect(submitted).toMatchObject({ history: 'all-settled', source })
     if (width === 390) expect(submitted.includeToolOutputs).toBe(true)
     else expect(submitted).not.toHaveProperty('includeToolOutputs')
-    const input = page.locator('.composer .cm-content:visible')
     await expect.poll(() => promptValue(input)).toContain('[conversation-ref:')
-    expect(await promptValue(input)).not.toContain(passage)
+    const authorizedDraft = await promptValue(input)
+    expect(authorizedDraft).not.toContain(passage)
+    if (width === 1440) {
+      const quote = codeContextStart(authorizedDraft)
+      expect(quote).toBeDefined()
+      expect(authorizedDraft.slice(0, quote)).toContain('[conversation-ref:')
+      expect(authorizedDraft.slice(quote)).toBe(codeQuote)
+      // This fixture sends from a Code session, where the Host accepts the explicit reference separately from a Code quote.
+      const marker = authorizedDraft.split('\n').find(line => line.startsWith('[conversation-ref:'))
+      await input.fill(`${marker}\n`)
+    }
     await input.locator('.prompt-chip[data-kind=conversation] .prompt-chip-label').filter({ hasText: sourceTitle }).waitFor()
     await capture('draft', () => input.locator('.prompt-chip[data-kind=conversation]').waitFor())
     if (width === 390) {

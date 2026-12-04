@@ -96,6 +96,8 @@ export interface HostFeatures {
   agentWorkComputer?: true
   /** The Host owns the stable interactive conversation for each Personal Agent. */
   singleAgentChat?: true
+  /** A direct personal Agent turn can look up Code project session summaries. */
+  projectSessionLookup?: true
   automations?: true
   /** `/handoffs` exists: hand chosen material to a code session and take its result back. */
   handoffs?: true
@@ -103,6 +105,8 @@ export interface HostFeatures {
   agentMentions?: true
   /** A device can read its own manual mention by request ID without resending it. */
   agentMentionLookup?: true
+  /** `/tasks/:id/side-questions`: private text-only questions anchored to a Code session. */
+  sideQuestions?: true
   /** `/work/items`: 待办 with 0–16 sessions, started through the same path as `POST /tasks` (docs/ARCHITECTURE.md#待办). */
   workItems?: true
   /** A pending create can look up its original receipt without creating another item. */
@@ -115,6 +119,10 @@ export interface HostFeatures {
   workProposals?: true
   /** `POST /tasks/:id/team`, `GET /teams/:id`, `POST /teams/:id/stop`, `AppSnapshot.teams` and `TaskSummary.teamOf`. */
   teams?: true
+  /** Direct user input can authorize automatic team creation for that turn. */
+  autoTeam?: true
+  /** A direct automatic team request can authorize routine project file edits for its own members. */
+  autoTeamEdits?: true
   mentions?: true
   pairingV3?: true
   nativeElevation?: true

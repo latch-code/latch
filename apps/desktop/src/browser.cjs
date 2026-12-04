@@ -841,11 +841,26 @@ function emit(tab, value) {
   window.webContents.send(CHANNELS.event, { tabId: tab.id, ...value })
 }
 
+function publicOriginOf(raw, ports) {
+  try {
+    const url = new URL(raw)
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return null
+    if (agentLocalHost(url.hostname) || isPrivateHost(url.hostname)) return null
+    if (ports && reachesHost(url, ports)) return null
+    return url.origin
+  } catch {
+    return null
+  }
+}
+
 function stateOf(tab) {
   const contents = tab.contents
   if (contents.isDestroyed()) return undefined
+  const currentUrl = contents.getURL()
+  const externalOrigin = publicOriginOf(currentUrl, tab.ports)
+  const allowedSet = tab.sessionOrigins?.get(tab.sessionId)
   return {
-    url: reportedUrl(contents.getURL()),
+    url: reportedUrl(currentUrl),
     title: cleanText(contents.getTitle(), TITLE_LIMIT),
     loading: contents.isLoading(),
     canGoBack: contents.navigationHistory.canGoBack(),
@@ -859,6 +874,7 @@ function stateOf(tab) {
     opener: tab.opener,
     control: tab.control,
     activity: tab.activity,
+    ...(externalOrigin ? { externalOrigin, agentAllowed: Boolean(allowedSet && allowedSet.has(externalOrigin)) } : {}),
   }
 }
 
@@ -894,11 +910,15 @@ function agentLocalHost(hostname) {
   return groups.slice(0, 5).every(group => group === 0) && groups[5] === 0xffff && (groups[6] ?? 0) >> 8 === 127
 }
 
-/** Where a tab's main frame may go while the Agent drives it: http(s) on this Mac alone. */
-function agentMayGo(raw) {
+/** Where a tab's main frame may go while the Agent drives it: http(s) on this Mac, or a public origin granted to this session. */
+function agentMayGo(raw, allowedOrigins, ports) {
   try {
     const url = new URL(raw)
-    return (url.protocol === 'http:' || url.protocol === 'https:') && agentLocalHost(url.hostname)
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return false
+    if (ports && reachesHost(url, ports)) return false
+    if (agentLocalHost(url.hostname)) return true
+    if (!isPrivateHost(url.hostname) && allowedOrigins && allowedOrigins.has(url.origin)) return true
+    return false
   } catch {
     return false
   }
@@ -976,6 +996,8 @@ function createPreviewBrowser(options) {
   const devTools = new Set()
   /** Every listener port host.json has named: a Host that starts again may listen elsewhere, and the old one stays shut. */
   const ports = new Set()
+  /** Per session: public internet origins granted by the Host for the Agent to read and act on. */
+  const sessionOrigins = new Map()
   /** Set around `new WebContentsView`, in case Electron reports the new WebContents before the constructor returns. */
   let constructing = false
   /** The tabs by their WebContents ID, for the partition's request events. */
@@ -1248,7 +1270,7 @@ function createPreviewBrowser(options) {
         return
       }
       const tab = tabOf(contents)
-      if (event.isMainFrame && agentHolds(tab) && !agentMayGo(event.url)) {
+      if (event.isMainFrame && agentHolds(tab) && !agentMayGo(event.url, sessionOrigins.get(tab.sessionId), ports)) {
         refuseNavigation(contents, event, 'not-local')
         return
       }
@@ -1270,7 +1292,8 @@ function createPreviewBrowser(options) {
         if (!devToolsMayGo(event)) event.preventDefault()
         return
       }
-      if (agentHolds(tabOf(contents)) && !agentMayGo(event.url)) {
+      const tab = tabOf(contents)
+      if (agentHolds(tab) && !agentMayGo(event.url, sessionOrigins.get(tab.sessionId), ports)) {
         refuseNavigation(contents, event, 'not-local')
         return
       }
@@ -1298,7 +1321,8 @@ function createPreviewBrowser(options) {
         return
       }
       const key = frameKey(event.frame, event.isMainFrame)
-      if (event.isMainFrame && agentHolds(tabOf(contents)) && !agentMayGo(event.url)) {
+      const tab = tabOf(contents)
+      if (event.isMainFrame && agentHolds(tab) && !agentMayGo(event.url, sessionOrigins.get(tab.sessionId), ports)) {
         refuseNavigation(contents, event, 'not-local')
         return
       }
@@ -1636,6 +1660,8 @@ function createPreviewBrowser(options) {
         handedBack: false,
         inflight: 0,
         quietSince: now(),
+        ports,
+        sessionOrigins,
       }
       tabs.set(tab.id, tab)
       tabByContents.set(contents, tab)
@@ -1700,6 +1726,26 @@ function createPreviewBrowser(options) {
           if (urgent) tabsChanged(true)
         },
         verdict: url => navigationVerdict({ url, kind: 'typed' }, ports),
+        mayActOn: (sessionId, url) => agentMayGo(url, sessionOrigins.get(sessionId), ports),
+        setSessionOrigins: (sessionId, origins) => {
+          if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return
+          const clean = new Set()
+          if (Array.isArray(origins)) {
+            for (const entry of origins.slice(0, 32)) {
+              const origin = typeof entry === 'string' ? publicOriginOf(entry, ports) : null
+              if (origin) clean.add(origin)
+            }
+          }
+          if (clean.size > 0) sessionOrigins.set(sessionId, clean)
+          else sessionOrigins.delete(sessionId)
+          for (const tab of tabs.values()) {
+            if (tab.sessionId === sessionId) changed(tab)
+          }
+        },
+        clearAllOrigins: () => {
+          sessionOrigins.clear()
+          for (const tab of tabs.values()) changed(tab)
+        },
         snapshot,
         gesture: tab => gestures.get(tab.contents),
         showing: () => (workbenchVisible ? showingSession : null),

@@ -16,6 +16,8 @@ import { CODE_ROOT_COPY } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
+import { AutoTeamEntry, type AutoTeamSelection } from '../teams/AutoTeamEntry.tsx'
+import { canHostAutoTeam, supportsAutoTeam, supportsAutoTeamEdits, teamSpecialists } from '../teams/model.ts'
 import { generalSubmission, newTopicShowing, personalChat } from './chat.ts'
 import { agentHarnesses, agentSessions, delegationChoice, delegationSubmission, generalChoice } from './model.ts'
 import { CarryResults } from './CarryResults.tsx'
@@ -188,7 +190,9 @@ export function NewTopic({
   const general = owner === GENERAL_AGENT_ID
   const ownDraft = useState('')
   const [draft, setDraft] = draftState ?? ownDraft
-  const [choice, setChoice] = useState<ComposerChoice>(() => (agent ? delegationChoice(agent) : generalChoice(catalog ?? undefined)))
+  const [choice, setChoice] = useState<ComposerChoice>(() =>
+    agent ? delegationChoice(agent) : generalChoice(catalog ?? undefined, snapshot.generalAgent),
+  )
   // The start point picked in 新工作树 (HEAD or another one), sent as picked.
   const [worktree, setWorktree] = useState<WorktreeStart | undefined>(undefined)
   const [carrying, setCarrying] = useState(false)
@@ -202,7 +206,15 @@ export function NewTopic({
   // A new definition from the Host starts the picks again from its defaults.
   useEffect(() => {
     if (agent) setChoice(delegationChoice(agent))
-  }, [agent?.id, agent?.revision])
+    else setChoice(generalChoice(catalog ?? undefined, snapshot.generalAgent))
+  }, [
+    agent?.id,
+    agent?.revision,
+    general,
+    snapshot.generalAgent?.harnessId,
+    snapshot.generalAgent?.model?.providerId,
+    snapshot.generalAgent?.model?.model,
+  ])
   // The helper's own Harness (Standard for new 通用 topics), never one picked here.
   const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === (agent ? agent.harnessId : choice.harnessId))
   const pending = delegation.pending
@@ -238,7 +250,7 @@ export function NewTopic({
   const project = general ? undefined : worktreeProject(catalog, choice, false)
   const place = general ? undefined : catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
   const sessions = agentSessions(snapshot.tasks, owner)
-  const generalBlock = general ? startBlock(snapshot, generalChoice(catalog)) : null
+  const generalBlock = general ? startBlock(snapshot, generalChoice(catalog, snapshot.generalAgent)) : null
   const available = agent ? agent.available : generalBlock === null
   const canStart = chat?.state === 'empty' && !offline && available && harness !== undefined && access.scopes.has('run')
   const blockReason = offline
@@ -267,15 +279,37 @@ export function NewTopic({
     setWorktree(undefined)
     if (showing ? showing(route.current) : newTopicShowing(route.current, owner)) shell.choose(sessionId)
   }
-  const send = async () => {
-    if (!harness || !canStart || locked || attachments.preparing) return
+  const canAutoTeam =
+    supportsAutoTeam(catalog, harness)
+    && snapshot.device.dataScope === 'all'
+    && access.scopes.has('run')
+    && !!(general ? snapshot.generalAgent?.canDispatchCode : agent?.canDispatchCode)
+    && choice.mode === 'agent'
+    && !shell.agentMentions.targetId
+    && !shell.agentMentions.attempt
+  const autoTeamProject = canHostAutoTeam(catalog, general ? undefined : choice.workspaceId)
+  const send = async (autoTeam?: AutoTeamSelection): Promise<boolean> => {
+    if (
+      !harness
+      || !canStart
+      || locked
+      || attachments.preparing
+      || (autoTeam && (!canAutoTeam || !autoTeamProject || attachments.items.length > 0))
+    )
+      return false
     const prompt = draft.trim()
     const submission = agent
       ? delegationSubmission({ agent, harness, choice, prompt, worktree, inProject: project !== undefined })
-      : generalSubmission({ model: choice.model ?? catalog.defaults.model, prompt })
+      : generalSubmission({ harness, model: choice.model ?? catalog.defaults.model, prompt })
     const ids = await attachments.wait()
-    if (!ids || !mounted.current) return
-    opened(await delegation.start({ ...submission, ...(ids.length ? { attachmentIds: ids } : {}) }))
+    if (!ids || !mounted.current) return false
+    const sessionId = await delegation.start({
+      ...submission,
+      ...(autoTeam ? { autoTeam: true, ...autoTeam } : {}),
+      ...(ids.length ? { attachmentIds: ids } : {}),
+    })
+    opened(sessionId)
+    return sessionId !== undefined
   }
   const draftLocked = locked || attachments.preparing
   const chooseProject = (workspaceId: string) => {
@@ -357,6 +391,21 @@ export function NewTopic({
           attachments={attachable ? attachments : undefined}
           attachmentMenu={menu}
           controls={attachable ? undefined : <TopicPlus sections={menu} disabled={draftLocked || offline} />}
+          vitalsLead={
+            canAutoTeam
+            && chat?.state === 'empty' && (
+              <AutoTeamEntry
+                draft={draft}
+                open={canStart && !draftLocked}
+                projectReady={autoTeamProject}
+                editsOffered={supportsAutoTeamEdits(catalog, access.scopes)}
+                hasOutsideContent={attachments.items.length > 0}
+                completion={{ deviceId: snapshot.device.id, workspaceId: choice.workspaceId, dataScope: snapshot.device.dataScope }}
+                specialists={teamSpecialists(snapshot.customAgents, owner)}
+                onSend={send}
+              />
+            )
+          }
           below={
             place ? (
               <div className="agent-delegate-where">

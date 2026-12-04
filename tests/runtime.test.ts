@@ -14,6 +14,7 @@ import {
   type Bridge,
   type FileTrackingInput,
   type FileTrackingResult,
+  type WorkProposalInput,
 } from '@latch-code/sdk'
 import { APPROVAL_OPTIONS, HIGH_RISK_APPROVAL_OPTIONS, createRuntime, createSnapshotStore, type RuntimeState } from '@latch-code/core'
 import { standardHarnessDriver } from '@latch-code/host/plugins/standard'
@@ -95,6 +96,277 @@ async function waitStatus(bridge: Bridge, id: string, status: string) {
 }
 
 describe('independent harness runtime', () => {
+  it('hands the Host every item of one split with its size and originating user message', async () => {
+    const dataDir = await directory()
+    const proposed = vi.fn<(input: WorkProposalInput) => Promise<void>>(async () => {})
+    const items = [
+      { name: 'API', title: 'Add routes', prompt: 'Implement the routes.', specialist: 's2' },
+      { name: 'Tests', title: 'Add tests', prompt: 'Test the route behavior.', after: ['API'] },
+    ]
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream({ messages }) {
+        if (messages.at(-1)?.role === 'tool') {
+          yield { type: 'text', text: '分工已提交' }
+          yield { type: 'finish', reason: 'stop' }
+        } else {
+          yield { type: 'tool-call', call: { id: 'split-1', name: 'propose_todos', arguments: { goal: 'Add an API', items } } }
+          yield { type: 'finish', reason: 'tool-calls' }
+        }
+      },
+    }
+    const bridge = own(
+      createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider), providerId: provider.id, proposeWork: proposed }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'Split this work', requestId: 'split-turn', workProposals: true })
+    await waitStatus(bridge, sessionId, 'idle')
+    const userMessageId = (await bridge.detail(sessionId)).messages.find(message => message.role === 'user')!.id
+    const proposals = proposed.mock.calls.map(([proposal]) => proposal)
+    const label = proposals[0]?.todo?.group?.label
+    expect(label).toBeTruthy()
+    expect(proposals).toEqual(
+      items.map((item, index) => ({
+        sessionId,
+        messageId: userMessageId,
+        external: false,
+        key: `${label}:${index}`,
+        todo: { ...item, group: { label, goal: 'Add an API', size: items.length } },
+      })),
+    )
+  })
+
+  it('offers lead tools on an unattended team review only when the Host marks the turn', async () => {
+    const dataDir = await directory()
+    const seen: string[][] = []
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream({ tools }) {
+        seen.push(tools.map(tool => tool.name))
+        yield { type: 'text', text: '完成' }
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider),
+        providerId: provider.id,
+        proposeWork: async () => {},
+        teamRoster: () => ({ members: [], open: false }),
+        dispatchTeam: async () => ({ round: 2 }),
+      }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'Team started', requestId: 'team-start', workProposals: true })
+    await waitStatus(bridge, sessionId, 'idle')
+    await bridge.prompt(sessionId, 'Unattended message', 'unattended-turn', { unattended: true })
+    await waitStatus(bridge, sessionId, 'idle')
+    await bridge.prompt(sessionId, 'Team results', 'team-review', { unattended: true, teamReview: true })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(seen.map(tools => tools.filter(name => name === 'list_members' || name === 'send_to_members'))).toEqual([
+      ['list_members', 'send_to_members'],
+      [],
+      ['list_members', 'send_to_members'],
+    ])
+  })
+
+  it('plans repeated teams from only their own task, without losing history or its outside-content mark', async () => {
+    const dataDir = await directory()
+    const proposed = vi.fn<(input: WorkProposalInput) => Promise<void>>(async () => {})
+    const externalTool = tool(async () => ({ text: 'Text acquired earlier from outside the conversation.' }), false)
+    const modelInputs: Array<{ current: string; messages: ModelMessage[]; tools: string[] }> = []
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream({ messages, tools }) {
+        const current = messages.findLast(message => message.role === 'user')?.content as string
+        modelInputs.push({ current, messages: structuredClone(messages), tools: tools.map(tool => tool.name) })
+        if (messages.at(-1)?.role === 'tool') {
+          yield { type: 'text', text: `Finished ${current}` }
+          yield { type: 'finish', reason: 'stop' }
+        } else {
+          const name =
+            current === 'Read old material' ? externalTool.name : current === 'Ordinary follow-up' ? 'propose_todo' : 'propose_todos'
+          const items = [
+            { title: 'First', prompt: 'Do the first part.' },
+            { title: 'Second', prompt: 'Do the second part.' },
+          ]
+          const args = name === 'propose_todos' ? { goal: current, items } : items[0]
+          yield { type: 'tool-call', call: { id: `call-${modelInputs.length}`, name, arguments: args } }
+          yield { type: 'finish', reason: 'tool-calls' }
+        }
+      },
+    }
+    const agentContext = { instructions: 'Private instructions for this session.', revision: 'a'.repeat(64) }
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider, [externalTool]),
+        providerId: provider.id,
+        proposeWork: proposed,
+      }),
+    )
+    const { sessionId } = await bridge.createTask({
+      prompt: 'Read old material',
+      requestId: 'old-material',
+      workProposals: true,
+      agentContext,
+    })
+    await waitStatus(bridge, sessionId, 'idle')
+    await bridge.markOutsideContent!(sessionId)
+    for (const task of ['Plan task one', 'Plan task two']) {
+      await bridge.prompt(sessionId, task, task.replaceAll(' ', '-'), {
+        agentContext,
+        teamPlanning: true,
+        turnGuide: 'Split the current task.',
+      })
+      await waitStatus(bridge, sessionId, 'idle')
+    }
+    await bridge.prompt(sessionId, 'Ordinary follow-up', 'ordinary-follow-up', { agentContext })
+    await waitStatus(bridge, sessionId, 'idle')
+    const plans = modelInputs.filter(input => input.current.startsWith('Plan task'))
+    expect(plans).toHaveLength(4)
+    for (const plan of plans) {
+      expect(plan.tools).toEqual(['propose_todos'])
+      expect(plan.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual([plan.current])
+      expect(JSON.stringify(plan.messages)).not.toMatch(/Private instructions|Read old material|Text acquired earlier/u)
+    }
+    const ordinary = modelInputs.find(input => input.current === 'Ordinary follow-up')!
+    expect(JSON.stringify(ordinary.messages)).toContain('Text acquired earlier')
+    expect(JSON.stringify(ordinary.messages)).toContain('Private instructions')
+    expect(ordinary.tools).toContain(externalTool.name)
+    expect(proposed.mock.calls.map(([input]) => input.external)).toEqual([false, false, false, false, true])
+  })
+
+  it('persists exact device-bound planning receipts and refuses their reuse for different requests', async () => {
+    const dataDir = await directory()
+    const provider = textProvider()
+    const open = () =>
+      own(
+        createRuntime({
+          dataDir,
+          workspaceRoot: dataDir,
+          registry: registry(provider),
+          providerId: provider.id,
+          proposeWork: async () => {},
+        }),
+      )
+    const original = open()
+    const deviceId = `dev_${'a'.repeat(22)}`
+    const create = {
+      prompt: 'Plan the first task',
+      requestId: 'plan-first',
+      teamPlanning: true,
+      teamPlanningRequest: { deviceId, bodyHash: 'b'.repeat(64) },
+      workProposals: true,
+    } as const
+    const prompt = { teamPlanning: true, teamPlanningRequest: { deviceId, bodyHash: 'c'.repeat(64) } } as const
+    const { sessionId } = await original.createTask(create)
+    await waitStatus(original, sessionId, 'idle')
+    await original.prompt(sessionId, 'Plan the next task', 'plan-next', prompt)
+    await waitStatus(original, sessionId, 'idle')
+    await original.close()
+
+    const restarted = open()
+    expect(await restarted.teamPlanningReceipt!('plan-first')).toEqual({ sessionId, ...create.teamPlanningRequest })
+    expect(await restarted.teamPlanningReceipt!('plan-next', sessionId)).toEqual({ sessionId, ...prompt.teamPlanningRequest })
+    expect(await restarted.teamPlanningReceipt!('plan-next')).toBeUndefined()
+    expect(await restarted.teamPlanningReceipt!('plan-first', sessionId)).toBeUndefined()
+    await expect(
+      restarted.createTask({ ...create, teamPlanningRequest: { ...create.teamPlanningRequest, deviceId: `dev_${'b'.repeat(22)}` } }),
+    ).rejects.toMatchObject({ code: 'request-conflict' })
+    await expect(
+      restarted.prompt(sessionId, 'Plan the next task', 'plan-next', { ...prompt, teamPlanningRequest: create.teamPlanningRequest }),
+    ).rejects.toMatchObject({ code: 'request-conflict' })
+    await expect(restarted.createTask({ ...create, teamPlanning: undefined })).rejects.toMatchObject({ code: 'team-planning-request' })
+    await expect(restarted.createTask({ ...create, teamPlanningRequest: { deviceId, bodyHash: 'invalid' } })).rejects.toMatchObject({
+      code: 'team-planning-request',
+    })
+    await restarted.remove!(sessionId)
+    expect(await restarted.teamPlanningReceipt!('plan-first')).toBeUndefined()
+    expect(await restarted.teamPlanningReceipt!('plan-next', sessionId)).toBeUndefined()
+  })
+
+  it('scopes automatic team edits to approved R1 file tools and honors later permission changes', async () => {
+    const dataDir = await directory()
+    const written = vi.fn()
+    const write: ToolDefinition['execute'] = async (_args, { authorizeFileWrite }) => {
+      authorizeFileWrite?.()
+      written()
+      return { text: 'written' }
+    }
+    const other = vi.fn(async () => ({ text: 'unexpected write' }))
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream({ messages }) {
+        if (messages.at(-1)?.role === 'tool') {
+          yield { type: 'text', text: '已回应' }
+          yield { type: 'finish', reason: 'stop' }
+        } else {
+          const name = messages.findLast(message => message.role === 'user')?.content as string
+          yield { type: 'tool-call', call: { id: `call-${messages.length}`, name, arguments: {} } }
+          yield { type: 'finish', reason: 'tool-calls' }
+        }
+      },
+    }
+    const authorize = vi.fn()
+    const teamFileEdits = { authorize, permits: (name: string) => name === 'write_note' || name === 'risky_write' }
+    const tools = [tool(write), { ...tool(other), name: 'plugin_write' }, { ...tool(other), name: 'risky_write' }]
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider, tools),
+        providerId: provider.id,
+        classifyToolCall: async ({ toolName }) => (toolName === 'risky_write' ? 'R2' : 'R1'),
+      }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'write_note', requestId: 'team-member', teamFileEdits })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(written).toHaveBeenCalledTimes(1)
+    expect(authorize).toHaveBeenCalledTimes(3)
+
+    await bridge.prompt(sessionId, 'write_note', 'ordinary-prompt')
+    await waitStatus(bridge, sessionId, 'waiting-approval')
+    await bridge.decide(bridge.approvals()[0]!.id, 'reject')
+    await waitStatus(bridge, sessionId, 'idle')
+
+    await bridge.setConfig!(sessionId, 'mode', 'never')
+    for (const [name, risk] of [
+      ['plugin_write', 'R1'],
+      ['risky_write', 'R2'],
+    ]) {
+      await bridge.prompt(sessionId, name!, `verification-${name}`, { teamFileEdits })
+      await waitStatus(bridge, sessionId, 'waiting-approval')
+      expect(bridge.approvals()[0]?.risk).toBe(risk)
+      await bridge.decide(bridge.approvals()[0]!.id, 'reject')
+      await waitStatus(bridge, sessionId, 'idle')
+    }
+    await bridge.prompt(sessionId, 'write_note', 'allowed-verification', { teamFileEdits })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(written).toHaveBeenCalledTimes(2)
+
+    const revoked = vi
+      .fn()
+      .mockImplementationOnce(() => {})
+      .mockImplementationOnce(() => {})
+      .mockImplementation(() => {
+        throw new AppError(403, 'revoked', '权限已撤销')
+      })
+    await bridge.prompt(sessionId, 'write_note', 'revoked-before-publish', { teamFileEdits: { ...teamFileEdits, authorize: revoked } })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(revoked).toHaveBeenCalledTimes(3)
+    expect(written).toHaveBeenCalledTimes(2)
+
+    await bridge.setConfig!(sessionId, 'mode', 'ask')
+    await bridge.prompt(sessionId, 'write_note', 'narrowed-verification', { teamFileEdits })
+    await waitStatus(bridge, sessionId, 'waiting-approval')
+    await bridge.decide(bridge.approvals()[0]!.id, 'reject')
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(written).toHaveBeenCalledTimes(2)
+    expect(other).not.toHaveBeenCalled()
+  })
+
   it('updates model and tool state without copying another session or changing previously committed state', async () => {
     const dataDir = await directory()
     const saved: RuntimeState[] = []

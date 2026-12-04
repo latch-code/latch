@@ -58,9 +58,22 @@ extension PhoneModel {
         } catch { report(error); return false }
     }
 
+    func canChooseBuiltinMode(_ mode: String) -> Bool {
+        canRun && PhoneSessionConfig.allowsBuiltinMode(mode, standard: canApproveStandard, elevated: canApproveElevated)
+    }
+
+    func canChooseBuiltinDefault(_ draft: PhoneHelperDraft) -> Bool {
+        guard draft.harnessId == "standard", let mode = PhoneHelperCreate.selectedPermission(draft.engineOptions, harnessId: draft.harnessId) else { return true }
+        return canChooseBuiltinMode(mode)
+    }
+
+    func canChooseConfig(_ configId: String, value: String) -> Bool {
+        configId != "mode" || detail["summary"]["harnessId"].string != "standard" || canChooseBuiltinMode(value)
+    }
+
     /** 权限, 模型 or 思考: the Harness's own setting; the session shows the new value only once the Host reads it back. */
     func setConfig(_ configId: String, value: String) async {
-        guard let id = sessionId else { return }
+        guard let id = sessionId, canChooseConfig(configId, value: value) else { return }
         let detail = self.detail
         await perform { try PhoneSessionConfig.write(sessionId: id, configId: configId, value: value, detail: detail) }
     }

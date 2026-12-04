@@ -28,6 +28,8 @@ export interface ToolRisk {
 export interface ToolRiskInput {
   /** The selected definition is one of this run's Host-supplied tools. A leased plugin cannot set this. */
   fromHost?: true
+  /** Execution that requested this classification, when the driver can identify it. */
+  runId?: string
   toolName: string
   arguments: Record<string, unknown>
   cwd: string
@@ -305,8 +307,9 @@ export interface HarnessHostOptions {
   proposeSchedule?(input: ScheduleProposalInput): Promise<void>
   /**
    * A session created with `CreateTaskInput.workProposals`: its agent proposed 待办 for the board, or a change to its own
-   * card (`propose_todo`, `propose_todos`, `propose_card`). The Host keeps it pending for the person; nothing is created,
-   * changed or started by it. Rejects, in English for the agent, when it is refused (a secret, too long, too many).
+   * card (`propose_todo`, `propose_todos`, `propose_card`). The Host keeps it pending for the person, except when
+   * the person already authorized the Host to start an eligible team split on this turn. Rejects, in English for
+   * the agent, when it is refused (a secret, too long, too many).
    */
   proposeWork?(input: WorkProposalInput): Promise<void>
   /**
@@ -395,10 +398,17 @@ export interface WorkTodoProposal {
   owns?: string[]
   /** `propose_todos` only: the `name`s of other items of the same call that must be done before this one starts. */
   after?: string[]
+  /** `propose_todos` only: a temporary specialist selector offered by the person on the originating turn. */
+  specialist?: string
   project?: string
   harness?: string
   tags?: string[]
-  group?: { label: string; goal: string }
+  group?: {
+    label: string
+    goal: string
+    /** Total items the driver received in the same call. Absent for older proposal channels. */
+    size?: number
+  }
 }
 
 /** A proposed change to the proposing session's own card (`session`) or to its 待办 (`todo`). Never priority. */

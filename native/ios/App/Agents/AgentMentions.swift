@@ -42,31 +42,37 @@ struct AgentConsultations: View {
     var body: some View {
         let entries = PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
         ForEach(consultation.rows) { row in
-            let entry = entries.first { $0.id == row.target }
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 8) {
-                    AgentFace(avatar: entry?.avatar ?? .general, size: 26)
-                    Text(entry.map { PhoneConversation.visible($0.name) } ?? "已移除的 Agent").font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(row.words).font(.caption).foregroundStyle(row.status == "failed" ? PhoneTheme.red : PhoneTheme.muted)
+            let recipient = entries.first { $0.id == row.target }
+            let recipientName = recipient?.name ?? "已移除的 Agent"
+            let senderName = entries.first { $0.id == row.source }?.name ?? "原 Agent"
+            VStack(alignment: .leading, spacing: 10) {
+                ConsultationQuestion(title: row.autonomous ? "\(senderName) 问 \(recipientName)" : "你问 \(recipientName)",
+                    text: row.text, isPerson: !row.autonomous)
+                if let mode = row.mode {
+                    Text(mode.words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 }
-                Text([row.autonomous ? "Agent 发起" : "你发起", row.mode?.words, PhoneConversation.visible(row.text)].compactMap { $0 }.joined(separator: " · ")).font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                let label = row.chatAction(in: model.snapshot, entry: recipient)
                 if let reply = row.reply, !reply.isEmpty {
-                    Divider()
-                    Text(PhoneConversation.visible(reply)).font(.body).foregroundStyle(PhoneTheme.ink)
+                    ConsultationReply(name: recipientName, avatar: recipient?.avatar ?? .general, text: reply)
                 }
-                if let failure = row.failure { Text(PhoneConversation.visible(failure)).font(.caption).foregroundStyle(PhoneTheme.red) }
-                if let label = row.chatAction(in: model.snapshot, entry: entry) {
+                if row.status != "completed" {
+                    ConsultationStatus(label: row.words, detail: row.failure, failed: row.status == "failed")
+                }
+                if let label {
+                    let title = row.more || row.status != "completed" ? label : "查看原对话"
                     Button {
                         guard model.agentAccess == .ready, model.agentPath.first == row.source,
-                              row.chatAction(in: model.snapshot, entry: entry) == label,
-                              let destination = row.destination(in: model.snapshot, entry: entry) else { return }
+                              row.chatAction(in: model.snapshot, entry: recipient) == label,
+                              let destination = row.destination(in: model.snapshot, entry: recipient) else { return }
                         consultation.visit = AgentMentionVisit(source: row.source, destination: destination)
-                    } label: { PhoneNavigationLabel { Text(label).font(.subheadline) } }
-                        .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(title)
+                            Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                        }
+                    }.buttonStyle(PhoneActionStyle(.quiet)).accessibilityHint(label)
                 }
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 14))
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }
         if let error = consultation.readError {
             HStack {

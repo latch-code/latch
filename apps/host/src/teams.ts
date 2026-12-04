@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import {
+  CUSTOM_AGENT_ID,
   LADDER_MODE,
   LISTENER_CLASSES,
   TEAM_LIMITS,
@@ -20,7 +21,7 @@ import {
   type TeamSummary,
 } from '@latch-code/protocol'
 import { canonicalJson, redactSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
-import { HARNESS_ID, modelRefSchema, ownsSchema } from './work-items.ts'
+import { HARNESS_ID, modelRefSchema, ownsSchema, type WorkItemStore } from './work-items.ts'
 
 const TEAMS_FILE = join('work', 'teams.json')
 /** A member's `said`: the first line of its last reply, at most this long. */
@@ -80,6 +81,7 @@ const memberSchema = z.strictObject({
     .max(TEAM_LIMITS.nameChars * 4)
     .optional(),
   harnessId: z.string().regex(HARNESS_ID),
+  specialist: z.strictObject({ id: z.string().regex(CUSTOM_AGENT_ID), revision: hex64 }).optional(),
   state: memberState,
   held: z.literal(true).optional(),
   mode: z.string().min(1).max(256).optional(),
@@ -107,6 +109,10 @@ const memberSchema = z.strictObject({
    */
   queuedBy: actorSchema.optional(),
   start: startChoicesSchema.optional(),
+  /** The to-do start this automatic team's original member may recover, including a person's Start now. */
+  startRequest: z
+    .strictObject({ deviceId: z.string().min(1).max(64), requestId: z.string().uuid(), automatic: z.literal(true).optional() })
+    .optional(),
   /** The latest instruction it was sent: its start prompt, or a later continue, resume or round. */
   prompt: z.string().min(1).max(WORK_ITEM_LIMITS.promptChars).optional(),
   diff: memberDiffSchema.optional(),
@@ -186,6 +192,11 @@ const teamSchema = z.strictObject({
   id: z.string().regex(TEAM_ID),
   leadSessionId: sessionIdText,
   messageId: z.string().min(1).max(256).optional(),
+  automatic: z.literal(true).optional(),
+  automaticEdits: z.literal(true).optional(),
+  automaticEditsActor: actorSchema.optional(),
+  automaticProjectId: z.string().min(1).max(64).optional(),
+  automaticMembers: z.array(ITEM_ID).min(2).max(TEAM_LIMITS.autoMembers).optional(),
   proposalId: z
     .string()
     .regex(/^wpp_[A-Za-z0-9_-]{22}$/u)
@@ -348,6 +359,15 @@ export const teamOpen = (team: Pick<TeamRecord, 'state'>): boolean => team.state
 export const newTeamId = (): string => `tem_${randomBytes(16).toString('base64url')}`
 
 /** A UUID from a hash of `parts`: the same parts, the same ID. */
+/** Recover an automatic team's original worker only from the to-do start that team actually sent. */
+export function startedMemberSession(items: WorkItemStore, team: TeamRecord, member: TeamMemberRecord): string | undefined {
+  if (!team.automaticMembers?.includes(member.itemId)) return items.get(member.itemId)?.sessionIds.at(-1)
+  const request = member.startRequest
+  if (!request) return undefined
+  const receipt = items.receipt('start', request.deviceId, request.requestId)
+  return receipt?.state === 'done' && receipt.itemId === member.itemId ? receipt.sessionId : undefined
+}
+
 export function derivedUuid(parts: readonly unknown[]): string {
   const hex = sha256Hex(canonicalJson(parts))
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
@@ -973,6 +993,40 @@ function memberView(member: TeamMemberRecord, readable: boolean, files: boolean,
     ...(member.startedAt ? { startedAt: member.startedAt } : {}),
     ...(member.endedAt ? { endedAt: member.endedAt } : {}),
   }
+}
+
+export function teamFileEditsActor(team: TeamRecord, caller: TeamActor): boolean {
+  const actor = team.automaticEditsActor
+  return (
+    team.automaticEdits === true
+    && actor?.deviceId === caller.deviceId
+    && actor.listener === caller.listener
+    && actor.nativeWindowHash === caller.nativeWindowHash
+  )
+}
+
+export function authorizeTeamFileEdits(
+  store: TeamStore,
+  teamId: string,
+  itemId: string,
+  caller: TeamActor,
+  turn: { firstRequestId: string } | { verificationRequestId: string; sessionId: string },
+): void {
+  const team = store.get(teamId)
+  const member = team?.members.find(one => one.itemId === itemId)
+  if (
+    !team
+    || !teamFileEditsActor(team, caller)
+    || team.state !== 'running'
+    || !team.automaticMembers?.includes(itemId)
+    || !member
+    || member.held
+    || !['starting', 'running', 'waiting'].includes(member.state)
+    || ('firstRequestId' in turn
+      ? roundOf(team) !== 1 || member.startRequest?.requestId !== turn.firstRequestId || member.startRequest.deviceId !== caller.deviceId
+      : roundOf(team) !== 2 || member.sendRequestId !== turn.verificationRequestId || member.sessionId !== turn.sessionId)
+  )
+    throw new AppError(409, 'auto-team-edits-stopped', '这次自动组队的项目内编辑权限已结束。')
 }
 
 /** The latest round's number: 1 until a later one is made. */

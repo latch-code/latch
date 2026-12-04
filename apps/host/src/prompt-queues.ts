@@ -8,6 +8,7 @@ import {
   DATA_SCOPES,
   LISTENER_CLASSES,
   SESSION_PROMPT_CHARS,
+  codeContextStart,
   refusedBeforeAccepting,
   type AttachmentRef,
   type QueuedPromptContent,
@@ -187,6 +188,7 @@ export interface QueueOptions {
       queuedAt?: string
       teamRequest?: true
       itemId?: string
+      sender?: QueueActor
       editor?: QueueActor
       coauthors?: readonly string[]
       authorize?: () => Promise<void>
@@ -610,7 +612,7 @@ export class PromptQueues {
     })
   }
 
-  send(sessionId: string, itemId: string, authorize?: () => Promise<void>): Promise<void> {
+  send(sessionId: string, itemId: string, authorize?: () => Promise<void>, sender?: QueueActor): Promise<void> {
     return this.lock(async () => {
       this.assertOpen()
       const item = this.find(sessionId, itemId)
@@ -621,7 +623,7 @@ export class PromptQueues {
       const detail = await this.options.detail(sessionId)
       if (ACTIVE.has(detail.summary.status) || detail.approvals.length) throw new AppError(409, 'task-running', '请等当前轮次结束')
       await authorize?.()
-      await this.dispatch(item, true, authorize)
+      await this.dispatch(item, true, authorize, sender)
     })
   }
 
@@ -670,6 +672,7 @@ export class PromptQueues {
       && (!item.attachmentIds || (steerAttachments && !!this.options.bindAttachments))
       && !item.teamRequest
       && !mentionsConversationReference(item.text ?? '')
+      && codeContextStart(item.text ?? '') === undefined
       && !item.model
       && !item.binding
       && !!this.options.steer
@@ -842,7 +845,7 @@ export class PromptQueues {
     }
   }
 
-  private async dispatch(item: Record, resume: boolean, authorize?: () => Promise<void>): Promise<void> {
+  private async dispatch(item: Record, resume: boolean, authorize?: () => Promise<void>, sender?: QueueActor): Promise<void> {
     if (!(await this.checkWriters(item))) return
     this.assertOpen()
     await this.patch(item, { state: 'sending', reason: undefined })
@@ -859,6 +862,7 @@ export class PromptQueues {
         requestId: item.sendRequestId,
         queuedAt: item.queuedAt,
         itemId: item.id,
+        ...(sender ? { sender } : {}),
         ...(item.teamRequest ? { teamRequest: true } : {}),
         ...(item.attachmentIds ? { attachmentIds: item.attachmentIds, attachmentRequestId: item.requestId } : {}),
         ...(item.editor ? { editor: item.editor } : {}),
@@ -868,6 +872,16 @@ export class PromptQueues {
         ...(item.binding ? { binding: item.binding } : {}),
       })
     } catch (error) {
+      if (
+        error instanceof AppError
+        && error.code === 'scope-required'
+        && (error.details?.required === 'approve:standard' || error.details?.required === 'approve:elevated')
+      ) {
+        await this.patch(item, { state: 'parked', reason: '部分设备缺少当前权限档位所需的审批权限，请检查后发送' })
+        await this.park(item.sessionId, '原授权已变化，队列已暂停')
+        if (sender) throw error
+        return
+      }
       if (error instanceof AppError && (error.code === 'queue-paused' || error.code === 'queue-context-changed')) {
         await this.patch(this.find(item.sessionId, item.id), {
           state: 'parked',

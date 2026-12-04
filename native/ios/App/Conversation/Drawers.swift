@@ -14,7 +14,7 @@ private struct DrawerCard<Content: View>: View {
 }
 
 /** As tall as its content up to a limit, then it scrolls; a plain ScrollView would always take the limit. */
-private struct BoundedScroll<Content: View>: View {
+struct BoundedScroll<Content: View>: View {
     let limit: CGFloat
     @ViewBuilder var content: Content
     @State private var height: CGFloat = 0

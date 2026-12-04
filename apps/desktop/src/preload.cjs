@@ -276,9 +276,12 @@ function browserState(value) {
     return undefined
   if (!BROWSER_SCHEMES.has(colorScheme)) return undefined
   if (!logs || typeof logs !== 'object' || ![logs.errors, logs.warnings, logs.failed].every(browserCount)) return undefined
-  const { opener = 'person', control = null, activity = null } = value
+  const { opener = 'person', control = null, activity = null, externalOrigin, agentAllowed } = value
   if (!['agent', 'person'].includes(opener) || ![null, 'agent', 'person'].includes(control)) return undefined
   if (activity !== null && (typeof activity !== 'string' || activity.length > 200)) return undefined
+  if (externalOrigin !== undefined && externalOrigin !== null && (typeof externalOrigin !== 'string' || externalOrigin.length > 512))
+    return undefined
+  if (agentAllowed !== undefined && typeof agentAllowed !== 'boolean') return undefined
   return {
     url,
     title,
@@ -294,6 +297,8 @@ function browserState(value) {
     opener,
     control,
     activity,
+    ...(externalOrigin !== undefined ? { externalOrigin } : {}),
+    ...(agentAllowed !== undefined ? { agentAllowed } : {}),
   }
 }
 

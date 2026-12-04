@@ -96,12 +96,14 @@ export const startCodeSessionInput = z.strictObject({
 interface PersonPrompt {
   scope?: Exclude<ReturnType<typeof consultationScope>, 'off'>
   codeDispatch?: boolean
+  deviceScopeEpoch?: string
   owner: string
   requestId: string
   caller: DeviceCaller
 }
 
 type BoundPrompt = PersonPrompt & {
+  projectRead?: true
   agentsGrant: symbol
   externalGrant: symbol
   codeGrant: symbol
@@ -118,7 +120,7 @@ export class ConsultationTurns {
   private readonly receiverChanges = new Map<string, number>()
 
   prompt<T>(person: PersonPrompt | undefined, start: () => T): T {
-    if (!person || (!person.scope && !person.codeDispatch)) return this.input.run(undefined, start)
+    if (!person) return this.input.run(undefined, start)
     let granted = this.grants.get(person.owner)
     if (!granted) {
       granted = { agents: Symbol(), external: Symbol(), code: Symbol() }
@@ -164,6 +166,21 @@ export class ConsultationTurns {
 
   end(sessionId: string, runId?: string): void {
     if (runId === undefined || this.runs.get(sessionId)?.runId === runId) this.runs.delete(sessionId)
+  }
+
+  personForRun(sessionId: string, runId: string) {
+    const person = this.runs.get(sessionId)
+    return person?.runId === runId ? person : undefined
+  }
+
+  isPersonPrompt(owner: string, requestId: string): boolean {
+    const person = this.input.getStore()
+    return person?.owner === owner && person.requestId === requestId
+  }
+
+  allowProjectRead(owner: string, requestId: string): void {
+    const person = this.input.getStore()
+    if (person?.owner === owner && person.requestId === requestId) person.projectRead = true
   }
 
   offeredTo(sessionId: string, runId: string): string | undefined {

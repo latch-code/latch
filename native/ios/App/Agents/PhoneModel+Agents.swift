@@ -12,6 +12,11 @@ struct CreatedHelper: Equatable {
 }
 
 extension PhoneModel {
+    func delegatedAttention(sourceId: String? = nil) -> [PhoneDelegatedTask] {
+        guard agentAccess == .ready else { return [] }
+        return PhoneHandoffs.delegatedAttention(snapshot, sourceId: sourceId) { self.controlsInFlight.contains(Self.cancelPath($0)) }
+    }
+
     func agentDestination(_ owner: String?) -> PhoneAgentDestination {
         guard let owner, let agent = snapshot["customAgents"].array.first(where: { $0["id"].string == owner }) else { return .local }
         return PhoneAgentDestination(agent)
@@ -196,7 +201,7 @@ extension PhoneModel {
      * A new topic: the first message to an Agent (or 通用) starts its session through the same start as 新会话, with the same
      * request kept while its result is unknown. Only while the new topic is still what is shown does the answer open it.
      */
-    func startTopic(owner: String, agent: NativeJSON, choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = []) async -> Bool {
+    func startTopic(owner: String, agent: NativeJSON, choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
         guard transportReady else { return false }
         let current = generation
         do {
@@ -209,6 +214,17 @@ extension PhoneModel {
             guard current == generation else { return false }
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             guard PhoneAgentChat.slot(snapshot, owner: owner)["state"].string == "empty" else { return false }
+            if autoTeam {
+                guard PhoneAutoTeam.supports(snapshot, harnessId: fields["harnessId"]?.string, mode: fields["mode"]?.string),
+                      PhoneAutoTeam.supportsProject(snapshot, workspaceId: fields["workspaceId"]?.string),
+                      PhoneAutoTeam.allowsOwner(snapshot, owner: owner), attachments.isEmpty, fileRefs.isEmpty else {
+                    throw NativeFailure.forbidden
+                }
+                fields["autoTeam"] = .bool(true)
+                try PhoneAutoTeam.addSpecialists(autoTeamAgents, to: &fields,
+                    available: PhoneAutoTeam.specialists(snapshot, privateLead: true, owner: owner))
+            }
+            try PhoneAutoTeam.addEdits(autoTeamEdits, to: &fields, snapshot: snapshot)
             return await finishTopic(try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fields))
         } catch { report(error); return false }
     }

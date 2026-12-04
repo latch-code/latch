@@ -27,7 +27,7 @@ import { AgentExport } from './AgentTransfer.tsx'
 import { AgentForm, GeneralForm, WriteNotice } from './AgentForm.tsx'
 import { CurrentAgentOptions } from './AgentDefaults.tsx'
 import { AvatarPicker } from './AvatarPicker.tsx'
-import { type ProfileSection } from './chat.ts'
+import type { ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
 import { MemoryTab } from './Memory.tsx'
@@ -278,7 +278,9 @@ export function AgentProfile({
   const automations = snapshot.automations?.filter(item => (general ? item.customAgentId === undefined : item.customAgentId === owner))
   const delegatedHandoffs = agentDelegatedHandoffs(snapshot, owner)
   const canRun = access.scopes.has('run')
-  const harness = catalog?.harnesses.find(item => item.id === (general ? 'standard' : summary?.harnessId))
+  const generalHarnessId =
+    value?.kind === 'general' ? (value.detail.general.harnessId ?? 'standard') : (snapshot.generalAgent?.harnessId ?? 'standard')
+  const harness = catalog?.harnesses.find(item => item.id === (general ? generalHarnessId : summary?.harnessId))
   const plugins = 'value' in listRead && listRead.value ? listRead.value.plugins : NO_PLUGINS
   const skills = value?.kind === 'custom' ? value.detail.agent.skills : value?.kind === 'general' ? value.detail.general.skills : undefined
   const tools = value?.kind === 'custom' ? value.detail.agent.tools : undefined
@@ -626,7 +628,20 @@ export function AgentProfile({
         )}
         {!locked && view === 'settings' && value?.kind === 'custom' && <AgentExport agent={value.detail.agent} offline={offline} />}
         {!locked && view === 'settings' && value?.kind === 'general' && catalog && (
-          <GeneralForm catalog={catalog} detail={value.detail} writes={writes} disabled={held} onReload={settle} />
+          <GeneralForm
+            catalog={catalog}
+            access={access}
+            detail={value.detail}
+            writes={writes}
+            disabled={held}
+            onSaved={settle}
+            onOptionsRead={settle}
+            onReload={() => {
+              writes.clear()
+              settle()
+            }}
+            {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
+          />
         )}
         {!locked && view === 'schedules' && schedulesOn && (
           <SchedulesTab

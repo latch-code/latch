@@ -34,9 +34,20 @@ import { computerName } from '../core/securityCopy.ts'
 import { primarySendKeys } from '../workbenchShortcuts.ts'
 import { useFileMentions } from '../hooks/useFileMentions.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
+import { AutoTeamEdits } from './AutoTeamEdits.tsx'
 import { TEAM_COPY } from './copy.ts'
 import { autoPickHarnesses, memberChoice, memberStart, withPick } from './memberModel.ts'
-import { acceptanceTooLong, nextHarness, tasksOf, type TeamRow, type TeamSplitWay } from './model.ts'
+import {
+  acceptanceTooLong,
+  autoTeamTooLong,
+  canHostAutoTeam,
+  nextHarness,
+  supportsAutoTeam,
+  supportsAutoTeamEdits,
+  tasksOf,
+  type TeamRow,
+  type TeamSplitWay,
+} from './model.ts'
 import { draftKey, useRememberedLeadHarness, useTeamAcceptanceDraft, useTeamCreate, useTeamDraft, useTeamSplitWay } from './start.ts'
 import { AcceptanceField, makeTeamRow, TeamMemberList } from './TeamMemberList.tsx'
 
@@ -124,9 +135,13 @@ export function TeamStartComposer({
   }
 
   const [acceptance, setAcceptance] = useTeamAcceptanceDraft(key)
-  const [pickedWay, setWay] = useTeamSplitWay(key, 'agent')
+  const [pickedWay, setWay, discardAuto] = useTeamSplitWay(key, 'agent')
   const splitSupported = !leadHarness || canPropose(leadHarness)
-  const splitWay: TeamSplitWay = splitSupported ? pickedWay : 'manual'
+  const autoOffered = supportsAutoTeam(catalog, leadHarness)
+  const splitWay: TeamSplitWay = splitSupported && (pickedWay !== 'auto' || autoOffered) ? pickedWay : 'manual'
+  const autoTeam = splitWay === 'auto'
+  const editsOffered = supportsAutoTeamEdits(catalog, access.scopes)
+  const [edits, setEdits] = useState(false)
 
   const [rows, setRows] = useTeamDraft(key, () => {
     const first = makeTeamRow(nextHarness([], ready, validLeadId))
@@ -165,8 +180,18 @@ export function TeamStartComposer({
   const unknown = status.state === 'unknown'
   const locked = sending || unknown || newChoicesLocked || attachmentDraft?.preparing === true
   const promptText = submission.draft.trim()
-  const lengthError = promptLengthError(submission.draft)
+  const lengthError = autoTeam && autoTeamTooLong(promptText) ? TEAM_COPY.tooLong : promptLengthError(submission.draft)
   const acceptOver = acceptanceTooLong(acceptance)
+  const autoProjectReady = canHostAutoTeam(catalog, choice.workspaceId ?? catalog.defaults.workspaceId)
+  const autoBlock = !autoProjectReady
+    ? TEAM_COPY.autoTeamProject
+    : attachmentDraft?.items.length || mentionChoice.refs.length
+      ? TEAM_COPY.autoTeamTextOnly
+      : !promptText
+        ? TEAM_COPY.writeLeadFirst
+        : promptText.startsWith('/')
+          ? TEAM_COPY.slashInInput
+          : undefined
 
   const blockReason = offline
     ? CONNECTION_COPY.offline
@@ -176,13 +201,15 @@ export function TeamStartComposer({
         ? TEAM_COPY.acceptanceTooLong
         : lengthError
           ? lengthError
-          : splitWay === 'agent'
-            ? !promptText && !attachmentDraft?.items.length
-              ? TEAM_COPY.writeLeadFirst
-              : undefined
-            : !memberTasks
-              ? TEAM_COPY.writeFirst
-              : undefined
+          : autoTeam
+            ? autoBlock
+            : splitWay === 'manual'
+              ? !memberTasks
+                ? TEAM_COPY.writeFirst
+                : undefined
+              : !promptText && !attachmentDraft?.items.length
+                ? TEAM_COPY.writeLeadFirst
+                : undefined
   const sendable = !locked && blockReason === undefined
 
   const submit = async () => {
@@ -204,13 +231,16 @@ export function TeamStartComposer({
         ...(attachmentIds?.length ? { attachmentIds } : {}),
       },
       ...(acceptance.trim() ? { acceptance: acceptance.trim() } : {}),
-      ...(promptText ? { goal: promptText } : {}),
+      ...(!autoTeam && promptText ? { goal: promptText } : {}),
+      ...(autoTeam ? { autoTeam: true, ...(editsOffered && edits ? { autoTeamEdits: true } : {}) } : {}),
       ...(splitWay === 'manual' && memberTasks ? { tasks: memberTasks, ...(maxRunning ? { maxRunning } : {}) } : {}),
     })
     if (!answer) return
     attachmentDraft?.clear()
     setAcceptance(undefined)
     if (splitWay === 'manual') setRows(undefined)
+    if (autoTeam) discardAuto()
+    setEdits(false)
     shell.chooseTeamMode(false)
     choose(answer.leadSessionId, undefined, { consumeDraft: { inputId: null, text: submission.draft } })
   }
@@ -271,6 +301,7 @@ export function TeamStartComposer({
       <form
         ref={formRef}
         className="composer team-start-box"
+        data-auto-team={autoTeam ? '' : undefined}
         onSubmit={event => {
           event.preventDefault()
           void submit()
@@ -398,6 +429,13 @@ export function TeamStartComposer({
               }}
             />
           </div>
+          {autoTeam && (
+            <div className="team-start-consent">
+              <p className="team-consent">{TEAM_COPY.autoTeamConsent}</p>
+              {editsOffered && <AutoTeamEdits checked={edits} locked={locked} onChange={setEdits} />}
+              {autoBlock && autoBlock !== TEAM_COPY.writeLeadFirst && <InlineNotice tone="neutral">{autoBlock}</InlineNotice>}
+            </div>
+          )}
           <div className="composer-toolbar team-start-toolbar">
             <div className="composer-toolbar-start">
               {attachmentDraft && <AttachmentButton controller={attachmentDraft} disabled={locked} />}
@@ -417,19 +455,23 @@ export function TeamStartComposer({
                         disabled: !splitSupported,
                       },
                       { value: 'manual', label: TEAM_COPY.manualSplit },
+                      ...(catalog.features?.autoTeam
+                        ? [{ value: 'auto' as const, label: TEAM_COPY.autoSplit, disabled: !autoOffered }]
+                        : []),
                     ]}
                     onValueChange={next => {
-                      if (next === 'agent' && !splitSupported) return
+                      if (next !== 'manual' && !splitSupported) return
+                      if (next !== 'auto') setEdits(false)
                       setWay(next)
                     }}
                   />
                 </span>
               </Tooltip>
-              {splitWay === 'manual' ? (
+              {splitWay !== 'agent' ? (
                 <Tooltip content={blockReason} describe={blockReason !== undefined}>
                   <span>
                     <Button size="sm" variant="primary" type="submit" disabled={!sendable} loading={sending}>
-                      {TEAM_COPY.start}
+                      {autoTeam ? TEAM_COPY.sendAutoTeam : TEAM_COPY.start}
                     </Button>
                   </span>
                 </Tooltip>

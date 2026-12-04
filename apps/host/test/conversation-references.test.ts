@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { setKnownSecrets } from '@latch-code/core/node-kit'
-import type { Message, TaskDetail } from '@latch-code/protocol'
+import { codeContextQuote, type CustomAgent, type Message, type TaskDetail } from '@latch-code/protocol'
 import { selectConversationText, type ModelProvider } from '@latch-code/sdk'
 import { ConversationReferences, privateReferenceSource, REFERENCE_TOOL, referenceMarker } from '../src/conversation-references.ts'
 import { classifyStandardCall } from '../src/risk.ts'
@@ -384,10 +384,10 @@ describe('explicit on-demand conversation references', () => {
       const owner = await host.enroll({ listener: 'unix' })
       const reader = await host.enroll({ scopes: ['view', 'run'] })
       const sourceText = 'From yesterday’s review: keep the original revision.'
-      const start = async (prompt: string) => {
+      const start = async (prompt: string, customAgentId?: string) => {
         const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
           method: 'POST',
-          body: { requestId: randomUUID(), prompt, mode: 'agent', workspaceId: 'default' },
+          body: { requestId: randomUUID(), prompt, mode: 'agent', workspaceId: 'default', ...(customAgentId ? { customAgentId } : {}) },
         })
         await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
         return sessionId
@@ -401,20 +401,20 @@ describe('explicit on-demand conversation references', () => {
         (await noRun.request(`tasks/${target}/conversation-references`, { method: 'POST', body: { ...add, requestId: randomUUID() } }))
           .status,
       ).toBe(403)
-      const ask = async () => {
-        await owner.json(`tasks/${target}/prompt`, {
+      const ask = async (destination = target, prompt = referenceMarker(result.reference)) => {
+        await owner.json(`tasks/${destination}/prompt`, {
           method: 'POST',
-          body: { requestId: randomUUID(), prompt: referenceMarker(result.reference) },
+          body: { requestId: randomUUID(), prompt },
         })
         // The read is the Host's own and never asks: the turn settles with nobody deciding anything.
         await expect
           .poll(async () => {
-            const detail = await owner.json<TaskDetail>(`tasks/${target}`)
+            const detail = await owner.json<TaskDetail>(`tasks/${destination}`)
             expect(detail.approvals).toEqual([])
             return detail.summary.status
           })
           .toBe('idle')
-        return owner.json<TaskDetail>(`tasks/${target}`)
+        return owner.json<TaskDetail>(`tasks/${destination}`)
       }
       const read = await ask()
       expect(inputs.at(-1)).toBe(referenceMarker(result.reference))
@@ -436,6 +436,22 @@ describe('explicit on-demand conversation references', () => {
       expect(promptReads).toBe(2)
       expect(outputs.at(-1)).not.toContain(sourceText)
       revised.mockRestore()
+
+      const assistant = await owner.json<CustomAgent>('custom-agents', {
+        body: { requestId: randomUUID(), name: 'Fixed reader', harnessId: 'standard', mode: 'agent' },
+      })
+      const fixedChat = await start('Start the fixed chat', assistant.id)
+      const approved = await owner.json<{ reference: string }>(`tasks/${fixedChat}/conversation-references`, {
+        body: { ...add, requestId: randomUUID() },
+      })
+      const marker = referenceMarker(approved.reference)
+      const quote = codeContextQuote(marker, 'en')
+      await ask(fixedChat, `${marker}\n\n${quote}`)
+      expect(outputs.at(-1)).toContain(sourceText)
+      const quoted = await ask(fixedChat, `Consider the selected text\n\n${quote}`)
+      expect(quoted.messages.findLast(message => message.role === 'tool')).toMatchObject({ toolName: REFERENCE_TOOL.name, state: 'failed' })
+      expect(outputs.at(-1)).not.toContain(sourceText)
+
       await owner.json(`devices/${reader.id}`, { method: 'PATCH', body: { scopes: ['view'] } })
       await ask()
       expect(outputs.at(-1)).not.toContain(sourceText)

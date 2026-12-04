@@ -241,6 +241,8 @@ export function Composer({
   attachmentMenu,
   fileMentions,
   agentMentions,
+  sideQuestionMentions,
+  sideQuestionEditor,
   members,
   lastPrompt,
   dictationScope,
@@ -251,6 +253,8 @@ export function Composer({
   queueTray?: ReactNode
   queueEditForm?: ReactNode
   agentMentions?: AgentMentions | undefined
+  sideQuestionMentions?: MentionMembers | undefined
+  sideQuestionEditor?: ReactNode
   fileMentions?: FileMentionChoice
   /**
    * The open session leads a team: its members after `@`, their chips drawn as marks, and, while the draft names any,
@@ -416,7 +420,10 @@ export function Composer({
     textareaRef,
     fileMentions,
     commandAnchor,
-    peerMenu ?? members?.mention,
+    peerMenu
+      ?? (sideQuestionMentions && members
+        ? { ...members.mention, items: [...sideQuestionMentions.items, ...members.mention.items] }
+        : (sideQuestionMentions ?? members?.mention)),
   )
   const peerHeld = peers?.attempt?.state === 'unknown' || peers?.attempt?.state === 'sending'
   const peerBlock = !addressed
@@ -957,7 +964,7 @@ export function Composer({
       {queueEditForm ?? (
         <form
           ref={commandAnchor}
-          hidden={pendingInTranscript}
+          hidden={pendingInTranscript || !!sideQuestionEditor}
           className={`composer ${run ? 'is-running' : ''}`}
           data-inline={inline ? '' : undefined}
           data-variant={readOnly !== undefined ? 'read-only' : undefined}
@@ -1013,6 +1020,7 @@ export function Composer({
           {status}
         </form>
       )}
+      {sideQuestionEditor}
       {below}
       {/* The limit is not a choice: it stands at the end of the line under the input, with what the session used. */}
       {usage ? (

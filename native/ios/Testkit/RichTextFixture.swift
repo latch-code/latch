@@ -108,6 +108,35 @@ func phoneTeamGraphFixture(_ input: Data) throws -> [String: Any] {
     }
     let words = [PhoneTeamGraph.End.members, .you, .stopping, .pending, .returned, .kept].map(PhoneTeamGraph.words)
     var output: [String: Any] = ["placements": placements, "cards": cards, "ends": ends, "words": words]
+    if case let .array(cases) = vectors["autoTeamTurns"] {
+        output["autoTeamTurns"] = cases.map { value in
+            PhoneAutoTeam.supportsTurn(value["snapshot"], detail: value["detail"], session: value["session"].string)
+        }
+    }
+    if case let .array(cases) = vectors["autoTeamSpecialists"] {
+        output["autoTeamSpecialists"] = try cases.map { value -> Any in
+            let available = PhoneAutoTeam.specialists(value["snapshot"], privateLead: value["privateLead"].bool, owner: value["owner"].string)
+            var fields: [String: NativeJSON] = ["autoTeam": .bool(true)]
+            do { try PhoneAutoTeam.addSpecialists(value["chosen"].array.compactMap(\.string), to: &fields, available: available) }
+            catch { return "refused" }
+            let write = try NativePendingWrite(method: .post, path: "/link/api/tasks/ses_lead/prompt", fields: fields)
+            let recovered = try JSONDecoder().decode(NativePendingWrite.self, from: JSONEncoder().encode(write))
+            return try NativeJSON.decode(recovered.body)["autoTeamAgents"].array.compactMap(\.string)
+        }
+    }
+    if case let .array(cases) = vectors["autoTeamEdits"] {
+        output["autoTeamEdits"] = try cases.map { value -> Any in
+            var fields: [String: NativeJSON] = value["autoTeam"].bool ? ["autoTeam": .bool(true)] : [:]
+            do { try PhoneAutoTeam.addEdits(value["edits"].bool, to: &fields, snapshot: value["snapshot"]) }
+            catch { return "refused" }
+            let write = try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fields)
+            let recovered = try JSONDecoder().decode(NativePendingWrite.self, from: JSONEncoder().encode(write))
+            return try NativeJSON.decode(recovered.body)["autoTeamEdits"].bool
+        }
+    }
+    if case let .array(cases) = vectors["autoTeamEditRetries"] {
+        output["autoTeamEditRetries"] = cases.map { PhoneAutoTeam.allowsEdits($0, retry: true) }
+    }
     if vectors["controls"].bool {
         let validTeam = "tem_aaaaaaaaaaaaaaaaaaaaaa"
         let validItem = "itm_bbbbbbbbbbbbbbbbbbbbbb"

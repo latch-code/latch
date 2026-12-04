@@ -45,12 +45,20 @@ import {
   type WorkItem,
 } from '../conversation.ts'
 import { useTranscriptProjection } from '../conversation/useTranscriptProjection.ts'
+import { CodeSideAnswers } from '../conversation/CodeSideQuestions.tsx'
 import { ReplyViewport, TurnPictured } from '../MessageContent.tsx'
 import { PictureGroup } from './PictureViewer.tsx'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { TurnCards } from '../conversation/TurnCards.tsx'
 import { RunEndNote, StatusLine, type StatusLineProps } from '../conversation/StatusLine.tsx'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
+import { ChatHistorySources, isChatHistoryResult } from '../conversation/ChatHistorySources.tsx'
+import {
+  ProjectSessionContext,
+  ProjectSessionSources,
+  isProjectSessionResult,
+  type ProjectSessionContextValue,
+} from '../conversation/ProjectSessionSources.tsx'
 import { PlanRow } from '../conversation/PlanRow.tsx'
 import { TurnSummaryOptions, type TurnSummaryOptionsValue } from '../conversation/summaryOptions.ts'
 import { announceChangesWrite, useChangesRevision, useTurnChanges } from '../conversation/useTurnChanges.ts'
@@ -328,6 +336,8 @@ function WorkRow({
 
 interface TurnViewProps {
   turn: Turn
+  sourceMessages?: readonly Message[]
+  onRevealSource?: (messageId: string) => void
   context: RowContext
   replyViewport?: RefObject<Element | null>
   /** Stands in for the Harness in what the status says, and beside it on the author line: only the demo model does. */
@@ -532,6 +542,8 @@ function OutcomeRecord({ turn, outcome, onRetry }: { turn: Turn; outcome: TurnOu
 const TurnView = memo(function TurnView({
   login,
   turn,
+  onRevealSource,
+  sourceMessages,
   replyViewport,
   engine,
   harnessName,
@@ -662,6 +674,7 @@ const TurnView = memo(function TurnView({
           />
         )
       )}
+      {turn.user && <CodeSideAnswers match={anchor => anchor.kind === 'session' && anchor.messageId === turn.user?.id} />}
       {hasReply && (
         <div
           className="turn-reply"
@@ -770,6 +783,16 @@ const TurnView = memo(function TurnView({
               )
             })}
           </PictureGroup>
+          {sourceMessages && onRevealSource && (
+            <ChatHistorySources
+              replies={turn.replies}
+              messages={sourceMessages}
+              sessionId={rowContext.sessionId}
+              turnKey={turn.key}
+              onReveal={onRevealSource}
+            />
+          )}
+          {speaker && turn.replies.some(isProjectSessionResult) && <ProjectSessionSources replies={turn.replies} />}
           {plan && plan.length > 0 && (
             <PlanRow plan={plan} active={planActive} defaultOpen={trailingLive || latest} activity={planActivity} />
           )}
@@ -956,7 +979,7 @@ interface TranscriptProps {
   teams?: readonly TeamSummary[] | undefined
 }
 
-export function Transcript(props: TranscriptProps) {
+export function Transcript({ projectSessionContext, ...props }: TranscriptProps & { projectSessionContext?: ProjectSessionContextValue }) {
   const locale = useLocale()
   const {
     login,
@@ -997,6 +1020,7 @@ export function Transcript(props: TranscriptProps) {
   const tail = liveTurn(projection, detail)
   const switches = projection.switches
   const liveId = isLive(detail) ? liveMessageId(detail) : undefined
+  const revealSource = useStableCallback((id: string) => onReveal?.(id))
   const forkFrom = useStableCallback((messageId: string) => onFork?.(messageId))
   const copyUpTo = useStableCallback((messageId: string) => {
     const index = detail.messages.findIndex(message => message.id === messageId)
@@ -1134,6 +1158,9 @@ export function Transcript(props: TranscriptProps) {
         <TurnView
           key={turn.key}
           turn={turn}
+          {...(onReveal && speaker && turn.replies.some(isChatHistoryResult)
+            ? { onRevealSource: revealSource, sourceMessages: detail.messages }
+            : {})}
           replyViewport={replyViewport}
           context={{
             sessionId,
@@ -1261,7 +1288,9 @@ export function Transcript(props: TranscriptProps) {
                 </p>
               )}
               {inserts?.get('')}
-              <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+              <ProjectSessionContext.Provider value={projectSessionContext}>
+                <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+              </ProjectSessionContext.Provider>
             </FileReferences>
           </TurnSummaryOptions.Provider>
         </SubagentInspect.Provider>

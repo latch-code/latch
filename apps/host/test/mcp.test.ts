@@ -439,7 +439,10 @@ describe('Latch’s MCP servers in a session, through latch-mcp and the tool gat
     expect(detail.messages.some(message => message.role === 'system' && message.text === 'MCP 服务器「broken」没有启动：进程已退出')).toBe(
       true,
     )
-    const list = await desktop.json<McpServersResponse>('mcp/servers')
+    const list = await waitFor(
+      () => desktop.json<McpServersResponse>('mcp/servers'),
+      value => value.servers[0]?.report !== undefined,
+    )
     expect(list.servers[0]!.report).toMatchObject({ status: 'failed', reason: 'exited', via: 'session' })
   })
 })

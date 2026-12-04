@@ -14,6 +14,7 @@ import { JUDGED_COPY } from '../src/core/securityCopy.ts'
 import { ToolCard, commandTail, rowPath } from '../src/components/ToolCard.tsx'
 import { FileSession } from '../src/components/FileChip.tsx'
 import { TurnFooter } from '../src/components/TurnFooter.tsx'
+import { ChatHistorySources } from '../src/conversation/ChatHistorySources.tsx'
 import { Transcript } from '../src/components/Transcript.tsx'
 import { JumpLatest } from '../src/components/JumpLatest.tsx'
 import { StatusLine } from '../src/conversation/StatusLine.tsx'
@@ -559,6 +560,36 @@ describe('assistant messages', () => {
     expect(html.match(/class="assistant-meta"/g)).toHaveLength(2)
     expect(html).toContain('data-message-id="a3" aria-label="正在生成的回复"')
   })
+})
+
+it('links historical excerpts only within this chat and deduplicates repeated searches', () => {
+  const search = (sessionId: string, excerpt: string) =>
+    tool({
+      toolName: 'search_own_chat',
+      state: 'completed',
+      text: JSON.stringify({
+        source: 'Current personal chat: historical material',
+        sessionId,
+        matches: [{ messageId: 'm1', role: 'user', excerpt }],
+      }),
+    })
+  const here = search('s', '周四发布')
+  const html = renderToStaticMarkup(
+    createElement(ChatHistorySources, {
+      sessionId: 's',
+      turnKey: 'current',
+      messages: [
+        { id: 'm1', role: 'user', text: '周四发布' },
+        { id: 'current', role: 'user', text: '哪天发布？' },
+      ],
+      replies: [here, here, search('elsewhere', '其他聊天'), search('s', '无效的摘录')],
+      onReveal: noop,
+    }),
+  )
+  expect(html).toContain('查看 1 条聊天原文')
+  expect(html).toContain('周四发布')
+  expect(html).not.toContain('其他聊天')
+  expect(html).not.toContain('无效的摘录')
 })
 
 describe('the author line', () => {

@@ -39,6 +39,7 @@ export const PRIVATE_ENTRIES = [
   'mcp',
   'shortcuts.json',
   'customization.json',
+  'web-search.json',
 ]
 /**
  * Names the Host writes next to private entries for a moment: atomic-write temp files (the `prefix` their writers pass to
@@ -57,6 +58,7 @@ const TRANSIENT_PREFIXES = [
   '.desktop-launch-',
   '.automations.json-',
   '.queues.json-',
+  '.web-search.json-',
 ]
 
 /** Folds case and Unicode compatibility forms (`Providers.json`, `providerſ.json`), as case-insensitive disks may. */

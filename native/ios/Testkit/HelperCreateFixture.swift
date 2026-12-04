@@ -23,6 +23,9 @@ func phoneHelperCreateFixture(_ input: [String: Any]) throws -> [String: Any] {
             for (key, picked) in item["engineOptions"].object {
                 guard let text = picked.string else { throw NativeFailure.invalidRecord }; draft.engineOptions[key] = text
             }
+            if let permission = item.object["selectPermission"] {
+                PhoneHelperCreate.selectPermission(permission.string, harnessId: draft.harnessId, options: &draft.engineOptions)
+            }
             draft.defaultProjectId = item["defaultProjectId"].string
             for id in item["chooseAgain"].array.compactMap(\.string) {
                 draft = try PhoneHelperCreate.choose(catalog, harnessId: id, agents: value["agents"].array, previous: draft)
@@ -44,15 +47,23 @@ func phoneHelperCreateFixture(_ input: [String: Any]) throws -> [String: Any] {
     })
     let changes = try value["changes"].array.map { item -> [String: Any] in
         let agent = item["agent"]
-        var draft = PhoneHelperCreate.defaults(agent)
+        let general = item["general"].bool
+        var draft = PhoneHelperCreate.defaults(agent, general: general)
         if let harness = item["harnessId"].string { draft.harnessId = harness }
         if item.object["model"] != nil { draft.model = item["model"] == .null ? nil : item["model"] }
         if item.object["engineOptions"] != nil { draft.engineOptions = item["engineOptions"].object.compactMapValues(\.string) }
+        let savedMode = PhoneHelperCreate.selectedPermission(draft.engineOptions, harnessId: draft.harnessId)
+        if let permission = item.object["selectPermission"] {
+            PhoneHelperCreate.selectPermission(permission.string, harnessId: draft.harnessId, options: &draft.engineOptions)
+        }
         if item.object["project"] != nil { draft.defaultProjectId = item["project"].string }
         do {
             if item.object["selectNativeModel"] != nil { draft = try PhoneHelperCreate.selectNativeModel(catalog, draft: draft, value: item["selectNativeModel"].string) }
-            let write = try PhoneHelperCreate.changeDefaults(catalog, agent: agent, draft: draft, requestId: item["requestId"].string ?? "helper-default-fixture-0001")
-            return ["accepted": true, "path": write.path, "method": write.method, "body": try plain(NativeJSON.decode(write.body))]
+            let requestId = item["requestId"].string ?? "helper-default-fixture-0001"
+            let write = try general ? PhoneHelperCreate.changeGeneralPermission(catalog, general: agent, draft: draft, requestId: requestId)
+                : PhoneHelperCreate.changeDefaults(catalog, agent: agent, draft: draft, requestId: requestId)
+            return ["accepted": true, "path": write.path, "method": write.method, "body": try plain(NativeJSON.decode(write.body)),
+                "savedMode": savedMode as Any? ?? NSNull()]
         } catch NativeFailure.invalidRecord { return ["accepted": false] }
     }
     let speech = value["speech"].array.map { item -> [String: Any] in
@@ -61,5 +72,13 @@ func phoneHelperCreateFixture(_ input: [String: Any]) throws -> [String: Any] {
         return ["activity": PhoneHelperSpeech.activity(detail["summary"]) as Any? ?? NSNull(), "status": status.text,
             "permission": note?.words as Any? ?? NSNull(), "blocked": note?.blocked ?? false]
     }
-    return ["ready": candidates.ready.map(entry), "waiting": candidates.waiting.map(entry), "cases": rows, "models": models, "changes": changes, "speech": speech]
+    let permissions = try value["permissions"].array.map { item -> [String: Any] in
+        let detail = item["detail"], summary = detail["summary"]
+        let harness = PhoneStart.harness(catalog, summary["harnessId"].string)
+        guard let control = PhoneSessionConfig.controls(detail, harness: harness).first(where: { $0.kind == .permission }) else { return [:] }
+        let allowed = control.rows.filter { PhoneSessionConfig.allowsBuiltinMode($0.value, standard: item["standard"].bool, elevated: item["elevated"].bool) }
+        let write = try item["select"].string.map { try PhoneSessionConfig.write(sessionId: summary["id"].string ?? "", configId: control.configId, value: $0, detail: detail) }
+        return ["current": control.label, "allowed": allowed.map(\.value), "body": try write.map { try plain(NativeJSON.decode($0.body)) } ?? NSNull()]
+    }
+    return ["ready": candidates.ready.map(entry), "waiting": candidates.waiting.map(entry), "cases": rows, "models": models, "changes": changes, "speech": speech, "permissions": permissions]
 }

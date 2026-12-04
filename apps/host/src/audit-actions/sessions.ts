@@ -12,6 +12,8 @@ const attachmentEvent = z.strictObject({
 
 /** Sessions: prompts, queue, questions, attachments, approvals, cancels and full-access starts. */
 export const SESSION_ACTIONS = {
+  'agent.chat.history-searched': z.strictObject({ sessionId: opaqueId }),
+  'agent.chat.project-sessions-read': z.strictObject({ sessionId: opaqueId, projectId: opaqueId.optional() }),
   'task.conversation-reference.created': z.strictObject({
     source: opaqueId,
     target: opaqueId,
@@ -102,6 +104,8 @@ export const SESSION_ACTIONS = {
     members: count,
     harnessIds: z.array(opaqueId).max(8),
     proposalId: prefixed('wpp').optional(),
+    automatic: z.literal(true).optional(),
+    automaticEdits: z.literal(true).optional(),
   }),
   'team.returned': z.strictObject({ teamId: prefixed('tem'), leadSessionId: opaqueId, members: count, promptHash: hex64 }),
   'team.kept': z.strictObject({ teamId: prefixed('tem'), reason: z.enum(['lead-gone', 'device-removed', 'stopped']) }),
@@ -116,6 +120,8 @@ export const SESSION_ACTIONS = {
     round: count,
     by: z.enum(['person', 'agent']),
     members: count,
+    verification: z.literal(true).optional(),
+    automaticEdits: z.literal(true).optional(),
   }),
   'team.dispatch.allowed': z.strictObject({ teamId: prefixed('tem'), leadSessionId: opaqueId }),
   'team.dispatch.ended': z.strictObject({ teamId: prefixed('tem'), reason: z.enum(['person', 'device-removed', 'stopped']) }),

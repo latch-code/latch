@@ -89,6 +89,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'task.subagent.stopped': 'Stopped sub-agent',
   'task.tool.judged': 'Assessed tool risk',
   'task.conversation-reference.created': 'Referenced a conversation',
+  'agent.chat.history-searched': 'Searched own chat history',
   'task.conversation-reference.read': 'Read a conversation reference',
   'handoff.created': 'Created handoff',
   'handoff.returned': 'Returned handoff',
@@ -188,6 +189,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'worktree.result': 'Worktree removal ended',
   'terminal.open': 'Opened terminal',
   'browser.call': 'Agent used the browser',
+  'browser.origin.changed': 'Changed browser site permission',
   'browser.provider.registered': 'Browser connected',
   'browser.provider.ended': 'Browser disconnected',
   'simulator.action': 'Simulator action',
@@ -220,6 +222,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'plugin.agent.triggered': 'Plugin triggered an Agent session',
   'app.data.migrate': 'Migrated app data',
   'app.data.removed': 'Deleted app data',
+  'web.search.configured': 'Configured web search service',
 }
 
 /** The Host keeps the audit label in Chinese. The page selects a translation by the action key. */

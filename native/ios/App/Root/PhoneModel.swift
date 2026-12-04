@@ -41,12 +41,29 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @Published var hosts: [RegisteredHost] = []
     var forgettingComputers: Set<String> = []
     @Published var selectedHost: RegisteredHost?
-    @Published var snapshot = NativeJSON.null { didSet { shelfCache = nil } }
+    @Published var snapshot = NativeJSON.null {
+        didSet {
+            shelfCache = nil
+            projectSourceCache.updateList(snapshot, replacing: oldValue)
+        }
+    }
     @Published private(set) var questionAttention: PhoneQuestionAttention?
-    @Published var pushFocus: (target: PhonePushTarget, reject: Bool)?
+    @Published var decisionFocus: (target: PhonePushTarget, reject: Bool)?
     @Published var questionTopic: String?
     private var pendingQuestionLink: (computer: String?, expires: Date)?
-    @Published var detail = NativeJSON.null { didSet { detailCached = false; if detail != .null { detailFailed = nil }; subagentStops.observe(detail) } }
+    @Published var detail = NativeJSON.null {
+        didSet {
+            detailCached = false
+            if detail != .null { detailFailed = nil }
+            subagentStops.observe(detail)
+            if detail == .null { projectSourceCache = PhoneProjectActivity.SourceCache() }
+            else if PhoneProjectActivity.offered(snapshot), PhoneAgentChat.owner(detail["summary"]) != nil {
+                projectSourceCache.observe(detail["messages"], replacing: oldValue["messages"])
+            }
+        }
+    }
+    private var projectSourceCache = PhoneProjectActivity.SourceCache()
+    func projectSources() -> [String: PhoneProjectActivity.Sources] { projectSourceCache.sources(snapshot) }
     /** The conversation on screen is what this window read before the Mac went away. */
     @Published var detailCached = false
     /** The session whose content could not be read, with the Mac still in reach. */
@@ -59,7 +76,11 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @Published var sessionId: String? {
         didSet {
             if resumeAfterListing?.requiresRetainedLease == false { resumeAfterListing = nil }
-            if oldValue != sessionId { clearBodyReading() }
+            if oldValue != sessionId {
+                if agentProjectReturn?.target.session != sessionId { agentProjectReturn = nil }
+                clearBodyReading()
+                if let focus = decisionFocus, focus.target.session != sessionId { decisionFocus = nil }
+            }
         }
     }
     @Published var pending: [NativePendingWrite] = []
@@ -101,10 +122,21 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     var controlTail: Task<Void, Never>?
     /** The root place on screen; Code when the one chosen is not offered. */
     @Published var tab = PhoneTab.code {
-        didSet { if oldValue != tab { withdrawCachedSelection() } }
+        didSet {
+            if oldValue != tab {
+                if oldValue == .code { agentProjectReturn = nil; agentProjectSelection = nil }
+                if oldValue == .agents { agentDraftDestination = nil }
+                withdrawCachedSelection()
+            }
+        }
     }
     /** 我的 Agent's pushed pages, by Agent; 应用's, by page. */
     @Published var agentPath: [String] = []
+    @Published var agentDraftDestination: AgentDraftDestination?
+    var codeSideQuestionDrafts: [String: CodeSideQuestionForm] = [:]
+    @Published var agentProjectSelection: AgentProjectSelection?
+    @Published var agentProjectReturn: AgentProjectReturn?
+    @Published var agentProjectMarks: PhoneProjectMarks?
     /** Covers both verification and the subsequent private list read for this computer. */
     @Published var openingAgentsFor: UUID?
     @Published var teamListRead: NativeTransportEpoch?
@@ -1610,9 +1642,13 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         Task { await refresh() }
     }
     private func clearPrivateContent() {
+        agentDraftDestination = nil; codeSideQuestionDrafts.removeAll()
+        agentProjectSelection = nil
+        agentProjectReturn = nil
+        agentProjectMarks = nil
         if questionAttention != nil { questionAttention = nil }
         questionTopic = nil
-        pushFocus = nil
+        decisionFocus = nil
         resumeAfterListing = nil
         privateSnapshot.clear()
         clearWorkContent()
@@ -1626,6 +1662,13 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         // Agents' names, duties and schedules came with the window and go with it.
         snapshot = PhoneAgents.takeDown(snapshot, proposals: &proposals, results: &agentResults)
     }
+    var projectListConfirmed: Bool {
+        #if LATCH_SCREENS
+        if staged { return connected && privateSnapshot.confirmed }
+        #endif
+        return installedTransport.map { listPublication.hasDisplayed(on: $0) } == true
+    }
+
     @discardableResult private func adoptSnapshot(_ checkpoint: NativeListCheckpoint, captured: UUID? = nil, windowOpen: Bool) -> Bool {
         guard captured.map(privateSnapshot.accepts) ?? true else { return false }
         return listPublication.apply(checkpoint, on: installedTransport) { value in
@@ -1681,6 +1724,15 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
                 Task { await openNotifiedSession(computer: next.computer, session: session) }
             }
         }
+    }
+
+    func openDelegatedTask(_ task: PhoneDelegatedTask, sourceId: String? = nil) async {
+        guard tab == .agents, connected, storageAvailable, !hold.holding, sourceId == nil || sessionId == sourceId,
+              delegatedAttention(sourceId: sourceId).contains(task) else { return }
+        PhoneKeyboard.dismiss()
+        showWorkItems(false); reviewTarget = nil; tab = .code
+        decisionFocus = task.approval.map { ($0, false) }
+        await openSession(task.id, fromInbox: true)
     }
 
     /** Opens a notified session on the selected computer through its live, authorized list. */

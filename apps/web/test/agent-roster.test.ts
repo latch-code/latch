@@ -11,6 +11,7 @@ import {
   type TaskSummary,
 } from '@latch-code/protocol'
 import { AgentsSpaceList, currentAgent, faceState, RosterMark } from '../src/agents/AgentsSpaceList.tsx'
+import { delegatedAttention } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData } from '../src/agents/AgentsHome.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
@@ -210,6 +211,39 @@ describe('the space’s own 总览', () => {
     const work = agentsOverview(tasks)
     expect(work.attention.map(task => task.id)).toEqual(['wait', 'ask', 'fail'])
     expect(work.running.map(task => task.id)).toEqual(['run'])
+  })
+
+  it('returns each delegated decision once, only from visible active handoffs to a Code session that still needs attention', () => {
+    const source = topic('source', 'man', 1)
+    const other = topic('other', 'general', 3)
+    const code = topic('code', '', 2, { agent: undefined, status: 'waiting-approval' })
+    const handoff = {
+      id: 'first',
+      sourceSessionId: source.id,
+      targetSessionId: code.id,
+      status: 'started',
+      returnScope: 'summary',
+      updatedAt: at(2),
+    } as const
+    const data = {
+      tasks: [source, other, code],
+      device: { dataScope: 'all' } as AppSnapshot['device'],
+      handoffs: [handoff, { ...handoff, id: 'second', sourceSessionId: other.id, updatedAt: at(3) }],
+    }
+    const none = new Set<string>()
+    const selected = delegatedAttention(data, none)
+    expect([...selected.values()]).toEqual([{ owner: 'general', target: code }])
+    expect(agentsOverview(data.tasks, none, selected).attention.map(task => task.id)).toEqual(['code'])
+    expect([...delegatedAttention(data, none, source.id).values()]).toEqual([{ owner: 'man', target: code }])
+    expect(delegatedAttention(data, none, 'another-topic').size).toBe(0)
+    expect(delegatedAttention({ ...data, tasks: [code] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...data, tasks: [source, other] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...data, tasks: [source, { ...code, archived: true }] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...data, tasks: [source, { ...code, board: { group: 'done' } }] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...data, device: { ...data.device, dataScope: 'work' } }, none).size).toBe(0)
+    expect(delegatedAttention(data, new Set([code.id])).size).toBe(0)
+    for (const status of ['returned', 'closed', 'withdrawn'] as const)
+      expect(delegatedAttention({ ...data, handoffs: [{ ...handoff, status }] }, none).size).toBe(0)
   })
 
   it('keeps a stop that has not settled among those working, and a topic in one group only', () => {

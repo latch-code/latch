@@ -26,6 +26,8 @@ export interface ScheduledProviderDeps {
   fallback(event: { sessionId: string; providerId: string; candidate: number; reason: ModelFailureClass }): Promise<void>
   /** Monthly budgets and the usage ledger, the same ones the gateway goes through. */
   meter?: ModelMeter
+  /** Private one-off requests stay with the chosen service and never share upstream error messages. */
+  privateRequest?(sessionId: string): boolean
   now?: () => number
 }
 
@@ -81,15 +83,16 @@ export function scheduledProvider(raw: ModelProvider, deps: ScheduledProviderDep
     async *stream(request): AsyncIterable<ModelDelta> {
       const model = request.model ?? raw.model
       const { signal, run } = request
+      const sessionId = run?.sessionId ?? ''
+      const privateRequest = deps.privateRequest?.(sessionId) === true
       const turn = turnOf(run ? `${run.sessionId}\n${run.runId}` : undefined)
       let candidates = turn.candidates.get(model)
       if (!candidates) {
         const own: ProviderCandidate = { providerId: raw.id, model, fingerprint: deps.fingerprint(raw.id), provider: () => raw }
         // Without a run there is no session to put a switch on record for, so nothing is switched.
-        candidates = [own, ...(run ? deps.fallbacks(raw.id, model) : [])]
+        candidates = [own, ...(run && !privateRequest ? deps.fallbacks(raw.id, model) : [])]
         turn.candidates.set(model, candidates)
       }
-      const sessionId = run?.sessionId ?? ''
       const { meter } = deps
       const now = deps.now ?? (() => deps.scheduler.clock.now())
       const arrived = now()
@@ -132,6 +135,7 @@ export function scheduledProvider(raw: ModelProvider, deps: ScheduledProviderDep
           sessionId,
           candidates,
           ...(turn.moved.has(model) ? { start: turn.moved.get(model)! } : {}),
+          ...(privateRequest ? { retryServer: false } : {}),
           signal,
           attempt: async (index, attemptSignal, timer) => {
             const candidate = candidates[index]!
@@ -172,7 +176,11 @@ export function scheduledProvider(raw: ModelProvider, deps: ScheduledProviderDep
                 class: sorted,
                 reply: error,
                 // Shown again while the breaker keeps requests from the service: what it said, as the run would have.
-                ...(error instanceof Error && error.message ? { reason: error.message.slice(0, 300) } : {}),
+                ...(privateRequest
+                  ? { reason: '模型服务返回了错误。' }
+                  : error instanceof Error && error.message
+                    ? { reason: error.message.slice(0, 300) }
+                    : {}),
               }
               return { ok: false, ...failure }
             }

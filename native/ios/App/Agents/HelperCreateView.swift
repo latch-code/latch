@@ -22,7 +22,8 @@ struct HelperCreateSheet: View {
     private var canCreate: Bool {
         active && completedId == nil && model.canRun && model.agentAccess == .ready && !model.busy && !saving
             && model.pending.allSatisfy { $0.requestId == write?.requestId }
-            && (write != nil || (try? PhoneHelperCreate.create(catalog, draft: draft, requestId: "helper-draft-validation")) != nil)
+            && (write != nil || (model.canChooseBuiltinDefault(draft)
+                && (try? PhoneHelperCreate.create(catalog, draft: draft, requestId: "helper-draft-validation")) != nil))
     }
     var body: some View {
         NavigationStack {
@@ -205,6 +206,7 @@ struct HelperAvatarPicker: View {
 struct HelperDefaultFields: View {
     @Binding var draft: PhoneHelperDraft
     let catalog: NativeJSON
+    var permissionsTitle = "做事前"
     private var harness: NativeJSON { PhoneStart.harness(catalog, draft.harnessId) }
     private var options: [NativeJSON] {
         var offered = harness["catalogue"]["options"].array
@@ -267,22 +269,7 @@ struct HelperDefaultFields: View {
                     }
                 }
             }
-            row("做事前") {
-                // Latch 内置's levels are a session's: an Agent on it starts at 先问你.
-                let modes = harness["level"].string == "L3" ? harness["permission"]["modes"].array.compactMap(\.string) : []
-                if modes.isEmpty { Text(harness["permission"]["approvals"].string == "none" ? "不先问你" : "先问你").foregroundStyle(harness["permission"]["approvals"].string == "none" ? PhoneTheme.amber : PhoneTheme.ink) }
-                else {
-                    Menu {
-                        Button { draft.engineOptions["~mode"] = nil } label: { checked("默认", on: draft.engineOptions["~mode"] == nil) }
-                        ForEach(modes, id: \.self) { mode in
-                            Button { draft.engineOptions["~mode"] = mode } label: { checked(modeName(mode), on: draft.engineOptions["~mode"] == mode) }
-                        }
-                    } label: {
-                        value(draft.engineOptions["~mode"].map(modeName) ?? harness["permission"]["startMode"].string.map(modeName) ?? "默认",
-                            warning: harness["permission"]["modeTiers"][draft.engineOptions["~mode"] ?? ""]["tier"].string == "never")
-                    }
-                }
-            }
+            HelperPermissionPicker(title: permissionsTitle, harness: harness, options: $draft.engineOptions)
             row("工作位置") {
                 Menu {
                     ForEach(PhoneHelperCreate.projects(catalog, harnessId: draft.harnessId)) { place in
@@ -293,10 +280,6 @@ struct HelperDefaultFields: View {
                 } label: { value(draft.defaultProjectId.map { id in PhoneHelperCreate.projects(catalog, harnessId: draft.harnessId).first { $0.id == id }?.name ?? "项目不可用" } ?? "家") }
             }
         }
-    }
-    private func modeName(_ mode: String) -> String {
-        let tier = harness["permission"]["modeTiers"][mode]
-        return tier["name"].string ?? tier["tier"].string.flatMap { PhoneConversation.tierTitles[$0] } ?? mode
     }
     private func setEffort(_ effort: String?) {
         guard var selected = draft.model?.object else { return }
@@ -319,6 +302,53 @@ struct HelperDefaultFields: View {
         }
         .foregroundStyle(warning ? PhoneTheme.amber : PhoneTheme.ink)
         .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
+    }
+}
+
+struct HelperPermissionPicker: View {
+    @EnvironmentObject private var model: PhoneModel
+    let title: String
+    let harness: NativeJSON
+    @Binding var options: [String: String]
+    private var harnessId: String { harness["id"].string ?? "" }
+    private var picked: String? { PhoneHelperCreate.selectedPermission(options, harnessId: harnessId) }
+    private var current: String? { picked ?? harness["permission"]["startMode"].string }
+    private var modes: [String] { PhoneHelperCreate.permissionModes(harness) }
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title).foregroundStyle(PhoneTheme.muted)
+            Spacer(minLength: 8)
+            if modes.isEmpty {
+                let unasked = harness["permission"]["approvals"].string == "none"
+                Text(unasked ? "不先问你" : "先问你").foregroundStyle(unasked ? PhoneTheme.amber : PhoneTheme.ink)
+            } else {
+                Menu {
+                    Button { select(nil) } label: { choice("默认", current: picked == nil) }
+                    ForEach(modes, id: \.self) { mode in
+                        Button { select(mode) } label: {
+                            choice(name(mode), current: picked == mode, detail: tier(mode)["line"].string)
+                        }.disabled(harnessId == "standard" && !model.canChooseBuiltinMode(mode))
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(PhoneConversation.visible(current.map(name) ?? "默认")).lineLimit(2)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
+                    }.foregroundStyle(current.map { tier($0)["tier"].string == "never" } == true ? PhoneTheme.amber : PhoneTheme.ink)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
+                }.accessibilityLabel("\(title) · \(current.map(name) ?? "默认")")
+            }
+        }.font(PhoneTheme.row)
+    }
+    private func tier(_ mode: String) -> NativeJSON { harness["permission"]["modeTiers"][mode] }
+    private func name(_ mode: String) -> String {
+        tier(mode)["name"].string ?? tier(mode)["tier"].string.flatMap { PhoneConversation.tierTitles[$0] } ?? mode
+    }
+    private func select(_ mode: String?) { PhoneHelperCreate.selectPermission(mode, harnessId: harnessId, options: &options) }
+    private func choice(_ name: String, current: Bool, detail: String? = nil) -> some View {
+        Label {
+            Text(PhoneConversation.visible(name))
+            if let detail { Text(PhoneConversation.visible(detail)) }
+        } icon: { if current { Image(systemName: "checkmark") } }
     }
 }
 

@@ -206,7 +206,9 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
           }
           aria-hidden={(phone && !pushed) || undefined}
           inert={(phone && !pushed) || undefined}>
-          {chat && (!phone || pushed) && <AgentChat key={id} shell={shell} owner={id} onBack={back} />}
+          {chat && (!phone || pushed) && (
+            <AgentChat key={JSON.stringify([shell.firstChatDraftScope, id])} shell={shell} owner={id} onBack={back} />
+          )}
           {/* A phone's root page is the roster; the 总览 is a wide window's. */}
           {home && !phone && <AgentsHome shell={shell} />}
           {topics && <AgentTopics shell={shell} onBack={back} />}

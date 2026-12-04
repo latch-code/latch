@@ -139,7 +139,8 @@ export interface CustomAgentConfig {
   /** On engines that run on the Host's model services. Absent: the Host's default model. */
   model?: ModelRef
   /**
-   * External engines' own defaults (their model, 思考 and 权限), as `configId` to value. Saved here and offered to the
+   * An explicit foreground permission mode for Standard, or an external engine’s own model, thinking and permission defaults.
+   * Keys are config IDs. Saved here and offered to the
    * Host, which applies them through the Harness's start configuration and verifies them before its first prompt.
    */
   engineOptions?: Record<string, string>
@@ -170,6 +171,8 @@ export interface AgentConsultationSettings {
   useOwnPermissionsForConsultations?: boolean
   /** Outgoing grant on a person's own turn: allows starting isolated Code worktree sessions via Handoffs. */
   canDispatchCode?: boolean
+  /** Allows this Agent's sessions to call Latch's controlled `web_search` and read-only `web_fetch` tools. */
+  canSearchWeb?: boolean
 }
 
 export function consultationScope(agent: AgentConsultationSettings): 'off' | 'builtin' | 'legacy-dsh' | 'local' {
@@ -236,22 +239,39 @@ export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools'
   }
 
 /**
- * 通用: the built-in agent. What you add applies to every session that picks no other agent; it has no engine of its
- * own, since those sessions choose one.
+ * 通用: the built-in agent. What you add applies to every session that picks no other agent; its own explicit chat
+ * defaults to `standard` unless you choose another ready Harness here.
  */
 export interface GeneralAgent extends AgentConsultationSettings {
   id: typeof GENERAL_AGENT_ID
-  /** The Host's fixed home for new Standard Agent topics; existing topics keep their original directory. */
+  /** The Host's fixed home for new 通用 topics; existing topics keep their original directory. */
   home?: string
+  /** Optional Harness for 通用's own chat; absent means `standard`. */
+  harnessId?: string
+  /** Optional Host model when 通用's chat runs on a Harness that uses Latch's model services. */
+  model?: ModelRef
+  /** Optional default options (model, thinking, permission mode) for 通用's own chat. */
+  engineOptions?: Record<string, string>
   instructions: string
   /** Absent until you choose: such sessions load every enabled skill. An array, empty included, is exactly those. */
   skills?: string[]
   revision: number
   updatedAt?: string
 }
+export interface GeneralAgentSummary extends AgentConsultationSettings {
+  id: typeof GENERAL_AGENT_ID
+  harnessId: string
+  model?: ModelRef
+  engineOptions?: Record<string, string>
+  available: boolean
+  unavailableReason?: string
+}
 export interface GeneralAgentPatch extends AgentConsultationSettings {
   requestId: string
   baseRevision: number
+  harnessId?: string | null
+  model?: ModelRef | null
+  engineOptions?: Record<string, string> | null
   instructions?: string
   skills?: string[] | null
 }

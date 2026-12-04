@@ -24,7 +24,15 @@ import { api, ApiError, errorMessage, fromInput, inlineError, isUncertain, readP
 import { choiceKind, DecisionRequests, retryApprovalOption, settledOutcome, type UncertainChoice } from '../core/approvalDecision.ts'
 import { cancelAnswer, CancelRequests } from '../core/cancelRequest.ts'
 import { checkReasonText, configBody, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
-import { browserDraftStorage, forgetStoredDrafts, listedSessions, SessionDrafts, PLUGIN_CREATION_DRAFT } from '../core/sessionDrafts.ts'
+import {
+  browserDraftStorage,
+  forgetStoredDrafts,
+  holdsExcerpt,
+  listedSessions,
+  removeAgentAnswers,
+  SessionDrafts,
+  PLUGIN_CREATION_DRAFT,
+} from '../core/sessionDrafts.ts'
 import { forgetPrivateAgentCreation } from '../core/agentCreation.ts'
 import { joinDraft, takeHandedDraft } from '../core/draftHandoff.ts'
 import type { SessionConfigFeedback } from '../composer/modelReasoning.ts'
@@ -222,7 +230,7 @@ type TrackedApprovalStatus = ApprovalStatus & { sessionId: string }
 export interface SessionSelectionIntent {
   consumeDraft?: { inputId: string | null; text: string }
   draft?: string
-  appendDraft?: string
+  appendDraft?: string | ((previous: string) => string)
 }
 
 export interface AttentionToast {
@@ -576,7 +584,12 @@ export function useSessionController({
       submission.setDraft('')
     } else if (!privateVisible) {
       sessionDrafts.current.clearPrivate()
-      if (privateDraftId.current !== null && privateDraftId.current === inputId) submission.setDraft('')
+      const privateSessionDraft = privateDraftId.current !== null && privateDraftId.current === inputId
+      submission.setDraft(previous => {
+        if (privateSessionDraft) return ''
+        const plain = removeAgentAnswers(previous)
+        return holdsExcerpt(plain) ? '' : plain
+      })
     }
   }, [snapshot.device.id, privateVisible, creatorAllowed, access.scopes.has('view'), access.scopes.has('run')])
   useLayoutEffect(() => {
@@ -777,8 +790,11 @@ export function useSessionController({
       setFileMentions([])
     }
   }
-  const sendSplitDraft = async (acceptance?: string): Promise<boolean> => {
-    if (inputId === null) return false
+  const sendSplitDraft = async (
+    acceptance?: string,
+    autoTeam?: { autoTeam: true; autoTeamAgents?: string[]; autoTeamEdits?: true },
+  ): Promise<boolean> => {
+    if (inputId === null || (autoTeam && (active || attachmentDraft.items.length || mentionChoice.refs.length))) return false
     if (active && ((!attachmentFollowUp && attachmentDraft.items.length > 0) || heldFileRefs)) {
       submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn)
       return false
@@ -789,6 +805,7 @@ export function useSessionController({
     clearUnverified(inputId)
     const followUp = active ? (canQueue ? 'queue' : undefined) : undefined
     const ok = await submission.submit(undefined, undefined, followUp, ids, mentionChoice.refs, false, {
+      ...autoTeam,
       ...(acceptance ? { acceptance } : {}),
     })
     if (ok) {
@@ -1028,6 +1045,8 @@ export function useSessionController({
     if (id !== selectedId && selectedId !== null && requestLeave(selectedId, () => choose(id, afterSelect, intent))) return
     const targetDraftKey = id ?? (intent ? NEW_SESSION_DRAFT : newDraftKey)
     const outgoing = intent?.consumeDraft ? '' : submission.draft
+    const addition = intent?.appendDraft
+    const append = (previous: string) => (typeof addition === 'function' ? addition(previous) : joinDraft(previous, addition))
     const handed = id === null ? undefined : takeHandedDraft(id)
     if (handed && id === inputId) submission.setDraft(previous => joinDraft(previous, handed))
     if (id !== inputId || id === null) {
@@ -1058,7 +1077,7 @@ export function useSessionController({
       const restored =
         intent?.draft
         ?? (targetDraftKey === PLUGIN_CREATION_DRAFT ? pendingCreator()?.prompt : undefined)
-        ?? joinDraft(joinDraft(sessionDrafts.current.read(targetDraftKey, privateVisible), handed), intent?.appendDraft)
+        ?? append(joinDraft(sessionDrafts.current.read(targetDraftKey, privateVisible), handed))
       restoringDraft.current = restored
       submission.setDraft(restored)
       draftSessionId.current = targetDraftKey
@@ -1067,7 +1086,7 @@ export function useSessionController({
       restoringDraft.current = restored
       submission.setDraft(restored)
     } else if (intent?.appendDraft) {
-      submission.setDraft(previous => joinDraft(previous, intent.appendDraft))
+      submission.setDraft(append)
     }
     if (intent && id === null) {
       setCreator(false)
@@ -1180,9 +1199,10 @@ export function useSessionController({
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()
-  const openApproval = useStableCallback((sessionId: string, approvalId: string) => {
+  const openApproval = useStableCallback((sessionId: string, approvalId: string, afterSelect?: () => void) => {
     const target = snapshot.approvals.find(approval => approval.id === approvalId && approval.sessionId === sessionId)
     choose(sessionId, () => {
+      afterSelect?.()
       if (!target) return
       approvalCursor.current = target.id
       setApprovalTarget({ sessionId, approvalId })

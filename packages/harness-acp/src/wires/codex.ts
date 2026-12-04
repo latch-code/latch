@@ -525,6 +525,65 @@ interface McpCall {
   ended: boolean
 }
 
+/**
+ * Codex's `WebSearchItem` (`{ query, action, results }`): at `item/started` `query` is often empty and `action` null; at
+ * `item/completed` `action` names the search queries, opened URL or in-page find, and standalone web search may carry
+ * structured `results`.
+ */
+export function webSearchView(
+  item: Record<string, unknown>,
+  done: boolean,
+): {
+  title: string
+  rawInput?: Record<string, unknown>
+  output?: string
+} {
+  const action = isRecord(item.action) ? item.action : undefined
+  const actionType = typeof action?.type === 'string' ? action.type : undefined
+  const queries = Array.isArray(action?.queries)
+    ? action.queries.filter((value): value is string => typeof value === 'string' && value.trim() !== '').slice(0, 8)
+    : []
+  const query =
+    (typeof item.query === 'string' && item.query.trim()) || (typeof action?.query === 'string' && action.query.trim()) || queries[0] || ''
+  const url = typeof action?.url === 'string' && action.url.trim() ? action.url.trim() : ''
+  const pattern = typeof action?.pattern === 'string' && action.pattern.trim() ? action.pattern.trim() : ''
+  const title =
+    actionType === 'open_page' && url
+      ? `open ${url}`
+      : actionType === 'find_in_page' && (pattern || url)
+        ? `find ${[pattern, url].filter(Boolean).join(' in ')}`
+        : query
+          ? `search ${query}`
+          : 'search'
+  const rawInput: Record<string, unknown> = {}
+  if (query) rawInput.query = query
+  if (queries.length > 1) rawInput.queries = queries
+  if (url) rawInput.url = url
+  if (pattern) rawInput.pattern = pattern
+  let output: string | undefined
+  if (Array.isArray(item.results) && item.results.length > 0) {
+    const lines = item.results.slice(0, 12).map((entry, index) => {
+      if (isRecord(entry)) {
+        const heading = [entry.title, entry.url].filter(part => typeof part === 'string' && part.trim()).join(' — ')
+        const snippet = typeof entry.snippet === 'string' && entry.snippet.trim() ? `\n  ${clip(entry.snippet.trim(), 240)}` : ''
+        if (heading) return `${index + 1}. ${heading}${snippet}`
+      }
+      return `${index + 1}. ${clip(JSON.stringify(entry), 300)}`
+    })
+    output = lines.join('\n')
+  } else if (done) {
+    if (actionType === 'open_page' && url) output = `已打开网页：${url}`
+    else if (actionType === 'find_in_page' && (pattern || url)) output = `已在页面查找：${[pattern, url].filter(Boolean).join(' · ')}`
+    else if (queries.length > 0) output = `已完成搜索：${queries.join('；')}`
+    else if (query) output = `已完成搜索：${query}`
+  }
+  return {
+    title,
+    ...(Object.keys(rawInput).length ? { rawInput } : {}),
+    ...(output ? { output } : {}),
+  }
+}
+
 export class CodexWire implements AgentWire {
   readonly exited: Promise<ExitInfo>
   readonly idleCommands = new Set([COMPACT.name])
@@ -2079,32 +2138,57 @@ export class CodexWire implements AgentWire {
           ...this.refusal(call, item.status),
         })
       }
-      case 'mcpToolCall':
-      case 'webSearch': {
-        const title =
-          item.type === 'webSearch'
-            ? `search ${typeof item.query === 'string' ? item.query : ''}`.trim()
-            : `${typeof item.server === 'string' ? item.server : 'mcp'}.${typeof item.tool === 'string' ? item.tool : 'tool'}`
+      case 'mcpToolCall': {
+        const title = `${typeof item.server === 'string' ? item.server : 'mcp'}.${typeof item.tool === 'string' ? item.tool : 'tool'}`
         // Codex starts an MCP call before it asks about it: pending until it is seen to have run.
-        const input = item.type === 'mcpToolCall' ? nativeSimulatorInputName(item.server, item.tool) : undefined
+        const input = nativeSimulatorInputName(item.server, item.tool)
         if (!done)
           return emit({
             sessionUpdate: 'tool_call',
             toolCallId: id,
             title: clip(title, 500),
             ...(input ? { name: input } : {}),
-            kind: item.type === 'webSearch' ? 'fetch' : 'other',
+            kind: 'other',
             status: 'pending',
             ...(item.arguments !== undefined ? { rawInput: item.arguments } : {}),
           })
-        const ran = item.type === 'webSearch' || item.result != null || (item.error != null && item.status !== 'declined')
+        const ran = item.result != null || (item.error != null && item.status !== 'declined')
         if (ran && item.status !== 'declined') emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
-        const asked = item.type === 'mcpToolCall' && mcp?.answered
+        const asked = mcp?.answered
+        const mcpText =
+          typeof item.error === 'string'
+            ? item.error
+            : isRecord(item.error) && typeof item.error.message === 'string'
+              ? item.error.message
+              : undefined
         return emit({
           sessionUpdate: 'tool_call_update',
           toolCallId: id,
           status: item.error ? 'failed' : (itemStatus(item.status) ?? 'completed'),
+          ...(mcpText ? { content: [{ type: 'content', content: { type: 'text', text: clip(mcpText, TOOL_TEXT_LIMIT) } }] } : {}),
           ...(asked ? {} : this.refusal(id, item.status)),
+        })
+      }
+      case 'webSearch': {
+        const view = webSearchView(item, done)
+        if (!done)
+          return emit({
+            sessionUpdate: 'tool_call',
+            toolCallId: id,
+            title: clip(view.title, 500),
+            kind: 'fetch',
+            status: 'pending',
+            ...(view.rawInput ? { rawInput: view.rawInput } : {}),
+          })
+        if (item.status !== 'declined') emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
+        return emit({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: id,
+          title: clip(view.title, 500),
+          status: item.error ? 'failed' : (itemStatus(item.status) ?? 'completed'),
+          ...(view.rawInput ? { rawInput: view.rawInput } : {}),
+          ...(view.output ? { content: [{ type: 'content', content: { type: 'text', text: clip(view.output, TOOL_TEXT_LIMIT) } }] } : {}),
+          ...this.refusal(id, item.status),
         })
       }
       case 'imageGeneration':

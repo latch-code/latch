@@ -46,6 +46,8 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     approvalId: 'approval-1',
   },
   'browser.provider.registered': {},
+  'browser.origin.changed': { sessionId, originHash: hex, allowed: true, via: 'panel' },
+  'web.search.configured': { preset: 'tavily', enabled: true, keyChanged: true, cleared: false },
   'simulator.action': { action: 'open-url', udid: '3767D0E9-F4D5-49E4-8023-F85C6FB82B13', scheme: 'https', originHash: hex },
   'simulator.call': {
     sessionId,
@@ -340,6 +342,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   },
   'agent.consultation.guard-verified': { harnessId: 'dsh', sessionId, runId: 'run-1', version: 1, executionId: hex },
   'agent.mentioned': { sourceAgentId: 'general', targetAgentId: 'agt_1', initiator: 'person', textHash: hex },
+  'agent.side-question.asked': { requestHash: hex },
   'agent.chat.retired': { customAgentId: 'general', sessionId: 'task-1', reason: 'home-moved' },
   'agent.chat.restored': { customAgentId: 'general', sessionId: 'task-1', reason: 'start-refused' },
   'agent.exported': { customAgentId: 'agt_1', memories: 3, schedules: 1 },
@@ -348,6 +351,8 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'automation.changed': { operation: 'create', before: hex, after: hex },
   'automation.ran': { trigger: 'schedule', attempt: hex },
   'task.conversation-reference.created': { source: sessionId, target: 'target' },
+  'agent.chat.history-searched': { sessionId },
+  'agent.chat.project-sessions-read': { sessionId, projectId: 'default' },
   'task.conversation-reference.read': { source: sessionId, target: 'target' },
   'handoff.created': {
     handoffId: 'hof_1',

@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ChangeEvent, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
+import type { AppSnapshot, ChangeEvent, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
 import type { Bridge, ModelProvider, ToolDefinition } from '@latch-code/sdk'
 import { createRuntime } from '@latch-code/core'
 import type { TestDevice } from '@latch-code/testkit'
 import { createOfflineTicket } from '../src/auth.ts'
+import { HarnessHub } from '../src/hub.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -348,6 +349,97 @@ describe('streamed task state', () => {
     // A plain detail request carries no time, so two devices reading the same state get the same body.
     expect((await device.json<TaskDetail>(`tasks/${sessionId}`)).sync).not.toHaveProperty('hostTime')
     finish.resolve()
+  })
+
+  it('only gives a full session list a reading watermark from before the asynchronous read', async () => {
+    const dataDir = await directory()
+    let time = Date.parse('2026-10-24T06:00:00.000Z')
+    const { device } = await testHost({ dataDir, clock: () => time })
+    const original = HarnessHub.prototype.listTasksProven
+    const list = vi.spyOn(HarnessHub.prototype, 'listTasksProven').mockImplementation(async function (this: HarnessHub, scope) {
+      const result = await original.call(this, scope)
+      time += 1_000
+      return result
+    })
+    try {
+      const snapshot = await device.json<AppSnapshot>('snapshot')
+      expect(snapshot.tasksComplete).toBe(true)
+      expect(snapshot.tasksAsOf).toBeDefined()
+      expect(Date.parse(snapshot.hostTime!) - Date.parse(snapshot.tasksAsOf!)).toBeGreaterThanOrEqual(1_000)
+      list.mockImplementation(async function (this: HarnessHub, scope) {
+        return { ...(await original.call(this, scope)), complete: false }
+      })
+      const partial = await device.json<AppSnapshot>('snapshot')
+      expect(partial.hostTime).toBeDefined()
+      expect(partial).not.toHaveProperty('tasksComplete')
+      expect(partial).not.toHaveProperty('tasksAsOf')
+    } finally {
+      list.mockRestore()
+    }
+  })
+
+  it.each([
+    { change: 'revocation', request: { method: 'DELETE' }, status: 401, error: 'device-revoked' },
+    {
+      change: 'a narrower data scope',
+      request: { method: 'PATCH', body: { dataScope: 'files' } },
+      status: 403,
+      error: 'device-scope-changed',
+    },
+    {
+      change: 'loss of the run scope',
+      request: { method: 'PATCH', body: { scopes: ['view'] } },
+      status: 403,
+      error: 'device-scope-changed',
+    },
+  ])('refuses a snapshot after $change during notification reconciliation', async ({ request, status, error }) => {
+    const { t, device: owner } = await testHost({ dataDir: await directory() })
+    const reader = await t.enroll({ listener: 'unix', scopes: ['view', 'run'], dataScope: 'all' })
+    const entered = deferred()
+    const release = deferred()
+    const waiting = {
+      id: 'notification-fixture',
+      harnessId: 'standard',
+      title: 'Private fixture title',
+      status: 'waiting-approval',
+      updatedAt: '2026-10-24T06:00:00.000Z',
+      agentPrivate: true,
+    } as const
+    const originalList = HarnessHub.prototype.listTasksProven
+    const list = vi.spyOn(HarnessHub.prototype, 'listTasksProven').mockImplementationOnce(async function (this: HarnessHub, scope) {
+      const result = await originalList.call(this, scope)
+      return { ...result, tasks: [...result.tasks, waiting] }
+    })
+    const originalDetail = HarnessHub.prototype.detail
+    const detail = vi.spyOn(HarnessHub.prototype, 'detail').mockImplementation(async function (this: HarnessHub, id) {
+      if (id !== waiting.id) return originalDetail.call(this, id)
+      // The apparent pending approval isn't in approvals(), so notification reconciliation consults its detail.
+      entered.resolve()
+      await release.promise
+      return { summary: waiting, messages: [], approvals: [], cursor: 1, liveText: '' }
+    })
+    const pending = reader.request('snapshot')
+    try {
+      await Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw new Error('Snapshot finished before notification reconciliation')
+        }),
+      ])
+      await owner.json(`devices/${reader.id}`, request)
+      release.resolve()
+      const response = await pending
+      expect(response.status).toBe(status)
+      const body: unknown = await response.json()
+      expect(body).toMatchObject({ error })
+      expect(body).not.toHaveProperty('tasks')
+      expect(body).not.toHaveProperty('tasksAsOf')
+    } finally {
+      release.resolve()
+      await pending.catch(() => undefined)
+      detail.mockRestore()
+      list.mockRestore()
+    }
   })
 
   it('reports queued, approval, executing and cancelling phases without claiming a cancelled tool has finished early', async () => {

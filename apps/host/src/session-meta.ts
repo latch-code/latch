@@ -7,6 +7,7 @@ import {
   BOARD_TAG_CHARS,
   CARD_NOTE_CHARS,
   BOARD_TAG_LIMIT,
+  projectSessionEligible,
   type BoardPriority,
   type GitPrBinding,
   type TaskSummary,
@@ -501,6 +502,19 @@ export class SessionMetaStore implements SessionReceipts {
 
   get(sessionId: string): StoredMeta | undefined {
     return this.meta.get(sessionId)
+  }
+
+  /** A disabled or unavailable Harness may own a known project session it could not list. */
+  hasUnlistedCodeSession(projectId: string, listed: ReadonlySet<string>, isPrivate: (id: string) => boolean): boolean {
+    for (const [id, meta] of this.meta) {
+      if (
+        !listed.has(id)
+        && projectSessionEligible({ ...meta, pluginCreation: meta.pluginCreation ? true : undefined }, projectId)
+        && !isPrivate(id)
+      )
+        return true
+    }
+    return false
   }
 
   /** The session a plugin page started with this request ID. */

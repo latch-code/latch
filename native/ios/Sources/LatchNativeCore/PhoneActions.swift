@@ -348,10 +348,22 @@ public enum PhoneSessionConfig {
         var seen = Set<String>()
         return option["options"].array.prefix(64).filter { item in item["value"].string.map { seen.insert($0).inserted } ?? false }
     }
+    /** Standard's selected level answers these approvals for the person. */
+    public static func allowsBuiltinMode(_ mode: String, standard: Bool, elevated: Bool) -> Bool {
+        switch mode {
+        case "plan", "ask": true
+        case "rule": standard
+        case "model", "never": standard && elevated
+        default: false
+        }
+    }
     public static func controls(_ detail: NativeJSON, harness: NativeJSON) -> [PhoneConfigControl] {
         let config = detail["config"].array, summary = detail["summary"]
+        let level = summary["level"].string ?? harness["level"].string
+        let personalBuiltin = (summary["harnessId"].string ?? harness["id"].string) == "standard"
+            && PhoneAgentChat.owner(summary) != nil
         var result: [PhoneConfigControl] = []
-        if summary["mode"].string != "chat", (summary["level"].string ?? harness["level"].string) == "L3",
+        if summary["mode"].string != "chat", level == "L3" || personalBuiltin,
            let option = config.first(where: { $0["category"].string == "mode" }), let control = permission(option, tiers: detail["permission"]["modeTiers"]) {
             result.append(control)
         }

@@ -1,6 +1,30 @@
 import LatchNativeCore
 import SwiftUI
 
+struct DelegatedTaskRow: View {
+    @EnvironmentObject private var model: PhoneModel
+    let task: PhoneDelegatedTask
+    var sourceId: String? = nil
+
+    var body: some View {
+        Button {
+            Task { await model.openDelegatedTask(task, sourceId: sourceId) }
+        } label: {
+            PhoneNavigationLabel {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(PhoneConversation.visible(task.title)).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                    Text(PhoneConversation.visible(task.ownerName) + "派出的代码任务").font(.caption).foregroundStyle(PhoneTheme.muted)
+                    Text(task.action).font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.amber)
+                }.padding(.vertical, 4)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.connected)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("handoff.attention." + task.id)
+    }
+}
+
 /** 交回的结果 in the source's timeline: drawn from the record, not a message. */
 struct ReturnedResultCard: View {
     @EnvironmentObject private var model: PhoneModel

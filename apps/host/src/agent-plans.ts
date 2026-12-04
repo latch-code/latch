@@ -6,21 +6,47 @@ import type {
   AutomationConfig,
   CustomAgent,
   CustomAgentSummary,
+  GeneralAgentSummary,
   HarnessInfo,
   ModelRef,
   PluginInfo,
   SkillInfo,
   TaskSummary,
 } from '@latch-code/protocol'
-import { canPropose, GENERAL_AGENT_ID } from '@latch-code/protocol'
+import { BUILTIN_DEFAULT_MODE, canPropose, GENERAL_AGENT_ID } from '@latch-code/protocol'
+import { MODE_CONFIG_ID } from '@latch-code/core'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import { agentContext, assertAgentWorksHere, generalFacts, type AgentSessionSelection, type CustomAgents } from './custom-agents.ts'
+import {
+  agentContext,
+  assertAgentWorksHere,
+  generalFacts,
+  standardAgentMode,
+  type AgentSessionSelection,
+  type CustomAgents,
+} from './custom-agents.ts'
 import type { AutomationPlan } from './automations.ts'
 
 const WORK_COMPUTER = '这个助手在另一台电脑上工作。请打开它的工作电脑继续。'
 const STANDARD = 'standard'
 const STANDARD_PLUGIN = 'standard-harness'
+
+function engineChoices(
+  harness: HarnessInfo | undefined,
+  engineOptions: Record<string, string> | undefined,
+  mode: 'agent' | 'chat',
+  automation = false,
+): Array<{ configId: string; value: string }> {
+  if (!engineOptions) return []
+  if (harness?.capabilities.models.owner === 'latch') {
+    if (mode === 'chat') return []
+    const picked = standardAgentMode(harness.id, engineOptions)
+    // A chat default cannot grant an automation wider permissions, including when the person presses Run now.
+    if (automation && picked !== 'plan') return []
+    return picked && picked !== BUILTIN_DEFAULT_MODE ? [{ configId: MODE_CONFIG_ID, value: picked }] : []
+  }
+  return Object.entries(engineOptions).map(([configId, value]) => ({ configId, value }))
+}
 
 interface Options {
   agents: Pick<CustomAgents, 'get' | 'general' | 'memories' | 'definitionHash'>
@@ -100,6 +126,57 @@ export class AgentPlans {
     return { sent: agent.generalFactsOff ? 0 : facts.length, total }
   }
 
+  /** Summary of 通用's own chat settings and whether a topic can start on it now. */
+  generalSummary(): GeneralAgentSummary {
+    const general = this.options.agents.general()
+    const harnessId = general.harnessId ?? STANDARD
+    const unavailableReason = this.unavailable({
+      id: GENERAL_AGENT_ID,
+      name: '通用',
+      description: '',
+      harnessId,
+      mode: 'agent',
+      ...(general.model ? { model: general.model } : {}),
+      ...(general.engineOptions ? { engineOptions: general.engineOptions } : {}),
+      instructions: general.instructions,
+      skills: this.generalSkills(general.skills) ?? [],
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' },
+      revision: general.revision,
+      createdAt: '',
+      updatedAt: general.updatedAt ?? '',
+    })
+    return {
+      id: GENERAL_AGENT_ID,
+      harnessId,
+      ...(general.model ? { model: general.model } : {}),
+      ...(general.engineOptions ? { engineOptions: general.engineOptions } : {}),
+      ...(general.canConsultAgents ? { canConsultAgents: true } : {}),
+      ...(general.canConsultDeepSeek ? { canConsultDeepSeek: true } : {}),
+      ...(general.canConsultLocalAgents ? { canConsultLocalAgents: true } : {}),
+      ...(general.useOwnPermissionsForConsultations ? { useOwnPermissionsForConsultations: true } : {}),
+      ...(general.canDispatchCode ? { canDispatchCode: true } : {}),
+      ...(general.canSearchWeb ? { canSearchWeb: true } : {}),
+      available: unavailableReason === undefined,
+      ...(unavailableReason ? { unavailableReason } : {}),
+    }
+  }
+
+  /** Selection for a new explicit topic of 通用 in its fixed home. */
+  generalSelection(chosen: { harnessId?: string; model?: ModelRef }): AgentSessionSelection {
+    const general = this.options.agents.general()
+    const harnessId = general.harnessId ?? STANDARD
+    const harness = this.options.harness(harnessId)
+    const model = chosen.model ?? general.model
+    const config = engineChoices(harness, general.engineOptions, 'agent')
+    return {
+      harnessId,
+      mode: 'agent',
+      workspaceId: 'default',
+      ...(model ? { model } : {}),
+      ...(config.length ? { config } : {}),
+    }
+  }
+
   /** The request's choices on top of the agent's defaults: changing them affects only this session. */
   selection(
     agent: CustomAgent,
@@ -110,13 +187,11 @@ export class AgentPlans {
     const own = harnessId === agent.harnessId
     const model = chosen.model ?? (own ? agent.model : undefined)
     const workspaceId = chosen.workspaceId ?? agent.defaultProjectId
-    const config =
-      own && this.options.harness(harnessId)?.capabilities.models.owner !== 'latch'
-        ? Object.entries(agent.engineOptions ?? {}).map(([configId, value]) => ({ configId, value }))
-        : []
+    const mode = chosen.mode ?? (own ? agent.mode : 'agent')
+    const config = own ? engineChoices(this.options.harness(harnessId), agent.engineOptions, mode) : []
     return {
       harnessId,
-      mode: chosen.mode ?? (own ? agent.mode : 'agent'),
+      mode,
       ...(model ? { model } : {}),
       ...(workspaceId ? { workspaceId } : {}),
       ...(config.length ? { config } : {}),
@@ -178,8 +253,9 @@ export class AgentPlans {
     trigger: 'schedule' | 'manual' = 'schedule',
   ): AutomationPlan {
     const agent = config.customAgentId ? this.options.agents.get(config.customAgentId) : undefined
+    const general = agent ? undefined : this.options.agents.general()
     const workspaceId = config.projectId
-    const harnessId = agent?.harnessId ?? STANDARD
+    const harnessId = agent?.harnessId ?? general?.harnessId ?? STANDARD
     const harness = this.options.harness(harnessId)
     if (!harness || harness.status !== 'ready')
       throw new AppError(409, 'agent-unavailable', '这个 Harness 暂时不可用，请检查电脑上的配置。')
@@ -189,10 +265,12 @@ export class AgentPlans {
     // The run's own choice, the Agent's, the project's 默认模型, then the Host's default where the harness has none of its own.
     // An Agent on a Harness with its own models may have picked one of those among its options: that is the Agent's
     // choice too, so the project's default stays out of its way, as it does when a session sends start options.
-    const ownOptions = !hostModel && Object.keys(agent?.engineOptions ?? {}).length > 0
+    const configuredOptions = agent ? agent.engineOptions : general?.engineOptions
+    const ownOptions = !hostModel && Object.keys(configuredOptions ?? {}).length > 0
     const model =
       config.model
       ?? agent?.model
+      ?? general?.model
       ?? (ownOptions ? undefined : this.options.projectModel(workspaceId, harnessId))
       ?? (hostModel ? this.options.defaultModel() : undefined)
     if (hostModel && (!model || !this.options.modelAvailable(model))) throw new AppError(409, 'provider-unavailable', '请先配置模型服务。')
@@ -220,7 +298,7 @@ export class AgentPlans {
     const context = agent ? this.build(agent, harnessId, false) : this.generalContext(harnessId)
     const definition = this.options.agents.definitionHash(owner)
     const mode = agent?.mode ?? 'agent'
-    const choices = !hostModel ? Object.entries(agent?.engineOptions ?? {}).map(([configId, value]) => ({ configId, value })) : []
+    const choices = engineChoices(harness, configuredOptions, mode, true)
     return {
       basis: sha256Hex(
         canonicalJson({

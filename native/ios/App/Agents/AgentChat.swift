@@ -72,6 +72,19 @@ private struct AgentProfileButtonStyle: ButtonStyle {
     }
 }
 
+struct AgentDraftDestination: Equatable {
+    let owner: String
+    let session: String?
+}
+
+extension PhoneModel {
+    func openAgentDraft(owner: String, session: String?) {
+        agentPath = [owner]
+        agentDraftDestination = AgentDraftDestination(owner: owner, session: session)
+        tab = .agents
+    }
+}
+
 /** The Host's chat is authoritative. A historical session opens only through an explicit link. */
 struct AgentChat: View {
     @EnvironmentObject private var model: PhoneModel
@@ -120,10 +133,22 @@ struct AgentChat: View {
             if let entry, model.agentAccess == .ready, entry.destination != .local {
                 AgentWorkComputer(entry: entry)
                     .padding(.horizontal, 16).padding(.vertical, 8)
-            } else if let entry, model.agentAccess == .ready, model.engineInfo(entry.harnessId)["level"].string == "L3" {
+            } else if let entry, model.agentAccess == .ready {
                 let detail = shown != nil && model.detail["summary"]["id"].string == shown ? model.detail : .null
-                HelperPermissionLine(name: entry.name, note: PhoneHelperSpeech.permission(detail, harness: model.engineInfo(entry.harnessId)))
-                    .padding(.horizontal, 16).padding(.vertical, 6)
+                let harness = model.engineInfo(detail["summary"]["harnessId"].string ?? entry.harnessId)
+                if harness["level"].string == "L3" {
+                    HelperPermissionLine(name: entry.name, note: PhoneHelperSpeech.permission(detail, harness: harness))
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                } else if PhoneAgentChat.isCurrent(model.snapshot, task: detail["summary"]) {
+                    let controls = PhoneSessionConfig.controls(detail, harness: harness).filter { $0.kind == .permission }
+                    if !controls.isEmpty {
+                        HStack {
+                            ConfigChips(controls: controls, chip: { AnyView($0.font(PhoneTheme.caption).frame(minHeight: 44).contentShape(Rectangle())) })
+                                .disabled(!model.canRun)
+                            Spacer(minLength: 0)
+                        }.padding(.horizontal, 16)
+                    }
+                }
             }
         }
         // A pushed conversation on a phone needs the room, a new topic as much as a topic.
@@ -132,8 +157,14 @@ struct AgentChat: View {
             AgentProfileSheet(id: id, openTopic: { topic in profile = false; reach(topic) }).presentationCornerRadius(28)
         }
         // The topic shown is the one this page keeps open; a topic opened elsewhere meanwhile is replaced when it shows again.
-        .task(id: [shown ?? "", model.verifiedUntil == nil ? "closed" : "open", mentions.visit == nil ? "source" : "visit"]) {
+        .task(id: [shown ?? "", model.verifiedUntil == nil ? "closed" : "open", mentions.visit == nil ? "source" : "visit", model.tab.rawValue]) {
             if mentions.visit == nil { await follow() }
+        }
+        .onChange(of: model.tab == .agents ? model.agentDraftDestination : nil, initial: true) { _, target in
+            guard let target, target.owner == id, model.tab == .agents, model.agentPath.first == id,
+                  PhoneAgentChat.session(model.snapshot, owner: id) == target.session else { return }
+            picked = nil; firstPage = false; profile = false; mentions.visit = nil
+            model.agentDraftDestination = nil
         }
         .onChange(of: model.questionTopic, initial: true) { _, target in
             guard let target, model.agentPath.first == id,
@@ -155,7 +186,7 @@ struct AgentChat: View {
         Task { model.tab = .code; await model.openSession(session) }
     }
     private func follow() async {
-        guard model.agentAccess == .ready else { return }
+        guard model.tab == .agents, model.agentAccess == .ready else { return }
         if let shown {
             if model.sessionId != shown { await model.openSession(shown) }
         } else if model.sessionId != nil { model.closeSession() }
@@ -221,6 +252,7 @@ private struct NewTopicView: View {
     @State private var slashSpace: CGFloat = 198
     @State private var modelPicker = false
     @State private var modelQuery = ""
+    @State private var autoTeamAgents: [String] = []
     @State private var openedHost: UUID?
     @State private var openedContent: UUID?
     @State private var delivered = false
@@ -244,6 +276,7 @@ private struct NewTopicView: View {
         value.actionReasons[.new] = "每个 Agent 只有一条聊天"
         return value
     }
+    private var hasCodeQuote: Bool { PhoneSideQuestions.firstChatQuoteLine(prompt) != nil }
     private var canAddress: Bool { PhoneAgentMentions.supports(model.snapshot, owner: frame.owner) && mine.isEmpty }
     private var mentions: MentionComposer {
         let scope = attachSelection?["mode"].string == "agent" ? MentionComposer.project(choice) : nil
@@ -277,6 +310,19 @@ private struct NewTopicView: View {
         slashContext.bodyOpen && model.canRun && readyChat == nil && mine.isEmpty && !sending
             && !slash.composing && !modelPicker && attachSource == nil
     }
+    private var supportsAutoTeam: Bool {
+        let fields = try? model.topicFields(owner: frame.owner, agent: agent, choice: choice, prompt: "")
+        return PhoneAutoTeam.supports(model.snapshot, harnessId: fields?["harnessId"]?.string, mode: fields?["mode"]?.string)
+            && PhoneAutoTeam.supportsProject(model.snapshot, workspaceId: fields?["workspaceId"]?.string)
+            && PhoneAutoTeam.allowsOwner(model.snapshot, owner: frame.owner)
+    }
+    private var autoTeamSpecialists: [PhoneAutoTeam.Specialist] {
+        PhoneAutoTeam.specialists(model.snapshot, privateLead: true, owner: frame.owner)
+    }
+    private var canSendWithAutoTeam: Bool {
+        supportsAutoTeam && canSend && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt) == nil
+            && model.tray(attachKey).isEmpty && mentions.references.isEmpty && !prompt.contains("[conversation-ref:") && !hasCodeQuote
+    }
     /** Cards of runs that settled while the Agent had no topic: here until the next topic keeps them. */
     private var waiting: [PhoneScheduleResult] { model.agentResults[frame.owner] ?? [] }
     var body: some View {
@@ -309,6 +355,7 @@ private struct NewTopicView: View {
             NavigationStack { ModelList(models: PhoneStart.models(catalog), chosen: $choice.model, initialQuery: modelQuery) }.presentationCornerRadius(28)
         }
         .onChange(of: prompt) { _, value in slash.changed(value) }
+        .onChange(of: model.draftInserts[attachKey]) { _, _ in insertDraft() }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in slash.clear(); modelPicker = false; dictation.cancel() }
         .onChange(of: mentions.context) { _, _ in mentionState.clear() }
@@ -316,6 +363,7 @@ private struct NewTopicView: View {
         .onAppear {
             openedHost = model.generation; openedContent = model.privateSnapshot.epoch
             if let held = model.takeDraft(for: attachKey) { prompt = held }
+            insertDraft()
             #if LATCH_SCREENS
             if ScreensStage.scene == "agent-mentions" {
                 prompt = "@"; slash.selection = NSRange(location: 1, length: 0); focused = true
@@ -332,6 +380,11 @@ private struct NewTopicView: View {
                model.verifiedUntil.map({ $0 > Date() }) == true { model.holdDraft(prompt, for: attachKey) }
             if PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: sending, verifying: model.verifying, covered: false) { model.dropAttachments(attachKey) }
         }
+    }
+    private func insertDraft() {
+        guard model.tab == .agents, model.agentPath.first == frame.owner, model.hasContentWindow,
+              let added = model.takeInsert(for: attachKey) else { return }
+        prompt = PhonePending.joined(prompt, added)
     }
     private var dock: some View {
         VStack(spacing: 8) {
@@ -370,7 +423,7 @@ private struct NewTopicView: View {
             if readyChat == nil || !prompt.isEmpty || !model.tray(attachKey).isEmpty || !mine.isEmpty {
                 if canAddress {
                     AgentMentionField(consultation: frame.mentions, editor: slash, owner: frame.owner, text: $prompt, focused: $focused,
-                        hasMaterial: !model.tray(attachKey).isEmpty || !mentions.references.isEmpty, mentions: mentions, maximumHeight: slashSpace) { field }
+                        hasMaterial: !model.tray(attachKey).isEmpty || !mentions.references.isEmpty || hasCodeQuote, mentions: mentions, maximumHeight: slashSpace) { field }
                 } else { field }
             }
         }.padding(.bottom, 8).padding(.top, 4)
@@ -399,6 +452,12 @@ private struct NewTopicView: View {
         let placeholder = PhoneAgentChat.placeholder(frame.entry.name)
         return DictationInputSurface(dictation: dictation, focused: $focused) {
             ComposerMenu(key: attachKey, harness: harness, selection: attachSelection, source: $attachSource) {
+                if supportsAutoTeam {
+                    AutoTeamComposerAction(available: autoTeamSpecialists, canSend: canSendWithAutoTeam,
+                        canAllowEdits: PhoneAutoTeam.allowsEdits(model.snapshot), chosen: $autoTeamAgents) { edits in
+                        send(autoTeam: true, autoTeamEdits: edits)
+                    }
+                }
                 SlashMenuItem(slash: slash, text: $prompt, focused: $focused, context: slashContext)
                 DictationLanguageMenu()
                 if PhoneAgentMentions.supports(model.snapshot, owner: frame.owner), model.canRun {
@@ -439,11 +498,15 @@ private struct NewTopicView: View {
             }
         })
         .disabled(!mine.isEmpty)
+        .onChange(of: autoTeamSpecialists.map(\.id)) { _, ids in autoTeamAgents.removeAll { !ids.contains($0) } }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in autoTeamAgents = [] }
+        .onDisappear { autoTeamAgents = [] }
     }
     private func check(_ name: String, on: Bool) -> some View {
         Group { if on { Label(name, systemImage: "checkmark") } else { Text(name) } }
     }
-    private func send() {
+    private func send(autoTeam: Bool = false, autoTeamEdits: Bool = false) {
+        guard !autoTeam || canSendWithAutoTeam else { return }
         guard canSend, !slash.composing else { return }
         dictation.cancel()
         switch PhoneSlash.action(prompt, context: slashContext) {
@@ -458,6 +521,7 @@ private struct NewTopicView: View {
         let text = phonePromptTrim(prompt)
         let host = model.generation, content = model.privateSnapshot.epoch, reading = model.contentGeneration
         let owner = frame.owner, chosenAgent = agent, chosen = choice, key = attachKey
+        let specialists = autoTeam ? autoTeamAgents : []
         Task {
             let submission = UUID()
             var ids: [String] = []
@@ -469,10 +533,11 @@ private struct NewTopicView: View {
             guard model.generation == host, model.privateSnapshot.epoch == content, model.contentGeneration == reading else {
                 model.endAttachmentSend(key, owner: submission); sending = false; return
             }
-            let done = await model.startTopic(owner: owner, agent: chosenAgent, choice: chosen, prompt: text, attachments: ids, fileRefs: refs)
+            let done = await model.startTopic(owner: owner, agent: chosenAgent, choice: chosen, prompt: text, attachments: ids, fileRefs: refs,
+                                              autoTeam: autoTeam, autoTeamAgents: specialists, autoTeamEdits: autoTeamEdits)
             model.endAttachmentSend(key, owner: submission)
             guard model.generation == host, model.privateSnapshot.epoch == content else { sending = false; return }
-            if done { mentionState.clear() }
+            if done { mentionState.clear(); autoTeamAgents = [] }
             delivered = done
             prompt = PhoneAgentChat.promptAfterStart(prompt, pending: model.pending, owner: frame.owner, started: done)
             if done, let id = model.sessionId { started(id) }

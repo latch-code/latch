@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AGENT_PRESETS, BUILTIN_HARNESS_LABEL } from '@latch-code/protocol'
 import { testHarness } from '@latch-code/testkit'
+import { askAgentLabel } from '../src/agents/chat.ts'
 import { api, ApiError, errorMessage, MessageError } from '../src/core/api.ts'
 import { CONNECTION_WORDS } from '../src/core/computers.ts'
 import { harnessName } from '../src/core/harnessName.ts'
@@ -64,6 +65,15 @@ describe('the page language', () => {
 
     setLocale('zh-CN')
     expect(copy.files(3)).toBe('3 个文件')
+  })
+
+  it('uses the current language and the selected assistant’s actual name in ask actions', () => {
+    expect(askAgentLabel()).toBe('问助手')
+    expect(askAgentLabel('发布搭档')).toBe('问发布搭档')
+
+    setLocale('en')
+    expect(askAgentLabel()).toBe('Ask an assistant')
+    expect(askAgentLabel('发布搭档')).toBe('Ask 发布搭档')
   })
 
   it('localizes the built-in Harness by its Host-assigned mark while preserving other names', () => {
@@ -198,12 +208,18 @@ describe('the page language', () => {
     expect(describeFailure(504, 'agent-timeout', { host: raw })).toBe('Harness 没有在时限内答复。')
     expect(describeFailure(503, 'agent-start-failed', { host: raw })).toBe('Harness 未能启动，消息没有发出。')
     expect(describeFailure(409, 'command-queued', { host: raw })).toBe('这条命令不能排队或追加，请等本轮结束后发送。')
+    expect(describeFailure(422, 'side-question-secret', { host: raw })).toBe(
+      '问题或选中的来源可能含有凭据，尚未发送。请移除凭据，或重新选择不含凭据的内容。',
+    )
 
     setLocale('en')
     expect(describeFailure(504, 'agent-timeout', { host: raw })).toBe('The Harness didn’t respond in time.')
     expect(describeFailure(503, 'agent-start-failed', { host: raw })).toBe('The Harness couldn’t start. The message was not sent.')
     expect(describeFailure(409, 'command-queued', { host: raw })).toBe(
       'This command can’t be queued or added to a running turn. Send it when the turn finishes.',
+    )
+    expect(describeFailure(422, 'side-question-secret', { host: raw })).toBe(
+      'The question or selected source may contain credentials. Nothing was sent. Remove the credentials or choose a source without them.',
     )
   })
 

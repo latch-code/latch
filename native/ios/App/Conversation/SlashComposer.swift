@@ -273,7 +273,7 @@ struct SlashControlSheet: View {
                                             VStack(alignment: .leading) { Text(row.name); if let line = row.line { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) } }
                                             Spacer(); if row.current { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
                                         }
-                                    }.disabled(!current || model.busy || !model.pending.isEmpty)
+                                    }.disabled(!current || model.busy || !model.pending.isEmpty || !model.canChooseConfig(control.configId, value: row.value))
                                 }
                             } header: { Text(control.title) } footer: {
                                 if let note = control.note { HStack { Text(note); if let detail = control.noteDetail { InfoHint(text: detail) } } }

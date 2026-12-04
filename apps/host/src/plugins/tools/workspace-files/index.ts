@@ -189,9 +189,11 @@ async function writeRegular(
   signal: AbortSignal,
   hooks: Hooks,
   sessionId: string,
+  authorizeFileWrite?: () => void,
 ): Promise<void> {
   const target = await workspacePath(root, name, guard, sessionId)
   signal.throwIfAborted()
+  authorizeFileWrite?.()
   await mkdir(dirname(target), { recursive: true })
   await workspacePath(root, name, guard, sessionId)
   const parent = dirname(target)
@@ -220,6 +222,8 @@ async function writeRegular(
     signal.throwIfAborted()
     await workspacePath(root, name, guard, sessionId)
     await unchanged(temp, tempId)
+    signal.throwIfAborted()
+    authorizeFileWrite?.()
     await rename(temp, target)
   } catch (error) {
     await unlink(temp).catch(() => {})
@@ -247,7 +251,7 @@ export function createWorkspacePlugin(options: WorkspacePluginOptions = {}): Har
     id: 'workspace-files',
     name: '项目文件',
     version: '1.2.0',
-    description: '列出、读取和编辑项目各文件夹中的文件；每次写入需要审批，节点私有数据不可访问。',
+    description: '列出、读取和编辑项目文件，按当前权限审批写入。节点私有数据不可访问。',
     activate(ctx) {
       ctx.registerTool({
         name: 'list_folders',
@@ -318,7 +322,7 @@ export function createWorkspacePlugin(options: WorkspacePluginOptions = {}): Har
       ctx.registerTool({
         name: 'write_file',
         title: '写入文件',
-        description: `Create or replace a UTF-8 file in a project folder; path is relative to the folder. The user approves the exact path and content before writing. ${FOLDERS_HINT}`,
+        description: `Create or replace a UTF-8 file in a project folder. The path is relative to the folder. Latch applies the current approval policy to the path and content. ${FOLDERS_HINT}`,
         parameters: {
           type: 'object',
           properties: { path: { type: 'string' }, content: { type: 'string' }, folder: FOLDER_PARAMETER },
@@ -353,7 +357,16 @@ export function createWorkspacePlugin(options: WorkspacePluginOptions = {}): Har
         async execute(args, context) {
           const input = writeInput.parse(args)
           const folder = targetFolder(context, input.folder)
-          await writeRegular(folder.folder.path, input.path, input.content, guard, context.signal, hooks, context.sessionId)
+          await writeRegular(
+            folder.folder.path,
+            input.path,
+            input.content,
+            guard,
+            context.signal,
+            hooks,
+            context.sessionId,
+            context.authorizeFileWrite,
+          )
           const text = `${describe('已写入', input.path, folder)}（${Buffer.byteLength(input.content)} 字节）`
           return { text, textWithoutFiles: text }
         },

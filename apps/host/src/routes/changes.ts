@@ -7,6 +7,7 @@ import {
   type ChangedFile,
   type ChangeScope,
   type DiscardPreview,
+  type FileChangeDetail,
   type FileDiff,
   type FileMention,
   type Message,
@@ -14,6 +15,7 @@ import {
   type RewindPreview,
   readsProjectFiles,
 } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import { ChangesEngine, type BeforeWrite, type ChangesSession } from '../changes/engine.ts'
 import { cleanupOutputs, listSessionOutputs, previewOutputsCleanup, type CleanupSelection } from '../changes/outputs.ts'
@@ -27,6 +29,7 @@ const TASK_PATH = /^\/link\/api\/tasks\/([^/]+)\/changes(?:\/(file|patch|turns|d
 const OUTPUTS_PATH = /^\/link\/api\/tasks\/([^/]+)\/outputs(?:\/(cleanup|cleanup\/preview))?$/u
 const TURN_PATH = /^\/link\/api\/tasks\/([^/]+)\/turns\/([^/]+)\/(undo|redo)$/u
 const ACTIVE_STATUSES = new Set(['running', 'waiting-approval'])
+const WHOLE_FILE_CONTEXT = 100_000
 // Explicit cleanup requests carry the full selection. Match the desktop proxy's ordinary JSON limit.
 const OUTPUTS_CLEANUP_BODY_LIMIT = 1024 * KIB
 
@@ -123,6 +126,11 @@ function queryOf(url: string | undefined): { scope: ChangeScope; turnId?: string
   return { scope: scope as ChangeScope, ...(turnId ? { turnId } : {}), params }
 }
 
+async function fileDetail(request: Parameters<ChangesEngine['file']>[0], changes: ChangesEngine): Promise<FileChangeDetail> {
+  const detail = await changes.file(request)
+  return detail.hunks ? { ...detail, revision: sha256Hex(canonicalJson(detail)) } : detail
+}
+
 /** The changes routes, and what the person's file edits need from the engine and the open runs. */
 export type ChangeRoutes = RouteModule & {
   edits: Pick<FileEditHooks, 'turnRunning' | 'record'>
@@ -139,6 +147,14 @@ export type ChangeRoutes = RouteModule & {
    * result cards and 资料库; undefined when the record cannot say. The caller has checked the device may see them.
    */
   sessionFiles(sessionId: string): Promise<ChangedFile[] | undefined>
+  /** The same whole-file diff the changes panel reads, through its file-scope checks. */
+  sideQuestionFile(
+    caller: DeviceCaller,
+    sessionId: string,
+    scope: ChangeScope,
+    turnId: string | undefined,
+    file: FileMention,
+  ): Promise<FileChangeDetail>
   /** A run of the session is open or its changes are still being put on record: its turn's files are not all there yet. */
   recording(sessionId: string): boolean
   /**
@@ -311,7 +327,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       const file = { root: params.get('root') ?? session.folders[0]?.id ?? '', path: params.get('path') ?? '' }
       if (!isFileMention(file)) throw new AppError(400, 'change-file-invalid', '文件引用无效。')
       const lines = params.get('context')
-      return changes.file({ ...target, file, ...(lines === null ? {} : { context: Math.min(Number(lines), 100_000) }) })
+      return fileDetail({ ...target, file, ...(lines === null ? {} : { context: Math.min(Number(lines), WHOLE_FILE_CONTEXT) }) }, changes)
     }
     const body = await answer()
     assertFilesVisible(caller, 'view')
@@ -589,6 +605,15 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     features: () => ({ changes: true }),
     edits,
     sessionFiles,
+    async sideQuestionFile(caller, sessionId, scope, turnId, file) {
+      assertFilesVisible(caller, 'view')
+      if (!isFileMention(file)) throw new AppError(400, 'change-file-invalid', '文件引用无效。')
+      limits.files.take(caller.device.id)
+      const { session } = await sessionOf(sessionId)
+      const result = await fileDetail({ session, scope, ...(turnId ? { turnId } : {}), file, context: WHOLE_FILE_CONTEXT }, await engine())
+      assertFilesVisible(caller, 'view')
+      return result
+    },
     recording,
     changed,
     sessionTotals,

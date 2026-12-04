@@ -1,7 +1,11 @@
+import { useState } from 'react'
 import { Button, Hint, ICON_STROKE, Popover, StatusWord, LockGlyph, ShieldGlyph, WarningGlyph, OfflineGlyph } from '@latch-code/ui'
-import type { HarnessInfo, HostCatalog, TaskMode, TaskSummary } from '@latch-code/protocol'
+import type { DeviceScope, HarnessInfo, HostCatalog, SessionConfigOption, TaskMode, TaskSummary } from '@latch-code/protocol'
 import { routeService } from '../composer/ModelControl.tsx'
-import { draftPermission } from '../composer/permission.ts'
+import { PermissionChip } from '../composer/PermissionChip.tsx'
+import { PermissionPanel } from '../composer/PermissionList.tsx'
+import { draftPermission, type PermissionView } from '../composer/permission.ts'
+import { draftConfig, withLadderMode } from '../composerChoice.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { AvatarState } from './avatarFace.ts'
@@ -120,12 +124,24 @@ export function LockedAgents() {
  * 「不先问你」 or 「权限没确认」 beside a helper's name, amber, or a mode Latch has no word for, neutral; the reason behind
  * ⓘ (agents/personWords.ts). The words stay on every width: amber always comes with text.
  */
-export function PermissionNote({ words, detail, tone }: { words: string; detail: string; tone: 'warn' | 'neutral' }) {
+export function PermissionNote({
+  words,
+  detail,
+  tone,
+  panel,
+}: {
+  words: string
+  detail: string
+  tone: 'warn' | 'neutral'
+  panel?: { view: PermissionView; onChoose: (value: string) => void } | undefined
+}) {
+  const [open, setOpen] = useState(false)
   return (
     <Popover
       label={COPY.detailOf(words)}
       title={words}
       size="sm"
+      onOpenChange={setOpen}
       trigger={props => (
         <Button
           {...props}
@@ -142,24 +158,53 @@ export function PermissionNote({ words, detail, tone }: { words: string; detail:
           {tone === 'warn' && <span>{words}</span>}
         </Button>
       )}>
+      {open && panel && <PermissionPanel view={panel.view} onChoose={panel.onChoose} />}
       <p className="agent-boundary-detail">{detail}</p>
     </Popover>
   )
 }
 
 /** The boundary stays reachable even when the chosen mode asks first and has no warning to show. */
-export function IsolationNote({ name }: { name: string }) {
+export function IsolationNote({
+  name,
+  panel,
+}: {
+  name: string
+  panel?: { view: PermissionView; onChoose: (value: string) => void } | undefined
+}) {
   const brief = MODE_COPY.firstStart(name)
-  return <PermissionNote words={brief.label} detail={brief.detail ?? brief.label} tone="neutral" />
+  return <PermissionNote words={brief.label} detail={brief.detail ?? brief.label} tone="neutral" panel={panel} />
 }
 
 /**
- * 「做事前」 where a person picks or keeps a helper (creation's 更多, 资料 › 设置): the tier its Harness declares, amber
- * when it never asks, and behind ⓘ that Latch does not isolate an external Harness (`isolationBrief`), with the
- * tiers that cannot be set yet.
+ * 「做事前」 where a person picks or keeps a helper (creation's 更多): interactive mode picker defaulting to 先问你 when the
+ * Harness offers modes, otherwise the declared tier with its isolation note.
  */
-export function BeforeActing({ harness, mode }: { harness: HarnessInfo; mode: TaskMode }) {
-  const permission = draftPermission(harness, mode)
+export function BeforeActing({
+  harness,
+  mode,
+  choice,
+  scopes,
+  disabled,
+  onChoose,
+}: {
+  harness: HarnessInfo
+  mode: TaskMode
+  choice?: Record<string, string> | undefined
+  scopes?: ReadonlySet<DeviceScope> | undefined
+  disabled?: boolean | undefined
+  onChoose?: ((option: SessionConfigOption, value: string) => void) | undefined
+}) {
+  const config = withLadderMode(harness, draftConfig(harness, choice)?.config, choice)
+  const permission = draftPermission(harness, mode, config, undefined, scopes)
+  if (permission && onChoose && permission.option && (permission.rows?.length ?? 0) > 1) {
+    return (
+      <PermissionChip
+        view={disabled ? { ...permission, rows: permission.rows?.map(row => ({ ...row, disabledReason: COPY.unavailable })) } : permission}
+        onChoose={onChoose}
+      />
+    )
+  }
   const isolation = isolationBrief(harness)
   const amber = permission?.amber === true
   return (

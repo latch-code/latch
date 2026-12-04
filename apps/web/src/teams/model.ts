@@ -1,8 +1,11 @@
 import {
   TEAM_LIMITS,
   TEAM_RETURN_HEADING,
+  type CustomAgentSummary,
+  type DeviceScope,
   type FileMention,
   type HarnessInfo,
+  type HostCatalog,
   type Message,
   type ModelRef,
   type TaskSummary,
@@ -35,6 +38,25 @@ export function canStartTeam(
   return !(teams ?? []).some(team => team.leadSessionId === summary.id && teamOpen(team))
 }
 
+export function supportsAutoTeam(catalog: HostCatalog | undefined, harness: HarnessInfo | undefined): boolean {
+  return catalog?.features?.autoTeam === true && harness?.id === 'standard' && harness.status === 'ready'
+}
+
+export function supportsAutoTeamEdits(catalog: Pick<HostCatalog, 'features'>, scopes: ReadonlySet<DeviceScope>): boolean {
+  return catalog.features?.autoTeamEdits === true && scopes.has('approve:standard')
+}
+
+/** The server verifies the actual project and worktree again when it starts members. */
+export function canHostAutoTeam(catalog: HostCatalog, workspaceId: string | undefined): boolean {
+  if (!workspaceId || workspaceId === 'default') return catalog.sessionFolders === true
+  const workspace = catalog.workspaces.find(item => item.id === workspaceId)
+  return !!workspace && !workspace.unavailable && workspace.branch !== undefined && (workspace.folders?.length ?? 1) === 1
+}
+
+export function teamSpecialists(agents: readonly CustomAgentSummary[] | undefined, owner: string): CustomAgentSummary[] {
+  return agents?.filter(agent => agent.available && !agent.workComputer && agent.id !== owner) ?? []
+}
+
 /**
  * One row of the list a person writes or edits from a split proposal: the whole text is what the member is asked, its
  * first line the title. `pick`: what the person changed of what a new session of that Harness starts on (including permission).
@@ -55,7 +77,7 @@ export interface TeamRow {
 }
 
 /** How the person splits work: asking the lead agent to propose a split, or writing/editing the member list directly. */
-export type TeamSplitWay = 'agent' | 'manual'
+export type TeamSplitWay = 'agent' | 'manual' | 'auto'
 
 /**
  * The Harness a new row starts with: this session's for the first row, then one no row uses yet, then the least used.
@@ -95,6 +117,7 @@ export function taskOf(row: Pick<TeamRow, 'text' | 'harnessId' | 'name' | 'owns'
 }
 
 export const rowTooLong = (row: Pick<TeamRow, 'text'>): boolean => row.text.trim().length > TEAM_LIMITS.promptChars
+export const autoTeamTooLong = (text: string): boolean => text.trim().length > TEAM_LIMITS.promptChars
 export const acceptanceTooLong = (text: string): boolean => chars(text.trim()).length > TEAM_LIMITS.acceptanceChars
 
 /** Whom a row waits for, by position among `kept` (the rows that are tasks); rows no longer there are left out. */

@@ -1,5 +1,81 @@
 import Foundation
 
+public enum PhoneAutoTeam {
+    public static let action = "发送并允许自动组队"
+    public static let editsAction = "组队并允许成员编辑文件"
+    public static let maxSpecialists = 4
+
+    public struct Specialist: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+    }
+
+    public static func supportedHost(_ snapshot: NativeJSON) -> Bool {
+        snapshot["catalog"]["features"]["autoTeam"].bool
+    }
+
+    public static func allowsEdits(_ snapshot: NativeJSON, retry: Bool = false) -> Bool {
+        supportedHost(snapshot) && snapshot["catalog"]["features"]["autoTeamEdits"].bool
+            && (retry || snapshot["device"]["scopes"].array.contains(.string("approve:standard")))
+    }
+
+    public static func addEdits(_ enabled: Bool, to fields: inout [String: NativeJSON], snapshot: NativeJSON) throws {
+        guard enabled else { return }
+        guard fields["autoTeam"]?.bool == true, allowsEdits(snapshot) else { throw NativeFailure.forbidden }
+        fields["autoTeamEdits"] = .bool(true)
+    }
+
+    public static func supports(_ snapshot: NativeJSON, harnessId: String?, mode: String?) -> Bool {
+        supportedHost(snapshot) && harnessId == "standard" && mode == "agent"
+    }
+
+    public static func supportsProject(_ snapshot: NativeJSON, workspaceId: String?) -> Bool {
+        let catalog = snapshot["catalog"]
+        guard let workspaceId, workspaceId != "default" else { return catalog["sessionFolders"].bool }
+        guard let workspace = catalog["workspaces"].array.first(where: { $0["id"].string == workspaceId }) else { return false }
+        return workspace["unavailable"] == .null && workspace["branch"].string != nil && workspace["folders"].array.count <= 1
+    }
+
+    public static func allowsOwner(_ snapshot: NativeJSON, owner: String) -> Bool {
+        guard snapshot["device"]["dataScope"].string == "all" else { return false }
+        if owner == PhoneAgents.generalId { return snapshot["generalAgent"]["canDispatchCode"].bool }
+        guard let agent = snapshot["customAgents"].array.first(where: { $0["id"].string == owner }) else { return false }
+        return agent["canDispatchCode"].bool && PhoneAgentDestination(agent) == .local
+    }
+
+    public static func supportsTurn(_ snapshot: NativeJSON, detail: NativeJSON, session: String?) -> Bool {
+        let summary = detail["summary"]
+        guard let session, summary["id"].string == session,
+              supports(snapshot, harnessId: summary["harnessId"].string, mode: summary["mode"].string),
+              supportsProject(snapshot, workspaceId: summary["workspaceId"].string), !summary["archived"].bool,
+              summary["personal"] == .null, summary["teamOf"] == .null, summary["automationId"] == .null,
+              !["running", "waiting-approval"].contains(summary["status"].string ?? ""),
+              detail["permission"]["drift"] == .null, detail["permission"]["expectedMode"].string != "plan",
+              !snapshot["teams"].array.contains(where: {
+                  $0["leadSessionId"].string == session && ["running", "returning", "stopping"].contains($0["state"].string ?? "")
+              }) else { return false }
+        guard let owner = PhoneAgentChat.owner(summary) else { return true }
+        return allowsOwner(snapshot, owner: owner) && PhoneAgentChat.isCurrent(snapshot, task: summary)
+    }
+
+    public static func specialists(_ snapshot: NativeJSON, privateLead: Bool, owner: String?) -> [Specialist] {
+        guard privateLead, snapshot["device"]["dataScope"].string == "all" else { return [] }
+        return snapshot["customAgents"].array.compactMap { agent in
+            guard agent["available"].bool, PhoneAgentDestination(agent) == .local,
+                  let id = agent["id"].string, PhoneAgents.validId(id), id != owner,
+                  id != PhoneAgents.generalId, let name = agent["name"].string else { return nil }
+            return Specialist(id: id, name: name)
+        }
+    }
+
+    public static func addSpecialists(_ chosen: [String], to fields: inout [String: NativeJSON], available: [Specialist]) throws {
+        guard !chosen.isEmpty else { return }
+        guard chosen.count <= maxSpecialists, Set(chosen).count == chosen.count,
+              chosen.allSatisfy({ id in available.contains(where: { $0.id == id }) }) else { throw NativeFailure.changedElsewhere }
+        fields["autoTeamAgents"] = .array(chosen.map(NativeJSON.string))
+    }
+}
+
 /**
  * A team in its lead's conversation, the phone form of the web's `TeamGraph` (`apps/web/src/teams/`): this session as a
  * node, a pill per member down a rail, and the node where the results are. A card stands after the turn its latest round

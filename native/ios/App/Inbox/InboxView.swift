@@ -12,6 +12,7 @@ struct InboxView: View {
     @State private var creating = false
     @State private var creatingWorkItem: PhoneWorkReadStamp?
     @State private var disclosure = PhoneShelfDisclosure()
+    @State private var sideQuestionRecipient: CodeSideQuestionRecipient?
     @State private var column = NavigationSplitViewColumn.sidebar
     @State private var visibility = NavigationSplitViewVisibility.automatic
     @State private var visibilityBeforeReview: NavigationSplitViewVisibility?
@@ -66,6 +67,9 @@ struct InboxView: View {
             }
         }
         .toolbar(width != .compact && reviewing ? .hidden : .automatic, for: .tabBar)
+        .sheet(isPresented: Binding(get: { model.agentProjectSelection != nil }, set: { if !$0 { model.agentProjectSelection = nil } })) {
+            if let selection = model.agentProjectSelection { AgentProjectActivityView(selection: selection) }
+        }
         .sheet(isPresented: $creating, onDismiss: { model.openPendingImport() }) { NewSessionSheet().presentationCornerRadius(28) }
         .sheet(isPresented: Binding(get: { creatingWorkItem != nil }, set: { if !$0 { creatingWorkItem = nil } })) {
             if let stamp = creatingWorkItem, stamp == model.workCreationStamp {
@@ -75,11 +79,20 @@ struct InboxView: View {
         .onChange(of: model.workCreationStamp) { _, updated in
             if creatingWorkItem != updated { creatingWorkItem = nil }
         }
-        .onChange(of: computer) { _, _ in query = "" }
+        .onChange(of: computer) { _, _ in query = ""; sideQuestionRecipient = nil }
+        .onChange(of: model.reviewTarget?.sessionId ?? model.sessionId) { _, _ in sideQuestionRecipient = nil }
         .onChange(of: model.teamListReadKey(faceID: faceID), initial: true) { _, key in
             if key != nil { Task { await model.loadTeamList() } }
         }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in query = "" }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in query = ""; sideQuestionRecipient = nil }
+        .onChange(of: width == .regular && model.tab == .code && model.sessionId == nil && !reviewing && !model.workItemsShown,
+            initial: true) { _, showingCodeList in
+            if showingCodeList { visibility = .all }
+        }
+        .onChange(of: model.agentProjectReturn, initial: true) { previous, route in
+            if route != nil { column = .detail }
+            else if previous != nil, model.sessionId == nil { column = .sidebar }
+        }
         .onChange(of: model.reviewTarget, initial: true) { old, next in
             if next != nil { column = .detail }
             else if old != nil, model.sessionId == nil { column = .sidebar }
@@ -172,11 +185,13 @@ struct InboxView: View {
         NavigationStack {
             Group {
                 if let id = model.sessionId {
-                    ConversationView(id: id, openChanges: {
+                    let projectReturn = model.agentProjectReturn.flatMap { route in route.target.session == id ? route : nil }
+                    ConversationView(id: id, back: projectReturn.map { route in { model.returnToProjectActivity(route) } },
+                                     backLabel: projectReturn.map { $0.chat == nil ? "返回项目会话" : "返回 Agent 聊天" } ?? "返回", openChanges: {
                         guard model.tab == .code, !model.workItemsShown, model.sessionId == id else { return false }
                         model.openReview(id, fromConversation: true)
                         return true
-                    }).id(id)
+                    }).id(id).modifier(CodeSideQuestionsModifier(session: id, recipient: $sideQuestionRecipient))
                 } else {
                     ContentUnavailableView("选择会话", systemImage: "bubble.left.and.bubble.right")
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
@@ -184,7 +199,7 @@ struct InboxView: View {
             }
             .navigationDestination(item: review) { target in
                 ReviewView(target: target, returnLabel: target.fromConversation ? "会话" : "会话列表", leaveReview: { returnFromReview(target) })
-                    .id(target)
+                    .id(target).modifier(CodeSideQuestionsModifier(session: target.sessionId, recipient: $sideQuestionRecipient, review: true))
             }
         }
     }
@@ -206,6 +221,17 @@ struct InboxView: View {
         return List(selection: selection) {
             InboxSearchField(query: $query, prompt: model.showArchived ? "搜索已归档的会话" : "搜索会话或项目", identifier: "inbox.search").plainRow()
             if showsConnectionStatus { CodeConnectionRow() }
+            if model.offersProjectActivity && !model.showArchived && !filtering {
+                Button {
+                    Task { await model.showProjectActivity() }
+                } label: {
+                    PhoneNavigationLabel {
+                        Label("项目会话", systemImage: "folder").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
+                    }
+                }.buttonStyle(.plain).plainRow()
+                    .disabled(!model.transportReady || model.verifying)
+                    .accessibilityIdentifier("code.project-activity.open")
+            }
             if model.offersTeamListUnlock(faceID: faceID) {
                 Button {
                     Task { await model.loadTeamList(userInitiated: true) }

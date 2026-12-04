@@ -6,14 +6,14 @@
 | --- | --- |
 | `src/core/` | API、流同步、阅读位置、身份权限、确认、桌面桥 |
 | `src/shell/` | 壳、路由、会话；概要分列成员与子 Agent，改动读 Host |
-| `src/agents/` | 我的 Agent：总览按 Host 记录开原聊天、运行或工作电脑 |
+| `src/agents/` | 按 Host 记录开聊天、运行、工作电脑；项目会话 |
 | `src/handoffs/` | 交接 |
 | `src/markdown/` | 流式 Markdown |
 | `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |
 | `index.html`、`public/`、`vite.config.ts` | 入口、恢复页、开发代理 |
 | `test/`（Node） | `pnpm test --project @latch-code/web` |
 
-浏览器禁 Node API。Host、core、testkit 仅测试。
+浏览器禁 Node。Host、core、testkit 仅测试。
 
 - `src/core/` 仅导入本目录、`react` 与 `@latch-code/protocol`；禁布局组件。
 - 折叠留插话、异常，失败命令单行。执行才动。正文滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 逐段读历史，撤权即清。
@@ -34,11 +34,11 @@
 - 桌面文件夹签名需 `folders.protocolVersion === 1`。
 - Mac 缺听写桥时提示重开桌面端。
 - 电脑菜单按来源识别当前电脑，经 `computers.switchTo` 切换。
-- 头像 URL 末次释放时回收。
-- 计量同 Host。引用整删不补全，确认时勾选输出。仅消息用 `motionAllowed` 淡入。
+- 头像 URL 末次释放即收。
+- 计量同 Host。引用整删不补，输出需勾选。仅消息用 `motionAllowed` 淡入。项目导航查快照。
 - 删会话勾选才清临时产物，过期重选。
-- 设置留草稿、授权读回与准备原号；终端按需挂载保活，可删摘录；暂存未答写由壳层留，原样重试。ProfileLayer 跨断点只移容器、留同一实例（草稿、焦点、未知写），失去 `view`/`all` 即卸载。
-- [排队](../../docs/DESIGN.md#后续输入托盘)附件绑原上传，「引导」按本轮能力追加，未知写用原号。裸 @ 无预选。私聊选一人发文字，回执定位原轮。粘贴纯文本替换选区。
+- 设置留草稿、授权读回/准备原号；终端按需挂载保活，可删摘录。壳层原样重试未知写，自行组队限本条。ProfileLayer 跨断点只移容器、留同一实例（草稿、焦点、未知写），失去 `view`/`all` 即卸载。
+- [排队](../../docs/DESIGN.md#后续输入托盘)绑原上传；引导按能力追加，未知写用原号。裸 @ 无预选。私聊回执定位原轮；旁问原处写，助手聊天只添草稿。粘贴替换选区。
 - [Slash](../../docs/HARNESSES.md#会话命令) 透传，区分未报与空表；技能只补全，pi 限开头。替换 `/btw` 须确认；PR 摘录只追加草稿。
 - 安全界面锁色。设置与安全模式共用同页保留的 Host/设备外观未知写（CUSTOMIZATION）。
 

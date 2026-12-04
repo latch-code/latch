@@ -12,6 +12,7 @@ import {
   StatusWord,
   TextAreaField,
   TextField,
+  ValuePicker,
   ShieldGlyph,
   TrashGlyph,
 } from '@latch-code/ui'
@@ -22,6 +23,7 @@ import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import {
+  agentHarnesses,
   consultationPatch,
   type ConsultationScope,
   draftOf,
@@ -51,9 +53,13 @@ const COPY = defineCopy(
     dispatchCode: '允许派出代码任务',
     dispatchCodeDetail: '你直接发消息时，它可以在已保存的项目中开启独立工作树代码任务，并在聊天和资料页附上入口。每轮最多派出 3 个。',
     dispatchCodeUnavailable: '当前运行方式不支持派出代码任务。',
+    webSearch: '允许使用 Latch 联网搜索与读取网页',
+    webSearchDetail: 'Agent 可以把搜索词发给「设置 › 模型」中配置的搜索服务，也可以读取公开网页的正文。结果会标记为外部资料。',
+    webSearchExternal: 'Agent 可以把搜索词发给 Latch 配置的搜索服务，也可以读取公开网页的正文。Harness 自带的联网工具由它自己管理。',
+    openSearchSettings: '打开搜索服务设置…',
     effect: '何时生效',
     effectDetail:
-      '内置 Harness 从下一轮起读取所选模型、指令和记忆。外部 Harness 在首次聊天或清空上下文后读取指令和记忆。要修改外部 Harness 的模型或权限，请使用当前聊天中的可用选项。',
+      '内置 Harness 从下一轮起读取所选模型、指令和记忆。外部 Harness 在首次聊天或清空上下文后读取指令和记忆。在这里选的权限用于新聊天。已有聊天请在「当前聊天」中调整权限。',
     unknown: '结果未知',
     retry: '重试同一请求',
     abandon: '放弃等待',
@@ -111,9 +117,15 @@ const COPY = defineCopy(
     dispatchCodeDetail:
       'When you message this Agent directly, it can start isolated worktree Code sessions in saved projects and link them in the chat and profile (up to 3 per turn).',
     dispatchCodeUnavailable: 'The current mode or Harness does not support dispatching code tasks.',
+    webSearch: 'Allow Latch web search and page reading',
+    webSearchDetail:
+      'The Agent can send search terms to the service in Settings › Models and read public web pages. Results are marked as external material.',
+    webSearchExternal:
+      'The Agent can send search terms to the service configured in Latch and read public web pages. The Harness manages any web tools of its own.',
+    openSearchSettings: 'Open search service settings…',
     effect: 'When changes take effect',
     effectDetail:
-      'The built-in Harness reads the selected model, instructions, and memory from the next turn. An external Harness reads instructions and memory when you first start a chat or clear its context. Use the options in the current chat to change an external Harness’s model or permissions.',
+      'The built-in Harness reads the selected model, instructions, and memory from the next turn. An external Harness reads instructions and memory when you first start a chat or clear its context. The permission default applies to new chats. Use Current chat to change permissions in the open chat.',
     unknown: 'Outcome unknown',
     retry: 'Retry the same request',
     abandon: 'Stop waiting',
@@ -163,10 +175,13 @@ function ConsultationSetting({
   external = false,
   ownPermissions,
   canDispatchCode,
+  canSearchWeb,
   disabled,
   onChange,
   onReceiveChange,
   onCodeDispatchChange,
+  onSearchWebChange,
+  onManageSearch,
 }: {
   scope: ConsultationScope
   supported?: boolean
@@ -174,10 +189,13 @@ function ConsultationSetting({
   external?: boolean
   ownPermissions: boolean
   canDispatchCode: boolean
+  canSearchWeb: boolean
   disabled: boolean
   onChange(scope: ConsultationScope): void
   onReceiveChange(value: boolean): void
   onCodeDispatchChange(value: boolean): void
+  onSearchWebChange(value: boolean): void
+  onManageSearch?: () => void
 }) {
   const legacy = scope === 'builtin' || scope === 'legacy-dsh'
   const receiveDetail = external ? COPY.receiveTextExternal : COPY.receiveDetail
@@ -214,6 +232,22 @@ function ConsultationSetting({
           disabled={disabled}
           onCheckedChange={onCodeDispatchChange}
         />
+      )}
+      {(supported || canSearchWeb) && (
+        <div>
+          <SwitchRow
+            title={COPY.webSearch}
+            description={external ? COPY.webSearchExternal : COPY.webSearchDetail}
+            checked={canSearchWeb}
+            disabled={disabled}
+            onCheckedChange={onSearchWebChange}
+          />
+          {canSearchWeb && onManageSearch && (
+            <Button type="button" size="xs" variant="ghost" onClick={onManageSearch}>
+              {COPY.openSearchSettings}
+            </Button>
+          )}
+        </div>
       )}
     </>
   )
@@ -600,8 +634,11 @@ export function AgentForm({
           external={harness?.level === 'L3'}
           ownPermissions={!!draft.useOwnPermissionsForConsultations}
           canDispatchCode={!!draft.canDispatchCode}
+          canSearchWeb={!!draft.canSearchWeb}
           onReceiveChange={value => update({ useOwnPermissionsForConsultations: value })}
           onCodeDispatchChange={value => update({ canDispatchCode: value })}
+          onSearchWebChange={value => update({ canSearchWeb: value })}
+          {...(onManageProviders ? { onManageSearch: onManageProviders } : {})}
           disabled={locked}
           onChange={scope => update({ consultation: scope })}
         />
@@ -678,44 +715,87 @@ export function AgentForm({
   )
 }
 
-/** 通用's settings: its instructions and which skills its sessions load. */
+/** 通用's settings: its Harness, defaults, instructions, tools/search grants and which skills its sessions load. */
 export function GeneralForm({
   catalog,
+  access,
   detail,
   writes,
   disabled,
   onReload,
+  onSaved,
+  onOptionsRead,
+  onManageProviders,
 }: {
   catalog: HostCatalog
+  access: DeviceAccess
   detail: GeneralAgentDetail
   writes: AgentWrites
   disabled: boolean
   onReload: () => void
+  onSaved?: (general: GeneralAgentDetail['general']) => void
+  onOptionsRead?: () => void | Promise<void>
+  onManageProviders?: () => void
 }) {
   const general = detail.general
+  const baseHarness = general.harnessId ?? 'standard'
   const [instructions, setInstructions] = useState(general.instructions)
+  const [harnessId, setHarnessId] = useState(baseHarness)
+  const [model, setModel] = useState(general.model)
+  const [engineOptions, setEngineOptions] = useState(general.engineOptions)
   const [canConsult, setCanConsult] = useState(consultationScope(general))
   const [ownPermissions, setOwnPermissions] = useState(!!general.useOwnPermissionsForConsultations)
   const [canDispatchCode, setCanDispatchCode] = useState(!!general.canDispatchCode)
+  const [canSearchWeb, setCanSearchWeb] = useState(!!general.canSearchWeb)
   const [skills, setSkills] = useState<string[] | undefined>(general.skills)
   useEffect(() => {
     setInstructions(general.instructions)
+    setHarnessId(general.harnessId ?? 'standard')
+    setModel(general.model)
+    setEngineOptions(general.engineOptions)
     setCanConsult(consultationScope(general))
     setOwnPermissions(!!general.useOwnPermissionsForConsultations)
     setCanDispatchCode(!!general.canDispatchCode)
+    setCanSearchWeb(!!general.canSearchWeb)
     setSkills(general.skills)
   }, [general.revision])
   const state = writeFor(writes.state, 'agent:general')
   const locked = disabled || writes.saving || writes.held
+  const harnesses = useMemo(() => {
+    const ready = agentHarnesses(catalog)
+    const current = catalog.harnesses.find(item => item.id === harnessId)
+    return current && !ready.some(item => item.id === current.id) ? [current, ...ready] : ready
+  }, [catalog, harnessId])
+  const selectedHarness = catalog.harnesses.find(item => item.id === harnessId)
+  const isolation = selectedHarness ? isolationBrief(selectedHarness) : undefined
+  const canInitiate = harnessId === 'standard' || selectedHarness?.skills === 'server'
+  const harnessChanged = harnessId !== baseHarness
+  const modelChanged = JSON.stringify(model ?? null) !== JSON.stringify(general.model ?? null)
+  const optionsChanged = JSON.stringify(engineOptions ?? null) !== JSON.stringify(general.engineOptions ?? null)
   const consultChanged = canConsult !== consultationScope(general)
   const receiveChanged = ownPermissions !== !!general.useOwnPermissionsForConsultations
   const codeDispatchChanged = canDispatchCode !== !!general.canDispatchCode
+  const searchWebChanged = canSearchWeb !== !!general.canSearchWeb
   const changed =
-    consultChanged
+    harnessChanged
+    || modelChanged
+    || optionsChanged
+    || consultChanged
     || receiveChanged
     || codeDispatchChanged
+    || searchWebChanged
     || instructions !== general.instructions
     || JSON.stringify(skills ?? null) !== JSON.stringify(general.skills ?? null)
+  const generalDraft: AgentDraft = {
+    name: AGENT_SPACE_COPY.general,
+    description: '',
+    instructions,
+    harnessId,
+    mode: 'agent',
+    ...(model ? { model } : {}),
+    ...(engineOptions ? { engineOptions } : {}),
+    skills: skills ?? [],
+  }
   return (
     <form
       className="agent-form"
@@ -723,14 +803,22 @@ export function GeneralForm({
       onSubmit={event => {
         event.preventDefault()
         if (locked || !changed) return
-        void writes.run('agent:general', 'custom-agents/general', 'PATCH', {
-          baseRevision: general.revision,
-          ...(consultChanged ? consultationPatch(canConsult) : {}),
-          ...(receiveChanged ? { useOwnPermissionsForConsultations: ownPermissions } : {}),
-          ...(codeDispatchChanged ? { canDispatchCode } : {}),
-          ...(instructions !== general.instructions ? { instructions } : {}),
-          ...(JSON.stringify(skills ?? null) !== JSON.stringify(general.skills ?? null) ? { skills: skills ?? null } : {}),
-        })
+        void writes
+          .run<GeneralAgentDetail['general']>('agent:general', 'custom-agents/general', 'PATCH', {
+            baseRevision: general.revision,
+            ...(harnessChanged ? { harnessId: harnessId === 'standard' ? null : harnessId } : {}),
+            ...(modelChanged ? { model: model ?? null } : {}),
+            ...(optionsChanged ? { engineOptions: engineOptions ?? null } : {}),
+            ...(consultChanged ? consultationPatch(canConsult) : {}),
+            ...(receiveChanged ? { useOwnPermissionsForConsultations: ownPermissions } : {}),
+            ...(codeDispatchChanged ? { canDispatchCode } : {}),
+            ...(searchWebChanged ? { canSearchWeb } : {}),
+            ...(instructions !== general.instructions ? { instructions } : {}),
+            ...(JSON.stringify(skills ?? null) !== JSON.stringify(general.skills ?? null) ? { skills: skills ?? null } : {}),
+          })
+          .then(saved => {
+            if (saved) onSaved?.(saved)
+          })
       }}>
       <TextAreaField
         label={COPY.instructions}
@@ -742,15 +830,52 @@ export function GeneralForm({
           setInstructions(event.target.value)
         }}
       />
+      <Section title={COPY.execution} aside={<TakesEffect />}>
+        <dl className="agent-facts">
+          <dt>{COPY.runner}</dt>
+          <dd>
+            <ValuePicker
+              label={COPY.runner}
+              value={harnessId}
+              disabled={locked}
+              options={harnesses.map(item => ({ value: item.id, label: harnessName(item) }))}
+              onValueChange={nextId => {
+                if (nextId === harnessId) return
+                setHarnessId(nextId)
+                setModel(undefined)
+                setEngineOptions(undefined)
+              }}
+            />
+            {isolation && <Hint label={isolation.label}>{isolation.detail}</Hint>}
+          </dd>
+          <AgentDefaults
+            catalog={catalog}
+            draft={generalDraft}
+            access={access}
+            disabled={locked}
+            onDraft={next => {
+              setModel(next.model)
+              setEngineOptions(next.engineOptions)
+            }}
+            {...(onOptionsRead ? { onRead: onOptionsRead } : {})}
+            {...(onManageProviders ? { onManage: onManageProviders } : {})}
+          />
+        </dl>
+      </Section>
       {catalog.features?.agentMentions && (
         <ConsultationSetting
+          supported={canInitiate}
           scope={canConsult}
           onChange={setCanConsult}
-          textOnly
+          textOnly={selectedHarness ? selectedHarness.textOnlyConsultations === true : true}
+          external={selectedHarness?.level === 'L3'}
           ownPermissions={ownPermissions}
           canDispatchCode={canDispatchCode}
+          canSearchWeb={canSearchWeb}
           onReceiveChange={setOwnPermissions}
           onCodeDispatchChange={setCanDispatchCode}
+          onSearchWebChange={setCanSearchWeb}
+          {...(onManageProviders ? { onManageSearch: onManageProviders } : {})}
           disabled={locked}
         />
       )}

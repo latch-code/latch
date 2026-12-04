@@ -30,6 +30,7 @@ import {
   nextHarness,
   proposalStart,
   returnOf,
+  supportsAutoTeamEdits,
   taskOf,
   tasksOf,
   teamTurnKey,
@@ -63,6 +64,13 @@ const session = (id: string, minutes: number, extra: Partial<TaskSummary> = {}):
   ...extra,
 })
 const row = (text: string, harnessId = 'alpha'): TeamRow => ({ id: text, text, harnessId })
+
+it('offers team edits only when the Host supports them and the device can approve standard work', () => {
+  const catalog = { features: { autoTeamEdits: true } } as const
+  expect(supportsAutoTeamEdits(catalog, new Set(['run', 'approve:standard']))).toBe(true)
+  expect(supportsAutoTeamEdits(catalog, new Set(['run']))).toBe(false)
+  expect(supportsAutoTeamEdits({ features: { autoTeam: true } }, new Set(['approve:standard']))).toBe(false)
+})
 
 describe('the list a person writes', () => {
   const ready = [{ id: 'builtin' }, { id: 'alpha' }, { id: 'beta' }]

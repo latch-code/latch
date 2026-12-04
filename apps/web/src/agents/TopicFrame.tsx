@@ -13,12 +13,25 @@ import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, generalChoice, 
 import { ActivityWord, IsolationNote, PermissionNote, Unavailable } from './parts.tsx'
 import { helperPermissionBlocked, permissionNote } from './personWords.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
+import { CONNECTION_COPY } from '../core/hostState.ts'
 import { draftConfig, startBlock, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
 const COPY = defineCopy(
-  { deleted: '已删除', schedules: (count: number) => `${formatNumber(count)} 个定时任务` },
-  { deleted: 'Deleted', schedules: (count: number) => plural(count, { one: '{n} scheduled task', other: '{n} scheduled tasks' }) },
+  {
+    deleted: '已删除',
+    schedules: (count: number) => `${formatNumber(count)} 个定时任务`,
+    viewOnly: '这台设备只能查看',
+    afterTurn: '这一轮结束后可用',
+    confirmingOptions: '正在确认会话选项',
+  },
+  {
+    deleted: 'Deleted',
+    schedules: (count: number) => plural(count, { one: '{n} scheduled task', other: '{n} scheduled tasks' }),
+    viewOnly: 'This device is read only',
+    afterTurn: 'Available after this turn',
+    confirmingOptions: 'Confirming session options',
+  },
 )
 
 /**
@@ -61,12 +74,12 @@ export function TopicFrame({
   const general = owner === GENERAL_AGENT_ID
   const named = sessionAgent(snapshot, general ? { generalChat: true } : { agent: { customAgentId: owner } })
   const name = named?.name ?? 'Agent'
-  const generalBlock = general ? startBlock(snapshot, generalChoice(shell.catalog ?? undefined)) : null
+  const generalBlock = general ? startBlock(snapshot, generalChoice(shell.catalog ?? undefined, snapshot.generalAgent)) : null
   const state = agentActivity(snapshot, found ?? { id: owner, available: generalBlock === null })
   const gone = !general && snapshot.customAgents !== undefined && !found
   const schedules = snapshot.automations?.filter(item => (general ? !item.customAgentId : item.customAgentId === owner)) ?? []
-  // The permission chip is not in a helper's input, so what it would warn of is said here: the open topic's own mode
-  // as its session reports it, or on a new topic what the helper's Harness declares.
+  // The permission chip is not in a helper's input, so what it would warn of (and 1-click mode switching on an open chat)
+  // lives here: the open topic's own mode as its session reports it, or on a new topic what the helper's Harness declares.
   const detail = shell.current
   const configFeedback = current === null ? undefined : shell.configFeedback?.get(current)
   const topicHarness =
@@ -74,29 +87,51 @@ export function TopicFrame({
       ? shell.catalog?.harnesses.find(item => item.id === detail.summary.harnessId)
       : undefined
   const fresh: ComposerChoice | undefined = general
-    ? generalChoice(shell.catalog ?? undefined)
+    ? generalChoice(shell.catalog ?? undefined, snapshot.generalAgent)
     : found
       ? { harnessId: found.harnessId, mode: found.mode, config: found.engineOptions }
       : undefined
   const freshHarness = fresh && shell.catalog?.harnesses.find(item => item.id === fresh.harnessId)
+  const topicBusy = current !== null ? (shell.configBusy?.get(current) ?? null) : null
+  const topicLocked = !access.scopes.has('run')
+    ? COPY.viewOnly
+    : connection === 'offline'
+      ? CONNECTION_COPY.offline
+      : shell.active
+        ? COPY.afterTurn
+        : topicBusy
+          ? COPY.confirmingOptions
+          : undefined
+  const topicPermission =
+    current !== null && topicHarness && detail
+      ? permissionView({
+          harness: topicHarness,
+          mode: detail.summary.mode,
+          ...(detail.permission ? { permission: detail.permission } : {}),
+          config: detail.config ?? [],
+          access,
+          ...(topicLocked ? { locked: topicLocked } : {}),
+        })
+      : undefined
+  const topicPanel =
+    topicPermission?.option && (topicPermission.rows?.length ?? 0) > 1
+      ? {
+          view: topicPermission,
+          onChoose: (value: string) => {
+            if (topicPermission.option) void shell.setConfig(topicPermission.option.id, value)
+          },
+        }
+      : undefined
   const note = permissionNote(
     current !== null
-      ? topicHarness && detail
-        ? permissionView({
-            harness: topicHarness,
-            mode: detail.summary.mode,
-            ...(detail.permission ? { permission: detail.permission } : {}),
-            config: detail.config ?? [],
-            access,
-          })
-        : undefined
+      ? topicPermission
       : freshHarness && fresh
         ? draftPermission(
             freshHarness,
             fresh.mode ?? 'agent',
-            freshHarness.level === 'L3'
-              ? withLadderMode(freshHarness, draftConfig(freshHarness, fresh.config)?.config, fresh.config)
-              : undefined,
+            withLadderMode(freshHarness, draftConfig(freshHarness, fresh.config)?.config, fresh.config),
+            undefined,
+            access.scopes,
           )
         : undefined,
     current !== null
@@ -126,9 +161,11 @@ export function TopicFrame({
       unavailable={unavailable}
       note={
         note ? (
-          <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} />
+          <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} panel={topicPanel} />
         ) : boundary ? (
-          <IsolationNote name={name} />
+          <IsolationNote name={name} panel={topicPanel} />
+        ) : topicPanel ? (
+          <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
         ) : null
       }
       topic={title}

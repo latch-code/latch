@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
@@ -21,7 +22,9 @@ import {
 } from '@latch-code/protocol'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { errorText, json, jsonBody, KIB, safeDecode } from '../http-util.ts'
+import type { TeamSpecialistAssignment, TeamSpecialistRef } from '../team-specialists.ts'
 import {
+  authorizeTeamFileEdits,
   checkedAfter,
   derivedUuid,
   keptChoices,
@@ -32,6 +35,7 @@ import {
   roundMembers,
   roundOf,
   saidOf,
+  startedMemberSession,
   stuckOf,
   teamOpen,
   outOfBoundsPaths,
@@ -70,6 +74,7 @@ import { createTeamRounds } from './team-rounds.ts'
 export interface TeamRouteDeps {
   store: TeamStore
   items: WorkItemStore
+  specialistInstructions: (ref: TeamSpecialistRef) => string
   /**
    * Whether members start in a new worktree each: a saved project of one folder that is a Git repository. A repository
    * that refuses a worktree now still answers true, so each member is refused with the reason instead of sharing a folder.
@@ -84,7 +89,12 @@ export interface TeamRouteDeps {
    */
   callerOf: (actor: TeamRecord['actor']) => DeviceCaller | 'gone' | 'wait'
   /** A person's message to a session through the checked path, marked as carrying outside content. */
-  send: (caller: DeviceCaller, sessionId: string, input: { requestId: string; prompt: string }) => Promise<void>
+  send: (
+    caller: DeviceCaller,
+    sessionId: string,
+    input: { requestId: string; prompt: string },
+    automatic?: { teamId: string; verify: boolean },
+  ) => Promise<void>
   /** Messages waiting in the session's queue, and questions waiting for the person. */
   queued: (sessionId: string) => number
   questions: (sessionId: string) => number
@@ -101,7 +111,14 @@ export interface TeamRouteDeps {
     sessionId: string,
     input: { requestId: string; prompt: string },
     /** `guide`: execution-side text for that turn only (members' notes that had not reached it). */
-    how: { agent: boolean; outside: boolean; withoutPrivateContext: boolean; guide?: string },
+    how: {
+      agent: boolean
+      outside: boolean
+      withoutPrivateContext: boolean
+      guide?: string
+      verification?: true
+      teamFileEdits?: () => void
+    },
   ) => Promise<void>
   /** What these member sessions' agents read of their team changed: their drivers read it again. */
   membersChanged: (sessionIds: readonly string[]) => void
@@ -119,7 +136,15 @@ export interface TeamRouteDeps {
     req: IncomingMessage,
     res: ServerResponse,
     caller: DeviceCaller,
-    input: TeamLeadStartInput & { requestId: string; turnGuide?: string; teamLeadWait?: true },
+    input: TeamLeadStartInput & {
+      requestId: string
+      turnGuide?: string
+      teamLeadWait?: true
+      autoTeam?: true
+      autoTeamEdits?: true
+      acceptance?: string
+      autoTeamAgents?: string[]
+    },
   ) => Promise<{ sessionId: string }>
   /** Records that the turn with `requestId` asked the lead to split work, so its `propose_todos` carries `teamSplit` and `acceptance`. */
   noteSplitTurn: (requestId: string, acceptance?: string) => void
@@ -150,6 +175,7 @@ const BODY_LIMIT = 256 * KIB
 /** In the snapshot: every open team, and the most recent ended ones up to this many in all. */
 const SNAPSHOT_TEAMS = 32
 const POLL_MS = 500
+const VERIFICATION_MS = 10 * 60_000
 /** A member idle with no outcome on record and no reply: after this long its Harness is taken to have ended it unsaid. */
 const SILENT_END_MS = 60_000
 /**
@@ -301,6 +327,9 @@ const createSchema = z.strictObject({
     .max(TEAM_LIMITS.promptChars * 2)
     .optional(),
   tasks: z.array(taskInputSchema).min(1).max(TEAM_LIMITS.members).optional(),
+  autoTeam: z.literal(true).optional(),
+  autoTeamEdits: z.literal(true).optional(),
+  autoTeamAgents: z.array(z.string().min(1).max(128)).min(1).max(TEAM_LIMITS.autoMembers).optional(),
   maxRunning: maxRunningInput,
 })
 
@@ -387,6 +416,9 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   const filesData = (caller: DeviceCaller) => readsProjectFiles(scopeOf(caller))
   /** Leads with a start under way in this process: its members are being started, so nothing else touches the team. */
   const starting = new Set<string>()
+  const automaticStarts = new Map<string, Promise<void>>()
+  /** Zero until the first return; after it, the end of the short window in which its lead can verify. */
+  const automaticVerification = new Map<string, number>()
   /** Teams whose return is on record in this process; a later try writes no second line. */
   const returnAudited = new Set<string>()
   const logged = new Set<string>()
@@ -410,6 +442,15 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       () => {},
     )
     return run
+  }
+
+  async function trackAutomatic(id: string, flight: Promise<void>): Promise<void> {
+    automaticStarts.set(id, flight)
+    try {
+      await flight
+    } finally {
+      automaticStarts.delete(id)
+    }
   }
 
   function visible(caller: DeviceCaller, id: string): TeamRecord {
@@ -479,14 +520,11 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   }
 
   /** What a member's session says of it now; undefined when nothing changed or it cannot be read yet. */
-  async function look(
-    member: TeamMemberRecord,
-    at: string,
-    members: readonly TeamMemberRecord[],
-  ): Promise<Partial<TeamMemberRecord> | undefined> {
+  async function look(team: TeamRecord, member: TeamMemberRecord, at: string): Promise<Partial<TeamMemberRecord> | undefined> {
+    const { members } = team
     if (!member.sessionId) {
-      // The Host stopped between the team's record and this member's start: its 待办 may hold the session that did start.
-      const sessionId = items.get(member.itemId)?.sessionIds.at(-1)
+      // The Host stopped between the session's start and the team recording it.
+      const sessionId = startedMemberSession(items, team, member)
       return sessionId ? { sessionId, state: 'running', startedAt: at } : { state: 'unstarted', refusal: RESTARTED, endedAt: at }
     }
     const sessionId = member.sessionId
@@ -598,7 +636,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         // in a turn of its own is between turns.
         if (memberEnded(member) || member.state === 'queued' || queue.waking.has(member.itemId) || notes.following.has(member.itemId))
           continue
-        const change = await look(member, at, team.members)
+        const change = await look(team, member, at)
         if (change) changes.set(member.itemId, change)
       }
       if (changes.size) {
@@ -656,6 +694,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   async function keep(id: string, reason: NonNullable<TeamRecord['kept']>): Promise<void> {
     const before = store.get(id)
     if (!before || !teamOpen(before)) return
+    automaticVerification.delete(id)
     // A reduction: the results stay where they are whether or not the line is written.
     await context.audit
       .append({ action: 'team.kept', actor: { listener: 'host' }, target: id, detail: { teamId: id, reason } })
@@ -671,10 +710,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     published(team)
   }
 
-  async function returned(id: string, messageId: string | undefined): Promise<void> {
+  async function returned(id: string, messageId: string | undefined, verify = false): Promise<void> {
+    if (verify && messageId) automaticVerification.set(id, context.now() + VERIFICATION_MS)
+    else automaticVerification.delete(id)
     const team = await store.update(id, row => {
       if (row.state !== 'returning') return false
-      row.state = 'returned'
+      if (!verify || !messageId) row.state = 'returned'
       if (messageId) row.returnedMessageId = messageId
     })
     published(team)
@@ -698,6 +739,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const caller = deps.callerOf(team.actor)
     if (caller === 'gone') return keep(team.id, 'device-removed')
     if (caller === 'wait') return
+    if (team.returnedMessageId) {
+      const stillVerifying =
+        (automaticVerification.get(team.id) ?? 0) > context.now() && (summary.status === 'running' || summary.status === 'waiting-approval')
+      if (!stillVerifying) await returned(team.id, team.returnedMessageId)
+      return
+    }
     // Not while the lead is at work or waits for the person, nor ahead of what the person queued for it.
     if (summary.status === 'running' || summary.status === 'waiting-approval' || deps.questions(lead) > 0 || deps.queued(lead) > 0) return
     const sent = () =>
@@ -750,8 +797,9 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       }
       returnAudited.add(once)
     }
+    const verify = team.automatic === true && automaticVerification.get(team.id) === 0
     try {
-      await deps.send(caller, lead, { requestId: team.returnRequestId, prompt })
+      await deps.send(caller, lead, { requestId: team.returnRequestId, prompt }, team.automatic ? { teamId: team.id, verify } : undefined)
     } catch (error) {
       const code = error instanceof AppError ? error.code : undefined
       // The device lost what a message of its own needs: it is not sent as anyone else.
@@ -760,7 +808,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       noteOnce(`${once}:${code ?? 'send'}`, `团队 ${team.id} 的结果还没有发给来源会话：${errorText(error)}`)
       return
     }
-    await returned(team.id, (await sent().catch(() => undefined))?.id)
+    await returned(team.id, (await sent().catch(() => undefined))?.id, verify)
   }
 
   /** The session a team may be started for: a Code session this device can read, not archived, not a page's, not a member. */
@@ -790,10 +838,16 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     context.limits.classC.take(caller.device.id)
     const body = createSchema.parse(await jsonBody(req, BODY_LIMIT))
     const deviceId = caller.device.id
+    if (
+      (!body.autoTeam && (body.autoTeamAgents || body.autoTeamEdits))
+      || (body.autoTeam && (body.tasks || body.maxRunning || body.goal !== undefined))
+    )
+      throw new AppError(400, 'auto-team-input', '自动组队只需要一条任务要求。')
     const { requestId: request, ...fields } = body
     const hash = sha256Hex(canonicalJson(fields))
     const existing = store.findCreate(deviceId, request)
     if (existing) {
+      context.recheck(caller, 'run')
       if (existing.hash !== hash) throw conflict()
       if ((existing.private || hub.agentPrivate(existing.leadSessionId)) && !fullData(caller)) throw scopeRequired()
       if (existing.teamId) {
@@ -834,7 +888,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       queuedPlan(waits, body.maxRunning).forEach((queued, index) => (queued ? keptChoices(body.tasks![index]!) : undefined))
     }
     const leadRequestId = derivedUuid(['team-lead', deviceId, request])
-    if (!body.tasks) deps.noteSplitTurn(leadRequestId, acceptance)
+    if (!body.tasks && !body.autoTeam) deps.noteSplitTurn(leadRequestId, acceptance)
     const leadCanWait = Boolean(body.tasks && hub.acceptsTeamLeadWait(body.lead.harnessId))
     const createdLead = existing
       ? { sessionId: existing.leadSessionId }
@@ -842,11 +896,18 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           ...(body.lead as TeamLeadStartInput),
           mode: 'agent',
           requestId: leadRequestId,
-          ...(!body.tasks
-            ? { turnGuide: teamSplitGuide(acceptance) }
-            : leadCanWait
-              ? { teamLeadWait: true as const }
-              : { turnGuide: '成员已开始，结果会交回。请简短确认已知晓总任务，不要自己修改文件，等成员结果交回后再核对。' }),
+          ...(body.autoTeam
+            ? {
+                autoTeam: true as const,
+                ...(body.autoTeamEdits ? { autoTeamEdits: body.autoTeamEdits } : {}),
+                ...(acceptance ? { acceptance } : {}),
+                ...(body.autoTeamAgents ? { autoTeamAgents: body.autoTeamAgents } : {}),
+              }
+            : !body.tasks
+              ? { turnGuide: teamSplitGuide(acceptance) }
+              : leadCanWait
+                ? { teamLeadWait: true as const }
+                : { turnGuide: '成员已开始，结果会交回。请简短确认已知晓总任务，不要自己修改文件，等成员结果交回后再核对。' }),
         })
     const leadId = createdLead.sessionId
     const leadPrivate = hub.agentPrivate(leadId)
@@ -957,19 +1018,77 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     answer(res, caller, teamId, 201)
   }
 
+  /** One auto-start, after the Host has checked who explicitly requested this split and which turn proposed it. */
+  async function startAutomatic(
+    caller: DeviceCaller,
+    lead: TaskSummary,
+    request: string,
+    proposal: {
+      id: string
+      revision: number
+      count: number
+      messageId: string
+      goal: string
+      edits?: true
+      acceptance?: string
+      specialists?: readonly (TeamSpecialistAssignment | undefined)[]
+    },
+    authorize: () => void,
+  ): Promise<void> {
+    const leadId = lead.id
+    const teamRequestId = derivedUuid(['auto-team', caller.device.id, leadId, request])
+    if (store.list().some(team => team.actor.deviceId === caller.device.id && team.request.requestId === teamRequestId)) return
+    await context.assertSessionInput(caller, leadId)
+    if (starting.has(leadId) || store.openOf(leadId).length >= TEAM_LIMITS.openPerLead) throw teamOpenError()
+    authorize()
+    starting.add(leadId)
+    try {
+      const body = {
+        requestId: teamRequestId,
+        goal: proposal.goal,
+        proposal: {
+          id: proposal.id,
+          baseRevision: proposal.revision,
+          entries: Array.from({ length: proposal.count }, (_, index) => {
+            const specialist = proposal.specialists?.[index]
+            return { index, harnessId: 'standard', ...(specialist ? { name: nameOf(specialist.name) } : {}) }
+          }),
+        },
+        ...(proposal.acceptance ? { acceptance: proposal.acceptance } : {}),
+      }
+      const hash = sha256Hex(canonicalJson({ leadId, ...body, ...(proposal.edits ? { automaticEdits: true } : {}) }))
+      await startMembers(undefined, undefined, caller, lead, body, hash, {
+        messageId: proposal.messageId,
+        ...(proposal.edits ? { edits: proposal.edits } : {}),
+        specialists: proposal.specialists?.map(specialist => specialist?.ref),
+        authorize,
+      })
+    } finally {
+      starting.delete(leadId)
+      sweep()
+    }
+  }
+
   /** The members' 待办, the team's record, then every member's start at once. Answers the team's ID. */
   async function startMembers(
-    req: IncomingMessage,
-    res: ServerResponse,
+    req: IncomingMessage | undefined,
+    res: ServerResponse | undefined,
     caller: DeviceCaller,
     lead: TaskSummary,
     body: z.infer<typeof startSchema>,
     hash: string,
+    automatic?: {
+      messageId: string
+      edits?: true
+      specialists?: readonly (TeamSpecialistRef | undefined)[] | undefined
+      authorize: () => void
+    },
   ): Promise<string> {
     const leadId = lead.id,
       deviceId = caller.device.id,
       projectId = lead.workspaceId ?? 'default'
     const derived = (kind: string, index?: number) => sha256Hex(canonicalJson([kind, deviceId, leadId, body.requestId, index ?? 0]))
+    const memberRequest = (index: number) => derivedUuid(['team-member', deviceId, leadId, body.requestId, index])
     const goalText = body.goal?.trim() ? checkedGoal(body.goal) : undefined
     const row = body.proposal ? items.proposal(body.proposal.id) : undefined
     const acceptance = body.acceptance !== undefined ? checkedAcceptance(body.acceptance) : row?.acceptance
@@ -1061,8 +1180,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const kept = plan.map((member, index) => (queued[index] ? keptChoices(member) : undefined))
     const goal = goalText ?? row?.goal
     const leadPrivate = () => hub.agentPrivate(leadId)
-    const outsideStart = hub.outsideStartOf(leadId) || row?.external === true
+    if (automatic?.specialists?.some(Boolean) && !(leadPrivate() && fullData(caller))) throw scopeRequired()
+    const outsideStart = automatic !== undefined || hub.outsideStartOf(leadId) || row?.external === true
     const worktree = await deps.worktrees(projectId)
+    if (automatic && projectId !== 'default' && !worktree)
+      throw new AppError(409, 'auto-team-project', '自动组队需要为每个成员创建独立工作树。')
+    automatic?.authorize()
     context.recheck(caller, 'run')
     const id = newTeamId()
     // Executing: nothing is accepted, made or started without the line.
@@ -1077,11 +1200,14 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           members: plan.length,
           harnessIds: [...new Set(plan.map(member => member.harnessId))],
           ...(row ? { proposalId: row.id } : {}),
+          ...(automatic ? { automatic: true as const } : {}),
+          ...(automatic?.edits ? { automaticEdits: automatic.edits } : {}),
         },
       })
     } catch {
       throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，团队没有开始，请重试。')
     }
+    automatic?.authorize()
     // The members' 待办: a proposal's entries accepted as edited, in the lead's project; or one 待办 per task written.
     let itemIds: string[]
     if (acceptedBefore) itemIds = acceptedBefore
@@ -1118,13 +1244,14 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     }
     if (itemIds.length !== plan.length) throw new AppError(409, 'proposal-decided', '这条提议已经处理过了。')
     context.recheck(caller, 'run')
-    const messageId = row?.from.messageId ?? (await hub.detail(leadId).catch(() => undefined))?.messages.at(-1)?.id
+    const messageId = automatic?.messageId ?? row?.from.messageId ?? (await hub.detail(leadId).catch(() => undefined))?.messages.at(-1)?.id
     const actor = actorOf(caller)
     // Two tasks that begin alike are told apart by name everywhere the team is shown or described.
     const names = distinctNames(
       itemIds.map((itemId, index) => plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title ?? '成员')),
     )
     const team = await store.transact((draft, at) => {
+      automatic?.authorize()
       if (draft.some(one => one.actor.deviceId === deviceId && one.request.requestId === body.requestId)) throw conflict()
       if (draft.filter(one => one.leadSessionId === leadId && teamOpen(one)).length >= TEAM_LIMITS.openPerLead) throw teamOpenError()
       if (draft.length >= TEAM_LIMITS.stored && draft.every(teamOpen))
@@ -1134,6 +1261,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         leadSessionId: leadId,
         ...(messageId ? { messageId } : {}),
         ...(row ? { proposalId: row.id } : {}),
+        ...(automatic ? { automatic: true as const, automaticProjectId: projectId, automaticMembers: itemIds } : {}),
+        ...(automatic?.edits ? { automaticEdits: automatic.edits, automaticEditsActor: actor } : {}),
         ...(goal ? { goal } : {}),
         ...(acceptance ? { acceptance } : {}),
         actor,
@@ -1141,10 +1270,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         ...(leadPrivate() ? { private: true as const } : {}),
         members: itemIds.map((itemId, index) => {
           const chosenMode = modePickOf(plan[index]!.config, hub.info(plan[index]!.harnessId))
-          const prompt = items.get(itemId)?.prompt ?? plan[index]!.prompt
+          const prompt = automatic ? row?.entries?.[index]?.prompt : (items.get(itemId)?.prompt ?? plan[index]!.prompt)
           const after = waits[index]?.map(position => itemIds[position]!)
+          const specialist = automatic?.specialists?.[index]
           return {
             itemId,
+            ...(specialist ? { specialist } : {}),
             title: items.get(itemId)?.title ?? plan[index]!.title ?? '成员',
             name: names[index]!,
             harnessId: plan[index]!.harnessId,
@@ -1153,6 +1284,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
             ...(after ? { after } : {}),
             ...(prompt ? { prompt } : {}),
             ...(queued[index] ? { queuedBy: actor, ...(kept[index] ? { start: kept[index] } : {}) } : {}),
+            ...(automatic && !queued[index] ? { startRequest: { deviceId, requestId: randomUUID(), automatic: true as const } } : {}),
             state: queued[index] ? ('queued' as const) : ('starting' as const),
           }
         }),
@@ -1165,15 +1297,15 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       draft.push(record)
       return { result: record, changed: true }
     })
-    published(team)
     const refusals: unknown[] = []
-    await Promise.all(
+    const flight = Promise.all(
       team.members.map(async (member, index) => {
         // Queued: the Host starts it once those it waits for are done, or room is made (`queue.step`).
         if (member.state === 'queued') return
         let sessionId: string | undefined
         let refusal: string | undefined
         try {
+          if (automatic && store.get(id)?.state !== 'running') throw new AppError(409, 'team-stopped', STOPPED_QUEUED)
           const unconfirmed = deps.harnessRefusal(member.harnessId)
           if (unconfirmed) throw new AppError(409, 'harness-unconfirmed', unconfirmed)
           const item = items.get(member.itemId)
@@ -1181,15 +1313,22 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           // Its own new worktree where the project takes them and the Harness works in files; never the lead's mode or model.
           const harness = hub.info(member.harnessId)
           const ownTree = worktree && harness?.modes.includes('agent') === true
+          if (automatic && projectId !== 'default' && !ownTree)
+            throw new AppError(409, 'auto-team-project', '自动组队需要为每个成员创建独立工作树。')
           const choices = plan[index]!
+          if (member.specialist && !(leadPrivate() && fullData(caller))) throw scopeRequired()
+          const brief = teamMemberBrief(team, index, deps.harnessName, { ownTree, notes: harness !== undefined && canPropose(harness) })
+          const role = member.specialist ? deps.specialistInstructions(member.specialist) : ''
+          const startRequestId = member.startRequest?.requestId ?? memberRequest(index)
           const started = await parts.itemRoutes.startItem(
             req,
             res,
             caller,
             member.itemId,
             {
-              requestId: derivedUuid(['team-member', deviceId, leadId, body.requestId, index]),
-              baseRevision: item.revision,
+              requestId: startRequestId,
+              // Automatic start uses the to-do as accepted, before later edits.
+              baseRevision: automatic ? 1 : item.revision,
               workspaceId: projectId,
               harnessId: member.harnessId,
               ...(ownTree ? { worktree: true } : {}),
@@ -1198,18 +1337,21 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
             },
             {
               // A lead that is not private gets its members' replies: they start without private context.
-              withoutPrivateContext: !leadPrivate(),
+              withoutPrivateContext: automatic !== undefined || !leadPrivate(),
+              ...(automatic ? { withoutDeviceGrant: true as const } : {}),
               ...(leadPrivate() ? { privateFrom: `team:${leadId}` } : {}),
               outsideStart,
               // Its first turn only, beside its own prompt: the team it is part of and what each member owns.
-              turnGuide: teamMemberBrief(team, index, deps.harnessName, { ownTree, notes: harness !== undefined && canPropose(harness) }),
+              turnGuide: role ? `${brief}\n\n${role}` : brief,
               teamMember: true,
+              ...(team.automaticEdits
+                ? { teamFileEdits: () => authorizeTeamFileEdits(store, id, member.itemId, actor, { firstRequestId: startRequestId }) }
+                : {}),
             },
           )
           sessionId = started.sessionId
         } catch (error) {
-          // A start whose answer was lost may still have made the session: its 待办 says so.
-          sessionId = items.get(member.itemId)?.sessionIds.at(-1)
+          sessionId = startedMemberSession(items, team, member)
           if (!sessionId) {
             refusals[index] = error
             refusal = (error instanceof AppError ? error.message : '').slice(0, 300) || '会话没有开始。'
@@ -1224,9 +1366,13 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
           .catch(() => undefined)
         published(done, sessionId ? [sessionId] : [])
       }),
-    )
+    ).then(() => {})
+    if (automatic) automaticVerification.set(id, 0)
+    const tracked = automatic ? trackAutomatic(id, flight) : flight
+    published(team)
+    await tracked
     const settled = store.get(id)
-    if (settled && !settled.members.some(member => member.sessionId)) {
+    if (!automatic && settled && !settled.members.some(member => member.sessionId)) {
       // No member started: no team is kept, and the first refusal is the answer.
       await store.transact(draft => {
         const index = draft.findIndex(one => one.id === id)
@@ -1247,11 +1393,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const current = visible(caller, id)
     if (current.kept === 'stopped' || current.state === 'stopping') return answer(res, caller, id)
     if (!teamOpen(current)) throw new AppError(409, 'team-ended', '这个团队已经结束了。')
-    if (starting.has(current.leadSessionId)) throw new AppError(409, 'team-starting', '团队正在开始，稍后再停止。')
+    if (starting.has(current.leadSessionId) && !current.automatic) throw new AppError(409, 'team-starting', '团队正在开始，稍后再停止。')
     context.recheck(caller, 'run')
     await context.audited({ action: 'team.stopped', actor: context.actorOf(caller), target: id, detail: { teamId: id } }, res)
     const team = await exclusive(async () => {
       context.recheck(caller, 'run')
+      automaticVerification.delete(id)
       const marked = await store.update(id, (row, at) => {
         if (!teamOpen(row) || row.state === 'stopping') return false
         row.state = 'stopping'
@@ -1278,7 +1425,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     })
     // Outside the turn every team's changes take: a Harness slow to stop one member holds nothing else up. A member
     // the Host was starting has its session by now, and is stopped with the rest.
-    if (team?.state === 'stopping') await queue.settled(id)
+    if (team?.state === 'stopping') await Promise.all([queue.settled(id), automaticStarts.get(id)])
     const stopping = store.get(id)
     if (stopping?.state === 'stopping')
       await Promise.all(
@@ -1344,6 +1491,9 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     sweep,
     fullData,
     notes,
+    trackAutomatic,
+    verificationOpen: team => (automaticVerification.get(team.id) ?? 0) > context.now(),
+    verificationUsed: teamId => void automaticVerification.delete(teamId),
   })
   const ops = createTeamOps({
     context,
@@ -1367,7 +1517,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   watch()
 
   const module: RouteModule = {
-    features: () => ({ teams: true }) satisfies HostFeatures,
+    features: () => ({ teams: true, autoTeam: true, autoTeamEdits: true }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
       const lead = START.exec(path)
       if (lead) {
@@ -1404,13 +1554,22 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   return {
     module,
     summaries,
+    startAutomatic,
     isPrivate,
     sweep,
     roster: rounds.roster,
     dispatch: rounds.dispatch,
     memberView: notes.memberView,
     note: notes.note,
+    revokeVerificationForLead(sessionId: string): void {
+      for (const team of store.openOf(sessionId)) automaticVerification.delete(team.id)
+    },
     async devicesChanged(): Promise<void> {
+      for (const id of automaticVerification.keys()) {
+        const team = store.get(id)
+        const caller = team ? deps.callerOf(team.actor) : 'gone'
+        if (caller === 'gone' || (caller !== 'wait' && team && isPrivate(team) && !fullData(caller))) automaticVerification.delete(id)
+      }
       await rounds.devicesChanged()
       await notes.devicesChanged()
     },

@@ -3,10 +3,10 @@ import { defineCopy } from '../core/i18n.ts'
 import { quoteHeading } from './quotedExcerpt.ts'
 
 const COPY = defineCopy(
-  { handoff: '交回结果', board: '待办回复', side: '旁支回答', carried: '上次成果' },
-  { handoff: 'Returned result', board: 'Work item reply', side: 'Side answer', carried: 'Previous result' },
+  { handoff: '交回结果', board: '待办回复', side: '旁支回答', agent: '我的 Agent 回答', carried: '上次成果' },
+  { handoff: 'Returned result', board: 'Work item reply', side: 'Side answer', agent: 'My Agent answer', carried: 'Previous result' },
 )
-type Kind = 'console' | 'network' | 'element' | 'hook' | 'check' | 'comment' | 'file' | 'handoff' | 'board' | 'side' | 'carried'
+type Kind = 'console' | 'network' | 'element' | 'hook' | 'check' | 'comment' | 'file' | 'handoff' | 'board' | 'side' | 'agent' | 'carried'
 export interface Heading {
   kind: Kind
   text: string
@@ -19,6 +19,7 @@ function heading(line: string): Heading | undefined {
   if (line === quoteHeading.handoff) return { kind: 'handoff', text: COPY.handoff }
   if (line === quoteHeading.board) return { kind: 'board', text: COPY.board }
   if (line === quoteHeading.side) return { kind: 'side', text: COPY.side }
+  if (line === quoteHeading.agent) return { kind: 'agent', text: COPY.agent }
   if (line.startsWith('> 上次成果「') && line.endsWith('」：')) return { kind: 'carried', text: COPY.carried + ' · ' + line.slice(7, -2) }
   if (line.startsWith('[引用 ') && line.endsWith(']') && line.includes(' · ')) {
     const source = line.slice(4, -1)
@@ -75,7 +76,7 @@ export function readReferenceExcerpts(doc: Text) {
     if (!title) continue
     // A carried result starts after a blank line. The same words can occur inside a quoted reply.
     if (title.kind === 'carried' && index > 1 && doc.line(index - 1).text.trim()) continue
-    const isQuote = ['file', 'handoff', 'board', 'side', 'carried'].includes(title.kind)
+    const isQuote = ['file', 'handoff', 'board', 'side', 'agent', 'carried'].includes(title.kind)
     let end = index
     let format: SourceExcerpt['format'] = 'title'
     if (isQuote) {

@@ -3147,6 +3147,7 @@ export class AgentRuntime implements Bridge {
       ...(input.fork ? { fork: forkKey(input.fork) } : {}),
       ...(input.seed ? { seed: digest(input.seed) } : {}),
       ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.outsideContent ? { outsideContent: true } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
@@ -3195,6 +3196,7 @@ export class AgentRuntime implements Bridge {
       ...(input.fork ? { fork: forkKey(input.fork) } : {}),
       ...(input.seed ? { seed: digest(input.seed) } : {}),
       ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.outsideContent ? { outsideContent: true } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
@@ -3247,6 +3249,7 @@ export class AgentRuntime implements Bridge {
       attachments,
       fileRefs,
       requestId: input.requestId,
+      personalChatInput: input.personalChatInput,
       key,
       payloadHash,
       cwd,
@@ -3265,6 +3268,7 @@ export class AgentRuntime implements Bridge {
       ...(fork ? { fork } : {}),
       ...(input.seed ? { seed: input.seed } : {}),
       ...(input.turnGuide ? { turnGuide: input.turnGuide } : {}),
+      ...(input.outsideContent ? { outsideContent: true as const } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true as const } : {}),
       ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
       ...(input.workProposals && this.options.proposeWork ? { workProposals: true as const } : {}),
@@ -3301,6 +3305,7 @@ export class AgentRuntime implements Bridge {
     key: string
     payloadHash: string
     requestId: string
+    personalChatInput: CreateTaskInput['personalChatInput']
     cwd: string
     launch: Launch
     commandContext?: NonNullable<AcpRecord['commandContext']>
@@ -3313,6 +3318,7 @@ export class AgentRuntime implements Bridge {
     fork?: NonNullable<AcpRecord['fork']>
     seed?: string
     turnGuide?: string
+    outsideContent?: true
     teamLeadWait?: true
     /** The Host lets this session's agent propose for the board (`CreateTaskInput.workProposals`). */
     workProposals?: true
@@ -3365,6 +3371,7 @@ export class AgentRuntime implements Bridge {
           cwd,
           commandContext: create.commandContext,
           turnSeq: 0,
+          ...(create.outsideContent ? { outsideRead: true as const } : {}),
           launchHash: launch.hash,
           definitionHash: launch.definitionHash,
           ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
@@ -3436,6 +3443,7 @@ export class AgentRuntime implements Bridge {
           text: prompt,
           turnId: run.id,
           requestId: create.requestId,
+          ...(create.personalChatInput ? { personalChatInput: create.personalChatInput } : {}),
           createdAt: at,
           ...(attachments?.length ? { attachments } : {}),
           ...(fileRefs.length ? { fileRefs } : {}),
@@ -3446,6 +3454,7 @@ export class AgentRuntime implements Bridge {
         cwd,
         commandContext: create.commandContext,
         turnSeq: 1,
+        ...(create.outsideContent ? { outsideRead: true as const } : {}),
         launchHash: launch.hash,
         definitionHash: launch.definitionHash,
         ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
@@ -3683,6 +3692,7 @@ export class AgentRuntime implements Bridge {
           ...(options.teamRequest ? { teamRequest: true } : {}),
           turnId: run.id,
           requestId,
+          ...(options.personalChatInput ? { personalChatInput: options.personalChatInput } : {}),
           ...(options.queuedAt ? { queuedAt: options.queuedAt } : {}),
           ...(fileRefs.length ? { fileRefs } : {}),
           createdAt: isoTime(run.clock.startedAt),
@@ -3742,8 +3752,9 @@ export class AgentRuntime implements Bridge {
     const task = this.task(sessionId)
     const turn = isActive(task.summary) ? this.runs.get(sessionId)?.userMessageId : undefined
     const message = turn ? task.messages.find(item => item.id === turn && item.role === 'user') : undefined
-    // An MCP prompt's label is always said: a later reference read in the same turn does not replace it.
-    const markMessage = message && message.origin !== 'mcp-prompt' && message.origin !== origin
+    const lookup = origin === 'personal-chat-history' || origin === 'project-session-lookup'
+    // Keep an MCP prompt's label, and any existing label when reading the chat or the project list.
+    const markMessage = message && message.origin !== 'mcp-prompt' && message.origin !== origin && (!lookup || !message.origin)
     if (!task.acp.outsideRead || markMessage) {
       task.acp.outsideRead = true
       if (markMessage) message.origin = origin

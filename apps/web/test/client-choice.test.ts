@@ -721,6 +721,25 @@ describe('pending submissions', () => {
       path: 'tasks/s/prompt',
       body: { requestId: team.requestId, prompt: team.prompt, queue: true, teamRequest: true },
     })
+    const automatic = {
+      requestId: 'auto-id',
+      prompt: 'split this',
+      autoTeam: true,
+      autoTeamAgents: ['editor'],
+      autoTeamEdits: true,
+      acceptance: 'show findings',
+    } as const
+    const autoBody = { ...automatic, autoTeamAgents: [...automatic.autoTeamAgents] }
+    writePending('k', { ...autoBody, sessionId: 's' })
+    expect(submissionRequest(readPending('k')!)).toEqual({ path: 'tasks/s/prompt', body: autoBody })
+    writePending('k', { ...autoBody, customAgentId: 'lead' })
+    expect(submissionRequest(readPending('k')!)).toEqual({ path: 'tasks', body: { ...autoBody, mode: 'agent', customAgentId: 'lead' } })
+    store.set('k', JSON.stringify({ ...autoBody, teamSplit: true, sessionId: 's' }))
+    expect(readPending('k')).toBeNull()
+    store.set('k', JSON.stringify({ ...autoBody, autoTeam: undefined, autoTeamAgents: undefined }))
+    expect(readPending('k')).toBeNull()
+    store.set('k', JSON.stringify({ ...autoBody, autoTeamEdits: false }))
+    expect(readPending('k')).toBeNull()
     // A worktree belongs to a new session only.
     store.set('k', JSON.stringify({ requestId: 'r1', prompt: 'p', sessionId: 's', worktree: true }))
     expect(readPending('k')).toBeNull()

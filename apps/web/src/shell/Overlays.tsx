@@ -1,4 +1,5 @@
 import { SHELL_COPY } from './copy.ts'
+import { delegatedAttention } from '../agents/DelegatedAttention.tsx'
 import { agentsOverview, OVERVIEW_ROWS } from '../agents/roster.ts'
 import { useLayoutEffect } from 'react'
 import { readsProjectFiles } from '@latch-code/protocol'
@@ -7,7 +8,9 @@ import { ShellPalette } from '../palette/ShellPalette.tsx'
 import { PromptDialog } from '../components/overlays.tsx'
 import { toolRowId } from '../conversation.ts'
 import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
-import { Button, Toast } from '@latch-code/ui'
+import { ProjectWork } from '../agents/ProjectWork.tsx'
+import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
+import { Button, Dialog, Toast } from '@latch-code/ui'
 import { settingsSections } from '../settings/SettingsPage.tsx'
 import { ShortcutsOverlay } from './ShortcutsOverlay.tsx'
 import { UsageSurface } from '../usage/UsageSurface.tsx'
@@ -119,29 +122,26 @@ export function Overlays({ shell }: { shell: ShellState }) {
     composerRef,
     access,
   } = shell
-  // A 总览 already shows what waits in its own place as a card: Code's home for Code's sessions, 我的 Agent's for its topics.
   const toastTask = approvalToast ? snapshot.tasks.find(task => task.id === approvalToast.sessionId) : undefined
   const toastSpace = toastTask ? spaceOf(toastTask) : undefined
-  // Only a card that is really in sight stands in for the toast: on a wide window's 总览, among the rows drawn before
-  // 「还有 N 件」, and not while the Host withholds the list of Agents.
+  // A visible overview decision already points to the original request. Leave the toast for work below the fold.
+  const homeDelegated = approvalToast && route.entry === 'agents' ? delegatedAttention(snapshot, shell.stopping) : undefined
   const onAgentsHome =
     route.entry === 'agents'
     && route.myAgent === undefined
     && !route.topics
-    && !shell.phone
     && snapshot.customAgents !== undefined
     && approvalToast !== null
-    && (approvalToast.category === 'ready'
-      || agentsOverview(snapshot.tasks, shell.stopping)
+    && (!shell.phone || homeDelegated?.has(approvalToast.sessionId))
+    && ((approvalToast.category === 'ready' && toastSpace === 'agents')
+      || agentsOverview(snapshot.tasks, shell.stopping, homeDelegated)
         .attention.slice(0, OVERVIEW_ROWS)
         .some(task => task.id === approvalToast.sessionId))
   // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
   const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
   const maskedByActionToast = toast !== null && approvalToast?.category !== 'decision'
   const shownApprovalToast =
-    approvalToast && !shell.board && !(onAgentsHome && toastSpace === 'agents') && !onAppsNonDecision && !maskedByActionToast
-      ? approvalToast
-      : null
+    approvalToast && !shell.board && !onAgentsHome && !onAppsNonDecision && !maskedByActionToast ? approvalToast : null
   const toastWords =
     shownApprovalToast?.category === 'ready'
       ? toastSpace === 'agents'
@@ -157,6 +157,16 @@ export function Overlays({ shell }: { shell: ShellState }) {
   const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
   return (
     <>
+      {shell.projectBrowserVisible && (
+        <Dialog
+          open
+          size="xl"
+          title={PROJECT_WORK_COPY.codeProjectTitle}
+          className="code-project-browser"
+          onClose={shell.closeProjectBrowser}>
+          <ProjectWork shell={shell} />
+        </Dialog>
+      )}
       {commandOpen && <ShellPalette shell={shell} />}
       <UsageSurface
         snapshot={snapshot}

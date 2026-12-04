@@ -6,6 +6,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import type { ServerResponse } from 'node:http'
+import { AppError } from '@latch-code/sdk'
 import { sha256Hex } from '@latch-code/core/node-kit'
 
 export const BROWSER_TOOLS = [
@@ -119,6 +120,41 @@ const originOf = (raw: string | undefined): string | undefined => {
   }
 }
 
+/** Normalizes a typed or tool URL argument (`5173`, `localhost:5173`, `https://example.com/path`) to an http(s) href. */
+export function normalizeBrowserTargetUrl(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const value = raw.trim()
+  if (!value || value.length > 2048 || /[\s\u0000-\u001f\u007f]/u.test(value)) return undefined
+  if (/^\d{1,5}$/u.test(value)) {
+    const port = Number(value)
+    return port >= 1 && port <= 65_535 ? `http://localhost:${port}/` : undefined
+  }
+  let candidate = value
+  if (!/^[a-z][a-z0-9+.-]*:\/\//iu.test(value)) {
+    try {
+      const hostname = new URL(`http://${value}`).hostname
+      const local = isLoopbackName(hostname) || isPrivateName(hostname)
+      candidate = `${local ? 'http' : 'https'}://${value}`
+    } catch {
+      return undefined
+    }
+  }
+  try {
+    const url = new URL(candidate)
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || !url.hostname) return undefined
+    return url.href.length <= 2048 ? url.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Canonical `http(s)://host[:port]` when `raw` names a public internet origin (never loopback or private LAN). */
+export function canonicalInternetOrigin(raw: string | undefined): string | undefined {
+  const normalized = normalizeBrowserTargetUrl(raw)
+  if (!normalized || originClass(normalized) !== 'internet') return undefined
+  return originOf(normalized)
+}
+
 /** A tab as main reports it: never the query of its address. */
 export interface BrowserTab {
   tabId: string
@@ -204,6 +240,8 @@ const HEARTBEAT_MS = 15_000
 const IMAGE_LIMIT = 5 * 1024 * 1024
 const TAB_LIMIT = 64
 const REF_LIMIT = 2_000
+const ORIGIN_GRANT_LIMIT = 32
+const SESSION_ORIGIN_LIMIT = 256
 /** Calls that may take long: loading a page and waiting for something on it. */
 const LONG: ReadonlySet<BrowserTool> = new Set(['browser_open', 'browser_navigate', 'browser_wait'])
 
@@ -235,6 +273,8 @@ export class BrowserBroker {
   private readonly tabs = new Map<string, BrowserTab>()
   /** Per tab: the element references main handed out, and whether each names a field whose value is never read. */
   private readonly refs = new Map<string, Map<string, boolean>>()
+  /** Per session: public internet origins (`https://example.com`) the person allowed the Agent to read and act on. */
+  private readonly allowedOrigins = new Map<string, Set<string>>()
   private readonly pending = new Map<string, Pending>()
   /** Sessions with a call out: one at a time each. */
   private readonly busy = new Set<string>()
@@ -291,6 +331,9 @@ export class BrowserBroker {
     })
     res.write(': open\n\n')
     provider.stream = res
+    for (const [sessionId, origins] of this.allowedOrigins) {
+      if (origins.size > 0) this.send('session-origins', { sessionId, origins: [...origins] })
+    }
     provider.heartbeat = setInterval(() => {
       if (!res.writableEnded) res.write(': heartbeat\n\n')
     }, this.heartbeatMs)
@@ -375,8 +418,109 @@ export class BrowserBroker {
     return this.refs.get(tabId)?.get(ref)
   }
 
-  /** The session ended (archived or deleted): main closes its tabs. */
+  /** Public internet origins currently granted to `sessionId`. */
+  originsOf(sessionId: string): string[] {
+    return [...(this.allowedOrigins.get(sessionId) ?? [])]
+  }
+
+  /** True when `rawUrl` is on a public internet origin granted to `sessionId`. */
+  isOriginAllowed(sessionId: string, rawUrl: string | undefined): boolean {
+    const origin = canonicalInternetOrigin(rawUrl)
+    return origin !== undefined && (this.allowedOrigins.get(sessionId)?.has(origin) ?? false)
+  }
+
+  /** Grants or revokes a public internet origin for `sessionId` in memory, notifies main, and wakes waiting calls. */
+  setOriginAllowed(sessionId: string, rawOrigin: string, allowed: boolean): string {
+    const origin = canonicalInternetOrigin(rawOrigin)
+    if (!origin) throw new AppError(400, 'invalid-origin', '只支持对公开的 http(s) 外部站点变更浏览器访问授权。')
+    if (allowed) {
+      let set = this.allowedOrigins.get(sessionId)
+      if (!set) {
+        if (this.allowedOrigins.size >= SESSION_ORIGIN_LIMIT) {
+          const oldest = this.allowedOrigins.keys().next().value
+          if (oldest !== undefined) this.forgetSession(oldest)
+        }
+        set = new Set()
+        this.allowedOrigins.set(sessionId, set)
+      }
+      if (!set.has(origin) && set.size >= ORIGIN_GRANT_LIMIT) {
+        const oldest = set.values().next().value
+        if (oldest !== undefined) set.delete(oldest)
+      }
+      set.add(origin)
+    } else {
+      const set = this.allowedOrigins.get(sessionId)
+      if (set) {
+        set.delete(origin)
+        if (set.size === 0) this.allowedOrigins.delete(sessionId)
+      }
+    }
+    this.send('session-origins', { sessionId, origins: this.originsOf(sessionId) })
+    this.wake()
+    return origin
+  }
+
+  /** Drops any external origin grants held for a deleted session. */
+  forgetSession(sessionId: string): void {
+    if (!this.allowedOrigins.delete(sessionId)) return
+    this.send('session-origins', { sessionId, origins: [] })
+    this.wake()
+  }
+
+  /**
+   * Inspects a browser call before running: returns `'private'` when it targets a private LAN address (never allowed),
+   * or the ungranted public internet origins that need the person's approval first.
+   */
+  ungrantedInternetOrigins(
+    sessionId: string,
+    tool: BrowserTool,
+    args: Record<string, unknown>,
+  ): { kind: 'ok'; origins: string[]; readsInternet: boolean } | { kind: 'private' } {
+    if (ANYWHERE.has(tool)) return { kind: 'ok', origins: [], readsInternet: false }
+    const needed = new Set<string>()
+    let readsInternet = false
+    const tabId = typeof args.tabId === 'string' ? args.tabId : undefined
+    const tab = tabId ? this.tabs.get(tabId) : undefined
+    if (tab && tab.sessionId === sessionId) {
+      const cls = originClass(tab.url)
+      if (cls === 'private') return { kind: 'private' }
+      if (cls === 'internet') {
+        readsInternet = true
+        const origin = originOf(tab.url)
+        if (origin && !this.isOriginAllowed(sessionId, origin)) needed.add(origin)
+      }
+    }
+    if (typeof args.url === 'string') {
+      const normalized = normalizeBrowserTargetUrl(args.url)
+      if (normalized) {
+        const cls = originClass(normalized)
+        if (cls === 'private') return { kind: 'private' }
+        if (cls === 'internet') {
+          readsInternet = true
+          const origin = originOf(normalized)
+          if (origin && !this.isOriginAllowed(sessionId, origin)) needed.add(origin)
+        }
+      }
+    }
+    return { kind: 'ok', origins: [...needed], readsInternet }
+  }
+
+  /** Wait until `predicate` holds, the signal aborts, or `ms` elapse. */
+  async waitUntil(predicate: () => boolean, signal: AbortSignal, ms: number): Promise<boolean> {
+    const deadline = this.now() + ms
+    while (!predicate()) {
+      if (signal.aborted) return false
+      const left = deadline - this.now()
+      if (left <= 0) return false
+      await this.changed(signal, left)
+    }
+    return true
+  }
+
+  /** The session ended (archived or deleted): main closes its tabs and forgets its origin grants. */
   sessionEnded(sessionId: string): void {
+    this.allowedOrigins.delete(sessionId)
+    this.send('session-origins', { sessionId, origins: [] })
     this.send('session-ended', { sessionId })
   }
 
@@ -443,8 +587,15 @@ export class BrowserBroker {
     const target = typeof args.url === 'string' ? args.url : undefined
     if (!ANYWHERE.has(tool)) {
       const here = tab ? originClass(tab.url) : 'none'
-      if (here !== 'loopback' && here !== 'none') return refused('not-local')
-      if (target !== undefined && originClass(target) !== 'loopback' && !/^\d{1,5}$/u.test(target.trim())) return refused('not-local')
+      const tabAllowed = here === 'loopback' || here === 'none' || (here === 'internet' && this.isOriginAllowed(sessionId, tab?.url))
+      if (!tabAllowed) return refused('not-local')
+      if (target !== undefined) {
+        const normalized = normalizeBrowserTargetUrl(target)
+        if (!normalized) return refused('invalid-url')
+        const targetClass = originClass(normalized)
+        if (targetClass !== 'loopback' && !(targetClass === 'internet' && this.isOriginAllowed(sessionId, normalized)))
+          return refused('not-local')
+      }
     }
     this.busy.add(sessionId)
     try {
@@ -470,7 +621,10 @@ export class BrowserBroker {
     const { sessionId, tool, signal } = input
     if (!this.available()) return refused('browser-unavailable')
     const tab = tabId ? this.tabs.get(tabId) : undefined
+    const targetUrl = typeof input.args.url === 'string' ? normalizeBrowserTargetUrl(input.args.url) : undefined
     const origin = originOf(tab?.url)
+    const auditOriginUrl = tab?.url || targetUrl
+    const auditOrigin = originOf(auditOriginUrl)
     const callId = randomUUID()
     try {
       await this.options.auditCall({
@@ -478,8 +632,8 @@ export class BrowserBroker {
         callId,
         tool,
         ...(tabId ? { tabId } : {}),
-        origin: originClass(tab?.url),
-        ...(origin ? { originHash: sha256Hex(origin) } : {}),
+        origin: originClass(auditOriginUrl),
+        ...(auditOrigin ? { originHash: sha256Hex(auditOrigin) } : {}),
         risk: input.risk,
         ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
         ...(input.approvalId ? { approvalId: input.approvalId } : {}),

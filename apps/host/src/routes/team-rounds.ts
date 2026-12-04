@@ -4,11 +4,23 @@ import { AppError } from '@latch-code/sdk'
 import { TEAM_LIMITS, type TeamRoster } from '@latch-code/protocol'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { errorText, jsonBody, KIB } from '../http-util.ts'
-import { derivedUuid, memberEnded, nameOf, pastRound, roundOf, teamOpen, type TeamMemberRecord, type TeamRecord } from '../teams.ts'
+import {
+  authorizeTeamFileEdits,
+  derivedUuid,
+  memberEnded,
+  nameOf,
+  pastRound,
+  roundOf,
+  teamFileEditsActor,
+  teamOpen,
+  type TeamMemberRecord,
+  type TeamRecord,
+} from '../teams.ts'
 import { checkedAcceptance, checkedPrompt } from '../work-items.ts'
 import type { DeviceCaller, RouteContext } from './registry.ts'
 import type { TeamNotes } from './team-notes.ts'
 import { appendOpReceipt } from './team-ops.ts'
+import { actorOf } from './team-queue.ts'
 import type { TeamRouteDeps } from './teams.ts'
 
 /** What the rounds need of the team routes they belong to. */
@@ -26,6 +38,16 @@ export interface RoundEnv {
   fullData: (caller: DeviceCaller) => boolean
   /** Members' notes: a round carries those that concern a member and have not reached it. */
   notes: TeamNotes
+  trackAutomatic: (teamId: string, flight: Promise<void>) => Promise<void>
+  verificationOpen: (team: TeamRecord) => boolean
+  verificationUsed: (teamId: string) => void
+}
+
+interface Verification {
+  teamId: string
+  requestId: string
+  messageId: string
+  authorize: () => void
 }
 
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
@@ -173,6 +195,7 @@ export function createTeamRounds(env: RoundEnv) {
 
   /** Why the lead's agent cannot be let send work for this team now; undefined when it can. */
   function refusalOf(team: TeamRecord): string | undefined {
+    if (team.automatic) return '自动组队只为当前任务派活。'
     const channel = deps.channelRefusal(team.leadSessionId)
     if (channel) return channel
     if (newestOf(team.leadSessionId)?.id !== team.id) return '只有这个会话最新的团队可以让 Agent 派活。'
@@ -181,7 +204,13 @@ export function createTeamRounds(env: RoundEnv) {
   }
 
   /** Is the member able to take a round now: started, readable, there, and ended with nothing running or waiting. */
-  async function check(caller: DeviceCaller, send: RoundSend, words: Words): Promise<string> {
+  function verificationMember(team: TeamRecord, member: TeamMemberRecord): boolean {
+    return (
+      team.automaticMembers?.includes(member.itemId) === true && member.startRequest?.automatic === true && member.harnessId === 'standard'
+    )
+  }
+
+  async function check(caller: DeviceCaller, send: RoundSend, words: Words, automaticProject?: string): Promise<string> {
     const refuse = (refusal: Refusal) => refusalError(refusal, words(refusal, send.name))
     const sessionId = send.member.sessionId
     if (!sessionId) throw refuse('unstarted')
@@ -189,6 +218,14 @@ export function createTeamRounds(env: RoundEnv) {
     if (hub.sessionRecord(sessionId)?.archived) throw refuse('archived')
     const summary = await hub.summary(sessionId).catch(() => undefined)
     if (!summary || summary.archived) throw refuse('archived')
+    if (
+      automaticProject !== undefined
+      && (summary.harnessId !== 'standard'
+        || summary.mode !== 'agent'
+        || (summary.workspaceId ?? 'default') !== automaticProject
+        || (automaticProject === 'default' ? !summary.sessionFolder : !summary.worktree || summary.worktree.removed))
+    )
+      throw refuse('unknown-member')
     if (
       !memberEnded(send.member)
       || summary.status === 'running'
@@ -209,16 +246,39 @@ export function createTeamRounds(env: RoundEnv) {
     caller: DeviceCaller,
     teamId: string,
     sends: RoundSend[],
-    how: { by: 'person' | 'agent'; request: { deviceId: string; requestId: string; hash: string }; messageId?: string; words: Words },
+    how: {
+      by: 'person' | 'agent'
+      request: { deviceId: string; requestId: string; hash: string }
+      messageId?: string
+      words: Words
+      verification?: Verification
+    },
   ): Promise<number> {
-    const { words } = how
+    const { words, verification } = how
     const refuse = (refusal: Refusal) => refusalError(refusal, words(refusal))
     const team = store.get(teamId)
     if (!team) throw new AppError(404, 'team-not-found', '找不到这个团队。')
     const lead = team.leadSessionId
     const valid = (row: TeamRecord, all: readonly TeamRecord[], held = false) => {
       if (!held && starting.has(lead)) throw refuse('starting')
-      if (teamOpen(row)) throw refuse('open')
+      if (verification) {
+        verification.authorize()
+        if (row.automaticEdits) context.recheck(caller, 'approve:standard')
+        if (
+          !row.automatic
+          || !row.automaticProjectId
+          || row.state !== 'returning'
+          || row.returnRequestId !== verification.requestId
+          || row.returnedMessageId !== verification.messageId
+          || roundOf(row) !== 1
+          || !env.verificationOpen(row)
+        )
+          throw refuse('open')
+        for (const { member } of sends) {
+          const current = row.members.find(one => one.itemId === member.itemId)
+          if (!current || current.sessionId !== member.sessionId || !verificationMember(row, current)) throw refuse('unknown-member')
+        }
+      } else if (teamOpen(row)) throw refuse('open')
       if (all.some(other => other.id !== row.id && other.leadSessionId === lead && teamOpen(other))) throw refuse('other-open')
     }
     valid(team, store.list())
@@ -226,7 +286,8 @@ export function createTeamRounds(env: RoundEnv) {
     const leadSummary = await hub.summary(lead).catch(() => undefined)
     if (hub.sessionRecord(lead)?.archived || !leadSummary || leadSummary.archived) throw refuse('lead')
     const sessions = new Map<string, string>()
-    for (const send of sends) sessions.set(send.member.itemId, await check(caller, send, words))
+    for (const send of sends)
+      sessions.set(send.member.itemId, await check(caller, send, words, verification ? team.automaticProjectId : undefined))
     context.recheck(caller, 'run')
     const round = roundOf(team) + 1
     try {
@@ -234,7 +295,14 @@ export function createTeamRounds(env: RoundEnv) {
         action: 'team.round.started',
         actor: context.actorOf(caller),
         target: teamId,
-        detail: { teamId, round, by: how.by, members: sends.length },
+        detail: {
+          teamId,
+          round,
+          by: how.by,
+          members: sends.length,
+          ...(verification ? { verification: true as const } : {}),
+          ...(verification && team.automaticEdits ? { automaticEdits: team.automaticEdits } : {}),
+        },
       })
     } catch {
       throw refuse('audit')
@@ -297,9 +365,10 @@ export function createTeamRounds(env: RoundEnv) {
           return { result: row, changed: true }
         })
       })
-      published(made)
+      if (verification) env.verificationUsed(teamId)
+      const callerActor = actorOf(caller)
       const refusals: unknown[] = []
-      await Promise.all(
+      const flight = Promise.all(
         sends.map(async (send, index) => {
           const sessionId = sessions.get(send.member.itemId)!
           const sent = made.members.find(member => member.itemId === send.member.itemId)!
@@ -307,6 +376,10 @@ export function createTeamRounds(env: RoundEnv) {
           // Notes that concern it and have not reached it ride on this turn, on the execution side.
           const notes = env.notes.pending(made, send.member.itemId)
           try {
+            if (verification) {
+              verification.authorize()
+              if (store.get(teamId)?.state !== 'running' || sent.harnessId !== 'standard') throw refuse('open')
+            }
             await deps.sendToMember(
               caller,
               sessionId,
@@ -315,6 +388,16 @@ export function createTeamRounds(env: RoundEnv) {
                 agent: how.by === 'agent',
                 outside: outside || notes !== undefined,
                 withoutPrivateContext: how.by === 'agent' || !leadPrivate,
+                ...(verification ? { verification: true as const } : {}),
+                ...(verification && teamFileEditsActor(made, callerActor) && sent.startRequest?.deviceId === callerActor.deviceId
+                  ? {
+                      teamFileEdits: () =>
+                        authorizeTeamFileEdits(store, teamId, send.member.itemId, callerActor, {
+                          verificationRequestId: sent.sendRequestId!,
+                          sessionId,
+                        }),
+                    }
+                  : {}),
                 ...(notes ? { guide: notes.guide } : {}),
               },
             )
@@ -339,8 +422,11 @@ export function createTeamRounds(env: RoundEnv) {
             .catch(() => undefined)
           published(done, [sessionId])
         }),
-      )
-      if (sends.every((_, index) => refusals[index] !== undefined) && before) {
+      ).then(() => {})
+      const tracked = verification ? env.trackAutomatic(teamId, flight) : flight
+      published(made)
+      await tracked
+      if (!verification && sends.every((_, index) => refusals[index] !== undefined) && before) {
         // Nothing was sent: the team stands as it did before the round, and the first refusal is the answer.
         const restored = before
         const back = await store.update(teamId, row => {
@@ -516,18 +602,28 @@ export function createTeamRounds(env: RoundEnv) {
   }
 
   /** What the lead's agent reads of its newest team, only while the switch is on and its device may still act. */
-  function roster(leadSessionId: string): TeamRoster | undefined {
-    const team = newestOf(leadSessionId)
-    if (!team?.dispatch || deps.callerOf(team.dispatch) === 'gone') return undefined
+  function roster(leadSessionId: string, verificationTeamId?: string): TeamRoster | undefined {
+    const team = verificationTeamId ? store.get(verificationTeamId) : newestOf(leadSessionId)
+    if (!team || team.leadSessionId !== leadSessionId) return undefined
+    if (verificationTeamId) {
+      if (!team.automatic || team.state !== 'returning' || roundOf(team) !== 1) return undefined
+      if (deps.callerOf(team.actor) === 'gone') return undefined
+    } else if (!team.dispatch || deps.callerOf(team.dispatch) === 'gone') return undefined
     return {
-      members: team.members.map((member, index) => ({
-        id: `m${index + 1}`,
-        name: member.name ?? nameOf(member.title),
-        title: member.title,
-        harness: deps.harnessName(member.harnessId),
-        state: member.state,
-      })),
-      open: teamOpen(team),
+      members: team.members.flatMap((member, index) =>
+        verificationTeamId && (!member.sessionId || !verificationMember(team, member))
+          ? []
+          : [
+              {
+                id: `m${index + 1}`,
+                name: member.name ?? nameOf(member.title),
+                title: member.title,
+                harness: deps.harnessName(member.harnessId),
+                state: member.state,
+              },
+            ],
+      ),
+      open: !verificationTeamId && teamOpen(team),
     }
   }
 
@@ -535,11 +631,20 @@ export function createTeamRounds(env: RoundEnv) {
    * The lead's agent's `send_to_members`: its session's newest team, only with the switch on, as the device that allowed
    * it, each member by its short ID in that team and nothing else. Refused, in English, with why.
    */
-  async function dispatch(input: { sessionId: string; messageId?: string; sends: unknown; key: string }): Promise<{ round: number }> {
-    const team = newestOf(input.sessionId)
-    if (!team) throw new Error('Not sent: this conversation leads no team.')
-    if (!team.dispatch) throw new Error('Not sent: the user has not let you send work to this team. Only the user can turn it on.')
-    const caller = deps.callerOf(team.dispatch)
+  async function dispatch(
+    input: { sessionId: string; messageId?: string; sends: unknown; key: string },
+    verification?: Verification,
+  ): Promise<{ round: number }> {
+    if (verification) {
+      // The delivery runs under this same lock. The driver may call us before its return message has been recorded.
+      await env.exclusive(async () => {})
+      verification.authorize()
+    }
+    const team = verification ? store.get(verification.teamId) : newestOf(input.sessionId)
+    if (!team || team.leadSessionId !== input.sessionId) throw new Error('Not sent: this conversation leads no team.')
+    const actor = verification ? team.actor : team.dispatch
+    if (!actor) throw new Error('Not sent: the user has not let you send work to this team. Only the user can turn it on.')
+    const caller = deps.callerOf(actor)
     if (caller === 'gone') {
       await devicesChanged()
       throw new Error('Not sent: the device that allowed it was removed, so it is off now.')
@@ -547,15 +652,20 @@ export function createTeamRounds(env: RoundEnv) {
     if (caller === 'wait') throw new Error('Not sent: the device that allowed it cannot act right now. Try again later.')
     const parsed = agentSends.safeParse(input.sends)
     if (!parsed.success) throw new Error(`Not sent: sends must hold 1 to ${TEAM_LIMITS.members} items of { member: "m1"…, prompt }.`)
-    const request = derivedUuid(['team-agent-round', input.sessionId, team.id, input.key])
+    const request = verification
+      ? derivedUuid(['team-verification-round', team.id, verification.requestId])
+      : derivedUuid(['team-agent-round', input.sessionId, team.id, input.key])
     const hash = sha256Hex(canonicalJson({ teamId: team.id, sends: parsed.data }))
-    const prior = findRound(team, team.dispatch.deviceId, request)
-    if (prior) return { round: prior.round }
+    const prior = findRound(team, actor.deviceId, request)
+    if (prior) {
+      if (verification && prior.hash !== hash) throw new Error('Not sent: this verification round already has its assignments.')
+      return { round: prior.round }
+    }
     const sends: RoundSend[] = parsed.data.map(send => {
       // By its short ID (`m1`…) or by its name, as list_members gives both.
       const byId = /^m[1-9]$/u.test(send.member) ? team.members[Number(send.member.slice(1)) - 1] : undefined
       const member = byId ?? team.members.find(row => (row.name ?? nameOf(row.title)) === send.member.trim())
-      if (!member) throw new Error(AGENT('unknown-member', send.member))
+      if (!member || (verification && !verificationMember(team, member))) throw new Error(AGENT('unknown-member', send.member))
       let prompt: string
       try {
         prompt = checkedPrompt(send.prompt)
@@ -566,12 +676,13 @@ export function createTeamRounds(env: RoundEnv) {
       return { member, name: send.member, prompt }
     })
     // The person who turned this on trusts these members, whatever their Harness; the device must still be able to act.
-    const refused = deps.dispatchRefusal(team.dispatch.deviceId)
+    const refused = deps.dispatchRefusal(actor.deviceId)
     if (refused) throw new Error(`Not sent: ${refused}`)
     try {
       const round = await makeRound(caller, team.id, sends, {
         by: 'agent',
-        request: { deviceId: team.dispatch.deviceId, requestId: request, hash },
+        request: { deviceId: actor.deviceId, requestId: request, hash },
+        ...(verification ? { verification } : {}),
         ...(input.messageId ? { messageId: input.messageId } : {}),
         words: AGENT,
       })

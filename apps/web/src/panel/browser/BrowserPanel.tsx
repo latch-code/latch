@@ -27,7 +27,7 @@ import {
   Tooltip,
 } from '@latch-code/ui'
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
-import { api, MessageError } from '../../core/api.ts'
+import { api, errorMessage, MessageError } from '../../core/api.ts'
 import type {
   BrowserColorScheme,
   BrowserConsoleEntry,
@@ -148,6 +148,10 @@ const COPY = defineCopy(
     reading: '正在读取…',
     emptyConsole: '没有控制台消息',
     emptyRequests: '没有请求',
+    allowAgentOrigin: (host: string) => `允许 Agent 操作 ${host}`,
+    agentAllowedOrigin: (host: string) => `Agent 可操作 ${host}`,
+    revokeAgentOrigin: '收回',
+    originGrantFailed: '未能更新站点操作许可，请重试',
   },
   {
     partition: 'This project’s website logins live in memory and clear when Latch quits. The partition doesn’t provide sandboxing.',
@@ -225,6 +229,10 @@ const COPY = defineCopy(
     reading: 'Reading…',
     emptyConsole: 'No console messages',
     emptyRequests: 'No requests',
+    allowAgentOrigin: (host: string) => `Allow agent on ${host}`,
+    agentAllowedOrigin: (host: string) => `Agent allowed on ${host}`,
+    revokeAgentOrigin: 'Revoke',
+    originGrantFailed: 'Couldn’t update site access. Try again.',
   },
 )
 
@@ -500,6 +508,21 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   const [drawer, setDrawer] = useState(false)
   const [busy, setBusy] = useState<'capture' | 'pick'>()
   const [clearing, setClearing] = useState(false)
+  const [originBusy, setOriginBusy] = useState(false)
+  const toggleOriginGrant = async (origin: string, allowed: boolean) => {
+    if (originBusy) return
+    setOriginBusy(true)
+    try {
+      await api(`tasks/${encodeURIComponent(sessionId)}/browser-origins`, {
+        method: 'POST',
+        body: { origin, allowed },
+      })
+    } catch (cause) {
+      browser.say(() => errorMessage(cause) || COPY.originGrantFailed)
+    } finally {
+      setOriginBusy(false)
+    }
+  }
   const [recent, setRecent] = useState(() => readRecent(deviceId, projectId))
   const [services, setServices] = useState<string[]>([])
   const canvasRect = useCanvasRect(canvas, shown)
@@ -1146,6 +1169,31 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
           </Tooltip>
         )}
         <span className="browser-space" />
+        {current && current.sessionId === sessionId && !blank && state?.externalOrigin && control === null && !picking && (
+          <span className="browser-foot-origin">
+            {state.agentAllowed ? (
+              <>
+                <span className="browser-foot-origin-host">{COPY.agentAllowedOrigin(hostLabel(state.externalOrigin))}</span>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={originBusy}
+                  onClick={() => void toggleOriginGrant(state.externalOrigin!, false)}>
+                  {COPY.revokeAgentOrigin}
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="xs"
+                variant="ghost"
+                icon={AgentsGlyph}
+                disabled={originBusy}
+                onClick={() => void toggleOriginGrant(state.externalOrigin!, true)}>
+                {COPY.allowAgentOrigin(hostLabel(state.externalOrigin))}
+              </Button>
+            )}
+          </span>
+        )}
       </footer>
       {clearing && (
         <ConfirmDialog

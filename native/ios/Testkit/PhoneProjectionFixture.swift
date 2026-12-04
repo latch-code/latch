@@ -149,6 +149,50 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             }
         }]
     }
+    if let session = value["chatHistorySession"].string {
+        let turns = PhoneConversation.turns(value["messages"].array)
+        return ["sources": PhoneConversation.historySources(turns, session: session).mapValues { rows in
+            rows.map { ["id": $0.id, "turn": $0.turnId, "excerpt": $0.excerpt] }
+        }]
+    }
+    if case let .array(cases) = value["projectViewMarks"] {
+        var records = PhoneProjectMarks()
+        return ["marks": cases.map { item -> [String: Any] in
+            let snapshot = item["snapshot"], project = item["project"].string ?? ""
+            let proof = PhoneProjectActivity.markTimestamp(snapshot, project: project)
+            if let proof, let marked = records.marking(project, at: proof) { records = marked }
+            let mark = records.time(for: project)
+            let view = PhoneProjectActivity.view(snapshot, project: project, filter: .marked,
+                hostNow: PhoneTime.parse(snapshot["hostTime"]) ?? Date(), mark: mark)
+            return ["proof": proof ?? "", "mark": mark.map { ISO8601DateFormatter().string(from: $0) } ?? "",
+                "rows": view.rows.map(\.id)]
+        }]
+    }
+    if case let .array(cases) = value["projectActivity"] {
+        return ["activity": cases.map { item -> [String: Any] in
+            let snapshot = item["snapshot"]
+            let filter = item["filter"].string.flatMap(PhoneProjectActivity.Filter.init) ?? .all
+            let view = PhoneProjectActivity.view(snapshot, project: item["project"].string ?? "", filter: filter,
+                hostNow: PhoneTime.parse(item["now"]) ?? .distantPast, page: Int(clamping: item["page"].integer ?? 0))
+            var cache = PhoneProjectActivity.SourceCache()
+            let previous = item["previous"]
+            cache.observe(previous["messages"], replacing: .null)
+            _ = cache.sources(previous["snapshot"])
+            cache.observe(item["messages"], replacing: previous["messages"])
+            cache.updateList(snapshot, replacing: previous["snapshot"])
+            let sources = cache.sources(snapshot)
+            return [
+                "rows": view.rows.map(\.id),
+                "hasMore": view.hasMore,
+                "sources": sources.mapValues { source in ["titles": source.rows.map(\.title), "partial": source.partial, "missing": source.hasMissing] }
+            ]
+        }]
+    }
+    if case let .array(snapshots) = value["projectQuestionRecipients"] {
+        return ["recipients": snapshots.map { snapshot in
+            PhoneProjectActivity.questionRecipients(snapshot).map { [$0.id, $0.name] }
+        }]
+    }
     if case let .array(cases) = value["bodyAvailability"] {
         return ["allowed": cases.map { PhoneSessions.mayReadBody(snapshot: $0, sessionId: "selected") }]
     }

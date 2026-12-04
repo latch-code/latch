@@ -84,6 +84,8 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'task.subagent.stopped': ['sessions', '停止子 Agent'],
   'task.tool.judged': ['sessions', '判定工具风险'],
   'task.conversation-reference.created': ['sessions', '引用会话'],
+  'agent.chat.history-searched': ['sessions', '搜索自己的聊天记录'],
+  'agent.chat.project-sessions-read': ['sessions', '查看项目会话'],
   'task.conversation-reference.read': ['sessions', '读取会话引用'],
   'handoff.created': ['sessions', '交接'],
   'handoff.returned': ['sessions', '交接返回'],
@@ -119,6 +121,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'agent.folder.exported': ['agents', 'Agent 文件夹的导出结果'],
   'agent.consultation.guard-verified': ['agents', '已核对文字委托的工具限制'],
   'agent.mentioned': ['agents', '提及另一位 Agent'],
+  'agent.side-question.asked': ['agents', '向 Agent 提出旁支问题'],
   'agent.chat.retired': ['agents', 'Agent 的聊天换到新的家'],
   'agent.chat.restored': ['agents', 'Agent 的聊天换家未成，原聊天保留'],
   'agent.changed': ['agents', '修改 Agent 或记忆'],
@@ -192,6 +195,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   // 终端与浏览器
   'terminal.open': ['tools', '打开终端'],
   'browser.call': ['tools', 'Agent 使用浏览器'],
+  'browser.origin.changed': ['tools', '变更浏览器外部站点授权'],
   'browser.provider.registered': ['tools', '浏览器接入'],
   'browser.provider.ended': ['tools', '浏览器断开'],
   'simulator.action': ['tools', '模拟器操作'],
@@ -228,4 +232,5 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'plugin.agent.triggered': ['plugins', '插件触发 Agent 会话'],
   'app.data.migrate': ['plugins', '迁移应用数据'],
   'app.data.removed': ['plugins', '删除应用数据'],
+  'web.search.configured': ['models', '配置联网搜索服务'],
 }

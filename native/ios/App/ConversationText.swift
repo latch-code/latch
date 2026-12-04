@@ -3,6 +3,28 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/** Map a native selection back to its immutable source, including where text styling changes the visible run. */
+struct CodeSideTextSelection {
+    let raw: String
+    let fields: [String: NativeJSON]
+    let askLabel: String
+    let ask: @MainActor (NativeJSON, String?) -> Void
+    var sourceOffset = 0
+    var decorationLength = 0
+
+    func anchor(_ selected: String, block: String, offset: Int) -> NativeJSON? {
+        guard offset >= decorationLength else { return nil }
+        let shown = decorationLength == 0 ? block : String(decoding: block.utf16.dropFirst(decorationLength), as: UTF16.self)
+        guard let range = PhoneSideQuestions.textRange(raw: raw, shown: shown, selection: selected, offset: offset - decorationLength) else { return nil }
+        return .object(fields.merging(["start": .number(Double(sourceOffset + range.lowerBound)), "end": .number(Double(sourceOffset + range.upperBound)),
+            "text": .string(selected)], uniquingKeysWith: { _, value in value }))
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var codeSideTextSelection: CodeSideTextSelection? = nil
+}
+
 /**
  * Native selection stays in TextKit 2; no WebView, detectors, indexing or cloud clipboard is involved. Rich text comes
  * from `MarkdownView` with its links listed apart: a pressed link runs `onLink`, and its long-press preview, menu and
@@ -10,6 +32,7 @@ import UniformTypeIdentifiers
  */
 struct ConversationText: UIViewRepresentable {
     @Environment(\.replyCitation) private var replyCitation
+    @Environment(\.codeSideTextSelection) private var sideSelection
     init(text: String = "", monospaced: Bool = false, size: CGFloat = 16, rich: NSAttributedString? = nil,
          links: [PhoneRichText.LinkTarget] = [], onLink: ((PhoneRichText.LinkTarget) -> Void)? = nil, wraps: Bool = true) {
         self.text = text; self.monospaced = monospaced; self.size = size; self.rich = rich; self.links = links; self.onLink = onLink; self.wraps = wraps
@@ -40,7 +63,7 @@ struct ConversationText: UIViewRepresentable {
     }
     func updateUIView(_ view: MarkdownTextView, context: Context) {
         let coordinator = context.coordinator, trait = context.environment.sizeCategory
-        coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation
+        coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation; coordinator.sideSelection = sideSelection
         if !wraps { view.textContainer.lineBreakMode = .byClipping; view.textContainer.widthTracksTextView = false; view.textContainer.size.width = .greatestFiniteMagnitude }
         if let rich {
             guard coordinator.shownRich.map({ !$0.isEqual(to: rich) }) ?? true || coordinator.category != trait else { return }
@@ -65,17 +88,30 @@ struct ConversationText: UIViewRepresentable {
     }
     final class Coordinator: NSObject, UITextViewDelegate {
         var citation: ReplyCitation?
+        var sideSelection: CodeSideTextSelection?
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let citation, let content = textView.attributedText, range.length > 0, NSMaxRange(range) <= content.length else { return nil }
+            guard citation != nil || sideSelection != nil, let content = textView.attributedText,
+                  range.length > 0, NSMaxRange(range) <= content.length else { return nil }
             let words = content.sourceText(in: range)
-            guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, words.utf16.count <= 4000 else { return nil }
+            guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, words.utf16.count <= 8000 else { return nil }
             let block = content.sourceText(in: NSRange(location: 0, length: content.length))
             let offset = content.sourceText(in: NSRange(location: 0, length: range.location)).utf16.count
-            let quote = UIAction(title: "引用这句话", image: UIImage(systemName: "quote.bubble")) { [weak textView] _ in
-                citation.insert(words, block, offset)
-                if textView?.selectedRange == range { textView?.selectedTextRange = nil }
+            var actions = [UIMenuElement]()
+            if let citation, words.utf16.count <= 4000 {
+                actions.append(UIAction(title: "引用这句话", image: UIImage(systemName: "quote.bubble")) { [weak textView] _ in
+                    citation.insert(words, block, offset)
+                    if textView?.selectedRange == range { textView?.selectedTextRange = nil }
+                })
             }
-            return UIMenu(children: [quote] + suggestedActions)
+            if let sideSelection, let anchor = sideSelection.anchor(words, block: block, offset: offset) {
+                actions.append(UIAction(title: sideSelection.askLabel, image: UIImage(systemName: "bubble.left")) { [weak textView] _ in
+                    guard let current = self.sideSelection, let currentAnchor = current.anchor(words, block: block, offset: offset),
+                          currentAnchor == anchor, current.askLabel == sideSelection.askLabel else { return }
+                    current.ask(anchor, nil)
+                    if textView?.selectedRange == range { textView?.selectedTextRange = nil }
+                })
+            }
+            return actions.isEmpty ? nil : UIMenu(children: actions + suggestedActions)
         }
         var shown: String?
         var shownRich: NSAttributedString?

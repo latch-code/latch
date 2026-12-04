@@ -1,8 +1,18 @@
 import { SHELL_COPY } from './copy.ts'
+import { removeAgentAnswers } from '../core/sessionDrafts.ts'
+import { SIDE_QUESTION_COPY, useCodeSideQuestionEditor, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
 import { useEffect, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
-import { NOT_ACCEPTED_5XX, type ModelRef, type QueuedPromptContent, type SessionConfigOption, type TaskSummary } from '@latch-code/protocol'
+import {
+  GENERAL_AGENT_ID,
+  NOT_ACCEPTED_5XX,
+  codeContextStart,
+  type ModelRef,
+  type QueuedPromptContent,
+  type SessionConfigOption,
+  type TaskSummary,
+} from '@latch-code/protocol'
 import {
   Button,
   Collapse,
@@ -11,6 +21,7 @@ import {
   InlineNotice,
   FolderGlyph,
   HistoryGlyph,
+  MessageGlyph,
   ShieldAlertGlyph,
   Drawer,
   ValuePicker,
@@ -43,9 +54,11 @@ import { useHarnessCommandsState } from '../hooks/useHarnessCommands.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { ConversationReferencePicker, REFERENCE_COPY } from '../conversation/ConversationReferencePicker.tsx'
 import { Composer } from '../composer/Composer.tsx'
+import { AutoTeamEntry } from '../teams/AutoTeamEntry.tsx'
 import { TeamEntry } from '../teams/TeamEntry.tsx'
 import { TeamStartComposer } from '../teams/TeamStartComposer.tsx'
-import { canStartTeam } from '../teams/model.ts'
+import { canHostAutoTeam, canStartTeam, supportsAutoTeam, supportsAutoTeamEdits, teamOpen, teamSpecialists } from '../teams/model.ts'
+import { isPersonalChat } from '../agents/chat.ts'
 import { draftRound, leadTeamOf, memberChoices, useTeamRound } from '../teams/rounds.ts'
 import { MemberTile } from '../teams/TeamGraph.tsx'
 import { TEAM_COPY, memberWords } from '../teams/copy.ts'
@@ -414,6 +427,8 @@ export function SessionComposer({
     cancelling,
     choose,
   } = shell
+  const sideQuestions = useCodeSideQuestions()
+  const sideQuestionEditor = useCodeSideQuestionEditor('composer')
   const draftCommandsEnabled = visible && selectedId === null && (!home || shell.route.start === true)
   const draftPrefetchEnabled = draftCommandsEnabled && !newChoicesLocked && shell.connection === 'connected'
   const { catalogue: cachedCommands, loading: commandsLoading } = useDraftHarnessCommands(shell, draftCommandsEnabled)
@@ -810,7 +825,9 @@ export function SessionComposer({
       ? {
           kind: 'question' as const,
           onSubmit: () => {
-            asked.answerOther(submission.draft.trim())
+            const reply = removeAgentAnswers(submission.draft).trim()
+            if (!reply) return
+            asked.answerOther(reply)
             setSubmissionDraft('')
           },
         }
@@ -975,6 +992,24 @@ export function SessionComposer({
     current?.canReferenceConversation && current.summary.id === selectedId && !answer && gate.kind === 'open' && canSend
       ? current.summary
       : undefined
+  const personalAutoTeam =
+    !home
+    && !seedService
+    && current
+    && selectedId === current.summary.id
+    && isPersonalChat(shell.snapshot, current.summary)
+    && !current.summary.archived
+    && current.summary.mode !== 'chat'
+    && supportsAutoTeam(catalog, harnessInfo)
+    && shell.snapshot.device.dataScope === 'all'
+    && access.scopes.has('run')
+    && !!(current.summary.generalChat
+      ? shell.snapshot.generalAgent?.canDispatchCode
+      : shell.snapshot.customAgents?.find(agent => agent.id === current.summary.agent?.customAgentId && !agent.workComputer)
+          ?.canDispatchCode)
+    && !shell.snapshot.teams?.some(team => team.leadSessionId === current.summary.id && teamOpen(team))
+    && !shell.agentMentions.targetId
+    && !shell.agentMentions.attempt
   const composer = (
     <>
       {referenceTarget && referencing === referenceTarget.id && (
@@ -986,12 +1021,14 @@ export function SessionComposer({
           phone={phone}
           close={() => setReferencing(undefined)}
           select={(id, title) => {
-            submission.setDraft(
-              previous =>
-                [previous.trimEnd(), `[conversation-ref:${id}] ${title.replace(/[\r\n]/gu, ' ')} · read_conversation_reference`]
-                  .filter(Boolean)
-                  .join('\n') + '\n',
-            )
+            const marker = `[conversation-ref:${id}] ${title.replace(/[\r\n]/gu, ' ')} · read_conversation_reference`
+            submission.setDraft(previous => {
+              // The Host only accepts explicit reference markers outside the Code quotation.
+              const quote = codeContextStart(previous)
+              const text = quote === undefined ? previous : previous.slice(0, quote)
+              const typed = [text.trimEnd(), marker].filter(Boolean).join('\n') + '\n'
+              return quote === undefined ? typed : `${typed}\n${previous.slice(quote)}`
+            })
             setReferencing(undefined)
             requestAnimationFrame(() => composerRef.current?.focus())
           }}
@@ -1058,6 +1095,36 @@ export function SessionComposer({
             ? shell.agentMentions
             : undefined
         }
+        sideQuestionMentions={
+          visible
+          && !home
+          && !asked
+          && !noteComposer
+          && selectedId === current?.summary.id
+          && sideQuestions?.canOpen
+          && sideQuestions.targets.length
+            ? {
+                label: SIDE_QUESTION_COPY.agents,
+                items: sideQuestions.targets.map(target => ({
+                  id: `ask:${target.id}`,
+                  token: `@${target.name}`,
+                  name: `@${target.name}`,
+                  title: SIDE_QUESTION_COPY.agents,
+                  media: <MessageGlyph size={16} aria-hidden="true" />,
+                  onChoose: () => {
+                    const latest = current.messages.findLast(message => message.role === 'user' && !message.steered)
+                    sideQuestions.open(
+                      { kind: 'session', ...(latest ? { messageId: latest.id } : {}) },
+                      'composer',
+                      () => composerRef.current?.focus({ preventScroll: true }),
+                      target.id,
+                    )
+                  },
+                })),
+              }
+            : undefined
+        }
+        sideQuestionEditor={visible && !home && selectedId === current?.summary.id ? sideQuestionEditor : undefined}
         members={
           choices && catalog
             ? {
@@ -1195,12 +1262,32 @@ export function SessionComposer({
           ) : undefined
         }
         vitalsLead={
-          !seedService
-          && current
-          && selectedId === current.summary.id
-          && shell.catalog?.features?.teams
-          && access.scopes.has('run')
-          && canStartTeam(current.summary, shell.snapshot.teams) ? (
+          personalAutoTeam && current && catalog ? (
+            <AutoTeamEntry
+              key={current.summary.id}
+              draft={submission.draft}
+              open={teamSend && teamPrepare}
+              projectReady={canHostAutoTeam(catalog, current.summary.workspaceId)}
+              editsOffered={supportsAutoTeamEdits(catalog, access.scopes)}
+              hasOutsideContent={(attachmentDraft?.items.length ?? 0) > 0 || mentionChoice.refs.length > 0}
+              completion={{
+                deviceId: shell.snapshot.device.id,
+                dataScope: shell.snapshot.device.dataScope,
+                sessionId: current.summary.id,
+                workspaceId: current.summary.workspaceId,
+                commands,
+                skills,
+                templates,
+              }}
+              specialists={teamSpecialists(shell.snapshot.customAgents, current.summary.agent?.customAgentId ?? GENERAL_AGENT_ID)}
+              onSend={({ acceptance, ...options }) => sendSplitDraft(acceptance, { autoTeam: true, ...options })}
+            />
+          ) : !seedService
+            && current
+            && selectedId === current.summary.id
+            && shell.catalog?.features?.teams
+            && access.scopes.has('run')
+            && canStartTeam(current.summary, shell.snapshot.teams) ? (
             <TeamEntry
               key={current.summary.id}
               summary={current.summary}
@@ -1217,9 +1304,15 @@ export function SessionComposer({
               refresh={shell.refresh}
               onManageModels={manageProviders}
               computer={computer}
+              specialists={
+                current.summary.agentPrivate && shell.snapshot.device.dataScope === 'all'
+                  ? teamSpecialists(shell.snapshot.customAgents, GENERAL_AGENT_ID)
+                  : undefined
+              }
               prepare={{
                 draft: submission.draft,
                 hasAttachments: (attachmentDraft?.items.length ?? 0) > 0,
+                hasFileRefs: mentionChoice.refs.length > 0,
                 open: teamSend && teamPrepare,
                 sendSplit: sendSplitDraft,
               }}
@@ -1350,9 +1443,9 @@ export function SessionComposer({
           )
         }
         trailing={
-          !showControls || !catalog || (selectedId !== null && !summary) ? null : (
-            <>{phone && selectedId !== null && <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />}</>
-          )
+          showControls && catalog && phone && selectedId !== null && summary ? (
+            <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />
+          ) : null
         }
       />
     </>

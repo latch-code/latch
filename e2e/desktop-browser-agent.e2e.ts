@@ -260,7 +260,8 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       }
 
       let sessionId = ''
-      // The person answers approvals: R1 allowed, R2 (typing into the password field) rejected.
+      const originPrompts: string[] = []
+      // The person answers approvals and external-origin questions: R1 allowed, R2 (password field) and external origins rejected.
       void (async () => {
         while (answering) {
           if (sessionId) {
@@ -271,6 +272,17 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
               await owner
                 .request(`approvals/${approval.id}`, { body: { decision: approval.risk === 'R2' ? 'reject' : 'allow' } })
                 .catch(() => undefined)
+            }
+            for (const q of detail?.questions ?? []) {
+              if (q.state === 'pending' && q.questions.some(item => item.id === 'decision')) {
+                originPrompts.push(q.prompt)
+                await owner
+                  .request(`tasks/${sessionId}/questions/${q.id}/answer`, {
+                    method: 'POST',
+                    body: { requestId: randomUUID(), answers: [{ questionId: 'decision', optionIds: ['deny'] }] },
+                  })
+                  .catch(() => undefined)
+              }
             }
           }
           await new Promise(done => setTimeout(done, 150))
@@ -345,9 +357,10 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       const shot = rows('browser_screenshot')[0]!
       expect(shot.state).toBe('completed')
       expect(shot.attachments).toEqual([expect.objectContaining({ kind: 'image', mime: 'image/png' })])
-      // Off this Mac is refused, whatever was approved; the password field asks every time, and was refused here.
+      // Off this Mac asks the person per external origin, and when denied is refused; the password field asks every time, and was refused here.
+      expect(originPrompts.some(text => text.includes('https://example.com'))).toBe(true)
       expect(rows('browser_navigate')[0]).toMatchObject({ state: 'failed' })
-      expect(rows('browser_navigate')[0]!.text).toContain('不在这台 Mac 的本机地址上')
+      expect(rows('browser_navigate')[0]!.text).toContain('没有获得当前会话的外部站点授权')
       expect(rows('browser_type')[1]).toMatchObject({ state: 'failed' })
       expect(approvals).toContainEqual({ toolName: 'browser_type', risk: 'R2' })
       // An R1 card says what this one call does, on which page, to which element.

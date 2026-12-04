@@ -140,6 +140,8 @@ export interface ToolDefinition {
       signal: AbortSignal
       /** The approval the person gave this call, when it asked for one. */
       approvalId?: string
+      /** Scoped edit grant from Standard. A file writer calls it immediately before publishing a change. */
+      authorizeFileWrite?: () => void
       /**
        * Marks time the call spends waiting for a person (a takeover, say) as waiting rather than working: calling it
        * opens such a wait, and calling what it returns closes it. Absent from older drivers.

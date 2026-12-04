@@ -238,6 +238,12 @@
   border-radius: var(--r-8);
   background: var(--raised);
 }
+.handoff-delegated {
+  width: 100%;
+  max-height: min(25dvh, 12rem);
+  overflow-y: auto;
+  padding: 0;
+}
 .handoff-status-line {
   display: flex;
   flex-wrap: wrap;

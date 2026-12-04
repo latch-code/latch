@@ -203,7 +203,7 @@ import UserNotifications
                 return
             }
             if !target.isSettlement {
-                model.pushFocus = (target, hint.reject)
+                model.decisionFocus = (target, hint.reject)
             }
         } catch {
             if self.hint == hint { self.hint = nil; message = "暂时无法从电脑核对这条提醒，请重连后再打开。" }

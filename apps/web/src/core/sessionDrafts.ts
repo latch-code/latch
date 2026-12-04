@@ -1,7 +1,8 @@
-import { looksSecret } from '@latch-code/protocol'
+import { codeContextStart, looksSecret } from '@latch-code/protocol'
 import { forgetSlashHistory } from './slashHistory.ts'
 import { forgetAgentCreations } from './agentCreation.ts'
 import { storageDeviceCurrent } from './deviceStorageScope.ts'
+import { forgetProjectReadingMarks } from './projectReadingMarks.ts'
 
 interface Draft {
   text: string
@@ -22,12 +23,24 @@ export const DRAFT_EXPIRY_MS = 14 * 24 * 60 * 60_000
 /** Set on sign-out; a window that saw another value stops writing, so its next `pagehide` cannot bring drafts back. */
 const forgottenKey = (origin: string): string => `latch.drafts-forgotten.${origin}`
 
-/**
- * Text that carries a project file's excerpt (引用) needs the data scope `all`: it is kept as private, so a device with
- * less drops it as it does a private session's draft.
- */
+export const AGENT_ANSWER_HEADING = '我的 Agent 回答：'
+const agentAnswerBlock = /(?:^|\n\n|\n)我的 Agent 回答：\n>(?: [^\n]*)?(?:\n>(?: [^\n]*)?)*/gu
+
+/** Project excerpts and private Agent answers can only be restored with the data scope `all`. */
 export function holdsExcerpt(text: string): boolean {
-  return /^\[引用 [^\]\n]+\]\n> /mu.test(text) && text.includes('（引用时文件：')
+  const answer = AGENT_ANSWER_HEADING + '\n> '
+  return (
+    text.startsWith(answer)
+    || text.includes('\n' + answer)
+    || codeContextStart(text) !== undefined
+    || (/^\[引用 [^\]\n]+\]\n> /mu.test(text) && text.includes('（引用时文件：'))
+  )
+}
+
+export function removeAgentAnswers(text: string): string {
+  const codeContext = codeContextStart(text)
+  const plain = codeContext === undefined ? text : text.slice(0, codeContext).trimEnd()
+  return plain.replace(agentAnswerBlock, '')
 }
 
 /**
@@ -78,6 +91,7 @@ let forgotten = 0
 export function forgetStoredDrafts(origin: string, keep?: string): void {
   forgetSlashHistory(origin, keep)
   forgetAgentCreations(origin, keep)
+  forgetProjectReadingMarks(origin, keep)
   if (keep === undefined) forgotten++
   try {
     if (keep === undefined) localStorage.setItem(forgottenKey(origin), `${Date.now()}.${Math.random().toString(36).slice(2)}`)

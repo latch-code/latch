@@ -455,7 +455,7 @@ struct ConfigChips: View {
         Button { if !row.current || control.kind == .permission || control.source == .launch { Task { await model.setConfig(control.configId, value: row.value) } } } label: {
             if row.current { Label { Text(row.name); if let line = row.line { Text(line) } } icon: { Image(systemName: "checkmark") } }
             else { Label { Text(row.name); if let line = row.line { Text(line) } } icon: { EmptyView() } }
-        }
+        }.disabled(!model.canChooseConfig(control.configId, value: row.value))
     }
 }
 

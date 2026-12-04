@@ -52,6 +52,7 @@ import { useStagingWrites } from '../panel/changes/useStaging.ts'
 import { DraftFilePanel } from './DraftFilePanel.tsx'
 import { SendingBubble, SessionComposer, SetupNotices } from './SessionComposers.tsx'
 import { useSideQuestionForks, withoutSideForks } from '../conversation/SideQuestion.tsx'
+import { CodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
 import { useShellLayout } from './useShellLayout.tsx'
 import { PhoneComputer, SidebarComputer, TabletRail, WorkbenchConnection } from './WorkbenchNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
@@ -59,6 +60,7 @@ import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import { StartCounts } from './StartCounts.tsx'
 import { BoardSurface } from '../board/BoardSurface.tsx'
+import { codeSession } from '../board/items.ts'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
 import { backdropLevel } from '../preferences.ts'
@@ -212,6 +214,10 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     if (shell.mentionReturnLabel && document.activeElement === document.body)
       main.current?.querySelector<HTMLElement>('[data-mention-return]')?.focus({ preventScroll: true })
   }, [main, shell.mentionReturnLabel])
+  useLayoutEffect(() => {
+    if (shell.projectReturnLabel && document.activeElement === document.body)
+      main.current?.querySelector<HTMLElement>('[data-project-return]')?.focus({ preventScroll: true })
+  }, [main, shell.projectReturnLabel])
   // The right panel's strip starts where the session's head ends, so the head's foot runs on as one line.
   useLayoutEffect(() => {
     const frame = appShell.current
@@ -342,6 +348,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
                     onNewIn={startIn}
                     onEditProject={openProjectEditor}
+                    onBrowseProjects={shell.browseCodeProjects}
                     onRefresh={resync}
                     sessionMenu={sessionMenu}
                     now={now}
@@ -398,6 +405,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     }
                     hostProblem={hostProblem}
                     onEditProject={openProjectEditor}
+                    onBrowseProjects={shell.browseCodeProjects}
                     newActive={false}
                     drawer={drawerMode}
                     onClose={() => {
@@ -482,6 +490,18 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                         <div className="item-conversation-back">
                           <Button size="xs" variant="ghost" icon={ChevronLeftGlyph} data-mention-return="" onClick={shell.returnToMention}>
                             {shell.mentionReturnLabel}
+                          </Button>
+                        </div>
+                      )}
+                      {shell.projectReturnLabel && !phone && (
+                        <div className="item-conversation-back">
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            icon={ChevronLeftGlyph}
+                            data-project-return=""
+                            onClick={shell.returnToProjectWork}>
+                            {shell.projectReturnLabel}
                           </Button>
                         </div>
                       )}
@@ -790,5 +810,59 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       </DetachedPlace.Provider>
     </FileOpenContext.Provider>
   )
-  return <FolderOpenContext.Provider value={shell.openFolder}>{workbench}</FolderOpenContext.Provider>
+  const questionSource =
+    catalog?.features?.sideQuestions === true
+    && shell.space === 'code'
+    && route.entry === 'sessions'
+    && !startRoute
+    && !board
+    && access.scopes.has('view')
+    && snapshot.device.dataScope === 'all'
+    && summary?.id === selectedId
+    && codeSession(summary)
+    && !summary.origin
+    && !summary.pluginCreation
+      ? summary.id
+      : undefined
+  const canAskQuestion = access.scopes.has('run') && summary?.archived !== true
+  const canInsertAnswer =
+    questionSource !== undefined
+    && canAskQuestion
+    && gate.kind === 'open'
+    && !noteComposer
+    && !shell.approvals.length
+    && !shell.current?.questions?.length
+    && shell.sessionBlock === undefined
+    && submission.pending === null
+  return (
+    <FolderOpenContext.Provider value={shell.openFolder}>
+      <CodeSideQuestions
+        identity={JSON.stringify([snapshot.instanceId, snapshot.device.id, questionSource, canAskQuestion])}
+        sessionId={questionSource}
+        deviceId={snapshot.device.id}
+        privateEpoch={JSON.stringify([
+          snapshot.instanceId,
+          snapshot.device.id,
+          snapshot.device.dataScope,
+          access.scopes.has('view'),
+          access.scopes.has('run'),
+        ])}
+        connected={connection === 'connected'}
+        canAsk={canAskQuestion}
+        agents={snapshot.customAgents}
+        sendKey={shell.preferences.sendKey}
+        focusCode={() => shell.composerRef.current?.focus({ preventScroll: true })}
+        canContinue={shell.canContinueCodeQuestion}
+        onContinue={shell.continueCodeQuestion}
+        onInsert={
+          canInsertAnswer
+            ? text => {
+                submission.setDraft(previous => (previous ? `${previous}\n\n${text}` : text))
+              }
+            : undefined
+        }>
+        {workbench}
+      </CodeSideQuestions>
+    </FolderOpenContext.Provider>
+  )
 }

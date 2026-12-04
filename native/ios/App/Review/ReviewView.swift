@@ -7,9 +7,10 @@ import SwiftUI
     @Published var listFailure: String?
     @Published var denied = false
     @Published var current: String? {
-        didSet { if oldValue != current { lines = nil; fileFailure = nil; fileAsked += 1 } }
+        didSet { if oldValue != current { lines = nil; fileDetail = nil; fileFailure = nil; fileAsked += 1 } }
     }
     @Published var lines: [PhoneReviewLine]?
+    @Published var fileDetail: NativeJSON?
     @Published var fileFailure: String?
     @Published var notes: [PhoneReviewNote]?
     @Published var noteList = NativeJSON.null
@@ -23,7 +24,7 @@ import SwiftUI
     func load(_ model: PhoneModel, target: PhoneReviewTarget) async {
         asked += 1; let mine = asked
         if displayedScope != target.scope {
-            list = nil; lines = nil; current = nil; listFailure = nil
+            list = nil; lines = nil; fileDetail = nil; current = nil; listFailure = nil
             displayedScope = target.scope
         }
         do {
@@ -53,6 +54,7 @@ import SwiftUI
     }
     func readFile(_ model: PhoneModel, target: PhoneReviewTarget) async {
         fileAsked += 1; let mine = fileAsked
+        fileDetail = nil
         guard let file = files.first(where: { Self.key($0) == current }), !PhoneReview.contentHidden(file), let root = file["root"].string,
               let path = file["path"].string else { lines = nil; fileFailure = nil; return }
         do {
@@ -61,7 +63,7 @@ import SwiftUI
                 work: target.work)
             guard mine == fileAsked, key == current, !Task.isCancelled else { return }
             let next = PhoneReview.lines(value)
-            model.publishReview(target.work) { lines = next; fileFailure = nil }
+            model.publishReview(target.work) { lines = next; fileDetail = value; fileFailure = nil }
         } catch {
             guard mine == fileAsked, !Task.isCancelled, !(error is CancellationError) else { return }
             lines = nil
@@ -102,6 +104,7 @@ struct ReviewReturnButton: View {
 /** The phone's review of a session, pushed from a row's 「复核 N 处改动」: one file at a time, line notes, and 提交 over it. */
 struct ReviewView: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.codeSideQuestions) private var side
     @StateObject private var store = ReviewStore()
     @State var target: PhoneReviewTarget
     var returnLabel: String?
@@ -188,9 +191,19 @@ struct ReviewView: View {
         .task(id: target.scope) {
             selection = nil; expanded = []; await store.load(model, target: target)
             #if LATCH_SCREENS
-            if model.staged { try? await Task.sleep(for: .milliseconds(300)); selection = ScreensStage.reviewSelection; delivering = ScreensStage.delivering }
+            if model.staged {
+                try? await Task.sleep(for: .milliseconds(300))
+                selection = ScreensStage.reviewSelection; delivering = ScreensStage.delivering
+            }
             #endif
         }
+        #if LATCH_SCREENS
+        .task(id: canSelectForQuestion && selection != nil) {
+            if model.staged, ScreensStage.scene == "code-side-question-diff-inline", let side, let anchor = selectedQuestionAnchor {
+                side.ask(anchor, nil)
+            }
+        }
+        #endif
         .task(id: revision) { await store.loadNotes(model, sessionId: target.sessionId, work: target.work) }
         .onChange(of: running) { _, isRunning in
             if !isRunning {
@@ -207,7 +220,7 @@ struct ReviewView: View {
             #endif
         }
         .onChange(of: model.summary(of: target.sessionId)["updatedAt"].string) { _, _ in model.markSeen(target.sessionId) }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in showFiles = false; writing = false; noteText = ""; selection = nil }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in showFiles = false; writing = false; noteText = ""; selection = nil; store.fileDetail = nil }
     }
 
     private func reviewLayout(fileColumn: CGFloat?) -> some View {
@@ -359,6 +372,7 @@ struct ReviewView: View {
                         Text(failure).font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48)
                     } else if let lines = store.lines { diff(lines) }
                     else { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 48) }
+                    sideQuestionCards(file)
                 }
                 let apart = notes.filter { note in !store.files.contains { note.same(root: $0["root"].string ?? "", path: $0["path"].string ?? "") } }
                 if !apart.isEmpty {
@@ -368,6 +382,39 @@ struct ReviewView: View {
                 if let failure = store.notesFailure, store.notes == nil { Label("读不到反馈 · " + failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             }.padding(.top, 8)
         } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 64) }
+    }
+
+    @ViewBuilder private func sideQuestionCards(_ file: NativeJSON) -> some View {
+        if let side, side.session == target.sessionId, let root = file["root"].string, let path = file["path"].string {
+            let turn = target.scope == .turn ? store.list?["turnId"].string : nil
+            CodeSideQuestionTurns(rows: side.rows.filter {
+                let anchor = $0["anchor"]
+                return anchor["kind"].string == "diff" && anchor["scope"].string == target.scope.rawValue
+                    && anchor["turnId"].string == turn && anchor["root"].string == root && anchor["path"].string == path
+            }, session: target.sessionId)
+        }
+    }
+
+    private var canSelectForQuestion: Bool {
+        canRead && side?.canAsk == true && side?.targets.isEmpty == false && side?.session == target.sessionId
+            && store.fileDetail?["revision"].string != nil && store.listFailure == nil
+    }
+
+    private var selectedQuestionAnchor: NativeJSON? {
+        guard canSelectForQuestion, let selection, let file, let detail = store.fileDetail,
+              let root = file["root"].string, let path = file["path"].string else { return nil }
+        return PhoneSideQuestions.diffAnchor(detail, scope: target.scope.rawValue, turn: detail["turnId"].string,
+            root: root, path: path, selection: selection)
+    }
+
+    @ViewBuilder private var askAboutSelection: some View {
+        if canSelectForQuestion, let side, selection != nil {
+            if let anchor = selectedQuestionAnchor {
+                Button(side.askLabel, systemImage: "bubble.left") { side.ask(anchor, nil) }.buttonStyle(PhoneActionStyle(.secondary))
+            } else {
+                Text("请在同一段差异里选择连续的行。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
+        }
     }
 
     /** The diff in runs: lines in view (each run a TextKit 2 view), folded unchanged lines, and the cards under their last line. */
@@ -405,7 +452,8 @@ struct ReviewView: View {
         }()
         ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
             DiffTextView(lines: part.lines, selection: selection, noted: Set(part.lines.indices.filter { placed.noted(part.lines[$0], notes: fileNotes) }),
-                onTap: canWrite && !model.busy && store.listFailure == nil ? { line in selection = PhoneReview.tap(selection, line) } : nil)
+                onTap: (canWrite && !model.busy && store.listFailure == nil || canSelectForQuestion)
+                    ? { line in selection = PhoneReview.tap(selection, line) } : nil)
             ForEach(part.cards) { NoteCard(note: $0, where: nil, quote: false, sessionId: target.sessionId, canWrite: canWrite, write: write).padding(8) }
         }
     }
@@ -414,11 +462,22 @@ struct ReviewView: View {
 
     private var reviewPending: NativePendingWrite? { model.pending.first { $0.path.hasPrefix("/link/api/tasks/\(target.sessionId)/review-notes") } }
     @ViewBuilder private var foot: some View {
+        if side?.editor?.form.anchor["kind"].string == "diff" {
+            CodeSideQuestionInline { $0["kind"].string == "diff" }
+                .padding(.horizontal, 12).padding(.vertical, 6).background(PhoneTheme.canvas)
+        } else { reviewFoot }
+    }
+
+    @ViewBuilder private var reviewFoot: some View {
         let tally = PhoneReview.tally(notes)
         let open = PhoneReview.openSend(store.noteList)
         let action = PhoneReview.foot(tally: tally, selection: selection, running: running, canQueue: model.snapshot["catalog"]["features"]["queue"].bool,
             offline: !model.connected, unknownSend: open != nil && !model.busy, canWrite: canWrite, canDeliver: !target.taskReview && model.snapshot["catalog"]["features"]["gitDelivery"].bool)
         VStack(spacing: 6) {
+            askAboutSelection
+            if canSelectForQuestion, !canWrite, selection != nil {
+                Button("取消选行") { selection = nil }.buttonStyle(PhoneActionStyle(.quiet))
+            }
             if !model.connected { Text("\(model.selectedHost?.name ?? "Mac") 不在线，反馈留在待发").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
             else if let error = store.error { Text(error).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
             if let pending = reviewPending {

@@ -5,6 +5,21 @@ import LatchNativeCore
 func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     let snapshot = value["snapshot"], catalog = snapshot["catalog"]
+    if value["delegatedProbe"].bool {
+        let source = value["sourceId"].string
+        let stopping = Set(value["stopping"].array.compactMap(\.string))
+        func rows(_ snapshot: NativeJSON, sourceId: String?) -> [PhoneDelegatedTask] {
+            PhoneHandoffs.delegatedAttention(snapshot, sourceId: sourceId) { stopping.contains($0) }
+        }
+        let tasks = rows(snapshot, sourceId: nil)
+        return [
+            "all": tasks.map { [$0.id, $0.ownerName, $0.action, $0.approval?.id ?? ""] },
+            "source": rows(snapshot, sourceId: source).map(\.id),
+            "after": rows(value["after"], sourceId: nil).map(\.id),
+            "closed": rows(PhoneAgents.withoutPrivate(snapshot), sourceId: nil).map(\.id),
+            "records": value["details"].array.map { detail in tasks.first?.approval?.record(in: detail)?["id"].string ?? "" },
+        ]
+    }
     if case let .array(receipts) = value["consultations"], let owner = value["owner"].string {
         return ["receipts": receipts.compactMap { raw -> [String: String]? in
             guard let row = PhoneAgentConsultation(raw, owner: owner) else { return nil }

@@ -106,7 +106,9 @@ struct AgentProfileSheet: View {
                 let engine = model.engineInfo(entry.harnessId)
                 let supported = general || (agent["mode"].string == "agent" && (entry.harnessId == "standard" || engine["skills"].string == "server"))
                 ConsultationPermission(owner: id, agent: agent, supported: supported,
-                                       textOnly: general || engine["textOnlyConsultations"].bool, external: engine["level"].string == "L3", saved: reload)
+                                       textOnly: general || engine["textOnlyConsultations"].bool, external: engine["level"].string == "L3",
+                                       showsCodeDispatch: PhoneAutoTeam.supportedHost(model.snapshot),
+                                       supportsAutoTeam: general || (entry.harnessId == "standard" && agent["mode"].string == "agent"), saved: reload)
             }
         }
         section(entry.destination == .local ? "电脑" : "原电脑上的定时") { ComputerSection(id: id, agent: general ? .null : summary) }
@@ -141,7 +143,19 @@ struct AgentProfileSheet: View {
                         }.buttonStyle(.plain)
                     }
                     if general {
-                        section("Harness · 模型") { Text("每个话题自己选").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2) }
+                        let general = value["general"]
+                        let harnessId = general["harnessId"].string ?? "standard"
+                        let harness = model.engineInfo(harnessId)
+                        section("Harness · 模型") {
+                            Text(model.engineName(harnessId) + (PhoneStart.usesServices(harness) ? " · "
+                                + PhoneAgents.modelName(model.snapshot["catalog"], model: general["model"]) : ""))
+                                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                        }
+                        if model.canRun, harness["id"].string == "standard", !PhoneHelperCreate.permissionModes(harness).isEmpty {
+                            NavigationLink { HelperDefaultsEditor(agent: general, general: true, saved: reload) } label: {
+                                PhoneNavigationLabel { Text("新聊天的权限").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink) }
+                            }.buttonStyle(.plain)
+                        }
                     }
                     AgentSettingsSection(detail: value, general: general)
                 }
@@ -482,6 +496,8 @@ private struct ConsultationPermission: View {
     let supported: Bool
     let textOnly: Bool
     let external: Bool
+    let showsCodeDispatch: Bool
+    let supportsAutoTeam: Bool
     let saved: () -> Void
     @State private var state: PhoneAgentWrite?
     @State private var saving = false
@@ -490,7 +506,7 @@ private struct ConsultationPermission: View {
         model.pending.first { item in
             guard item.method == "PATCH", item.path == "/link/api/custom-agents/" + owner,
                   let fields = try? NativeJSON.decode(item.body).object else { return false }
-            return fields["canConsultAgents"] != nil || fields["useOwnPermissionsForConsultations"] != nil
+            return fields["canConsultAgents"] != nil || fields["useOwnPermissionsForConsultations"] != nil || fields["canDispatchCode"] != nil
         }
     }
     var body: some View {
@@ -512,6 +528,15 @@ private struct ConsultationPermission: View {
                 .font(.body.weight(.medium)).disabled(locked)
             Text(receiveDetail)
                 .font(.caption).foregroundStyle(PhoneTheme.muted)
+            if showsCodeDispatch && (supported || agent["canDispatchCode"].bool) {
+                Toggle("允许派出代码任务", isOn: Binding(get: { agent["canDispatchCode"].bool },
+                                             set: { write(["canDispatchCode": .bool($0)]) }))
+                    .font(.body.weight(.medium)).disabled(locked)
+                Text(supportsAutoTeam
+                     ? "你直接发消息时，Agent 可以在已保存项目中开启独立工作树任务。还可以在发送时授权这一轮自动组队。"
+                     : "你直接发消息时，Agent 可以在已保存项目中开启独立工作树任务。")
+                    .font(.caption).foregroundStyle(PhoneTheme.muted)
+            }
             if let outcome = held == nil ? state : .unknown {
                 WriteNotice(state: outcome, retry: held.map { write in { submit(write) } }, reload: saved, held: held, settled: saved)
             }
