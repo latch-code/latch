@@ -8,6 +8,7 @@ const COPY = defineCopy(
     online: '在线',
     connecting: '正在连接',
     lastSeen: (time: string) => `离线 · 上次在线 ${time}`,
+    seen: (time: string) => `上次在线 ${time}`,
     offline: '离线',
     updating: '正在更新',
     restarting: '正在重启',
@@ -32,6 +33,7 @@ const COPY = defineCopy(
     online: 'Online',
     connecting: 'Connecting',
     lastSeen: (time: string) => `Offline · Last seen ${time}`,
+    seen: (time: string) => `Last seen ${time}`,
     offline: 'Offline',
     updating: 'Updating',
     restarting: 'Restarting',
@@ -120,6 +122,26 @@ export interface OtherComputerRow {
   text: string
   count: number
   older: boolean
+  /** Its hover: the name, then address · version · when it was last seen, as far as this page knows them. */
+  detail: string
+}
+
+/** The address of a computer as a person reads it: host and port. */
+export function hostOf(origin: string): string {
+  try {
+    return new URL(origin).host
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Where another computer is and what runs there, for its row's hover: 「studio.example:4317 · 1.4.0 · 上次在线 10:42」.
+ * The address reaches only this Mac's own page; a computer that answers now has no 上次在线.
+ */
+export function computerDetail(computer: Pick<ComputerSummary, 'origin' | 'version' | 'state' | 'lastSeenAt'>): string {
+  const seen = computer.state === 'online' || computer.state === 'connecting' ? '' : clockTime(computer.lastSeenAt)
+  return [computer.origin ? hostOf(computer.origin) : '', computer.version ?? '', seen ? COPY.seen(seen) : ''].filter(Boolean).join(' · ')
 }
 
 /** The shell's origin identifies its computer, including during startup or when its Host is disconnected. */
@@ -152,6 +174,7 @@ export function otherComputerRows(
         text: [computerState(computer).text, stale].filter(Boolean).join(' · '),
         count: live ? waiting : 0,
         older: !computer.local && olderVersion(computer.version, reference),
+        detail: computer.local ? '' : computerDetail(computer),
       },
     ]
   })

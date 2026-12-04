@@ -4,6 +4,7 @@ import type { WorkspaceInfo, WorktreeBase, WorktreeStart } from '@latch-code/pro
 import { MenuFooterLink, ValuePicker, FolderGlyph } from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
+import { middleEllipsis } from '../format.ts'
 import { BriefHint } from './BriefHint.tsx'
 import { BranchSwitch } from './BranchSwitch.tsx'
 import { BranchSegment, StatusSegment } from './ComposerStatus.tsx'
@@ -168,6 +169,8 @@ export function FolderControl({
       disabled={disabled}
       width="md"
       align="start"
+      // The folder's name is the headline's; where it is on disk is what the hover adds.
+      {...(picked ? {} : { hint: escapeHiddenCharacters(middleEllipsis(project.path, 44)) })}
       onOpenChange={open => {
         if (open) read()
         else setChoosing(false)

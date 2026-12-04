@@ -488,7 +488,13 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           .getByRole('button', { name: new RegExp(bName, 'u') })
           .and(elsewhere.locator(`[data-attention-task="${waitingId}"]`))
         await waitingRow.waitFor()
-        expect(await waitingRow.getAttribute('title')).toBe(`${bName} · ${waitingTitle}`)
+        // Its tooltip (the row's next element) names the computer and the session. The pointer of this many-view window
+        // does not reach the page reliably, so the words are read rather than hovered; hovering is the tooltip's own test.
+        expect(
+          await waitingRow.evaluate(button =>
+            button.nextElementSibling?.getAttribute('role') === 'tooltip' ? button.nextElementSibling.textContent : null,
+          ),
+        ).toBe(`${bName} · ${waitingTitle}`)
         const source = waitingRow.locator('.session-meta')
         await source.getByText(bName, { exact: true }).waitFor()
         await source.getByText('· 审批', { exact: true }).waitFor()

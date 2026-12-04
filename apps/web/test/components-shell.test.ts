@@ -275,7 +275,7 @@ it('shows the configured local Host name and the registered remote name in the d
   }
   const local = render('app', '本机演示 Mac')
   expect(local).toContain('>本机演示 Mac</button>')
-  expect(local).toContain('class="computer-pop-name" title="本机演示 Mac"')
+  expect(local).toContain('<span class="computer-pop-name">本机演示 Mac</span>')
   expect(local).not.toContain('system-hostname')
   expect(render('app', '')).toContain('>system-hostname</button>')
   expect(render('app', '', false)).toContain('>这台 Mac</button>')

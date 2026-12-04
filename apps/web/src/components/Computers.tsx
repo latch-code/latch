@@ -10,6 +10,7 @@ import {
   PlusGlyph,
   Popover,
   SettingsGlyph,
+  Tooltip,
   UpDownGlyph,
   useLayerClose,
   type MenuTriggerProps,
@@ -21,6 +22,7 @@ import {
   CONNECTION_WORDS,
   computerState,
   currentDesktopComputer,
+  hostOf,
   otherComputerRows,
   type OtherComputerList,
   type OtherComputerRow,
@@ -43,6 +45,7 @@ const COPY = defineCopy(
     thisMac: '这台 Mac',
     otherComputers: '其他电脑',
     connect: '连接新设备',
+    addComputer: '添加电脑',
     settings: '设置',
     oldBuild: '版本较旧',
     actions: (value1: string | number) => `${value1} 的操作`,
@@ -71,6 +74,7 @@ const COPY = defineCopy(
     thisMac: 'This Mac',
     otherComputers: 'Other computers',
     connect: 'Connect a device',
+    addComputer: 'Add computer',
     settings: 'Settings',
     oldBuild: 'Outdated version',
     actions: (value1: string | number) => `Actions for ${value1}`,
@@ -104,11 +108,14 @@ export interface ComputerLinks {
   devices?: { open: () => void; count: boolean } | undefined
   /** 连接新设备 on 设置 › 设备: only the Latch app on this Mac with 管理 pairs, behind its own locked surface. */
   connect?: (() => void) | undefined
+  /** 添加电脑 on 设置 › 电脑: only this Mac's own page adds another computer. */
+  addComputer?: (() => void) | undefined
 }
 
 /**
  * The computer this page talks to, as a small popover anchored where its name stands (a sheet on phones): its name, how
- * this window reaches it, the other computers the desktop app knows, the devices, and the ways to 连接新设备 and 设置.
+ * this window reaches it, the other computers the desktop app knows (and 添加电脑 where this page adds one), the devices,
+ * and the ways to 连接新设备 and 设置.
  * Choosing a computer switches the workbench; its context menu can open a separate window.
  */
 export function ComputerChip({
@@ -188,14 +195,14 @@ export function ComputerChip({
         <div className="computer-pop-here" data-computer-here="" aria-current="true">
           <span className="computer-pop-line">
             <LiveDot live={live} />
-            <span className="computer-pop-name" title={name}>
-              {name}
-            </span>
+            <Tooltip content={name} describe={false}>
+              <span className="computer-pop-name">{name}</span>
+            </Tooltip>
             <span className="computer-pop-state">{CONNECTION_WORDS[connection]}</span>
           </span>
           {how && <span className="computer-pop-how">{how}</span>}
         </div>
-        {computers && (others.length > 0 || switchError) && (
+        {computers && (others.length > 0 || switchError || links.addComputer) && (
           <div className="computer-pop-group" role="group" aria-label={COPY.otherComputers}>
             {destination && others.length > 0 && <div className="computer-pop-destination">{destination}</div>}
             {others.map(row => (
@@ -215,6 +222,11 @@ export function ComputerChip({
               <InlineNotice tone="error">
                 {describeFailure(0, switchError, { fallback: describeFailure(0, 'computer-switch-failed') })}
               </InlineNotice>
+            )}
+            {links.addComputer && (
+              <MenuFooterLink icon={PlusGlyph} chevron={false} closes onClick={links.addComputer}>
+                {COPY.addComputer}
+              </MenuFooterLink>
             )}
           </div>
         )}
@@ -241,12 +253,14 @@ export function ComputerChip({
 /** The trigger in a sidebar's head: the computer's name, its state when it is not online, and the chevron. */
 export function SidebarComputerTrigger({ props, name, state }: { props: MenuTriggerProps; name: string; state: string | undefined }) {
   return (
-    <button {...props} type="button" className="sidebar-host sidebar-host-menu" title={name}>
-      <LaptopGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-      <span className="sidebar-host-name">{name}</span>
-      {state && <span className="sidebar-host-state">{state}</span>}
-      <UpDownGlyph className="sidebar-host-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-    </button>
+    <Tooltip content={name} describe={false}>
+      <button {...props} type="button" className="sidebar-host sidebar-host-menu">
+        <LaptopGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+        <span className="sidebar-host-name">{name}</span>
+        {state && <span className="sidebar-host-state">{state}</span>}
+        <UpDownGlyph className="sidebar-host-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+      </button>
+    </Tooltip>
   )
 }
 
@@ -272,27 +286,28 @@ function OtherComputer({
   const close = useLayerClose()
   return (
     <div className="computer-pop-row" data-computer-row={row.hostId}>
-      <button
-        type="button"
-        className="ui-menu-footer-link computer-pop-other"
-        title={row.name}
-        aria-disabled={busy || undefined}
-        aria-description={destination || undefined}
-        onClick={() => onChoose(close)}>
-        <span className="ui-menu-item-lead">
-          <span className="computer-dot" data-state={row.state} aria-hidden="true" />
-        </span>
-        <span className="computer-pop-other-text">
-          <span className="computer-pop-other-name">{row.name}</span>
-          <span className="computer-pop-other-state" aria-live="polite">
-            {pending || row.text}
+      <Tooltip content={row.detail ? `${row.name} · ${row.detail}` : row.name} describe={false}>
+        <button
+          type="button"
+          className="ui-menu-footer-link computer-pop-other"
+          aria-disabled={busy || undefined}
+          aria-description={[destination, row.detail].filter(Boolean).join(' · ') || undefined}
+          onClick={() => onChoose(close)}>
+          <span className="ui-menu-item-lead">
+            <span className="computer-dot" data-state={row.state} aria-hidden="true" />
           </span>
-        </span>
-        <span className="computer-pop-other-meta">
-          {row.older && <span className="computer-older">{COPY.oldBuild}</span>}
-          {row.count > 0 && <span className="computer-count">{row.count}</span>}
-        </span>
-      </button>
+          <span className="computer-pop-other-text">
+            <span className="computer-pop-other-name">{row.name}</span>
+            <span className="computer-pop-other-state" aria-live="polite">
+              {pending || row.text}
+            </span>
+          </span>
+          <span className="computer-pop-other-meta">
+            {row.older && <span className="computer-older">{COPY.oldBuild}</span>}
+            {row.count > 0 && <span className="computer-count">{row.count}</span>}
+          </span>
+        </button>
+      </Tooltip>
       <Menu
         label={COPY.actions(row.name)}
         context={rowOf('.computer-pop-row')}
@@ -338,15 +353,6 @@ function DevicesRow({ open, links, snapshot }: { open: boolean; links: NonNullab
   )
 }
 
-/** The address of a computer as a person reads it: host and port. */
-function hostOf(origin: string): string {
-  try {
-    return new URL(origin).host
-  } catch {
-    return ''
-  }
-}
-
 /** The address of this page where it is a web address; the desktop app's own scheme names none. */
 function pageAddress(location: Location | undefined): string {
   if (location?.protocol !== 'http:' && location?.protocol !== 'https:') return ''
@@ -374,23 +380,24 @@ export function OtherComputersWaiting({ others, now }: { others: readonly OtherW
               return (
                 <li key={`${computer.hostId}:${item.taskId}`} className="session-entry">
                   <div className="session-item is-strong" data-computer-item={computer.hostId}>
-                    <button
-                      type="button"
-                      className="session-item-main"
-                      data-attention-task={item.taskId}
-                      title={`${computer.name} · ${title}`}
-                      onClick={() => void api.open(computer.hostId, item.taskId)}>
-                      <span className="session-line">
-                        <span className="session-title">{title}</span>
-                        <span className="session-status ui-status-time">{relativeTime(item.since, new Date(now))}</span>
-                      </span>
-                      <span className="session-meta" aria-hidden="true">
-                        <LaptopGlyph className="session-computer-icon" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />
-                        <span className="session-computer">{computer.name}</span>
-                        <span className="session-wait">{`· ${words}`}</span>
-                      </span>
-                      <span className="sr-only">{`，${computer.name}，${words}`}</span>
-                    </button>
+                    <Tooltip content={`${computer.name} · ${title}`} describe={false}>
+                      <button
+                        type="button"
+                        className="session-item-main"
+                        data-attention-task={item.taskId}
+                        onClick={() => void api.open(computer.hostId, item.taskId)}>
+                        <span className="session-line">
+                          <span className="session-title">{title}</span>
+                          <span className="session-status ui-status-time">{relativeTime(item.since, new Date(now))}</span>
+                        </span>
+                        <span className="session-meta" aria-hidden="true">
+                          <LaptopGlyph className="session-computer-icon" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />
+                          <span className="session-computer">{computer.name}</span>
+                          <span className="session-wait">{`· ${words}`}</span>
+                        </span>
+                        <span className="sr-only">{`，${computer.name}，${words}`}</span>
+                      </button>
+                    </Tooltip>
                   </div>
                 </li>
               )
@@ -398,21 +405,19 @@ export function OtherComputersWaiting({ others, now }: { others: readonly OtherW
           ) : (
             <li key={computer.hostId} className="session-entry">
               <div className="session-item" data-computer-item={computer.hostId} data-stale="">
-                <button
-                  type="button"
-                  className="session-item-main"
-                  title={COPY.offlineTitle(computer.name)}
-                  onClick={() => void api.open(computer.hostId)}>
-                  <span className="session-line">
-                    <span className="session-title">{computer.name}</span>
-                    <span className="other-computers-stale">{COPY.offlineItems(items.length)}</span>
-                  </span>
-                  <span className="session-meta" aria-hidden="true">
-                    <LaptopGlyph className="session-computer-icon" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />
-                    <span className="session-meta-rest">{computerState(computer).text}</span>
-                  </span>
-                  <span className="sr-only">{COPY.offlineState(computerState(computer).text)}</span>
-                </button>
+                <Tooltip content={COPY.offlineTitle(computer.name)} describe={false}>
+                  <button type="button" className="session-item-main" onClick={() => void api.open(computer.hostId)}>
+                    <span className="session-line">
+                      <span className="session-title">{computer.name}</span>
+                      <span className="other-computers-stale">{COPY.offlineItems(items.length)}</span>
+                    </span>
+                    <span className="session-meta" aria-hidden="true">
+                      <LaptopGlyph className="session-computer-icon" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />
+                      <span className="session-meta-rest">{computerState(computer).text}</span>
+                    </span>
+                    <span className="sr-only">{COPY.offlineState(computerState(computer).text)}</span>
+                  </button>
+                </Tooltip>
               </div>
             </li>
           ),
@@ -486,9 +491,9 @@ export function OtherComputersSessions({
                 {!list.live && list.count > 0 && <p className="other-computer-note">{COPY.notLive}</p>}
                 {list.projects.map(project => (
                   <div key={project.id ?? 'none'} className="other-computer-project" data-other-project={project.id ?? ''}>
-                    <p className="other-computer-project-name" title={project.name}>
-                      {project.name}
-                    </p>
+                    <Tooltip content={project.name} describe={false}>
+                      <p className="other-computer-project-name">{project.name}</p>
+                    </Tooltip>
                     <ul>
                       {project.sessions.map(session => {
                         const title = session.title || COPY.untitled
@@ -496,24 +501,27 @@ export function OtherComputersSessions({
                         return (
                           <li key={session.taskId} className="session-entry">
                             <div className="session-item" data-computer-item={list.hostId} data-stale={list.live ? undefined : ''}>
-                              <button
-                                type="button"
-                                className="session-item-main"
-                                data-other-task={session.taskId}
-                                title={`${list.name} · ${title}`}
-                                onClick={() => void api.open(list.hostId, session.taskId)}>
-                                <span className="session-line">
-                                  <span className="session-title">{title}</span>
-                                  {word ? (
-                                    <span className="other-computer-status" data-status={session.status}>
-                                      {word}
-                                    </span>
-                                  ) : (
-                                    <span className="session-status ui-status-time">{relativeTime(session.updatedAt, new Date(now))}</span>
-                                  )}
-                                </span>
-                                <span className="sr-only">{`，${list.name}，${project.name}${word ? `，${word}` : ''}${list.live ? '' : COPY.offlineLabel}`}</span>
-                              </button>
+                              <Tooltip content={`${list.name} · ${title}`} describe={false}>
+                                <button
+                                  type="button"
+                                  className="session-item-main"
+                                  data-other-task={session.taskId}
+                                  onClick={() => void api.open(list.hostId, session.taskId)}>
+                                  <span className="session-line">
+                                    <span className="session-title">{title}</span>
+                                    {word ? (
+                                      <span className="other-computer-status" data-status={session.status}>
+                                        {word}
+                                      </span>
+                                    ) : (
+                                      <span className="session-status ui-status-time">
+                                        {relativeTime(session.updatedAt, new Date(now))}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="sr-only">{`，${list.name}，${project.name}${word ? `，${word}` : ''}${list.live ? '' : COPY.offlineLabel}`}</span>
+                                </button>
+                              </Tooltip>
                             </div>
                           </li>
                         )

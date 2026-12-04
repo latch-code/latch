@@ -40,6 +40,10 @@ const snapshot: AppSnapshot = {
 }
 
 it('keeps a failed switch open so the same control can retry it', async () => {
+  // The menu focuses its first row, whose hover is a tooltip: happy-dom has no popover layer to show it in.
+  const layer = HTMLElement.prototype as unknown as { showPopover?: () => void; hidePopover?: () => void }
+  layer.showPopover ??= () => {}
+  layer.hidePopover ??= () => {}
   let respond!: (result: ComputerResult) => void
   const reply = new Promise<ComputerResult>(resolve => {
     respond = resolve
