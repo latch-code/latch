@@ -3736,13 +3736,14 @@ describe('workspaces, policy and audit', () => {
       const sessionId = await startTask(browser, '生成需要审批的报告')
       const approval = await pendingApproval(t, sessionId)
       const bridge = t.host.bridge
-      const listTasks = bridge.listTasks.bind(bridge),
+      const listedTask = bridge.listedTask.bind(bridge),
         agentPrivate = bridge.agentPrivate.bind(bridge)
       let listed = false
-      const listing = vi.spyOn(bridge, 'listTasks').mockImplementation(async () => {
-        const tasks = await listTasks()
+      const listing = vi.spyOn(bridge, 'listedTask').mockImplementation(async id => {
+        const task = await listedTask(id)
+        if (id !== sessionId) return task
         listed = true
-        return change === 'is missing from the listing' ? tasks.filter(task => task.id !== sessionId) : tasks
+        return change === 'is missing from the listing' ? undefined : task
       })
       // The listing read before the decision still says ordinary; the session is private from then on.
       const turning = vi

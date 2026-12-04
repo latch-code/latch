@@ -46,7 +46,7 @@ export const REFERENCE_COPY = defineCopy(
     retry: '重试',
     untitled: '未命名会话',
     confirm: '引用',
-    scope: '发送后，Agent 可读取引用时已结束的所有用户和助手消息。',
+    scope: '发送后，Agent 可读取这条会话在引用时已结束的全部问答。',
   },
   {
     title: 'Reference a conversation',

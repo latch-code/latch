@@ -412,20 +412,16 @@ describe.skipIf(!git)('sessions in a new worktree', () => {
   })
 
   it('keeps a session’s worktree held while its Harness does not list it: neither reused nor removed as a leftover', async () => {
-    const f = await fixture()
+    const f = await fixture({}, { demo: true })
     const { sessionId } = (await (await f.start(f.owner)).json()) as { sessionId: string }
     await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
     await f.owner.json(`tasks/${sessionId}`, { method: 'PATCH', body: { archived: true } })
     const cwd = (await summaryOf(f.owner, sessionId)).cwd!
     const name = cwd.split('/').at(-1)!
-    const listTasks = f.t.host.bridge.listTasks.bind(f.t.host.bridge)
-    vi.spyOn(f.t.host.bridge, 'listTasks').mockImplementation(async () => (await listTasks()).filter(task => task.id !== sessionId))
-    onTestFinished(() => {
-      vi.restoreAllMocks()
-    })
+    await f.t.host.bridge.detach('qwen')
     const listed = await f.owner.json<{ worktrees: LatchWorktree[] }>(`workspaces/${f.workspaceId}/worktrees`)
     expect(listed.worktrees.find(item => item.name === name)).toMatchObject({ state: 'archived', reusable: false })
-    const reuse = await f.start(f.owner, { worktree: { from: 'reuse', name } })
+    const reuse = await f.start(f.owner, { harnessId: 'standard', worktree: { from: 'reuse', name } })
     expect(await reuse.json()).toMatchObject({ error: 'worktree-reuse-held' })
     const removal = await f.owner.request(`workspaces/${f.workspaceId}/worktrees/${name}/remove`, {
       method: 'POST',
