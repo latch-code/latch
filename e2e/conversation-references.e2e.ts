@@ -1,21 +1,27 @@
 import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { chromium } from '@playwright/test'
+import { chromium, type Locator } from '@playwright/test'
 import { expect, it } from 'vitest'
-import type { TaskDetail } from '@latch-code/protocol'
+import { codeContextQuote, codeContextStart, type TaskDetail } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { openSession } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
+import { VISUAL_TIME } from './helpers/visual.ts'
 
 const passage = 'Keep the original\nrevision.'
+const sourceTitle = '审阅配对页的粘贴入口'
 
 it.each([
   { width: 1440, height: 960 },
   { width: 820, height: 1180 },
   { width: 390, height: 844 },
 ])('references authorized work and returns to a quoted passage at $width px', async ({ width, height }) => {
+  let clock = VISUAL_TIME - 4 * 24 * 60 * 60_000
   const host = await startTestHost({
+    now: () => VISUAL_TIME,
+    clock: () => clock,
+    hostName: '工作电脑',
     providerId: 'reference-ui',
     plugins: [
       {
@@ -49,15 +55,30 @@ it.each([
       await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
       return sessionId
     }
-    const source = await start('Earlier investigation')
-    const target = await start('Resume work')
-    await owner.json(`tasks/${source}`, { method: 'PATCH', body: { title: 'Last week review' } })
+    for (const title of [
+      '整理旧的配对文档',
+      '把 relay 的超时设为可配置',
+      '检查 iPad 恢复会话后的草稿与附件',
+      '官网首页换新截图',
+      '每日依赖检查',
+      '分析 relay 连接超时',
+      '升级 swift-nio 至 2.104',
+    ]) {
+      await start(title)
+      clock += 12 * 60 * 60_000
+    }
+    const source = await start(sourceTitle)
+    await owner.json(`tasks/${source}`, { method: 'PATCH', body: { title: sourceTitle } })
+    clock = VISUAL_TIME
+    const target = await start('继续检查配对流程')
     const page = await browser.newPage({
       viewport: { width, height },
-      hasTouch: width === 390,
+      hasTouch: width <= 820,
       colorScheme: width === 390 ? 'dark' : 'light',
       reducedMotion: 'reduce',
+      timezoneId: 'Asia/Shanghai',
     })
+    await page.clock.setFixedTime(VISUAL_TIME)
     page.setDefaultTimeout(10000)
     const shots = 'test-results/conversation-references'
     await mkdir(shots, { recursive: true })
@@ -67,17 +88,184 @@ it.each([
     }
     await enrollBrowser(page, host, { name: '会话上下文' })
     await openSession(page, target)
-    await page.locator('.attachment-button:visible').click()
-    await page.getByText('引用另一条会话', { exact: true }).click()
-    const picker = page.getByRole('dialog', { name: '引用另一条会话' })
-    await picker.getByRole('searchbox', { name: '搜索会话标题' }).fill('week')
-    await capture('picker', () => picker.getByRole('button', { name: 'Last week review' }).waitFor())
-    await picker.getByRole('button', { name: 'Last week review' }).click()
     const input = page.locator('.composer .cm-content:visible')
+    const codeQuote = codeContextQuote('配对页截取的旧提示。', 'zh')
+    if (width === 1440) await input.fill(`请比对两条提示。\n\n${codeQuote}`)
+    const openPicker = async () => {
+      await page.locator('.attachment-button:visible').click()
+      await page.getByRole('menuitem', { name: '引用会话', exact: true }).click()
+    }
+    const referencePath = `/link/api/tasks/${target}/conversation-references`
+    // Hold the actual Host response after the authorization has already been created or revoked.
+    async function checkPendingWrite(method: 'POST' | 'DELETE', dialog: Locator, write: () => Promise<void>) {
+      let release!: () => void
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      let committed = false
+      await page.route(
+        `**${referencePath}`,
+        async route => {
+          expect(route.request().method()).toBe(method)
+          const response = await route.fetch()
+          committed = response.ok()
+          await held
+          await route.fulfill({ response })
+        },
+        { times: 1 },
+      )
+      try {
+        await write()
+        await expect.poll(() => committed).toBe(true)
+        await page.keyboard.press('Escape')
+        expect(await dialog.evaluate(element => element.matches(':modal'))).toBe(true)
+        expect(await dialog.getByRole('button', { name: '关闭', exact: true }).count()).toBe(0)
+      } finally {
+        release()
+      }
+    }
+    const requests: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === referencePath) requests.push(request.postData() ?? '')
+    })
+    const picker = page.getByRole('dialog', { name: '引用会话' })
+    const search = picker.getByRole('searchbox', { name: '搜索会话标题' })
+    const includeOutputs = picker.getByRole('checkbox', { name: '包含工具输出' })
+    const confirm = picker.getByRole('button', { name: '引用', exact: true })
+    const candidate = picker.getByRole('radio', { name: sourceTitle, exact: true })
+    await openPicker()
+    await candidate.waitFor({ state: 'attached' })
+    expect(await confirm.isDisabled()).toBe(true)
+    expect(await includeOutputs.isChecked()).toBe(false)
+    await picker.getByText(/已结束的所有用户和助手消息/u).waitFor()
+    await search.fill('找不到这条会话')
+    expect(await picker.getByRole('radio').count()).toBe(0)
+    expect(await confirm.isDisabled()).toBe(true)
+    await search.fill('粘贴')
+    await search.press('ArrowDown')
+    await expect.poll(() => candidate.isChecked()).toBe(true)
+    expect(await confirm.isEnabled()).toBe(true)
+    expect(await candidate.evaluate(element => element === document.activeElement)).toBe(true)
+    await search.fill('不在结果里')
+    expect(await confirm.isDisabled()).toBe(true)
+    await search.fill('粘贴')
+    expect(await candidate.isChecked()).toBe(false)
+    await search.press('Enter')
+    expect(await candidate.isChecked()).toBe(true)
+    await picker.getByRole('button', { name: '关闭', exact: true }).click()
+    await picker.waitFor({ state: 'hidden' })
+    expect(requests).toHaveLength(0)
+    await openPicker()
+    await candidate.waitFor({ state: 'attached' })
+    expect(await candidate.isChecked()).toBe(false)
+    expect(await confirm.isDisabled()).toBe(true)
+    if (width === 390) {
+      // The attachment sheet has closed. The remaining picker must keep its own scrim.
+      await expect
+        .poll(() =>
+          picker.evaluate(
+            dialog =>
+              document.querySelectorAll('dialog:modal').length === 1
+              && getComputedStyle(dialog, '::backdrop').backgroundColor !== 'rgba(0, 0, 0, 0)',
+          ),
+        )
+        .toBe(true)
+    }
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(colorScheme)
+      await capture(`picker-${colorScheme}`)
+      if (width === 1440 && colorScheme === 'light') {
+        await picker.screenshot({ path: `${shots}/picker-desktop-detail.png`, animations: 'disabled', caret: 'hide' })
+      }
+    }
+    // The selection and the grant's scope are both reversible until the explicit confirmation.
+    const confirmBeforeScroll = await confirm.boundingBox()
+    await picker.getByText('整理旧的配对文档', { exact: true }).click()
+    const other = picker.getByRole('radio', { name: '整理旧的配对文档', exact: true })
+    expect(await other.isChecked()).toBe(true)
+    expect(await confirm.boundingBox()).toEqual(confirmBeforeScroll)
+    await picker.getByText(sourceTitle, { exact: true }).click()
+    expect(await candidate.isChecked()).toBe(true)
+    expect(await other.isChecked()).toBe(false)
+    if (width === 390) {
+      const trailingEdge = await includeOutputs.evaluate(input => {
+        const box = input.closest('label')!.getBoundingClientRect()
+        return { x: box.right - 8, y: box.top + box.height / 2 }
+      })
+      await page.touchscreen.tap(trailingEdge.x, trailingEdge.y)
+      expect(await includeOutputs.isChecked()).toBe(true)
+    } else await includeOutputs.check()
+    await picker.getByText(/“工作”范围可见的已结束工具输出/u).waitFor()
+    await capture('picker-selected')
+    await search.fill('粘贴')
+    await includeOutputs.setChecked(width === 390)
+    await capture('picker')
+    expect(requests).toHaveLength(0)
+    if (width === 1440) {
+      const english = await browser.newPage({ locale: 'en-US', viewport: { width, height }, colorScheme: 'dark' })
+      await english.clock.setFixedTime(VISUAL_TIME)
+      await enrollBrowser(english, host, { followSystemLanguage: true })
+      await openSession(english, target)
+      await english.locator('.attachment-button:visible').click()
+      await english.getByRole('menuitem', { name: 'Reference a conversation', exact: true }).click()
+      const dialog = english.getByRole('dialog', { name: 'Reference a conversation' })
+      await dialog.getByText(/all user and assistant messages settled at the time of reference/u).waitFor()
+      await dialog.getByText(sourceTitle, { exact: true }).click()
+      await dialog.getByRole('checkbox', { name: 'Include tool outputs' }).check()
+      await dialog.getByText(/outputs visible with work access/u).waitFor()
+      await dialog.getByRole('button', { name: 'Add reference' }).waitFor()
+      await english.screenshot({ path: `${shots}/picker-en-dark.png`, animations: 'disabled' })
+      await english.close()
+    }
+    if (width === 1440) {
+      const attempts: string[] = []
+      const url = `**/link/api/tasks/${target}/conversation-references`
+      await page.route(url, async route => {
+        attempts.push(route.request().postDataJSON().requestId)
+        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'fixture unavailable' }) })
+      })
+      for (const include of [false, true, false]) {
+        await includeOutputs.setChecked(include)
+        const failed = page.waitForResponse(response => response.status() === 503 && response.url().endsWith('/conversation-references'))
+        await confirm.click()
+        await failed
+        await expect.poll(() => includeOutputs.isEnabled()).toBe(true)
+        expect(await picker.getByRole('button', { name: '关闭', exact: true }).isEnabled()).toBe(true)
+      }
+      expect(attempts[0]).toBe(attempts[2])
+      expect(attempts[1]).not.toBe(attempts[0])
+      await page.unroute(url)
+    }
+    const grant = page.waitForRequest(
+      request => request.method() === 'POST' && new URL(request.url()).pathname === `/link/api/tasks/${target}/conversation-references`,
+    )
+    await checkPendingWrite('POST', picker, () => (width === 1440 ? confirm.press('Enter') : confirm.click()))
+    const submitted = (await grant).postDataJSON()
+    expect(submitted).toMatchObject({ history: 'all-settled', source })
+    if (width === 390) expect(submitted.includeToolOutputs).toBe(true)
+    else expect(submitted).not.toHaveProperty('includeToolOutputs')
     await expect.poll(() => promptValue(input)).toContain('[conversation-ref:')
-    expect(await promptValue(input)).not.toContain(passage)
-    await input.locator('.prompt-chip[data-kind=conversation] .prompt-chip-label').filter({ hasText: 'Last week review' }).waitFor()
+    const authorizedDraft = await promptValue(input)
+    expect(authorizedDraft).not.toContain(passage)
+    if (width === 1440) {
+      const quote = codeContextStart(authorizedDraft)
+      expect(quote).toBeDefined()
+      expect(authorizedDraft.slice(0, quote)).toContain('[conversation-ref:')
+      expect(authorizedDraft.slice(quote)).toBe(codeQuote)
+      // This fixture sends from a Code session, where the Host accepts the explicit reference separately from a Code quote.
+      const marker = authorizedDraft.split('\n').find(line => line.startsWith('[conversation-ref:'))
+      await input.fill(`${marker}\n`)
+    }
+    await input.locator('.prompt-chip[data-kind=conversation] .prompt-chip-label').filter({ hasText: sourceTitle }).waitFor()
     await capture('draft', () => input.locator('.prompt-chip[data-kind=conversation]').waitFor())
+    if (width === 390) {
+      await openPicker()
+      expect(await includeOutputs.isChecked()).toBe(false)
+      await picker.getByRole('button', { name: '已授权引用' }).click()
+      await page.getByRole('dialog', { name: '已授权引用' }).getByText('消息正文和工具输出', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+    }
     await input.press('Meta+Enter')
     await expect
       .poll(async () =>
@@ -122,10 +310,11 @@ it.each([
     }
 
     await reply.click()
-    await reply.evaluate(node => document.getSelection()!.collapse(node.firstChild!, 0))
+    // Chromium extends an existing selection with Shift+Arrow even when static text has no keyboard caret.
+    await reply.evaluate(node => document.getSelection()!.setBaseAndExtent(node.firstChild!, 0, node.firstChild!, 1))
     await page.keyboard.down('Shift')
     await page.keyboard.press('ArrowRight')
-    await expect.poll(selected).toBe('F')
+    await expect.poll(selected).toBe('Fi')
     expect(await action.isVisible()).toBe(false)
     await page.keyboard.up('Shift')
     await action.waitFor()
@@ -261,6 +450,17 @@ it.each([
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     expect(await selected()).toBe(passage)
     expect(await action.isVisible()).toBe(false)
+    if (width === 390) {
+      await openPicker()
+      await picker.getByRole('button', { name: '已授权引用' }).click()
+      const revoked = page.waitForResponse(
+        response => response.request().method() === 'DELETE' && new URL(response.url()).pathname === referencePath,
+      )
+      const grants = page.getByRole('dialog', { name: '已授权引用' })
+      await checkPendingWrite('DELETE', grants, () => grants.getByRole('button', { name: '撤销', exact: true }).click())
+      expect((await revoked).ok()).toBe(true)
+      await expect.poll(() => page.getByRole('button', { name: '撤销', exact: true }).count()).toBe(0)
+    }
   } finally {
     await browser.close()
     await host.close()

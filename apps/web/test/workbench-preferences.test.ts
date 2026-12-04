@@ -40,6 +40,12 @@ describe('对话 or 看板 on this device', () => {
     }
   })
 
+  it('folds the work by default while retaining every saved work display', () => {
+    for (const raw of [null, '{}', '{"workDisplay":"unknown"}']) expect(parsePreferences(raw).workDisplay).toBe('folded')
+    for (const workDisplay of ['all', 'folded', 'failures'])
+      expect(parsePreferences(JSON.stringify({ workDisplay })).workDisplay).toBe(workDisplay)
+  })
+
   it('opens on 看板 where the device had chosen the old 顶栏 layout, until it chooses a view', () => {
     expect(parsePreferences('{"workbenchLayout":"triage"}').workView).toBe('board')
     expect(parsePreferences('{"workbenchLayout":"triage","workView":"chat"}').workView).toBe('chat')

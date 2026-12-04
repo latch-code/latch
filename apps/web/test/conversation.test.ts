@@ -20,6 +20,7 @@ import {
   alwaysShown,
   linesBelow,
   workFolds,
+  workSectionSummary,
   foldWords,
   failureReason,
   deliveryWords,
@@ -341,7 +342,7 @@ describe("a turn's blocks and its fold", () => {
             item.kind === 'reads'
               ? `reads:${item.messages.length}`
               : item.kind === 'steps'
-                ? `steps:${item.count}`
+                ? `steps:${item.items.filter(step => step.kind === 'tool').length}`
                 : `${item.kind}:${item.message.id}`,
           )
         : block.message.id,
@@ -536,6 +537,71 @@ describe("a turn's blocks and its fold", () => {
     for (const level of ['all', 'failures', 'folded'] as const) expect(turnBlocks(turn, level)[0]).toMatchObject({ key: 'work:a1' })
   })
 
+  it('keeps a section under its first step as live commands settle and other rows interrupt it', () => {
+    const command = (id: string, state: 'running' | 'completed', line = id) =>
+      tool(id, { state, tool: { kind: 'execute', input: JSON.stringify({ command: line }) } })
+    const first = command('first', 'completed')
+    const active = command('second', 'running')
+    const agent = tool('child', { subagent: { title: 'Review', status: 'done', steps: [] } })
+    const picture = tool('shot', {
+      attachments: [{ id: 'image', name: 'result.png', mime: 'image/png', kind: 'image', size: 3, sha256: '0'.repeat(64) }],
+    })
+    const turn = (...items: Message[]) => turnBlocks(firstTurn([user('u'), ...items]), 'folded')
+    const summary = (rows: TurnBlock[]) =>
+      rows.flatMap(block =>
+        block.kind === 'work'
+          ? block.items.flatMap(item => (item.kind === 'steps' ? [item.items[0]!.message.id, workSectionSummary(item.items)] : []))
+          : [],
+      )
+    expect(summary(turn(first, active))).toEqual(['first', { words: '进行中 · 运行 second', running: true }])
+    expect(summary(turn(first, command('second', 'completed')))).toEqual(['first', { words: '运行 2 条命令', running: false }])
+    const thinking = { kind: 'thinking' as const, message: reply('thinking', '', { reasoning: '想' }) }
+    expect(workSectionSummary([{ kind: 'tool', message: first }, thinking], 'thinking')).toEqual({ words: undefined, running: true })
+    expect(workSectionSummary([thinking], 'thinking', false)).toEqual({ words: undefined, running: false })
+    expect(workSectionSummary([{ ...thinking, message: { ...thinking.message, text: '已有正文' } }], 'thinking')).toEqual({
+      words: undefined,
+      running: true,
+    })
+    expect(workSectionSummary([{ kind: 'tool', message: active }], undefined, false)).toEqual({ words: '运行 second', running: false })
+    const steered = user('more', { steered: true })
+    expect(shape(turn(first, agent, picture, active, steered, command('cua', 'completed', 'cua do click'), reply('answer', '好')))).toEqual(
+      [['steps:1', 'tool:child', 'tool:shot', 'steps:1'], 'more', ['tool:cua'], 'answer'],
+    )
+  })
+
+  it('names a single object and limits mixed summaries to two categories plus the remaining reported actions', () => {
+    const summary = (...messages: Message[]) => workSectionSummary(messages.map(message => ({ kind: 'tool', message }))).words
+    const edited = tool('edit', { tool: { kind: 'edit', diffs: [{ path: 'src/settings.ts', newText: 'updated' }] } })
+    const read = tool('read', { tool: { kind: 'read', locations: ['src/settings.ts'] } })
+    const classified = tool('class', {
+      tool: {
+        kind: 'execute',
+        input: '{"command":"inspect"}',
+        actions: [
+          { kind: 'list', path: 'src' },
+          { kind: 'search', query: 'import' },
+          { kind: 'search', query: 'export' },
+        ],
+      },
+    })
+    // The compound line is still one command even when the Harness classified part of it as a read.
+    const compound = tool('run', {
+      tool: { kind: 'execute', input: '{"command":"cat notes | wc -l"}', actions: [{ kind: 'read', path: 'notes' }] },
+    })
+    expect(summary(edited)).toBe('编辑 settings.ts')
+    expect(summary(read)).toBe('读取 settings.ts')
+    expect(summary(compound)).toBe('运行 1 条命令')
+    expect(summary(classified, compound, read, edited)).toBe('1 次文件改动，读取 1 个文件，另 4 项')
+    setLocale('en')
+    try {
+      expect(summary(edited)).toBe('Edit settings.ts')
+      expect(summary(classified, compound, read, edited)).toBe('1 file change, Read 1 file, 4 more')
+      expect(summary(compound, read)).toBe('Read 1 file, Ran 1 command')
+    } finally {
+      setLocale('zh-CN')
+    }
+  })
+
   it('never hides a call that waits, went wrong, has an unknown result or contradicts its approval, nor a subagent that can be stopped', () => {
     const base = { tool: { kind: 'execute' as const, input: '{"command":"x"}' } }
     const shown = [
@@ -597,6 +663,8 @@ describe("a turn's blocks and its fold", () => {
       }),
     ).toBe('结果未知，请先核对它做了什么。Latch 不会自动重做。\n\n工具报告失败，详细输出未向此设备显示。')
     expect(failureReason({ state: 'failed', text: '' })).toBe('没有成功')
+    expect(failureReason({ state: 'failed', text: '', tool: { exitCode: 17 } })).toBe('退出码 17')
+    expect(failureReason({ state: 'failed', text: 'Error: invalid input', tool: { exitCode: 17 } })).toBe('Error: invalid input')
     // A call that reported nothing carries its arguments as its text; a line of JSON says nothing about why, and is not shown as output.
     expect(shownToolOutput({ state: 'completed', text: '{\n  "steps": []\n}', tool: { input: '{\n  "steps": []\n}' } })).toBe('')
     expect(shownToolOutput({ state: 'completed', text: 'update_steps', tool: { title: 'update_steps' } })).toBe('')
@@ -805,7 +873,7 @@ describe('the live run', () => {
       },
       720_000,
     )
-    expect(command).toEqual({ tone: 'plain', text: 'pnpm test · 12 分钟没有输出', noOutput: true })
+    expect(command).toEqual({ tone: 'plain', text: 'pnpm test · 12 分钟未收到新输出', noOutput: true })
     const unknown = quiet(
       {
         runId: 'r',
@@ -1040,11 +1108,12 @@ describe('a settled turn', () => {
     expect(footer).not.toMatch(/class="turn-fact"[^>]*>用时/)
   })
 
-  it('marks its working time for a phone to leave out when the fold above says it', () => {
+  it('keeps working time in the footer when each section folds in place', () => {
     const at = { createdAt: iso(14, 31, 5), turn: { endedAt: iso(14, 32, 37), activeMs: 72_000 } }
     const worked = settledTranscript([user('u', at), tool('t'), reply('a', '好')], 'idle')
-    expect(worked).toContain('已工作 1 分 12 秒')
-    expect(worked).toContain('<span class="turn-fact turn-fact-worked">1 分 12 秒</span>')
+    expect(worked).toContain('读取 1 个文件')
+    expect(worked).not.toContain('class="work-fold"')
+    expect(worked).toContain('<span class="turn-fact">1 分 12 秒</span>')
     const plain = settledTranscript([user('u', at), reply('a', '好')], 'idle')
     expect(plain).toContain('<span class="turn-fact">1 分 12 秒</span>')
   })
@@ -1247,6 +1316,32 @@ describe('a settled turn', () => {
     expect(line(render(undefined))).toContain('思考中')
   })
 
+  it('gives parallel work segments one turn clock and returns the status to the reply while queued or waiting', () => {
+    vi.useFakeTimers({ now: Date.parse('2026-11-11T10:01:12Z'), toFake: ['Date'] })
+    const started = '2026-11-11T10:00:00Z'
+    const live: RunLive = { runId: 'r', activity: 'tool', runStartedAt: started, since: started, lastEventAt: started }
+    const render = (state: 'running' | 'completed', queued = false, frozen = false) => {
+      const snapshot = detail([user('u'), tool('a', { state }), reply('progress', '我再检查另一处。'), tool('b', { state })], {}, 'running')
+      snapshot.summary.live = queued ? { ...live, harnessQueue: { position: 2 } } : live
+      return renderToStaticMarkup(
+        createElement(Transcript, {
+          detail: snapshot,
+          approvals: [],
+          active: true,
+          harnessName: 'Latch',
+          ...(frozen ? { frozenAt: Date.now() } : {}),
+        }),
+      )
+    }
+    const active = render('running')
+    expect(active.match(/本轮 1:12/gu)).toHaveLength(1)
+    expect(active.indexOf('本轮 1:12')).toBeGreaterThan(active.indexOf('我再检查另一处。'))
+    expect(active).not.toContain('thinking-line')
+    expect(render('running', false, true)).not.toMatch(/thinking-clock|thinking-line/u)
+    expect(render('running', true)).toMatch(/class="thinking-line".*排队中 · 第 2 位.*>1:12</su)
+    expect(render('completed')).toMatch(/class="thinking-line".*思考中.*>1:12</su)
+  })
+
   it('keeps a resumed run off the previous reply until its own prompt is recorded', () => {
     const live: RunLive = { runId: 'next', activity: 'starting', since: at(100), lastEventAt: at(100) }
     const render = (messages: Message[], stream: Partial<TaskDetail> = {}) =>
@@ -1274,7 +1369,8 @@ describe('a settled turn', () => {
     expect(render(answered)).not.toContain('thinking-line')
     for (const state of ['running', 'completed'] as const) {
       const afterTool = [...answered, tool('tool:read', { state })]
-      expect(render(afterTool)).toContain('thinking-line')
+      if (state === 'running') expect(render(afterTool)).not.toContain('thinking-line')
+      else expect(render(afterTool)).toContain('thinking-line')
       expect(render(afterTool, { liveMessageId: 'a3', liveText: '接下来' })).not.toContain('thinking-line')
     }
   })

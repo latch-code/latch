@@ -578,6 +578,8 @@ export function ConversationView({
                               )}
                               {current.summary.forkOf?.moved && (
                                 <MoveHistory
+                                  snapshot={snapshot}
+                                  currentId={current.summary.id}
                                   fork={current.summary.forkOf}
                                   harnesses={catalog?.harnesses}
                                   to={{ name: harnessName, harness: harnessInfo }}

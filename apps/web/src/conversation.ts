@@ -25,6 +25,7 @@ import { diffCounts, previousState } from './diff.ts'
 import { toolKind } from './icons.tsx'
 import { thinkingWord } from './composer/modelReasoning.ts'
 import { currentLocale, defineCopy, listText, plural } from './core/i18n.ts'
+import { bypassesComputer } from './conversation/computerBypass.ts'
 import { shownToolTitle } from './conversation/toolTitles.ts'
 
 const COPY = defineCopy(
@@ -63,9 +64,15 @@ const COPY = defineCopy(
     failedSteps: (count: number) => `${count} 步失败`,
     deniedSteps: (count: number) => `${count} 步被拒绝`,
     unsuccessful: '没有成功',
+    exitCode: (code: number) => `退出码 ${code}`,
     received: 'Mac 已收到',
     harnessStarted: 'Harness 已开始',
     changedFiles: (count: number) => `修改 ${count} 个文件`,
+    fileOperations: (count: number) => `${count} 次文件改动`,
+    fetches: (count: number) => `获取 ${count} 次`,
+    toolCalls: (count: number) => `${count} 次工具调用`,
+    moreActions: (count: number) => `另 ${count} 项`,
+    workingOn: (activity: string) => `进行中 · ${activity}`,
     commands: (count: number) => `运行 ${count} 条命令`,
     otherTools: (count: number) => `调用 ${count} 次其他工具`,
     executed: (count: number, details: string) => `上一次已经执行了 ${count} 个操作：${details}。`,
@@ -90,7 +97,7 @@ const COPY = defineCopy(
     unsupportedMethod: (harness: string, method: string) => `${harness} 发来不支持的请求 ${method}`,
     unsupported: (harness: string) => `${harness} 发来不支持的请求`,
     command: '命令',
-    quietCommand: (command: string, duration: string) => `${command} · ${duration}没有输出`,
+    quietCommand: (command: string, duration: string) => `${command} · ${duration}未收到新输出`,
     quietModel: (duration: string) => `等模型回应 · ${duration}没有新内容`,
     quiet: (duration: string) => `${duration}没有新输出`,
     runningCommand: (command: string) => `命令运行中 · ${command}`,
@@ -132,7 +139,7 @@ const COPY = defineCopy(
     files: (count: number) => `${count} files`,
     create: 'Create',
     lines: (path: string, count: number) => `${path} · ${count} lines`,
-    readFiles: (count: number) => `Read ${count} files`,
+    readFiles: (count: number) => plural(count, { one: 'Read {n} file', other: 'Read {n} files' }),
     listFolders: (count: number) => plural(count, { one: 'Listed {n} folder', other: 'Listed {n} folders' }),
     searches: (count: number) => plural(count, { one: '{n} search', other: '{n} searches' }),
     list: 'List',
@@ -142,9 +149,15 @@ const COPY = defineCopy(
     failedSteps: (count: number) => plural(count, { one: '{n} step failed', other: '{n} steps failed' }),
     deniedSteps: (count: number) => plural(count, { one: '{n} step denied', other: '{n} steps denied' }),
     unsuccessful: 'Didn’t succeed',
+    exitCode: (code: number) => `Exit code ${code}`,
     received: 'Received by Mac',
     harnessStarted: 'Harness started',
     changedFiles: (count: number) => plural(count, { one: 'Changed {n} file', other: 'Changed {n} files' }),
+    fileOperations: (count: number) => plural(count, { one: '{n} file change', other: '{n} file changes' }),
+    fetches: (count: number) => plural(count, { one: '{n} fetch', other: '{n} fetches' }),
+    toolCalls: (count: number) => plural(count, { one: '{n} tool call', other: '{n} tool calls' }),
+    moreActions: (count: number) => `${count} more`,
+    workingOn: (activity: string) => `In progress · ${activity}`,
     commands: (count: number) => plural(count, { one: 'Ran {n} command', other: 'Ran {n} commands' }),
     otherTools: (count: number) => plural(count, { one: 'Called {n} other tool', other: 'Called {n} other tools' }),
     executed: (count: number, details: string) =>
@@ -174,7 +187,7 @@ const COPY = defineCopy(
     unsupportedMethod: (harness: string, method: string) => `${harness} sent an unsupported request: ${method}`,
     unsupported: (harness: string) => `${harness} sent an unsupported request`,
     command: 'Command',
-    quietCommand: (command: string, duration: string) => `${command} · No output for ${duration}`,
+    quietCommand: (command: string, duration: string) => `${command} · No new output received for ${duration}`,
     quietModel: (duration: string) => `Waiting for model · No new content for ${duration}`,
     quiet: (duration: string) => `No new output for ${duration}`,
     runningCommand: (command: string) => `Running command · ${command}`,
@@ -622,12 +635,13 @@ function titledObject(tool: Message['tool']): { object: string; path: boolean } 
 const shortPath = (path: string) => basename(path) || path
 
 /** A file edit: 「编辑 providers.ts」, 「新建 providers.test.ts · 42 行」, 「编辑 3 个文件」. */
-function diffLabel(tool: Message['tool']): ToolLabel | undefined {
+function diffLabel(tool: Message['tool'], includeLineCount = true): ToolLabel | undefined {
   const diffs = tool?.diffs
   if (!diffs?.length) return undefined
   if (diffs.length > 1) return { verb: COPY.edit, object: COPY.files(diffs.length), mono: false }
   const diff = diffs[0]!
   if (previousState(diff) !== 'none') return { verb: COPY.edit, object: shortPath(diff.path), mono: false }
+  if (!includeLineCount) return { verb: COPY.create, object: shortPath(diff.path), mono: false }
   const lines = diff.newText === '' ? 0 : diff.newText.replace(/\n$/, '').split('\n').length
   return { verb: COPY.create, object: COPY.lines(shortPath(diff.path), lines), mono: false }
 }
@@ -696,7 +710,7 @@ export function quietWords(counts: { read: number; list: number; search: number 
     ...(counts.read ? [COPY.readFiles(counts.read)] : []),
     ...(counts.list ? [COPY.listFolders(counts.list)] : []),
     ...(counts.search ? [COPY.searches(counts.search)] : []),
-  ].join('，')
+  ].join(currentLocale() === 'en' ? ', ' : '，')
 }
 
 function actionLabel(actions: readonly ToolAction[]): ToolLabel {
@@ -984,11 +998,9 @@ export function reasoningSections(text: string, live = false): ReasoningSection[
  * A row of the work: a tool, a block's reasoning, a run of finished quiet steps (reads, listings, searches) as one row,
  * or, where the reader chose to keep the work folded, the steps between the rows that always show.
  */
-export type WorkItem =
-  | { kind: 'tool'; message: Message }
-  | { kind: 'thinking'; message: Message }
-  | { kind: 'reads'; messages: Message[] }
-  | { kind: 'steps'; items: WorkItem[]; count: number }
+type WorkStep = { kind: 'tool' | 'thinking'; message: Message }
+
+export type WorkItem = WorkStep | { kind: 'reads'; messages: Message[] } | { kind: 'steps'; items: WorkStep[] }
 
 /** How much of the work a reader keeps in view (设置 › 通用 › 工作过程). */
 export type WorkLevel = 'all' | 'failures' | 'folded'
@@ -1012,9 +1024,6 @@ const isQuestion = (message: Message) => message.toolName === 'ask_user'
  */
 export const isPictureRow = (message: Message) => message.role === 'tool' && message.tool?.imageGeneration === true
 
-const itemKey = (item: WorkItem): string =>
-  item.kind === 'reads' ? item.messages[0]!.id : item.kind === 'steps' ? itemKey(item.items[0]!) : item.message.id
-
 /**
  * A row that shows whatever the reader chose to hide: a call that waits for them, one that failed, was refused,
  * cancelled or interrupted, one whose result is unknown or contradicts its approval, and a subagent that can still be
@@ -1030,25 +1039,87 @@ export function alwaysShown(message: Message): boolean {
   return subagent.stoppable === true || subagent.status === 'failed' || subagent.status === 'unknown' || subagent.steps.some(alwaysShown)
 }
 
-/** The tool steps a row stands for; a thought is no step. */
-const itemSteps = (item: WorkItem): number =>
-  item.kind === 'reads' ? item.messages.length : item.kind === 'steps' ? item.count : item.kind === 'tool' ? 1 : 0
+/** The live action, or a compact account of what is inside a settled disclosure. Counts describe operations, not unique files. */
+export function workSectionSummary(
+  items: readonly WorkStep[],
+  thinkingId?: string,
+  executing = true,
+): { words: string | undefined; running: boolean } {
+  const tools = items.filter(item => item.kind === 'tool').map(item => item.message)
+  const running = tools.findLast(message => message.state === 'running')
+  if (running) {
+    const label = toolLabel(running)
+    const activity = firstLine(label.verb ? `${label.verb} ${label.object}` : label.object) ?? COPY.toolCall
+    return { words: executing ? COPY.workingOn(activity) : activity, running: executing }
+  }
+  const last = items.at(-1)
+  const thinking = last?.kind === 'thinking' && last.message.id === thinkingId
+  if (!tools.length || thinking) return { words: undefined, running: executing && thinking }
 
-/** The rows a level leaves: every one, only those that always show, or those with the rest folded between them. */
-function atLevel(items: WorkItem[], level: WorkLevel): WorkItem[] {
-  if (level === 'all') return items
+  const counts = { edit: 0, read: 0, list: 0, search: 0, execute: 0, fetch: 0, other: 0 }
+  for (const message of tools) {
+    if (isReview(message.tool)) counts.other++
+    else if (message.tool?.diffs?.length) counts.edit++
+    else {
+      const actions = shownActions(message)
+      if (actions) {
+        for (const action of actions) counts[action.kind]++
+      } else {
+        const kind = toolKind(message)
+        counts[kind === 'move' || kind === 'delete' ? 'edit' : kind === 'think' ? 'other' : kind]++
+      }
+    }
+  }
+  // One named file or tool is more informative than a count. Commands stay compact even if their arguments are long.
+  if (tools.length === 1 && !counts.execute) {
+    const only = tools[0]!
+    const label = (counts.edit ? diffLabel(only.tool, false) : undefined) ?? toolLabel(only)
+    if (label.verb || (counts.other && label.object)) {
+      return { words: label.verb ? `${label.verb} ${label.object}` : label.object, running: false }
+    }
+  }
+  const kinds = [
+    [counts.edit, COPY.fileOperations],
+    [counts.read, COPY.readFiles],
+    [counts.list, COPY.listFolders],
+    [counts.search, COPY.searches],
+    [counts.execute, COPY.commands],
+    [counts.fetch, COPY.fetches],
+    [counts.other, COPY.toolCalls],
+  ] as const
+  const parts: string[] = []
+  let more = 0
+  for (const [count, describe] of kinds) {
+    if (!count) continue
+    if (parts.length < 2) parts.push(describe(count))
+    else more += count
+  }
+  if (more) parts.push(COPY.moreActions(more))
+  return { words: parts.join(currentLocale() === 'en' ? ', ' : '，'), running: false }
+}
+
+/** Subagents have their own inspectable group. Attachments and attention labels stay beside the prose. */
+function separateWorkRow(message: Message): boolean {
+  if (message.subagent || message.attachments?.length || message.state === 'queued') return true
+  if (message.tool?.judged?.outcome === 'denied') return true
+  if (toolKind(message) !== 'execute') return false
+  return bypassesComputer(approvalCommand(message.tool)?.command ?? toolLabel(message).object)
+}
+
+/** The rows a level leaves: all, only the exceptions, or individually expandable sections between the exceptions. */
+function atLevel(items: WorkStep[], level: WorkLevel): WorkItem[] {
+  if (level === 'all') return joinQuiet(items)
   const out: WorkItem[] = []
-  let rest: WorkItem[] = []
+  let rest: WorkStep[] = []
   const flush = () => {
-    if (level === 'folded' && rest.length > 0)
-      out.push({ kind: 'steps', items: rest, count: rest.reduce((sum, item) => sum + itemSteps(item), 0) })
+    if (rest.length) out.push({ kind: 'steps', items: rest })
     rest = []
   }
   for (const item of items) {
-    if (item.kind === 'tool' && alwaysShown(item.message)) {
+    if (item.kind === 'tool' && (alwaysShown(item.message) || (level === 'folded' && separateWorkRow(item.message)))) {
       flush()
       out.push(item)
-    } else rest.push(item)
+    } else if (level === 'folded') rest.push(item)
   }
   flush()
   return out
@@ -1240,11 +1311,11 @@ export function subagentDuration(
  */
 export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string): TurnBlock[] {
   const blocks: TurnBlock[] = []
-  let work: WorkItem[] = []
+  let work: WorkStep[] = []
   const flush = () => {
     if (work.length === 0) return
-    const items = atLevel(joinQuiet(work), level)
-    if (items.length > 0) blocks.push({ kind: 'work', key: `work:${itemKey(work[0]!)}`, items })
+    const items = atLevel(work, level)
+    if (items.length > 0) blocks.push({ kind: 'work', key: `work:${work[0]!.message.id}`, items })
     work = []
   }
   for (const message of turn.replies) {
@@ -1328,7 +1399,10 @@ export function failureReason(message: Pick<Message, 'state' | 'tool' | 'text'>)
     .filter(Boolean)
   const line = lines.find(part => ERROR_LINE.test(part)) ?? lines[0]
   const reason = line ? withoutToolCode(line) : ''
-  if (!reason) return COPY.unsuccessful
+  if (!reason) {
+    const code = message.tool?.exitCode
+    return code !== undefined && code !== 0 ? COPY.exitCode(code) : COPY.unsuccessful
+  }
   return reason.length > 120 ? `${reason.slice(0, 120)}…` : reason
 }
 

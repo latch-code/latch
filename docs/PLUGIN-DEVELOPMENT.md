@@ -757,7 +757,7 @@ Driver 上的其他声明：
 | `proposeMemory`、`proposeSchedule` | 会话的执行上下文带 `proposals` 时可用。Host 只建一条待人确认的提议，从不直接保存或运行；`key` 在会话的通道内唯一，重复只建一条；`external` 拿不准时为真；拒绝的原因不复述内容（外部内容的判断见 [ARCHITECTURE.md](ARCHITECTURE.md#我的-agent-与定时)） |
 | `recallMemory` | 只给内置 Harness；只读，只回该归属已确认的记忆 |
 | `readAttachment`、`attachmentPath`、`saveAttachment` | 取本轮附件的内容；把不原生交的附件存成会话附件目录里的文件并给出路径；保存 Agent 输出的图片。持久化只存引用，不把附件复制到项目目录；Host 仍验证设备、会话、类型与限额 |
-| `trackFiles` | Agent 模式派发提示之前固定本轮的会话文件夹，观察运行期间其中的文件变化（只看元数据，可能包含其他程序的写入）；晚到的结算只更新原消息 |
+| `trackFiles` | Agent 模式派发提示前固定本轮的会话文件夹，观察其中的文件变化（可能包含其他程序的写入）。`FileTrackingResult.reason` 可随 `truncated` 或 `unavailable` 给出一个已知原因，取值见 `FileObservationReason`。晚到的结算只更新原消息 |
 | `extensionReportProject` | Host 已登记且当前仍为普通会话时返回项目 ID。新会话可等 `CreateTaskInput.extensionReportReady` 结算后核对归属 |
 
 ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自实际运行。Host 用它核对模拟器工具仍属于同一轮。设备身份留在 Host 内部。签名见 [harness.ts](../packages/sdk/src/harness.ts)。
@@ -776,6 +776,9 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 | --- | --- |
 | `start` / `close` | 关闭时等待执行、取消与资源清理 |
 | `listTasks` / `detail` | 返回产品 DTO：稳定的消息 ID 与真实状态，不把 Harness 私有类型传给客户端。`detail()` 是可独立渲染的当前状态，不是增量 |
+| `taskSummary?(sessionId)` | 返回单个会话的当前摘要（含运行状态）的独立副本，缺失时返回 `undefined`。旧 Driver 沿用原来的列表或详情读取。 |
+| `taskMessage?(sessionId, index)` | 返回一个按时间排序的消息副本、同次读取的消息总数与当前摘要。下标从 0 开始，`latest` 表示最后一条，越界时省略消息。Host 在投影后给原生设备分页；需补历史来源标记或未提供定址读取时沿用完整详情。 |
+| `conversationText?(sessionId, selection, includeToolOutputs?)` | 从同次读取返回摘要和指定的顶层消息。默认只取用户/助手文字；`recent` 取最近 128 条已结算正文，`prompt` 取最近非追加用户输入，`all` 和显式 ID 也支持选择已授权工具输出。驱动给 Host 保留输出及文件/模拟器分类所需的工具元数据，Host 完成设备和目标会话投影后只交付输出文字和结束状态。位置只是提示，须核对 ID。旧驱动、以及含工具输出的外部插件路径可从详情取得相同字段。 |
 | `createTask` / `prompt` | 按 `requestId` 持久化去重，并把它原样写入用户消息；不支持的模式报错，不把 chat 当 agent。L3 Driver 的 `createTask` 另收到 `expectedLaunchHash`。带 `title` 时（分叉、换 Harness 继续、定时运行）用它作会话的第一个标题，不从 `prompt` 取：分叉的 `prompt` 以 Host 写的原会话记录开头；`title` 不计入请求的去重。Host 提供的 `personalChatInput` 随用户消息保留，供个人聊天的历史搜索核对来源。`PromptOptions.queuedAt` 保留在实际接纳的用户消息上；`turnGuide` 只在执行侧附加给本轮模型而不写入用户消息；`CreateTaskInput.teamLeadWait`（Driver 声明 `teamLeadWait` 时）只记下首条用户消息并保持空闲等待成员结果；`PromptOptions.keepMode` 在外部内容轮次（团队派活）中保留会话已选定的权限档位；`PromptOptions.teamReview` 只由 Host 设置，允许 Standard 在明确授权的验收轮次提供 Host 核验过的带队工具 |
 | `steer?(sessionId, prompt, requestId, options?)` | 运行中能接收文字时报告 `TaskDetail.steer`。在新消息实际交付前复核 `options.authorize`，再用 `options.beforeSteer(runId)` 取得结算回调。消息可能已送达时以 `true` 结算，确定未送达时以 `false` 结算。队列和附件追加采用同一约定，重放回执不重新触发回调。 |
 | `steerWithAttachments?(sessionId, prompt, requestId, attachments, options?)` | 轮次能接收附件时报告 `TaskDetail.steerAttachments: true`。按普通输入交付全部附件，允许正文为空。准备附件后调用 `options?.authorize()`，带 `runId` 时遵守排队追加的轮次与回执约定。用户消息保存附件引用。 |

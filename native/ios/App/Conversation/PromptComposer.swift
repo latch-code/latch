@@ -206,9 +206,9 @@ struct PromptComposer: View {
         .onChange(of: mentions.context) { _, _ in mentionState.clear() }
         .onChange(of: autoTeamSpecialists.map(\.id)) { _, ids in autoTeamAgents.removeAll { !ids.contains($0) } }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
-        .sheet(isPresented: $choosingReference) {
-            if let id = draftId, model.hasContentWindow, model.detail["canReferenceConversation"].bool { ConversationReferenceSources(target: id) }
-        }
+        .modifier(ConversationReferenceSheet(isPresented: $choosingReference, target: draftId) { id, request in
+            await model.submit(request, whileCurrent: { model.sessionId == id && model.hasContentWindow && model.detail["canReferenceConversation"].bool })
+        })
         .sheet(item: $slashControl) { SlashControlSheet(request: $0, nextModel: $nextModel) }
         .sheet(item: $slashStart) { NewSessionSheet(fork: $0.fork, initialChoice: $0.choice, initialPrompt: $0.prompt).presentationCornerRadius(28) }
         // An iPad keeps this composer while the session beside the list changes.
@@ -319,7 +319,7 @@ struct PromptComposer: View {
     private var inputMenu: some View {
         ComposerMenu(key: attachKey, harness: harness, selection: attachKey.flatMap { model.attachSelection($0) }, source: $attachSource) {
             if model.detail["canReferenceConversation"].bool && model.canRun && model.hasContentWindow {
-                Button("引用另一条会话", systemImage: "text.bubble") { choosingReference = true }
+                Button("引用会话", systemImage: "text.bubble") { choosingReference = true }
             }
             if addressing != nil, model.canRun {
                 AgentMentionMenuItem(editor: slash, text: draftText, focused: $focused)

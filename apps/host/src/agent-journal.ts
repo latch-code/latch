@@ -100,9 +100,12 @@ export class AgentJournal<State> {
     }
     return new AgentJournal(path, state, schema, options)
   }
-  read(): State {
+  /** Snapshots are detached. A read-only selector limits cloning to the fields its caller needs. */
+  read(): State
+  read<T>(select: (state: Readonly<State>) => T): T
+  read<T>(select?: (state: Readonly<State>) => T): T | State {
     if (this.pending) throw new AppError(503, 'agent-write-unknown', '修改结果尚未确认，请稍后同步。')
-    return structuredClone(this.state)
+    return structuredClone(select ? select(this.state) : this.state)
   }
   hasPending(): boolean {
     return this.pending !== undefined

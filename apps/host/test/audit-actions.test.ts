@@ -401,6 +401,9 @@ describe('audit actions', () => {
     }
     // A subagent asking for more than the session's mode is refused on record under its own reason.
     expect(AUDIT_DETAIL['task.approval-auto-rejected'].safeParse({ sessionId, reason: 'subagent-wider' }).success).toBe(true)
+    const grant = AUDIT_DETAIL['task.conversation-reference.created']
+    expect(grant.safeParse({ source: sessionId, target: 'target', history: 'all-settled' }).success).toBe(true)
+    expect(grant.safeParse({ source: sessionId, target: 'target', history: 'free text' }).success).toBe(false)
   })
 
   it('writes each action through the log and refuses unknown actions and extra fields', async () => {

@@ -467,6 +467,31 @@ async function play(text) {
     end()
     return reply('thought')
   }
+  if (word === 'shell-results') {
+    for (const [command, delta, aggregatedOutput, exitCode] of [
+      ['check-stream', 'detailed failure', '', 7],
+      ['early-output', 'before start', '', 10],
+      ['missing-start', 'before end', '', 11],
+      ['check-silent', '', null, 2],
+      ['check-ok', '', '', 0],
+      ['check-complete', 'partial', 'complete output lmg1.' + 'X'.repeat(43), 0],
+    ]) {
+      const id = `cmd-${randomUUID()}`
+      const shape = { type: 'commandExecution', id, command, cwd: thread.cwd }
+      const finished = { ...shape, status: 'completed', aggregatedOutput, exitCode }
+      const envelope = { threadId: thread.id, turnId: turn.id }
+      const stream = () => notify('item/commandExecution/outputDelta', { ...envelope, itemId: id, delta })
+      const early = command === 'early-output' || command === 'missing-start'
+      if (early) stream()
+      if (command !== 'missing-start') notify('item/started', { ...envelope, item: { ...shape, status: 'inProgress' } })
+      notify('item/commandExecution/outputDelta', { threadId: thread.id, turnId: 'old-turn', itemId: id, delta: 'wrong turn' })
+      if (delta && !early) stream()
+      notify('item/completed', { ...envelope, item: finished })
+      notify('item/commandExecution/outputDelta', { threadId: thread.id, turnId: turn.id, itemId: id, delta: 'late output' })
+      turn.items.push(finished)
+    }
+    return reply('checked')
+  }
   if (word === 'look') {
     // Commands with the actions Codex 0.167 parses for them (shapes recorded from the real binary): a read, a listing,
     // a search, a pipeline it reads as one read, one it does not classify, and one only partly classified.
@@ -714,6 +739,12 @@ async function play(text) {
         // Tool item IDs are scoped to their native threads. Maple's same-named tool completing leaves Cedar's live.
         notify('item/started', { threadId: a.id, turnId: memberTurn(a), item: call })
         notify('item/started', { threadId: b.id, turnId: memberTurn(b), item: call })
+        for (const member of [a, b]) {
+          const sample = env.FAKE_CODEX_MEMBER_OUTPUT ?? ''
+          const pieces = sample ? [member.agentNickname + ' ' + sample.slice(0, 5), sample.slice(5)] : [member.agentNickname]
+          for (const delta of pieces)
+            notify('item/commandExecution/outputDelta', { threadId: member.id, turnId: memberTurn(member), itemId: call.id, delta })
+        }
         notify('item/completed', { threadId: b.id, turnId: memberTurn(b), item: { ...call, status: 'completed' } })
       }
       finishMember(b, 'Maple finished before the lead', 'completed')

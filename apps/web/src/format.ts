@@ -190,6 +190,17 @@ const clock = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}
 /** Calendar days from `then` to `now`, by the local calendar. */
 const daysBetween = (then: Date, now: Date) => Math.round((startOfDay(now) - startOfDay(then)) / 86_400_000)
 
+/** Conversation lists with a dedicated date column show the local time today, then a calendar date. */
+export function conversationDate(iso: string, now: Date): string {
+  const at = parse(iso)
+  if (at === null) return ''
+  const date = new Date(at)
+  const days = daysBetween(date, now)
+  if (days <= 0) return clock(date)
+  if (days === 1) return TIME_COPY.yesterday
+  return calendarDay(date, date.getFullYear() !== now.getFullYear())
+}
+
 /** When a message was sent: 「14:32」 today, 「昨天 14:32」, 「10月3日 14:32」 this year, 「2025年10月3日 14:32」 earlier. */
 export function messageTime(at: number, now: number): string {
   const date = new Date(at)

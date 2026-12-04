@@ -196,6 +196,9 @@ import LatchNativeCore
             await workspace.closeOpening(); await vault.lock()
             return ["unknown": unknown, "sameRequest": same, "createdId": id, "cleared": cleared]
         }
+        if input["bodyScript"] as? String == "transcript", let id = input["sessionId"] as? String {
+            return try await bodyTranscriptFixture(workspace, id: id)
+        }
         if input["bodyScript"] as? String == "cadence", let id = input["sessionId"] as? String {
             return try await bodyCadenceFixture(workspace, id: id)
         }

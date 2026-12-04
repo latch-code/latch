@@ -284,6 +284,16 @@ describe('how a turn of work is drawn', () => {
     if (scratch) await rm(scratch, { recursive: true, force: true })
   })
 
+  const choose = async (page: Page, label: string) => {
+    const settings = await openSettings(page)
+    await openSection(settings, '通用')
+    const control = settings.getByRole('radiogroup', { name: '工作过程', exact: true })
+    await control.scrollIntoViewIfNeeded()
+    await reachable(control.getByRole('radio', { name: label, exact: true }))
+    await control.getByRole('radio', { name: label, exact: true }).click()
+    return settings
+  }
+
   async function enrolled(touch: boolean): Promise<Page> {
     const context = await browser.newContext({
       viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 },
@@ -296,6 +306,8 @@ describe('how a turn of work is drawn', () => {
     page.setDefaultTimeout(15_000)
     await enrollBrowser(page, host, { name: touch ? '工作过程 手机' : '工作过程 电脑' })
     await connected(page)
+    // These fixtures inspect individual tools and the whole-turn fold in the full display.
+    await closeSettings(await choose(page, '全部显示'))
     return page
   }
   async function open(width: number, height: number, theme: 'light' | 'dark', sessionId: string): Promise<Page> {
@@ -426,7 +438,7 @@ describe('how a turn of work is drawn', () => {
     await panel.click()
   })
 
-  it('shows commands without their shell wrapper: a row once settled, a block with a five-line tail while running or failed', async () => {
+  it('folds settled commands into a row and previews the last five lines while a command runs', async () => {
     const id = await start('commands', '命令行的会话')
     await poll(
       async () => (await detail(id)).messages.some(message => message.id.endsWith('run_5') && !!message.tool?.output),
@@ -444,35 +456,45 @@ describe('how a turn of work is drawn', () => {
           // The reported line is one step away: in the tooltip, and in the opened row's arguments.
           expect(await listed.locator('.tool-card-header').getAttribute('title')).toContain('/bin/zsh -lc ')
           // Settled commands are rows with no output under them.
-          for (const row of [listed, command(page, 'SKILL.md')]) {
+          const failed = command(page, 'vitest run')
+          for (const row of [listed, command(page, 'SKILL.md'), failed]) {
             expect(await row.getAttribute('class')).not.toContain('is-block')
             expect(await row.locator('.command-tail').count()).toBe(0)
             expect((await row.boundingBox())!.height).toBeLessThanOrEqual(30)
           }
           // A shape Latch does not recognise stays as reported.
           expect(await command(page, 'echo $HOME').locator('.process-object').innerText()).toBe('bash -lc "echo $HOME"')
-          // Failed and running commands are blocks; their tails are at most five screen lines, unwrapped.
-          const failed = command(page, 'vitest run')
+          // A long error stays in the details. Only the running command shows its live tail.
           const running = command(page, 'sleep 3')
           expect(await failed.locator('.process-object').innerText()).toBe('pnpm exec vitest run tests/settings.test.ts')
-          for (const block of [failed, running]) {
-            expect(await block.getAttribute('class')).toContain('is-block')
-            const tail = await block.locator('.command-tail').evaluate(element => {
-              const style = getComputedStyle(element)
-              return {
-                lines:
-                  (element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight),
-                wraps: style.whiteSpace,
-                clipped: element.scrollWidth > element.clientWidth,
-              }
-            })
-            expect(tail.lines).toBeLessThanOrEqual(5.01)
-            expect(tail.wraps).toBe('pre')
-            expect(tail.clipped).toBe(true)
-          }
+          const failureHeader = failed.locator('.tool-card-header')
+          expect(await failureHeader.getAttribute('aria-expanded')).toBe('false')
+          expect(await failed.innerText()).not.toContain('AssertionError')
+          expect(await running.getAttribute('class')).toContain('is-block')
+          const tail = await running.locator('.command-tail').evaluate(element => {
+            const style = getComputedStyle(element)
+            return {
+              lines: (element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight),
+              wraps: style.whiteSpace,
+              clipped: element.scrollWidth > element.clientWidth,
+            }
+          })
+          expect(tail.lines).toBeLessThanOrEqual(5.01)
+          expect(tail.wraps).toBe('pre')
+          expect(tail.clipped).toBe(true)
           expect(await running.locator('.command-caret').count()).toBe(1)
           await noHorizontalOverflow(page)
           await shot(page, 'commands-running', width, theme)
+          await failureHeader.click()
+          expect(await failureHeader.getAttribute('aria-expanded')).toBe('true')
+          const output = failed.locator('.tool-output')
+          await output.waitFor()
+          const reported = await output.innerText()
+          expect(reported).toContain('AssertionError')
+          expect(reported).toContain('11 passed (12)')
+          await noHorizontalOverflow(page)
+          await failureHeader.click()
+          await output.waitFor({ state: 'hidden' })
         } catch (error) {
           await page.screenshot({ path: `${OUTPUT}/failed-commands-${width}-${theme}.png` })
           throw error
@@ -544,8 +566,11 @@ describe('how a turn of work is drawn', () => {
     const page = await open(1440, 420, 'light', id)
     await page.locator('.reads-row').first().locator('> .process-row').click()
     // The reader looks at the first rows; the running read joining its group below must not move them.
-    await page.locator('.transcript').hover()
-    await page.mouse.wheel(0, -400)
+    const scroller = page.locator('.transcript')
+    await scroller.hover()
+    await page.mouse.wheel(0, -(await scroller.evaluate(element => element.scrollHeight)))
+    // Opening the group already detached follow. Measure only once the reader's wheel has reached the top.
+    await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBe(0)
     await expect.poll(() => page.locator('.jump-latest').count()).toBeGreaterThan(0)
     const anchor = page.locator('.tool-card[data-kind="read"]').filter({ hasText: 'a.txt' })
     const before = await anchor.evaluate(element => element.getBoundingClientRect().top)
@@ -809,15 +834,6 @@ describe('how a turn of work is drawn', () => {
   it('shows all of the work, only what went wrong, or the work folded, as the reader chose in settings', async () => {
     const id = await start('levels', '工作过程的会话')
     await poll(async () => (await detail(id)).approvals.length === 1, 'the approval')
-    const choose = async (page: Page, label: string) => {
-      const settings = await openSettings(page)
-      await openSection(settings, '通用')
-      const control = settings.getByRole('radiogroup', { name: '工作过程', exact: true })
-      await control.scrollIntoViewIfNeeded()
-      await reachable(control.getByRole('radio', { name: label, exact: true }))
-      await control.getByRole('radio', { name: label, exact: true }).click()
-      return settings
-    }
     const rows = (page: Page) => ({
       group: page.locator('.reads-row:not(.steps-row)'),
       steps: page.locator('.steps-row'),
@@ -831,7 +847,7 @@ describe('how a turn of work is drawn', () => {
       for (const theme of THEMES) {
         const page = await open(width, height, theme, id)
         try {
-          // 全部显示, as every device starts.
+          // 全部显示 keeps individual tools available.
           let settings = await choose(page, '全部显示')
           await shot(page, 'levels-setting', width, theme)
           await closeSettings(settings)
@@ -862,21 +878,34 @@ describe('how a turn of work is drawn', () => {
           await openSession(page, id)
           seen = rows(page)
           await seen.failed.waitFor()
-          expect(await seen.steps.locator('> .process-row').allInnerTexts()).toEqual(['工作过程 · 3 步', '工作过程 · 1 步'])
+          expect(await seen.steps.locator('> .process-row').allInnerTexts()).toEqual(['读取 1 个文件，搜索 2 次', '运行 1 条命令'])
           expect([await seen.waiting.count(), await seen.card.count()]).toEqual([1, 1])
           expect(await seen.done.isVisible()).toBe(false)
           await noHorizontalOverflow(page)
           await shot(page, 'levels-folded', width, theme)
           await seen.steps.first().locator('> .process-row').click()
           await seen.thinking.waitFor()
-          await seen.group.waitFor()
+          const read = seen.steps.first().locator('.tool-card[data-kind="read"] .tool-card-header')
+          await read.waitFor()
+          await page.mouse.move(0, 0)
+          expect(await read.locator('.process-chevron').evaluate(element => getComputedStyle(element).opacity)).toBe('1')
+          // The focus outline sits inside the button; the disclosure must not crop its right edge.
+          expect(
+            await read.evaluate(
+              element => element.getBoundingClientRect().right - element.closest('.ui-collapse')!.getBoundingClientRect().right,
+            ),
+          ).toBeLessThanOrEqual(1)
+          if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) {
+            expect((await read.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+          }
+          expect(await seen.group.count()).toBe(0)
           await shot(page, 'levels-folded-opened', width, theme)
         } catch (error) {
           await page.screenshot({ path: `${OUTPUT}/failed-levels-${width}-${theme}.png` })
           throw error
         }
       }
-    // The choice is this device's and stays across a reload; every device ends on the default again.
+    // The choice is this device's and stays across a reload; restore the full display for the remaining fixtures.
     const page = await open(1440, 900, 'light', id)
     expect(await rows(page).steps.count()).toBe(2)
     for (const device of [wide, phone]) await closeSettings(await choose(device, '全部显示'))

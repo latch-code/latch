@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   MAX_TASK_DELTA_BYTES,
   MAX_TASK_TEXT_BYTES,
@@ -9,8 +10,7 @@ import {
   type TaskStreamStamp,
 } from '@latch-code/protocol'
 
-interface Baseline {
-  stateSeq: number
+interface Projection {
   revision: number
   instanceId: string
   sessionId: string
@@ -23,6 +23,10 @@ interface Baseline {
   reasoningBytes: number | undefined
   bytes: number
 }
+
+type Baseline = Projection & { stateSeq: number }
+/** Local to one synchronous broadcast, keyed by the already-authorized projection. */
+export type TaskDeltaBatch = Map<TaskStateEvent, Projection | undefined>
 
 /** One snapshot per retained subscription, with independent count, total-byte and per-entry limits. */
 export class TaskDeltaCache {
@@ -58,7 +62,7 @@ export class TaskDeltaCache {
 }
 
 /** Unknown fields remain in this immutable signature. Only the documented scalar append/clock fields are removed. */
-function capture(event: TaskStateEvent, stateSeq: number): Baseline | undefined {
+function capture(event: TaskStateEvent): Projection | undefined {
   const { detail, revision, hostTime: _hostTime, stream: _stream, ...envelope } = event
   const { liveText, liveReasoning, cursor: _cursor, lastOutputAt: _output, sync, summary, ...facts } = detail
   const { updatedAt: _updated, live, ...summaryFacts } = summary
@@ -80,7 +84,7 @@ function capture(event: TaskStateEvent, stateSeq: number): Baseline | undefined 
     return
   const { lastEventAt: _event, lastOutputAt: _liveOutput, ...liveFacts } = live ?? {}
   const { instanceId: _instance, revision: _revision, hostTime: _time, ...syncFacts } = sync ?? {}
-  const signature = JSON.stringify([
+  const serialized = JSON.stringify([
     envelope,
     facts,
     summaryFacts,
@@ -88,8 +92,9 @@ function capture(event: TaskStateEvent, stateSeq: number): Baseline | undefined 
     sync ? syncFacts : null,
     liveReasoning !== undefined,
   ])
+  // Bound the retained history per reader. Hash the complete projection, including unknown fields and earlier edits.
+  const signature = serialized.length > 32_768 ? createHash('sha256').update(serialized).digest('hex') : serialized
   return {
-    stateSeq,
     revision,
     instanceId: event.instanceId,
     sessionId: event.sessionId,
@@ -115,7 +120,7 @@ export class TaskDeltaStream {
     this.cache.clear(this.subscriptionId)
   }
 
-  encode(event: TaskStateEvent): TaskStateEvent | TaskDeltaEvent {
+  encode(event: TaskStateEvent, batch?: TaskDeltaBatch): TaskStateEvent | TaskDeltaEvent {
     // Reaching this bound is not practically possible, but it must never produce an unsafe integer on the wire.
     if (this.stateSeq >= Number.MAX_SAFE_INTEGER) {
       this.clear()
@@ -123,7 +128,8 @@ export class TaskDeltaStream {
     }
     const previous = this.cache.get(this.subscriptionId)
     const nextSeq = ++this.stateSeq
-    const next = capture(event, nextSeq)
+    const next = batch?.has(event) ? batch.get(event) : capture(event)
+    batch?.set(event, next)
     const stream: TaskStreamStamp = { protocol: TASK_DELTA_PROTOCOL, subscriptionId: this.subscriptionId, stateSeq: nextSeq }
     let incremental: TaskDeltaEvent | undefined
     if (
@@ -164,7 +170,7 @@ export class TaskDeltaStream {
             : null,
         })
     }
-    this.cache.put(this.subscriptionId, next)
+    this.cache.put(this.subscriptionId, next && { ...next, stateSeq: nextSeq })
     return incremental ?? { ...event, stream }
   }
 }

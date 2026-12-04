@@ -7,6 +7,7 @@ import { Eraser, GitFork } from 'lucide-react'
 import {
   GENERAL_AGENT_ID,
   NOT_ACCEPTED_5XX,
+  codeContextStart,
   type ModelRef,
   type QueuedPromptContent,
   type SessionConfigOption,
@@ -1015,16 +1016,19 @@ export function SessionComposer({
         <ConversationReferencePicker
           key={referenceTarget.id + shell.snapshot.device.id}
           target={referenceTarget}
+          catalog={catalog}
           tasks={shell.snapshot.tasks}
           phone={phone}
           close={() => setReferencing(undefined)}
           select={(id, title) => {
-            submission.setDraft(
-              previous =>
-                [previous.trimEnd(), `[conversation-ref:${id}] ${title.replace(/[\r\n]/gu, ' ')} · read_conversation_reference`]
-                  .filter(Boolean)
-                  .join('\n') + '\n',
-            )
+            const marker = `[conversation-ref:${id}] ${title.replace(/[\r\n]/gu, ' ')} · read_conversation_reference`
+            submission.setDraft(previous => {
+              // The Host only accepts explicit reference markers outside the Code quotation.
+              const quote = codeContextStart(previous)
+              const text = quote === undefined ? previous : previous.slice(0, quote)
+              const typed = [text.trimEnd(), marker].filter(Boolean).join('\n') + '\n'
+              return quote === undefined ? typed : `${typed}\n${previous.slice(quote)}`
+            })
             setReferencing(undefined)
             requestAnimationFrame(() => composerRef.current?.focus())
           }}

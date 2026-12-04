@@ -21,17 +21,31 @@ const cloneWithCp: CloneFile = async (source, target) => {
 
 export const isObjectHash = (value: string) => HASH.test(value)
 
-/** SHA-256 of a file's bytes, read through its handle. */
-export async function hashHandle(handle: FileHandle): Promise<string> {
+interface HashReadLimit {
+  size: number
+  stopped?(): boolean
+  consumed?(bytes: number): void
+}
+
+/** SHA-256 of a file's bytes. A bounded reader must separately verify the observed version before and after hashing. */
+export function hashHandle(handle: FileHandle): Promise<string>
+export function hashHandle(handle: FileHandle, limit: HashReadLimit): Promise<string | undefined>
+export async function hashHandle(handle: FileHandle, limit?: HashReadLimit): Promise<string | undefined> {
   const hash = createHash('sha256'),
-    buffer = Buffer.alloc(CHUNK)
-  for (let position = 0; ;) {
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position)
-    if (!bytesRead) break
+    size = limit?.size ?? Infinity,
+    buffer = Buffer.alloc(Math.min(CHUNK, size))
+  for (let position = 0; position < size;) {
+    if (limit?.stopped?.()) return undefined
+    const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - position), position)
+    if (!bytesRead) {
+      if (limit) return undefined
+      break
+    }
+    limit?.consumed?.(bytesRead)
     hash.update(buffer.subarray(0, bytesRead))
     position += bytesRead
   }
-  return hash.digest('hex')
+  return limit?.stopped?.() ? undefined : hash.digest('hex')
 }
 
 export class ObjectStore {

@@ -61,6 +61,8 @@ import type {
 } from '@latch-code/protocol'
 import {
   AppError,
+  selectConversationText,
+  type ConversationSelection,
   type FileTrackingInput,
   type FileTrackingHandle,
   type AttachmentContent,
@@ -805,6 +807,7 @@ class HarnessRuntime implements Bridge {
           if (message.outputsPending) {
             delete message.outputsPending
             message.outputsTruncated = true
+            message.outputsReason ??= 'interrupted'
             task.revision++
             changed = true
           }
@@ -871,11 +874,12 @@ class HarnessRuntime implements Bridge {
   }
 
   /** Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. */
-  private persist<T>(update: () => { draft: RuntimeState; value: T }, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
+  private persist<T>(update: () => { draft?: RuntimeState; value: T }, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
     const result = this.queue.then(async () => {
       if (this.storageFailure) throw this.storageFailure
       if (authorize) await authorize()
       const { draft, value } = update()
+      if (!draft) return value
       try {
         await this.store.commit(draft)
       } catch (error) {
@@ -901,10 +905,12 @@ class HarnessRuntime implements Bridge {
     return task
   }
 
-  private change(id: string, operation: (task: StoredTask) => void): Promise<void> {
+  private change(id: string, operation: (task: StoredTask) => void, needed?: (current: StoredTask) => boolean): Promise<void> {
     return this.persist(() => {
       // Model and tool transitions only change this session. Reuse the other histories in the next snapshot.
-      const task = structuredClone(this.task(this.state, id))
+      const current = this.task(this.state, id)
+      if (needed && !needed(current)) return { value: undefined }
+      const task = structuredClone(current)
       operation(task)
       task.revision++
       task.summary.updatedAt = this.now()
@@ -992,6 +998,32 @@ class HarnessRuntime implements Bridge {
     )
   }
 
+  async taskSummary(sessionId: string): Promise<DriverTaskSummary | undefined> {
+    await this.ready()
+    const task = Object.hasOwn(this.state.tasks, sessionId) ? this.state.tasks[sessionId] : undefined
+    return task && structuredClone(this.projected(task))
+  }
+
+  async conversationText(sessionId: string, selection: ConversationSelection, includeToolOutputs = false) {
+    await this.ready()
+    const task = this.task(this.state, sessionId)
+    return {
+      summary: structuredClone(this.projected(task)),
+      messages: selectConversationText(task.messages, selection, includeToolOutputs),
+    }
+  }
+
+  async taskMessage(
+    sessionId: string,
+    index: number | 'latest',
+  ): Promise<{ summary: DriverTaskSummary; count: number; message?: Message }> {
+    await this.ready()
+    const task = this.task(this.state, sessionId)
+    const count = task.messages.length
+    const message = structuredClone(task.messages[index === 'latest' ? count - 1 : index])
+    return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
+  }
+
   async detail(sessionId: string): Promise<DriverTaskDetail> {
     await this.ready()
     const task = this.task(this.state, sessionId)
@@ -1001,6 +1033,7 @@ class HarnessRuntime implements Bridge {
     const run = active ? this.runs.get(sessionId) : undefined
     const requestContext = run?.contextStep ? latestRequest(run.contextStep) : task.requestContext
     const contextSteps = run?.contextStep ? withContextStep(task.contextSteps, run.contextStep) : task.contextSteps
+    const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
     return structuredClone({
       ...(requestContext ? { requestContext } : {}),
       ...(contextSteps ? { contextSteps } : {}),
@@ -1009,9 +1042,7 @@ class HarnessRuntime implements Bridge {
       approvals: task.approval ? [task.approval] : [],
       liveText: visibleLive?.text ?? '',
       cursor: task.revision,
-      ...(this.fileTracking.projection(sessionId, task.summary.runId)
-        ? { fileChanges: this.fileTracking.projection(sessionId, task.summary.runId) }
-        : {}),
+      ...(fileChanges ? { fileChanges } : {}),
       ...(visibleLive ? { liveMessageId: visibleLive.id } : {}),
       ...(visibleLive?.reasoning ? { liveReasoning: visibleLive.reasoning, ...visibleLive.reasoningTimer.live() } : {}),
       ...(run?.activity ? { activity: run.activity } : {}),
@@ -1767,12 +1798,20 @@ class HarnessRuntime implements Bridge {
     const run = this.runs.get(sessionId)
     if (run) run.outside = true
     const turn = run?.userMessageId
-    await this.change(sessionId, task => {
-      task.outsideRead = true
+    const lookup = origin === 'personal-chat-history' || origin === 'project-session-lookup'
+    const markableMessage = (task: StoredTask) => {
       const message = turn ? task.messages.find(item => item.id === turn && item.role === 'user') : undefined
-      const lookup = origin === 'personal-chat-history' || origin === 'project-session-lookup'
-      if (message && message.origin !== 'mcp-prompt' && (!lookup || !message.origin)) message.origin = origin
-    })
+      if (message && message.origin !== origin && message.origin !== 'mcp-prompt' && (!lookup || !message.origin)) return message
+    }
+    await this.change(
+      sessionId,
+      task => {
+        task.outsideRead = true
+        const message = markableMessage(task)
+        if (message) message.origin = origin
+      },
+      current => !current.outsideRead || markableMessage(current) !== undefined,
+    )
   }
 
   async cancel(sessionId: string, options: CancelOptions = {}): Promise<boolean> {

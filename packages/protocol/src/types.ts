@@ -1,6 +1,6 @@
 // Type-only: outside projects type-check this entry without allowImportingTsExtensions (plugin-sdk.test.ts), which
 // rejects a value re-export of a .ts path. index.ts exports these modules with their values.
-export type { FileChange } from './files.ts'
+export type { FileChange, FileObservationReason } from './files.ts'
 export type { FileMention } from './file-refs.ts'
 export type { AttachmentRef } from './attachments.ts'
 

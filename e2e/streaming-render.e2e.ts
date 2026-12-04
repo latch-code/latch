@@ -360,6 +360,114 @@ describe('streaming render', () => {
     expect(await page.evaluate(() => window.transcriptEdits)).toEqual([{ messageId: 'user-298', before: 'reply-297' }])
   })
 
+  it('keeps each work segment at its own paragraph as tools arrive and the turn finishes', async () => {
+    await open(768, 640)
+    const command = (id: string, state: Message['state'] = 'completed'): Message => ({
+      id,
+      role: 'tool',
+      text: '',
+      state,
+      toolName: 'execute',
+      tool: { kind: 'execute', input: JSON.stringify({ command: `echo ${id}` }) },
+    })
+    const current: Message[] = [
+      { id: 'user', role: 'user', text: '检查最近的改动。' },
+      { id: 'intro', role: 'assistant', text: '我先查看改动记录。' },
+      ...Array.from({ length: 18 }, (_, index) => command(`first-${index}`)),
+      { id: 'update', role: 'assistant', text: '记录已经核对，接下来检查工作区。' },
+      command('second', 'running'),
+    ]
+    const since = new Date(Date.now() - 10_000).toISOString()
+    const live = { runId: 'run', activity: 'command' as const, since, runStartedAt: since, lastEventAt: since }
+    const workingTurn = detail(current, { running: true })
+    workingTurn.summary.live = live
+    await show(workingTurn)
+    const groups = page.locator('.steps-row > .process-row')
+    await expect.poll(() => groups.count()).toBe(2)
+    expect(await groups.first().getAttribute('aria-expanded')).toBe('false')
+    expect(await groups.last().innerText()).toContain('second')
+    const working = groups.last().locator('.ui-spinner')
+    await working.waitFor()
+    await expect.poll(() => groups.last().locator('.thinking-clock').innerText()).toMatch(/^本轮 0:\d{2}$/u)
+    expect(await page.locator('.thinking-line').count()).toBe(0)
+    expect(await groups.first().locator('.ui-spinner').count()).toBe(0)
+    await groups.last().click()
+    await page.locator('[data-message-id="second"] .ui-spinner').waitFor()
+    expect(await working.count()).toBe(0)
+    expect(await groups.last().locator('.thinking-clock').isVisible()).toBe(true)
+    await groups.last().click()
+    await working.waitFor()
+    await page.locator('[data-message-id="second"]').waitFor({ state: 'hidden' })
+    await page.locator('[data-message-id="update"]').waitFor()
+    const y = () => groups.first().evaluate(button => button.getBoundingClientRect().top)
+    const before = await y()
+    await groups.first().focus()
+    await groups.first().press('Enter')
+    await page.locator('[data-message-id="first-0"]').waitFor()
+    await expect.poll(y).toBeCloseTo(before, 0)
+    const finished: Message[] = [
+      ...current.slice(0, -1),
+      command('second'),
+      command('check-failed', 'failed'),
+      { id: 'answer', role: 'assistant', text: '有一项检查需要处理。' },
+    ]
+    await show(detail(finished, { cursor: 2 }))
+    await page.locator('[data-message-id="answer"]').waitFor()
+    expect(await groups.first().getAttribute('aria-expanded')).toBe('true')
+    expect(await groups.last().getAttribute('aria-expanded')).toBe('false')
+    expect(await groups.locator('.ui-spinner').count()).toBe(0)
+    expect(await page.locator('[data-message-id="check-failed"]').isVisible()).toBe(true)
+    expect(await page.locator('[data-message-id="second"]').isVisible()).toBe(false)
+    expect(await groups.first().evaluate(button => button === document.activeElement)).toBe(true)
+    expect(await y()).toBeCloseTo(before, 0)
+  })
+
+  it('animates the current folded thought only while its turn is live and motion is allowed', async () => {
+    await open()
+    const user: Message = { id: 'user', role: 'user', text: '核对改动。' }
+    const read: Message = { id: 'read', role: 'tool', text: 'done', state: 'completed', toolName: 'read' }
+    const thought = { ...detail([user], { running: true, liveId: 'reply' }), liveReasoning: '正在核对。' }
+    await show(thought)
+    const heading = page.locator('.steps-row > .process-row').filter({ hasText: '思考中' })
+    const spinner = heading.locator('.ui-spinner')
+    const hasLoop = () =>
+      spinner.evaluate(element =>
+        element
+          .getAnimations()
+          .some(animation => animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity),
+      )
+    await spinner.waitFor()
+    expect(await heading.evaluate(button => document.getElementById(button.getAttribute('aria-controls') ?? '')?.textContent)).toContain(
+      '正在核对。',
+    )
+    expect(await spinner.getAttribute('aria-hidden')).toBe('true')
+    expect(await hasLoop()).toBe(false)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await expect.poll(hasLoop).toBe(true)
+    await page.evaluate(() => document.documentElement.setAttribute('data-motion', 'reduce'))
+    await expect.poll(hasLoop).toBe(false)
+    await page.evaluate(() => document.documentElement.removeAttribute('data-motion'))
+    await expect.poll(hasLoop).toBe(true)
+    await heading.click()
+    await page.getByText('正在核对。', { exact: true }).waitFor()
+    expect(await spinner.count()).toBe(1)
+
+    // In a mixed segment the same summary can say 思考中 after an earlier tool has finished.
+    await show({ ...thought, messages: [user, read] })
+    await expect.poll(() => heading.getAttribute('aria-expanded')).toBe('false')
+    await expect.poll(hasLoop).toBe(true)
+    await page.evaluate(() => window.showTranscriptOptions({ frozenAt: Date.now() }))
+    await expect.poll(() => spinner.count()).toBe(0)
+    await page.evaluate(() => window.showTranscriptOptions({}))
+    await expect.poll(hasLoop).toBe(true)
+    // A stale running tool in a settled snapshot also has no live activity to animate.
+    await show(
+      detail([user, { ...read, state: 'running' }, { id: 'reply', role: 'assistant', reasoning: '正在核对。', text: '核对完毕。' }]),
+    )
+    await page.getByText('核对完毕。', { exact: true }).waitFor()
+    expect(await page.locator('.steps-row > .process-row .ui-spinner').count()).toBe(0)
+  })
+
   it.each([2, 23])('keeps the old tail DOM, work expansion and text selection after %i earlier turns', async rounds => {
     await open()
     // The second case starts a new group when the old tail becomes history.
@@ -379,7 +487,7 @@ describe('streaming render', () => {
     ]
     await show(detail(current))
     const turn = page.locator('[data-turn="user-tail"]')
-    const fold = turn.locator('button.work-fold')
+    const fold = turn.locator('.steps-row > .process-row')
     await fold.click()
     expect(await fold.getAttribute('aria-expanded')).toBe('true')
     await page.locator('[data-message-id="reply-tail"]').evaluate(element => {
@@ -986,6 +1094,7 @@ describe('streaming render', () => {
       ]),
     )
     await page.evaluate(() => window.revealMessage('search'))
+    await page.locator('[data-turn="search"] .steps-row > .process-row').click()
     const row = page.locator('[data-message-id="result"]')
     await row.locator('.tool-card-header').click()
     if (mode === 'expanded') await row.getByRole('button', { name: /展开全部/u }).click()
@@ -1115,9 +1224,12 @@ describe('streaming render', () => {
         { running: true },
       ),
     )
+    await page.locator('.steps-row > .process-row').click()
     await page.locator('[data-message-id="tool-live"] .tool-card-header').click()
     const box = page.locator('.tool-output-scroll.is-live')
     const latest = page.getByRole('button', { name: /回到最新/u })
+    // Opening the work section pauses following; rejoin the stream before scrolling its command output.
+    if (await latest.isVisible()) await latest.click()
     await box.hover()
     await page.mouse.wheel(0, -100)
     await expect.poll(() => box.evaluate(element => element.scrollTop)).toBeLessThan(0)

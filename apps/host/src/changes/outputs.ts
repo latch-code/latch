@@ -1,10 +1,11 @@
 // Lists the files created by a session's turns and removes chosen ones once verified unchanged since creation.
 import { createHash } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
-import { lstat, open, rmdir, type FileHandle } from 'node:fs/promises'
+import { lstat, open, realpath, rmdir, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   isFileMention,
+  type FileChange,
   type FileMention,
   type Message,
   type OutputsCleanupPreview,
@@ -16,7 +17,7 @@ import {
 import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import { canonicalJson } from '@latch-code/core/node-kit'
 import { readGitLayout } from '../branch-reader.ts'
-import { openRootGitIgnore } from '../files/git-ignore-scope.ts'
+import { isOutputArtifact, OUTPUT_HASH_BYTES } from '../files/output-digest.ts'
 import { isIgnoredPath } from '../files/ignore.ts'
 import type { FileRoot, ManagedHomeAccess } from '../files/resolve.ts'
 import { hasSecretContent, isSecretPath } from '../files/secrets.ts'
@@ -26,11 +27,9 @@ import type { GitReader } from './git.ts'
 import { hashHandle } from './objects.ts'
 import { NAMED_FILE_LIMIT } from './records.ts'
 import { removeFrom } from './restore.ts'
-import { ProtectedIndex, fileKey, realRoots } from './walk.ts'
+import { ProtectedIndex, fileKey, realRoots, signature } from './walk.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
-const HASH_LIMIT = 128 * 1024 * 1024
-const DOCUMENT_KINDS: ReadonlySet<string> = new Set(['pptx', 'pdf', 'docx', 'xlsx', 'csv', 'html', 'image', 'svg', 'audio', 'video'])
 
 interface RecordedCreation {
   root: string
@@ -39,6 +38,7 @@ interface RecordedCreation {
   size?: number
   gitIgnored?: true
   sha256?: string
+  edited?: true
   messageId: string
   turnIndex: number
   turnId?: string
@@ -80,20 +80,25 @@ async function openGuard(
 }
 
 async function openRootPath(path: string): Promise<string | undefined> {
-  const { realpath } = await import('node:fs/promises')
   return realpath(path).catch(() => undefined)
 }
 
-/** Collects files created across the session's messages, keeping the latest state and hash recorded by the session's turns. */
+function verifiedCreation(output: FileChange, message: Message): boolean {
+  return (
+    output.creationVerified === true
+    && !message.outputsPending
+    && !message.outputsUnavailable
+    && (output.change === 'created' || (output.change === 'modified' && output.fresh === true))
+  )
+}
+
+/** Old records remain visible; only a verified creation can carry a digest usable for cleanup. */
 async function collectCreations(
   messages: readonly Message[],
   roots: readonly FileRoot[],
-  fallbackHashes: ReadonlyMap<string, string>,
   git?: GitReader,
+  selected?: ReadonlySet<string>,
 ): Promise<Map<string, RecordedCreation>> {
-  const scopes = new Map(
-    await Promise.all(roots.map(async root => [root.id, await openRootGitIgnore(root, { ...(git ? { git } : {}) })] as const)),
-  )
   const created = new Map<string, RecordedCreation>()
   let turnIndex = 0
   let currentTurnId: string | undefined
@@ -105,23 +110,21 @@ async function collectCreations(
     }
     if (!message.outputs?.length) continue
     for (const output of message.outputs) {
-      if (!isFileMention({ root: output.root, path: output.path }) || isIgnoredPath(output.path)) continue
       const key = fileKey(output.root, output.path)
+      if (selected && !selected.has(key)) continue
+      if (!isFileMention({ root: output.root, path: output.path }) || isIgnoredPath(output.path)) continue
       if (output.change === 'deleted') {
         created.delete(key)
         continue
       }
-      const gitIgnored = (await scopes.get(output.root)?.isIgnored(output.path)) ?? output.gitIgnored === true
       const isCreated = output.change === 'created' || output.fresh === true
       if (isCreated) {
-        if (!gitIgnored && !(output.kind !== undefined && DOCUMENT_KINDS.has(output.kind))) continue
-        const sha256 = output.sha256 ?? fallbackHashes.get(key)
+        const sha256 = verifiedCreation(output, message) ? output.sha256 : undefined
         created.set(key, {
           root: output.root,
           path: output.path,
           ...(output.kind ? { kind: output.kind } : {}),
           ...(output.size !== undefined ? { size: output.size } : {}),
-          ...(gitIgnored ? { gitIgnored: true as const } : {}),
           ...(sha256 ? { sha256 } : {}),
           messageId: message.id,
           turnIndex: Math.max(1, turnIndex),
@@ -130,16 +133,24 @@ async function collectCreations(
       } else if (output.change === 'modified') {
         const previous = created.get(key)
         if (!previous) continue
-        const sha256 = output.sha256 ?? fallbackHashes.get(key) ?? previous.sha256
-        created.set(key, {
-          ...previous,
-          ...(output.size !== undefined ? { size: output.size } : {}),
-          ...(gitIgnored ? { gitIgnored: true as const } : {}),
-          ...(sha256 ? { sha256 } : {}),
-        })
+        previous.edited = true
+        delete previous.sha256
+        if (output.size !== undefined) previous.size = output.size
       }
     }
   }
+  // Classify the surviving candidates once, without looking up paths since deleted or outside the selection.
+  if (git) {
+    for (const root of roots) {
+      const paths = [...created.values()].filter(file => file.root === root.id).map(file => file.path)
+      if (!paths.length) continue
+      const layout = await readGitLayout(root.path, { requireRealPath: true })
+      if (!layout) continue
+      const ignored = await git.ignoredPaths(layout, paths).catch(() => undefined)
+      for (const path of ignored ?? []) created.get(fileKey(root.id, path))!.gitIgnored = true
+    }
+  }
+  for (const [key, file] of created) if (!isOutputArtifact(file)) created.delete(key)
   return created
 }
 
@@ -152,8 +163,7 @@ async function temporaryCreations(messages: readonly Message[], roots: readonly 
       const file = { root: output.root, path: output.path }
       if (!isFileMention(file) || isIgnoredPath(file.path)) continue
       const key = fileKey(file.root, file.path)
-      const created = output.change === 'created' || (output.change === 'modified' && output.fresh === true)
-      if (created && output.gitIgnored && output.sha256 && !message.outputsUnavailable) {
+      if (verifiedCreation(output, message) && output.gitIgnored && output.sha256) {
         candidates.set(key, { ...file, sha256: output.sha256 })
       } else candidates.delete(key)
     }
@@ -165,34 +175,12 @@ async function temporaryCreations(messages: readonly Message[], roots: readonly 
     const layout = await readGitLayout(root.path)
     if (!layout) continue
     if (!git) throw new AppError(503, 'change-unavailable', '无法核对 Git 忽略规则，请重试。')
-    // Git checks the index too. Ask only about recorded paths; "./" makes names beginning with ":" literal.
-    for (let at = 0; at < paths.length; at += 512) {
-      const input = paths
-        .slice(at, at + 512)
-        .map(path => `./${path}\0`)
-        .join('')
-      const answer = await git
-        .run(layout, ['-c', 'core.excludesFile=/dev/null', 'check-ignore', '-v', '-z', '--stdin'], {
-          input,
-          maxBytes: 8 * 1024 * 1024,
-          exitCodes: [0, 1],
-        })
-        .catch(() => {
-          throw new AppError(503, 'change-unavailable', '无法核对 Git 忽略规则，请重试。')
-        })
-      const records = answer.toString('utf8').split('\0')
-      for (let i = 0; i + 3 < records.length; i += 4) {
-        const source = records[i]!,
-          pattern = records[i + 2]!,
-          name = records[i + 3]!
-        if (!name.startsWith('./') || pattern.startsWith('!')) continue
-        const path = name.slice(2)
-        // Ignore private Git excludes. Only a .gitignore in the work tree above this file qualifies.
-        if (source !== '.gitignore' && !(source.endsWith('/.gitignore') && path.startsWith(source.slice(0, -'.gitignore'.length)))) continue
-        const key = fileKey(root.id, path)
-        const candidate = candidates.get(key)
-        if (candidate) verified.set(key, candidate)
-      }
+    const ignored = await git.ignoredPaths(layout, paths).catch(() => {
+      throw new AppError(503, 'change-unavailable', '无法核对 Git 忽略规则，请重试。')
+    })
+    for (const path of ignored) {
+      const key = fileKey(root.id, path)
+      verified.set(key, candidates.get(key)!)
     }
   }
   return verified
@@ -202,10 +190,15 @@ type DiskState =
   | { status: 'missing' }
   | { status: 'secret' }
   | { status: 'too-large'; size: number }
-  | { status: 'ok'; size: number; hash: string }
+  | { status: 'ok'; size: number; hash?: string }
 
 /** Reads a candidate file through a non-following handle after checking every parent directory stays inside `root`. */
-async function inspectOnDisk(root: FileRoot, relativePath: string, guard: ProtectedIndex): Promise<DiskState> {
+async function inspectOnDisk(
+  root: FileRoot,
+  relativePath: string,
+  guard: ProtectedIndex,
+  retained: { sha256?: string; size?: number },
+): Promise<DiskState> {
   const parts = relativePath.split('/')
   let directory = root.path
   for (const part of parts.slice(0, -1)) {
@@ -230,8 +223,13 @@ async function inspectOnDisk(root: FileRoot, relativePath: string, guard: Protec
     const head = Buffer.alloc(Math.min(SNIFF_BYTES, size))
     if (head.length > 0) await handle.read(head, 0, head.length, 0)
     if (isSecretPath(relativePath, head) || hasSecretContent(head)) return { status: 'secret' }
-    if (size > HASH_LIMIT) return { status: 'too-large', size }
-    const hash = await hashHandle(handle)
+    if (size > OUTPUT_HASH_BYTES) return { status: 'too-large', size }
+    if (!retained.sha256 || (retained.size !== undefined && retained.size !== size)) return { status: 'ok', size }
+    const hash = await hashHandle(handle, { size })
+    const version = signature(info)
+    if (!hash || signature(await handle.stat({ bigint: true })) !== version) return { status: 'ok', size }
+    const named = await lstat(target, { bigint: true }).catch(() => undefined)
+    if (!named || signature(named) !== version || (await realpath(target).catch(() => undefined)) !== target) return { status: 'missing' }
     return { status: 'ok', size, hash }
   } finally {
     await handle.close().catch(() => {})
@@ -244,21 +242,20 @@ export async function listSessionOutputs(input: {
   messages: readonly Message[]
   protectedPaths: readonly string[]
   managedHome?: ManagedHomeAccess
-  fallbackHashes: ReadonlyMap<string, string>
   git?: GitReader
 }): Promise<SessionOutputsList> {
   const { guard, roots } = await openGuard(input.sessionId, input.folders, input.protectedPaths, input.managedHome)
-  const creations = await collectCreations(input.messages, roots, input.fallbackHashes, input.git)
+  const creations = await collectCreations(input.messages, roots, input.git)
   const files: SessionOutputFile[] = []
   for (const item of creations.values()) {
     const root = roots.find(entry => entry.id === item.root)
     if (!root) continue
-    const disk = await inspectOnDisk(root, item.path, guard)
+    const disk = await inspectOnDisk(root, item.path, guard, item)
     if (disk.status === 'secret') continue
     const exists = disk.status === 'ok' || disk.status === 'too-large'
     const size = disk.status === 'ok' || disk.status === 'too-large' ? disk.size : item.size
     const matches = disk.status === 'ok' && item.sha256 !== undefined && disk.hash === item.sha256
-    const changedSince = disk.status === 'ok' && item.sha256 !== undefined && disk.hash !== item.sha256
+    const changedSince = item.edited || (disk.status === 'ok' && item.sha256 !== undefined && disk.hash !== item.sha256)
     files.push({
       root: item.root,
       path: item.path,
@@ -267,7 +264,7 @@ export async function listSessionOutputs(input: {
       ...(item.gitIgnored ? { gitIgnored: true as const } : {}),
       exists,
       ...(changedSince ? { changedSince: true as const } : {}),
-      removable: exists && matches,
+      removable: matches,
       messageId: item.messageId,
       turnIndex: item.turnIndex,
       ...(item.turnId ? { turnId: item.turnId } : {}),
@@ -283,7 +280,6 @@ async function buildCleanupPlan(input: {
   wanted: CleanupSelection
   protectedPaths: readonly string[]
   managedHome?: ManagedHomeAccess
-  fallbackHashes: ReadonlyMap<string, string>
   git?: GitReader
 }): Promise<{
   guard: ProtectedIndex
@@ -297,7 +293,7 @@ async function buildCleanupPlan(input: {
   const creations =
     input.wanted === 'temporary'
       ? await temporaryCreations(input.messages, roots, input.git)
-      : await collectCreations(input.messages, roots, input.fallbackHashes, input.git)
+      : await collectCreations(input.messages, roots, input.git, new Set(input.wanted.map(file => fileKey(file.root, file.path))))
   const seen = new Set<string>()
   const steps: VerifiedStep[] = []
   const notRemoved: OutputsCleanupSkipped[] = []
@@ -315,7 +311,7 @@ async function buildCleanupPlan(input: {
     if (seen.has(key)) continue
     seen.add(key)
     const recorded = creations.get(key)
-    if (!recorded) {
+    if (!recorded?.sha256) {
       skip(target, 'not-retained')
       continue
     }
@@ -324,13 +320,13 @@ async function buildCleanupPlan(input: {
       skip(target, 'folder-missing')
       continue
     }
-    const disk = await inspectOnDisk(root, target.path, guard)
+    const disk = await inspectOnDisk(root, target.path, guard, recorded)
     if (disk.status === 'missing') continue
     if (disk.status === 'secret') {
       skip(target, 'secret')
       continue
     }
-    if (!recorded.sha256 || disk.status === 'too-large') {
+    if (disk.status === 'too-large') {
       skip(target, 'not-retained')
       continue
     }
@@ -352,7 +348,7 @@ async function buildCleanupPlan(input: {
 }
 
 /** Removes newly-emptied parent directories inside `root` without touching symlinks, `.git` or `root` itself. */
-async function pruneEmptyParents(steps: readonly VerifiedStep[], guard: ProtectedIndex): Promise<void> {
+async function pruneEmptyParents(steps: readonly VerifiedStep[], guard: ProtectedIndex, recheck?: () => void): Promise<void> {
   const candidates = new Map<string, { root: FileRoot; rel: string; depth: number }>()
   for (const step of steps) {
     const parts = step.path.split('/')
@@ -368,6 +364,8 @@ async function pruneEmptyParents(steps: readonly VerifiedStep[], guard: Protecte
     if (!isInsidePath(full, root.path) || full === root.path) continue
     const info: BigIntStats | undefined = await lstat(full, { bigint: true }).catch(() => undefined)
     if (!info || !info.isDirectory() || info.isSymbolicLink() || guard.has(full, info)) continue
+    if ((await realpath(full).catch(() => undefined)) !== full || (await guard.paths.contains(full))) continue
+    recheck?.()
     await rmdir(full).catch(() => {})
   }
 }
@@ -384,7 +382,6 @@ export async function previewOutputsCleanup(input: {
   page?: { offset: number; confirm: string }
   protectedPaths: readonly string[]
   managedHome?: ManagedHomeAccess
-  fallbackHashes: ReadonlyMap<string, string>
   git?: GitReader
 }): Promise<OutputsCleanupPreview> {
   const plan = await buildCleanupPlan(input)
@@ -408,7 +405,6 @@ export async function cleanupOutputs(input: {
   confirm: string
   protectedPaths: readonly string[]
   managedHome?: ManagedHomeAccess
-  fallbackHashes: ReadonlyMap<string, string>
   git?: GitReader
   beforeWrite: (plan: OutputsAuditPlan) => Promise<void>
   recheck?: () => void
@@ -424,20 +420,29 @@ export async function cleanupOutputs(input: {
   })
   let removed = 0
   let removedBytes = 0
+  const removedSteps: VerifiedStep[] = []
   for (const step of plan.steps) {
-    const unlinked = await removeFrom(step.root, step.path, plan.guard, async (handle, info) => {
-      if (Number(info.size) > HASH_LIMIT) return false
-      const matches = (await hashHandle(handle)) === step.expectedHash
-      input.recheck?.()
-      return matches
-    })
-    if (!unlinked && input.wanted === 'temporary') continue
+    input.recheck?.()
+    const unlinked = await removeFrom(
+      step.root,
+      step.path,
+      plan.guard,
+      async (handle, info) => {
+        if (Number(info.size) !== step.size || step.size > OUTPUT_HASH_BYTES) return false
+        const matches = (await hashHandle(handle, { size: step.size })) === step.expectedHash
+        input.recheck?.()
+        return matches
+      },
+      input.recheck,
+    )
+    if (!unlinked) continue
     removed += 1
     removedBytes += step.size
+    if (input.wanted !== 'temporary') removedSteps.push(step)
     input.onRemoved?.(removed)
   }
   // The temporary preview establishes which files were created; their directories may predate the session.
-  if (plan.steps.length > 0 && input.wanted !== 'temporary') await pruneEmptyParents(plan.steps, plan.guard)
+  if (removedSteps.length) await pruneEmptyParents(removedSteps, plan.guard, input.recheck)
   return {
     removed,
     bytes: removedBytes,

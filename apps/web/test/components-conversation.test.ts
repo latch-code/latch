@@ -406,14 +406,16 @@ describe('tool cards', () => {
     expect(none).not.toContain('data-hover-reveal')
     // A review still running has no verdict yet.
     expect(words(row('running', { by: 'Codex', outcome: 'approved' }))).toBe('')
-    // A call that ran unasked keeps 没有问你 hidden until hovered/focused; one that failed before it ran claims nothing.
+    // An unasked command shows the judgement on hover after success, and only its failure status after failure.
     const unasked = row('completed', { by: 'Qwen Code', outcome: 'unasked' }, 'execute')
     expect(words(unasked)).toBe('没有问你')
     expect(unasked).toContain('data-hover-reveal=""')
     expect(unasked).not.toContain('的模型审阅')
     expect(unasked).not.toContain('title="Qwen Code')
     expect(JUDGED_COPY.unaskedBrief('Qwen Code').detail).toBe(JUDGED_COPY.unaskedNote('Qwen Code'))
-    expect(words(row('failed', { by: 'Qwen Code', outcome: 'unasked' }, 'execute'))).toBe('')
+    const failedUnasked = row('failed', { by: 'Qwen Code', outcome: 'unasked' }, 'execute')
+    expect(words(failedUnasked)).toBe('失败')
+    expect(failedUnasked).not.toContain('data-hover-reveal')
     // An interrupted call with `unasked` still shows its interruption state permanently, not behind hover.
     const interruptedUnasked = renderToStaticMarkup(
       createElement(ToolCard, {
@@ -645,11 +647,11 @@ describe('tool rows and command blocks', () => {
     )
   const tail = (html: string) => /<pre class="command-tail"[^>]*>(.*?)<\/pre>/su.exec(html)?.[1]
 
-  it('draws a command as a block: the run glyph and the command once, coloured as shell, and nothing for an exit code', () => {
+  it('draws the run glyph and accents only the program in its command heading', () => {
     const html = run({})
     expect(html).toContain('tool-card tool-running is-command is-block')
     expect(html).toContain('class="kind-glyph" data-tint="run"')
-    expect(html).toContain('<span class="sh-command">pnpm</span>')
+    expect(html).toContain('<span class="command-program">pnpm</span> test')
     expect(words(html).match(/pnpm test/gu)).toHaveLength(1)
     // The verb stays for assistive technology; the glyph says it to the eye.
     expect(html).toContain('class="process-verb sr-only">运行</span>')
@@ -711,33 +713,24 @@ describe('tool rows and command blocks', () => {
     expect(html).not.toContain('command-tail')
   })
 
-  it("marks a command the harness reported failed by the call's own state, with its reason under it", () => {
-    const html = run({
-      state: 'failed',
-      text: '2 个测试未通过',
-      tool: { kind: 'execute', input: '{"command":"pnpm test"}', output: ' × clears the key' },
-    })
-    expect(html).toContain('tool-card tool-failed is-command is-block')
-    expect(html).toContain('command-tail')
-    expect(html).toContain('process-failed')
-    // The tail shows what it printed; the reason line would only repeat its first line. 重试 stays.
-    expect(html).not.toContain('tool-failure')
-    const retry = renderToStaticMarkup(
-      createElement(ToolCard, {
-        message: tool({
-          toolName: 'bash',
-          state: 'failed',
-          text: '2 个测试未通过',
-          tool: { kind: 'execute', input: '{"command":"pnpm test"}', output: ' × clears the key' },
+  it('marks a failed command on its collapsed row and leaves the reason, output and retry in the details', () => {
+    for (const output of [undefined, 'error: clears the key\nTests 1 failed']) {
+      const html = renderToStaticMarkup(
+        createElement(ToolCard, {
+          message: tool({
+            toolName: 'bash',
+            state: 'failed',
+            text: '2 个测试未通过',
+            tool: { kind: 'execute', input: '{"command":"pnpm test"}', ...(output ? { output } : {}) },
+          }),
+          onRetry: noop,
         }),
-        onRetry: noop,
-      }),
-    )
-    expect(retry).toContain('tool-failure')
-    expect(retry).toContain('重试')
-    expect(retry).not.toContain('2 个测试未通过')
-    const silent = run({ state: 'failed', text: '2 个测试未通过', tool: { kind: 'execute', input: '{"command":"pnpm test"}' } })
-    expect(silent).toContain('2 个测试未通过')
+      )
+      expect(words(html)).toContain('pnpm test')
+      expect(html).toContain('aria-expanded="false"')
+      expect(html).toContain('process-failed')
+      expect(html).not.toMatch(/is-block|command-tail|2 个测试未通过|clears the key|Tests 1 failed|重试/u)
+    }
   })
 
   it('draws a command its Harness classified as a read, a listing or a search as that row, and never guesses one', () => {

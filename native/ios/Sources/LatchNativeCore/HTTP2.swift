@@ -128,7 +128,7 @@ public actor NativeHTTPConnection {
         guard !closed, channel.isActive else { throw NativeFailure.unavailable }
         guard requests < 16, path.hasPrefix("/link/api/"), path.utf8.count <= 4096, path.utf8.allSatisfy({ $0 >= 33 && $0 < 127 }),
               (body?.count ?? 0) <= 1_048_576, (0...1_048_576).contains(maximum), headers.count <= 8,
-              headers.keys.allSatisfy({ ["content-type", "range", "if-match", "if-none-match", "x-latch-attachment"].contains($0) }),
+              headers.keys.allSatisfy({ ["content-type", "range", "if-match", "if-none-match", "x-latch-attachment", "x-latch-body"].contains($0) }),
               headers.values.allSatisfy({ $0.utf8.count <= 8192 && $0.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) }) else { throw NativeFailure.invalidRecord }
         requests += 1
         defer { requests -= 1 }

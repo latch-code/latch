@@ -26,6 +26,8 @@ import type {
 } from '@latch-code/protocol'
 import {
   AppError,
+  selectConversationText,
+  type ConversationSelection,
   type HarnessDriver,
   type Bridge,
   type CancelOptions,
@@ -216,6 +218,12 @@ export function runEndOutline({ reason, at, unknownResults, unknownResultsTrunca
     ...(unknownResults?.length ? { unknownResultCount: unknownResults.length } : {}),
     ...(unknownResultsTruncated ? { unknownResultsTruncated } : {}),
   }
+}
+
+async function listedSummary(bridge: Bridge, sessionId: string): Promise<DriverTaskSummary | undefined> {
+  if (!bridge.taskSummary) return (await bridge.listTasks()).find(task => task.id === sessionId)
+  const summary = await bridge.taskSummary(sessionId)
+  return summary?.id === sessionId ? summary : undefined
 }
 
 /** A list entry: the list can be read without opening a session's content, so what a run is running stays in its detail. */
@@ -722,9 +730,24 @@ export class HarnessHub implements Bridge {
     return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)) }
   }
 
+  /** Find one list entry with the list's content restrictions. Discovery remains authoritative for unclaimed IDs. */
+  async listedTask(sessionId: string): Promise<TaskSummary | undefined> {
+    const member = this.owner(sessionId)
+    if (member?.bridge.taskSummary) {
+      try {
+        const found = await listedSummary(member.bridge, sessionId)
+        if (found && this.owner(sessionId) === member) return listed(this.present(member.driver.id, found))
+      } catch {
+        // Fall through to the normal discovery, logging and partial-list behavior.
+      }
+    }
+    return (await this.listTasks()).find(task => task.id === sessionId)
+  }
+
   /** A session's summary as its own driver lists it: no other driver is waited for, and the session is routed from here on. */
   async runSummary(harnessId: string, sessionId: string): Promise<TaskSummary | undefined> {
-    const found = (await this.member(harnessId)?.bridge.listTasks())?.find(task => task.id === sessionId)
+    const member = this.member(harnessId)
+    const found = member && (await listedSummary(member.bridge, sessionId))
     if (!found || !this.claim(harnessId, sessionId)) return undefined
     const summary = this.present(harnessId, found)
     const creating = this.creatingTask.getStore()?.workspaceId
@@ -733,16 +756,61 @@ export class HarnessHub implements Bridge {
 
   /** One session's summary, without reading its messages. */
   async summary(sessionId: string): Promise<TaskSummary> {
-    const member = await this.route(sessionId)
-    const found = (await member.bridge.listTasks()).find(task => task.id === sessionId)
+    return this.requiredSummary(await this.route(sessionId), sessionId, 'list')
+  }
+
+  private async requiredSummary(member: Member, sessionId: string, fallback: 'list' | 'detail'): Promise<TaskSummary> {
+    const found =
+      member.bridge.taskSummary || fallback === 'list'
+        ? await listedSummary(member.bridge, sessionId)
+        : (await this.driverDetail(member, sessionId)).summary
     if (!found) throw new AppError(404, 'task-not-found', '找不到该任务')
     return this.present(member.driver.id, found)
   }
 
-  async detail(sessionId: string): Promise<TaskDetail> {
-    const member = await this.route(sessionId)
+  /** A caller that formerly read detail.summary still gets the detail projection and errors of an older driver. */
+  async detailSummary(sessionId: string): Promise<TaskSummary> {
+    return this.requiredSummary(await this.route(sessionId), sessionId, 'detail')
+  }
+
+  private async driverDetail(member: Member, sessionId: string) {
     const detail = await member.bridge.detail(sessionId)
     for (const approval of detail.approvals) this.rememberApproval(approval.id, member.driver.id)
+    return detail
+  }
+
+  async conversationText(sessionId: string, selection: ConversationSelection, includeToolOutputs = false) {
+    const member = await this.route(sessionId)
+    if (member.bridge.conversationText && (!includeToolOutputs || member.trust.kind !== 'plugin')) {
+      const result = await member.bridge.conversationText(sessionId, selection, includeToolOutputs)
+      if (result.summary.id !== sessionId) throw new AppError(404, 'task-not-found', '找不到该任务')
+      return { summary: this.present(member.driver.id, result.summary), messages: result.messages }
+    }
+    const detail = await this.driverDetail(member, sessionId)
+    if (detail.summary.id !== sessionId) throw new AppError(404, 'task-not-found', '找不到该任务')
+    return {
+      summary: this.present(member.driver.id, detail.summary),
+      messages: selectConversationText(detail.messages, selection, includeToolOutputs),
+    }
+  }
+
+  /** Special first-message projections and older drivers reuse the full presentation, including plugin trust rules. */
+  async transcriptMessage(sessionId: string, index: number | 'latest') {
+    const member = await this.route(sessionId)
+    const meta = this.meta.get(sessionId)
+    if (member.bridge.taskMessage && member.trust.kind !== 'plugin' && !meta?.forkOf && meta?.imported?.mode !== 'text') {
+      const row = await member.bridge.taskMessage(sessionId, index)
+      if (row.summary.id !== sessionId) throw new AppError(409, 'transcript-page-changed', '这条记录已变化，请重新打开。')
+      return { ...row, summary: this.present(member.driver.id, row.summary) }
+    }
+    const detail = await this.detail(sessionId)
+    const count = detail.messages.length
+    return { summary: detail.summary, count, message: detail.messages[index === 'latest' ? count - 1 : index] }
+  }
+
+  async detail(sessionId: string): Promise<TaskDetail> {
+    const member = await this.route(sessionId)
+    const detail = await this.driverDetail(member, sessionId)
     const meta = this.meta.get(sessionId)
     const fork = meta?.forkOf
     const firstUser = detail.messages.findIndex(message => message.role === 'user')
@@ -1578,7 +1646,7 @@ export class HarnessHub implements Bridge {
       }
     })
     this.emit(sessionId)
-    return this.present(member.driver.id, (await member.bridge.detail(sessionId)).summary)
+    return this.requiredSummary(member, sessionId, 'detail')
   }
 
   /** Applies a Host-level title, pin, archive, tag or priority change and returns the updated summary. */
@@ -1617,7 +1685,7 @@ export class HarnessHub implements Bridge {
     })
     if (archived) this.options.lifecycle?.sessionArchived(sessionId, await this.projectFor('sessionArchived', member, sessionId))
     this.emit(sessionId)
-    return this.present(member.driver.id, (await member.bridge.detail(sessionId)).summary)
+    return this.requiredSummary(member, sessionId, 'detail')
   }
 
   private member(id: string): Member | undefined {
@@ -1739,7 +1807,7 @@ export class HarnessHub implements Bridge {
   /** `liveRuns` is optional, and a driver without it says the same in `TaskSummary.live`. */
   private async liveRun(member: Member, sessionId: string): Promise<LiveRun | undefined> {
     if (member.bridge.liveRuns) return this.liveOf(member).find(item => item.sessionId === sessionId)
-    const live = (await member.bridge.listTasks()).find(task => task.id === sessionId)?.live
+    const live = (await listedSummary(member.bridge, sessionId))?.live
     return live && typeof live.lastEventAt === 'string' ? { sessionId, live } : undefined
   }
 
@@ -2019,8 +2087,8 @@ export class HarnessHub implements Bridge {
   private async projectFor(event: LifecycleEvent, member: Member, sessionId: string): Promise<string> {
     const workspaceId = this.meta.get(sessionId)?.workspaceId
     if (workspaceId !== undefined || !this.options.lifecycle?.listens(event)) return projectIdOf({ workspaceId })
-    const listed = await member.bridge.listTasks().catch(() => [])
-    return projectIdOf({ workspaceId: listed.find(task => task.id === sessionId)?.workspaceId })
+    const task = await listedSummary(member.bridge, sessionId).catch(() => undefined)
+    return projectIdOf({ workspaceId: task?.workspaceId })
   }
 
   /**
@@ -2055,7 +2123,7 @@ export class HarnessHub implements Bridge {
     const runId = lifecycle?.watchedRun(sessionId)
     if (!lifecycle || runId === undefined) return
     try {
-      const summary = (await bridge.listTasks()).find(task => task.id === sessionId)
+      const summary = await listedSummary(bridge, sessionId)
       if (summary) lifecycle.observe(summary, runId)
     } catch (error) {
       this.log(`会话 ${sessionId} 的运行状态读取失败：${message(error)}`)

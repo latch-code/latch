@@ -185,6 +185,12 @@ describe('tool rows and command blocks', () => {
     const name = touch ? '工具行 手机' : '工具行 电脑'
     await enrollBrowser(page, host, { name, dataScope: 'work' })
     await connected(page)
+    // These cases inspect every row on the rail, including the live and settled versions of the same command.
+    await page.evaluate(() => {
+      const key = 'latch.preferences'
+      const saved = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
+      localStorage.setItem(key, JSON.stringify({ ...saved, workDisplay: 'all' }))
+    })
     // Both ask for the work scope only; the owner lets the computer read project files, as its switch does.
     if (!touch) {
       const device = (await owner.json<{ devices: Device[] }>('devices')).devices.find(item => item.name === name)
@@ -233,19 +239,22 @@ describe('tool rows and command blocks', () => {
           expect(await running.locator('.command-caret').count()).toBe(1)
           expect(await failed.locator('.command-caret').count()).toBe(0)
           expect(await page.locator('.transcript').innerText()).not.toMatch(/退出码|exit code/iu)
-          // A failure is the call's own failed state: a red rail on the left, and its reason under it.
-          expect(await failed.getAttribute('class')).toContain('tool-failed')
-          const rail = await failed.evaluate(element => {
-            const style = getComputedStyle(element, '::before')
-            return { width: style.width, colour: style.backgroundColor }
-          })
-          expect(rail.width).toBe('2px')
-          expect(rail.colour).not.toBe('rgba(0, 0, 0, 0)')
-          expect(await failed.locator('.command-tail').innerText()).toContain('Tests  1 failed')
+          const failureHeader = failed.getByRole('button', { name: /失败/u, expanded: false })
+          expect(await failureHeader.isVisible()).toBe(true)
+          const failureGlyph = failureHeader.locator('svg.process-failed')
+          expect(await failureGlyph.isVisible()).toBe(true)
+          expect(await failureHeader.getByText('失败', { exact: true }).isVisible()).toBe(true)
+          expect(await failureHeader.locator('.process-chevron').evaluate(element => getComputedStyle(element).opacity)).toBe('1')
           // Paths: mono, the folder quieter than the name, written from the project; a long folder gives way, the name never.
           const store = page.locator('.tool-card[data-kind="read"]').filter({ hasText: 'store.ts' }).first()
           expect(await store.locator('.process-folder').innerText()).toBe('src/settings/')
           expect(await store.locator('.process-name').innerText()).toBe('store.ts')
+          // Ordinary actions share the quiet path colour; failures and other states carry their own signal.
+          const ink = (element: Element) => getComputedStyle(element).color
+          const quietInk = await store.locator('.process-folder').evaluate(ink)
+          expect(await store.locator('.kind-glyph').evaluate(ink)).toBe(quietInk)
+          expect(await running.locator('.kind-glyph').evaluate(ink)).toBe(quietInk)
+          expect(await failureGlyph.evaluate(ink)).not.toBe(quietInk)
           const long = page.locator('.tool-card').filter({ hasText: 'ToolRowLayout.tsx' })
           const name = long.locator('.process-name')
           expect(await name.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)

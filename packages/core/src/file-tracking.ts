@@ -1,4 +1,4 @@
-import { isFileChange, type Message, type TaskDetail } from '@latch-code/protocol'
+import { FILE_OBSERVATION_REASONS, isFileChange, type Message, type TaskDetail } from '@latch-code/protocol'
 import type { FileTrackingHandle, FileTrackingInput, FileTrackingResult, ProjectFolder } from '@latch-code/sdk'
 
 type Record = { sessionId: string; runId: string; result: FileTrackingResult; handle?: FileTrackingHandle; state: 'watching' | 'settling' }
@@ -6,10 +6,13 @@ type Record = { sessionId: string; runId: string; result: FileTrackingResult; ha
 function checked(value: FileTrackingResult): FileTrackingResult {
   if (!value || !Array.isArray(value.files)) return { files: [], unavailable: true }
   const files = value.files.slice(0, 1000).filter(isFileChange)
+  const truncated = value.truncated || files.length !== value.files.length
+  const reason = value.reason && FILE_OBSERVATION_REASONS.includes(value.reason) ? value.reason : undefined
   return {
     files: structuredClone(files),
-    ...(value.truncated || value.files.length > 1000 || files.length !== value.files.length ? { truncated: true } : {}),
+    ...(truncated ? { truncated: true } : {}),
     ...(value.unavailable ? { unavailable: true } : {}),
+    ...((truncated || value.unavailable) && reason ? { reason } : {}),
   }
 }
 export function recordFileOutputs(message: Message, result: FileTrackingResult, pending = false): void {
@@ -18,6 +21,8 @@ export function recordFileOutputs(message: Message, result: FileTrackingResult, 
   else delete message.outputsTruncated
   if (result.unavailable) message.outputsUnavailable = true
   else delete message.outputsUnavailable
+  if (result.reason) message.outputsReason = result.reason
+  else delete message.outputsReason
   if (pending) message.outputsPending = true
   else delete message.outputsPending
 }
@@ -82,7 +87,7 @@ export class RunFileTracking {
       try {
         result = record.handle ? checked(await record.handle.finish()) : record.result
       } catch {
-        result = { ...record.result, truncated: true, unavailable: true }
+        result = { ...record.result, truncated: true, unavailable: true, reason: record.result.reason ?? 'interrupted' }
       }
       await save(result)
     })().finally(() => {

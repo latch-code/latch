@@ -288,6 +288,32 @@ export class GitReader {
     return entries
   }
 
+  /** Only repository .gitignore matches on untracked candidates. Git also resolves index membership and negations. */
+  async ignoredPaths(layout: GitLayout, paths: readonly string[], stop?: () => boolean): Promise<Set<string>> {
+    const ignored = new Set<string>()
+    for (let at = 0; at < paths.length; at += 512) {
+      if (stop?.()) break
+      const batch = new Set(paths.slice(at, at + 512))
+      const answer = await this.run(layout, ['-c', 'core.excludesFile=/dev/null', 'check-ignore', '-v', '-z', '--stdin'], {
+        input: [...batch].map(path => `./${path}\0`).join(''),
+        maxBytes: 8 * 1024 * 1024,
+        exitCodes: [0, 1],
+      })
+      const records = answer.toString('utf8').split('\0')
+      for (let i = 0; i + 3 < records.length; i += 4) {
+        const source = records[i]!,
+          pattern = records[i + 2]!,
+          name = records[i + 3]!
+        if (!name.startsWith('./') || pattern.startsWith('!')) continue
+        const path = name.slice(2)
+        if (!batch.has(path)) continue
+        if (source === '.gitignore' || (source.endsWith('/.gitignore') && path.startsWith(source.slice(0, -'.gitignore'.length))))
+          ignored.add(path)
+      }
+    }
+    return ignored
+  }
+
   /** The index and the untracked files, in one listing. Undefined past `limit` paths. */
   async index(layout: GitLayout, limit: number): Promise<IndexListing | undefined> {
     const out = await this.run(layout, ['ls-files', '-z', '-t', '--cached', '--others', '--exclude-standard'], { maxBytes: limit * 300 })

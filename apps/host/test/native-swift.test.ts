@@ -313,7 +313,7 @@ vi.mock('../src/native.ts', async importOriginal => {
                 ;(script.closedBeforeData ??= []).push(!delivered)
                 timers.forEach(clearTimeout)
               })
-            } else if (url.pathname === `/link/api/tasks/${selected}`) {
+            } else if (url.pathname === `/link/api/tasks/${selected}` && !url.searchParams.has('row')) {
               const end = res.end.bind(res)
               res.end = ((...args: Parameters<typeof res.end>) => {
                 if (res.statusCode === 200)
@@ -363,8 +363,8 @@ async function invoke(input: unknown, timeoutMs = 15_000): Promise<Record<string
       child.kill('SIGKILL')
       reject(new Error('Swift fixture timeout'))
     }, timeoutMs)
-    child.stdout.on('data', (data: Buffer) => {
-      output += data.toString()
+    child.stdout.setEncoding('utf8').on('data', (data: string) => {
+      output += data
       if (output.length > 1_048_576) child.kill('SIGKILL')
     })
     child.stderr.on('data', (data: Buffer) => {
@@ -585,6 +585,23 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         follow,
       ],
     })
+  })
+
+  it('reads every character of a long work detail in either direction and holds an earlier page during append', async () => {
+    const glyphs = ['开', 'e\u0301', '👩🏽‍💻', '🇨🇳', '\r\n', '中', '末', '尾']
+    const read = (text: string, pageLength: number) => invoke({ operation: 'phoneProjection', pageText: text, pageLength })
+    expect(await read(glyphs.join(''), 3)).toEqual({
+      forwards: [glyphs.slice(0, 3).join(''), glyphs.slice(3, 6).join(''), glyphs.slice(6).join('')],
+      backwards: [glyphs.slice(5).join(''), glyphs.slice(2, 5).join(''), glyphs.slice(0, 2).join('')],
+      afterAppend: glyphs.slice(2, 5).join(''),
+    })
+    const long = '中'.repeat(16_000)
+    expect(await read('始' + long + '终', 16_000)).toEqual({
+      forwards: ['始' + long.slice(1), '中终'],
+      backwards: [long.slice(1) + '终', '始中'],
+      afterAppend: '始中',
+    })
+    expect(await read('', 3)).toEqual({ forwards: [''], backwards: [''], afterAppend: '' })
   })
 
   it('finds native prompt and reply excerpts with their original turn, including a streaming reply', async () => {
@@ -4362,6 +4379,59 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     },
     150_000,
   )
+
+  it('reads the oldest message and the end of a multi-MiB reply across real native streams without publishing or caching an incomplete detail', async () => {
+    const model = { providerId: 'transcript-fixture', model: 'fixture' }
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      demo: false,
+      plugins: [
+        {
+          id: model.providerId,
+          name: 'Transcript fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: model.providerId,
+              name: 'Transcript fixture',
+              model: model.model,
+              async *stream() {
+                yield { type: 'text', text: '字'.repeat(720_000) + 'FINISH' }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    try {
+      const { sessionId } = await host.host.bridge.createTask({ requestId: randomUUID(), prompt: 'oldest prompt', mode: 'chat', model })
+      await vi.waitFor(async () => expect((await host.host.bridge.detail(sessionId)).summary.status).toBe('idle'))
+      const owner = await host.enroll({ listener: 'unix' })
+      const read = async () => {
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        return invoke({
+          operation: 'nativeWorkspace',
+          bodyScript: 'transcript',
+          sessionId,
+          payload: invitation.payload,
+          port: host.host.nativePort,
+        })
+      }
+      const expected = { first: 'oldest prompt', tail: 'FINISH', parts: 61, state: true, cached: false, stale: false }
+      expect(await read()).toEqual(expected)
+      // A compact wire response can still exceed NativeJSON's nested width. The explicit page goes through the real route.
+      nativeBodyScripts.set(sessionId, { details: [{ nested: Array(10_001).fill(0) }], streams: [], opened: [], closed: 0 })
+      try {
+        expect(await read()).toEqual(expected)
+      } finally {
+        nativeBodyScripts.delete(sessionId)
+      }
+    } finally {
+      await host.close()
+    }
+  }, 30_000)
 
   it('publishes native body offers synchronously before committing progress and withdraws old selections and leases', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })

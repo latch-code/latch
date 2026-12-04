@@ -349,8 +349,21 @@ it('marks the context external when the Host says outside content entered it, an
   classifyToolCall.mockResolvedValue('R1')
   const agentContext = { ...context, proposals: true as const }
   const { sessionId } = await bridge.createTask({ prompt: 'by hand', requestId: 'm', agentContext })
-  await vi.waitFor(() => expect(bridge.approvals()).toHaveLength(1))
+  await vi.waitFor(async () => {
+    expect(bridge.approvals()).toHaveLength(1)
+    expect((await bridge.detail(sessionId)).summary.status).toBe('waiting-approval')
+  })
+  const before = (await bridge.detail(sessionId)).cursor
+  await Promise.all([
+    bridge.markOutsideContent!(sessionId, 'conversation-reference'),
+    bridge.markOutsideContent!(sessionId, 'conversation-reference'),
+  ])
+  expect((await bridge.detail(sessionId)).cursor).toBe(before + 1)
+  await bridge.markOutsideContent!(sessionId, 'project-session-lookup')
+  expect((await bridge.detail(sessionId)).cursor).toBe(before + 1)
   await bridge.markOutsideContent!(sessionId)
+  await bridge.markOutsideContent!(sessionId, 'conversation-reference')
+  expect((await bridge.detail(sessionId)).cursor).toBe(before + 2)
   await bridge.decide(bridge.approvals()[0]!.id, 'allow')
   const detail = await settled(bridge, sessionId)
   expect(detail.messages.find(message => message.role === 'user')).toMatchObject({ text: 'by hand', origin: 'mcp-prompt' })

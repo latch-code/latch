@@ -18,19 +18,8 @@ const { values } = parseArgs({
 const root = fileURLToPath(new URL('..', import.meta.url))
 const checks = [
   ['check:quick'],
-  [
-    'exec',
-    'vitest',
-    'run',
-    '--config',
-    'vitest.config.ts',
-    '--project',
-    '@latch-code/ui',
-    '--project',
-    '@latch-code/ui-touch',
-    '--project',
-    '@latch-code/web',
-  ],
+  ['test', '--project', '@latch-code/web'],
+  ['test', '--project', '@latch-code/ui', '--project', '@latch-code/ui-touch'],
   ['build'],
   ['exec', 'vitest', 'run', '--config', 'e2e/vitest.config.ts', 'e2e/design.e2e.ts', 'e2e/visual.e2e.ts'],
 ]

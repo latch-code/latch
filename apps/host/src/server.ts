@@ -98,6 +98,7 @@ import {
   ConversationReferences,
   mentionsConversationReference,
   privateReferenceSource,
+  referenceMarker,
   REFERENCE_TOOL,
   unavailableReference,
 } from './conversation-references.ts'
@@ -433,7 +434,20 @@ import {
   type TlsListenerOptions,
   type ValidatedTls,
 } from './listeners.ts'
-import { MIME, UI_CSP, KIB, codeOf, errorText, isWithin, json, jsonBody, optionalJsonBody, overlaps, safeDecode } from './http-util.ts'
+import {
+  MIME,
+  UI_CSP,
+  KIB,
+  codeOf,
+  errorText,
+  isWithin,
+  json,
+  jsonBody,
+  jsonText,
+  optionalJsonBody,
+  overlaps,
+  safeDecode,
+} from './http-util.ts'
 import {
   FOLDER_ID,
   HostConfig,
@@ -485,8 +499,17 @@ import type { HostInfo } from './host-state.ts'
 import { HostLifecycle, hostStateInputSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
-import { TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
-import { allApproval, allTaskContent, filesApproval, filesTaskContent, workApproval, workTaskContent } from './task-content.ts'
+import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
+import { transcriptResponse, transcriptRow } from './transcript-page.ts'
+import {
+  allApproval,
+  allTaskContent,
+  filesApproval,
+  filesTaskContent,
+  referenceOutputRows,
+  workApproval,
+  workTaskContent,
+} from './task-content.ts'
 import { SESSION_PROMPT_CHARS, TASK_DELTA_HEADER, TASK_DELTA_PROTOCOL } from '@latch-code/protocol'
 import { DiagnosticLog, diagnosticsBundle, type DiagnosticCategory } from './diagnostics.ts'
 import {
@@ -3403,7 +3426,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const directoryReader = await FileDirectoryReader.open()
     // A file handle is usable only while the session's original folders remain available.
     async function sessionRoots(sessionId: string): Promise<ProjectFolder[] | 'removed' | undefined> {
-      const task = (await harnessHub.listTasks()).find(item => item.id === sessionId)
+      const task = await harnessHub.listedTask(sessionId)
       if (!task) return undefined
       try {
         await assertSessionWorkspace(sessionId)
@@ -8407,7 +8430,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       args: Record<string, unknown>,
       context: { sessionId: string; callId: string; approvalId?: string; signal: AbortSignal; waitForUser?: () => () => void },
     ): Promise<BrokerOutcome> {
-      const summary = (await hub!.detail(context.sessionId)).summary
+      const summary = await hub!.detailSummary(context.sessionId)
       if (summary.personal || summary.mode === 'chat' || summary.archived) return { ok: false, error: 'no-project', dispatched: false }
       try {
         await assertSessionWorkspace(context.sessionId)
@@ -8520,7 +8543,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       args: Record<string, unknown>,
       context: { sessionId: string; callId: string; approvalId?: string; signal: AbortSignal },
     ): Promise<DeviceOutcome> {
-      const summary = (await hub!.detail(context.sessionId)).summary
+      const summary = await hub!.detailSummary(context.sessionId)
       if (summary.personal || summary.mode === 'chat' || summary.archived) return { ok: false, error: 'no-project' }
       try {
         await assertSessionWorkspace(context.sessionId)
@@ -9000,8 +9023,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       checkPrivateSession(caller, target, true)
       if (hub!.agentPrivate(source) && !hub!.agentPrivate(target)) throw unavailableReference()
     }
+    /** A tool result may be repeated in the answer. Its text must be visible to readers of the destination as well. */
+    function referenceOutputText(source: Awaited<ReturnType<HarnessHub['conversationText']>>, caller: DeviceCaller, target: TaskSummary) {
+      const scope = referenceIsPrivate(target) ? (devices.get(caller.device.id)?.dataScope ?? 'work') : 'work'
+      return referenceOutputRows(source.messages, scope, insideSession(source.summary))
+    }
     async function readConversationReference(target: string, runId: string, args: unknown, signal: AbortSignal): Promise<string> {
-      const checkTurn = (summary: TaskSummary) => {
+      const destination = async () => {
+        const { summary, messages } = await harnessHub.conversationText(target, 'prompt')
         if (
           harnessHub.unattended(target)
           || summary.runId !== runId
@@ -9009,13 +9038,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || !supportsConversationReference(summary)
         )
           throw unavailableReference()
+        const prompt = messages.findLast(message => message.role === 'user' && !message.steered)
+        if (!prompt || prompt.turnId !== runId) throw unavailableReference()
+        const quote = codeContextStart(prompt.text)
+        return { summary, prompt: quote === undefined ? prompt.text : prompt.text.slice(0, quote) }
       }
-      const destination = await harnessHub.detail(target)
-      checkTurn(destination.summary)
-      const prompt = destination.messages.findLast(message => message.role === 'user' && !message.steered)
-      if (!prompt || prompt.turnId !== runId) throw unavailableReference()
-      const quote = codeContextStart(prompt.text)
-      const { ref, offset } = conversationRefs.forRead(target, args, quote === undefined ? prompt.text : prompt.text.slice(0, quote))
+      const { ref, input } = conversationRefs.forRead(target, args, (await destination()).prompt)
+      const includeToolOutputs = 'manifest' in ref && ref.includeToolOutputs === true
       const check = () => {
         signal.throwIfAborted()
         const caller = queuedCaller(ref.actor)
@@ -9023,20 +9052,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return caller
       }
       check()
-      const source = await harnessHub.detail(ref.source)
-      privateAccess(check(), source.summary)
+      const source = await harnessHub.detailSummary(ref.source)
+      privateAccess(check(), source)
       await audited({ action: 'task.conversation-reference.read', actor: { listener: 'host' }, detail: { source: ref.source, target } })
       await harnessHub.markOutsideContent(target, 'conversation-reference')
-      const currentSource = await harnessHub.detail(ref.source)
-      const latest = await harnessHub.summary(target)
-      checkTurn(latest)
-      const currentCaller = check()
-      privateAccess(currentCaller, currentSource.summary)
-      privateAccess(currentCaller, latest)
-      if ((ref.sourcePrivate || referenceIsPrivate(currentSource.summary)) && !referenceIsPrivate(latest)) throw unavailableReference()
-      if (!harnessHub.ownerOf(ref.source) || !harnessHub.ownerOf(target)) throw unavailableReference()
-      conversationRefs.forRead(target, args, prompt.text)
-      return redactKnownSecrets(conversationRefs.page(ref, shownDetail(currentCaller, currentSource).messages, offset))
+      const result = await conversationRefs.read(ref, input, async selection => {
+        check()
+        const currentSource = await harnessHub.conversationText(ref.source, selection, includeToolOutputs)
+        const { summary: latest, prompt } = await destination()
+        if (!prompt.includes(referenceMarker(ref.id))) throw unavailableReference()
+        const currentCaller = check()
+        privateAccess(currentCaller, currentSource.summary)
+        privateAccess(currentCaller, latest)
+        if ((ref.sourcePrivate || referenceIsPrivate(currentSource.summary)) && !referenceIsPrivate(latest)) throw unavailableReference()
+        if (!harnessHub.ownerOf(ref.source) || !harnessHub.ownerOf(target)) throw unavailableReference()
+        conversationRefs.assertGranted(ref)
+        return includeToolOutputs ? referenceOutputText(currentSource, currentCaller, latest) : currentSource.messages
+      })
+      check()
+      conversationRefs.assertGranted(ref)
+      return redactKnownSecrets(result)
     }
 
     async function readOwnChat(sessionId: string, runId: string, args: unknown, signal: AbortSignal): Promise<string> {
@@ -10606,7 +10641,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function sessionTask(sessionId: string): Promise<TaskSummary | undefined> {
-      return (await hub!.listTasks()).find(task => task.id === sessionId)
+      return hub!.listedTask(sessionId)
     }
 
     /** A saved project with one folder: the only kind a Latch worktree is made from. */
@@ -11940,7 +11975,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const found = await hub!.findApproval(approvalId)
       if (!found) throw settled(approvalId, caller)
       const level = hub!.levelOf(found.harnessId)
-      const session = (await hub!.listTasks()).find(task => task.id === found.approval.sessionId)
+      const session = await hub!.listedTask(found.approval.sessionId)
       if (input.decision === 'allow' || input.note !== undefined) privateAccess(caller, session)
       if (input.decision === 'allow') assertWritable(found.approval.sessionId)
       const approval = await decorate(found.approval, level, session)
@@ -12175,7 +12210,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       streams.delete(res)
     }
 
-    function send(res: ServerResponse, event: ChangeEvent | TaskStateEvent): void {
+    function send(res: ServerResponse, event: ChangeEvent | TaskStateEvent, batch?: TaskDeltaBatch): void {
       const stream = streams.get(res)
       if (!stream || !streamAllowed(stream)) {
         res.end()
@@ -12186,7 +12221,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // Private sessions only to `all`; file contents (the work projection) to `files` as well.
       const narrow = scope !== 'all'
       const workOnly = scope !== 'all'
-      if (event.type === 'task-state' && privateSession(event.detail.summary) && narrow) {
+      if (narrow && event.type === 'task-state' && (privateSession(event.detail.summary) || hub!.agentPrivate(event.sessionId))) {
         stream.delta?.clear()
         return
       }
@@ -12199,8 +12234,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         && (privateHints.has(event) || hub!.agentPrivate(event.sessionId))
       )
         return
-      // A refresh for a private 待办's change: a narrower device has nothing to read again.
-      if (narrow && event.type === 'refresh' && privateHints.has(event)) return
+      if (event.type === 'refresh') {
+        const body = nativeReplay.bodyRefreshSession(event)
+        if (body !== undefined) stream.delta?.clear()
+        if (narrow && (privateHints.has(event) || (body !== undefined && hub!.agentPrivate(body)))) return
+      }
       // A connection can join while an older batch awaits an external Bridge.
       // Equal revisions are valid for different events in the same batch.
       if (event.revision < stream.lastSentRevision) return
@@ -12229,7 +12267,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         event = projected
       }
       if (stream.delta && event.type === 'task-state' && (!stream.nativeOpening || nativeCursor !== undefined)) {
-        const projected = stream.delta.encode(event)
+        const projected = stream.delta.encode(event, batch)
         // The stamp belongs only to this reader; neither the shared WeakMap nor native replay may retain it.
         const frame = `id: ${nativeCursor ?? event.revision}\nevent: ${projected.type}\ndata: ${JSON.stringify(projected)}\n\n`
         write(res, stream, projected.type, frame, event.sessionId)
@@ -12382,34 +12420,40 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           summaries.set(sessionId, signature)
           const sentAt = hostTime()
           const source = { ...detail, sync: { instanceId, revision: globalRevision, hostTime: sentAt } }
-          const event = nativeReplay.publish({
+          const full: TaskStateEvent = {
             type: 'task-state',
             instanceId,
             revision: globalRevision,
             sessionId,
             detail: allTaskContent(source),
             hostTime: sentAt,
-          })
-          // Keep the restricted view with the retained canonical event. Neither wire includes Host-only provenance;
-          // the immutable copy also prevents later driver mutation from changing a replay's authorized content.
-          if (event.type === 'task-state') {
-            const restricted = workTaskContent(source)
-            workEvents.set(
-              event,
-              restricted === source ? event : { ...event, detail: JSON.parse(JSON.stringify(restricted)) as TaskDetail },
-            )
-            if ([...streams.values()].some(stream => devices.get(stream.deviceId)?.dataScope === 'files')) {
-              const files = filesTaskContent(source, insideSession(source.summary))
-              filesEvents.set(event, files === source ? event : { ...event, detail: JSON.parse(JSON.stringify(files)) as TaskDetail })
-            }
           }
+          const retained = nativeReplay.publish(full)
+          // Native replay has a frame limit. Online web readers can still receive the complete scoped state or its delta.
+          const event = retained.type === 'task-state' ? retained : full
+          const needsProjection = (scope: 'work' | 'files') =>
+            [...streams.values()].some(
+              stream =>
+                (retained.type === 'task-state' || (!stream.nativeOpening && stream.sessionId === sessionId))
+                && devices.get(stream.deviceId)?.dataScope === scope,
+            )
+          const project = (detail: TaskDetail): TaskStateEvent =>
+            detail === source
+              ? event
+              : { ...event, detail: retained.type === 'task-state' ? (JSON.parse(JSON.stringify(detail)) as TaskDetail) : detail }
+          if (retained.type === 'task-state' || needsProjection('work')) workEvents.set(event, project(workTaskContent(source)))
+          if (needsProjection('files')) filesEvents.set(event, project(filesTaskContent(source, insideSession(source.summary))))
           const invalidated = summaryChanged
             ? nativeReplay.publish({ type: 'tasks-invalidated', instanceId, revision: globalRevision, sessionId })
             : undefined
           // Recorded with the event, so a replay after the session is gone still hides it.
-          if (invalidated && (privateSession(detail.summary) || hub!.agentPrivate(sessionId))) privateHints.add(invalidated)
+          if (privateSession(detail.summary) || hub!.agentPrivate(sessionId)) {
+            if (invalidated) privateHints.add(invalidated)
+            if (retained.type === 'refresh') privateHints.add(retained)
+          }
+          const batch: TaskDeltaBatch = new Map()
           for (const [res, stream] of streams) {
-            if (stream.sessionId === sessionId) send(res, event)
+            if (stream.sessionId === sessionId) send(res, stream.nativeOpening ? retained : event, batch)
             else if (invalidated) send(res, invalidated)
           }
         }
@@ -15024,7 +15068,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             .map(ref =>
               (ref.sourcePrivate || hub!.agentPrivate(ref.source)) && !fullData(caller)
                 ? { reference: ref.reference }
-                : { reference: ref.reference, source: ref.source },
+                : { reference: ref.reference, source: ref.source, ...(ref.includeToolOutputs ? { includeToolOutputs: true } : {}) },
             )
           json(res, { references })
         } else {
@@ -15039,14 +15083,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (method === 'POST' && action === 'conversation-references') {
         requireScope(caller, 'run')
         const input = z
-          .strictObject({ source: z.string().min(1).max(256), requestId: z.string().uuid() })
+          .strictObject({
+            source: z.string().min(1).max(256),
+            requestId: z.string().uuid(),
+            history: z.literal('all-settled').optional(),
+            includeToolOutputs: z.boolean().optional(),
+          })
+          .refine(value => !value.includeToolOutputs || value.history === 'all-settled')
           .parse(await jsonBody(req, TASK_BODY_LIMIT))
         authorizeConversationReference(caller, input.source, id)
         await routeContext.assertSessionInput(caller, id)
         const destination = await harnessHub.summary(id)
         privateAccess(caller, destination)
         if (!supportsConversationReference(destination)) throw unavailableReference()
-        const source = await harnessHub.detail(input.source)
+        const source = await harnessHub.conversationText(input.source, input.history ? 'all' : 'recent', input.includeToolOutputs)
         const check = () => {
           authorizeConversationReference(caller, input.source, id)
           privateAccess(caller, source.summary)
@@ -15055,20 +15105,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         check()
         const privateOrigin = referenceIsPrivate(source.summary)
         if (privateOrigin && !referenceIsPrivate(destination)) throw unavailableReference()
-        const visible = shownDetail(caller, source)
         await audited({
           action: 'task.conversation-reference.created',
           actor: actorOf(caller),
-          detail: { source: input.source, target: id },
+          detail: {
+            source: input.source,
+            target: id,
+            ...(input.history ? { history: input.history } : {}),
+            ...(input.includeToolOutputs ? { includeToolOutputs: true } : {}),
+          },
         })
         const reference = await conversationRefs.add(
           queueActor(caller),
           id,
           input.source,
           input.requestId,
-          visible.messages,
+          input.includeToolOutputs ? referenceOutputText(source, caller, destination) : source.messages,
           check,
           privateOrigin,
+          input.history,
+          input.includeToolOutputs,
         )
         check()
         json(res, { reference })
@@ -15077,11 +15133,36 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (method === 'GET' && !action) {
         requireScope(caller, 'view')
         const detailRevision = revision
-        const detail = await decoratedDetail(id)
+        const query = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
+        const reader = req.headers['x-latch-body'] === 'reader-v1' || query.get('format') === 'reader-v1'
+        const row = reader ? transcriptRow(query) : undefined
+        const record = row === undefined ? undefined : await harnessHub.transcriptMessage(id, row)
+        // A message page only needs the record and its session's scope. The empty session opens on its current state.
+        const detail: TaskDetail =
+          record && record.count > 0
+            ? { summary: record.summary, messages: record.message ? [record.message] : [], approvals: [], liveText: '', cursor: 0 }
+            : await decoratedDetail(id)
         recheck(caller, 'view')
         privateAccess(caller, detail.summary)
-        const shown = shownDetail(caller, detail)
-        traffic.response('detail', json(res, { ...shown, sync: { instanceId, revision: detailRevision } }), id)
+        checkPrivateSession(caller, id)
+        if (reader) {
+          const selected =
+            record && record.count > 0 ? { count: record.count, index: row === 'latest' ? record.count - 1 : row! } : undefined
+          const body = transcriptResponse(
+            detail,
+            source => shownDetail(caller, source),
+            instanceId,
+            detailRevision,
+            query,
+            req.headers['if-match'],
+            selected,
+          )
+          recheck(caller, 'view')
+          traffic.response('detail', jsonText(res, body), id)
+        } else {
+          const shown = shownDetail(caller, detail)
+          traffic.response('detail', json(res, { ...shown, sync: { instanceId, revision: detailRevision } }), id)
+        }
         return true
       }
       if (method === 'PATCH' && !action) {
@@ -15200,7 +15281,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // where that cannot be done, and on record before anything is deleted.
         const original = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('original') === '1'
         if (original) {
-          const { summary } = await harnessHub.detail(id)
+          const summary = await harnessHub.detailSummary(id)
           if (!summary?.imported || summary.imported.mode !== 'native' || !(await harnessHub.deletesOriginal(id)))
             throw new AppError(409, 'delete-original-unsupported', '这个会话没有可以一并删除的原会话。')
           try {
@@ -15320,7 +15401,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireScope(caller, 'view')
         limits.classC.take(caller.device.id)
         computerStopSchema.parse(await optionalJsonBody(req))
-        privateAccess(caller, (await hub!.detail(id)).summary)
+        privateAccess(caller, await hub!.detailSummary(id))
         const serverId = [...(computerLive.get(id)?.values() ?? [])][0]
         if (!serverId) throw new AppError(409, 'computer-not-in-use', '这个会话没有在使用「操控这台 Mac」。')
         await audited({ action: 'mcp.server.stopped', actor: actorOf(caller), target: id, detail: { serverId, sessionId: id } }, res)
@@ -17581,7 +17662,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const lease = registry.acquireUiPanel(panelId)
         try {
           res.once('close', abort)
-          const { summary } = await hub!.detail(sessionId)
+          const summary = await hub!.detailSummary(sessionId)
           recheck(caller, 'view')
           privateAccess(caller, summary)
           if (
@@ -17629,7 +17710,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (body.account === undefined && !body.reseed) return reading
             if (reading.kind !== 'read') return reading
             // An account move is the model with the account it runs as.
-            const summary = (await hub!.detail(id)).summary
+            const summary = await hub!.detailSummary(id)
             const running = summary.account ?? summary.harnessId
             // A new native session reads the same as the old one: only the agent's own record could tell them apart.
             if (body.reseed) return { kind: 'unread' as const }

@@ -3,9 +3,9 @@
 | 路径 | 用途 |
 | --- | --- |
 | `src/{server,task-delta,task-content}.ts`、`routes/` | HTTP/SSE、认证、投影、限速 |
-| `src/native*.ts`、`relay/` | 连接、发现、地址目录与设备撤销通知（见 RELAY.md） |
-| `src/auth.ts`、`presence*.ts`、`agent-probes.ts`、`audit.ts`、`policy.ts`、`egress.ts`、`model-*.ts`、`model-gateway/`、`risk.ts`、`paths.ts` | 登记、设备与本机确认；审计；`policy.json`；出站与模型网关；风险分级；路径 |
-| `src/{host-state,crypto,identity,hub,session-meta,prompt-queues,questions,config,providers}.ts`、`src/agent-*.ts` | 状态与回执 |
+| `src/native*.ts`、`relay/` | 连接、发现、地址目录与撤销通知（RELAY.md） |
+| `src/auth.ts`、`presence*.ts`、`agent-probes.ts`、`audit.ts`、`policy.ts`、`egress.ts`、`model-*.ts`、`model-gateway/`、`risk.ts`、`paths.ts` | 登记、确认、审计、策略、网关、风险、路径 |
+| `src/{host-state,crypto,identity,hub,session-meta,prompt-queues,questions,config,providers}.ts`、`src/agent-*.ts` | 状态、锁、加密与回执 |
 | `src/plugins/<种类>/<id>/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
 | `scripts/` | 启停、CLI、桌面启动与构建 |
 | `test/` | 夹具：`test/helpers/host.ts` |
@@ -18,10 +18,11 @@
 - 出站经注入的 `fetch`，限预置、已确认或固定地址（插件 SSH 除外）。密钥绑源及路径，更新前与锁内复核；公网搜索、读页与重定向拒含凭据。撤权、换机均丢弃在途结果。
 - Standard 由 `classifyStandardCall` 分级；`requiresApproval` 不能降级，未列工具（含插件工具）、异常或未知值均按 R2（`test/risk.test.ts`）。
 - 插件目录只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与种类目录下的共用文件，不导入 Host 或其他插件目录；只有 `standard` 用 `@latch-code/core`（`.oxlintrc.json`）。
-- 数据面板调用与返回前核对会话当前读取权限（`test/ui-panels.test.ts`）。
+- 引用绑 ID 与内容，工具输出须勾选；旧端限 128，逐批核权。
+- 数据面板调用与返回前复核读权。
 - `latchCodeRoot()` 固定；启动目录自动避开它，显式可选，写入仍 R2。
-- 项目内变更与启动串行，跨项目、撤权可并行。会话冻结目录；项目摘要复核当前成员与文件权限。
-- 确认只经 `PresenceService`，无设备签名批准；确认组件按[固定身份](../../docs/ARCHITECTURE.md#应用包与命令行)核验后才运行。
+- 变更与启动按项目串行，撤权可并行。会话冻结目录，摘要复核成员与文件权限。
+- 确认只经 `PresenceService`，无设备签名批准；组件先核验[固定身份](../../docs/ARCHITECTURE.md#应用包与命令行)。
 - 终端、工作电脑限 `host.sock`、`run`、`all`；终端复核目录身份，环境用 `terminalEnvironment`。
 - 我的 Agent：@ 投固定聊天，搜索核设备与本人已结算回合；查项目核本人本轮、view/run/all，只给普通 Code 摘要。家验身份可重建，`latch-home` 删。Standard 默认 startConfig，写档/输入核 scope；定时核等级，迁移仅等价授权。组队绑人、轮、项目。
 - 改绑核设备、请求 ID 和体哈希；互询核权限和原轮，忙闲仅供参考。
@@ -34,4 +35,6 @@
 - 文件树/搜索限 `files`、`all`；macOS 仅用 `latch-files` 描述符。快照跳过构建缓存。索引无权限，逐页复核，预览绑 Harness/根身份/版本，晚回复核设备与正文窗口。
 - 创作绑 Host 目录。查源、暂存限本机 `admin`、`all`，Git 暂存绑提交。市场随插件启停。
 - [外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
-- 插件连接只随原生入口启用。
+- 插件连接仅随原生入口启用。
+
+正文投影、重放与分页见 STREAMING。

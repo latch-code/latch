@@ -1,9 +1,14 @@
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FileTrackingInput, FileTrackingResult } from '@latch-code/sdk'
 import { createFileTrackingService } from '../src/files/output-tracker.ts'
+import { bornDuringRun, outputEntry, scanOutputs } from '../src/files/output-scan.ts'
+import { ProtectedPaths } from '../src/files/resolve.ts'
+import { GitReader } from '../src/changes/git.ts'
 import { cleanupOutputs, listSessionOutputs, previewOutputsCleanup } from '../src/changes/outputs.ts'
 import { sessionReferences } from '../src/files/references.ts'
 import { FileReferenceStore } from '../src/files/reference-store.ts'
@@ -28,7 +33,137 @@ async function fixture(options: Partial<Parameters<typeof createFileTrackingServ
   }
   return { root, base, privateDir, service, input, changes }
 }
+async function watchOutputs(options: { hashBytes?: number } = {}) {
+  let changed!: (path: string | null) => void
+  const f = await fixture({
+    ...options,
+    platform: 'darwin',
+    watch: (_root, notify) => {
+      changed = notify
+      return () => {}
+    },
+  })
+  // The run must predate the new files even on a file system with coarse birth timestamps.
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 1000)
+  const handle = await f.service.start(f.input).finally(() => clock.mockRestore())
+  return { ...f, handle, changed }
+}
 describe('bounded per-run workspace changes', () => {
+  it('requires a file birth distinguishable from a filesystem returning only its last change time', () => {
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      expect(bornDuringRun({ birthtimeNs: 22n, ctimeNs: 23n }, 10n, 22n, platform)).toBe(false)
+      expect(bornDuringRun({ birthtimeNs: 0n, ctimeNs: 21n }, 10n, 22n, platform)).toBe(false)
+      expect(bornDuringRun({ birthtimeNs: 21n, ctimeNs: 21n }, 10n, 22n, platform)).toBe(platform !== 'linux')
+      expect(bornDuringRun({ birthtimeNs: 9n, ctimeNs: 21n }, 10n, 22n, platform)).toBe(false)
+      expect(bornDuringRun({ birthtimeNs: 11n, ctimeNs: 21n }, 10n, 22n, platform)).toBe(true)
+    }
+  })
+  it('admits a root once per scan and checks ancestors of directly notified subdirectories', async () => {
+    const f = await fixture()
+    await mkdir(join(f.privateDir, 'nested'))
+    await writeFile(join(f.privateDir, 'nested', 'note.txt'), 'private')
+    const folders = ['docs', 'assets', 'private/nested']
+    for (const folder of folders.slice(0, 2)) {
+      await mkdir(join(f.root, folder))
+      await writeFile(join(f.root, folder, 'note.txt'), 'public')
+    }
+    const root = { id: 'main', path: f.root }
+    const guard = new ProtectedPaths([f.privateDir])
+    const rootChecks = vi.spyOn(guard, 'contains')
+    const scans = await scanOutputs(
+      folders.map(path => ({ root, path })),
+      guard,
+      [f.privateDir],
+      {
+        entries: 100,
+        deadline: Date.now() + 2000,
+        stopped: () => false,
+      },
+    )
+    expect(rootChecks.mock.calls).toEqual([[f.root]])
+    for (const folder of folders) {
+      const { tree } = scans.get(`main\n${folder}`)!
+      expect(outputEntry(tree, 'note.txt').entry !== undefined).toBe(folder !== 'private/nested')
+    }
+  })
+  it('shares a byte budget across output digests and still records files it could not hash', async () => {
+    const { root, handle, changed } = await watchOutputs({ hashBytes: 8 })
+    for (const [path, content] of [
+      ['large.html', '0123456789'],
+      ['one.html', 'first'],
+      ['two.html', 'two'],
+      ['over.html', 'over'],
+    ] as const) {
+      await writeFile(join(root, path), content)
+      changed(path)
+    }
+    const { files, truncated } = await handle.finish()
+    expect(files.map(file => file.path)).toEqual(['large.html', 'one.html', 'over.html', 'two.html'])
+    expect(files.filter(file => file.sha256).map(file => file.path)).toEqual(['one.html', 'two.html'])
+    expect(truncated).toBeUndefined()
+  })
+  it('keeps the observed row but withholds its digest if the file changes before hashing', async () => {
+    const { root, changes, handle, changed } = await watchOutputs()
+    const path = join(root, 'report.html')
+    await writeFile(path, '<p>old</p>')
+    changed('report.html')
+    await vi.waitFor(() => expect(changes.at(-1)?.files).toMatchObject([{ path: 'report.html', size: 10 }]))
+    // The watcher has already delivered its final notification.
+    await writeFile(path, '<p>edited outside observation</p>')
+    const { files } = await handle.finish()
+    expect(files).toMatchObject([{ path: 'report.html', size: 10, creationVerified: true }])
+    expect(files[0]?.sha256).toBeUndefined()
+  })
+  it('hashes the latest observed version even when a same-size edit leaves its live row unchanged', async () => {
+    const { root, changes, handle, changed } = await watchOutputs()
+    const path = join(root, 'report.html')
+    await writeFile(path, 'xyz')
+    changed('report.html')
+    await vi.waitFor(() => expect(changes.at(-1)?.files).toMatchObject([{ path: 'report.html', size: 3 }]))
+    await writeFile(path, 'abc')
+    changed('report.html')
+    const { files } = await handle.finish()
+    expect(files).toMatchObject([
+      { path: 'report.html', size: 3, sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' },
+    ])
+  })
+  it('checks repository ignore rules and index membership once at settlement', async () => {
+    let changed!: (path: string) => void
+    const f = await fixture({
+      platform: 'darwin',
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+        cwd: f.root,
+        env: { PATH: process.env.PATH, HOME: f.base, GIT_CONFIG_NOSYSTEM: '1' },
+        stdio: 'pipe',
+      })
+    git('init', '-q')
+    await writeFile(join(f.root, 'tracked.log'), 'old')
+    git('add', 'tracked.log')
+    await writeFile(join(f.root, '.gitignore'), '*.log\n!kept.log\n')
+    await writeFile(join(f.root, '.git', 'info', 'exclude'), 'private.txt\n')
+    const batches = vi.spyOn(GitReader.prototype, 'ignoredPaths')
+    try {
+      const handle = await f.service.start(f.input)
+      for (const path of ['tracked.log', 'out.log', 'kept.log', 'private.txt', 'staged.log']) {
+        await writeFile(join(f.root, path), 'new value')
+        changed(path)
+      }
+      await vi.waitFor(() => expect(f.changes.at(-1)?.files).toHaveLength(5))
+      expect(batches).not.toHaveBeenCalled()
+      git('add', '-f', 'staged.log')
+      const result = await handle.finish()
+      expect(result.files.filter(file => file.gitIgnored).map(file => file.path)).toEqual(['out.log'])
+      expect(batches).toHaveBeenCalledTimes(1)
+    } finally {
+      batches.mockRestore()
+    }
+  })
   it('tracks a managed home only for its verified session and stops after verification changes', async () => {
     const f = await fixture()
     const credentialRoot = join(f.base, '.latch')
@@ -80,6 +215,17 @@ describe('bounded per-run workspace changes', () => {
     })
     expect(await handle.finish()).toEqual(await result)
   })
+  it.each([false, true])('keeps a moved project out of the changes even if its old path is reused (%s)', async replace => {
+    const f = await fixture()
+    await writeFile(join(f.root, 'original.txt'), 'original')
+    const handle = await f.service.start(f.input)
+    await rename(f.root, join(f.base, 'moved'))
+    if (replace) {
+      await mkdir(f.root)
+      await writeFile(join(f.root, 'other-project.txt'), 'another project')
+    }
+    expect(await handle.finish()).toMatchObject({ files: [], unavailable: true, reason: 'unreadable' })
+  })
   it('excludes protected directories, symlinks, secret names/content and build output', async () => {
     const f = await fixture()
     const outside = join(f.base, 'outside.txt')
@@ -104,6 +250,167 @@ describe('bounded per-run workspace changes', () => {
     const result = await handle.finish()
     expect(result.truncated).toBe(true)
     expect(result.files.length).toBeLessThanOrEqual(1)
+  })
+  it('settles late, overlapping directory notifications without scanning an unrelated unfinished folder', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      entryLimit: 8,
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    const unrelated = join(f.root, 'unrelated')
+    await mkdir(unrelated)
+    await Promise.all(Array.from({ length: 16 }, (_, index) => writeFile(join(unrelated, String(index)), 'old')))
+    const handle = await f.service.start(f.input)
+    await mkdir(join(f.root, 'reports', 'images'), { recursive: true })
+    await writeFile(join(f.root, 'reports', 'report.txt'), 'report')
+    await writeFile(join(f.root, 'reports', 'images', 'figure.txt'), 'figure')
+    await writeFile(join(f.root, 'reports', '.env'), 'fixture')
+    await symlink(f.privateDir, join(f.root, 'reports', 'link'))
+    changed('reports/images')
+    changed('reports')
+    const result = await handle.finish()
+    expect(result.files.map(file => file.path)).toEqual(['reports/images/figure.txt', 'reports/report.txt'])
+    expect(result.truncated).toBeUndefined()
+  })
+  it('preserves the scan limit when the affected directory itself was only partly listed', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      entryLimit: 4,
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    const busy = join(f.root, 'busy')
+    await mkdir(busy)
+    await Promise.all(Array.from({ length: 8 }, (_, index) => writeFile(join(busy, String(index)), 'old')))
+    const handle = await f.service.start(f.input)
+    await rm(busy, { recursive: true })
+    changed('busy')
+    expect(await handle.finish()).toMatchObject({ truncated: true, reason: 'entry-limit' })
+  })
+  it('keeps known outputs when the startup scan never finished listing their parent', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      entryLimit: 2,
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    await Promise.all(['a.txt', 'b.txt', 'c.txt'].map(name => writeFile(join(f.root, name), 'old')))
+    const handle = await f.service.start(f.input)
+    await mkdir(join(f.root, 'reports'))
+    await writeFile(join(f.root, 'reports', 'result.txt'), 'new')
+    changed('reports')
+    changed('reports/result.txt')
+    expect(await handle.finish()).toMatchObject({ files: [{ path: 'reports/result.txt' }], truncated: true, reason: 'entry-limit' })
+  })
+  it('keeps an atomic save at a path outside the startup listing out of both cleanup modes', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      entryLimit: 1,
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    await mkdir(join(f.root, 'docs'))
+    const path = 'docs/notes.pdf'
+    await writeFile(join(f.root, path), 'preexisting document')
+    const handle = await f.service.start(f.input)
+    await writeFile(join(f.root, 'saving.tmp'), 'saved document')
+    await rename(join(f.root, 'saving.tmp'), join(f.root, path))
+    changed(path)
+    const result = await handle.finish()
+    expect(result.files).toMatchObject([{ path, change: 'modified' }])
+    expect(result.files[0]!.creationVerified).toBeUndefined()
+    expect(result.files[0]!.fresh).toBeUndefined()
+    const input = {
+      sessionId: 'task',
+      folders: f.input.folders,
+      messages: [{ id: 'm', role: 'assistant' as const, text: '', outputs: result.files }],
+      protectedPaths: [f.privateDir],
+    }
+    expect((await previewOutputsCleanup({ ...input, wanted: [{ root: 'main', path }] })).remove).toBe(0)
+    expect((await previewOutputsCleanup({ ...input, wanted: 'temporary' })).remove).toBe(0)
+  })
+  it('removes a live output when its newly created parent vanishes before settlement', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    const handle = await f.service.start(f.input)
+    await mkdir(join(f.root, 'scratch'))
+    await writeFile(join(f.root, 'scratch', 'report.txt'), 'temporary report')
+    changed('scratch/report.txt')
+    await vi.waitFor(() => expect(f.changes.at(-1)?.files).toMatchObject([{ path: 'scratch/report.txt' }]))
+    await rm(join(f.root, 'scratch'), { recursive: true })
+    changed('scratch')
+    expect(await handle.finish()).toEqual({ files: [] })
+  })
+  it('shares the scan budget across disjoint directory notifications', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      entryLimit: 3,
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    const handle = await f.service.start(f.input)
+    for (const directory of ['one', 'two']) {
+      await mkdir(join(f.root, directory))
+      for (const name of ['a.txt', 'b.txt']) await writeFile(join(f.root, directory, name), 'new')
+      changed(directory)
+    }
+    const result = await handle.finish()
+    expect(result.reason).toBe('entry-limit')
+    expect(result.files).toHaveLength(3)
+  })
+  it('reconciles both sides of a directory rename from directory-only notifications', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    await mkdir(join(f.root, 'before'))
+    await writeFile(join(f.root, 'before', 'report.pdf'), 'report')
+    const handle = await f.service.start(f.input)
+    await rename(join(f.root, 'before'), join(f.root, 'after'))
+    changed('before')
+    changed('after')
+    const result = await handle.finish()
+    expect(result.files).toMatchObject([
+      { path: 'after/report.pdf', change: 'modified' },
+      { path: 'before/report.pdf', change: 'deleted' },
+    ])
+    expect(result.files[0]!.fresh).toBeUndefined()
+    expect(result.files[0]!.creationVerified).toBeUndefined()
+    expect(result.truncated).toBeUndefined()
+    const preview = await previewOutputsCleanup({
+      sessionId: 'task',
+      folders: f.input.folders,
+      messages: [{ id: 'm', role: 'assistant', text: '', outputs: result.files }],
+      wanted: [{ root: 'main', path: 'after/report.pdf' }],
+      protectedPaths: [f.privateDir],
+    })
+    expect(preview.remove).toBe(0)
   })
   // The watcher is the platform's own, as in the first test.
   it.runIf(process.platform === 'darwin')(
@@ -161,6 +468,69 @@ describe('bounded per-run workspace changes', () => {
     expect(stop).toHaveBeenCalledTimes(1)
     expect(f.changes.some(value => value.files.length === 1)).toBe(true)
   })
+  it('publishes a batch while new notifications keep arriving', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    const handle = await f.service.start(f.input)
+    await writeFile(join(f.root, 'busy.txt'), 'current')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      changed('busy.txt')
+      await vi.advanceTimersByTimeAsync(100)
+      changed('busy.txt')
+      await vi.advanceTimersByTimeAsync(80)
+    } finally {
+      vi.useRealTimers()
+    }
+    await vi.waitFor(() => expect(f.changes.at(-1)?.files).toMatchObject([{ path: 'busy.txt' }]))
+    expect((await handle.finish()).truncated).toBeUndefined()
+  })
+  it('only publishes changed file records or changed completeness', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    const handle = await f.service.start(f.input)
+    const file = join(f.root, 'report.txt')
+    await writeFile(file, 'one')
+    changed('report.txt')
+    await vi.waitFor(() => expect(f.changes).toHaveLength(1))
+    changed(null)
+    await vi.waitFor(() => expect(f.changes.at(-1)?.reason).toBe('watch-gap'))
+    changed('report.txt')
+    changed(null)
+    await handle.finish()
+    expect(f.changes).toHaveLength(2)
+    expect(f.changes[0]?.files).toEqual(f.changes[1]?.files)
+  })
+  it('publishes loss of root access even when the same reason and empty file list were already visible', async () => {
+    let changed!: (path: string | null) => void
+    const f = await fixture({
+      platform: 'darwin',
+      watch: (_root, notify) => {
+        changed = notify
+        return () => {}
+      },
+    })
+    const handle = await f.service.start(f.input)
+    changed(null)
+    await vi.waitFor(() => expect(f.changes).toEqual([{ files: [], truncated: true, reason: 'watch-gap' }]))
+    await rename(f.root, join(f.base, 'moved'))
+    changed('pending.txt')
+    await vi.waitFor(() => expect(f.changes.at(-1)).toEqual({ files: [], truncated: true, reason: 'watch-gap', unavailable: true }))
+    expect(await handle.finish()).toEqual(f.changes.at(-1))
+    expect(f.changes).toHaveLength(2)
+  })
   it('reports unreadability instead of inventing deletion when a previously observed parent becomes inaccessible', async () => {
     let changed!: (path: string | null) => void
     const f = await fixture({
@@ -180,6 +550,7 @@ describe('bounded per-run workspace changes', () => {
       const result = await handle.finish()
       expect(result.files).toEqual([])
       expect(result.unavailable).toBe(true)
+      expect(result.reason).toBe('unreadable')
     } finally {
       await chmod(directory, 0o700)
     }
@@ -198,7 +569,7 @@ describe('bounded per-run workspace changes', () => {
     })
     const handle = await f.service.start(f.input)
     await writeFile(join(f.root, 'found.txt'), 'text')
-    expect(await handle.finish()).toMatchObject({ files: [{ path: 'found.txt' }], truncated: true })
+    expect(await handle.finish()).toMatchObject({ files: [{ path: 'found.txt' }], truncated: true, reason: 'watch-gap' })
   })
   it('shutdown ends pending grace promptly, closes resources, and refuses new trackers', async () => {
     const stop = vi.fn()
@@ -206,7 +577,7 @@ describe('bounded per-run workspace changes', () => {
     const handle = await f.service.start(f.input)
     const pending = handle.finish()
     await f.service.close()
-    expect(await pending).toMatchObject({ truncated: true })
+    expect(await pending).toMatchObject({ truncated: true, reason: 'interrupted' })
     expect(stop).toHaveBeenCalledTimes(1)
     expect(await (await f.service.start(f.input)).finish()).toMatchObject({ unavailable: true })
   })
@@ -238,13 +609,17 @@ describe('bounded per-run workspace changes', () => {
     await writeFile(join(f.root, 'docs', 'created.html'), '<h1>New</h1>')
     const settled = await handle.finish()
 
+    expect(settled.files.find(file => file.path === 'docs/created.html')).toMatchObject({
+      fresh: true,
+      creationVerified: true,
+      sha256: expect.any(String),
+    })
     const messages = [{ id: 'm1', role: 'assistant' as const, text: 'done', outputs: settled.files }]
     const listed = await listSessionOutputs({
       sessionId: 'task',
       folders: f.input.folders,
       messages,
       protectedPaths: [f.privateDir],
-      fallbackHashes: new Map(),
     })
     expect(listed.files.map(file => ({ path: file.path, removable: file.removable }))).toEqual([
       { path: 'docs/created.html', removable: true },
@@ -260,7 +635,6 @@ describe('bounded per-run workspace changes', () => {
       messages,
       wanted,
       protectedPaths: [f.privateDir],
-      fallbackHashes: new Map(),
     })
     expect(preview.remove).toBe(1)
     expect(preview.removes).toEqual([{ root: 'main', path: 'docs/created.html' }])
@@ -274,12 +648,77 @@ describe('bounded per-run workspace changes', () => {
       wanted,
       confirm: preview.planHash,
       protectedPaths: [f.privateDir],
-      fallbackHashes: new Map(),
       beforeWrite: async plan => {
         audited.push(plan)
       },
     })
     expect(cleaned).toMatchObject({ removed: 1, skipped: 1 })
     expect(audited).toHaveLength(1)
+  })
+  it('preserves an in-place edit made after the final cleanup hash was read', async () => {
+    const f = await watchOutputs()
+    const path = 'report.html'
+    const target = join(f.root, path)
+    await writeFile(target, 'generated')
+    f.changed(path)
+    const { files } = await f.handle.finish()
+    const input = {
+      sessionId: 'task',
+      folders: f.input.folders,
+      protectedPaths: [f.privateDir],
+      wanted: [{ root: 'main', path }],
+      messages: [{ id: 'm', role: 'assistant' as const, text: '', outputs: files }],
+    }
+    const preview = await previewOutputsCleanup(input)
+    expect(preview.remove).toBe(1)
+    await expect(
+      cleanupOutputs({
+        ...input,
+        confirm: preview.planHash,
+        beforeWrite: async () => {},
+        // The first check authorizes the step; the second is immediately after the hash read.
+        recheck: vi.fn(() => writeFileSync(target, 'edited before unlink')).mockImplementationOnce(() => {}),
+      }),
+    ).rejects.toMatchObject({ code: 'change-path-refused' })
+    expect(await readFile(target, 'utf8')).toBe('edited before unlink')
+  })
+  it.each(['disappeared', 'access withdrawn'] as const)('keeps the parent when the confirmed file %s', async outcome => {
+    const f = await watchOutputs()
+    const folder = join(f.root, 'reports')
+    const path = 'reports/one.html'
+    const target = join(f.root, path)
+    await mkdir(folder)
+    await writeFile(target, 'generated')
+    f.changed(path)
+    const { files } = await f.handle.finish()
+    const input = {
+      sessionId: 'task',
+      folders: f.input.folders,
+      protectedPaths: [f.privateDir],
+      wanted: [{ root: 'main', path }],
+      messages: [{ id: 'm', role: 'assistant' as const, text: '', outputs: files }],
+    }
+    const preview = await previewOutputsCleanup(input)
+    expect(preview.remove).toBe(1)
+    let allowed = true
+    let removed = 0
+    const result = cleanupOutputs({
+      ...input,
+      confirm: preview.planHash,
+      beforeWrite: async () => {
+        if (outcome === 'disappeared') await rm(target)
+      },
+      onRemoved: count => {
+        removed = count
+        allowed = false
+      },
+      recheck: () => {
+        if (!allowed) throw new Error('access withdrawn')
+      },
+    })
+    if (outcome === 'disappeared') expect(await result).toMatchObject({ removed: 0, bytes: 0 })
+    else await expect(result).rejects.toThrow('access withdrawn')
+    expect(removed).toBe(outcome === 'disappeared' ? 0 : 1)
+    expect(await realpath(folder)).toBe(folder)
   })
 })

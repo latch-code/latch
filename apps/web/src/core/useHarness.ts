@@ -539,6 +539,7 @@ export function useHarness(startAtHome = false) {
     // Selection already requested a full read. The opening refresh carries the Host revision and will request another
     // if anything changed while the subscription was rotating. Every later reconnect re-establishes state from scratch.
     let openingRead = selectionSync.current && guard.current.current(selectionSync.current.ticket) ? selectionSync.current.done : undefined
+    let wakeRead: Promise<boolean> | undefined
     selectionSync.current = null
     const syncConnection = (done = synchronize('all', true)) => {
       const attempt = ++openGeneration
@@ -561,6 +562,7 @@ export function useHarness(startAtHome = false) {
         return
       }
       openGeneration++
+      wakeRead = undefined
       publishNotice(notice)
       setConnection(navigator.onLine ? 'reconnecting' : 'offline')
       stream.deferReconnect(notice.retryAfter * 1000)
@@ -592,7 +594,7 @@ export function useHarness(startAtHome = false) {
         onOpen: () => {
           shadow?.reset()
           repairing = false
-          const selection = openingRead
+          const selection = wakeRead ?? openingRead
           openingRead = undefined
           syncConnection(selection?.then(ok => (ok || disposed || !guard.current.current(ticket) ? ok : synchronize('all', true))))
         },
@@ -627,6 +629,7 @@ export function useHarness(startAtHome = false) {
           if (disposed) return
           openingRead = undefined
           shadow?.reset()
+          wakeRead = undefined
           openGeneration++
           setConnection(navigator.onLine ? 'reconnecting' : 'offline')
           // After an announced stop the Host is known to be away; the next attempt comes when it said to try again. Only a
@@ -653,21 +656,30 @@ export function useHarness(startAtHome = false) {
     // Offline emulation and some networks keep an open response streaming; the authority is fetched again on reconnect.
     const offline = () => {
       openingRead = undefined
+      wakeRead = undefined
       openGeneration++
       setConnection('offline')
       request.current?.abort()
       stream.suspend()
     }
+    const reconnect = () => {
+      const done = wakeRead ?? synchronize('all', true)
+      if (!stream.open) {
+        // Visibility, online, and opening during the same authority check can share it. Recheck a later opening.
+        wakeRead = done
+        void done.then(() => {
+          if (wakeRead === done) wakeRead = undefined
+        })
+      }
+      stream.reconnect()
+      syncConnection(done)
+    }
     const online = () => {
       setConnection('reconnecting')
-      stream.reconnect()
-      syncConnection()
+      reconnect()
     }
     const visible = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        stream.reconnect()
-        syncConnection()
-      }
+      if (document.visibilityState === 'visible' && navigator.onLine) reconnect()
     }
     const metadataTimer = setInterval(() => {
       if (!document.hidden && navigator.onLine) void synchronize('poll')

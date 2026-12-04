@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileAudio, FileImage, FileVideo, Presentation, Sheet } from 'lucide-react'
-import type { FileChange } from '@latch-code/protocol'
+import type { FileChange, FileObservationReason } from '@latch-code/protocol'
 import {
   Button,
   ChevronDownGlyph,
@@ -27,7 +27,7 @@ const COPY = defineCopy(
   {
     previewImage: (value1: string) => `预览产物图片：${value1}`,
     incomplete: '记录不完整',
-    partial: '只记录了部分变化；目录过大、观察中断或部分路径无法读取。',
+    partial: '只记录了部分文件变化，可在项目目录中核对。',
     unavailable: '本轮未能完整观察文件变化，请在项目目录中核对结果。',
     outputs: '这一轮生成的文件',
     generated: '生成了 ',
@@ -44,7 +44,7 @@ const COPY = defineCopy(
   {
     previewImage: (value1: string) => `Preview output image ${value1}`,
     incomplete: 'Incomplete record',
-    partial: 'Only some changes were recorded. The folder may be too large, watching may have stopped or some paths could not be read.',
+    partial: 'Only some file changes were recorded. Check the project folder for results.',
     unavailable: 'File changes could not be fully tracked this turn. Check the project folder for results.',
     outputs: 'Files created this turn',
     generated: 'Created ',
@@ -58,6 +58,27 @@ const COPY = defineCopy(
     bytes: (value1: string) => `${value1} bytes`,
     openFile: (value1: string) => `Open ${value1}`,
     open: 'Open',
+  },
+)
+
+const INCOMPLETE_REASONS = defineCopy<Record<FileObservationReason, string>>(
+  {
+    'scan-time': '扫描达到时间上限，部分文件变化可能漏记。',
+    'entry-limit': '扫描达到目录条目上限，部分文件变化可能漏记。',
+    'depth-limit': '部分子目录超过扫描层数上限，其中的变化可能漏记。',
+    'path-limit': '本轮变化涉及的路径超过记录上限。',
+    unreadable: '有文件或目录无法读取，其中的变化可能漏记。',
+    'watch-gap': '文件监听缺少完整的变化通知，部分变化可能漏记。',
+    interrupted: '文件观察提前结束，只保留了已经记录的变化。',
+  },
+  {
+    'scan-time': 'The scan reached its time limit. Some file changes may be missing.',
+    'entry-limit': 'The scan reached its directory entry limit. Some file changes may be missing.',
+    'depth-limit': 'Some folders were nested too deeply to scan. Changes inside them may be missing.',
+    'path-limit': 'Changed paths exceeded the recording limit for this turn.',
+    unreadable: 'Some files or folders could not be read. Their changes may be missing.',
+    'watch-gap': 'The file watcher missed change notifications. Some changes may be missing.',
+    interrupted: 'File observation ended early. Only changes recorded up to that point are available.',
   },
 )
 
@@ -127,12 +148,20 @@ function OutputThumbnail({ file, active }: { file: FileChange; active: boolean }
   )
 }
 /** What the watch over the folders could not vouch for. */
-export function OutputNotes({ truncated, unavailable }: { truncated?: boolean | undefined; unavailable?: boolean | undefined }) {
+export function OutputNotes({
+  truncated,
+  unavailable,
+  reason,
+}: {
+  truncated?: boolean | undefined
+  unavailable?: boolean | undefined
+  reason?: FileObservationReason | undefined
+}) {
   if (!truncated && !unavailable) return null
   return (
     <div className="output-notes">
       <Hint inline lead={<WarningGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} />} label={COPY.incomplete}>
-        {[truncated ? COPY.partial : '', unavailable ? COPY.unavailable : ''].join('')}
+        {(reason && INCOMPLETE_REASONS[reason]) ?? (unavailable ? COPY.unavailable : COPY.partial)}
       </Hint>
     </div>
   )

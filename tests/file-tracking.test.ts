@@ -57,7 +57,11 @@ describe('shared run file observation lifecycle', () => {
       current: () => true,
       notify: () => {},
       track: async input => {
-        input.onChange({ files: [{ root: 'main', path: '../private.txt', change: 'modified' }] })
+        input.onChange({
+          files: [{ root: 'main', path: '../private.txt', change: 'modified' }],
+          // @ts-expect-error A third-party tracker can send unvalidated diagnostic text.
+          reason: 'private diagnostic',
+        })
         return { finish: async () => output('fine.txt'), dispose: () => {} }
       },
     })
@@ -67,11 +71,12 @@ describe('shared run file observation lifecycle', () => {
   })
   it('clears temporary flags when the fixed message settles', () => {
     const message: Message = { id: 'm', role: 'assistant', text: 'answer' }
-    recordFileOutputs(message, { ...output('one.txt'), truncated: true }, true)
-    expect(message).toMatchObject({ outputsPending: true, outputsTruncated: true })
+    recordFileOutputs(message, { ...output('one.txt'), truncated: true, reason: 'entry-limit' }, true)
+    expect(message).toMatchObject({ outputsPending: true, outputsTruncated: true, outputsReason: 'entry-limit' })
     recordFileOutputs(message, output('two.txt'))
     expect(message.outputs).toEqual(output('two.txt').files)
     expect(message.outputsPending).toBeUndefined()
     expect(message.outputsTruncated).toBeUndefined()
+    expect(message.outputsReason).toBeUndefined()
   })
 })

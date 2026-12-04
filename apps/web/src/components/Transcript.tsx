@@ -1,14 +1,16 @@
-import { Fragment, memo, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Fragment, memo, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Eraser, RotateCcw } from 'lucide-react'
 import {
   type Approval,
   type HarnessInfo,
   type HarnessLogin,
   type Message,
+  type RunLive,
   type TaskDetail,
   type TeamSummary,
   type TurnChanges,
 } from '@latch-code/protocol'
+import { THOUGHT_WORDS } from '../agents/personWords.ts'
 import { TeamResults } from '../teams/TeamResults.tsx'
 import { returnOf } from '../teams/model.ts'
 import {
@@ -16,6 +18,7 @@ import {
   foldWords,
   planStepActivity,
   quietGroupWords,
+  reasoningSections,
   rowKind,
   isBlocked,
   isPictureRow,
@@ -35,6 +38,7 @@ import {
   turnOutcome,
   turnTimes,
   workFolds,
+  workSectionSummary,
   type TranscriptProjection,
   type Turn,
   type TurnOutcome,
@@ -62,7 +66,18 @@ import { isActive, messageTime } from '../format.ts'
 import { usePreferences } from '../preferences.ts'
 import { FileSession } from './FileChip.tsx'
 import { FileReferences } from './FileReferences.tsx'
-import { AuthorLine, MessageRow, SpeakerLine, ThinkingRow, TurnEditLocked, type LiveReasoning, type Speaker } from './MessageRow.tsx'
+import {
+  AuthorLine,
+  MessageRow,
+  SpeakerLine,
+  ThinkingRow,
+  ThinkingBody,
+  settledThoughtWords,
+  TurnEditLocked,
+  type LiveReasoning,
+  type Speaker,
+} from './MessageRow.tsx'
+import { MESSAGE_COPY } from './messageRow.copy.ts'
 import { ToolCard } from './ToolCard.tsx'
 import { GeneratedImage } from './GeneratedImage.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
@@ -72,16 +87,25 @@ import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
-import { Button, Collapse, ICON_STROKE, StatusWord, useLivePrevious, ChevronRightGlyph, CloseGlyph, writeClipboard } from '@latch-code/ui'
-import { ThinkingLine } from './SessionStatus.tsx'
-import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
+import {
+  Button,
+  Collapse,
+  ICON_STROKE,
+  Spinner,
+  StatusWord,
+  useLivePrevious,
+  ChevronRightGlyph,
+  CloseGlyph,
+  writeClipboard,
+} from '@latch-code/ui'
+import { parseDuration, parseTime } from '../core/hostClock.ts'
+import { RunClock, ThinkingLine } from './SessionStatus.tsx'
+import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
     forkBegin: '从「',
     forkEnd: (turn: number) => `」第 ${formatNumber(turn)} 轮分叉`,
-    steps: (count: number) => `工作过程 · ${formatNumber(count)} 步`,
-    trace: '工作过程',
     retry: '重试',
     cleared: '清空了上下文',
     cancel: '取消',
@@ -93,8 +117,6 @@ const COPY = defineCopy(
   {
     forkBegin: 'Forked from “',
     forkEnd: (turn: number) => `”, turn ${formatNumber(turn)}`,
-    steps: (count: number) => `Work trace · ${plural(count, { one: '{n} step', other: '{n} steps' })}`,
-    trace: 'Work trace',
     retry: 'Retry',
     cleared: 'Context cleared',
     cancel: 'Cancel',
@@ -123,6 +145,8 @@ interface RowContext {
   observeStream?: boolean
   liveReasoning?: LiveReasoning
   coarse: boolean
+  /** The Host reports this turn is executing and its connection is live. */
+  running: boolean
   /** The connection is down: rows stop spinning and ticking. */
   frozen: boolean
   /** A helper's conversation: its reasoning reads 「在想」 and 「想了 N 秒」. */
@@ -185,35 +209,81 @@ const workItemKey = (item: WorkItem): string =>
       ? `steps:${workItemKey(item.items[0]!)}`
       : `${item.kind}:${item.message.id}`
 
-/** The work a reader keeps folded: one row that says how many steps it holds and opens to them. */
-function StepsRow({ items, count, context }: { items: WorkItem[]; count: number; context: RowContext }) {
+/** One disclosure at the section’s original position, from its first activity through the settled reply. */
+function StepsRow({
+  items,
+  context,
+  clock,
+}: {
+  items: Extract<WorkItem, { kind: 'steps' }>['items']
+  context: RowContext
+  clock?: RunLive | undefined
+}) {
+  const locale = useLocale()
+  const bodyId = useId()
+  const last = items.at(-1)
+  // A reply can start reasoning again after prose. A reported duration closes the span before more text arrives.
+  const thinkingId =
+    last?.kind === 'thinking'
+    && context.liveReasoning?.ms === undefined
+    && (!last.message.text || parseTime(context.liveReasoning?.startedAt) !== undefined)
+      ? context.streamingId
+      : undefined
+  const summary = useMemo(() => workSectionSummary(items, thinkingId, context.running), [items, thinkingId, context.running, locale])
+  const thinking = summary.running && summary.words === undefined
+  const thought = items.length === 1 && last?.kind === 'thinking' ? last.message : undefined
+  const liveThought = thought !== undefined && thought.id === context.streamingId
+  const duration = parseDuration(liveThought ? context.liveReasoning?.ms : thought?.reasoningMs)
+  const words =
+    summary.words
+    ?? (thinking ? (context.person ? THOUGHT_WORDS.live : MESSAGE_COPY.thinking) : settledThoughtWords(duration, context.person))
+  const text = thought?.reasoning
+  const sections = useMemo(() => (text ? reasoningSections(text, thinking) : undefined), [text, thinking])
   const [open, setOpen] = useState(false)
+  // An open group shows activity on the step itself. A lone thought owns its body and keeps the indicator here.
+  const showSpinner = summary.running && (!open || thought !== undefined)
   return (
-    <div className="reads-row steps-row" data-open={open ? '' : undefined}>
+    <div
+      className={`reads-row steps-row${thought ? ' thinking' : ''}${thought && thinking ? ' is-live' : ''}`}
+      data-open={open ? '' : undefined}>
       <button
         type="button"
-        className="process-row"
+        className={thought ? 'process-row thinking-toggle' : 'process-row'}
         aria-expanded={open}
+        aria-controls={bodyId}
         onClick={() => {
           setOpen(!open)
         }}>
-        <KindGlyph kind="steps" />
+        {showSpinner ? (
+          <span className="kind-glyph" aria-hidden="true">
+            <Spinner size={12} />
+          </span>
+        ) : (
+          <KindGlyph kind={thought ? 'think' : 'steps'} />
+        )}
         <span className="process-label">
-          {/* Only tool steps are counted; a fold that holds nothing but thoughts says no number. */}
-          <span className="process-object">{count > 0 ? COPY.steps(count) : COPY.trace}</span>
+          <span className="process-object">
+            <VisibleText text={words} />
+          </span>
         </span>
+        {summary.running && clock && <RunClock live={clock} named />}
         <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
       </button>
       <Collapse
+        id={bodyId}
         open={open}
         onReveal={() => {
           setOpen(true)
         }}>
-        <div className="reads-rows">
-          {items.map(item => (
-            <WorkRow key={workItemKey(item)} item={item} context={context} />
-          ))}
-        </div>
+        {sections ? (
+          <ThinkingBody sections={sections} open={open} streaming={thinking} observe={context.observeStream === true && !context.frozen} />
+        ) : (
+          <div className="reads-rows">
+            {items.map(item => (
+              <WorkRow key={workItemKey(item)} item={item} context={context} visible={open} />
+            ))}
+          </div>
+        )}
       </Collapse>
     </div>
   )
@@ -232,12 +302,24 @@ function gathered(items: WorkItem[]): Array<WorkItem | { kind: 'team'; messages:
   return rows.map(row => (row.kind === 'team' && row.messages.length === 1 ? { kind: 'tool' as const, message: row.messages[0]! } : row))
 }
 
-function WorkRow({ item, context, onRetry }: { item: WorkItem; context: RowContext; onRetry?: (() => void) | undefined }) {
-  if (item.kind === 'steps') return <StepsRow items={item.items} count={item.count} context={context} />
+function WorkRow({
+  item,
+  context,
+  onRetry,
+  visible = true,
+  clock,
+}: {
+  item: WorkItem
+  context: RowContext
+  onRetry?: (() => void) | undefined
+  visible?: boolean
+  clock?: RunLive | undefined
+}) {
+  if (item.kind === 'steps') return <StepsRow items={item.items} context={context} clock={clock} />
   if (item.kind === 'reads') return <ReadsRow messages={item.messages} context={context} />
   if (item.kind === 'tool' && item.message.subagent) return <SubagentRow message={item.message} frozen={context.frozen} />
   if (item.kind === 'tool') return <ToolRow message={item.message} context={context} onRetry={onRetry} />
-  const streaming = item.message.id === context.streamingId
+  const streaming = visible && item.message.id === context.streamingId
   return (
     <ThinkingRow
       text={item.message.reasoning ?? ''}
@@ -523,10 +605,11 @@ const TurnView = memo(function TurnView({
       ),
     [blocks],
   )
-  const folds = !trailingLive && workFolds(turn, outcome)
-  const hasWork = blocks.some(block => block.kind === 'work' && block.items.some(item => item.kind !== 'thinking'))
+  // Only the full trace retains its turn-wide control. Other levels have independent sections and exposed exceptions.
+  const turnFold =
+    level === 'all' && !trailingLive && blocks.some(block => block.kind === 'work' && block.items.some(item => item.kind !== 'thinking'))
   // The rows stay in one tree from the first to the last, so the fold is seen to happen when the turn settles.
-  const workOpen = trailingLive || (foldChoice ?? !folds)
+  const workOpen = !turnFold || (foldChoice ?? !workFolds(turn, outcome))
   const end = turn.replies.at(-1) ?? turn.user
   const recorded = [...(turn.user ? [turn.user] : []), ...turn.replies].findLast(
     message => message.outputs !== undefined || message.outputsTruncated || message.outputsUnavailable,
@@ -542,7 +625,19 @@ const TurnView = memo(function TurnView({
   // A helper speaks for itself; only a login, which the person must do in the Harness, names the Harness.
   // After a tool the next answer is still pending. Streaming reasoning or a recorded answer already fills that place.
   const hasAnswer = end?.role === 'assistant' && (end.text || end.attachments?.length || end.id === rowContext.streamingId)
-  const thinking = trailingLive && !hasAnswer && summary?.status === 'running' ? summary.live : undefined
+  const live = trailingLive && !rowContext.frozen && summary?.status === 'running' ? summary.live : undefined
+  const queued = live?.harnessQueue !== undefined || live?.queued === true
+  const activeStepId = level === 'folded' && live && !queued ? (status?.messageFacts?.trailing?.id ?? rowContext.streamingId) : undefined
+  const clockSection = useMemo(() => {
+    if (!activeStepId) return undefined
+    for (const block of blocks) {
+      if (block.kind !== 'work') continue
+      const section = block.items.find(item => item.kind === 'steps' && item.items.some(step => step.message.id === activeStepId))
+      if (section) return section
+    }
+    return undefined
+  }, [blocks, activeStepId])
+  const thinking = (queued || !hasAnswer) && !clockSection ? live : undefined
   const voice = speaker?.name ?? engine ?? harnessName
   const endVoice = summary?.runEnd?.reason === 'login-required' ? harnessName : voice
   const runEnd = summary && !trailingLive && latest ? runEndLine(summary, endVoice) : undefined
@@ -608,7 +703,7 @@ const TurnView = memo(function TurnView({
               fallback={fallback}
             />
           )}
-          {!trailingLive && hasWork && (
+          {turnFold && (
             <button
               type="button"
               className="work-fold"
@@ -677,6 +772,7 @@ const TurnView = memo(function TurnView({
                             key={workItemKey(item)}
                             item={item}
                             context={rowContext}
+                            clock={item === clockSection ? live : undefined}
                             onRetry={!runEnd && item.kind === 'tool' && item.message.id === lastFailed ? onRetry : undefined}
                           />
                         ),
@@ -770,7 +866,7 @@ const TurnView = memo(function TurnView({
             outcome={outcome}
             pinned={tapped || (latest && rowContext.coarse)}
             context={reportedContext}
-            worked={hasWork}
+            worked={turnFold}
             person={speaker !== undefined}
             {...(onRetry ? { onRetry } : {})}
             actions={
@@ -1033,7 +1129,7 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
         if (message.subagent) collectRowIds(message.subagent.steps)
       }
     }
-    collectRowIds(turn.replies)
+    if (approvals.length || detail.questions?.length) collectRowIds(turn.replies)
     const ownApprovals = approvals.length
       ? approvals.filter(
           approval => rowIds.has(toolRowId(approval) ?? '') || (approval.subagentId ? rowIds.has(approval.subagentId) : false),
@@ -1074,6 +1170,12 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
             ...(streaming && observeStream ? { observeStream: true } : {}),
             ...(streaming ? { liveReasoning: { startedAt: detail.liveReasoningStartedAt, ms: detail.liveReasoningMs } } : {}),
             coarse,
+            running:
+              trailingLive
+              && detail.summary.status === 'running'
+              && !frozen
+              && !detail.summary.live?.harnessQueue
+              && !detail.summary.live?.queued,
             frozen: frozen && trailingLive,
             person: speaker !== undefined,
           }}

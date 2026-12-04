@@ -92,6 +92,8 @@ import type {
 } from '@latch-code/protocol'
 import {
   AppError,
+  selectConversationText,
+  type ConversationSelection,
   type HarnessHostOptions,
   type HarnessSecurityEvent,
   type Bridge,
@@ -178,6 +180,7 @@ import {
   foldConfig,
   truncateUnits,
   mergeTool,
+  reportedToolFields,
   modelName,
   thinkingName,
   planEntries,
@@ -1338,6 +1341,7 @@ export class AgentRuntime implements Bridge {
           if (message.outputsPending) {
             delete message.outputsPending
             message.outputsTruncated = true
+            message.outputsReason ??= 'interrupted'
             task.revision++
             changed = true
           }
@@ -1415,6 +1419,33 @@ export class AgentRuntime implements Bridge {
     )
   }
 
+  async taskSummary(sessionId: string): Promise<DriverTaskSummary | undefined> {
+    await this.ready()
+    const task = Object.hasOwn(this.state.tasks, sessionId) ? this.state.tasks[sessionId] : undefined
+    return task && structuredClone(this.projected(task))
+  }
+
+  async conversationText(sessionId: string, selection: ConversationSelection, includeToolOutputs = false) {
+    await this.ready()
+    const task = this.task(sessionId)
+    return {
+      summary: structuredClone(this.projected(task)),
+      messages: selectConversationText(task.messages, selection, includeToolOutputs),
+    }
+  }
+
+  async taskMessage(
+    sessionId: string,
+    index: number | 'latest',
+  ): Promise<{ summary: DriverTaskSummary; count: number; message?: Message }> {
+    await this.ready()
+    const task = this.task(sessionId)
+    const count = task.messages.length
+    const message = structuredClone(task.messages[index === 'latest' ? count - 1 : index])
+    if (message) this.markStops(sessionId, [message])
+    return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
+  }
+
   async detail(sessionId: string): Promise<DriverTaskDetail> {
     await this.ready()
     const task = this.task(sessionId)
@@ -1423,15 +1454,14 @@ export class AgentRuntime implements Bridge {
     const segment = active ? run?.segment : undefined
     const wire = this.lives.get(sessionId)?.wire
     const codexTeam = this.selection.profile?.wire === 'codex' && !wire?.stopping ? wire?.codexTeam : undefined
+    const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
     const detail: DriverTaskDetail = structuredClone({
       summary: this.projected(task),
       messages: task.messages,
       approvals: this.openApprovals(sessionId),
       liveText: segment?.text ?? '',
       cursor: task.revision,
-      ...(this.fileTracking.projection(sessionId, task.summary.runId)
-        ? { fileChanges: this.fileTracking.projection(sessionId, task.summary.runId) }
-        : {}),
+      ...(fileChanges ? { fileChanges } : {}),
       ...(segment ? { liveMessageId: segment.id } : {}),
       ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
       ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
@@ -1943,17 +1973,6 @@ export class AgentRuntime implements Bridge {
     })
     this.reading = reading
     return reading
-  }
-
-  /**
-   * A command's classification (`actions`) is taken only from Latch's own Codex wire, which passes on what Codex parsed.
-   * From any other agent the field is dropped where its report is read: an ACP agent's word for what a command does
-   * never changes how the command is drawn.
-   */
-  private ownFields(fields: ToolFields): ToolFields {
-    if (fields.actions == null || this.selection.profile?.wire === 'codex') return fields
-    const { actions: _dropped, ...rest } = fields
-    return rest
   }
 
   /** Its options come from a wire of Latch's own, whose `latch/…` marks (a greyed mode) Latch shows. */
@@ -3731,14 +3750,19 @@ export class AgentRuntime implements Bridge {
   async markOutsideContent(sessionId: string, origin: MessageOrigin = 'mcp-prompt'): Promise<void> {
     await this.ready()
     const task = this.task(sessionId)
-    task.acp.outsideRead = true
     const turn = isActive(task.summary) ? this.runs.get(sessionId)?.userMessageId : undefined
     const message = turn ? task.messages.find(item => item.id === turn && item.role === 'user') : undefined
     const lookup = origin === 'personal-chat-history' || origin === 'project-session-lookup'
-    if (message && message.origin !== 'mcp-prompt' && (!lookup || !message.origin)) message.origin = origin
-    this.touch(task)
-    this.mark()
-    this.notify(sessionId)
+    // Keep an MCP prompt's label, and any existing label when reading the chat or the project list.
+    const markMessage = message && message.origin !== 'mcp-prompt' && message.origin !== origin && (!lookup || !message.origin)
+    if (!task.acp.outsideRead || markMessage) {
+      task.acp.outsideRead = true
+      if (markMessage) message.origin = origin
+      this.touch(task)
+      this.mark()
+      this.notify(sessionId)
+    }
+    // An earlier call can have changed the in-memory mark while its first write is still pending.
     await this.flush()
   }
 
@@ -9717,7 +9741,7 @@ export class AgentRuntime implements Bridge {
     if (!envelope.success) return
     if (live.capture && live.capture.acpSessionId === envelope.data.sessionId && !live.sessions.has(envelope.data.sessionId)) {
       const update = this.selection.profile?.normalizeUpdate?.(envelope.data.update) ?? envelope.data.update
-      captureUpdate(live.capture, update, this.now(), this.redact, this.selection.profile?.wire === 'codex')
+      captureUpdate(live.capture, update, this.now(), this.redact, this.selection.profile?.wire)
       return
     }
     const taskId = live.sessions.get(envelope.data.sessionId)
@@ -9880,7 +9904,7 @@ export class AgentRuntime implements Bridge {
           this.applyTool(
             task,
             run,
-            this.ownFields(parsed.data),
+            reportedToolFields(parsed.data, this.selection.profile?.wire),
             update.sessionUpdate === 'tool_call',
             this.selection.profile?.readDenial?.(update),
             live,
@@ -10937,7 +10961,7 @@ export class AgentRuntime implements Bridge {
       case 'tool_call_update': {
         const parsed = toolFields.safeParse(update)
         if (!parsed.success) return
-        const own = this.ownFields(parsed.data)
+        const own = reportedToolFields(parsed.data, this.selection.profile?.wire)
         const denial = this.selection.profile?.readDenial?.(update)
         const nestedCall = !denial && child.depth < MAX_DEPTH ? this.selection.profile?.readSubagentCall?.(own, update) : undefined
         if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) break
@@ -11017,7 +11041,7 @@ export class AgentRuntime implements Bridge {
     }
     const now = this.now()
     // Past the limits a subagent's call has no step, but the request needs none.
-    toolCall = this.ownFields(toolCall)
+    toolCall = reportedToolFields(toolCall, this.selection.profile?.wire)
     const state = child ? childCall(child, row, toolCall, now) : this.toolState(task, toolCall.toolCallId)
     if (!child) mergeTool(state, toolCall, now)
     // A plan the harness asks to go on with is shown as a plan, answered with the harness's own options.

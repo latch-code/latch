@@ -15,6 +15,7 @@ import type {
 } from '@latch-code/protocol'
 import { simulatorInputDetail, simulatorInputTool } from '@latch-code/protocol'
 import { z } from 'zod'
+import type { WireKind } from './wires/index.ts'
 import {
   configOption,
   toolContent,
@@ -96,6 +97,7 @@ export interface ToolState {
   simulatorInput?: SimulatorInputTool
   rawOutput?: unknown
   outputWithoutFiles?: string
+  exitCode?: number
   content: unknown[]
   locations: unknown[]
   /** The Harness's own classification of a command, when every part of it is a read, a listing or a search. */
@@ -128,6 +130,13 @@ export interface ToolState {
   completedAt?: string
 }
 
+// Only these native wires translate command metadata from a known upstream result.
+export function reportedToolFields(fields: ToolFields, wire?: WireKind): ToolFields {
+  if (wire === 'codex' || (fields.actions == null && fields.exitCode === undefined)) return fields
+  const { actions: _actions, exitCode, ...rest } = fields
+  return wire === 'cursor' && exitCode !== undefined ? { ...rest, exitCode } : rest
+}
+
 /** Merges an update into the call; `at` stamps when it was first seen, began to run and settled. */
 export function mergeTool(state: ToolState, fields: ToolFields, at: string): void {
   state.createdAt ??= at
@@ -139,6 +148,7 @@ export function mergeTool(state: ToolState, fields: ToolFields, at: string): voi
     if (fields.status === 'in_progress') state.startedAt ??= at
     // A report the agent sends after the turn ended still describes what happened.
     if (fields.status === 'completed' || fields.status === 'failed') {
+      if (state.kind === 'execute' && fields.exitCode !== undefined) state.exitCode = fields.exitCode
       delete state.final
       state.completedAt ??= at
     }
@@ -292,6 +302,7 @@ export function toolDetail(state: ToolState): ToolDetail {
     ...(state.title ? { title: clip(state.title, 1000) } : {}),
     ...(state.rawInput !== undefined ? { input: clip(pretty(state.rawInput), TOOL_TEXT_LIMIT) } : {}),
     ...(output !== undefined ? { output: clip(output, TOOL_TEXT_LIMIT) } : {}),
+    ...(state.exitCode !== undefined ? { exitCode: state.exitCode } : {}),
     ...(outputWithoutFiles !== undefined ? { outputWithoutFiles: clip(outputWithoutFiles, TOOL_TEXT_LIMIT) } : {}),
     ...(locations.length ? { locations } : {}),
     ...(state.actions?.length ? { actions: state.actions } : {}),

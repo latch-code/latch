@@ -9,6 +9,14 @@ public struct NativeTaskCandidate: Sendable, Equatable {
     fileprivate init(detail: NativeJSON, instanceId: String, sessionId: String, revision: UInt64) {
         self.detail = detail; self.instanceId = instanceId; self.sessionId = sessionId; self.revision = revision
     }
+
+    /** Checked once off the App's main actor. This candidate stays immutable through publication. */
+    init(http detail: NativeJSON) throws {
+        guard let session = detail["summary"]["id"].string, TaskStreamCheck.detail(detail, sessionId: session),
+              let instance = detail["sync"]["instanceId"].string,
+              let next = detail["sync"]["revision"].integer, TaskStreamCheck.bounded(detail) else { throw NativeFailure.invalidRecord }
+        self.init(detail: detail, instanceId: instance, sessionId: session, revision: next)
+    }
 }
 
 public enum NativeTaskStreamResult: Sendable, Equatable {
@@ -222,12 +230,10 @@ public struct NativeTaskPublicationGate: Sendable {
     }
     public mutating func acceptHTTP(_ data: Data, ticket: NativeTaskPublicationTicket) throws -> NativeJSON? {
         guard ticket.generation == generation else { return nil }
-        let value = try NativeJSON.decode(data)
-        guard let session = value["summary"]["id"].string, TaskStreamCheck.detail(value, sessionId: session),
-              let instance = value["sync"]["instanceId"].string,
-              let next = value["sync"]["revision"].integer, TaskStreamCheck.bounded(value) else { throw NativeFailure.invalidRecord }
-        let candidate = NativeTaskCandidate(detail: value, instanceId: instance, sessionId: session, revision: next)
-        return accept(candidate, priority: 1, ticket: ticket) ? value : nil
+        return acceptHTTP(try NativeTaskCandidate(http: NativeJSON.decode(data)), ticket: ticket)
+    }
+    mutating func acceptHTTP(_ value: NativeTaskCandidate, ticket: NativeTaskPublicationTicket) -> NativeJSON? {
+        accept(value, priority: 1, ticket: ticket) ? value.detail : nil
     }
     private mutating func accept(_ value: NativeTaskCandidate, priority nextPriority: Int, ticket: NativeTaskPublicationTicket) -> Bool {
         guard ticket.generation == generation, TaskStreamCheck.same(value.instanceId, instanceId),

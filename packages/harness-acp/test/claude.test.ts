@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
 import {
   assertCommandVersion,
   forgetCommandLookups,
@@ -923,6 +924,52 @@ describe('what the adapter shows, on the direct wire', () => {
       content: [{ type: 'diff', path: '/work/b.ts', oldText: 'keep\nold', newText: 'keep\nnew' }],
       locations: [{ path: '/work/b.ts', line: 3 }],
     })
+  })
+
+  it('keeps shell diagnostics from a failed tool result without assigning them to other calls in a batch', async ({ onTestFinished }) => {
+    const opaque = 'claude-shell-opaque-fixture'
+    setKnownSecrets('claude-shell-test', [opaque])
+    onTestFinished(() => setKnownSecrets('claude-shell-test', []))
+    const h = harness()
+    await opened(h)
+    const q = h.queries[0]!
+    q.out.push({
+      type: 'assistant',
+      message: {
+        id: 'm-shell',
+        content: ['one', 'two', 'three', 'quiet', 'text-only'].map(id => ({
+          type: 'tool_use',
+          id,
+          name: 'Bash',
+          input: { command: 'test -d .', description: 'Check directory' },
+        })),
+      },
+    })
+    const result = (id: string) => ({ type: 'tool_result', tool_use_id: id, is_error: true, content: [] })
+    const gateway = ['lmg1', 'x'.repeat(43)].join('.')
+    const output = { stdout: `starting ${opaque}`, stderr: `fixture failed ${gateway}`, interrupted: false }
+    q.out.push({ type: 'user', message: { role: 'user', content: [result('one')] }, tool_use_result: output })
+    q.out.push({ type: 'user', message: { role: 'user', content: [result('two'), result('three')] }, tool_use_result: output })
+    q.out.push({
+      type: 'user',
+      message: { role: 'user', content: [{ ...result('quiet'), is_error: false, content: '   ' }] },
+      tool_use_result: { stdout: '', stderr: '', interrupted: false },
+    })
+    q.out.push({
+      type: 'user',
+      message: { role: 'user', content: [{ ...result('text-only'), is_error: false, content: 'fixture report' }] },
+      tool_use_result: { stdout: '', stderr: '', interrupted: false },
+    })
+    await tick()
+    const ended = updates(h, 'tool_call_update')
+    expect(ended).toHaveLength(5)
+    expect(ended[0]).toMatchObject({
+      toolCallId: 'one',
+      status: 'failed',
+      content: [{ content: { text: 'starting [redacted]\nfixture failed [redacted]' } }],
+    })
+    for (const update of ended.slice(1, 4)) expect(update.content).toEqual([])
+    expect(ended[4]).toMatchObject({ toolCallId: 'text-only', status: 'completed', content: [{ content: { text: 'fixture report' } }] })
   })
 
   it('keeps the task list as the session’s plan, from TodoWrite and from the Task tools’ results, with no rows of their own', async () => {

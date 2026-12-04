@@ -263,7 +263,7 @@ export interface ChangesTarget {
   /** A task evidence link names the observed Git commit. */
   commitSha?: string
   /** 交付 opens a file in 未提交; 概要 opens earlier changes in 这个会话. */
-  scope?: 'uncommitted' | 'session'
+  scope?: 'uncommitted' | 'session' | 'latest'
   /** A line of the conversation does not always know which session folder its file is in. */
   file?: { root?: string; path: string }
   /** The same link pressed again goes there again. */

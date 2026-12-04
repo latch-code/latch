@@ -14,6 +14,10 @@ describe('produced files', () => {
     // A short label in view; what could not be vouched for is behind its ⓘ.
     expect(html).toContain('记录不完整')
     expect(html).toContain('aria-label="说明"')
+    expect(html).toContain('请在项目目录中核对结果')
+    const partial = (reason?: 'path-limit') => renderToStaticMarkup(createElement(OutputNotes, { truncated: true, reason }))
+    expect(partial('path-limit')).toContain('本轮变化涉及的路径超过记录上限')
+    expect(partial()).toContain('只记录了部分文件变化，可在项目目录中核对')
   })
   it('names each document by its file name, escapes it, and has no link', () => {
     const html = renderToStaticMarkup(

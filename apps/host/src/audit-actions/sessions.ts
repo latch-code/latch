@@ -14,7 +14,12 @@ const attachmentEvent = z.strictObject({
 export const SESSION_ACTIONS = {
   'agent.chat.history-searched': z.strictObject({ sessionId: opaqueId }),
   'agent.chat.project-sessions-read': z.strictObject({ sessionId: opaqueId, projectId: opaqueId.optional() }),
-  'task.conversation-reference.created': z.strictObject({ source: opaqueId, target: opaqueId }),
+  'task.conversation-reference.created': z.strictObject({
+    source: opaqueId,
+    target: opaqueId,
+    history: z.literal('all-settled').optional(),
+    includeToolOutputs: z.literal(true).optional(),
+  }),
   'task.conversation-reference.read': z.strictObject({ source: opaqueId, target: opaqueId }),
 
   /** A handoff is on record before its target starts; the materials and requirements are only counted and hashed. */

@@ -347,7 +347,7 @@ private struct WorkRow: View {
         case let .thinking(message):
             row(icon: "brain", words: Text(thinkingWords(message)), detail: message["reasoning"].string, stat: nil, tail: nil, thought: true)
         case let .reads(messages):
-            row(icon: "doc.text", words: Text("读取 \(messages.count) 个文件"), detail: nil, stat: nil, tail: nil, places: messages.flatMap { $0["tool"]["locations"].array.compactMap(\.string) })
+            row(icon: "doc.text", words: Text("读取 \(messages.count) 个文件"), detail: nil, stat: nil, tail: nil, reads: messages)
         case let .tool(message):
             if case .object = message["subagent"] { SubagentRowView(message: message) } else { tool(message) }
         }
@@ -365,7 +365,7 @@ private struct WorkRow: View {
         let label = PhoneConversation.toolLabel(message), state = message["state"].string, unrun = PhoneConversation.unrun(message)
         let verb = label.verb.map { Text($0 + " ") } ?? Text("")
         let object = label.mono ? Text(label.object).font(PhoneTheme.mono) : Text(label.object)
-        let output = (message["tool"]["output"].string ?? message["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let output = message["tool"]["output"].string ?? message["text"].string ?? ""
         let diffs = message["tool"]["diffs"].array
         let judged = PhoneConversation.judgement(message), blocked = PhoneConversation.blocked(message)
         let tail: (String, Color)? = {
@@ -378,10 +378,10 @@ private struct WorkRow: View {
             return nil
         }()
         // A refused call says who stopped it and why above what it reported.
-        let detail = [blocked?.line, diffs.isEmpty && !output.isEmpty ? output : nil].compactMap { $0 }.joined(separator: "\n\n")
-        row(icon: icon(message), words: verb + object, detail: detail.isEmpty ? nil : detail, stat: blocked == nil ? PhoneConversation.diffStat(message["tool"]) : nil, tail: tail,
-            running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil,
-            places: diffs.isEmpty ? message["tool"]["locations"].array.compactMap(\.string) : [], message: message)
+        let detail = blocked.map { reason in expanded && !output.isEmpty ? reason.line + "\n\n" + output : reason.line }
+            ?? (output.isEmpty ? nil : output)
+        row(icon: icon(message), words: verb + object, detail: detail, stat: blocked == nil ? PhoneConversation.diffStat(message["tool"]) : nil, tail: tail,
+            running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil, places: diffs.isEmpty ? message["tool"]["locations"].array.compactMap(\.string) : [], message: message)
         if let side, let id = message["id"].string {
             CodeSideQuestionInline { $0["kind"].string == "tool" && $0["messageId"].string == id }
             CodeSideQuestionTurns(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool"
@@ -396,8 +396,8 @@ private struct WorkRow: View {
         case "search": "magnifyingglass"; case "execute": "terminal"; case "fetch": "globe"; default: "wrench"
         }
     }
-    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false, message: NativeJSON? = nil) -> some View {
-        let expandable = !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty
+    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false, reads: [NativeJSON] = [], message: NativeJSON? = nil) -> some View {
+        let expandable = !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty || !reads.isEmpty
         let heading = HStack(spacing: 8) {
             Group {
                 if running { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
@@ -419,6 +419,9 @@ private struct WorkRow: View {
             } else { heading }
             if let tail { Text(tail.0).font(PhoneTheme.caption).foregroundStyle(tail.1).lineLimit(2).padding(.leading, 26) }
             if expanded {
+                ForEach(Array(reads.enumerated()), id: \.offset) { _, message in
+                    WorkRow(item: .tool(message), frozen: frozen, person: person, open: open).padding(.leading, 26)
+                }
                 ForEach(Array(places.enumerated()), id: \.offset) { _, place in
                     Button { self.open(place, nil) } label: {
                         Text(place).font(.subheadline).foregroundStyle(PhoneTheme.ink).underline().lineLimit(1).truncationMode(.head)
@@ -432,14 +435,16 @@ private struct WorkRow: View {
                         Button("打开文件", systemImage: "doc.text") { self.open(path, nil) }
                             .buttonStyle(PhoneActionStyle(.quiet)).padding(.leading, 26)
                     }
-                } else if let detail, thought {
-                    MarkdownView(text: String(detail.suffix(16_000)), size: 14, inert: true, ink: UIColor(PhoneTheme.ink2))
-                        .padding(.leading, 26).frame(maxWidth: .infinity, alignment: .leading)
+                    if let detail {
+                        DisclosureGroup("工具输出") {
+                            PagedConversationText(text: detail, initial: .last, selection: toolSelection(message))
+                        }.font(PhoneTheme.caption).padding(.leading, 26)
+                    }
                 } else if let detail {
-                    ConversationText(text: String(detail.suffix(16_000)), monospaced: true, size: 14)
-                        .environment(\.codeSideTextSelection, toolSelection(message))
-                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10)).padding(.leading, 26)
+                    PagedConversationText(text: detail, initial: .last, thought: thought, selection: toolSelection(message))
+                        .padding(thought ? 0 : 10)
+                        .background { if !thought { RoundedRectangle(cornerRadius: 10).fill(PhoneTheme.sunken) } }
+                        .padding(.leading, 26)
                 }
             }
         }
@@ -452,13 +457,56 @@ private struct WorkRow: View {
 
 }
 
+struct PagedConversationText: View {
+    let text: String
+    let initial: PhoneTranscriptTextPage.Cursor
+    var thought = false
+    var selection: CodeSideTextSelection?
+    @State private var cursor: PhoneTranscriptTextPage.Cursor?
+    var body: some View {
+        let page = PhoneTranscriptTextPage(text, at: cursor ?? initial)
+        VStack(alignment: .leading, spacing: 4) {
+            if let earlier = page.earlier { PageButton(earlier: true) { cursor = earlier } }
+            if thought && page.earlier == nil && page.later == nil {
+                MarkdownView(text: text, size: 14, inert: true, ink: UIColor(PhoneTheme.ink2))
+            } else {
+                // A slice can start inside a Markdown fence. Keep its projected source readable on every page.
+                ConversationText(text: String(page.text), monospaced: !thought, size: 14)
+                    .environment(\.codeSideTextSelection, pageSelection(page.text))
+            }
+            if let later = page.later { PageButton(earlier: false) { cursor = later } }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    /** Work in this page's UTF-16 coordinates, excluding any Host-supplied refusal heading before the raw output. */
+    private func pageSelection(_ slice: Substring) -> CodeSideTextSelection? {
+        guard let selection, text.hasSuffix(selection.raw) else { return nil }
+        let rawStart = text.utf16.count - selection.raw.utf16.count
+        let start = slice.startIndex.utf16Offset(in: text)
+        let decoration = max(0, rawStart - start)
+        guard decoration < slice.utf16.count else { return nil }
+        let raw = String(decoding: slice.utf16.dropFirst(decoration), as: UTF16.self)
+        return CodeSideTextSelection(raw: raw, fields: selection.fields, askLabel: selection.askLabel,
+                                     ask: selection.ask, sourceOffset: max(0, start - rawStart), decorationLength: decoration)
+    }
+
+}
+
+private struct PageButton: View {
+    let earlier: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(earlier ? "查看上一段" : "查看下一段", systemImage: earlier ? "chevron.up" : "chevron.down", action: action)
+            .buttonStyle(PhoneActionStyle(.quiet))
+    }
+}
+
 /** A unified diff, never split: a phone has no room for two columns. */
 struct DiffPreview: View {
     @Environment(\.codeSideQuestions) private var side
     let diff: NativeJSON
     var messageId: String? = nil
     var diffIndex: Int = 0
-    private static let limit = 400
     private var changedLines: [(line: PhoneDiffLine, offset: Int)] {
         let old = diff["oldText"].string, new = diff["newText"].string ?? ""
         func lineStarts(_ text: String) -> [Int] {
@@ -481,9 +529,24 @@ struct DiffPreview: View {
         }
     }
     var body: some View {
-        let lines = changedLines
+        DiffLinesPage(lines: changedLines, messageId: messageId, diffIndex: diffIndex)
+    }
+}
+
+private struct DiffLinesPage: View {
+    @Environment(\.codeSideQuestions) private var side
+    let lines: [(line: PhoneDiffLine, offset: Int)]
+    let messageId: String?
+    let diffIndex: Int
+    private static let limit = 400
+    @State private var start = 0
+    var body: some View {
+        let last = max(0, lines.count - 1) / Self.limit * Self.limit
+        let first = min(start, last), end = min(first + Self.limit, lines.count)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.prefix(Self.limit).enumerated()), id: \.offset) { _, row in
+            if first > 0 { PageButton(earlier: true) { start = first - Self.limit } }
+            ForEach(first..<end, id: \.self) { index in
+                let row = lines[index]
                 let line = row.line
                 let color = line.kind == .add ? PhoneTheme.green : PhoneTheme.red
                 let text = PhoneConversation.visible((line.kind == .add ? "+ " : "- ") + line.text)
@@ -500,7 +563,7 @@ struct DiffPreview: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if lines.count > Self.limit { Text("还有 \(lines.count - Self.limit) 行").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).padding(.top, 4) }
+            if end < lines.count { PageButton(earlier: false) { start = end } }
             if let side, let messageId {
                 CodeSideQuestionInline {
                     $0["kind"].string == "tool-diff" && $0["messageId"].string == messageId

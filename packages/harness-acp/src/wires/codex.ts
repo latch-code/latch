@@ -451,14 +451,26 @@ interface Pending {
   cleanup(): void
 }
 
-/**
- * The prompt being run: answered once Codex reports the turn completed, and, when it was stopped, once every command it
- * started has ended too (`ending` holds the answer meanwhile).
- */
+interface ChildEvent {
+  method: string
+  params: Record<string, unknown>
+  /** Output received after this command started, while its thread's parentage is still being checked. */
+  output?: string
+}
+
 function commandKey(threadId: string | undefined, itemId: string): string {
   return JSON.stringify([threadId ?? null, itemId])
 }
 
+/** Keep the uncut prefix private so credentials crossing two deltas can be matched as a whole. */
+function bufferCommandOutput(text: string): string {
+  return text.length <= TOOL_TEXT_LIMIT ? text : clip(redactKnownSecrets(text), TOOL_TEXT_LIMIT)
+}
+
+/**
+ * The prompt being run: answered once Codex reports the turn completed, and, when it was stopped, once every command it
+ * started has ended too (`ending` holds the answer meanwhile).
+ */
 interface Turn {
   id?: string
   messageId?: string
@@ -603,7 +615,7 @@ export class CodexWire implements AgentWire {
   private teamTurnGeneration = 0
   private readonly teamItems: Array<{ turnId: string; item: CodexTeamItem }> = []
   private readonly checkingChildren = new Map<string, Promise<boolean>>()
-  private readonly childEvents = new Map<string, Array<{ method: string; params: Record<string, unknown> }>>()
+  private readonly childEvents = new Map<string, ChildEvent[]>()
   private cwd = ''
   private folders: string[] = []
   private servers: Array<z.infer<typeof mcpServer>> = []
@@ -626,7 +638,7 @@ export class CodexWire implements AgentWire {
   /** The summary part a reasoning item last streamed: a new part is a new section of the thought. */
   private readonly summaryPart = new Map<string, number>()
   /** Command output so far, per item. */
-  private readonly output = new Map<string, string>()
+  private readonly output = new Map<string, { text: string; turnId?: string; phase: 'delta' | 'started' | 'settled' }>()
   /** Calls a person answered: what Codex then reports declined was their choice, not Codex's refusal. */
   private readonly answered = new Set<string>()
   /** Commands a person allowed: they run from then on, whether or not they ever print anything. */
@@ -1970,6 +1982,30 @@ export class CodexWire implements AgentWire {
     if (this.threadId) this.emit(this.threadId, update)
   }
 
+  private commandOutput(params: Record<string, unknown>, child?: string): void {
+    if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
+    const toolCallId = clip(params.itemId, 512)
+    const call = commandKey(child ?? this.threadId, toolCallId)
+    const previous = this.output.get(call)
+    const turnId = typeof params.turnId === 'string' ? params.turnId : undefined
+    if (!this.turn || previous?.phase === 'settled' || (child && !previous)) return
+    const current = child ? previous?.turnId : this.turn.id
+    if (turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
+    const output = bufferCommandOutput((previous?.text ?? '') + params.delta)
+    this.output.set(call, { text: output, turnId: previous?.turnId ?? turnId, phase: previous?.phase ?? 'delta' })
+    this.update(
+      this.marked(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          status: 'in_progress',
+          content: [{ type: 'content', content: { type: 'text', text: clip(redactKnownSecrets(output), TOOL_TEXT_LIMIT) } }],
+        },
+        child,
+      ),
+    )
+  }
+
   /** A subagent's update or ask, marked so that the runtime shows it as the subagent's (`profiles/codex.ts`). */
   private marked<T extends Record<string, unknown>>(value: T, child: string | undefined): T {
     if (!child || !this.threadId) return value
@@ -1983,7 +2019,14 @@ export class CodexWire implements AgentWire {
    * allows it: one Codex refuses first (its review model, its rules) never ran, and its refusal says so
    * (`latch/codexDenied`). Every command started in a turn is waited for when the turn is stopped (`endCommands`).
    */
-  private item(sessionId: string, item: Record<string, unknown>, phase: 'started' | 'completed', child?: string, mcp?: McpCall): void {
+  private item(
+    sessionId: string,
+    item: Record<string, unknown>,
+    phase: 'started' | 'completed',
+    child?: string,
+    mcp?: McpCall,
+    nativeTurn?: unknown,
+  ): void {
     const id = typeof item.id === 'string' ? clip(item.id, 512) : undefined
     if (!id) return
     const done = phase === 'completed'
@@ -2027,33 +2070,43 @@ export class CodexWire implements AgentWire {
         return
       }
       case 'commandExecution': {
+        const turnId = typeof nativeTurn === 'string' ? nativeTurn : undefined
+        const cached = this.output.get(call)
+        const sameTurn = !cached?.turnId || !turnId || cached.turnId === turnId
+        if (done && !sameTurn) return
+        const prior = sameTurn ? cached : undefined
+        if (!done && prior?.phase === 'settled') return
         const command = typeof item.command === 'string' ? item.command : 'command'
         const actions = commandActions(item.commandActions)
         if (!done && item.status === 'inProgress' && !this.notRun.has(call)) this.turn?.commands.add(call)
         if (child) this.turn?.threads.add(child)
-        if (!done || !this.output.has(call))
+        if (!done || !prior || prior.phase === 'delta')
           emit({
             sessionUpdate: 'tool_call',
             toolCallId: id,
             title: clip(command, 500),
             kind: 'execute',
-            status: this.allowed.has(call) ? 'in_progress' : 'pending',
+            status: prior?.phase === 'delta' || this.allowed.has(call) ? 'in_progress' : 'pending',
             rawInput: { command, ...(typeof item.cwd === 'string' ? { cwd: item.cwd } : {}) },
             ...(actions ? { actions } : {}),
           })
         if (!done) {
-          this.output.set(call, '')
+          this.output.set(call, { text: prior?.text ?? '', turnId: turnId ?? prior?.turnId, phase: 'started' })
           return
         }
-        const output = typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : (this.output.get(call) ?? '')
-        const status = itemStatus(item.status, item.exitCode) ?? 'completed'
-        if (item.status === 'completed' || (item.status === 'failed' && (output || typeof item.exitCode === 'number')))
+        const reported = typeof item.aggregatedOutput === 'string' && item.aggregatedOutput ? item.aggregatedOutput : (prior?.text ?? '')
+        const output = clip(redactKnownSecrets(reported), TOOL_TEXT_LIMIT)
+        if (this.turn) this.output.set(call, { text: output, turnId: turnId ?? prior?.turnId, phase: 'settled' })
+        const exitCode = typeof item.exitCode === 'number' && Number.isSafeInteger(item.exitCode) ? item.exitCode : undefined
+        const status = itemStatus(item.status, exitCode) ?? 'completed'
+        if (item.status === 'completed' || (item.status === 'failed' && (output || exitCode !== undefined)))
           emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
         emit({
           sessionUpdate: 'tool_call_update',
           toolCallId: id,
           status,
-          content: output ? [{ type: 'content', content: { type: 'text', text: clip(output, TOOL_TEXT_LIMIT) } }] : [],
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          content: output ? [{ type: 'content', content: { type: 'text', text: output } }] : [],
           // The finished item's parse is the last word: an empty list clears what its start reported.
           actions: actions ?? [],
           ...this.refusal(call, item.status),
@@ -2392,16 +2445,34 @@ export class CodexWire implements AgentWire {
     if (method === 'item/completed') this.observeTeamItem(params)
     const source = typeof params.threadId === 'string' ? params.threadId : undefined
     if (source && source !== this.threadId && this.team && !this.team.owns(source)) {
-      if (method !== 'item/started' && method !== 'item/completed' && method !== 'turn/started' && method !== 'turn/completed') return
       const queued = this.childEvents.get(source)
+      if (method === 'item/commandExecution/outputDelta') {
+        if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
+        // A burst of output cannot evict the command or turn's completion from the bounded event queue.
+        const command = queued?.findLast(
+          ({ params: event }) =>
+            event.turnId === params.turnId
+            && isRecord(event.item)
+            && event.item.type === 'commandExecution'
+            && event.item.id === params.itemId,
+        )
+        if (command?.method === 'item/started') command.output = bufferCommandOutput((command.output ?? '') + params.delta)
+        return
+      }
+      if (method !== 'item/started' && method !== 'item/completed' && method !== 'turn/started' && method !== 'turn/completed') return
       if (queued) {
         if (queued.length < 12) queued.push({ method, params })
       } else if (this.childEvents.size < 8) {
-        const events = [{ method, params }]
+        const events: ChildEvent[] = [{ method, params }]
         this.childEvents.set(source, events)
         void this.codexChild(source).then(accepted => {
           this.childEvents.delete(source)
-          if (accepted && !this.stopping) for (const event of events) this.onNotification(event.method, event.params)
+          if (!accepted || this.stopping) return
+          for (const event of events) {
+            this.onNotification(event.method, event.params)
+            if (event.output && isRecord(event.params.item))
+              this.commandOutput({ itemId: event.params.item.id, turnId: event.params.turnId, delta: event.output }, source)
+          }
         })
       }
       return
@@ -2444,7 +2515,8 @@ export class CodexWire implements AgentWire {
       )
         this.team?.output(child, params.turnId, params.item.text)
       if ((method === 'item/started' || method === 'item/completed') && isRecord(params.item))
-        this.item(this.threadId, params.item, method === 'item/started' ? 'started' : 'completed', child, mcp)
+        this.item(this.threadId, params.item, method === 'item/started' ? 'started' : 'completed', child, mcp, params.turnId)
+      if (method === 'item/commandExecution/outputDelta') this.commandOutput(params, child)
       // Its review model's decisions on the subagent's calls are rows of the subagent's, recorded as any review is.
       if (method === 'item/autoApprovalReview/started' || method === 'item/autoApprovalReview/completed')
         this.review(params, method.endsWith('completed'), child)
@@ -2504,25 +2576,14 @@ export class CodexWire implements AgentWire {
         })
         return
       }
-      case 'item/commandExecution/outputDelta': {
-        if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
-        const call = commandKey(this.threadId, clip(params.itemId, 512))
-        const so = clip((this.output.get(call) ?? '') + params.delta, TOOL_TEXT_LIMIT)
-        this.output.set(call, so)
-        // Output is the first sign it runs.
-        this.update({
-          sessionUpdate: 'tool_call_update',
-          toolCallId: clip(params.itemId, 512),
-          status: 'in_progress',
-          content: [{ type: 'content', content: { type: 'text', text: so } }],
-        })
+      case 'item/commandExecution/outputDelta':
+        this.commandOutput(params)
         return
-      }
       case 'item/started':
       case 'item/completed':
         if (isRecord(params.item) && params.item.type === 'contextCompaction' && (!turn?.id || params.turnId !== turn.id)) return
         if (isRecord(params.item) && this.threadId)
-          this.item(this.threadId, params.item, method === 'item/started' ? 'started' : 'completed', undefined, mcp)
+          this.item(this.threadId, params.item, method === 'item/started' ? 'started' : 'completed', undefined, mcp, params.turnId)
         return
       case 'item/autoApprovalReview/started':
       case 'item/autoApprovalReview/completed':

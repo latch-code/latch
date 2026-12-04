@@ -334,7 +334,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     json(res, body)
   }
 
-  async function outputContext(session: ChangesSession, wanted?: CleanupSelection) {
+  async function outputContext(session: ChangesSession) {
     const [detail, changes] = await Promise.all([hub.detail(session.id), engine()])
     return {
       sessionId: session.id,
@@ -342,7 +342,6 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       messages: detail.messages,
       protectedPaths: context.guardedPaths,
       ...(context.managedHome ? { managedHome: context.managedHome } : {}),
-      fallbackHashes: wanted === 'temporary' ? new Map<string, string>() : await changes.recordedHashes({ session }),
       ...(changes.gitReader ? { git: changes.gitReader } : {}),
     }
   }
@@ -365,16 +364,16 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     }
     let removed = 0
     const result = await cleanupOutputs({
-      ...(await outputContext(session, wanted)),
+      ...(await outputContext(session)),
       wanted,
       confirm,
       beforeWrite: async plan => {
         recheck()
         await audited({ action: 'change.outputs-clean', actor: actorOf(caller), target: sessionId, detail: plan })
       },
+      recheck,
       ...(recheckDeletion
         ? {
-            recheck,
             onRemoved: (count: number) => {
               removed = count
             },
@@ -428,7 +427,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
         const session = await writable(caller, sessionId)
         const wanted = 'scope' in input ? input.scope : input.files
         const preview = await previewOutputsCleanup({
-          ...(await outputContext(session, wanted)),
+          ...(await outputContext(session)),
           wanted,
           ...('offset' in input ? { page: { offset: input.offset, confirm: input.confirm } } : {}),
         })

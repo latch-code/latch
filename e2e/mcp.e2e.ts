@@ -422,11 +422,7 @@ describe('Latch’s MCP servers, end to end', () => {
       await openSession(page, created.sessionId)
       const chip = page.locator('[data-computer-use]').filter({ visible: true })
       await chip.waitFor()
-      // The turn's steps are folded under 已工作: open the last one.
-      await page
-        .getByRole('button', { name: /已工作/u })
-        .last()
-        .click()
+      // The bypass warning stays visible beside the folded work.
       await page.locator('[data-computer-bypass]').filter({ visible: true }).first().waitFor()
       await chip.getByRole('button', { name: '停止操控这台 Mac', exact: true }).click()
       await expect.poll(() => chip.count()).toBe(0)

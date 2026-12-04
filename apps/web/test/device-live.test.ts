@@ -83,7 +83,7 @@ describe('the live stream on the page', () => {
       [SIMULATOR_STREAM.control, 0, 1],
       [SIMULATOR_STREAM.end, 0, 0],
     ])
-    expect(messages[0]!.payload).toEqual(payload)
+    expect(Buffer.compare(messages[0]!.payload, payload)).toBe(0)
   })
 
   it('asks for H.264 only where VideoDecoder exists', () => {

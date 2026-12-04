@@ -5,18 +5,18 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/core/` | API、流同步、阅读位置、身份权限、确认、桌面桥 |
-| `src/shell/` | 壳层、路由、会话；概要分列团队成员和子 Agent |
-| `src/agents/` | 原聊天、项目会话、委托与审批 |
+| `src/shell/` | 壳、路由、会话；概要分列成员与子 Agent，改动读 Host |
+| `src/agents/` | 按 Host 记录开聊天、运行、工作电脑；项目会话 |
 | `src/handoffs/` | 交接 |
 | `src/markdown/` | 流式 Markdown |
 | `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |
 | `index.html`、`public/`、`vite.config.ts` | 入口、恢复页、开发代理 |
-| `test/` | `pnpm test --project @latch-code/web` |
+| `test/`（Node） | `pnpm test --project @latch-code/web` |
 
-browser 禁 Node 全局与模块。Host、core、testkit 仅测试。
+浏览器禁 Node。Host、core、testkit 仅测试。
 
-- `src/core/` 仅导入本目录、`react` 与 `@latch-code/protocol`；禁用布局组件（lint）。
-- 正文滚动只由 `useReadingPosition` 写，以 `data-message-id` 为锚；刻度列独立滚动，定位（含待办回合）走 [`reveal`](../../docs/STREAMING.md#阅读位置)。
+- `src/core/` 仅导入本目录、`react` 与 `@latch-code/protocol`；禁布局组件。
+- 折叠留插话、异常，失败命令单行。执行才动。正文滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 逐段读历史，撤权即清。
 - 预览只凭授权句柄，项目预览不伪造会话；文件树懒加载。不透明框与可信插件分开：`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂载；查源暂存只给本机完整管理设备；安装审阅绑已装与待装两版，成功留原窗，未知写绑 Host、设备。
@@ -34,12 +34,12 @@ browser 禁 Node 全局与模块。Host、core、testkit 仅测试。
 - 桌面文件夹签名需 `folders.protocolVersion === 1`。
 - Mac 缺听写桥时提示重开桌面端。
 - 电脑菜单按来源识别当前电脑，经 `computers.switchTo` 切换。
-- 头像 URL 在最后一个使用者释放时回收。
-- Host 计量，窗口同口径。会话引用整删不补全。仅消息用 `motionAllowed` 淡入。项目会话导航查当前快照。
+- 头像 URL 末次释放即收。
+- 计量同 Host。引用整删不补，输出需勾选。仅消息用 `motionAllowed` 淡入。项目导航查快照。
 - 删会话勾选才清临时产物，过期重选。
 - 设置留草稿、授权读回/准备原号；终端按需挂载保活，可删摘录。壳层原样重试未知写，自行组队限本条。ProfileLayer 跨断点只移容器、留同一实例（草稿、焦点、未知写），失去 `view`/`all` 即卸载。
 - [排队](../../docs/DESIGN.md#后续输入托盘)绑原上传；引导按能力追加，未知写用原号。裸 @ 无预选。私聊回执定位原轮；旁问原处写，助手聊天只添草稿。粘贴替换选区。
 - [Slash](../../docs/HARNESSES.md#会话命令) 透传，区分未报与空表；技能只补全，pi 限开头。替换 `/btw` 须确认；PR 摘录只追加草稿。
 - 安全界面锁色。设置与安全模式共用同页保留的 Host/设备外观未知写（CUSTOMIZATION）。
 
-恢复页、围栏见 DESIGN；预取见 HARNESSES；缓存与首轮见 STREAMING。
+恢复页/围栏/空回执 (DESIGN)、预取 (HARNESSES)、缓存/首轮 (STREAMING)。
