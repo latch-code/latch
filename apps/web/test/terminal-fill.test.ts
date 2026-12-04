@@ -2,7 +2,17 @@ import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalSummary } from '@latch-code/protocol'
-import { atPrompt, FILL_MAX_CHARS, fillCommand, fillRefusal, fillTab, isShellLanguage, pasteData } from '../src/panel/terminal/fill.ts'
+import {
+  atPrompt,
+  FILL_MAX_CHARS,
+  fillCommand,
+  fillRefusal,
+  fillTab,
+  isShellLanguage,
+  pasteData,
+  runData,
+} from '../src/panel/terminal/fill.ts'
+import { CommandRuns, runFinished } from '../src/panel/terminal/runs.ts'
 import { DETACHED, TerminalFills } from '../src/panel/terminal/fills.ts'
 import { TerminalLink, type TerminalSink } from '../src/panel/terminal/link.ts'
 import { FillPlace } from '../src/panel/terminal/fills.ts'
@@ -74,6 +84,17 @@ describe('a command typed in at the prompt', () => {
       expect(pasteData(refused)).toBeUndefined()
   })
 
+  it('presses Enter only for a run, once, after the closing bracket, and never for a refused line', () => {
+    expect(runData('brew upgrade codex')).toBe('\x1b[200~brew upgrade codex\x1b[201~\r')
+    expect(runData('npm i -g @openai/codex@latest; pi update --self')).toBe(
+      '\x1b[200~npm i -g @openai/codex@latest; pi update --self\x1b[201~\r',
+    )
+    for (const refused of ['a\nb', 'a\r', 'a\x1b[201~\rb', 'a \\', '', 'x'.repeat(FILL_MAX_CHARS + 1)])
+      expect(runData(refused)).toBeUndefined()
+    // A fill never carries one.
+    expect(pasteData('brew upgrade codex')).not.toContain('\r')
+  })
+
   it('goes only to a shell waiting at its prompt with bracketed paste on', () => {
     expect(atPrompt(summary())).toBe(true)
     expect(atPrompt(summary({ busy: true, foreground: 'vim' }))).toBe(false)
@@ -86,6 +107,8 @@ describe('a command typed in at the prompt', () => {
       { id: 'busy', number: 2, summary: summary({ id: 'busy', busy: true }) },
     ]
     expect(fillTab(tabs, 'idle')?.id).toBe('idle')
+    // A run (检查更新's 「更新」) never goes into an open terminal, even one waiting at its prompt.
+    expect(fillTab(tabs, 'idle', undefined, true)).toBeUndefined()
     // A program in the active tab is never typed into: a new terminal is opened instead.
     expect(fillTab(tabs, 'busy')).toBeUndefined()
     expect(fillTab(tabs, undefined)).toBeUndefined()
@@ -127,6 +150,94 @@ describe('fill requests', () => {
     vi.advanceTimersByTime(1000)
     await expect(late).rejects.toThrow('终端没有准备好')
     expect(fills.waiting(DETACHED)).toBeUndefined()
+  })
+
+  it('marks a run ask, which resolves with where it went; a plain fill stays a fill', async () => {
+    const fills = new TerminalFills(1000)
+    const ran = fills.run(DETACHED, 'brew upgrade codex', 'Codex')
+    const asked = fills.waiting(DETACHED)!
+    expect(asked.run).toEqual({ title: 'Codex' })
+    fills.take(asked)
+    asked.settle(undefined, { path: 'workspaces/default/terminals', terminalId: 't9', prompt: 1 })
+    await expect(ran).resolves.toEqual({ path: 'workspaces/default/terminals', terminalId: 't9', prompt: 1 })
+    const filled = fills.request(DETACHED, 'pnpm test')
+    const plain = fills.waiting(DETACHED)!
+    expect(plain.run).toBeUndefined()
+    plain.settle(undefined, { path: 'p', terminalId: 't', prompt: 1 })
+    await expect(filled).resolves.toBeUndefined()
+  })
+
+  it('follows a run until the shell is back at a later prompt, or the terminal ended or went, then calls back once', async () => {
+    expect(runFinished({ prompt: 3 }, summary({ prompt: 3 }))).toBe(false)
+    const { prompt: _prompt, ...running } = summary({ busy: true })
+    expect(runFinished({ prompt: 3 }, running)).toBe(false)
+    expect(runFinished({ prompt: 3 }, summary({ prompt: 4 }))).toBe(true)
+    // An updater asking a question at its own prompt is still running.
+    expect(runFinished({ prompt: 3 }, summary({ busy: true, foreground: 'npm', prompt: 4 }))).toBe(false)
+    expect(runFinished({ prompt: 3 }, summary({ status: 'exited', exitCode: 1 }))).toBe(true)
+    expect(runFinished({ prompt: 3 }, undefined)).toBe(true)
+
+    let listed: TerminalSummary[] = []
+    const asked: string[] = []
+    let ticking: (() => void) | undefined
+    let answer: (value: { path: string; terminalId: string; prompt: number } | undefined) => void = () => undefined
+    const fills = {
+      run: vi.fn(() => new Promise<{ path: string; terminalId: string; prompt: number } | undefined>(resolve => (answer = resolve))),
+    }
+    const runs = new CommandRuns(
+      fills,
+      async <T>(path: string) => {
+        asked.push(path)
+        return { terminals: listed } as T
+      },
+      run => {
+        ticking = run
+        return () => (ticking = undefined)
+      },
+    )
+    const finished = vi.fn()
+    const started = runs.run({
+      place: DETACHED,
+      command: 'brew upgrade codex; pi update --self',
+      title: 'Codex, pi',
+      keys: ['codex', 'pi'],
+      onFinished: finished,
+    })
+    expect(fills.run).toHaveBeenCalledWith(DETACHED, 'brew upgrade codex; pi update --self', 'Codex, pi')
+    // Busy from the press, before anything was typed.
+    expect(runs.running('codex') && runs.running('pi')).toBe(true)
+    runs.name('t1', 'Codex, pi')
+    expect(runs.title('t1')).toBe('Codex, pi')
+    answer({ path: 'workspaces/default/terminals', terminalId: 't1', prompt: 2 })
+    await started
+    expect(ticking).toBeDefined()
+    listed = [summary({ busy: true, prompt: undefined })]
+    await runs.poll()
+    expect(asked).toEqual(['workspaces/default/terminals'])
+    expect(finished).not.toHaveBeenCalled()
+    listed = [summary({ prompt: 3 })]
+    await runs.poll()
+    expect(finished).toHaveBeenCalledTimes(1)
+    expect(runs.running('codex')).toBe(false)
+    // The tab keeps its title while the terminal is there; polling stops with nothing left to follow.
+    expect(runs.title('t1')).toBe('Codex, pi')
+    expect(ticking).toBeUndefined()
+    await runs.poll()
+    expect(finished).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets go of the keys when the run could not be sent, and follows nothing', async () => {
+    const runs = new CommandRuns(
+      { run: async () => Promise.reject(new Error('已有 8 个终端')) },
+      async <T>() => ({ terminals: [] }) as T,
+      () => () => undefined,
+    )
+    const finished = vi.fn()
+    await expect(
+      runs.run({ place: DETACHED, command: 'agy update', title: 'Antigravity', keys: ['agy'], onFinished: finished }),
+    ).rejects.toThrow('已有 8 个终端')
+    expect(runs.running('agy')).toBe(false)
+    expect(finished).not.toHaveBeenCalled()
   })
 
   it('types the paste in one input call behind earlier keys, and says when the Host turned it down', async () => {

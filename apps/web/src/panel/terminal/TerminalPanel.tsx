@@ -32,7 +32,8 @@ import { errorMessage, MessageError } from '../../core/api.ts'
 import { readStorage } from '../../core/storageKeys.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { isTerminalPaneKey, shortcutKeys, type TerminalPaneAction } from '../../workbenchShortcuts.ts'
-import { draftText, endedText, keyLeavesTerminal, serviceLabel, tabName, type TerminalTab } from './model.ts'
+import { draftText, endedText, keyLeavesTerminal, serviceLabel, tabName as plainTabName, terminalPath, type TerminalTab } from './model.ts'
+import { useCommandRuns } from './runs.ts'
 import {
   evenPanes,
   paneMinShare,
@@ -307,8 +308,11 @@ export function TerminalPanel({
     successor: closing => siblingPane(entries.current, closing),
   })
   const { tabs, active, read, opening, failure, list, setActive } = terminals
+  const runs = useCommandRuns()
+  const tabName = (tab: TerminalTab) => plainTabName(tab, runs.title(tab.id))
   const fill = useTerminalFill({
     place: fillPlace,
+    path: terminalPath(target),
     tabs,
     active,
     read,

@@ -161,7 +161,13 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 
 ### 新版本提示
 
-设置里 Harness 的「检测」与管理设备的工作台「检查更新」在版本够新、但有更新的发布时提示「有新版本」：最新版本、当前版本，能看出安装方式时附更新命令（复制或填入终端），也可跳到该 Harness 的设置页。Latch 从不运行升级命令。
+设置里 Harness 的「检测」与管理设备的工作台「检查更新」在版本够新、但有更新的发布时提示「有新版本」：最新版本、当前版本，能看出安装方式时附更新命令（复制或填入终端），也可跳到该 Harness 的设置页。
+
+Latch 只在人按下「检查更新」里的「更新」或「全部更新」时运行升级命令，在一个看得见的 Latch 终端里，运行的就是这里显示的命令：Host 按预设与安装布局推出的那条（下面的规则，或过旧时的 `outdated.upgrade`），不含任何来源的回答。
+
+- 能用 Latch 终端的设备（这台 Mac 的桌面端，终端照旧限 `host.sock`、`run` 与数据范围 `all`）才有这两个按钮；其他设备只能复制。页面把命令作为一次带括号的粘贴加回车送进新开的终端，与「在终端里打开」同一条输入路径，Host 不另开执行通道；多行、过长或含控制字符的命令不给按钮。
+- 每次按下开一个新终端，标签是 Harness 名称（只在这个页面，重新载入后回到「终端 N」）。悬停按钮显示要运行的那一行。「全部更新」把各条命令（相同的只留一次）用 `;` 接成一行放在同一个终端里依次运行：一条失败不拦后面的，也不会两个 `brew` 同时运行；在终端里按 Ctrl-C 停下整行。
+- 页面每秒读一次该终端列表，shell 自己回到新的提示符（没有程序占着终端）、终端结束或被关掉时，按「重新检测」重读 Harness 版本：升级成功的条目消失，版本没变的留着。Homebrew 升级后真实路径变了时，条目会变成「需要确认」新程序，这是原有规则。
 
 - 范围：profile 的 `minimumVersion.source` 写了来源的预设，只看它自己的程序。npm 包：Claude 直连 `@anthropic-ai/claude-code`、Codex `@openai/codex`、OpenCode 直连 `@opencode/cli`、pi `@earendil-works/pi-coding-agent`、DeepSeek Harness `@deepseek-ai/dsh`；Homebrew：Claude cask `claude-code` 与 `claude-code@latest`、Codex cask `codex`、OpenCode formula `opencode`、goose formula `block-goose-cli`；独立安装器：pi 官方安装器与 Antigravity 的 `~/.local/bin/agy`。goose 没有版本门槛，profile 的 `releases` 只为此读 `goose --version`（门槛 `0.0.0`，从不拒绝，启动不等它）。Grok Build、Qwen Code 与适配器没有。当前版本只用版本门槛（或 `releases`）已读出的那次结果。
 - 来源随安装方式：Homebrew 的 `Cellar/<formula>/` 或 `Caskroom/<cask>/` 下、且是 profile 列出的名称，问 `https://formulae.brew.sh/api/<formula|cask>/<名称>.json`（formula 取 `versions.stable`，cask 取 `version` 逗号前的部分）；Homebrew 的构建比 npm 晚几小时，不拿 npm 比。未列出的 Homebrew 安装不问。pi 官方安装器的安装问 `https://pi.dev/api/latest-version`（取 `version`），这是 `pi update` 自己取的版本，npm 发布得更早时也不提示。Antigravity 官方 `install.sh` 装在 `/.local/bin/agy` 的独立版问 `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<平台>.json`（`darwin_arm64`、`darwin_amd64`、`linux_arm64`、`linux_amd64`，取 `version`）；桌面端应用包内的 `agy` 不提示独立更新命令。其他布局在 profile 写了 npm 包时问 `https://registry.npmjs.org/-/package/<包>/dist-tags`，否则不问（goose 自己的安装器没有来源）。见 [ARCHITECTURE](ARCHITECTURE.md#各功能的安全规则)。结果只在内存，每个包、formula、cask、pi.dev 或 Antigravity 平台 6 小时；失败或形状不对不提示，10 分钟内不再问。只在管理设备读取 Agent 设置（`GET /link/api/agents`；工作台首次加载有已启用外部 Harness 时用 `?recheck=0` 复用已读版本，点开「检查更新」或「重新检测」时重读命令版本）时问，不定时；已启用定义的 `update` 与 `outdated` 只投影给有 `admin` 的设备的 `catalog.harnesses`。只有启动脚本传入 `startServer({ harnessUpdates })` 时开启，测试 Host 不发请求。

@@ -948,6 +948,38 @@ button.update-check-item-main:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.update-check-section-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+}
+/* 当前 → 最新 lines up from row to row. */
+.update-check-item .update-check-meta {
+  font-variant-numeric: tabular-nums;
+}
+/* Beside 「更新」 the copy action shows on hover or focus; where it is the only action it always shows. */
+.update-check-copy {
+  display: inline-flex;
+}
+.update-check-copy[data-quiet] {
+  opacity: 0;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+.update-check-item:hover .update-check-copy[data-quiet],
+.update-check-item:focus-within .update-check-copy[data-quiet] {
+  opacity: 1;
+}
+@media (hover: none) {
+  .update-check-copy[data-quiet] {
+    opacity: 1;
+  }
+}
+.update-check-run-failed {
+  color: var(--red);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  white-space: nowrap;
+}
 .project-group-caption {
   display: grid;
   justify-items: start;

@@ -14,6 +14,7 @@ import {
   type HarnessUpdateItem,
 } from '../src/core/build.ts'
 import { UpdateCheckBody } from '../src/shell/UpdateCheck.tsx'
+import { DETACHED, DetachedPlace } from '../src/panel/terminal/fills.ts'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -33,7 +34,15 @@ const body = (
     openHarnesses?: () => void
     openAgent?: (id: string) => void
   } = {},
-) => renderToStaticMarkup(createElement(UpdateCheckBody, { status: value, computer: '这台 Mac', ...extra }))
+  place?: string,
+) =>
+  renderToStaticMarkup(
+    createElement(
+      DetachedPlace.Provider,
+      { value: place },
+      createElement(UpdateCheckBody, { status: value, computer: '这台 Mac', ...extra }),
+    ),
+  )
 
 function harnessInfo(id: string, label: string, extra: Partial<HarnessInfo> = {}): HarnessInfo {
   return {
@@ -164,5 +173,63 @@ describe('检查更新', () => {
     expect(html).toContain('需要确认')
     expect(html).toContain('复制升级命令')
     expect(html).toMatch(/确认<\/button>/u)
+    // Without Latch's terminals on this device, copy is the only action and it always shows.
+    expect(html).not.toContain('更新 Codex')
+    expect(html).not.toContain('全部更新')
+    expect(html).not.toContain('data-quiet')
+  })
+
+  it('offers 更新 on each row with a command and 全部更新 for two or more, where this device has Latch terminals', () => {
+    const list: HarnessInfo[] = [
+      harnessInfo('codex', 'Codex', { update: { current: '0.167.0', latest: '0.170.0', command: 'npm i -g @openai/codex@latest' } }),
+      harnessInfo('goose', 'goose', { update: { current: '1.57.0', latest: '1.61.1', command: 'brew upgrade block-goose-cli' } }),
+      harnessInfo('qwen', 'Qwen Code', { update: { current: '0.26.8', latest: '0.27.4' } }),
+      harnessInfo('dsh', 'DeepSeek Harness', { status: 'unavailable', statusReason: 'moved' }),
+      harnessInfo('agy', 'Antigravity', {
+        status: 'unavailable',
+        statusReason: 'outdated',
+        outdated: { need: '需要 1.5.8 或更高版本（当前 1.5.0）', upgrade: 'agy update' },
+      }),
+    ]
+    const items = harnessUpdateItems(list, true)
+    const html = body(status({}), { harnesses: items, openAgent: () => {} }, DETACHED)
+    expect(html).toContain('1.57.0 → 1.61.1')
+    for (const name of ['Codex', 'goose', 'Antigravity']) expect(html).toContain(`aria-label="更新 ${name}"`)
+    // No command, or a moved binary: nothing to run.
+    expect(html).not.toContain('更新 Qwen Code')
+    expect(html).not.toContain('更新 DeepSeek Harness')
+    expect(html).toMatch(/全部更新<\/span><\/button>|全部更新<\/button>/u)
+    // Copy stays reachable beside 更新, quiet until hover or focus.
+    expect(html.match(/复制升级命令/gu)?.length).toBeGreaterThanOrEqual(3)
+    expect(html).toContain('data-quiet="true"')
+
+    // The exact line each runs is on its hover; 全部更新 joins them with `;`, each command once.
+    expect(html).toContain('agy update; npm i -g @openai/codex@latest; brew upgrade block-goose-cli')
+    const twice = harnessUpdateItems(
+      [
+        list[0]!,
+        harnessInfo('codex-work', 'Codex 工作', {
+          update: { current: '0.167.0', latest: '0.170.0', command: 'npm i -g @openai/codex@latest' },
+        }),
+      ],
+      true,
+    )
+    const shared = body(status({}), { harnesses: twice }, DETACHED)
+    expect(shared).toContain('全部更新')
+    expect(shared).not.toContain('npm i -g @openai/codex@latest; npm i -g @openai/codex@latest')
+
+    const one = body(status({}), { harnesses: harnessUpdateItems([list[0]!], true) }, DETACHED)
+    expect(one).toContain('更新 Codex')
+    expect(one).not.toContain('全部更新')
+  })
+
+  it('never offers to run a command that could not be typed in as one plain line', () => {
+    const items = harnessUpdateItems(
+      [harnessInfo('codex', 'Codex', { update: { current: '0.1.0', latest: '0.2.0', command: 'npm i -g x\nrm -rf ~' } })],
+      true,
+    )
+    const html = body(status({}), { harnesses: items }, DETACHED)
+    expect(html).not.toContain('更新 Codex')
+    expect(html).toContain('复制升级命令')
   })
 })

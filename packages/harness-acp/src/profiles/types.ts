@@ -536,11 +536,11 @@ export interface HarnessProfile {
     readonly minimum: string
     /** Every launch needs fresh proof from the native command because an unsupported CLI can use other credentials. */
     readonly requireKnown?: true
-    /** The command a person runs to upgrade; Latch never runs it. */
+    /** The command that upgrades it; Latch runs it only when a person presses 「更新」, in a visible Latch terminal. */
     readonly upgrade: string
     /**
-     * Where this very program is published, for telling a person a newer one exists (`update-command.ts`); Latch never
-     * runs the update. Absent: no update hint.
+     * Where this very program is published, for telling a person a newer one exists (`update-command.ts`); the update
+     * runs only when a person presses 「更新」. Absent: no update hint.
      */
     readonly source?: ReleaseSource
   }

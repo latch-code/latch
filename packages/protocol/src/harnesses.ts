@@ -345,7 +345,7 @@ export interface HarnessInfo {
   bound?: { id: string; path?: string }
   /**
    * Why its command cannot run yet (`CommandDetection.outdated`), or a newer published release of its command
-   * (`CommandDetection.update`), sent only to a device with `admin`. Latch never runs the command.
+   * (`CommandDetection.update`), sent only to a device with `admin`. The command runs only when a person presses 「更新」.
    */
   outdated?: { need: string; upgrade: string }
   update?: { current: string; latest: string; command?: string }
@@ -450,7 +450,7 @@ export interface CommandDetection {
   versionUnread?: true
   /**
    * A newer release than the one it printed is published: its version, and the command that updates it the way it was
-   * installed when its path says how. Latch never runs it. Absent with `outdated`, which names its own command.
+   * installed when its path says how; it runs only when a person presses 「更新」. Absent with `outdated`, which names its own.
    */
   update?: { current: string; latest: string; command?: string }
 }

@@ -24,6 +24,7 @@ const COPY = defineCopy(
 /**
  * 「在终端里打开」: a command typed in at the shell's prompt for the person, who presses Enter. Text a model wrote reaches
  * their own login shell, so it goes in only as one plain line, only as a bracketed paste, and never with a line break.
+ * The one exception is `runData`, which only 检查更新's 「更新」 uses for the update command the Host derived itself.
  */
 
 /** Longer than any command a person reads before pressing Enter. */
@@ -62,6 +63,16 @@ export function pasteData(text: string): string | undefined {
 }
 
 /**
+ * The bytes that type the line in and press Enter: `pasteData` plus one carriage return after the closing bracket.
+ * Only for a Harness's update command, which the Host derives from the preset and install layout and a person asked to
+ * run by pressing 「更新」; never for text a model wrote. Undefined for anything `fillRefusal` turns down.
+ */
+export function runData(text: string): string | undefined {
+  const data = pasteData(text)
+  return data === undefined ? undefined : `${data}\r`
+}
+
+/**
  * The shell itself reads input at its prompt and takes a bracketed paste: nothing else runs there. `filled`: the prompt
  * of each terminal a command was already typed at, which takes no second one until the person ends that line.
  */
@@ -75,12 +86,17 @@ export function atPrompt(summary: TerminalSummary, filled?: ReadonlyMap<string, 
   )
 }
 
-/** The active tab when its shell waits at a fresh prompt; otherwise a new terminal is opened for the command. */
+/**
+ * The active tab when its shell waits at a fresh prompt; otherwise a new terminal is opened for the command. A run
+ * (`runData`) always gets a new one: a line someone half typed in an open terminal would otherwise run joined to it.
+ */
 export function fillTab(
   tabs: readonly TerminalTab[],
   active: string | undefined,
   filled?: ReadonlyMap<string, number>,
+  run = false,
 ): TerminalTab | undefined {
+  if (run) return undefined
   const tab = tabs.find(item => item.id === active)
   return tab && atPrompt(tab.summary, filled) ? tab : undefined
 }
