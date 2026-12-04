@@ -614,26 +614,6 @@ export function FilePreview({
               onClick={quoteAction.run}
             />
           )}
-          {nativeFiles && file?.actions.reveal && (
-            <IconButton
-              size="xs"
-              label={revealLabel(currentShell()?.platform)}
-              icon={FolderOpenGlyph}
-              onClick={() => {
-                void native('reveal')
-              }}
-            />
-          )}
-          {nativeFiles && file?.actions.open && (
-            <IconButton
-              size="xs"
-              label={COPY.defaultApp}
-              icon={ExternalGlyph}
-              onClick={() => {
-                void native('open')
-              }}
-            />
-          )}
           {file && (
             <Menu
               label={COPY.actions}
@@ -659,6 +639,30 @@ export function FilePreview({
                                 if (result.status === 'refused' || result.status === 'failed') setError(fileRefusalText(result.code))
                                 if (result.status === 'busy') setError(COPY.busy)
                               })
+                            },
+                          },
+                        ]
+                      : []),
+                    ...(nativeFiles && file.actions.reveal
+                      ? [
+                          {
+                            id: 'reveal',
+                            label: revealLabel(currentShell()?.platform),
+                            icon: FolderOpenGlyph,
+                            onSelect: () => {
+                              void native('reveal')
+                            },
+                          },
+                        ]
+                      : []),
+                    ...(nativeFiles && file.actions.open
+                      ? [
+                          {
+                            id: 'open',
+                            label: COPY.defaultApp,
+                            icon: ExternalGlyph,
+                            onSelect: () => {
+                              void native('open')
                             },
                           },
                         ]

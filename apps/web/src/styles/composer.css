@@ -1281,6 +1281,20 @@
   }
 }
 
+/* Two notices over the composer are one card: rows under a fine line, the card's corners only at its ends. */
+.composer-notices {
+  display: grid;
+}
+.composer-notices > .ui-notice:not(:first-child) {
+  border-block-start-width: 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.composer-notices > .ui-notice:not(:last-child) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
 /*
  * The captions under the row start where the toolbar's first glyph does: the toolbar's 8 plus a picker's 6 inside.
  * Each sits in a disclosure, which keeps its 8 above it only while it is open.
@@ -1555,6 +1569,13 @@
   display: flex;
   gap: var(--sp-4);
   flex-shrink: 0;
+}
+/* The grip, 编辑 and 移除 come with the pointer or focus on the row; 引导 and 发送 always show, and touch shows all. */
+@media (hover: hover) and (pointer: fine) {
+  .prompt-queue-row:not(:hover, :focus-within, [data-drop])
+    :is(.prompt-queue-grip, .prompt-queue-hover):not([aria-expanded='true'], [aria-busy='true']) {
+    opacity: 0;
+  }
 }
 @media (max-width: 767.98px) {
   .prompt-queue-row {

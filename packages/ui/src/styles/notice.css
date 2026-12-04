@@ -93,6 +93,11 @@
 .ui-toast[data-tone='error'] .ui-toast-glyph {
   color: var(--red);
 }
+/* 关闭 on a failure sits at the end, its 24px box pulled into the pill's inside so the pill keeps its height. */
+.ui-toast-close {
+  margin-block: calc(-1 * var(--sp-4));
+  margin-inline-end: calc(-1 * var(--sp-4));
+}
 
 /*
  * Tooltips: inverted (tip-bg with tip-ink), the tip radius, 4px 8px inside, 12/16, at most the sm layer wide. They fade in from a

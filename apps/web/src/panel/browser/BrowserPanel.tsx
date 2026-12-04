@@ -1,10 +1,11 @@
 import { shortcutMatches } from '../../workbenchShortcuts.ts'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react'
-import { Camera, Hand, Monitor, Moon, RotateCw, Smartphone, SquareDashedMousePointer, Sun, SunMoon, Tablet } from 'lucide-react'
+import { Camera, Hand, RotateCw, SquareDashedMousePointer } from 'lucide-react'
 import type { TerminalSummary } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
+  Badge,
   Icon,
   IconButton,
   InlineNotice,
@@ -81,7 +82,6 @@ const COPY = defineCopy(
     noScreenshot: '没有截到画面，请重试',
     viewport: '视口',
     fit: '适应面板',
-    current: '当前',
     rotate: '旋转',
     pickSize: '先选一个尺寸',
     appearance: '外观',
@@ -110,9 +110,6 @@ const COPY = defineCopy(
     reload: '重新载入',
     address: '地址',
     addressHint: '网址或 localhost 端口',
-    viewportFit: '视口：适应面板',
-    viewportSelected: (value1: string | number) => `视口：${value1}`,
-    appearanceSelected: (value1: string | number) => `外观：${value1}`,
     screenshot: '截图',
     screenshotInfo: '截图放进草稿 · 发送后交给模型服务',
     noAttachment: '现在不能添加附件',
@@ -158,7 +155,6 @@ const COPY = defineCopy(
     noScreenshot: 'Couldn’t capture the screen. Try again.',
     viewport: 'Viewport',
     fit: 'Fit to panel',
-    current: 'Current',
     rotate: 'Rotate',
     pickSize: 'Choose a size first',
     appearance: 'Appearance',
@@ -187,9 +183,6 @@ const COPY = defineCopy(
     reload: 'Reload',
     address: 'Address',
     addressHint: 'URL or localhost port',
-    viewportFit: 'Viewport: Fit to panel',
-    viewportSelected: (value1: string | number) => `Viewport: ${value1}`,
-    appearanceSelected: (value1: string | number) => `Appearance: ${value1}`,
     screenshot: 'Screenshot',
     screenshotInfo: 'Add a screenshot to the draft. It goes to the model service when sent.',
     noAttachment: 'Attachments aren’t available right now',
@@ -228,22 +221,12 @@ const COPY = defineCopy(
   },
 )
 
-/** Below this the viewport and appearance menus fold into ⋯. */
+/** Below this the network log keeps to its essentials. */
 const NARROW = 480
 const HIT_EVERY_MS = 80
 const LOGS_EVERY_MS = 1_000
 
 const LoadingGlyph = (({ className }: { className?: string }) => <Spinner size={12} className={className} />) as unknown as IconComponent
-
-const presetIcon = (preset: BrowserPreset): IconComponent =>
-  preset === 'phone' || preset === 'phone-small' || preset === 'phone-large' || preset === 'android'
-    ? Smartphone
-    : preset === 'tablet'
-      ? Tablet
-      : preset === 'desktop'
-        ? Monitor
-        : GlobeGlyph
-const schemeIcon = (scheme: BrowserColorScheme): IconComponent => (scheme === 'light' ? Sun : scheme === 'dark' ? Moon : SunMoon)
 
 export interface BrowserPanelProps {
   shell: ShellBrowser
@@ -740,29 +723,25 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   const rotated = state?.viewport.rotated ?? false
   const scheme = state?.colorScheme ?? 'system'
   const full = browser.total >= BROWSER_TAB_LIMIT
-  const viewportSection: MenuSection = {
-    id: 'viewport',
-    label: narrow ? COPY.viewport : undefined,
+  const presetLabel = PRESETS.find(item => item.id === preset)?.label
+  const schemeLabel = SCHEMES.find(item => item.id === scheme)?.label
+  const viewSection: MenuSection = {
+    id: 'view',
     items: [
       {
-        id: 'fit',
-        label: COPY.fit,
-        checked: preset === 'fit',
-        ...(narrow && preset === 'fit' ? { meta: COPY.current } : {}),
-        onSelect: () => void setViewport('fit', false),
+        id: 'viewport',
+        label: COPY.viewport,
+        choices: [
+          { id: 'fit', label: COPY.fit, checked: preset === 'fit', onSelect: () => void setViewport('fit', false) },
+          ...PRESETS.map(item => ({
+            id: item.id,
+            label: item.label,
+            meta: `${item.width} × ${item.height}${item.ratio !== 1 ? ` @${item.ratio}x` : ''}`,
+            checked: preset === item.id,
+            onSelect: () => void setViewport(item.id, rotated),
+          })),
+        ],
       },
-      ...PRESETS.map(item => ({
-        id: item.id,
-        label: item.label,
-        meta: narrow && preset === item.id ? COPY.current : `${item.width} × ${item.height}${item.ratio !== 1 ? ` @${item.ratio}x` : ''}`,
-        checked: preset === item.id,
-        onSelect: () => void setViewport(item.id, rotated),
-      })),
-    ],
-  }
-  const rotateSection: MenuSection = {
-    id: 'rotate',
-    items: [
       {
         id: 'rotate',
         label: COPY.rotate,
@@ -770,27 +749,28 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
         ...(preset === 'fit' ? { disabledReason: COPY.pickSize } : {}),
         onSelect: () => void setViewport(preset, !rotated),
       },
+      {
+        id: 'scheme',
+        label: COPY.appearance,
+        choices: SCHEMES.map(item => ({
+          id: item.id,
+          label: item.label,
+          checked: scheme === item.id,
+          onSelect: () => {
+            if (current) void browser.colorScheme(current.tabId, item.id)
+          },
+        })),
+      },
     ],
   }
-  const schemeSection: MenuSection = {
-    id: 'scheme',
-    label: narrow ? COPY.appearance : undefined,
-    items: SCHEMES.map(item => ({
-      id: item.id,
-      label: item.label,
-      checked: scheme === item.id,
-      ...(narrow && scheme === item.id ? { meta: COPY.current } : {}),
-      onSelect: () => {
-        if (current) void browser.colorScheme(current.tabId, item.id)
-      },
-    })),
-  }
+  // Set apart from the defaults, the page is not what a plain window shows: the address bar says how.
+  const viewTag = [preset !== 'fit' ? presetLabel : undefined, scheme !== 'system' ? schemeLabel : undefined].filter(Boolean).join(' · ')
   const setViewport = async (next: BrowserPreset, turn: boolean) => {
     if (current) await browser.viewport(current.tabId, next, next === 'fit' ? false : turn)
   }
   const pageUrl = state && !isBlank(state) ? state.url : undefined
   const moreSections: MenuSection[] = [
-    ...(narrow ? [viewportSection, rotateSection, schemeSection] : []),
+    viewSection,
     {
       id: 'zoom',
       label: state ? COPY.zoomValue(Math.round(state.zoom * 100)) : COPY.zoom,
@@ -941,53 +921,8 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
               }
             }}
           />
+          {viewTag && <Badge className="browser-address-tag">{viewTag}</Badge>}
         </form>
-        {!narrow && (
-          <>
-            <Menu
-              label={COPY.viewport}
-              selection
-              align="end"
-              sections={[viewportSection]}
-              trigger={props => (
-                <IconButton
-                  {...props}
-                  size="xs"
-                  icon={presetIcon(preset)}
-                  label={preset === 'fit' ? COPY.viewportFit : COPY.viewportSelected(PRESETS.find(item => item.id === preset)?.label ?? '')}
-                  pressed={preset !== 'fit'}
-                  disabled={!current}
-                />
-              )}
-            />
-            {preset !== 'fit' && (
-              <IconButton
-                size="xs"
-                icon={RotateCw}
-                label={COPY.rotate}
-                pressed={rotated}
-                disabled={!current}
-                onClick={() => void setViewport(preset, !rotated)}
-              />
-            )}
-            <Menu
-              label={COPY.appearance}
-              selection
-              align="end"
-              sections={[schemeSection]}
-              trigger={props => (
-                <IconButton
-                  {...props}
-                  size="xs"
-                  icon={schemeIcon(scheme)}
-                  label={COPY.appearanceSelected(SCHEMES.find(item => item.id === scheme)?.label ?? '')}
-                  pressed={scheme !== 'system'}
-                  disabled={!current}
-                />
-              )}
-            />
-          </>
-        )}
         <IconButton
           size="xs"
           icon={Camera}

@@ -881,48 +881,55 @@ export function Composer({
       <SlashCommands menu={slash} anchorRef={commandAnchor} />
     </>
   )
+  const errorNotice = error ? (
+    <InlineNotice
+      key="error"
+      tone="error"
+      {...(errorActions?.length
+        ? {
+            action: (
+              <>
+                {errorActions.map(item => (
+                  <Button key={item.label} size="xs" variant="secondary" onClick={item.run}>
+                    {item.label}
+                  </Button>
+                ))}
+              </>
+            ),
+          }
+        : {})}>
+      {error}
+    </InlineNotice>
+  ) : null
+  const peerNotice =
+    peers?.attempt && peers.attempt.state !== 'sending' ? (
+      <InlineNotice
+        key="peer"
+        tone={peers.attempt.state === 'unknown' ? 'warn' : 'error'}
+        title={peers.attempt.state === 'unknown' ? MENTION_COPY.unknown : undefined}
+        action={
+          peers.attempt.state === 'unknown' ? (
+            <>
+              <Button size="xs" disabled={!peers.online || !peers.attempt.request.body.text} onClick={() => void sendPeer(true)}>
+                {MENTION_COPY.retry}
+              </Button>
+              <Button size="xs" onClick={peers.abandon}>
+                {MENTION_COPY.abandon}
+              </Button>
+            </>
+          ) : undefined
+        }>
+        {peers.attempt.reason}
+      </InlineNotice>
+    ) : null
+  // Notices that only report share one card with a fine line between them, the send's failure first; decisions (the
+  // confirmation, the unknown submission) keep their own.
+  const notices = [errorNotice, peerNotice].filter(notice => notice !== null)
   return (
     <div className={`composer-stack composer-${variant}`} ref={box}>
-      {error && (
-        <InlineNotice
-          tone="error"
-          {...(errorActions?.length
-            ? {
-                action: (
-                  <>
-                    {errorActions.map(item => (
-                      <Button key={item.label} size="xs" variant="secondary" onClick={item.run}>
-                        {item.label}
-                      </Button>
-                    ))}
-                  </>
-                ),
-              }
-            : {})}>
-          {error}
-        </InlineNotice>
-      )}
+      {notices.length > 1 ? <div className="composer-notices">{notices}</div> : notices[0]}
       {confirmation}
       {over}
-      {peers?.attempt && peers.attempt.state !== 'sending' && (
-        <InlineNotice
-          tone={peers.attempt.state === 'unknown' ? 'warn' : 'error'}
-          title={peers.attempt.state === 'unknown' ? MENTION_COPY.unknown : undefined}
-          action={
-            peers.attempt.state === 'unknown' ? (
-              <>
-                <Button size="xs" disabled={!peers.online || !peers.attempt.request.body.text} onClick={() => void sendPeer(true)}>
-                  {MENTION_COPY.retry}
-                </Button>
-                <Button size="xs" onClick={peers.abandon}>
-                  {MENTION_COPY.abandon}
-                </Button>
-              </>
-            ) : undefined
-          }>
-          {peers.attempt.reason}
-        </InlineNotice>
-      )}
       {pending !== null && !sending && (
         <div className="pending-submission" data-tint="warn" role="status">
           <div className="pending-submission-text">
@@ -1148,8 +1155,9 @@ function StopButton({ run, stepBack }: { run: RunState; stepBack: boolean }) {
         aria-label={COPY.stop}
         aria-disabled={cancelling || undefined}
         aria-busy={cancelling || undefined}
-        onClick={() => {
-          if (!cancelling) run.onCancel()
+        onClick={event => {
+          // The send button turns into this one as the turn starts: the second press of a double click is not a stop.
+          if (!cancelling && event.detail < 2) run.onCancel()
         }}>
         <Swap value={cancelling ? 'cancelling' : 'idle'}>
           {cancelling ? <Spinner size={14} /> : <span className="stop-glyph" aria-hidden="true" />}

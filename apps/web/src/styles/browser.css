@@ -31,9 +31,16 @@
 }
 .browser-address {
   display: flex;
+  align-items: center;
+  gap: var(--sp-4);
   flex: 1;
   min-width: 0;
   margin: 0 var(--sp-4);
+}
+/* The viewport and appearance when either is not the default, at the end of the address; set in ⋯. */
+.browser-address-tag {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .browser-address input {
   width: 100%;

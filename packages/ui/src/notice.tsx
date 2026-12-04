@@ -126,17 +126,21 @@ export function Hint({
 
 export type ToastTone = 'neutral' | 'error'
 const TOAST_GLYPH = { neutral: InfoGlyph, error: CircleX } as const
+/** How long a toast stays unless told otherwise; a failure has more to read. */
+const TOAST_MS = { neutral: 2200, error: 6000 } as const
 
 /**
  * A toast: a 36px floating pill, 13/18 text after a 14px glyph in its tone. Only for what happened elsewhere (「已由
  * 「iPhone」处理」) or failed; a local action that succeeded shows its result in place instead. It goes after 2.2 seconds
- * unless `duration` is null. `placement="bottom"` puts it at the bottom centre of the window; otherwise the caller does.
+ * (a failure after 6) unless `duration` is null; the time stops while a mouse is over it or focus is inside, and starts
+ * again in full when both have left. A failure with `onDismiss` also has 关闭. `placement="bottom"` puts it at the bottom
+ * centre of the window; otherwise the caller does.
  */
 export function Toast({
   tone = 'neutral',
   children,
   onDismiss,
-  duration = 2200,
+  duration = TOAST_MS[tone],
   placement,
   className,
 }: {
@@ -147,21 +151,41 @@ export function Toast({
   placement?: 'bottom'
   className?: string
 }) {
+  useUiLocale()
   const dismiss = useRef(onDismiss)
   useEffect(() => {
     dismiss.current = onDismiss
   })
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const held = hovered || focused
   useEffect(() => {
-    if (duration === null) return undefined
+    if (duration === null || held) return undefined
     const timer = setTimeout(() => dismiss.current?.(), duration)
     return () => {
       clearTimeout(timer)
     }
-  }, [duration])
+  }, [duration, held])
   return (
-    <div className={cx('ui-toast', className)} data-tone={tone} data-placement={placement} role={tone === 'error' ? 'alert' : 'status'}>
+    <div
+      className={cx('ui-toast', className)}
+      data-tone={tone}
+      data-placement={placement}
+      role={tone === 'error' ? 'alert' : 'status'}
+      // A touch has no leave to end a hold, so only a mouse holds it.
+      onPointerEnter={event => {
+        if (event.pointerType === 'mouse') setHovered(true)
+      }}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={event => {
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocused(false)
+      }}>
       <Icon icon={TOAST_GLYPH[tone]} size={14} className="ui-toast-glyph" />
       <span>{children}</span>
+      {tone === 'error' && onDismiss && (
+        <IconButton className="ui-toast-close" label={UI_COPY.close} icon={CloseGlyph} size="xs" onClick={onDismiss} />
+      )}
     </div>
   )
 }

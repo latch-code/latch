@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { agentsOverview, OVERVIEW_ROWS } from '../agents/roster.ts'
-import { useLayoutEffect } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { readsProjectFiles } from '@latch-code/protocol'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { ShellPalette } from '../palette/ShellPalette.tsx'
@@ -89,6 +89,20 @@ function ToastClearance() {
 }
 
 /** What opens over the shell: the palette, the shortcuts, dialogs and toasts. */
+/**
+ * The window's toast as it is on screen: taken when the controller raises it and kept until its own time has run, so a
+ * mouse or focus resting on it holds it, whenever the controller lets it go. A new one replaces it with a fresh time.
+ */
+function useShownToast<T extends object>(toast: T | null): [{ message: T; key: number } | null, () => void] {
+  const [seen, setSeen] = useState(toast)
+  const [shown, setShown] = useState<{ message: T; key: number } | null>(toast ? { message: toast, key: 0 } : null)
+  if (toast !== seen) {
+    setSeen(toast)
+    if (toast) setShown(previous => ({ message: toast, key: (previous?.key ?? 0) + 1 }))
+  }
+  return [shown, () => setShown(null)]
+}
+
 export function Overlays({ shell }: { shell: ShellState }) {
   const {
     renaming,
@@ -102,7 +116,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
     removingWorktree,
     setRemovingWorktree,
     setToast,
-    toast,
+    toast: raisedToast,
     setStopped,
     reading,
     choose,
@@ -119,6 +133,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
     composerRef,
     access,
   } = shell
+  const [toast, dropToast] = useShownToast(raisedToast)
   // A 总览 already shows what waits in its own place as a card: Code's home for Code's sessions, 我的 Agent's for its topics.
   const toastTask = approvalToast ? snapshot.tasks.find(task => task.id === approvalToast.sessionId) : undefined
   const toastSpace = toastTask ? spaceOf(toastTask) : undefined
@@ -306,8 +321,13 @@ export function Overlays({ shell }: { shell: ShellState }) {
         </Toast>
       )}
       {!shownApprovalToast && toast && (
-        <Toast className="toast" tone={toast.tone === 'error' ? 'error' : 'neutral'} duration={null}>
-          {toast.text}
+        <Toast
+          key={toast.key}
+          className="toast"
+          tone={toast.message.tone === 'error' ? 'error' : 'neutral'}
+          {...(toast.message.tone === 'error' ? {} : { duration: 3500 })}
+          onDismiss={dropToast}>
+          {toast.message.text}
         </Toast>
       )}
     </>

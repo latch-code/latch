@@ -10,6 +10,7 @@ import {
   StatusWord,
   Switch,
   TextAreaField,
+  Tooltip,
   type IconComponent,
   CheckGlyph,
   ChevronRightGlyph,
@@ -22,6 +23,7 @@ import {
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { computerName, SETUP_COPY } from '../../core/securityCopy.ts'
 import { TerminalFillButton } from '../../components/TerminalFillButton.tsx'
+import { useClipped } from '../../components/useClipped.ts'
 import { dateTime } from '../../format.ts'
 import {
   abortable,
@@ -82,13 +84,10 @@ const COPY = defineCopy(
     pulled: (count: number) => `已拉取 ${formatNumber(count)} 个提交 · `,
     fileCount: (count: number) => `${formatNumber(count)} 个文件`,
     more: (count: number) => `还有 ${formatNumber(count)} 个`,
-    notStaged: (count: number) => `${formatNumber(count)} 个文件未暂存`,
-    staged: (count: number) => `${formatNumber(count)} 个文件已暂存`,
     aheadBehind: (ahead: number, behind: number) => `领先 ${formatNumber(ahead)} · 落后 ${formatNumber(behind)}`,
     stage: '暂存',
     commit: '提交',
     push: '推送',
-    steps: '交付步骤',
     pushHook: '推送前的钩子没通过',
     commitHook: '提交钩子没通过',
     exit: (code: number) => ` · 退出码 ${formatNumber(code)}`,
@@ -149,10 +148,7 @@ const COPY = defineCopy(
     staging: '暂存中…',
     onlyStaged: '只提交已暂存的',
     unstagedWarning: (count: number) => `未暂存的 ${formatNumber(count)} 个文件不提交。`,
-    aheadUpstream: (value1: string, count: number) => `领先 ${value1} ${formatNumber(count)} 个提交`,
-    notRemote: '这个分支还不在远端',
     setsUpstream: (value1: string) => `推送后以 ${value1} 为上游`,
-    notPushedYet: '已提交，未推送',
     sync: '同步',
     fetching: '获取中…',
     fetch: '获取',
@@ -186,13 +182,10 @@ const COPY = defineCopy(
     pulled: (count: number) => plural(count, { one: 'Pulled {n} commit · ', other: 'Pulled {n} commits · ' }),
     fileCount: (count: number) => plural(count, { one: '{n} file', other: '{n} files' }),
     more: (count: number) => `${formatNumber(count)} more`,
-    notStaged: (count: number) => plural(count, { one: '{n} file unstaged', other: '{n} files unstaged' }),
-    staged: (count: number) => plural(count, { one: '{n} file staged', other: '{n} files staged' }),
     aheadBehind: (ahead: number, behind: number) => `Ahead ${formatNumber(ahead)} · Behind ${formatNumber(behind)}`,
     stage: 'Stage',
     commit: 'Commit',
     push: 'Push',
-    steps: 'Delivery steps',
     pushHook: 'Pre-push hook failed',
     commitHook: 'Commit hook failed',
     exit: (code: number) => ` · Exit code ${formatNumber(code)}`,
@@ -255,10 +248,7 @@ const COPY = defineCopy(
     staging: 'Staging…',
     onlyStaged: 'Commit staged files only',
     unstagedWarning: (count: number) => `The ${formatNumber(count)} unstaged files will stay out of the commit.`,
-    aheadUpstream: (value1: string, count: number) => `${plural(count, { one: '{n} commit', other: '{n} commits' })} ahead of ${value1}`,
-    notRemote: 'This branch isn’t on the remote yet',
     setsUpstream: (value1: string) => `Push sets ${value1} as upstream`,
-    notPushedYet: 'Committed · Not pushed',
     sync: 'Sync',
     fetching: 'Fetching…',
     fetch: 'Fetch',
@@ -300,39 +290,6 @@ export interface DeliveryPanelProps {
   onOutcome?: ((kind: 'committed' | 'pushed') => void) | undefined
   /** The Host fetches, pulls (fast-forward only) and aborts an operation under way (`features.gitSync`). */
   sync?: boolean
-}
-
-const STEP_ORDER = ['stage', 'commit', 'push', 'pr'] as const
-const STEP_WORD = {
-  get stage() {
-    return COPY.stage
-  },
-  get commit() {
-    return COPY.commit
-  },
-  get push() {
-    return COPY.push
-  },
-  pr: 'PR',
-} as const
-
-/** 暂存 › 提交 › 推送 › PR: the steps before the current one are done. */
-function Steps({ step }: { step: DeliveryStep }) {
-  const at = step === 'done' ? STEP_ORDER.length : STEP_ORDER.indexOf(step)
-  return (
-    <ol className="delivery-steps" aria-label={COPY.steps}>
-      {STEP_ORDER.map((name, index) => (
-        <li
-          key={name}
-          data-state={index < at ? 'done' : index === at ? 'current' : undefined}
-          aria-current={index === at ? 'step' : undefined}>
-          {index > 0 && <ChevronRightGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />}
-          {index < at && <CheckGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />}
-          <span>{STEP_WORD[name]}</span>
-        </li>
-      ))}
-    </ol>
-  )
 }
 
 /** A hook that refused: its name, exit code and the end of its output, which can go into the draft. */
@@ -835,19 +792,6 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
 
   return (
     <div className="delivery-panel" data-phone={phone ? '' : undefined}>
-      <div className="delivery-bar">
-        <Steps step={step} />
-        <span className="delivery-space" />
-        {runningWord ? (
-          <StatusWord tone="running">{runningWord}</StatusWord>
-        ) : summaryWord === 'fail' ? (
-          <StatusWord tone="failed">{COPY.checkFailed}</StatusWord>
-        ) : summaryWord === 'pending' ? (
-          <StatusWord tone="running">{COPY.checkingStatus}</StatusWord>
-        ) : summaryWord === 'pass' ? (
-          <StatusWord tone="done">{COPY.checkPassed}</StatusWord>
-        ) : null}
-      </div>
       <div className="delivery-body">
         {notes}
         {total === 0 ? (
@@ -928,7 +872,6 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
         )}
         {(state.staged.length > 0 || frozen) && messageBox}
         <section className="delivery-section" aria-label={COPY.push}>
-          <h3 className="delivery-heading">{COPY.push}</h3>
           {!state.branch ? (
             <FailureCopyLine code="git-detached" />
           ) : !state.head ? (
@@ -937,22 +880,23 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
             <FailureCopyLine code="git-no-remote" />
           ) : (
             <>
-              <div className="delivery-remote">
-                <Upload size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-                <code>
-                  <VisibleText text={state.remote} />
-                </code>
-                <ChevronRightGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-                <code className="delivery-branch" title={escapeHiddenCharacters(state.branch)}>
-                  <VisibleText text={state.branch} />
-                </code>
-                <span className="delivery-space" />
-                <span
-                  className="delivery-count"
-                  title={state.upstream ? (state.fetchedAt ? COPY.lastFetch(dateTime(state.fetchedAt)) : COPY.neverFetched) : undefined}>
-                  {aheadBehind(state)}
-                </span>
-              </div>
+              <BranchRow
+                state={state}
+                remote={state.remote}
+                branch={state.branch}
+                push={pushable && primary?.kind !== 'push' ? pushButton : undefined}
+                sync={
+                  sync
+                    ? {
+                        fetchOff: fetchReason(state, limits),
+                        pullOff: pullReason(state, limits),
+                        writing,
+                        onFetch: () => void writes.fetch(),
+                        onPull: () => void writes.pull(),
+                      }
+                    : undefined
+                }
+              />
               {upstreamOther && (
                 <Line
                   tone="muted"
@@ -962,21 +906,9 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
                   {COPY.upstreamOtherBranch}
                 </Line>
               )}
-              {pushable && primary?.kind !== 'push' && !sync && <div className="delivery-stage-all">{pushButton}</div>}
             </>
           )}
         </section>
-        {sync && (
-          <SyncRow
-            push={pushable && primary?.kind !== 'push' ? pushButton : undefined}
-            state={state}
-            fetchOff={fetchReason(state, limits)}
-            pullOff={pullReason(state, limits)}
-            writing={writing}
-            onFetch={() => void writes.fetch()}
-            onPull={() => void writes.pull()}
-          />
-        )}
         {prSection}
       </div>
       {aborting && abortable(state) && (
@@ -992,7 +924,17 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
         />
       )}
       <div className="delivery-foot">
-        <FootNote state={state} step={step} />
+        {runningWord ? (
+          <StatusWord tone="running">{runningWord}</StatusWord>
+        ) : summaryWord === 'fail' ? (
+          <StatusWord tone="failed">{COPY.checkFailed}</StatusWord>
+        ) : summaryWord === 'pending' ? (
+          <StatusWord tone="running">{COPY.checkingStatus}</StatusWord>
+        ) : summaryWord === 'pass' ? (
+          <StatusWord tone="done">{COPY.checkPassed}</StatusWord>
+        ) : (
+          <FootNote state={state} step={step} />
+        )}
         <span className="delivery-space" />
         {primary?.kind === 'pr' && canWrite && prButton}
         {primary && primary.kind !== 'pr' && (primary.kind !== 'push' || pushable) && canWrite && (
@@ -1023,77 +965,108 @@ function FailureCopyLine({ code }: { code: string }) {
   )
 }
 
+/**
+ * What the primary button and the lists do not already say: that only the staged files go into the commit, and that a
+ * push sets the upstream. Counts and 领先 are on the button and the branch row.
+ */
 function FootNote({ state, step }: { state: GitDeliveryState; step: DeliveryStep }) {
-  if (step === 'stage') return <span className="delivery-foot-note">{COPY.notStaged(changedCount(state))}</span>
-  if (step === 'commit') {
-    const left = changedCount(state)
-    return left ? (
+  const left = changedCount(state)
+  if (step === 'commit' && left)
+    return (
       <Hint lead={false} label={COPY.onlyStaged}>
         {COPY.unstagedWarning(left)}
       </Hint>
-    ) : (
-      <span className="delivery-foot-note">{COPY.staged(state.staged.length)}</span>
     )
-  }
-  if (step === 'push') {
-    // Pushed without `-u`: the remote has the branch, and a push with nothing new there only sets the upstream.
-    const note = state.upstream
-      ? COPY.aheadUpstream(state.upstream, state.ahead)
-      : state.remoteBranch
-        ? state.remoteBranch.ahead
-          ? COPY.aheadUpstream(state.remoteBranch.name, state.remoteBranch.ahead)
-          : COPY.setsUpstream(state.remoteBranch.name)
-        : COPY.notRemote
-    return <span className="delivery-foot-note">{note}</span>
-  }
-  if (state.head && !state.remote) return <span className="delivery-foot-note">{COPY.notPushedYet}</span>
+  // Pushed without `-u`: the remote has the branch, and a push with nothing new there only sets the upstream.
+  if (step === 'push' && !state.upstream && state.remoteBranch && !state.remoteBranch.ahead)
+    return <span className="delivery-foot-note">{COPY.setsUpstream(state.remoteBranch.name)}</span>
   return null
 }
 
-/** 获取 and 拉取, each disabled with its reason as the hover. */
-function SyncRow({
-  push,
+/** The branch's name; when it is cut off, the whole name is its tooltip. */
+function BranchName({ branch }: { branch: string }) {
+  const [ref, clipped] = useClipped<HTMLElement>(branch)
+  return (
+    <Tooltip content={clipped ? escapeHiddenCharacters(branch) : undefined} describe={false}>
+      <code ref={ref} className="delivery-branch" tabIndex={clipped ? 0 : undefined}>
+        <VisibleText text={branch} />
+      </code>
+    </Tooltip>
+  )
+}
+
+/**
+ * The branch as it stands on its remote, in one row: remote › branch, how far apart they are (the last fetch on hover),
+ * then the push that is not the primary action, 获取 and 拉取, each off with its reason as the hover. The buttons wrap
+ * under the names when the panel is narrow.
+ */
+function BranchRow({
   state,
-  fetchOff,
-  pullOff,
-  writing,
-  onFetch,
-  onPull,
+  remote,
+  branch,
+  push,
+  sync,
 }: {
-  push?: ReactNode
   state: GitDeliveryState
-  fetchOff: string | undefined
-  pullOff: string | undefined
-  writing: string | undefined
-  onFetch: () => void
-  onPull: () => void
+  remote: string
+  branch: string
+  push?: ReactNode
+  sync?:
+    | {
+        fetchOff: string | undefined
+        pullOff: string | undefined
+        writing: string | undefined
+        onFetch: () => void
+        onPull: () => void
+      }
+    | undefined
 }) {
   const behind = !!state.fetchedAt && state.behind > 0 && !diverged(state)
+  const fetched = state.upstream ? (state.fetchedAt ? COPY.lastFetch(dateTime(state.fetchedAt)) : COPY.neverFetched) : undefined
   return (
-    <div className="delivery-sync" role="group" aria-label={COPY.sync}>
-      {push}
-      <Button
-        size="xs"
-        variant="outline"
-        icon={RefreshCw}
-        loading={writing === 'fetch'}
-        loadingLabel={COPY.fetching}
-        disabled={fetchOff !== undefined}
-        tooltip={fetchOff}
-        onClick={onFetch}>
-        {COPY.fetch}
-      </Button>
-      <Button
-        size="xs"
-        variant={behind && pullOff === undefined ? 'primary' : 'outline'}
-        icon={ArrowDownToLine}
-        loading={writing === 'pull'}
-        loadingLabel={COPY.pulling}
-        disabled={pullOff !== undefined}
-        tooltip={pullOff ?? COPY.fastForward}
-        onClick={onPull}>
-        {behind ? COPY.pullCount(state.behind) : COPY.pull}
-      </Button>
+    <div className="delivery-remote">
+      <span className="delivery-remote-name">
+        <Upload size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+        <code>
+          <VisibleText text={remote} />
+        </code>
+        <ChevronRightGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+        <BranchName branch={branch} />
+      </span>
+      <Tooltip content={fetched}>
+        <span className="delivery-count" tabIndex={fetched ? 0 : undefined}>
+          {aheadBehind(state)}
+        </span>
+      </Tooltip>
+      {sync ? (
+        <span className="delivery-sync" role="group" aria-label={COPY.sync}>
+          {push}
+          <Button
+            size="xs"
+            variant="outline"
+            icon={RefreshCw}
+            loading={sync.writing === 'fetch'}
+            loadingLabel={COPY.fetching}
+            disabled={sync.fetchOff !== undefined}
+            tooltip={sync.fetchOff}
+            onClick={sync.onFetch}>
+            {COPY.fetch}
+          </Button>
+          <Button
+            size="xs"
+            variant={behind && sync.pullOff === undefined ? 'primary' : 'outline'}
+            icon={ArrowDownToLine}
+            loading={sync.writing === 'pull'}
+            loadingLabel={COPY.pulling}
+            disabled={sync.pullOff !== undefined}
+            tooltip={sync.pullOff ?? COPY.fastForward}
+            onClick={sync.onPull}>
+            {behind ? COPY.pullCount(state.behind) : COPY.pull}
+          </Button>
+        </span>
+      ) : (
+        push && <span className="delivery-sync">{push}</span>
+      )}
     </div>
   )
 }

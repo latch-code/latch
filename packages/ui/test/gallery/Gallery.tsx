@@ -1641,7 +1641,7 @@ function Layers() {
         <TooltipSurface content="允许一次" shortcut="⌘⏎" />
         <TooltipSurface content="填写名称后可以创建" />
         <Toast duration={null}>已由「我的手机」处理</Toast>
-        <Toast tone="error" duration={null}>
+        <Toast tone="error" duration={null} onDismiss={() => {}}>
           重命名失败，请重试
         </Toast>
       </Row>
