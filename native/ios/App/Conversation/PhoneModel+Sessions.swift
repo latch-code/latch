@@ -291,11 +291,14 @@ extension PhoneModel {
             defer { if promptSession != nil, generation == current { pending.removeAll { $0.requestId == request.requestId } } }
             if attached, let key = Self.trayKey(request) { attachmentsSent(key) }
             guard contentGeneration == reading else { return false }
-            if let target = selected, sessionId == target, hasContentWindow, canRun,
-               request.path == "/link/api/tasks/\(target)/conversation-references", let ref = value["reference"].string, UUID(uuidString: ref) != nil {
+            if request.method == "POST", let target = selected, sessionId == target, hasContentWindow, canRun,
+               privateSnapshot.accepts(window), whileCurrent(), request.path == "/link/api/tasks/\(target)/conversation-references",
+               let id = value["reference"].string.flatMap(UUID.init(uuidString:)) {
                 let fields = try? JSONDecoder().decode(NativeJSON.self, from: request.body)
-                let name = fields?["source"].string.flatMap { self.summary(of: $0)["title"].string } ?? "会话"
-                addToDraft("[conversation-ref:\(ref)] " + name.components(separatedBy: .newlines).joined(separator: " ") + " · read_conversation_reference", session: target)
+                let name = fields?["source"].string.flatMap { summary(of: $0)["title"].string } ?? "会话"
+                let currentDraft = heldDrafts.text(for: target, visible: true)
+                heldDrafts.set(PhoneInputReferences.insertingGrant(id, title: name, in: currentDraft),
+                    for: target, opening: opening, permitted: true)
             }
             if sessionId == selected, contentGeneration == reading, let id = value["sessionId"].string { sessionId = id }
             if request.method == "DELETE", value["removed"].bool, value["deliveryUnknown"].bool {

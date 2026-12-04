@@ -255,7 +255,7 @@ import UIKit
                 model.submittingPromptId = write.requestId
                 model.busy = true
             }
-        case "code-side-question", "code-side-question-log", "code-side-question-mention", "code-side-question-handoff":
+        case "code-side-question", "code-side-question-log", "code-side-question-mention", "code-side-question-handoff", "code-side-question-handoff-empty":
             model.tab = .code; model.sessionId = "ses_side_question"; model.detail = sideQuestionDetail
             model.snapshot = patched(value) { root in
                 root["tasks"] = .array((root["tasks"]?.array ?? []) + [sideQuestionDetail["summary"]])
@@ -263,7 +263,7 @@ import UIKit
                     catalog["features"] = patched(value["catalog"]["features"]) { $0["sideQuestions"] = .bool(true) }
                 }
             }
-            if name == "code-side-question-mention" || name == "code-side-question-handoff" {
+            if name == "code-side-question-mention" || name.hasPrefix("code-side-question-handoff") {
                 model.snapshot = patched(model.snapshot) { root in
                     root["customAgents"] = .array((root["customAgents"]?.array ?? []).map { agent in
                         agent["id"].string == review ? patched(agent) { $0["name"] = .string("网络诊断"); $0["harnessId"] = .string("standard") } : agent
@@ -278,6 +278,10 @@ import UIKit
             }
             if name == "code-side-question-handoff" {
                 model.heldDrafts.set("原有聊天草稿", for: "ses_review", opening: model.heldDrafts.opening, permitted: true)
+            }
+            if name == "code-side-question-handoff-empty" {
+                chat(model, owner: review, session: nil)
+                model.heldDrafts.set("原有首条草稿", for: PhoneModel.topicTray(review), opening: model.heldDrafts.opening, permitted: true)
             }
         case "conversation-limited":
             // Codex used its 5-hour limit up: the conversation says so above its input.
@@ -965,7 +969,7 @@ import UIKit
     static func openSideQuestion(_ scope: CodeSideQuestionContext, detail: NativeJSON) {
         if scene == "code-side-question-mention" {
             scope.ask(.object(["kind": .string("session"), "messageId": .string("side-source")]), review)
-        } else if scene == "code-side-question-handoff", let completed = scope.rows.first(where: { $0["status"].string == "completed" }) {
+        } else if scene.hasPrefix("code-side-question-handoff"), let completed = scope.rows.first(where: { $0["status"].string == "completed" }) {
             scope.continueInChat(completed)
         } else if let anchor = sideQuestionLogAnchor(scope, detail: detail) {
             scope.ask(anchor, nil)

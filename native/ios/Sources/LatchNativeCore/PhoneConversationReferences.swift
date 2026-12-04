@@ -86,6 +86,31 @@ public struct PhoneInputReferences {
     private static let terminalTitle = try! NSRegularExpression(pattern: #"^(?:终端 [0-9,]+(?: · 最近报错)?|Terminal [0-9,]+(?: · Latest error)?)(?:（较早的输出未包含）| \(earlier output omitted\))?$"#)
     private static let hooks = try! NSRegularExpression(pattern: #"(?m)^(提交钩子|推送前的钩子) ([\w.-]{1,128}) 没通过(?:，退出码 [0-9]+)?，(没有生成提交|没有推送)：\n\n(`{3,})text\n([\s\S]*?)\n\4$"#)
 
+    private static let grantLine = try! NSRegularExpression(
+        pattern: #"(?m)^\[conversation-ref:[a-f0-9-]{36}\] [^\n]{1,500}? · read_conversation_reference(?=\n|$)"#)
+
+    /** Only a confirmed Host grant is added to the authored part of a draft. */
+    public static func insertingGrant(_ id: UUID, title: String, in draft: String) -> String {
+        let prefix = "[conversation-ref:\(id.uuidString.lowercased())]"
+        let source = draft as NSString
+        let start = PhoneSideQuestions.firstChatQuoteLine(draft)?.location ?? source.length
+        let authored = source.substring(to: start)
+        let existingGrants = grantLine.matches(in: authored, range: NSRange(location: 0, length: authored.utf16.count))
+        if existingGrants.contains(where: { (authored as NSString).substring(with: $0.range).hasPrefix(prefix) }) { return draft }
+        let name = PhoneConversation.visible(title.components(separatedBy: .newlines).joined(separator: " "), preservingLayout: false)
+            .replacingOccurrences(of: "[conversation-ref:", with: "［conversation-ref:")
+            .replacingOccurrences(of: " · read_conversation_reference", with: " · read conversation reference")
+        let label = name.isEmpty ? "会话" : String(name.prefix(500))
+        let marker = prefix + " " + label + " · read_conversation_reference"
+        let outside = source.substring(from: start)
+        let leading = start == source.length ? authored : authored.trimmingCharacters(in: .newlines)
+        return [leading, marker, outside].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    public static func withoutGrants(_ draft: String) -> String {
+        grantLine.stringByReplacingMatches(in: draft, range: NSRange(location: 0, length: draft.utf16.count), withTemplate: "")
+    }
+
     public init(_ text: String, collapseQuotes: Bool = false) {
         source = text
         guard text.contains("[conversation-ref:") || text.contains("[引用回复 ") || (collapseQuotes && (text.contains("交回结果：") || text.contains("钩子 ") || text.contains("终端 ") || text.contains("Terminal "))) else {

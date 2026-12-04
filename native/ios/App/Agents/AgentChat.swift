@@ -276,6 +276,7 @@ private struct NewTopicView: View {
         value.actionReasons[.new] = "每个 Agent 只有一条聊天"
         return value
     }
+    private var hasCodeQuote: Bool { PhoneSideQuestions.firstChatQuoteLine(prompt) != nil }
     private var canAddress: Bool { PhoneAgentMentions.supports(model.snapshot, owner: frame.owner) && mine.isEmpty }
     private var mentions: MentionComposer {
         let scope = attachSelection?["mode"].string == "agent" ? MentionComposer.project(choice) : nil
@@ -320,7 +321,7 @@ private struct NewTopicView: View {
     }
     private var canSendWithAutoTeam: Bool {
         supportsAutoTeam && canSend && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt) == nil
-            && model.tray(attachKey).isEmpty && mentions.references.isEmpty && !prompt.contains("[conversation-ref:")
+            && model.tray(attachKey).isEmpty && mentions.references.isEmpty && !prompt.contains("[conversation-ref:") && !hasCodeQuote
     }
     /** Cards of runs that settled while the Agent had no topic: here until the next topic keeps them. */
     private var waiting: [PhoneScheduleResult] { model.agentResults[frame.owner] ?? [] }
@@ -422,7 +423,7 @@ private struct NewTopicView: View {
             if readyChat == nil || !prompt.isEmpty || !model.tray(attachKey).isEmpty || !mine.isEmpty {
                 if canAddress {
                     AgentMentionField(consultation: frame.mentions, editor: slash, owner: frame.owner, text: $prompt, focused: $focused,
-                        hasMaterial: !model.tray(attachKey).isEmpty || !mentions.references.isEmpty, mentions: mentions, maximumHeight: slashSpace) { field }
+                        hasMaterial: !model.tray(attachKey).isEmpty || !mentions.references.isEmpty || hasCodeQuote, mentions: mentions, maximumHeight: slashSpace) { field }
                 } else { field }
             }
         }.padding(.bottom, 8).padding(.top, 4)

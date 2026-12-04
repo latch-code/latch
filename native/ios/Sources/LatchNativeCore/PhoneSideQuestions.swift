@@ -29,17 +29,44 @@ public enum PhoneSideQuestions {
         return words + "\n\n" + quote(answer, heading: "旁支回答：")
     }
 
-    /** A handoff targets the current local chat, never the bounded consultation or a historical chat. */
-    public static func fixedChat(_ snapshot: NativeJSON, owner: String) -> String? {
+    public enum ChatDestination: Equatable, Sendable {
+        case ready(String)
+        case firstMessage
+
+        public var session: String? {
+            if case let .ready(session) = self { return session }
+            return nil
+        }
+    }
+
+    /** A handoff targets the local fixed chat or its first-message draft. */
+    public static func chatDestination(_ snapshot: NativeJSON, owner: String) -> ChatDestination? {
         guard available(snapshot), snapshot["device"]["status"].string == "active",
               snapshot["device"]["scopes"].array.contains(.string("run")),
-              let entry = PhoneAgents.entry(snapshot, id: owner), entry.available, entry.destination == .local,
-              let session = PhoneAgentChat.session(snapshot, owner: owner),
-              snapshot["tasks"].array.contains(where: {
-                  $0["id"].string == session && PhoneAgentChat.owner($0) == owner && $0["harnessId"].string == "standard"
-                      && !$0["archived"].bool && !$0["permissionDrift"].bool && $0["imported"] == .null && $0["forkOf"] == .null
-              }) else { return nil }
-        return session
+              let entry = PhoneAgents.entry(snapshot, id: owner), entry.available, entry.destination == .local else { return nil }
+        let slot = PhoneAgentChat.slot(snapshot, owner: owner)
+        switch slot["state"].string {
+        case "ready":
+            guard let session = PhoneAgentChat.session(snapshot, owner: owner),
+                  snapshot["tasks"].array.contains(where: {
+                      $0["id"].string == session && PhoneAgentChat.owner($0) == owner && $0["harnessId"].string == "standard"
+                          && !$0["archived"].bool && !$0["permissionDrift"].bool && $0["imported"] == .null && $0["forkOf"] == .null
+                  }) else { return nil }
+            return .ready(session)
+        case "empty":
+            let catalog = snapshot["catalog"]
+            if entry.general {
+                guard PhoneAgentChat.generalBlocker(catalog, choice: PhoneAgentChat.generalChoice(catalog), connected: true, canRun: true) == nil
+                else { return nil }
+            } else {
+                guard let agent = snapshot["customAgents"].array.first(where: { $0["id"].string == owner }),
+                      agent["harnessId"].string == "standard",
+                      PhoneAgents.blocker(catalog, agent: agent, choice: PhoneAgents.choice(catalog, agent: agent),
+                          connected: true, canRun: true) == nil else { return nil }
+            }
+            return .firstMessage
+        default: return nil
+        }
     }
 
     private static let handoffQuoteLimit = 11_000

@@ -120,6 +120,7 @@ const SCENES = [
   'code-side-question-log',
   'code-side-question-mention',
   'code-side-question-handoff',
+  'code-side-question-handoff-empty',
   'reply-quote-draft',
   'terminal-draft',
   'recovering-chat',
@@ -717,9 +718,9 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   const selected = scene === 'code-side-question-diff-selected'
                   const log = scene === 'code-side-question-log'
                   const inline = log || scene === 'code-side-question-mention' || scene === 'code-side-question-diff-inline'
-                  const handoff = scene === 'code-side-question-handoff'
+                  const handoff = scene.startsWith('code-side-question-handoff')
                   const visible = handoff
-                    ? ['网络诊断', '原有聊天草稿', '重试会重复提交']
+                    ? ['网络诊断', scene.endsWith('-empty') ? '原有首条草稿' : '原有聊天草稿', '重试会重复提交']
                     : inline
                       ? [
                           '问网络诊断',

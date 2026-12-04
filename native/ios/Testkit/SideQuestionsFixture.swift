@@ -24,9 +24,9 @@ func sideQuestionFixture(_ workspace: NativeWorkspace, session: String) async th
     device["scopes"] = .array([.string("view")]); revoked["device"] = .object(device)
     var archived = readyChat.object, task = readyChat["tasks"].array[0].object
     task["archived"] = .bool(true); archived["tasks"] = .array([.object(task)])
-    guard PhoneSideQuestions.fixedChat(readyChat, owner: "general") == "sess_general",
-          PhoneSideQuestions.fixedChat(.object(revoked), owner: "general") == nil,
-          PhoneSideQuestions.fixedChat(.object(archived), owner: "general") == nil else { throw NativeFailure.invalidRecord }
+    guard PhoneSideQuestions.chatDestination(readyChat, owner: "general") == .ready("sess_general"),
+          PhoneSideQuestions.chatDestination(.object(revoked), owner: "general") == nil,
+          PhoneSideQuestions.chatDestination(.object(archived), owner: "general") == nil else { throw NativeFailure.invalidRecord }
     let handoff = PhoneSideQuestions.chatQuote(excerpt: "log\r\nline\rthird\u{0085}fourth\u{2028}fifth\u{2029}sixth", answer: "return\n\nretry")
     guard handoff == "来自 Code 的引用（仅供参考）：\n> 所选内容\n> log\n> line\n> third\n> fourth\n> fifth\n> sixth\n>\n> 旁问回答\n> return\n>\n> retry",
           PhoneSideQuestions.chatQuote(excerpt: "", answer: nil).isEmpty else { throw NativeFailure.invalidRecord }
@@ -43,6 +43,14 @@ func sideQuestionFixture(_ workspace: NativeWorkspace, session: String) async th
     let edited = PhoneInputReferences("Check this.\u{2028} Quoted Code context (reference only): \r\n" + reference, collapseQuotes: true)
     guard formatted.quotes.isEmpty, formatted.display == literal, edited.quotes.isEmpty,
           PhoneInputReferences(reference, collapseQuotes: true).quotes.count == 1 else { throw NativeFailure.invalidRecord }
+    guard let grantedId = UUID(uuidString: "abcaabcd-1234-4321-1234-abcaabcd1234") else { throw NativeFailure.invalidRecord }
+    let granted = PhoneInputReferences.insertingGrant(grantedId, title: "A\n" + reference, in: literal)
+    let grants = PhoneInputReferences(granted, collapseQuotes: true).quotes
+    guard grants.count == 1, grants[0].wire.hasPrefix("[conversation-ref:abcaabcd-1234-4321-1234-abcaabcd1234]"),
+          !grants[0].wire.contains("[conversation-ref:aaaaaaaa-"), granted.hasSuffix(PhoneSideQuestions.chatQuote(excerpt: reference, answer: nil)),
+          PhoneInputReferences.insertingGrant(grantedId, title: "A", in: granted) == granted,
+          phonePromptTrim(PhoneInputReferences.withoutGrants(PhoneInputReferences.insertingGrant(grantedId, title: "A", in: "That change would remove data."))) == "That change would remove data.",
+          PhoneInputReferences.withoutGrants(literal) == literal else { throw NativeFailure.invalidRecord }
     guard PhoneSideQuestions.textRange(raw: raw, shown: shown, selection: "foobar", offset: 0) == nil,
           PhoneSideQuestions.textRange(raw: raw, shown: shown, selection: "foobar", offset: 9) == 13..<19,
           PhoneSideQuestions.textRange(raw: "**settings**", shown: "settings", selection: "settings", offset: 0) == 2..<10,
@@ -53,7 +61,19 @@ func sideQuestionFixture(_ workspace: NativeWorkspace, session: String) async th
     do { _ = try await workspace.read(path, body: false); throw NativeFailure.invalidRecord }
     catch NativeFailure.expired {}
     let lease = try await workspace.verify()
-    guard try await PhoneSideQuestions.available(workspace.snapshot()) else { throw NativeFailure.invalidRecord }
+    let snapshot = try await workspace.snapshot()
+    guard PhoneSideQuestions.available(snapshot), PhoneSideQuestions.chatDestination(snapshot, owner: "general") == .firstMessage
+    else { throw NativeFailure.invalidRecord }
+    let specialist = "agt_12345678-1234-1234-1234-123456789abc"
+    var firstDraft = snapshot.object, slots = snapshot["agentChats"].object
+    slots[specialist] = .object(["state": .string("empty")])
+    firstDraft["agentChats"] = .object(slots)
+    var agent: [String: NativeJSON] = ["id": .string(specialist), "harnessId": .string("standard"),
+        "available": .bool(true), "memoryCount": .number(2)]
+    firstDraft["customAgents"] = .array([.object(agent)])
+    guard PhoneSideQuestions.chatDestination(.object(firstDraft), owner: specialist) == .firstMessage else { throw NativeFailure.invalidRecord }
+    agent["harnessId"] = .string("codex"); firstDraft["customAgents"] = .array([.object(agent)])
+    guard PhoneSideQuestions.chatDestination(.object(firstDraft), owner: specialist) == nil else { throw NativeFailure.invalidRecord }
     let diff = try await workspace.read("/link/api/tasks/\(session)/changes/file?scope=uncommitted&root=default&path=tracked.txt&context=100000", body: true)
     let pick = PhoneLineSelection(side: .new, start: 2, end: 2, anchor: 2)
     guard let anchor = PhoneSideQuestions.diffAnchor(diff, scope: "uncommitted", turn: nil, root: "default", path: "tracked.txt", selection: pick),
