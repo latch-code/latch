@@ -141,6 +141,13 @@ describe('palette matching', () => {
     expect(recent.map(item => item.id)).toEqual(['new', 'mid'])
   })
 
+  it('leaves the session already in front of you out of 最近会话', () => {
+    const task = (id: string, updatedAt: string) => ({ id, updatedAt }) as unknown as TaskSummary
+    const tasks = [task('open', '2026-05-01'), task('b', '2026-04-01'), task('c', '2026-03-01')]
+    expect(recentSessions(tasks, 2, 'open').map(item => item.id)).toEqual(['b', 'c'])
+    expect(recentSessions(tasks, 2, null).map(item => item.id)).toEqual(['open', 'b'])
+  })
+
   it('starts a long snippet just before its match', () => {
     const snippet = `${'前'.repeat(40)}命中${'后'.repeat(40)}`
     const { text, mark } = snippetAround(snippet, { start: 40, end: 42 })

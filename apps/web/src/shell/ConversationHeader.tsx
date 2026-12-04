@@ -33,11 +33,11 @@ import {
 } from '@latch-code/ui'
 import { importedMark } from '../history/model.ts'
 import { rowStatus } from '../sessions.ts'
-import { BranchName } from '../components/MiddleEllipsis.tsx'
+import { BranchName, useCutText } from '../components/MiddleEllipsis.tsx'
 import { BranchSwitch, canSwitchBranch } from '../composer/BranchSwitch.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { currentShell } from '../core/shell.ts'
-import { shortcutButtonKeys } from '../workbenchShortcuts.ts'
+import { shortcutButtonKeys, shortcutKeys } from '../workbenchShortcuts.ts'
 import type { ConversationHeaderSlots, HeaderToggle } from './slots.ts'
 import { CrumbRow, SessionFacts, SessionFolders } from './SessionEnvironment.tsx'
 import type { ShellState } from './useShellLayout.tsx'
@@ -135,7 +135,17 @@ function ConnectionPill({ connection }: { connection: ConnectionStatus }) {
 
 /** The title: a button with chevron-down that opens the session's menu, or plain words where there is none. */
 function TitleMenu({ title, sections }: { title: string; sections: MenuSection[] }) {
-  if (sections.length === 0) return <span className="topbar-title-text">{title}</span>
+  // The whole title on hover only while the line cuts it short.
+  const [text, cut] = useCutText<HTMLSpanElement>(title)
+  const whole = cut ? title : undefined
+  if (sections.length === 0)
+    return (
+      <Tooltip content={whole} describe={false}>
+        <span ref={text} className="topbar-title-text">
+          {title}
+        </span>
+      </Tooltip>
+    )
   return (
     <Menu
       label={HEADER_COPY.session(title)}
@@ -144,10 +154,20 @@ function TitleMenu({ title, sections }: { title: string; sections: MenuSection[]
       sections={sections}
       frosted
       trigger={props => (
-        <button {...props} type="button" className="topbar-title-button">
-          <span className="topbar-title-text">{title}</span>
-          <ChevronDownGlyph className="topbar-title-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-        </button>
+        <Tooltip content={whole} describe={false}>
+          <button {...props} type="button" className="topbar-title-button">
+            <span ref={text} className="topbar-title-text">
+              {title}
+            </span>
+            <ChevronDownGlyph
+              className="topbar-title-chevron"
+              size={12}
+              nonScalingStroke
+              strokeWidth={ICON_STROKE[12]}
+              aria-hidden="true"
+            />
+          </button>
+        </Tooltip>
       )}
     />
   )
@@ -175,6 +195,15 @@ function ProjectCrumb({
 }) {
   const worktree = summary.worktree && (summary.branch ?? summary.worktree.branch)
   const lead = summary.worktree?.removed ? SHELL_COPY.worktreeRemoved : SHELL_COPY.worktree
+  const [crumb, cut] = useCutText<HTMLButtonElement>(`${project ?? ''}\n${worktree || ''}`)
+  // The whole place while the line cuts it short; a worktree's branch also says why it is not switched here.
+  const hint = [
+    cut && (project ?? SHELL_COPY.noProject),
+    cut && worktree && `${lead} · ${escapeSecurityText(worktree)}`,
+    worktree && HEADER_COPY.worktreeBranch,
+  ]
+    .filter(Boolean)
+    .join(' · ')
   return (
     <span className="topbar-crumb">
       <Popover
@@ -183,32 +212,38 @@ function ProjectCrumb({
         side="bottom"
         align="start"
         trigger={props => (
-          <button
-            {...props}
-            type="button"
-            className="topbar-crumb-button"
-            title={project ?? SHELL_COPY.sessionFolder}
-            aria-label={`${project ? HEADER_COPY.project(project) : SHELL_COPY.sessionFolder}${worktree ? `，${lead} · ${escapeSecurityText(worktree)}` : ''}`}>
-            {/* Without a project there is no folder chip to draw: the words say so and still open where it runs. */}
-            {worktree ? (
-              <FolderGit2 size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-            ) : project ? (
-              <FolderGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-            ) : null}
-            {project ? (
-              <span className="topbar-crumb-text">
-                <VisibleText text={project} />
-              </span>
-            ) : (
-              !worktree && <span className="topbar-crumb-text">{SHELL_COPY.noProject}</span>
-            )}
-            {worktree && (
-              <span className="topbar-crumb-worktree" title={HEADER_COPY.worktreeBranch}>
-                <span className="topbar-crumb-lead">{lead} · </span>
-                <BranchName branch={worktree} />
-              </span>
-            )}
-          </button>
+          <Tooltip content={hint || undefined}>
+            <button
+              {...props}
+              ref={node => {
+                // The popover places itself by the trigger; the hover measures the same button.
+                props.ref.current = node
+                crumb.current = node
+              }}
+              type="button"
+              className="topbar-crumb-button"
+              aria-label={`${project ? HEADER_COPY.project(project) : SHELL_COPY.sessionFolder}${worktree ? `，${lead} · ${escapeSecurityText(worktree)}` : ''}`}>
+              {/* Without a project there is no folder chip to draw: the words say so and still open where it runs. */}
+              {worktree ? (
+                <FolderGit2 size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+              ) : project ? (
+                <FolderGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+              ) : null}
+              {project ? (
+                <span className="topbar-crumb-text">
+                  <VisibleText text={project} />
+                </span>
+              ) : (
+                !worktree && <span className="topbar-crumb-text">{SHELL_COPY.noProject}</span>
+              )}
+              {worktree && (
+                <span className="topbar-crumb-worktree">
+                  <span className="topbar-crumb-lead">{lead} · </span>
+                  <BranchName branch={worktree} />
+                </span>
+              )}
+            </button>
+          </Tooltip>
         )}>
         <div className="crumb-body">
           <CrumbRow label={SHELL_COPY.branch}>
@@ -225,9 +260,9 @@ function ProjectCrumb({
       )}
       {!worktree && summary.branch && branchProject && <BranchSwitch projectId={branchProject} branch={summary.branch} variant="header" />}
       {!worktree && summary.branch && !branchProject && (
-        <span className="topbar-session-branch" title={escapeSecurityText(summary.branch)}>
+        <span className="topbar-session-branch">
           <Icon icon={BranchGlyph} size={14} />
-          <BranchName branch={summary.branch} className="topbar-crumb-text" />
+          <BranchName branch={summary.branch} title className="topbar-crumb-text" />
         </span>
       )}
     </span>
@@ -259,12 +294,14 @@ function SourceLink({ source }: { source: HeaderSource }) {
       </span>
     )
   return (
-    <button type="button" className="topbar-agent topbar-handoff" title={HEADER_COPY.open(source.title)} onClick={source.onOpen}>
-      {glyph}
-      <span>
-        {HEADER_COPY.from} <VisibleText text={source.title} />
-      </span>
-    </button>
+    <Tooltip content={HEADER_COPY.open(source.title)}>
+      <button type="button" className="topbar-agent topbar-handoff" onClick={source.onOpen}>
+        {glyph}
+        <span>
+          {HEADER_COPY.from} <VisibleText text={source.title} />
+        </span>
+      </button>
+    </Tooltip>
   )
 }
 
@@ -275,16 +312,14 @@ export interface HeaderItem {
 }
 function ItemLink({ item }: { item: HeaderItem }) {
   return (
-    <button
-      type="button"
-      className="topbar-agent topbar-item"
-      title={HEADER_COPY.toDo(escapeSecurityText(item.title))}
-      onClick={item.onOpen}>
-      <ListTodo size={12} strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-      <span className="topbar-item-title">
-        <VisibleText text={item.title} />
-      </span>
-    </button>
+    <Tooltip content={HEADER_COPY.toDo(escapeSecurityText(item.title))}>
+      <button type="button" className="topbar-agent topbar-item" onClick={item.onOpen}>
+        <ListTodo size={12} strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+        <span className="topbar-item-title">
+          <VisibleText text={item.title} />
+        </span>
+      </button>
+    </Tooltip>
   )
 }
 
@@ -381,7 +416,7 @@ function PhoneTopBar({
         />
       )}
       <div className="topbar-title">
-        <h1 title={title}>
+        <h1>
           <TitleMenu title={title} sections={summary ? menu : []} />
         </h1>
         {(where || state || branch || demo || from || item || imported || computerUse || connectionProblem(connection)) && (
@@ -392,18 +427,26 @@ function PhoneTopBar({
             {where && <span className="topbar-source-text">{where}</span>}
             {state}
             {branch && branchProject && !summary?.worktree && <BranchSwitch projectId={branchProject} branch={branch} variant="subline" />}
-            {branch && !(branchProject && !summary?.worktree) && (
-              <span
-                className="topbar-branch"
-                title={escapeSecurityText(summary?.worktree ? `${HEADER_COPY.worktree(branch)} · ${HEADER_COPY.worktreeBranch}` : branch)}>
-                {summary?.worktree && <span className="topbar-crumb-lead">{HEADER_COPY.worktree('')}</span>}
-                <BranchName branch={branch} />
-              </span>
-            )}
+            {branch
+              && !(branchProject && !summary?.worktree)
+              && (summary?.worktree ? (
+                <Tooltip content={escapeSecurityText(`${HEADER_COPY.worktree(branch)} · ${HEADER_COPY.worktreeBranch}`)}>
+                  <span className="topbar-branch">
+                    <span className="topbar-crumb-lead">{HEADER_COPY.worktree('')}</span>
+                    <BranchName branch={branch} />
+                  </span>
+                </Tooltip>
+              ) : (
+                <span className="topbar-branch">
+                  <BranchName branch={branch} title />
+                </span>
+              ))}
             {demo && (
-              <StatusPill tone="warn" title={SHELL_COPY.demoDetails}>
-                {SHELL_COPY.demo}
-              </StatusPill>
+              <Tooltip content={SHELL_COPY.demoDetails}>
+                <StatusPill tone="warn" tabIndex={0}>
+                  {SHELL_COPY.demo}
+                </StatusPill>
+              </Tooltip>
             )}
             {computerUse && summary && <ComputerChip sessionId={summary.id} stopping={computerUse === 'stopping'} />}
             <ConnectionPill connection={connection} />
@@ -550,9 +593,11 @@ export function SessionHeader({
       {computerUse && summary && <ComputerChip sessionId={summary.id} stopping={computerUse === 'stopping'} />}
       <ConnectionPill connection={connection} />
       {demo && (
-        <StatusPill tone="warn" title={SHELL_COPY.demoDetails}>
-          {SHELL_COPY.demoModel}
-        </StatusPill>
+        <Tooltip content={SHELL_COPY.demoDetails}>
+          <StatusPill tone="warn" tabIndex={0}>
+            {SHELL_COPY.demoModel}
+          </StatusPill>
+        </Tooltip>
       )}
       {projectSummary}
       {slots.gitAction}
@@ -575,7 +620,7 @@ export function SessionHeader({
       <div className="topbar-title">
         {startingTitle && (
           <div className="topbar-title-line">
-            <h1 title={startingTitle}>
+            <h1>
               <TitleMenu title={startingTitle} sections={[]} />
             </h1>
           </div>
@@ -585,7 +630,7 @@ export function SessionHeader({
           <>
             <div className="topbar-title-line">
               <div className="topbar-title-controls">
-                <h1 title={title}>
+                <h1>
                   <TitleMenu title={title} sections={sessionMenu} />
                 </h1>
                 {onRename && (
@@ -678,7 +723,9 @@ export function ConversationHeader({
     openSettings,
     entries,
   } = shell
+  useShortcutBindings()
   const desktop = currentShell() !== null
+  const changesKeys = shortcutKeys('changes', desktop) ?? undefined
   const topicOf = entries.includes('agents') ? topicOwner(summary) : undefined
   const panelShown = (columnOpen && !shell.profileColumn) || (pageMode && infoPage)
   // A conversation narrowed by the open panel (whose strip has 改动) keeps its head to two lines: 改动 goes into ⋯,
@@ -849,7 +896,7 @@ export function ConversationHeader({
                     id: 'changes',
                     label: SHELL_COPY.changes,
                     icon: GitCompare,
-                    meta: desktop ? '⌘D' : 'Alt D',
+                    ...(changesKeys ? { meta: changesKeys } : {}),
                     onSelect: toggleChanges,
                   },
                 ],
@@ -873,7 +920,7 @@ export function ConversationHeader({
               changes: {
                 label: SHELL_COPY.changes,
                 icon: GitCompare,
-                shortcut: desktop ? '⌘D' : 'Alt D',
+                ...(changesKeys ? { shortcut: changesKeys } : {}),
                 pressed: showing,
                 dot: unread,
                 onToggle: toggleChanges,

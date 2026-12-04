@@ -153,7 +153,7 @@ describe('top bar', () => {
       }),
     )
     expect(html).toMatch(/^<header class="topbar" data-phone=""><button[^>]*aria-label="返回会话列表"/)
-    expect(html).toContain('<h1 title="新会话"><span class="topbar-title-text">新会话</span></h1>')
+    expect(html).toContain('<h1><span class="topbar-title-text">新会话</span></h1>')
     expect(html).not.toContain('topbar-subline')
     expect(html).not.toContain('侧边面板')
   })

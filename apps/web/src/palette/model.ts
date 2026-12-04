@@ -56,6 +56,10 @@ export interface PaletteEntry {
   /** Other words the row answers to; they are not drawn. */
   keywords?: string
   shortcut?: string
+  /** At the row's end where a shortcut would be: a session's state or how long ago it changed. */
+  trail?: ReactNode
+  /** Said after the label to assistive technology, with `sub`: a session's state and time. */
+  description?: string
   icon: ReactNode
   /** Shown before anything is typed. */
   root?: boolean
@@ -116,9 +120,10 @@ export function fileFolder(path: string, name: string, root: string | undefined)
   return [root, folder].filter(Boolean).join('/')
 }
 
-export function recentSessions(tasks: readonly TaskSummary[], limit = 4): TaskSummary[] {
+/** The latest sessions, leaving out the one already in front of you (`open`): choosing it would go nowhere. */
+export function recentSessions(tasks: readonly TaskSummary[], limit = 4, open: string | null = null): TaskSummary[] {
   return tasks
-    .filter(task => !task.archived)
+    .filter(task => !task.archived && task.id !== open)
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, limit)
 }

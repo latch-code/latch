@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { FileCode, TextSearch } from 'lucide-react'
 import type { ContextFileOpenTarget, FileContext, SearchHit } from '@latch-code/protocol'
-import { Hint, Icon, Kbd, Modal, SearchField } from '@latch-code/ui'
+import { Hint, Icon, Kbd, Modal, SearchField, Tooltip } from '@latch-code/ui'
+import { useCutText } from '../components/MiddleEllipsis.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { useFileSearch } from '../hooks/useFileSearch.ts'
 import { useSessionSearch } from '../hooks/useSessionSearch.ts'
@@ -62,6 +63,18 @@ function PathSub({ path }: { path: string }) {
       <span className="palette-row-path-start">{path.slice(0, cut)}</span>
       <span className="palette-row-path-end">{path.slice(cut)}</span>
     </>
+  )
+}
+
+/** The quiet text after a row's label; the whole of it on hover only while the row cuts it short. */
+function RowSub({ sub, path }: { sub: string; path: boolean }) {
+  const [ref, cut] = useCutText<HTMLSpanElement>(sub)
+  return (
+    <Tooltip content={cut ? sub : undefined} describe={false}>
+      <span ref={ref} className="palette-row-sub">
+        {path ? <PathSub path={sub} /> : sub}
+      </span>
+    </Tooltip>
   )
 }
 
@@ -267,7 +280,7 @@ export function CommandPalette({
                 id={`palette-${row.id}`}
                 aria-selected={selected === row}
                 aria-label={row.label}
-                aria-description={row.sub}
+                aria-description={[row.sub, row.description].filter(Boolean).join(' · ') || undefined}
                 tabIndex={-1}
                 key={row.id}
                 className="palette-row"
@@ -285,12 +298,9 @@ export function CommandPalette({
                 <span className="palette-row-label">
                   <Marked text={row.label} mark={row.mark} />
                 </span>
-                {row.sub && (
-                  <span className="palette-row-sub" title={row.sub}>
-                    {row.subIsPath ? <PathSub path={row.sub} /> : row.sub}
-                  </span>
-                )}
+                {row.sub && <RowSub sub={row.sub} path={row.subIsPath === true} />}
                 {row.shortcut && <span className="palette-row-keys">{row.shortcut}</span>}
+                {!row.shortcut && row.trail && <span className="palette-row-trail">{row.trail}</span>}
               </button>
             ))}
             {group.notes?.map(note => (

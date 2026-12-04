@@ -35,10 +35,12 @@ import {
 } from '@latch-code/ui'
 import { HARNESS_MARKS, presetOf } from '../brands.ts'
 import { harnessName } from '../composerChoice.ts'
-import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
+import { HarnessTile } from '../components/BrandTile.tsx'
+import { SessionRowGlyph, SessionStatus, statusLabel } from '../components/SessionStatus.tsx'
+import { relativeTime } from '../format.ts'
 import { currentShell } from '../core/shell.ts'
 import { BACKDROP_CHOICES, DENSITY_CHOICES, MOTION_CHOICES, backdropLevel, setPreference, toggleWorkView } from '../preferences.ts'
-import { movedFrom, projectOf } from '../sessions.ts'
+import { movedFrom, projectOf, rowStatus } from '../sessions.ts'
 import { sectionLabel, settingsSections } from '../settings/SettingsPage.tsx'
 import { settingsSectionsAt, type SettingsSection } from '../shell/routes.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -213,6 +215,10 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     selectSearchHit,
     commandMode,
     closePalette,
+    connection,
+    stopping,
+    unread,
+    now,
   } = shell
   const fileContext = route.start ? shell.draftFileContext : readingFileContext
   const fileTabs = route.start ? shell.draftFileTabs : readingFileTabs
@@ -255,8 +261,10 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     },
   }))
   const spaces = shell.entries.includes('agents')
+  const frozen = connection === 'reconnecting' || connection === 'offline'
   const sessionEntry = useMemo(() => {
     const workspaces = catalog?.workspaces ?? []
+    const at = new Date(now)
     return (task: (typeof snapshot.tasks)[number]): PaletteEntry => {
       const project = projectOf(task, workspaces)
       const harness = catalog?.harnesses.find(item => item.id === task.harnessId)
@@ -265,31 +273,42 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       const agent = task.agent ? (owner?.name ?? 'Agent') : undefined
       const sub = [project?.name, agent, task.archived ? COPY.archived : ''].filter(Boolean).join(' · ')
       const keywords = [project?.name, agent].filter(Boolean).join(' ')
+      // As its sidebar row: the state on the icon's corner, and the state's words or how long ago it changed at the end.
+      const status = rowStatus(task, { unread: task.id !== selectedId && unread(task), stopping: stopping.has(task.id), frozen })
+      const time = relativeTime(task.updatedAt, at)
+      const mark = harness?.capabilities.display.mark ?? presetOf(task.harnessId, HARNESS_MARKS)
       return {
         id: `session:${task.id}`,
         codeSession: spaces && !task.agent,
         label: task.title || COPY.untitled,
         ...(sub ? { sub } : {}),
         ...(keywords ? { keywords } : {}),
-        icon: task.agent ? (
-          <AgentAvatar avatar={owner?.avatar ?? 'general'} size={16} />
-        ) : harness ? (
-          <HarnessTile harness={harness} size={16} />
-        ) : (
-          <MarkTile mark={presetOf(task.harnessId, HARNESS_MARKS)} size={16} />
+        icon: task.agent ? <AgentAvatar avatar={owner?.avatar ?? 'general'} size={16} /> : <SessionRowGlyph status={status} mark={mark} />,
+        trail: (
+          <SessionStatus
+            status={status}
+            live={task.live}
+            person={task.agent !== undefined}
+            inWaitingShelf={false}
+            time={time}
+            dateTime={task.updatedAt}
+          />
         ),
+        description: [statusLabel(status, task.live), time].filter(Boolean).join(' · '),
         run: () => {
           choose(task.id)
         },
       }
     }
-  }, [catalog?.workspaces, catalog?.harnesses, customAgents, choose, spaces, locale])
+  }, [catalog?.workspaces, catalog?.harnesses, customAgents, choose, spaces, locale, selectedId, unread, stopping, frozen, now])
   // A session its conversation left for another Harness is found as the one it went on in.
   const listed = useMemo(() => {
     const left = movedFrom(snapshot.tasks)
     return snapshot.tasks.filter(task => !left.has(task.id))
   }, [snapshot.tasks])
-  const recent = useMemo(() => recentSessions(listed).map(sessionEntry), [listed, sessionEntry])
+  // The session already in front of you is not a way anywhere; one under 看板, a page or the start screen still is.
+  const open = route.entry === 'sessions' && !route.start && !shell.board ? selectedId : null
+  const recent = useMemo(() => recentSessions(listed, 4, open).map(sessionEntry), [listed, sessionEntry, open])
   const sessions = useMemo(
     () => listed.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(sessionEntry),
     [listed, sessionEntry],

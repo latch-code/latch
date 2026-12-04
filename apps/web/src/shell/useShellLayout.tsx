@@ -46,7 +46,13 @@ import { basename } from '../format.ts'
 import { readPreferences, setPreference, switchWorkView, toggleWorkView, usePreferences } from '../preferences.ts'
 import { openItemPage, type WorkItemSessionTarget } from '../board/itemPage.ts'
 import { useProposalWrites } from '../board/proposals.ts'
-import { shortcutMatches, shortcutWorksOnPage, workbenchShortcut, type TerminalPaneAction } from '../workbenchShortcuts.ts'
+import {
+  shortcutMatches,
+  shortcutWorksOnPage,
+  workbenchShortcut,
+  type TerminalPaneAction,
+  type WorkbenchAction,
+} from '../workbenchShortcuts.ts'
 import { frameShortcutAllowed, listedApps } from '../plugin-pages/model.ts'
 import { isMarketplaceLink, marketplaceAvailable, marketplaceUrl, type MarketplaceTab } from '../plugin-marketplace/route.ts'
 import { conversationShown } from '../composer/useArmed.ts'
@@ -183,6 +189,23 @@ function focusNextFrame(target: RefObject<PromptInput | null>) {
     target.current?.focus({ preventScroll: true })
   })
 }
+
+/**
+ * The keys that open and shut something: a held key's repeats would flap it open and shut, so only the first press
+ * counts. Moving between sessions and pages still repeats.
+ */
+const TOGGLES: ReadonlySet<WorkbenchAction> = new Set([
+  'sidebar',
+  'side-panel',
+  'panel-add',
+  'terminal',
+  'changes',
+  'browser',
+  'view',
+  'shortcuts',
+  'usage',
+])
+export const ignoresRepeat = (action: WorkbenchAction, repeat: boolean): boolean => repeat && TOGGLES.has(action)
 
 /** Everything the signed-in shell holds beside the open session: its columns, its pages, its keys and its lists. */
 export function useShellLayout({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
@@ -1892,6 +1915,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       return
     }
     event.preventDefault()
+    if (ignoresRepeat(action, event.repeat)) return
     if (action === 'view') {
       toggleWorkView()
       return

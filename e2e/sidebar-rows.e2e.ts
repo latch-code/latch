@@ -183,11 +183,12 @@ describe('sidebar rows', () => {
       // A session that reported no model names none, anywhere: no guess, not even 默认模型.
       expect(await row(page, 'unreported').locator('.session-item-main').ariaSnapshot()).not.toContain('默认模型')
       const hover = (id: string) => tooltipText(page, row(page, id).locator('.session-item-main'))
-      expect(await hover('unreported')).toBe('还没报告模型的会话 · qwen')
-      // The hover shows the full title, the Harness, the current model and its route or branch.
-      expect(await hover('routed')).toBe('经服务的会话 · codex · kimi-k2.5 · 经 Latch 网关')
-      expect(await hover('approval')).toBe('等批准的会话 · claude-agent · claude-sonnet-5-5')
-      expect(await hover('read')).toBe('已读的会话 · Latch 内置 · deepseek-chat · main')
+      expect(await hover('unreported')).toMatch(/^还没报告模型的会话 · [^·]+ · qwen$/u)
+      // The hover shows the full title, the state and time the row leaves out, the Harness, the current model and its
+      // route or branch.
+      expect(await hover('routed')).toMatch(/^经服务的会话 · [^·]+ · [^·]+ · codex · kimi-k2\.5 · 经 Latch 网关$/u)
+      expect(await hover('approval')).toMatch(/^等批准的会话 · 等你处理 · [^·]+ · claude-agent · claude-sonnet-5-5$/u)
+      expect(await hover('read')).toMatch(/^已读的会话 · [^·]+ · Latch 内置 · deepseek-chat · main$/u)
       expect(await row(page, 'command').locator('.sr-only').textContent()).toMatch(/^，Latch 内置，deepseek-chat，在跑命令，/u)
       expect(await row(page, 'approval').locator('.session-item-main').ariaSnapshot()).toContain('claude-agent')
     } finally {
@@ -269,8 +270,8 @@ describe('sidebar rows', () => {
       expect(await row(page, 'long').locator('.session-model').isVisible()).toBe(false)
       expect(await row(page, 'long').locator('.session-item-main').ariaSnapshot()).toContain(LONG_MODEL)
       const long = row(page, 'long')
-      expect(await tooltipText(page, long.locator('.session-item-main'))).toBe(
-        `模型名很长的会话，包含完整的服务与实验分支名称 · Latch 内置 · ${LONG_MODEL}`,
+      expect(await tooltipText(page, long.locator('.session-item-main'))).toMatch(
+        new RegExp(`^模型名很长的会话，包含完整的服务与实验分支名称 · [^·]+ · Latch 内置 · ${LONG_MODEL}$`, 'u'),
       )
       const actions = long.locator('.session-actions')
       const measure = () =>

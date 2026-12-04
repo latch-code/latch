@@ -11,6 +11,7 @@ import {
   Icon,
   IconButton,
   SegmentedControl,
+  Tooltip,
   CodeGlyph,
   PluginsGlyph,
   LaptopGlyph,
@@ -30,6 +31,7 @@ import type { ConnectionStatus } from '../core/useHarness.ts'
 import type { Space } from '../sessions.ts'
 import { shortcutButtonKeys, shortcutKeys } from '../workbenchShortcuts.ts'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
+import { useCutText } from '../components/MiddleEllipsis.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 
@@ -91,6 +93,7 @@ function SpaceSwitch({ space, onSpace, waits }: SpacesProps) {
  * same amber dot.
  */
 export function SpaceButtons({ space, onSpace, waits }: SpacesProps) {
+  useShortcutBindings()
   const desktop = currentShell() !== null
   return (
     <span className="space-buttons" role="group" aria-label={SHELL_COPY.spaces}>
@@ -103,7 +106,7 @@ export function SpaceButtons({ space, onSpace, waits }: SpacesProps) {
             icon={value === 'agents' ? AgentsGlyph : CodeGlyph}
             pressed={value === space}
             {...(dot ? { tooltip: WAITS_TITLE[value], badge: <span className="space-dot" /> } : {})}
-            {...(desktop ? { shortcut: value === 'code' ? '⇧⌘1' : '⇧⌘2' } : {})}
+            shortcut={shortcutKeys(value === 'code' ? 'space-code' : 'space-agents', desktop) ?? undefined}
             onClick={() => {
               if (value !== space) onSpace(value)
             }}
@@ -111,6 +114,21 @@ export function SpaceButtons({ space, onSpace, waits }: SpacesProps) {
         )
       })}
     </span>
+  )
+}
+
+/** The computer's name where the page reads another computer; the whole name on hover when the line cuts it. */
+function HostName({ name }: { name: string }) {
+  const [ref, cut] = useCutText<HTMLSpanElement>(name)
+  return (
+    <Tooltip content={cut ? name : undefined} describe={false}>
+      <p className="sidebar-host">
+        <LaptopGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+        <span ref={ref} className="sidebar-host-name">
+          {name}
+        </span>
+      </p>
+    </Tooltip>
   )
 }
 
@@ -224,16 +242,7 @@ export function NavTop({
   const remote = !deviceAccess(snapshot, currentShell()).local
   return (
     <div className={className ? `sidebar-top ${className}` : 'sidebar-top'}>
-      {!computerAtFoot
-        && (several || remote)
-        && (computer ? (
-          computer(computers)
-        ) : (
-          <p className="sidebar-host" title={computerName(snapshot.hostName)}>
-            <LaptopGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-            <span className="sidebar-host-name">{computerName(snapshot.hostName)}</span>
-          </p>
-        ))}
+      {!computerAtFoot && (several || remote) && (computer ? computer(computers) : <HostName name={computerName(snapshot.hostName)} />)}
       {spaces && (
         <div className="sidebar-nav-line">
           <SpaceSwitch {...spaces} />
@@ -321,9 +330,11 @@ export function NavFoot({
         />
       ) : (
         trouble && (
-          <span className="icon-dot" data-tone={trouble.tone} role="status" title={trouble.text}>
-            <span className="sr-only">{trouble.text}</span>
-          </span>
+          <Tooltip content={trouble.text} describe={false}>
+            <span className="icon-dot" data-tone={trouble.tone} role="status" tabIndex={0}>
+              <span className="sr-only">{trouble.text}</span>
+            </span>
+          </Tooltip>
         )
       )}
       {quota}

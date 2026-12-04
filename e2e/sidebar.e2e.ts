@@ -7,7 +7,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions } from './helpers/layout.ts'
+import { backToPhoneSessions, tooltipText } from './helpers/layout.ts'
 
 /**
  * The sidebar from 1024px: dragging its edge, double-click reset, the keyboard steps and snapping shut (sliding, not
@@ -488,6 +488,10 @@ describe('session panel', () => {
     await expect.poll(() => toggle.getAttribute('aria-expanded')).toBe('false')
     await shelf.locator('.shelf-count').waitFor()
     await row('read').waitFor({ state: 'hidden' })
+    // Folded, the count carries the most pressing mark of what it hides, and the name's hover says what is in there.
+    expect(await shelf.locator('.shelf-mark').getAttribute('data-state')).toBe('waiting')
+    await page.mouse.move(720, 450)
+    expect(await tooltipText(page, toggle)).toMatch(/^2 个等你处理 · 1 个失败 · 3 个运行中/u)
     await page.reload()
     await connected(page)
     await expect.poll(() => shelf.locator('.shelf-toggle').getAttribute('aria-expanded')).toBe('false')

@@ -19,6 +19,8 @@ import { SERVICE_FORM } from '../src/core/providerSetup.ts'
 import { ProjectRow } from '../src/settings/WorkspacesSettings.tsx'
 
 const noop = () => {}
+/** What the markup says as text: a path cut in the middle is still one string here. */
+const words = (html: string) => html.replace(/<[^>]+>/gu, '')
 afterEach(() => {
   vi.unstubAllGlobals()
 })
@@ -91,7 +93,7 @@ describe('engine rows', () => {
       bound: { id: 'x', path: '/Users/me/.npm-global/bin/pi' },
     } as HarnessInfo
     const here = row(moved, { harness, local: true })
-    expect(here).toContain('/Users/me/.local/bin/pi')
+    expect(words(here)).toContain('/Users/me/.local/bin/pi')
     expect(here).not.toContain('.npm-global')
     expect(here).toContain('确认新程序')
     const elsewhere = row(moved, { harness })
@@ -164,8 +166,8 @@ describe('engine rows', () => {
 
   it('names the folder each account keeps under its brand, where this Mac’s page has it', () => {
     const second = agent({ name: 'Codex · 个人', account: true, accountPath: '/Users/me/.codex-second' })
-    expect(row(second, { accountBrand: 'Codex' })).toContain('/Users/me/.codex-second')
-    expect(row(agent({ name: 'Codex', accountPath: '/Users/me/.codex' }), { accountBrand: 'Codex' })).toContain('/Users/me/.codex')
+    expect(words(row(second, { accountBrand: 'Codex' }))).toContain('/Users/me/.codex-second')
+    expect(words(row(agent({ name: 'Codex', accountPath: '/Users/me/.codex' }), { accountBrand: 'Codex' }))).toContain('/Users/me/.codex')
     expect(row({ ...second, accountPath: undefined }, { accountBrand: 'Codex' })).not.toContain('settings-mono')
   })
 
@@ -181,10 +183,10 @@ describe('engine rows', () => {
       }),
     )
     expect(html).toContain('2 个账号')
-    expect(html).toContain('title="/Users/me/bin/codex"')
+    expect(words(html)).toContain('/Users/me/bin/codex')
     expect(html.indexOf('默认账号')).toBeGreaterThan(-1)
     expect(html.indexOf('默认账号')).toBeLessThan(html.indexOf('Codex · 工作'))
-    expect(html).toContain('title="/Users/me/.codex"')
+    expect(words(html)).toContain('/Users/me/.codex')
     expect(html).not.toContain('默认启动方式')
   })
 

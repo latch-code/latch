@@ -407,6 +407,30 @@
   font-variant-numeric: tabular-nums;
   transition: opacity var(--m-micro) var(--e-micro);
 }
+/* Folded, the mark of what the shelf (or a session's members) hides: amber waits, red failed, running, new; words on hover. */
+.shelf-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+.shelf-mark[data-state='running'],
+.shelf-mark .ui-spinner {
+  color: var(--work-running);
+}
+.shelf-mark[data-state='waiting'] {
+  color: var(--amber-icon);
+}
+.shelf-mark[data-state='failed'] {
+  color: var(--red);
+}
+.shelf-head:is(:hover, :has(:focus-visible)) .shelf-mark:has(~ .shelf-actions) {
+  opacity: 0;
+}
 .shelf-actions {
   position: absolute;
   right: 0;
@@ -421,11 +445,11 @@
   min-width: 0;
   min-height: 0;
 }
-.shelf-head:is(:hover, :focus-within) .shelf-actions,
+.shelf-head:is(:hover, :has(:focus-visible)) .shelf-actions,
 .shelf-actions:has([aria-expanded='true']) {
   opacity: 1;
 }
-.shelf-head:is(:hover, :focus-within) .shelf-count:has(+ .shelf-actions) {
+.shelf-head:is(:hover, :has(:focus-visible)) .shelf-count:has(+ .shelf-actions) {
   opacity: 0;
 }
 /* A single track bounded by the list: a long nowrap title must not size the column. */
@@ -670,9 +694,10 @@
   }
 }
 
+/* Left-aligned with the shelves' names above it, as every empty state is. */
 .list-empty {
-  padding: var(--sp-32) var(--sp-12);
-  text-align: center;
+  padding: var(--sp-16) var(--sp-10);
+  text-align: left;
   color: var(--ink-2);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);

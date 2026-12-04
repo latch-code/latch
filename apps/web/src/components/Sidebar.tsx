@@ -1,7 +1,7 @@
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import { isPersonalChat } from '../agents/chat.ts'
-import { ProjectGroupHeading, ShelfHead, type ProjectNavigationActions } from './ProjectNavigation.tsx'
-import { Fragment, memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { foldSummary, ProjectGroupHeading, ShelfHead, type FoldSummary, type ProjectNavigationActions } from './ProjectNavigation.tsx'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { Coffee, FolderGit2 } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
 import { HARNESS_MARKS, harnessArt, presetOf } from '../brands.ts'
@@ -41,6 +41,7 @@ import { SessionRowGlyph, SessionStatus, statusLabel, useLastConfirmed } from '.
 import {
   Collapse,
   ICON_STROKE,
+  motionAllowed,
   Icon,
   IconButton,
   Tooltip,
@@ -84,8 +85,14 @@ export function taskHarness(snapshot: AppSnapshot, task: TaskSummary): TaskHarne
 }
 
 /**
- * A session row: the Harness's icon with the row's state on its corner, then the title. The hover names the Harness,
- * the model the session runs on now where one was reported, and the gateway where the model goes through it. Where the
+ * A row's hover: the title, then what it is doing and when it last changed (the row itself shows only the mark on its
+ * icon), then where it runs.
+ */
+const rowHint = (parts: ReadonlyArray<string | false | null | undefined>): string => parts.filter(Boolean).join(' · ')
+
+/**
+ * A session row: the Harness's icon with the row's state on its corner, then the title. The hover says the state and
+ * the time, and names the Harness, the model the session runs on now where one was reported, and the gateway where the model goes through it. Where the
  * row has a second line (the other computers' rows), it carries what waits and the project in 等你处理.
  */
 const SessionItem = memo(function SessionItem({
@@ -111,8 +118,11 @@ const SessionItem = memo(function SessionItem({
   member = false,
   memberCount,
   membersFolded = false,
+  membersHidden,
   onFoldMembers,
 }: {
+  /** What the folded members' marks would say. */
+  membersHidden?: FoldSummary | undefined
   /** A member of the team of the session above it: drawn one step in, on a thin line down from that session. */
   member?: boolean
   /** How many members sit under this session, whether they are folded away, and the way to fold them. */
@@ -191,9 +201,19 @@ const SessionItem = memo(function SessionItem({
       <div
         className={`session-item ${selected ? 'is-selected' : ''} ${strong ? 'is-strong' : ''} ${showsUnread(status) ? 'is-unread' : ''}`}>
         <Tooltip
-          content={[title, engine, model, gateway && COPY.gatewayRoute, inPinnedShelf && project, worktree ?? branch]
-            .filter(Boolean)
-            .join(' · ')}
+          content={rowHint([
+            title,
+            said,
+            // An ended row's words already count its unknown results; a failed one's do not.
+            status.kind === 'failed' && note,
+            status.kind === 'frozen' && frozen,
+            time,
+            engine,
+            model,
+            gateway && COPY.gatewayRoute,
+            inPinnedShelf && project,
+            worktree ?? branch,
+          ])}
           describe={false}>
           <button
             type="button"
@@ -244,6 +264,7 @@ const SessionItem = memo(function SessionItem({
           <TeamFold
             count={memberCount}
             folded={membersFolded}
+            hidden={membersHidden}
             onToggle={() => {
               onFoldMembers(task.id)
             }}
@@ -267,7 +288,12 @@ const SessionItem = memo(function SessionItem({
               label={COPY.archiveSession(title)}
               tooltip={COPY.archive}
               icon={ArchiveGlyph}
-              onClick={() => onArchive(task)}
+              onClick={event => {
+                // From the keyboard, focus goes on to the next row before this one leaves and takes it away.
+                const next = event.detail === 0 ? neighbourRow(event.currentTarget) : null
+                onArchive(task)
+                next?.focus()
+              }}
             />
           )}
           <Menu
@@ -353,6 +379,13 @@ function SessionGroupView({
   const workspaces = snapshot.catalog?.workspaces
   const manageable = snapshot.catalog !== undefined
   const count = group.tasks.length + others.reduce((sum, other) => sum + (other.live ? other.items.length : 0), 0)
+  const statusOf = (task: TaskSummary) =>
+    rowStatus(task, { unread: task.id !== selectedId && isUnread(task), stopping: cancelling.has(task.id), frozen: frozen !== null })
+  // Folded, the header says what its rows' marks would: what waits, failed, runs or is new in there.
+  const hidden = folded ? foldSummary(group.tasks.map(statusOf)) : undefined
+  // And a session whose members are folded away says the same of them.
+  const membersHidden = (leadId: string) =>
+    foldedSet.has(teamFoldKey(leadId)) ? foldSummary(membersOf(group.tasks, group.members, leadId).map(statusOf)) : undefined
   return (
     <section className="session-group" aria-label={group.label} data-shelf={group.id} data-flip-id={`group:${group.id}`} data-flip-scope="">
       {group.project ? (
@@ -361,6 +394,7 @@ function SessionGroupView({
           folded={folded}
           onFold={onFold}
           count={count}
+          hidden={hidden}
           onNew={workspaceId && onNewIn ? () => onNewIn(workspaceId) : undefined}
           onEditProject={onEditProject}
         />
@@ -370,6 +404,8 @@ function SessionGroupView({
           folded={folded}
           onFold={onFold}
           count={(waiting && count > 0) || folded ? count : undefined}
+          hidden={hidden}
+          name={group.label}
           actions={
             group.id === 'other' && onNewWithoutProject ? (
               <IconButton size="xs" label={COPY.newShort} tooltip={COPY.newShort} icon={PlusGlyph} onClick={onNewWithoutProject} />
@@ -389,6 +425,7 @@ function SessionGroupView({
                 member={group.members?.has(task.id) === true}
                 memberCount={memberCount}
                 membersFolded={memberCount !== undefined ? foldedSet.has(teamFoldKey(task.id)) : false}
+                membersHidden={memberCount !== undefined ? membersHidden(task.id) : undefined}
                 onFoldMembers={memberCount !== undefined ? onFoldMembers : undefined}
                 handoffWaits={awaiting.has(task.id)}
                 from={originTitle(task, snapshot)}
@@ -588,6 +625,51 @@ export function Sidebar({
   )
 }
 
+/** The members drawn under a session in a shelf: those after it, up to the next session that is not a member. */
+function membersOf(tasks: readonly TaskSummary[], members: ReadonlySet<string> | undefined, leadId: string): TaskSummary[] {
+  const at = tasks.findIndex(task => task.id === leadId)
+  if (at < 0 || !members?.size) return []
+  const after = tasks.slice(at + 1)
+  const end = after.findIndex(task => !members.has(task.id))
+  return end < 0 ? after : after.slice(0, end)
+}
+
+/** The rows a person can reach now: not leaving, not inside a folded shelf. */
+const reachableRows = (list: Element): HTMLElement[] =>
+  [...list.querySelectorAll<HTMLElement>('.session-entry:not([data-leaving]) .session-item-main[data-task-id]')].filter(
+    row => row.closest(".ui-collapse:not([data-state='open'])") === null,
+  )
+
+/** The row after the one `from` is in, or the one before it where it is the last; never another copy of the same session. */
+export function neighbourRow(from: Element): HTMLElement | null {
+  const list = from.closest('.session-list')
+  const own = from.closest('.session-item')?.querySelector<HTMLElement>('.session-item-main[data-task-id]')
+  if (!list || !own) return null
+  const id = own.dataset.taskId
+  const rows = reachableRows(list)
+  const at = rows.indexOf(own)
+  if (at < 0) return null
+  const others = (side: HTMLElement[]) => side.find(row => row.dataset.taskId !== id) ?? null
+  return others(rows.slice(at + 1)) ?? others(rows.slice(0, at).reverse())
+}
+
+/**
+ * Where to scroll a list so a row shows: null while one of the session's rows (a pinned one has two) is already in view,
+ * else the scroll position that brings the first one just inside the nearer edge. The list's foot fades out, so a row
+ * there counts as in view only above the fade.
+ */
+export function revealScroll(
+  view: { top: number; bottom: number },
+  rows: ReadonlyArray<{ top: number; bottom: number }>,
+  scrollTop: number,
+  fade = 20,
+): number | null {
+  const bottom = view.bottom - fade
+  if (rows.length === 0 || rows.some(row => row.top >= view.top && row.bottom <= bottom)) return null
+  const row = rows[0]!
+  return Math.max(0, row.top < view.top ? scrollTop - (view.top - row.top) : scrollTop + (row.bottom - bottom))
+}
+
 const SHELF_BODY = '.session-group > .ui-collapse'
 const shelfLayoutMoving = (list: HTMLElement) =>
   list.querySelector(`${SHELF_BODY}:is([data-state='closing'], [data-state='open']:not([data-settled]))`) !== null
@@ -635,6 +717,35 @@ const CodeList = memo(function CodeList({
   projectTree: boolean
 }) {
   const list = useRef<HTMLElement>(null)
+  // The session last opened from this list: the list is already where that row is.
+  const picked = useRef<string | null>(null)
+  const pick = useCallback(
+    (id: string) => {
+      picked.current = id
+      onSelect(id)
+    },
+    [onSelect],
+  )
+  // A session opened from elsewhere (the palette, a key, a notification) scrolls its row into view, unless it is
+  // already in view or its shelf is folded.
+  useEffect(() => {
+    const from = picked.current
+    picked.current = null
+    const element = list.current
+    if (selectedId === null || from === selectedId || !element) return undefined
+    const frame = requestAnimationFrame(() => {
+      const view = element.getBoundingClientRect()
+      if (view.height === 0) return
+      const rows = reachableRows(element)
+        .filter(row => row.dataset.taskId === selectedId)
+        .map(row => row.getBoundingClientRect())
+      const top = revealScroll(view, rows, element.scrollTop)
+      if (top !== null) element.scrollTo({ top, behavior: motionAllowed() ? 'smooth' : 'auto' })
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+    }
+  }, [selectedId])
   const [folded, toggleShelf] = useFoldedShelves(shelvesKey(snapshot.device.id))
   const foldTeamMembers = useCallback(
     (leadId: string) => {
@@ -742,7 +853,7 @@ const CodeList = memo(function CodeList({
               foldedSet={folded}
               onFoldMembers={foldTeamMembers}
               now={now}
-              onSelect={onSelect}
+              onSelect={pick}
               onNewIn={onNewIn}
               onNewWithoutProject={onNewWithoutProject}
               menu={sessionMenu}

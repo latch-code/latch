@@ -1,10 +1,26 @@
 import type { ReactNode } from 'react'
 import type { WorkspaceInfo } from '@latch-code/protocol'
-import { ICON_STROKE, IconButton, Menu, ChevronRightGlyph, MoreGlyph, EditGlyph, PlusGlyph } from '@latch-code/ui'
+import {
+  ICON_STROKE,
+  Icon,
+  IconButton,
+  Menu,
+  StatusGlyph,
+  Tooltip,
+  AlertGlyph,
+  CheckGlyph,
+  ChevronRightGlyph,
+  MoreGlyph,
+  EditGlyph,
+  PlusGlyph,
+  WaitingGlyph,
+} from '@latch-code/ui'
 import { ProjectIcon, projectName } from '../projects.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { rowOf } from './overlays.tsx'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, plural } from '../core/i18n.ts'
+import { rowMark, type RowStatus } from '../sessions.ts'
+import { useCutText } from './MiddleEllipsis.tsx'
 
 const COPY = defineCopy(
   {
@@ -12,14 +28,62 @@ const COPY = defineCopy(
     newSession: '新会话',
     actions: (name: string) => `${name} 的项目操作`,
     editProject: '编辑项目…',
+    waiting: (count: number) => plural(count, { other: '{n} 个等你处理' }),
+    failed: (count: number) => plural(count, { other: '{n} 个失败' }),
+    running: (count: number) => plural(count, { other: '{n} 个运行中' }),
+    unread: (count: number) => plural(count, { other: '{n} 个有新内容' }),
+    separator: ' · ',
   },
   {
     newIn: (name: string) => `New session in ${name}`,
     newSession: 'New session',
     actions: (name: string) => `Project actions for ${name}`,
     editProject: 'Edit project…',
+    waiting: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
+    failed: (count: number) => plural(count, { other: '{n} failed' }),
+    running: (count: number) => plural(count, { other: '{n} running' }),
+    unread: (count: number) => plural(count, { other: '{n} with new content' }),
+    separator: ' · ',
   },
 )
+
+/** What a folded shelf hides, by the mark its rows would carry. */
+export interface FoldSummary {
+  /** The one mark drawn: something waits on you or failed, else something runs, else something is new. */
+  mark: 'waiting' | 'failed' | 'running' | 'unread'
+  /** Each kind that is there, in that order: 「1 个等你处理 · 2 个运行中」. */
+  words: string
+}
+
+/**
+ * The rows' marks (`rowMark`) gathered for a folded shelf's header. Waiting comes before failed, as the Host orders
+ * 等你处理 (approvals and questions, unknown results, then failures); results nobody can vouch for count as waiting.
+ */
+export function foldSummary(statuses: readonly RowStatus[]): FoldSummary | undefined {
+  const counts = { waiting: 0, failed: 0, running: 0, unread: 0 }
+  for (const status of statuses) {
+    const mark = rowMark(status)
+    if (mark === undefined) continue
+    counts[mark === 'unknown' ? 'waiting' : mark] += 1
+  }
+  const kinds = (['waiting', 'failed', 'running', 'unread'] as const).filter(kind => counts[kind] > 0)
+  const mark = kinds[0]
+  if (mark === undefined) return undefined
+  return { mark, words: kinds.map(kind => COPY[kind](counts[kind])).join(COPY.separator) }
+}
+
+/** The 12px mark before a folded shelf's count, in the tone of the row mark it stands for. */
+export function FoldMark({ mark }: { mark: FoldSummary['mark'] }) {
+  return (
+    <span className="shelf-mark" data-state={mark} aria-hidden="true">
+      {mark === 'running' ? (
+        <StatusGlyph running state={mark} />
+      ) : (
+        <Icon icon={mark === 'failed' ? AlertGlyph : mark === 'unread' ? CheckGlyph : WaitingGlyph} size={12} />
+      )}
+    </span>
+  )
+}
 
 export interface ProjectNavigationActions {
   onEditProject?: (id: string) => void
@@ -27,34 +91,49 @@ export interface ProjectNavigationActions {
 
 /**
  * A shelf's header (20): its name, the chevron that folds it (on hover, or always while folded), and at the right a
- * count or the shelf's actions, which take the count's place on hover.
+ * count or the shelf's actions, which take the count's place on hover. Folded, the count has the mark of what it hides
+ * before it, and the name's hover says what that is; a name cut short is said whole there too.
  */
 export function ShelfHead({
   label,
+  name,
   lead,
   folded,
   onFold,
   count,
+  hidden,
   actions,
   className,
 }: {
   /** The project mark before its name. */
   lead?: ReactNode
   label: ReactNode
+  /** The label as words, for the hover when it is cut short. */
+  name?: string | undefined
   folded: boolean
   onFold: () => void
-  count?: number
+  count?: number | undefined
+  /** What the folded rows carry (`foldSummary`); drawn only while folded. */
+  hidden?: FoldSummary | undefined
   actions?: ReactNode
   className?: string
 }) {
+  const [labelRef, cut] = useCutText<HTMLSpanElement>(name)
+  const shown = folded ? hidden : undefined
+  const hint = [cut && name, shown?.words].filter(Boolean).join(COPY.separator)
   return (
     <div className={className ? `shelf-head ${className}` : 'shelf-head'} data-folded={folded ? '' : undefined}>
-      <button type="button" className="shelf-toggle" aria-expanded={!folded} onClick={onFold}>
-        {lead}
-        <span className="shelf-label">{label}</span>
-        <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-      </button>
+      <Tooltip content={hint || undefined}>
+        <button type="button" className="shelf-toggle" aria-expanded={!folded} onClick={onFold}>
+          {lead}
+          <span ref={labelRef} className="shelf-label">
+            {label}
+          </span>
+          <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+        </button>
+      </Tooltip>
       <span className="shelf-tail">
+        {shown && count !== undefined && <FoldMark mark={shown.mark} />}
         {count !== undefined && <span className="shelf-count">{count}</span>}
         {actions && <span className="shelf-actions">{actions}</span>}
       </span>
@@ -67,6 +146,7 @@ export function ProjectGroupHeading({
   folded = false,
   onFold,
   count,
+  hidden,
   onNew,
   onEditProject,
 }: {
@@ -75,6 +155,7 @@ export function ProjectGroupHeading({
   /** Absent on a phone, where shelves do not fold. */
   onFold?: () => void
   count?: number
+  hidden?: FoldSummary | undefined
   onNew?: () => void
 } & ProjectNavigationActions) {
   const name = projectName(project)
@@ -110,17 +191,15 @@ export function ProjectGroupHeading({
           folded={folded}
           onFold={onFold}
           count={folded ? count : undefined}
+          hidden={hidden}
           actions={actions}
-          label={
-            <span title={project.unavailable}>
-              <VisibleText text={name} />
-            </span>
-          }
+          name={name}
+          label={<VisibleText text={name} />}
         />
       ) : (
         <div className="project-group-heading phone-shelf-heading">
           <ProjectIcon project={project} size={14} className="shelf-lead" />
-          <span className="project-group-name" title={project.unavailable}>
+          <span className="project-group-name">
             <VisibleText text={name} />
           </span>
           <span className="phone-group-rule" />

@@ -258,11 +258,10 @@ it.each([
       await input.fill('面板项目')
       const projectSessions = palette.getByRole('group', { name: '会话', exact: true }).getByRole('option')
       await expect.poll(() => projectSessions.count()).toBe(3)
-      expect(await projectSessions.evaluateAll(rows => rows.map(row => row.getAttribute('aria-description')))).toEqual([
-        '面板项目',
-        '面板项目',
-        '面板项目',
-      ])
+      // The project, then the state and time the row's end shows.
+      const descriptions = await projectSessions.evaluateAll(rows => rows.map(row => row.getAttribute('aria-description')))
+      for (const description of descriptions) expect(description).toMatch(/^面板项目(?: · [^·]+)? · 刚刚$/u)
+      expect(descriptions).toContain('面板项目 · 等你处理 · 刚刚')
       expect(['升级依赖', '补充审批的端到端测试', '修复设置页密钥丢失']).toContain(await selectedRow())
       await shot(page, 'project-sessions')
 

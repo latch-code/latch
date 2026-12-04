@@ -109,7 +109,7 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
                   ref={sidebarToggle}
                   label={sidebarCollapsed ? SHELL_COPY.expandSidebar : SHELL_COPY.collapseSidebar}
                   icon={PanelLeftGlyph}
-                  shortcut={desktop ? '⌘B' : 'Alt B'}
+                  shortcut={shortcutKeys('sidebar', desktop !== null) ?? undefined}
                   aria-controls="session-navigation"
                   aria-expanded={!sidebarCollapsed}
                   onClick={() => {
