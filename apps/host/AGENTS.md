@@ -8,7 +8,6 @@
 | `src/{host-state,crypto,identity,hub,session-meta,prompt-queues,questions,config,providers}.ts`、`src/agent-*.ts` | 状态、锁、加密与回执 |
 | `src/plugins/<种类>/<id>/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
 | `scripts/` | 启停、CLI、桌面启动与构建 |
-| `test/` | 夹具：`test/helpers/host.ts` |
 
 不变量：
 - [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。
@@ -37,4 +36,4 @@
 - [外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
 - 插件连接仅随原生入口启用。
 
-停机保留待办成员。正文投影、重放与分页见 STREAMING。
+停机保留待办成员。正文投影、重放、分页见 STREAMING。
