@@ -438,7 +438,7 @@ describe('how a turn of work is drawn', () => {
     await panel.click()
   })
 
-  it('shows commands without their shell wrapper: a row once settled, a block with a five-line tail while running or failed', async () => {
+  it('folds settled commands into a row and previews the last five lines while a command runs', async () => {
     const id = await start('commands', '命令行的会话')
     await poll(
       async () => (await detail(id)).messages.some(message => message.id.endsWith('run_5') && !!message.tool?.output),
@@ -456,35 +456,45 @@ describe('how a turn of work is drawn', () => {
           // The reported line is one step away: in the tooltip, and in the opened row's arguments.
           expect(await listed.locator('.tool-card-header').getAttribute('title')).toContain('/bin/zsh -lc ')
           // Settled commands are rows with no output under them.
-          for (const row of [listed, command(page, 'SKILL.md')]) {
+          const failed = command(page, 'vitest run')
+          for (const row of [listed, command(page, 'SKILL.md'), failed]) {
             expect(await row.getAttribute('class')).not.toContain('is-block')
             expect(await row.locator('.command-tail').count()).toBe(0)
             expect((await row.boundingBox())!.height).toBeLessThanOrEqual(30)
           }
           // A shape Latch does not recognise stays as reported.
           expect(await command(page, 'echo $HOME').locator('.process-object').innerText()).toBe('bash -lc "echo $HOME"')
-          // Failed and running commands are blocks; their tails are at most five screen lines, unwrapped.
-          const failed = command(page, 'vitest run')
+          // A long error stays in the details. Only the running command shows its live tail.
           const running = command(page, 'sleep 3')
           expect(await failed.locator('.process-object').innerText()).toBe('pnpm exec vitest run tests/settings.test.ts')
-          for (const block of [failed, running]) {
-            expect(await block.getAttribute('class')).toContain('is-block')
-            const tail = await block.locator('.command-tail').evaluate(element => {
-              const style = getComputedStyle(element)
-              return {
-                lines:
-                  (element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight),
-                wraps: style.whiteSpace,
-                clipped: element.scrollWidth > element.clientWidth,
-              }
-            })
-            expect(tail.lines).toBeLessThanOrEqual(5.01)
-            expect(tail.wraps).toBe('pre')
-            expect(tail.clipped).toBe(true)
-          }
+          const failureHeader = failed.locator('.tool-card-header')
+          expect(await failureHeader.getAttribute('aria-expanded')).toBe('false')
+          expect(await failed.innerText()).not.toContain('AssertionError')
+          expect(await running.getAttribute('class')).toContain('is-block')
+          const tail = await running.locator('.command-tail').evaluate(element => {
+            const style = getComputedStyle(element)
+            return {
+              lines: (element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight),
+              wraps: style.whiteSpace,
+              clipped: element.scrollWidth > element.clientWidth,
+            }
+          })
+          expect(tail.lines).toBeLessThanOrEqual(5.01)
+          expect(tail.wraps).toBe('pre')
+          expect(tail.clipped).toBe(true)
           expect(await running.locator('.command-caret').count()).toBe(1)
           await noHorizontalOverflow(page)
           await shot(page, 'commands-running', width, theme)
+          await failureHeader.click()
+          expect(await failureHeader.getAttribute('aria-expanded')).toBe('true')
+          const output = failed.locator('.tool-output')
+          await output.waitFor()
+          const reported = await output.innerText()
+          expect(reported).toContain('AssertionError')
+          expect(reported).toContain('11 passed (12)')
+          await noHorizontalOverflow(page)
+          await failureHeader.click()
+          await output.waitFor({ state: 'hidden' })
         } catch (error) {
           await page.screenshot({ path: `${OUTPUT}/failed-commands-${width}-${theme}.png` })
           throw error

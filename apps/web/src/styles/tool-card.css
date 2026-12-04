@@ -44,6 +44,9 @@
 .tool-card-state:empty {
   display: none;
 }
+.tool-card[data-kind='execute'] .state-failed {
+  color: var(--red);
+}
 @media (max-width: 767.98px) {
   .tool-card-name {
     display: none;
@@ -63,6 +66,10 @@
 }
 .tool-failure .ui-button {
   flex-shrink: 0;
+}
+.tool-card-body > .tool-failure {
+  margin: 0;
+  padding-left: 0;
 }
 /* Who stopped a call the harness refused itself, and why in its own words: a record, not a failure. */
 .tool-images {
@@ -111,13 +118,11 @@
 
 /*
  * A command says its line in mono after the run glyph. Settled, it is a row on the rail like any
- * other. While it runs, and once it failed or its result is unknown, it is a well across the column, off the rail: the
+ * other. While it runs or its result is uncertain, it is a well across the column, off the rail: the
  * command once, how it stands and how long it ran, and folded under it the last lines of the output the tool reported,
- * one screen line each, fading out at the well's edge, with a block caret only while it still runs. A command the
- * harness reported failed has a red rail down its left edge; no exit code is drawn, because the protocol carries none.
+ * one screen line each, fading out at the well's edge, with a block caret only while it still runs.
  */
 .tool-card.is-block {
-  position: relative;
   overflow: hidden;
   border-radius: var(--r-8);
   background: var(--sunken);
@@ -180,16 +185,6 @@
   .command-caret {
     animation: caret 1.06s steps(1) infinite;
   }
-}
-.tool-card.is-block.tool-failed::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 2px;
-  background: var(--red-solid);
-}
-.tool-card.is-block :is(.tool-failure, .tool-block-line) {
-  padding: 0 var(--sp-12) var(--sp-8) calc(var(--sp-12) + var(--sp-24));
 }
 .tool-card.is-block .tool-card-body {
   padding: 0 var(--sp-12) var(--sp-12) calc(var(--sp-12) + var(--sp-24));

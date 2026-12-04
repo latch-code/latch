@@ -16,7 +16,7 @@
 浏览器禁 Node API。Host、core、testkit 仅测试。
 
 - `src/core/` 仅导入本目录、`react` 与 `@latch-code/protocol`；禁布局组件。
-- 段间折叠留插话、异常，仅执行时动。正文只经 `useReadingPosition` 滚动，锚 `data-message-id`；刻度独滚，含待办均经 `reveal` 定位。换 Harness 逐段读历史，撤权即清。
+- 折叠留插话、异常，失败命令单行。执行才动。正文滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 逐段读历史，撤权即清。
 - 预览只凭授权句柄，项目预览不伪造会话；文件树懒加载。不透明框与可信插件分开：`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂载；查源暂存只给本机完整管理设备；安装审阅绑已装与待装两版，成功留原窗，未知写绑 Host、设备。

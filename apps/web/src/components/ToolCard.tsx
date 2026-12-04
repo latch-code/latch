@@ -135,7 +135,7 @@ type ToolState = NonNullable<Message['state']>
 /**
  * Words for the states a row names; a running or finished tool says it through its icon and duration instead. A call its
  * approval kept from running is not a failure: it reads by its record (「已拒绝 · 14:32」), never red, and so does one the
- * harness refused itself (拦下, who and why on the line under it). A failed row says why on the line under it.
+ * harness refused itself (拦下, who and why on the line under it).
  */
 const stateWords: Partial<Record<ShownToolState, string>> = {
   get cancelled() {
@@ -320,6 +320,19 @@ function ReportedOutput({ message, running, command }: { message: Message; runni
   return <ToolOutput text={output} running={running} language={language} flush={flush} />
 }
 
+function ToolFailure({ message, onRetry }: { message: Message; onRetry?: () => void }) {
+  return (
+    <p className="tool-failure">
+      <VisibleText text={failureReason(message)} />
+      {onRetry && (
+        <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
+          {COPY.retry}
+        </Button>
+      )}
+    </p>
+  )
+}
+
 function ToolFiles({ message, settled, rootId }: { message: Message; settled: boolean; rootId?: string }) {
   const files = useKnownFiles(toolFileTargets(message), settled, rootId)
   if (files.length === 0) return null
@@ -480,9 +493,8 @@ function ToolDiff({ diffs, messageId, rootId }: { diffs: FileDiff[]; messageId?:
  * folder quieter than its name), the lines it changed, and at the row's end its state (a spinner while it runs, a red ✕
  * when it failed) and its duration under the pointer. A command whose command line is known shows the command a shell
  * wrapper carried, with the first program accented (the reported line in its tooltip). Settled, it is a row like any other and its
- * output opens with it. While it runs, and once it failed or its result is unknown, it is a block: the last lines of the
- * output the tool reported under it, none wrapped, with a block caret only while it still runs and a red rail on its
- * left when it failed. A failed row says why on one line, with 重试 when this device may resend the turn. Opening a row
+ * output opens with it. A running, interrupted or unknown command previews its last lines, with a caret only while running.
+ * A failed command shows its reason and any retry action inside its details. Opening a row
  * shows what it did under its words: the diff this call reported, a command's evidence, or its arguments and output.
  * A pending approval is decided in the drawer above the composer; here the row only says what it is.
  */
@@ -534,12 +546,12 @@ export const ToolCard = memo(
     const folder = input.kind === 'entries' ? input.entries.find(([key]) => key === 'folder')?.[1] : undefined
     const rootId = folder && /^[A-Za-z0-9_-]{1,32}$/u.test(folder) ? folder : undefined
     const failed = shown === 'failed'
+    const failedCommand = failed && kind === 'execute'
     const block = shown === 'blocked' ? tool?.blocked : undefined
     const wholeReason = block ? blockedReason(block) : undefined
     const judged = tool?.judged
     const review = isReview(tool)
-    // A command whose command line is known: a block with its last lines in view while it runs or after it went wrong,
-    // one row once it settled.
+    // Show a known command in place of the verb and object used by other work rows.
     const command = kind === 'execute' && label.mono && label.verb !== undefined && !review && !inline
     const line = kind === 'execute' && label.mono && label.verb !== undefined ? commandLine(tool) : undefined
     const object = label.object
@@ -573,7 +585,7 @@ export const ToolCard = memo(
         observer.disconnect()
       }
     }, [open, headed, object])
-    const well = command && (state === 'running' || shown === 'failed' || shown === 'interrupted' || shown === 'unknown')
+    const well = command && (state === 'running' || shown === 'interrupted' || shown === 'unknown')
     const swapsTail = well && Boolean(tool?.output)
     // A judgement's words, once its call settled: the review's verdict, or that the call ran without an ask.
     // Latch 内置's own judgement says 放行 only; a call its model left to the person reads as the person's decision.
@@ -678,6 +690,11 @@ export const ToolCard = memo(
         {/* An allowance is on record in the row's tooltip; the slot says only a call its approval kept from running. */}
         {state === 'awaiting-approval' ? null : decision && unrun ? (
           <DecisionWords decision={decision} />
+        ) : failedCommand ? (
+          <>
+            {COPY.failed}
+            {judgedWords && <span className="tool-card-state">{judgedWords}</span>}
+          </>
         ) : (
           (primaryStateWords ?? judgedWords)
         )}
@@ -685,9 +702,7 @@ export const ToolCard = memo(
     )
     // Only what the tool itself reported is output: a command's plain-text form is not.
     const tail = well && !open && tool?.output ? commandTail(withoutToolCode(tool.output)) : ''
-    // The tail shows the last lines; the reason is the first one that says something, which a long output scrolls off.
-    const reason = failed ? failureReason(message ?? { text: '' }) : ''
-    const reasonInTail = tail !== '' && reason !== '' && tail.includes(reason)
+    const failure = failed && message && <ToolFailure message={message} onRetry={onRetry} />
     return (
       <FileRootContext.Provider value={rootId}>
         <article
@@ -739,17 +754,7 @@ export const ToolCard = memo(
                 <VisibleText text={blockedLine(block)} />
               </p>
             )}
-            {/* Where the tail already shows the reason, the failure line is only 重试. */}
-            {failed && !(reasonInTail && !onRetry) && (
-              <p className="tool-failure">
-                {!reasonInTail && <VisibleText text={reason} />}
-                {onRetry && (
-                  <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
-                    {COPY.retry}
-                  </Button>
-                )}
-              </p>
-            )}
+            {!failedCommand && failure}
             <Collapse
               id={bodyId}
               open={open}
@@ -761,6 +766,7 @@ export const ToolCard = memo(
                 setExpanded(true)
               }}>
               <div className="tool-card-body">
+                {failedCommand && failure}
                 {evidence && (
                   <CommandEvidence
                     line={evidence}
