@@ -10,6 +10,7 @@ import { computerName, DEVICES_COPY as COPY } from '../../core/securityCopy.ts'
 import { currentShell } from '../../core/shell.ts'
 import { defineCopy } from '../../core/i18n.ts'
 import { IconTile, moreButton, ObjectRow, SettingsGroup, SettingsRow, SkeletonRows } from '../common.tsx'
+import { readDenied } from '../modelSettingsReads.ts'
 import { useSectionRead } from '../sectionMemory.ts'
 import { NavigationContext, SettingsPages } from '../navigation.tsx'
 import { AboutConnection, ConnectNew } from './ConnectDevices.tsx'
@@ -37,7 +38,9 @@ function useDevices(current: AppSnapshot['device'], admin: boolean) {
       setDevices(next.devices)
       setError('')
     } catch (cause) {
-      if (mounted.current && request === generation.current) setError(errorMessage(cause))
+      if (!mounted.current || request !== generation.current) return
+      setError(errorMessage(cause))
+      if (readDenied(cause)) setDevices(null)
     }
   }, [admin, setDevices])
   useEffect(() => {

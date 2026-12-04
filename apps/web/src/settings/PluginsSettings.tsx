@@ -14,6 +14,7 @@ import { api, errorMessage, inlineError } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { Button, ChevronRightGlyph, EmptyState, Icon, InlineNotice, Switch, PlusGlyph } from '@latch-code/ui'
 import { Loading, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'
+import { readDenied } from './modelSettingsReads.ts'
 import { useSectionRead } from './sectionMemory.ts'
 import { NavigationContext, SettingsPages } from './navigation.tsx'
 import { packageState, PluginReachGroup, usePluginAssets } from './PluginAssetsSettings.tsx'
@@ -529,6 +530,7 @@ export function PluginsSettings({
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
+      if (readDenied(cause)) setPlugins(null)
     }
   }, [setPlugins])
   useEffect(() => {

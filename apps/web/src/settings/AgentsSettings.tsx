@@ -64,6 +64,7 @@ import {
   SettingsRow,
   SkeletonRows,
 } from './common.tsx'
+import { readDenied } from './modelSettingsReads.ts'
 import { useSectionRead } from './sectionMemory.ts'
 import { FieldDialog } from './dialogs.tsx'
 import { AgentProbe } from './AgentProbe.tsx'
@@ -1903,7 +1904,13 @@ export function AgentsSettings({
         setOffers(listed?.offers ?? [])
         setError('')
       } catch (cause) {
-        if (request > answered.current) setError(errorMessage(cause))
+        // A denied read takes the list away whatever answered before it.
+        const denied = readDenied(cause)
+        if (denied || request > answered.current) setError(errorMessage(cause))
+        if (denied) {
+          setData(null)
+          setOffers(null)
+        }
       }
     },
     [offersHere, setData, setOffers],

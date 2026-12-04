@@ -50,6 +50,7 @@ import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
 import { dateTime } from '../format.ts'
 import { IconTile, MiddleEllipsis, NoteLine, ObjectRow, SettingsGroup, SettingsRow, SkeletonRows } from './common.tsx'
+import { readDenied } from './modelSettingsReads.ts'
 import { useSectionRead } from './sectionMemory.ts'
 import { SettingsPages, type SettingsLevel } from './navigation.tsx'
 import { ExtensionsLink } from './ExtensionsLink.tsx'
@@ -2170,6 +2171,7 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
+      if (readDenied(cause)) setData(null)
     }
   }, [setData])
   useEffect(() => {
