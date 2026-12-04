@@ -61,6 +61,7 @@ const COPY = defineCopy(
     failedSteps: (count: number) => `${count} 步失败`,
     deniedSteps: (count: number) => `${count} 步被拒绝`,
     unsuccessful: '没有成功',
+    exitCode: (code: number) => `退出码 ${code}`,
     received: 'Mac 已收到',
     harnessStarted: 'Harness 已开始',
     changedFiles: (count: number) => `修改 ${count} 个文件`,
@@ -93,7 +94,7 @@ const COPY = defineCopy(
     unsupportedMethod: (harness: string, method: string) => `${harness} 发来不支持的请求 ${method}`,
     unsupported: (harness: string) => `${harness} 发来不支持的请求`,
     command: '命令',
-    quietCommand: (command: string, duration: string) => `${command} · ${duration}没有输出`,
+    quietCommand: (command: string, duration: string) => `${command} · ${duration}未收到新输出`,
     quietModel: (duration: string) => `等模型回应 · ${duration}没有新内容`,
     quiet: (duration: string) => `${duration}没有新输出`,
     runningCommand: (command: string) => `命令运行中 · ${command}`,
@@ -145,6 +146,7 @@ const COPY = defineCopy(
     failedSteps: (count: number) => plural(count, { one: '{n} step failed', other: '{n} steps failed' }),
     deniedSteps: (count: number) => plural(count, { one: '{n} step denied', other: '{n} steps denied' }),
     unsuccessful: 'Didn’t succeed',
+    exitCode: (code: number) => `Exit code ${code}`,
     received: 'Received by Mac',
     harnessStarted: 'Harness started',
     changedFiles: (count: number) => plural(count, { one: 'Changed {n} file', other: 'Changed {n} files' }),
@@ -182,7 +184,7 @@ const COPY = defineCopy(
     unsupportedMethod: (harness: string, method: string) => `${harness} sent an unsupported request: ${method}`,
     unsupported: (harness: string) => `${harness} sent an unsupported request`,
     command: 'Command',
-    quietCommand: (command: string, duration: string) => `${command} · No output for ${duration}`,
+    quietCommand: (command: string, duration: string) => `${command} · No new output received for ${duration}`,
     quietModel: (duration: string) => `Waiting for model · No new content for ${duration}`,
     quiet: (duration: string) => `No new output for ${duration}`,
     runningCommand: (command: string) => `Running command · ${command}`,
@@ -1412,7 +1414,10 @@ export function failureReason(message: Pick<Message, 'state' | 'tool' | 'text'>)
     .filter(Boolean)
   const line = lines.find(part => ERROR_LINE.test(part)) ?? lines[0]
   const reason = line ? withoutToolCode(line) : ''
-  if (!reason) return COPY.unsuccessful
+  if (!reason) {
+    const code = message.tool?.exitCode
+    return code !== undefined && code !== 0 ? COPY.exitCode(code) : COPY.unsuccessful
+  }
   return reason.length > 120 ? `${reason.slice(0, 120)}…` : reason
 }
 

@@ -7,13 +7,20 @@ import { shellTokens } from './shellTokens.ts'
 const BREAKABLE_CHARS = 20_000
 
 // Only literal assignments and paths qualify. Quoting or expansion in the program leaves the heading plain.
-const HEADING_PROGRAM = /^[ \t]*(?:[A-Za-z_]\w*=[\w./:@%+,-]*[ \t]+)*(?:[\w./+-]*\/)?([\w][\w.+-]*)(?=$|[ \t\n;&|<>])/u
+const HEADING_PROGRAM =
+  /^[ \t]*((?:[A-Za-z_]\w*=(?:[\w./:@%+,-]*|'[\w ./:@%+,-]*'|"[\w ./:@%+,-]*")[ \t]+)*)(?:[\w./+-]*\/)?([\w][\w.+-]*)(?=$|[ \t\n;&|<>])/u
+
+/** Long literal assignments can fill a phone row before the program appears. Keep the full line in the opened card. */
+export function compactCommandHeading(command: string): string | undefined {
+  const assignments = HEADING_PROGRAM.exec(command)?.[1]
+  return assignments && assignments.length > 40 ? command.trimStart().slice(assignments.length) : undefined
+}
 
 /** Give the first command one visual accent and keep the rest of the line together, even for a long pipeline. */
 export const CommandHeading = memo(function CommandHeading({ command }: { command: string }) {
   const match = HEADING_PROGRAM.exec(command)
   if (!match) return <VisibleText text={command} />
-  const program = match[1]!
+  const program = match[2]!
   const end = match[0].length
   return (
     <>

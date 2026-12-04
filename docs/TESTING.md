@@ -71,8 +71,27 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 ```
 
 - `-t` 匹配以 ` > ` 连接的完整用例名。
+- `pnpm test --project @latch-code/web` 在 Node 中运行，直接执行即可。组件项目 `@latch-code/ui`、`@latch-code/ui-touch` 和 Chromium e2e 默认使用 Playwright 的 Chromium。出现找不到浏览器的启动错误时，可安装对应版本，或用 `test -x "$chrome"` 核实已有 Chrome 的可执行文件后，只给该次浏览器命令加 `LATCH_BROWSER_PATH="$chrome"`。`tsx` 若在临时目录的 `.pipe` 上报 `listen EINVAL`，可用 `mktemp -d /tmp/latch-XXXXXX` 建短的私有目录，仅给该命令设置 `TMPDIR`。
 - e2e 的环境变量包括 `LATCH_BROWSER_PATH`（已安装的 Chrome）、`LATCH_E2E_UI_DIR`（页面目录，默认 `dist/web`）、`LATCH_ELECTRON_E2E=1`（Electron 用例）。`desktop-device.e2e.ts` 的真实模拟器用例须明确指定本次新建的唯一 `latch-` 设备。公开命令用 `LATCH_E2E_SIMULATOR=<已关机的设备名>`，实时画面与输入用 `LATCH_E2E_LIVE_DEVICE=<运行中的设备名>` 和 `LATCH_E2E_LIVE_UDID=<本次新建的 UDID>`。测试完成后由创建者清理该设备。
 - 构建与原生链路的用例需要 Go 1.26.x ≥ 1.26.10 或 1.27.x ≥ 1.27.3，其他版本编出的 TLS 组件被拒收。`LATCH_RELAY_GO=/absolute/path/to/go` 只选择编译器；构建不下载 Go 模块。
+
+### 保留测试输出
+
+直接在前台运行测试，工具卡即可显示 Vitest 的报错。需要保存完整日志时，下面的命令用于仓库的隔离测试夹具。先确认命令的输出已脱敏，可安全写入日志和回执；含凭据的调试输出应在来源处关闭。只需将 `pnpm test --project @latch-code/web` 换成本次的测试命令。
+
+```sh
+umask 077
+log_dir=$(mktemp -d /tmp/latch-check.XXXXXX) || exit 1
+check_rc=0
+pnpm test --project @latch-code/web >"$log_dir/check.log" 2>&1 || check_rc=$?
+printf '退出码 %s，日志 %s\n' "$check_rc" "$log_dir/check.log"
+if [ "$check_rc" -ne 0 ]; then
+  tail -n 60 "$log_dir/check.log" | tail -c 8192 >&2
+fi
+exit "$check_rc"
+```
+
+失败回执保留合并输出的最后 60 行，最多 8 KiB。首条错误离结尾更远时，继续从本次私有日志定位失败用例，核对后清理该目录。
 
 ### 测试位置
 
@@ -253,7 +272,6 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 LATCH_LIVE_HARNESS=codex \
 LATCH_LIVE_HARNESS_BINARY=/absolute/path/to/codex \
 LATCH_LIVE_HARNESS_MODE=todo \
-LATCH_BROWSER_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
 NODE_OPTIONS=--disable-sigusr1 \
 pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts --maxWorkers=1
 ```
@@ -532,7 +550,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 
 `e2e/visual.e2e.ts` 是 `pnpm test:e2e` 的一部分：把真实产品驱动到浏览器能到达的每个状态，在手机 390×844、平板 768×1024（都模拟触控）与桌面 1440×900 下以 `deviceScaleFactor` 1 截浅色与深色，并截原语总览页（`ui-gallery-<分组>`）。截取哪些状态以该文件为准。
 
-技能 `latch-ui-check` 调用 `pnpm ui:check`：依次运行 `check:quick`、`@latch-code/ui` 与 `@latch-code/web` 的用例、构建，以及 `design.e2e.ts` 与 `visual.e2e.ts`。`--plan` 只列命令，`--boards`、`--baseline`、`--strict` 对应下面三个变量。
+技能 `latch-ui-check` 使用 `pnpm ui:check` 依次运行 `check:quick`、Web 的 Node 单测、UI 的浏览器单测（含触屏）、构建，以及 `design.e2e.ts` 与 `visual.e2e.ts`。`--plan` 只列命令。与按改动生成的计划一起使用时，在同一份代码和配置上，每个项目和步骤验证一次。`--boards`、`--baseline`、`--strict` 对应下面三个变量。
 
 **输出。** `test-results/visual/<状态>--<视口>--<主题>.png` 与 `index.json`（每张图的状态、视口、主题、说明、尺寸与参考图 `board`）。参考图由 `LATCH_VISUAL_BOARDS=<json 文件>` 给出，格式为 `{ "<状态>": { "<视口>": "<文件名，{theme} 换成主题>" } }`。
 

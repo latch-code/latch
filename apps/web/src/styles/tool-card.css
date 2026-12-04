@@ -390,6 +390,7 @@
 }
 .command-empty {
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);

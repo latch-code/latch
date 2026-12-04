@@ -92,6 +92,7 @@ it('shows real evidence on the board, decides there, and continues the original 
     const owner = await host.enroll({ listener: 'unix' })
     const folder = join(host.root, 'workbench-project')
     await mkdir(folder)
+    await writeFile(join(folder, '.gitignore'), '/test-results/\n')
     await writeFile(join(folder, 'settings.ts'), 'export const keepKey = value => value || "clear"\n')
     const git = (...args: string[]) =>
       execFileSync(
@@ -110,7 +111,7 @@ it('shows real evidence on the board, decides there, and continues the original 
         { cwd: folder, env: { ...process.env, HOME: homeDir, GIT_CONFIG_NOSYSTEM: '1' }, stdio: 'pipe' },
       )
     git('init', '--initial-branch=main')
-    git('add', 'settings.ts')
+    git('add', '.gitignore', 'settings.ts')
     git('commit', '-m', 'Initial fixture')
     const bare = join(scratch, 'remote.git')
     git('init', '--bare', '--initial-branch=main', bare)
@@ -197,6 +198,10 @@ it('shows real evidence on the board, decides there, and continues the original 
       await page.screenshot({ path: `${OUT}/board--1440--${theme}.png`, animations: 'disabled' })
     }
     await page.emulateMedia({ colorScheme: 'light' })
+    // Test screenshots are genuine watcher events but do not belong to the project's change list.
+    const results = join(folder, 'test-results')
+    await mkdir(results)
+    await Promise.all(Array.from({ length: 105 }, (_, i) => writeFile(join(results, `screen-${i}.txt`), 'fixture')))
     await reachable(approval.getByRole('button', { name: '允许', exact: true }))
     await approval.getByRole('button', { name: '允许', exact: true }).click()
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessions[1]}`)).summary.status).toBe('idle')
@@ -218,6 +223,12 @@ it('shows real evidence on the board, decides there, and continues the original 
     const detail = await owner.json<TaskDetail>(`tasks/${sessions[1]}`)
     const turnId = detail.messages.findLast(message => message.role === 'user')?.turnId
     expect(turnId).toBeTruthy()
+    const changes = page.getByRole('region', { name: '这次改动', exact: true })
+    await changes.getByText('1 个文件', { exact: true }).waitFor()
+    expect(await changes.getByRole('button').allTextContents()).toEqual(['全部', 'settings.ts'])
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await settleShell(page)
+    await changes.screenshot({ path: `${OUT}/overview-changes--1440--dark.png`, animations: 'disabled' })
     const changesRequest = page.waitForRequest(request => request.url().includes('/changes') && request.url().includes(turnId!))
     await page.locator('.session-overview').getByRole('button', { name: 'settings.ts', exact: true }).click()
     await changesRequest

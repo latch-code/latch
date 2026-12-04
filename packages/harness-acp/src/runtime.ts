@@ -180,6 +180,7 @@ import {
   foldConfig,
   truncateUnits,
   mergeTool,
+  reportedToolFields,
   modelName,
   thinkingName,
   planEntries,
@@ -1972,17 +1973,6 @@ export class AgentRuntime implements Bridge {
     })
     this.reading = reading
     return reading
-  }
-
-  /**
-   * A command's classification (`actions`) is taken only from Latch's own Codex wire, which passes on what Codex parsed.
-   * From any other agent the field is dropped where its report is read: an ACP agent's word for what a command does
-   * never changes how the command is drawn.
-   */
-  private ownFields(fields: ToolFields): ToolFields {
-    if (fields.actions == null || this.selection.profile?.wire === 'codex') return fields
-    const { actions: _dropped, ...rest } = fields
-    return rest
   }
 
   /** Its options come from a wire of Latch's own, whose `latch/…` marks (a greyed mode) Latch shows. */
@@ -9740,7 +9730,7 @@ export class AgentRuntime implements Bridge {
     if (!envelope.success) return
     if (live.capture && live.capture.acpSessionId === envelope.data.sessionId && !live.sessions.has(envelope.data.sessionId)) {
       const update = this.selection.profile?.normalizeUpdate?.(envelope.data.update) ?? envelope.data.update
-      captureUpdate(live.capture, update, this.now(), this.redact, this.selection.profile?.wire === 'codex')
+      captureUpdate(live.capture, update, this.now(), this.redact, this.selection.profile?.wire)
       return
     }
     const taskId = live.sessions.get(envelope.data.sessionId)
@@ -9903,7 +9893,7 @@ export class AgentRuntime implements Bridge {
           this.applyTool(
             task,
             run,
-            this.ownFields(parsed.data),
+            reportedToolFields(parsed.data, this.selection.profile?.wire),
             update.sessionUpdate === 'tool_call',
             this.selection.profile?.readDenial?.(update),
             live,
@@ -10960,7 +10950,7 @@ export class AgentRuntime implements Bridge {
       case 'tool_call_update': {
         const parsed = toolFields.safeParse(update)
         if (!parsed.success) return
-        const own = this.ownFields(parsed.data)
+        const own = reportedToolFields(parsed.data, this.selection.profile?.wire)
         const denial = this.selection.profile?.readDenial?.(update)
         const nestedCall = !denial && child.depth < MAX_DEPTH ? this.selection.profile?.readSubagentCall?.(own, update) : undefined
         if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) break
@@ -11040,7 +11030,7 @@ export class AgentRuntime implements Bridge {
     }
     const now = this.now()
     // Past the limits a subagent's call has no step, but the request needs none.
-    toolCall = this.ownFields(toolCall)
+    toolCall = reportedToolFields(toolCall, this.selection.profile?.wire)
     const state = child ? childCall(child, row, toolCall, now) : this.toolState(task, toolCall.toolCallId)
     if (!child) mergeTool(state, toolCall, now)
     // A plan the harness asks to go on with is shown as a plan, answered with the harness's own options.

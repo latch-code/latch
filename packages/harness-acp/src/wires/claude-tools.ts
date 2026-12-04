@@ -24,7 +24,7 @@ export interface ToolFacts {
   locations?: Array<{ path: string; line?: number }>
 }
 
-const textContent = (value: string) => ({ type: 'content', content: { type: 'text', text: clip(value, TOOL_TEXT_LIMIT) } })
+export const textContent = (value: string) => ({ type: 'content', content: { type: 'text', text: clip(value, TOOL_TEXT_LIMIT) } })
 
 /** A Write's path and text, in each spelling the CLI accepts (2.1.280+: `path`, `file_text`, `file_content`). */
 function writeInput(input: Record<string, unknown>): { path?: string; content?: string } {

@@ -5,15 +5,15 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/core/` | API、流同步、阅读位置、身份权限、确认、桌面桥 |
-| `src/shell/` | 壳层、路由、会话控制；概要分列团队成员与子 Agent |
+| `src/shell/` | 壳、路由、会话；概要分列成员与子 Agent，改动读 Host |
 | `src/agents/` | 我的 Agent：总览按 Host 记录开原聊天、运行或工作电脑 |
 | `src/handoffs/` | 交接 |
 | `src/markdown/` | 流式 Markdown |
 | `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |
 | `index.html`、`public/`、`vite.config.ts` | 入口、恢复页、开发代理 |
-| `test/` | `pnpm test --project @latch-code/web` |
+| `test/`（Node） | `pnpm test --project @latch-code/web` |
 
-browser 禁 Node 全局与模块。Host、core、testkit 仅测试。
+浏览器禁 Node API。Host、core、testkit 仅测试。
 
 - `src/core/` 仅导入本目录、`react` 与 `@latch-code/protocol`；禁布局组件。
 - 段间折叠留插话、异常，仅执行时动。正文只经 `useReadingPosition` 滚动，锚 `data-message-id`；刻度独滚，含待办均经 `reveal` 定位。换 Harness 逐段读历史，撤权即清。
@@ -42,4 +42,4 @@ browser 禁 Node 全局与模块。Host、core、testkit 仅测试。
 - [Slash](../../docs/HARNESSES.md#会话命令) 透传，区分未报与空表；技能只补全，pi 限开头。替换 `/btw` 须确认；PR 摘录只追加草稿。
 - 安全界面锁色。设置与安全模式共用同页保留的 Host/设备外观未知写（CUSTOMIZATION）。
 
-恢复页、围栏见 DESIGN，预取见 HARNESSES，缓存与首轮见 STREAMING。
+恢复页/围栏/空回执 (DESIGN)、预取 (HARNESSES)、缓存/首轮 (STREAMING)。

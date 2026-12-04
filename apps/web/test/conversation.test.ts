@@ -663,6 +663,8 @@ describe("a turn's blocks and its fold", () => {
       }),
     ).toBe('结果未知，请先核对它做了什么。Latch 不会自动重做。\n\n工具报告失败，详细输出未向此设备显示。')
     expect(failureReason({ state: 'failed', text: '' })).toBe('没有成功')
+    expect(failureReason({ state: 'failed', text: '', tool: { exitCode: 17 } })).toBe('退出码 17')
+    expect(failureReason({ state: 'failed', text: 'Error: invalid input', tool: { exitCode: 17 } })).toBe('Error: invalid input')
     // A call that reported nothing carries its arguments as its text; a line of JSON says nothing about why, and is not shown as output.
     expect(shownToolOutput({ state: 'completed', text: '{\n  "steps": []\n}', tool: { input: '{\n  "steps": []\n}' } })).toBe('')
     expect(shownToolOutput({ state: 'completed', text: 'update_steps', tool: { title: 'update_steps' } })).toBe('')
@@ -871,7 +873,7 @@ describe('the live run', () => {
       },
       720_000,
     )
-    expect(command).toEqual({ tone: 'plain', text: 'pnpm test · 12 分钟没有输出', noOutput: true })
+    expect(command).toEqual({ tone: 'plain', text: 'pnpm test · 12 分钟未收到新输出', noOutput: true })
     const unknown = quiet(
       {
         runId: 'r',

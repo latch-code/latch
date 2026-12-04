@@ -2,10 +2,11 @@
  * Bringing in an agent's own earlier session (docs/HARNESSES.md#接入已有会话): the replay of one `session/load`, kept as
  * messages within a bound, and what of it a Latch session takes as its history. Nothing here reads an agent's files.
  */
+import type { WireKind } from './wires/index.ts'
 import { randomUUID } from 'node:crypto'
 import type { Message } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { append, blockText, mergeTool, settleTool, toolMessage, type ToolState } from './mapping.ts'
+import { append, blockText, mergeTool, reportedToolFields, settleTool, toolMessage, type ToolState } from './mapping.ts'
 import { chunkUpdate, toolFields } from './protocol.ts'
 
 /** The replay kept in memory while it is previewed: the newest messages within these, the older ones only counted. */
@@ -81,8 +82,7 @@ export function captureUpdate(
   update: { sessionUpdate: string },
   at: string,
   redact: (text: string) => string,
-  /** The wire is Latch's own Codex wire, whose command classification (`actions`) is kept; any other agent's is dropped. */
-  classifies = false,
+  wire?: WireKind,
 ): void {
   switch (update.sessionUpdate) {
     case 'user_message_chunk':
@@ -128,8 +128,7 @@ export function captureUpdate(
         capture.tools.set(id, entry)
         capture.entries.push(entry)
       }
-      const { actions, ...fields } = parsed.data
-      mergeTool(entry.tool!, classifies && actions != null ? parsed.data : fields, at)
+      mergeTool(entry.tool!, reportedToolFields(parsed.data, wire), at)
       entry.message = { ...redactedTool(toolMessage(entry.tool!), redact), imported: true }
       measure(capture, entry)
       return

@@ -63,8 +63,8 @@ import { useSeen } from '../preview/viewportGate.ts'
 import { colouredRowCount, outputGrammar, readOutputLanguage, sourceView } from './toolOutputCode.ts'
 import { VisibleText } from './VisibleText.tsx'
 import { stripAnsi } from '../conversation/ansi.ts'
-import { AnsiText, CommandHeading, ShellLine } from '../conversation/CommandText.tsx'
-import { commandFolder, reportedFolder } from '../conversation/commandView.ts'
+import { AnsiText, CommandHeading, compactCommandHeading, ShellLine } from '../conversation/CommandText.tsx'
+import { commandFolder, redirectedOutput, reportedFolder } from '../conversation/commandView.ts'
 import { KindGlyph, type RowKind } from '../conversation/KindGlyph.tsx'
 import { ToolDiffOpenContext } from '../conversation/changesLink.ts'
 import { defineCopy, useLocale, formatNumber, plural } from '../core/i18n.ts'
@@ -84,6 +84,11 @@ const COPY = defineCopy(
     done: '完成',
     failed: '失败',
     noOutput: '没有输出',
+    noRecordedOutput: '导入的记录未包含文本输出',
+    noFailureDetail: '工具未返回错误详情',
+    stdout: (path: string) => `命令将标准输出重定向到 ${path}`,
+    stderr: (path: string) => `命令将错误输出重定向到 ${path}`,
+    both: (path: string) => `命令将标准输出和错误输出重定向到 ${path}`,
     copyCommand: '复制命令',
     outsideControl: '直接运行 Cua，没有经过「操控这台 Mac」的开关与记录',
     bypassedMac: '绕过操控这台 Mac',
@@ -108,6 +113,11 @@ const COPY = defineCopy(
     done: 'Done',
     failed: 'Failed',
     noOutput: 'No output',
+    noRecordedOutput: 'The imported record contains no text output',
+    noFailureDetail: 'The tool returned no error details',
+    stdout: (path: string) => `The command redirects standard output to ${path}`,
+    stderr: (path: string) => `The command redirects standard error to ${path}`,
+    both: (path: string) => `The command redirects standard output and standard error to ${path}`,
     copyCommand: 'Copy command',
     outsideControl: 'Cua ran directly, outside the Control this Mac switch and activity log.',
     bypassedMac: 'Bypassed Control this Mac',
@@ -171,6 +181,7 @@ const sameTool = (a: ToolDetail | undefined, b: ToolDetail | undefined) =>
     && a.toolTitle === b.toolTitle
     && a.input === b.input
     && a.output === b.output
+    && a.exitCode === b.exitCode
     && a.locations?.join('\n') === b.locations?.join('\n')
     && sameActions(a.actions, b.actions)
     && sameDiffs(a.diffs, b.diffs)
@@ -285,9 +296,26 @@ function ToolOutput({ text, running, language, flush = false }: { text: string; 
 }
 
 /** Prepare the complete output on the first expansion; a running row shows just its tail until then. */
-function ReportedOutput({ message, running, flush = false }: { message: Message; running: boolean; flush?: boolean }) {
+function ReportedOutput({ message, running, command }: { message: Message; running: boolean; command?: string }) {
   const output = message.state === 'running' ? (message.tool?.output ?? '') : shownToolOutput(message)
-  if (!output) return running ? null : <p className={flush ? 'command-empty' : 'muted-line'}>{COPY.noOutput}</p>
+  const flush = command !== undefined
+  if (!output) {
+    const state = shownToolState(message)
+    if ((state !== 'completed' && state !== 'failed') || message.attachments?.length) return null
+    const redirect = command && redirectedOutput(command)
+    const text = redirect
+      ? COPY[redirect.stream](redirect.path)
+      : message.imported
+        ? COPY.noRecordedOutput
+        : state === 'failed'
+          ? COPY.noFailureDetail
+          : COPY.noOutput
+    return (
+      <p className={flush ? 'command-empty' : 'muted-line'}>
+        <VisibleText text={text} />
+      </p>
+    )
+  }
   const language = !flush && (message.state ?? 'completed') === 'completed' ? readOutputLanguage(message) : undefined
   return <ToolOutput text={output} running={running} language={language} flush={flush} />
 }
@@ -407,7 +435,7 @@ function CommandEvidence({
           <ShellLine command={line.command} wraps />
         </pre>
       )}
-      {outputMessage && <ReportedOutput message={outputMessage} running={running} flush />}
+      {outputMessage && <ReportedOutput message={outputMessage} running={running} command={line.command} />}
       {settled && (
         <div className="command-foot">
           {ended}
@@ -515,6 +543,10 @@ export const ToolCard = memo(
     const command = kind === 'execute' && label.mono && label.verb !== undefined && !review && !inline
     const line = kind === 'execute' && label.mono && label.verb !== undefined ? commandLine(tool) : undefined
     const object = label.object
+    const abbreviated =
+      command && !approval && state !== 'awaiting-approval' && state !== 'queued' && line?.command === object
+        ? compactCommandHeading(object)
+        : undefined
     // What an opened command shows: its line, or a command on several lines whole, as its approval card would.
     const evidence = review ? undefined : (line ?? (kind === 'execute' ? approvalCommand(tool) : undefined))
     const cwd = evidence ? reportedFolder(input) : undefined
@@ -523,7 +555,7 @@ export const ToolCard = memo(
     const trayRef = useRef<HTMLDivElement>(null)
     const prepareTray = useHeightTransition(trayRef)
     const [cut, setCut] = useState(false)
-    const headed = evidence !== undefined && object === evidence.command && !evidence.command.includes('\n')
+    const headed = evidence !== undefined && !abbreviated && object === evidence.command && !evidence.command.includes('\n')
     const syncCut = () => {
       const element = objectRef.current
       if (headed && element) setCut(element.scrollWidth > element.clientWidth + 1)
@@ -566,8 +598,8 @@ export const ToolCard = memo(
     ) : null
     // The row's tooltip: the call's full heading when the row shortens it, a titled tool's ID, and an allowance's record.
     const tooltip = [
-      title !== label.object ? title : undefined,
-      line && line.reported !== title && line.reported !== object ? line.reported : undefined,
+      title !== (abbreviated ?? object) ? title : undefined,
+      line && line.reported !== title && line.reported !== (abbreviated ?? object) ? line.reported : undefined,
       tool?.toolTitle && toolName && toolName !== label.object ? toolName : undefined,
       decision?.outcome === 'allowed' ? decisionLine(decision, 0).full : undefined,
       // Latch 内置's model judged this call: who decided and why.
@@ -608,7 +640,8 @@ export const ToolCard = memo(
             </span>
           ) : (
             <span ref={objectRef} className={label.mono ? 'process-object is-mono' : 'process-object'}>
-              {line && line.command === object ? <CommandHeading command={object} /> : <VisibleText text={object} />}
+              {abbreviated && '… '}
+              {line && line.command === object ? <CommandHeading command={abbreviated ?? object} /> : <VisibleText text={object} />}
             </span>
           )}
         </StatusWords>
@@ -785,6 +818,7 @@ export const ToolCard = memo(
         && a.message.id === b.message.id
         && a.message.text === b.message.text
         && a.message.state === b.message.state
+        && a.message.imported === b.message.imported
         && a.message.toolName === b.message.toolName
         && a.message.createdAt === b.message.createdAt
         && a.message.startedAt === b.message.startedAt

@@ -16,7 +16,7 @@ import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
-import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
+import { clip, truncateUnits } from '../mapping.ts'
 import { ClaudeStore, type ClaudeSettings } from '../claude-store.ts'
 import { CAPTURE_BYTES } from '../history.ts'
 import { claudeCompactionMetrics, claudeContextBreakdown } from '../context-telemetry.ts'
@@ -47,6 +47,7 @@ import {
   resultText,
   shellOutput,
   taskPlan,
+  textContent,
   todoPlan,
   toolFacts,
   type TaskList,
@@ -1311,9 +1312,11 @@ export class ClaudeWire implements AgentWire {
   private onToolResults(session: Session, message: Record<string, unknown>): void {
     const said = isRecord(message.message) ? message.message : {}
     if (!Array.isArray(said.content)) return
-    for (const block of said.content) {
-      if (!isRecord(block) || block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue
-      this.onToolResult(session, block, message.tool_use_result)
+    const results = said.content.filter((block): block is Record<string, unknown> => isRecord(block) && block.type === 'tool_result')
+    // The SDK attaches one structured result to the whole message, without a call ID of its own.
+    const output = results.length === 1 ? message.tool_use_result : undefined
+    for (const block of results) {
+      if (typeof block.tool_use_id === 'string') this.onToolResult(session, block, output)
     }
   }
 
@@ -1329,19 +1332,17 @@ export class ClaudeWire implements AgentWire {
     const owner = use?.sessionId ?? session.id
     const said = resultText(block.content)
     let fields: Record<string, unknown> = {}
-    if (failed) {
-      if (said) fields = { content: [{ type: 'content', content: { type: 'text', text: clip(said, TOOL_TEXT_LIMIT) } }] }
-    } else if (use?.name === 'Edit' || use?.name === 'Write') {
+    if (use?.name === 'Bash' || use?.name === 'PowerShell') {
+      const printed = (shellOutput(output) ?? said).trimEnd()
+      let shown = said.trimEnd()
+      if (printed && (!failed || !shown)) shown = failed ? printed : `\`\`\`console\n${printed}\n\`\`\``
+      // The final result replaces the opening description, including when the command printed nothing.
+      fields = { content: shown ? [textContent(redactKnownSecrets(shown))] : [] }
+    } else if (!failed && (use?.name === 'Edit' || use?.name === 'Write')) {
       // What the file looks like now, from Claude's own patch; the result text only confirms it.
       const change = changeFromResult(output)
       if (change) fields = change
-    } else if (use?.name === 'Bash' || use?.name === 'PowerShell') {
-      const shown = (shellOutput(output) ?? said).trimEnd()
-      if (shown)
-        fields = {
-          content: [{ type: 'content', content: { type: 'text', text: clip(`\`\`\`console\n${shown}\n\`\`\``, TOOL_TEXT_LIMIT) } }],
-        }
-    } else if (said) fields = { content: [{ type: 'content', content: { type: 'text', text: clip(said, TOOL_TEXT_LIMIT) } }] }
+    } else if (said) fields = { content: [textContent(said)] }
     this.emit(session, owner, {
       sessionUpdate: 'tool_call_update',
       toolCallId: id,

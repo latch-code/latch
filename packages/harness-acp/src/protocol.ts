@@ -205,6 +205,7 @@ export const toolFields = z.object({
   locations: z.array(z.unknown()).nullish(),
   rawInput: z.unknown().optional(),
   rawOutput: z.unknown().optional(),
+  exitCode: z.number().int().optional().catch(undefined),
   /** Latch's native wires may separately identify the non-file part of a result. */
   outputWithoutFiles: z.string().optional(),
   /** What a native wire's Harness says a command does (Codex's parsed actions); see `toolActions`. */

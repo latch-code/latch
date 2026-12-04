@@ -1,5 +1,5 @@
 import { chromium, type Browser, type Page } from '@playwright/test'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createServer, type ViteDevServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -150,6 +150,72 @@ describe('read output highlighting', () => {
     }
     await expand('c0')
     await row('c0').locator('.command-line .sh-command').first().waitFor()
+  })
+
+  it('keeps the program in view after long environment assignments and opens the complete command', async () => {
+    const prefix = "TMPDIR=/tmp LATCH_BROWSER_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'"
+    const command = `${prefix} pnpm exec vitest run`
+    const message: Message = {
+      id: 'test',
+      role: 'tool',
+      state: 'failed',
+      text: '',
+      toolName: 'shell',
+      tool: { kind: 'execute', input: JSON.stringify({ command }), output: 'timed out' },
+    }
+    await open(390, 844, 'dark')
+    await show(detail(turn([message])))
+    const header = row('test').locator('.tool-card-header')
+    await header.waitFor()
+    expect(await header.locator('.process-object').textContent()).toBe('… pnpm exec vitest run')
+    expect(await header.locator('.command-program').textContent()).toBe('pnpm')
+    expect(await header.getAttribute('title')).toContain(command)
+    await expand('test')
+    expect(await row('test').locator('.command-line').textContent()).toBe(`$ ${command}`)
+  })
+
+  it('shows received output first and distinguishes redirection, a silent failure and a quiet success', async () => {
+    const log = '/tmp/test-run/verification/web-final.log'
+    const command = `pnpm exec vitest run > ${log} 2>&1`
+    const shell = (id: string, cmd: string, state: 'completed' | 'failed', output: string, exitCode?: number): Message => ({
+      id,
+      role: 'tool',
+      state,
+      text: output,
+      toolName: 'shell',
+      tool: { kind: 'execute', input: JSON.stringify({ command: cmd }), output, ...(exitCode !== undefined ? { exitCode } : {}) },
+    })
+    await open(390, 844, 'dark')
+    await show(
+      detail(
+        turn([
+          shell('redirect', command, 'failed', ''),
+          shell('error', command, 'failed', 'Permission denied'),
+          shell('silent', 'grep -q pattern file', 'failed', '', 1),
+          shell('done', 'true', 'completed', '', 0),
+          { ...shell('historical', 'make test', 'completed', ''), imported: true },
+        ]),
+      ),
+    )
+    for (const id of ['redirect', 'error', 'silent', 'done', 'historical']) await row(id).locator('.tool-card-header').click()
+    expect(await row('redirect').locator('.command-empty').textContent()).toBe(`命令将标准输出和错误输出重定向到 ${log}`)
+    expect(await row('error').locator('.tool-output').textContent()).toBe('Permission denied')
+    expect(await row('error').locator('.command-empty').count()).toBe(0)
+    expect(await row('silent').locator('.tool-failure').textContent()).toContain('退出码 1')
+    expect(await row('silent').locator('.command-empty').textContent()).toBe('工具未返回错误详情')
+    expect(await row('done').locator('.command-empty').textContent()).toBe('没有输出')
+    expect(await row('done').locator('.command-ended').textContent()).toBe('完成')
+    expect(await row('historical').locator('.command-empty').textContent()).toBe('导入的记录未包含文本输出')
+    await mkdir('test-results/tool-output', { recursive: true })
+    for (const width of [390, 820, 1280]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        const note = row('redirect').locator('.command-empty')
+        expect(await note.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+        await row('redirect').screenshot({ path: `test-results/tool-output/redirect-${width}-${colorScheme}.png`, animations: 'disabled' })
+      }
+    }
   })
 
   it('keeps a long line from costing the rest of an HTML file its colours', async () => {

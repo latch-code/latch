@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
 import { MAX_SESSION_SKILLS_BYTES, readSessionSkills, serviceChoice, type DriverTaskDetail } from '@latch-code/protocol'
 import type {
   Bridge,
@@ -985,6 +986,42 @@ describe('Codex over its app-server', () => {
     const other = await plain.open()
     const none = await settled(other, await start(other, plain.main, 'echo hi'))
     expect(none.config?.some(option => option.id === 'service_tier')).toBe(false)
+  })
+
+  it('keeps command exit codes apart from output, retaining streamed output when the final text is empty', async () => {
+    const fixture = await computer()
+    const bridge = await fixture.open()
+    const session = await start(bridge, fixture.main, 'shell-results')
+    const rows = (detail: Pick<DriverTaskDetail, 'messages'>) =>
+      detail.messages.filter(row => row.role === 'tool').map(row => [row.tool?.title, row.state, row.tool?.exitCode, row.tool?.output])
+    const expected = [
+      ['check-stream', 'failed', 7, 'detailed failure'],
+      ['early-output', 'failed', 10, 'before start'],
+      ['missing-start', 'failed', 11, 'before end'],
+      ['check-silent', 'failed', 2, undefined],
+      ['check-ok', 'completed', 0, undefined],
+      ['check-complete', 'completed', 0, 'complete output [redacted]'],
+    ]
+    const detail = await settled(bridge, session)
+    expect(rows(detail)).toEqual(expected)
+    for (const row of detail.messages.filter(row => row.role === 'tool')) {
+      expect(row.tool?.kind).toBe('execute')
+      expect(JSON.parse(row.tool!.input!).command).toBe(row.tool?.title)
+    }
+    await bridge.close()
+    const reopened = await fixture.open()
+    expect(rows(await reopened.detail(session))).toEqual(expected)
+    const listed = await reopened.listExternalSessions!()
+    const replay = await reopened.loadExternalSession!({
+      agentSessionId: listed.sessions[0]!.agentSessionId,
+      cwd: fixture.main,
+      workspaceId: 'proj',
+      folders: [{ id: 'app', path: fixture.main }],
+    })
+    // The native thread never stored the streamed-only diagnostic. Import can only show its recorded exit code.
+    expect(rows(replay)).toEqual(
+      expected.map(([title, state, code, output]) => [title, state, code, title === 'check-complete' ? output : undefined]),
+    )
   })
 
   it("carries Codex's own classification of a command only when it classified every part of it", async () => {
@@ -2060,9 +2097,13 @@ describe('Codex over its app-server', () => {
   it.each(['completed', 'cancelled'] as const)(
     'holds the same native Team run when the root finishes and a member is later %s',
     async result => {
+      const sample = 'synthetic-member-report-secret'
+      setKnownSecrets('codex-member-output-test', [sample])
+      cleanups.push(() => setKnownSecrets('codex-member-output-test', []))
       const t = await computer(
         {
           FAKE_CODEX_TEAM_BACKGROUND_MS: result === 'cancelled' ? '5000' : '1800',
+          FAKE_CODEX_MEMBER_OUTPUT: sample,
           ...(result === 'cancelled' ? { FAKE_CODEX_TEAM_BACKGROUND_COMMAND: '1', FAKE_CODEX_TEAM_NESTED: '1' } : {}),
         },
         [],
@@ -2088,6 +2129,10 @@ describe('Codex over its app-server', () => {
       expect(said(refused, 'system')).toContain('同时运行的 Codex 会话过多')
       expect(member(await bridge.detail(id))?.status).toBe('running')
       if (result === 'cancelled') {
+        for (const title of ['Cedar', 'Maple']) {
+          const subagent = rootDone.messages.find(message => message.subagent?.title === title)?.subagent
+          expect(subagent?.steps.find(step => step.role === 'tool')?.tool?.output).toBe(`${title} [redacted]`)
+        }
         const cancellation = bridge.cancel(id, { runId: rootDone.summary.runId! })
         await vi.waitFor(async () => expect((await t.log()).some(entry => entry.event === 'background-member-interrupted')).toBe(true))
         expect((await bridge.detail(id)).summary.status).toBe('running')

@@ -532,6 +532,8 @@ export interface ToolDetail {
   input?: string
   /** Result text, when the call produced one. */
   output?: string
+  /** Process exit code reported by the Harness for a finished command, independent of its output. */
+  exitCode?: number
   /** Host-only producer result without file contents; empty means file-only output. Removed from every device response. */
   outputWithoutFiles?: string
   locations?: string[]
