@@ -573,7 +573,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     'agent-project-selected-assistant': ['项目会话', '问每日简报', '发布前', '弱网重连'],
                     'agent-project-sources': ['发布前的核对', '项目会话来源', '等你批准', '部分会话来源'],
                     'agent-project-open': ['发布前', '需要你允许', 'ReleaseChecklist'],
-                    'agent-project-return': ['项目会话', '过去 24 小时', '发布前', '弱网重连'],
+                    'agent-project-return': ['项目会话', '过去24小时', '发布前', '弱网重连'],
                     'agent-project-ask': ['每日简报', '原有草稿', '回顾项目'],
                     'agent-project-page': ['项目会话', '回归会话 50', '上一页', '下一页'],
                     'agent-project-marked': ['上次标记后', '标记已查看', '发布前', '弱网重连'],
