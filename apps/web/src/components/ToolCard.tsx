@@ -78,6 +78,7 @@ const COPY = defineCopy(
     copyOutput: '复制输出',
     less: '收起',
     allLines: (count: number) => `展开全部 ${formatNumber(count)} 行`,
+    moreLines: (count: number) => `+${formatNumber(count)} 行`,
     copyRaw: (value1: string | number) => `复制原始命令：${value1}`,
     copiedRaw: '已复制原始命令',
     copyUnavailable: '复制不可用',
@@ -107,6 +108,7 @@ const COPY = defineCopy(
     copyOutput: 'Copy output',
     less: 'Show less',
     allLines: (count: number) => `Show all ${plural(count, { one: '{n} line', other: '{n} lines' })}`,
+    moreLines: (count: number) => plural(count, { one: '+{n} line', other: '+{n} lines' }),
     copyRaw: (value1: string | number) => `Copy original command: ${value1}`,
     copiedRaw: 'Original command copied',
     copyUnavailable: 'Can’t copy',
@@ -653,9 +655,14 @@ export const ToolCard = memo(
           ) : (
             <span ref={objectRef} className={label.mono ? 'process-object is-mono' : 'process-object'}>
               {abbreviated && '… '}
-              {line && line.command === object ? <CommandHeading command={abbreviated ?? object} /> : <VisibleText text={object} />}
+              {(line && line.command === object) || (command && label.more) ? (
+                <CommandHeading command={abbreviated ?? object} />
+              ) : (
+                <VisibleText text={object} />
+              )}
             </span>
           )}
+          {label.more !== undefined && <span className="process-more">{COPY.moreLines(label.more)}</span>}
         </StatusWords>
         {stat && (
           <span className="process-stat">

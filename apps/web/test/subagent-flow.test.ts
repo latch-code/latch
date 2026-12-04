@@ -71,7 +71,7 @@ describe('subagent execution flow presentation', () => {
     expect(subagentTicker(settled)).toBe('123')
   })
 
-  it('collapses three or more consecutive quiet reads inside subagent steps while keeping edits and prose intact', () => {
+  it('joins three or more consecutive finished steps inside subagent steps, commands too, while keeping edits and prose intact', () => {
     const steps: Message[] = [
       readStep('r1', 'a.ts'),
       readStep('r2', 'b.ts'),
@@ -79,13 +79,15 @@ describe('subagent execution flow presentation', () => {
       { id: 'e1', role: 'tool', toolName: 'edit_file', state: 'completed', text: '', tool: { kind: 'edit', locations: ['a.ts'] } },
       readStep('r4', 'd.ts'),
       readStep('r5', 'e.ts'),
+      { id: 'c1', role: 'tool', toolName: 'shell', state: 'completed', text: '', tool: { kind: 'execute', input: '{"command":"ls"}' } },
+      { id: 'n1', role: 'assistant', text: 'done' },
     ]
     const joined = joinSubagentSteps(steps)
-    expect(joined.map(item => (item.kind === 'reads' ? `reads:${item.messages.length}` : `step:${item.message.id}`))).toEqual([
-      'reads:3',
+    expect(joined.map(item => (item.kind === 'run' ? `run:${item.messages.length}` : `step:${item.message.id}`))).toEqual([
+      'run:3',
       'step:e1',
-      'step:r4',
-      'step:r5',
+      'run:3',
+      'step:n1',
     ])
   })
 
