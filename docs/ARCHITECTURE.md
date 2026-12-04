@@ -690,7 +690,7 @@ Host 启动时挂载所有已启用的 Harness：`standard` 总是挂载，每�
 
 支持 `workItemCreateReceipt` 的 Host 在创建响应里返回原 `requestId` 和待办。设备首次保存用 `POST /work/items`。核对未收到回包的保存时，将原封不动的请求体交给 `POST /work/items/retry-create`。两处都要求同一设备有读与运行权限。核对只读本设备的创建回执、检查正文哈希和当前待办可见性。回执过期或已清理时返回 `item-create-unconfirmed`。结果继续待确认，设备可放弃重试。
 
-**会话一侧。** `TaskSummary.itemId` 由 `present()` 从待办文件在内存里的索引填入，不另存在 `sessions-meta.json`，所以没有两处要对齐；Driver 自报的被丢弃。私有待办里不私有的会话不带 `itemId`。删除会话（`sessionDeleted`）把它从待办中移出；归档的会话仍是成员。Host 启动约 2 秒后列出全部会话，只在列表完整（每个 Harness 都已挂载并列出）时移出列表里已经没有的成员。删除待办只删记录，会话不动。
+**会话一侧。** `TaskSummary.itemId` 由 `present()` 从待办文件在内存里的索引填入，不另存在 `sessions-meta.json`，所以没有两处要对齐；Driver 自报的被丢弃。私有待办里不私有的会话不带 `itemId`。删除会话（`sessionDeleted`）把它从待办中移出；归档的会话仍是成员。Host 启动约 2 秒后列出全部会话，只在列表完整（每个 Harness 都已挂载并列出）时移出列表里已经没有的成员。Host 开始关闭后，取消尚未开始的检查，忽略此时才返回的列表，并等待已开始的待办写入完成。删除待办只删记录，会话不动。
 
 **组。** `TaskSummary.board` 之外，每条待办带 Host 推出的 `board`（`board.ts` 的 `workItemPlace`），自上而下第一条命中：
 

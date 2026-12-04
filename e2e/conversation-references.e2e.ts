@@ -137,7 +137,7 @@ it.each([
     await candidate.waitFor({ state: 'attached' })
     expect(await confirm.isDisabled()).toBe(true)
     expect(await includeOutputs.isChecked()).toBe(false)
-    await picker.getByText(/已结束的所有用户和助手消息/u).waitFor()
+    await picker.getByText(/引用时已结束的全部问答/u).waitFor()
     await search.fill('找不到这条会话')
     expect(await picker.getByRole('radio').count()).toBe(0)
     expect(await confirm.isDisabled()).toBe(true)

@@ -349,10 +349,7 @@ it('marks the context external when the Host says outside content entered it, an
   classifyToolCall.mockResolvedValue('R1')
   const agentContext = { ...context, proposals: true as const }
   const { sessionId } = await bridge.createTask({ prompt: 'by hand', requestId: 'm', agentContext })
-  await vi.waitFor(async () => {
-    expect(bridge.approvals()).toHaveLength(1)
-    expect((await bridge.detail(sessionId)).summary.status).toBe('waiting-approval')
-  })
+  await vi.waitFor(async () => expect((await bridge.detail(sessionId)).approvals).toHaveLength(1))
   const before = (await bridge.detail(sessionId)).cursor
   await Promise.all([
     bridge.markOutsideContent!(sessionId, 'conversation-reference'),

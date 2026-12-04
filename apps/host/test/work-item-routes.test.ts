@@ -4,10 +4,11 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as files from '@latch-code/core/node-kit'
 import type { AppSnapshot, CustomAgentList, TaskDetail, WorkItem, WorkItemAnswer, WorkItemStartAnswer } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import { WORK_RECEIPT_TTL_MS } from '../src/work-items.ts'
+import { WORK_RECEIPT_TTL_MS, WorkItemStore } from '../src/work-items.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
@@ -19,6 +20,14 @@ afterEach(async () => {
 })
 
 const SLOW = { timeout: 30_000 }
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
 
 /** A Host whose start directory is a repository, with the fake ACP agent defined from this Mac. */
 async function fixture(directories: { dataDir: string; workspaceRoot: string } | Record<string, never> = {}) {
@@ -67,6 +76,28 @@ async function audited(t: TestHost, action: string): Promise<Array<{ detail: Rec
     .split('\n')
     .map(line => JSON.parse(line) as { action: string; detail: Record<string, unknown> })
     .filter(entry => entry.action === action)
+}
+
+async function hostWithStoredMember() {
+  const root = await mkdtemp(join(tmpdir(), 'latch-items-prune-'))
+  folders.push(root)
+  const directories = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+  await mkdir(join(directories.dataDir, 'work'), { recursive: true, mode: 0o700 })
+  await mkdir(directories.workspaceRoot, { recursive: true })
+  const at = new Date().toISOString()
+  const id = `itm_${'P'.repeat(22)}`
+  await writeFile(
+    join(directories.dataDir, 'work', 'items.json'),
+    JSON.stringify({
+      version: 1,
+      items: [{ id, title: '旧的', prompt: '', sessionIds: ['task-gone'], startScope: 'all', createdAt: at, updatedAt: at, revision: 1 }],
+      receipts: [],
+    }),
+    { mode: 0o600 },
+  )
+  const t = await startTestHost(directories)
+  hosts.push(t)
+  return { t, id }
 }
 
 describe('待办 records', () => {
@@ -312,27 +343,67 @@ describe('待办 records', () => {
   })
 
   it('drops a session that no longer exists once every Harness has listed, at start', SLOW, async () => {
-    const root = await mkdtemp(join(tmpdir(), 'latch-items-prune-'))
-    folders.push(root)
-    const directories = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
-    await mkdir(join(directories.dataDir, 'work'), { recursive: true, mode: 0o700 })
-    await mkdir(directories.workspaceRoot, { recursive: true })
-    const at = new Date().toISOString()
-    const id = `itm_${'P'.repeat(22)}`
-    await writeFile(
-      join(directories.dataDir, 'work', 'items.json'),
-      JSON.stringify({
-        version: 1,
-        items: [{ id, title: '旧的', prompt: '', sessionIds: ['task-gone'], startScope: 'all', createdAt: at, updatedAt: at, revision: 1 }],
-        receipts: [],
-      }),
-      { mode: 0o600 },
-    )
-    const t = await startTestHost(directories)
-    hosts.push(t)
+    const { t, id } = await hostWithStoredMember()
     const owner = await t.enroll({ listener: 'unix' })
     await expect.poll(async () => (await items(owner))[0]?.sessionIds, SLOW).toEqual([])
     expect((await items(owner))[0]).toMatchObject({ id, revision: 2, board: { group: 'todo' } })
+  })
+
+  it.each(['scheduled', 'listing'] as const)('keeps stored members when the Host stops while pruning is %s', SLOW, async phase => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { t, id } = await hostWithStoredMember()
+      const snapshot = await t.host.bridge.listTasksProven()
+      const gate = deferred()
+      const listing = gate.promise.then(() => snapshot)
+      const read = vi.spyOn(t.host.bridge, 'listTasksProven').mockReturnValue(listing)
+      const drop = vi.spyOn(WorkItemStore.prototype, 'dropSessions')
+      if (phase === 'listing') await vi.advanceTimersByTimeAsync(2_000)
+      await t.host.close()
+      await vi.advanceTimersByTimeAsync(2_000)
+      gate.resolve()
+      await listing
+      await drop.mock.results[0]?.value
+
+      expect(read).toHaveBeenCalledTimes(phase === 'listing' ? 1 : 0)
+      expect(drop).not.toHaveBeenCalled()
+      expect(JSON.parse(await readFile(join(t.dataDir, 'work', 'items.json'), 'utf8'))).toMatchObject({
+        items: [{ id, revision: 1, sessionIds: ['task-gone'] }],
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('finishes a confirmed removal on disk before the Host closes', SLOW, async () => {
+    const { t, id } = await hostWithStoredMember()
+    const path = join(t.dataDir, 'work', 'items.json')
+    const writing = deferred(),
+      resume = deferred(),
+      draining = deferred()
+    const save = files.writeFileAtomic
+    vi.spyOn(files, 'writeFileAtomic').mockImplementation(async (...args) => {
+      if (args[0] === path) {
+        writing.resolve()
+        await resume.promise
+      }
+      await save(...args)
+    })
+    const flush = WorkItemStore.prototype.flush
+    vi.spyOn(WorkItemStore.prototype, 'flush').mockImplementation(function (this: WorkItemStore) {
+      draining.resolve()
+      return flush.call(this)
+    })
+
+    await writing.promise
+    const stopped = t.host.close()
+    try {
+      expect(await Promise.race([draining.promise.then(() => 'draining'), stopped.then(() => 'stopped')])).toBe('draining')
+    } finally {
+      resume.resolve()
+      await stopped
+    }
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ items: [{ id, revision: 2, sessionIds: [] }] })
   })
 
   it('keeps 待办 and their sessions across a restart', SLOW, async () => {
