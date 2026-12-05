@@ -328,6 +328,10 @@
   gap: 0;
   padding: 0;
 }
+/* The start page pads its input box at the top; this box opens with the lead band, flush with the rounded edge. */
+.workbench-home-composer .composer.team-start-box {
+  padding-top: 0;
+}
 .team-start-head {
   display: grid;
   gap: var(--sp-4);
