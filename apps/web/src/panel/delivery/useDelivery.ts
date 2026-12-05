@@ -58,7 +58,7 @@ export interface DeliveryWrites {
   stage(paths: string[]): void
   unstage(paths: string[]): void
   commit(message: string, skipHooks: boolean): Promise<WriteEnd>
-  push(): Promise<void>
+  push(): Promise<WriteEnd>
   fetch(): Promise<'done' | 'failed'>
   pull(): Promise<'done' | 'failed'>
   abort(operation: GitAbortResult['operation']): Promise<'done' | 'failed'>
@@ -100,13 +100,15 @@ export function useDelivery(input: {
     openRef.current = open
   }, [open])
 
-  const load = useCallback(async () => {
+  /** The state as read now, for a caller that goes on from it; undefined when the read failed. */
+  const load = useCallback(async (): Promise<GitDeliveryState | undefined> => {
     const mine = ++asked.current
     try {
       const state = await api<GitDeliveryState>(base)
       if (mine === asked.current) setRead({ kind: 'ready', state })
+      return state
     } catch (cause) {
-      if (mine !== asked.current) return
+      if (mine !== asked.current) return undefined
       if (cause instanceof ApiError && cause.code === 'file-scope') setRead({ kind: 'denied' })
       // A refresh that failed keeps the state it was refreshing.
       else
@@ -115,6 +117,7 @@ export function useDelivery(input: {
             ? previous
             : { kind: 'failed', code: cause instanceof ApiError ? cause.code : 'request-failed', text: errorMessage(cause) },
         )
+      return undefined
     }
   }, [base])
 
@@ -282,9 +285,7 @@ export function useDelivery(input: {
     },
     commit: (message, skipHooks) =>
       send({ kind: 'commit', requestId: newRequestId(), body: { message, ...(skipHooks ? { skipHooks: true } : {}) } }),
-    async push() {
-      await send({ kind: 'push', requestId: newRequestId(), body: {} })
-    },
+    push: () => send({ kind: 'push', requestId: newRequestId(), body: {} }),
     fetch: () => sync('fetch'),
     pull: () => sync('pull'),
     abort: operation => sync('abort', { operation }),

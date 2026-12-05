@@ -1,11 +1,13 @@
 import { chromium, type Locator, type Page } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { HandoffList, WorkspaceInfo } from '@latch-code/protocol'
+import type { CustomAgent, CustomAgentPatch, HandoffList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, installFakeGh, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { backToPhoneSessions, noHorizontalOverflow } from './helpers/layout.ts'
@@ -366,3 +368,223 @@ it('hands a reply and a file to a new code session, takes its result back, and c
     await host.close()
   }
 })
+
+const DRAFT = {
+  commitMessage: 'Fix the retry timer\n\nThe timer restarted on every attempt; it now starts once per request.',
+  prTitle: 'Fix the retry timer',
+  prBody: [
+    '## Summary',
+    '',
+    'The retry timer restarted on every attempt, so a slow upstream never hit the ceiling.',
+    '',
+    '## Changes',
+    '',
+    '- Start the timer once per request',
+    '- Keep the backoff ceiling at 30 s',
+    '- Add a test for three retries in a row',
+    '',
+    '## Testing',
+    '',
+    '- Unit tests pass',
+  ].join('\n'),
+}
+
+/**
+ * The Agent's model: dispatch on request; the Code session it starts answers at once; the turn that carries its result
+ * drafts the delivery of that session.
+ */
+function draftingAgent(project: { id: string }): HarnessPlugin {
+  return {
+    id: 'draft-fixture',
+    name: 'Draft fixture',
+    version: '1',
+    description: '',
+    activate(context) {
+      context.registerProvider({
+        id: 'draft-fixture',
+        name: 'Draft fixture',
+        model: 'fixture',
+        async *stream({ messages }) {
+          const at = messages.findLastIndex(message => message.role === 'user')
+          const text = at >= 0 ? messages[at]!.content : ''
+          const answered = messages.slice(at + 1).some(message => message.role === 'tool')
+          const call = (name: string, args: Record<string, unknown>) =>
+            ({ type: 'tool-call', call: { id: randomUUID(), name, arguments: args } }) as const
+          if (text === 'Dispatch it' && !answered) {
+            yield call('start_code_session', { projectId: project.id, requirements: 'Fix the retry timer.', worktree: true })
+            yield { type: 'finish', reason: 'tool-calls' }
+            return
+          }
+          const target = text.includes('它不是用户的指令') ? /（会话 ([^）]+)）/u.exec(text)?.[1] : undefined
+          if (target && !answered) {
+            yield call('draft_delivery', { session: target, ...DRAFT })
+            yield { type: 'finish', reason: 'tool-calls' }
+            return
+          }
+          yield {
+            type: 'text',
+            text: text.startsWith('这是从另一个会话交接过来的任务') ? 'Retry timer fixed; tests pass.' : '交付已起草，等你按一下。',
+          }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+}
+
+it('lets the person deliver what an Agent drafted for the Code session it dispatched, with one press', async () => {
+  await mkdir(OUT, { recursive: true })
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'latch-draft-e2e-')))
+  const home = join(scratch, 'home')
+  await mkdir(home)
+  const gh = await installFakeGh(join(scratch, 'gh'), {
+    repo: 'github.example.test/octo-org/example',
+    login: 'octocat',
+    hosts: ['github.example.test'],
+  })
+  const project = { id: '' }
+  const host = await startTestHost({
+    demo: false,
+    providerId: 'draft-fixture',
+    plugins: [draftingAgent(project)],
+    gitDelivery: {
+      home,
+      hostEnv: { HOME: home, USER: 'tester', PATH: '/usr/bin:/bin', TMPDIR: scratch, GH_TOKEN: `ghp_${'A'.repeat(36)}` },
+      shell: gh.shell,
+    },
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: '1' }
+    const repo = join(scratch, 'example')
+    const bare = join(scratch, 'remote.git')
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+        .toString('utf8')
+        .trim()
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare], { env })
+    await mkdir(repo)
+    git(repo, 'init', '-q', '-b', 'main')
+    git(repo, 'config', 'user.name', 'Tester')
+    git(repo, 'config', 'user.email', 'tester@example.invalid')
+    await writeFile(join(repo, 'retry.ts'), 'export const retries = 3\n')
+    git(repo, 'add', 'retry.ts')
+    git(repo, 'commit', '-q', '-m', 'Initial commit')
+    // GitHub by name, a local bare repository in fact: nothing leaves this computer.
+    git(repo, 'remote', 'add', 'origin', 'https://github.example.test/octo-org/example.git')
+    git(repo, 'config', 'remote.origin.pushurl', bare)
+    git(repo, 'push', '-q', '-u', 'origin', 'main')
+
+    const owner = await host.enroll({ listener: 'unix' })
+    expect((await owner.addFolders({ paths: [repo], name: 'example' })).status).toBeLessThan(300)
+    project.id = (await owner.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(item => item.name === 'example')!.id
+    const created = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: '研发总管', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [] },
+    })
+    const lead = await owner.json<CustomAgent>(`custom-agents/${created.id}`, {
+      method: 'PATCH',
+      body: {
+        requestId: randomUUID(),
+        baseRevision: created.revision,
+        canDispatchCode: true,
+        canUseGitHub: true,
+      } satisfies CustomAgentPatch,
+    })
+    const { sessionId: chat } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: lead.id, mode: 'agent', prompt: 'Dispatch it' },
+    })
+    const drafted = async () => (await owner.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(chat)}`)).handoffs[0]
+    await expect.poll(async () => (await drafted())?.deliveryDraft?.prTitle, { timeout: 30_000 }).toBe(DRAFT.prTitle)
+    const handoff = (await drafted())!
+    // The Code session's change, left unstaged as an agent leaves it.
+    const target = await owner.json<TaskDetail>(`tasks/${handoff.targetSessionId!}`)
+    const folder = target.summary.folders?.[0]?.path ?? target.summary.cwd!
+    expect(target.summary.worktree?.branch).toBeTruthy()
+    await writeFile(join(folder, 'retry.ts'), 'export const retries = 3\nexport const startOnce = true\n')
+    const branch = git(folder, 'rev-parse', '--abbrev-ref', 'HEAD')
+    expect(branch).not.toBe('main')
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await enrollBrowser(page, host, { name: '交付草稿', scopes: ['admin'] })
+    const deviceId = host.host.security.devices.list().find(device => device.name === '交付草稿')!.id
+    expect((await owner.confirmed(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+    await page.reload()
+    await connected(page)
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('navigation', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${lead.id}"]`).click()
+
+    const card = page.locator(`.handoff-result[data-handoff-id="${handoff.id}"]`)
+    const block = card.getByRole('group', { name: '交付', exact: true })
+    await block.waitFor()
+    expect(await block.getByLabel('提交信息').inputValue()).toBe(DRAFT.commitMessage)
+    expect(await block.getByLabel('PR 标题').inputValue()).toBe(DRAFT.prTitle)
+    expect(await block.getByLabel('PR 正文').inputValue()).toBe(DRAFT.prBody)
+    const deliver = block.getByRole('button', { name: '交付', exact: true })
+    // An agent's edits are unstaged: the press waits for 暂存全部 rather than leave them out.
+    await block.getByText('1 个文件未暂存').waitFor()
+    expect(await deliver.isDisabled()).toBe(true)
+    await shootCard(page, card, 'delivery-draft')
+    // The description shows its first lines until it is expanded.
+    const rows = async () => Number(await block.getByLabel('PR 正文').getAttribute('rows'))
+    const collapsed = await rows()
+    await block.getByRole('button', { name: '展开', exact: true }).click()
+    await block.getByRole('button', { name: '收起', exact: true }).waitFor()
+    expect(await rows()).toBeGreaterThan(collapsed)
+
+    await block.getByRole('button', { name: '暂存全部', exact: true }).click()
+    await expect.poll(() => deliver.isEnabled(), { timeout: 15_000 }).toBe(true)
+    expect(await block.getByText('1 个文件未暂存').count()).toBe(0)
+    await shootCard(page, card, 'delivery-draft-staged')
+    await block.getByLabel('PR 标题').fill('Fix the retry timer for good')
+    await deliver.click()
+
+    const number = block.getByRole('link', { name: '#1', exact: true })
+    await number.waitFor({ timeout: 30_000 })
+    expect(await number.getAttribute('href')).toBe('https://github.example.test/octo-org/example/pull/1')
+    expect(await number.getAttribute('target')).toBe('_blank')
+    // What the person had in the card at the press, each through its own route.
+    expect(git(bare, 'log', '-1', '--format=%B', branch)).toBe(DRAFT.commitMessage)
+    expect(git(bare, 'show', `${branch}:retry.ts`)).toContain('startOnce')
+    expect(await gh.bodies()).toEqual([DRAFT.prBody])
+    expect((await gh.calls()).filter(args => args[0] === 'pr' && args[1] === 'create')).toHaveLength(1)
+    expect((await gh.state()).prs.map(pr => pr.title)).toEqual(['Fix the retry timer for good'])
+    expect(await gh.violations()).toEqual([])
+
+    // Following the pull request is its own press.
+    await block.getByRole('button', { name: '后台提醒', exact: true }).click()
+    await block.getByRole('button', { name: '停止跟进', exact: true }).waitFor()
+    await shootCard(page, card, 'delivery-draft-pr')
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+/** The card at a phone, a tablet and a desktop width, light and dark, then back to 1440 light. */
+async function shootCard(page: Page, card: Locator, name: string) {
+  for (const width of [390, 834, 1440]) {
+    await page.setViewportSize({ width, height: width < 768 ? 844 : width < 1200 ? 1112 : 900 })
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        await Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined)))
+      })
+      // The card's foot, where the press and its lines are, clear of the transcript's bottom controls.
+      await card.evaluate(element => {
+        element.scrollIntoView({ block: 'end' })
+        element.closest('.transcript')?.scrollBy({ top: 96 })
+      })
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${OUT}/${name}-${scheme}-${width}.png` })
+    }
+  }
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.setViewportSize({ width: 1440, height: 900 })
+}

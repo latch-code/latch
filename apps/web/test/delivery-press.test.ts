@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest'
+import type { GitDeliveryState, GitPrState } from '@latch-code/protocol'
+import type { WriteEnd } from '../src/panel/delivery/model.ts'
+import type { PrCreateInput } from '../src/panel/delivery/usePullRequest.ts'
+import { deliveryHold, runDelivery, type DeliverySteps } from '../src/handoffs/deliveryPress.ts'
+
+const TEXT = { commitMessage: 'Fix the retry timer\n\nWait before the second try.', prTitle: 'Fix the retry timer', prBody: 'Waits now.' }
+
+function repo(overrides: Partial<GitDeliveryState> = {}): GitDeliveryState {
+  return {
+    branch: 'fix-retry',
+    head: 'a'.repeat(40),
+    remote: 'origin',
+    ahead: 0,
+    behind: 0,
+    base: { name: 'main', ahead: 1 },
+    staged: [],
+    unstaged: [],
+    untracked: [],
+    conflicted: [],
+    hooks: [],
+    filters: false,
+    ...overrides,
+  }
+}
+
+const staged = [{ path: 'src/retry.ts', status: 'M' as const }]
+
+/** A repository the fake writes move along, and the order the steps ran in with what they sent. */
+function fake(input: { state: GitDeliveryState; pr?: GitPrState; ends?: Partial<Record<'commit' | 'push' | 'pr', WriteEnd>> }) {
+  let state = input.state
+  const calls: Array<string | [string, unknown]> = []
+  const steps: DeliverySteps = {
+    readState: async () => {
+      calls.push('read')
+      return state
+    },
+    commit: async message => {
+      calls.push(['commit', message])
+      const end = input.ends?.commit ?? 'done'
+      if (end === 'done') state = { ...state, staged: [], ahead: state.ahead + 1, base: { name: 'main', ahead: 1 } }
+      return end
+    },
+    push: async () => {
+      calls.push('push')
+      const end = input.ends?.push ?? 'done'
+      if (end === 'done') state = { ...state, upstream: `${state.remote}/${state.branch}`, ahead: 0 }
+      return end
+    },
+    readPr: async () => {
+      calls.push('read-pr')
+      return input.pr ?? { checks: [], draft: { title: 'Fix the retry timer', base: 'main' } }
+    },
+    createPr: async (body: PrCreateInput) => {
+      calls.push(['pr', body])
+      return input.ends?.pr ?? 'done'
+    },
+  }
+  return { steps, calls }
+}
+
+describe('the delivery press', () => {
+  it('commits, pushes and opens the pull request with the text as edited', async () => {
+    const { steps, calls } = fake({ state: repo({ staged }) })
+    const edited = { commitMessage: 'Edited subject', prTitle: 'Edited title', prBody: 'Edited body' }
+    await expect(runDelivery(edited, steps)).resolves.toEqual({ kind: 'done' })
+    expect(calls).toEqual([
+      'read',
+      ['commit', 'Edited subject'],
+      'read',
+      'push',
+      'read',
+      'read-pr',
+      ['pr', { title: 'Edited title', body: 'Edited body', base: 'main', draft: false }],
+    ])
+  })
+
+  it('skips the commit when nothing is staged and the branch already has the work', async () => {
+    const { steps, calls } = fake({ state: repo({ ahead: 1, upstream: 'origin/fix-retry' }) })
+    await expect(runDelivery(TEXT, steps)).resolves.toEqual({ kind: 'done' })
+    expect(calls.some(call => Array.isArray(call) && call[0] === 'commit')).toBe(false)
+    expect(calls).toContain('push')
+    expect(calls.at(-1)).toEqual(['pr', expect.objectContaining({ title: TEXT.prTitle })])
+  })
+
+  it('stops at the first write that does not go through', async () => {
+    const failedPush = fake({ state: repo({ staged }), ends: { push: 'failed' } })
+    await expect(runDelivery(TEXT, failedPush.steps)).resolves.toEqual({ kind: 'stopped', step: 'push', end: 'failed' })
+    expect(failedPush.calls.at(-1)).toBe('push')
+
+    const unknownCommit = fake({ state: repo({ staged }), ends: { commit: 'unknown' } })
+    await expect(runDelivery(TEXT, unknownCommit.steps)).resolves.toEqual({ kind: 'stopped', step: 'commit', end: 'unknown' })
+    expect(unknownCommit.calls).toEqual(['read', ['commit', TEXT.commitMessage]])
+  })
+
+  it('goes on after a retried write from the step after it', async () => {
+    const { steps, calls } = fake({ state: repo({ ahead: 1 }) })
+    await expect(runDelivery(TEXT, steps, 'push')).resolves.toEqual({ kind: 'done' })
+    expect(calls).toEqual(['read', 'push', 'read', 'read-pr', ['pr', expect.objectContaining({ title: TEXT.prTitle })]])
+  })
+
+  it('holds rather than leave changed files out or create a pull request twice', async () => {
+    const unstaged = fake({ state: repo({ unstaged: staged }) })
+    await expect(runDelivery(TEXT, unstaged.steps)).resolves.toEqual({ kind: 'held', step: 'commit', code: 'git-nothing-staged' })
+    expect(unstaged.calls).toEqual(['read'])
+
+    const boundPr: GitPrState = {
+      checks: [],
+      pr: {
+        number: 7,
+        url: 'https://github.example.test/octo-org/example/pull/7',
+        title: 'x',
+        state: 'open',
+        draft: false,
+        base: 'main',
+        head: 'fix-retry',
+        headSha: 'a'.repeat(40),
+      },
+    }
+    const bound = fake({ state: repo({ upstream: 'origin/fix-retry' }), pr: boundPr })
+    await expect(runDelivery(TEXT, bound.steps)).resolves.toEqual({ kind: 'done' })
+    expect(bound.calls).toEqual(['read', 'read-pr'])
+
+    // New work for a pull request already bound: committed and pushed into it, no second one.
+    const more = fake({ state: repo({ staged, upstream: 'origin/fix-retry' }), pr: boundPr })
+    await expect(runDelivery(TEXT, more.steps)).resolves.toEqual({ kind: 'done' })
+    expect(more.calls).toEqual(['read', ['commit', TEXT.commitMessage], 'read', 'push', 'read', 'read-pr'])
+
+    expect(deliveryHold(repo({ conflicted: ['src/retry.ts'] }))).toBe('git-conflicted')
+    expect(deliveryHold(repo({ remote: undefined }))).toBe('git-no-remote')
+    expect(deliveryHold(repo({ upstream: 'origin/fix-retry', base: { name: 'main', ahead: 0 } }))).toBe('pr-nothing-ahead')
+    expect(deliveryHold(repo({ staged }))).toBeUndefined()
+  })
+})

@@ -293,7 +293,7 @@ export interface DeliveryPanelProps {
 }
 
 /** A hook that refused: its name, exit code and the end of its output, which can go into the draft. */
-function HookCard({ failure, onCompose }: { failure: DeliveryFailure; onCompose?: ((text: string) => void) | undefined }) {
+export function HookCard({ failure, onCompose }: { failure: DeliveryFailure; onCompose?: ((text: string) => void) | undefined }) {
   const push = failure.kind === 'push'
   const title = push ? COPY.pushHook : COPY.commitHook
   return (
@@ -325,7 +325,7 @@ function HookCard({ failure, onCompose }: { failure: DeliveryFailure; onCompose?
   )
 }
 
-function FailureLine({ failure, state }: { failure: DeliveryFailure; state?: GitDeliveryState | undefined }) {
+export function FailureLine({ failure, state }: { failure: DeliveryFailure; state?: GitDeliveryState | undefined }) {
   const copy = failureCopy(failure.code, state?.gitOperation)
   if (failure.code === 'git-push-remote-rejected')
     return (
@@ -385,7 +385,7 @@ function FailureLine({ failure, state }: { failure: DeliveryFailure; state?: Git
   )
 }
 
-function UnknownLine({
+export function UnknownLine({
   unknown,
   busy,
   disabled,

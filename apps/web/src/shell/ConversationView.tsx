@@ -332,7 +332,9 @@ export function ConversationView({
   }
   const returned = handing
     ? handoffs.handoffs.filter(
-        item => item.sourceSessionId === current.summary.id && (item.result || (item.contentRemoved && item.status === 'returned')),
+        item =>
+          item.sourceSessionId === current.summary.id
+          && (item.result || (item.contentRemoved && item.status === 'returned') || (item.deliveryDraft && !item.contentRemoved)),
       )
     : []
   const mentions =
@@ -391,6 +393,19 @@ export function ConversationView({
                         updatedAt: target.updatedAt,
                         archived: target.archived === true,
                       })
+                    },
+                  }
+                : {})}
+              {...(target
+              && catalog?.features?.gitDelivery === true
+              && access.scopes.has('run')
+              && !sessionReadOnly(target)
+              && target.mode !== 'chat'
+                ? {
+                    delivery: {
+                      canReadFiles: readsProjectFiles(snapshot.device.dataScope),
+                      offline: connection === 'reconnecting' || connection === 'offline',
+                      status: target.status,
                     },
                   }
                 : {})}

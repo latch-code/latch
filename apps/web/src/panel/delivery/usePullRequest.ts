@@ -97,14 +97,17 @@ export function usePullRequest(input: {
     openRef.current = open && enabled
   }, [open, enabled])
 
-  const load = useCallback(async () => {
+  /** The pull request as read now, for a caller that goes on from it; undefined when the read failed. */
+  const load = useCallback(async (): Promise<GitPrState | undefined> => {
     const mine = ++asked.current
     setRead(previous => (previous.kind === 'ready' ? previous : { kind: 'loading' }))
     try {
-      const state = await api<GitPrState>(base, { timeoutMs: READ_WAIT_MS })
-      if (mine === asked.current) setRead({ kind: 'ready', state: filesAllowed.current ? state : prMetadata(state) })
+      const read = await api<GitPrState>(base, { timeoutMs: READ_WAIT_MS })
+      const state = filesAllowed.current ? read : prMetadata(read)
+      if (mine === asked.current) setRead({ kind: 'ready', state })
+      return state
     } catch (cause) {
-      if (mine !== asked.current) return
+      if (mine !== asked.current) return undefined
       const code = cause instanceof ApiError ? cause.code : 'request-failed'
       // gh going away or logging out replaces what was shown; a network hiccup keeps it.
       setRead(previous =>
@@ -112,6 +115,7 @@ export function usePullRequest(input: {
           ? previous
           : { kind: 'failed', code, text: errorMessage(cause) },
       )
+      return undefined
     }
   }, [base])
 

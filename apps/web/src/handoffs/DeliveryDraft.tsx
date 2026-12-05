@@ -1,0 +1,414 @@
+import { useState, type ReactNode } from 'react'
+import { GitPullRequest } from 'lucide-react'
+import type { HandoffDeliveryDraft } from '@latch-code/protocol'
+import { Button, ICON_STROKE, StatusWord, TextAreaField, TextField, AlertGlyph, CommitGlyph, InfoGlyph, WarningGlyph } from '@latch-code/ui'
+import { VisibleText } from '../components/VisibleText.tsx'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { FailureLine, HookCard, UnknownLine } from '../panel/delivery/DeliveryPanel.tsx'
+import { PrFailureLine, PrUnknownLine } from '../panel/delivery/PullRequestSection.tsx'
+import { PrFollowControl } from '../panel/delivery/PrFollow.tsx'
+import { Line } from '../panel/delivery/parts.tsx'
+import { canPush, changedCount, failureCopy, prAvailable, PR_STATE_WORD, stageAllPaths } from '../panel/delivery/model.ts'
+import { useDelivery } from '../panel/delivery/useDelivery.ts'
+import { usePullRequest } from '../panel/delivery/usePullRequest.ts'
+import { deliveryHold, PR_UNREAD, runDelivery, STATE_UNREAD, type DeliveryPress, type DeliverySteps } from './deliveryPress.ts'
+
+const COPY = defineCopy(
+  {
+    delivery: '交付',
+    commitMessage: '提交信息',
+    prTitle: 'PR 标题',
+    prBody: 'PR 正文',
+    expand: '展开',
+    collapse: '收起',
+    deliver: '交付',
+    delivering: '正在交付…',
+    committing: '正在提交…',
+    pushing: '正在推送…',
+    creating: '正在创建 PR…',
+    unstaged: (count: number) => `${formatNumber(count)} 个文件未暂存`,
+    stageAll: '暂存全部',
+    unread: '读不到仓库状态',
+  },
+  {
+    delivery: 'Delivery',
+    commitMessage: 'Commit message',
+    prTitle: 'PR title',
+    prBody: 'PR description',
+    expand: 'Expand',
+    collapse: 'Collapse',
+    deliver: 'Deliver',
+    delivering: 'Delivering…',
+    committing: 'Committing…',
+    pushing: 'Pushing…',
+    creating: 'Creating PR…',
+    unstaged: (count: number) => plural(count, { one: '1 file not staged', other: '{n} files not staged' }),
+    stageAll: 'Stage all',
+    unread: 'Couldn’t read the repository',
+  },
+)
+
+const ACTIVE = new Set(['running', 'waiting-approval'])
+/** Lines the description shows before 展开. */
+const BODY_LINES = 4
+const BODY_MAX_LINES = 24
+/** A rough line width, so a long paragraph also counts as the lines it wraps to. */
+const WRAP_CHARS = 72
+
+const visualLines = (text: string) => text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / WRAP_CHARS)), 0)
+
+/** Given only when the device may run the target session's delivery routes: it may run, the Host has them, and the session is writable. */
+export interface DeliveryAccess {
+  canReadFiles: boolean
+  offline: boolean
+  /** The target session's status: its turn running holds the writes, as in the 交付 tab. */
+  status: string
+}
+
+/**
+ * The Agent's draft on the card of the Code session it dispatched: the commit message and the pull request, editable,
+ * and one press that runs the session's existing routes in turn (commit, push, create PR) with the text as it stands
+ * then. Without `access` the texts are shown and nothing can be pressed.
+ */
+export function DeliveryDraft({
+  sessionId,
+  draft,
+  access,
+  actions,
+  heading = true,
+}: {
+  sessionId: string
+  draft: HandoffDeliveryDraft
+  access?: DeliveryAccess | undefined
+  /** The card's own buttons, which share the foot with 交付. */
+  actions?: ReactNode
+  /** False when the card's own title already says 交付. */
+  heading?: boolean
+}) {
+  return access ? (
+    <LiveDraft sessionId={sessionId} draft={draft} access={access} actions={actions} heading={heading} />
+  ) : (
+    <DraftFields draft={draft} locked actions={actions} heading={heading} />
+  )
+}
+
+function Heading() {
+  return (
+    <div className="handoff-delivery-head">
+      <CommitGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+      <strong>{COPY.delivery}</strong>
+    </div>
+  )
+}
+
+function useDraftText(draft: HandoffDeliveryDraft) {
+  const [commitMessage, setCommitMessage] = useState(draft.commitMessage)
+  const [prTitle, setPrTitle] = useState(draft.prTitle)
+  const [prBody, setPrBody] = useState(draft.prBody)
+  return { commitMessage, setCommitMessage, prTitle, setPrTitle, prBody, setPrBody }
+}
+
+type DraftText = ReturnType<typeof useDraftText>
+
+function DraftFields({
+  draft,
+  text,
+  locked,
+  lines,
+  actions,
+  primary,
+  heading,
+  lead,
+  prBound = false,
+}: {
+  draft: HandoffDeliveryDraft
+  text?: DraftText
+  locked: boolean
+  lines?: ReactNode
+  actions?: ReactNode
+  primary?: ReactNode
+  heading: boolean
+  /** Above the fields: the bound pull request, when there is one. */
+  lead?: ReactNode
+  /** A pull request is bound: the press commits and pushes into it, so its title and description are not asked for. */
+  prBound?: boolean
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const commitMessage = text?.commitMessage ?? draft.commitMessage
+  const prTitle = text?.prTitle ?? draft.prTitle
+  const prBody = text?.prBody ?? draft.prBody
+  const bodyLines = visualLines(prBody)
+  const long = bodyLines > BODY_LINES
+  return (
+    <div className="handoff-delivery" role="group" aria-label={COPY.delivery}>
+      {heading && <Heading />}
+      {lead}
+      <TextAreaField
+        label={COPY.commitMessage}
+        className="handoff-delivery-message"
+        rows={Math.min(Math.max(visualLines(commitMessage), 2), 8)}
+        value={commitMessage}
+        readOnly={!text}
+        disabled={locked && !!text}
+        spellCheck={false}
+        onChange={event => text?.setCommitMessage(event.target.value)}
+      />
+      {!prBound && (
+        <>
+          <TextField
+            label={COPY.prTitle}
+            value={prTitle}
+            maxLength={256}
+            readOnly={!text}
+            disabled={locked && !!text}
+            onChange={event => text?.setPrTitle(event.target.value)}
+          />
+          <div className="handoff-delivery-body">
+            <TextAreaField
+              label={COPY.prBody}
+              rows={expanded ? Math.min(Math.max(bodyLines, BODY_LINES), BODY_MAX_LINES) : Math.min(Math.max(bodyLines, 2), BODY_LINES)}
+              value={prBody}
+              readOnly={!text}
+              disabled={locked && !!text}
+              onChange={event => text?.setPrBody(event.target.value)}
+            />
+            {long && (
+              <Button size="xs" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+                {expanded ? COPY.collapse : COPY.expand}
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+      {lines}
+      {(actions || primary) && (
+        <div className="handoff-result-actions">
+          {actions}
+          {primary}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function HoldLine({ code, action }: { code: string; action?: ReactNode }) {
+  const copy = failureCopy(code)
+  return (
+    <Line
+      tone={!copy || copy.tone === 'failed' ? 'red' : copy.tone === 'warn' ? 'amber' : 'muted'}
+      icon={!copy || copy.tone === 'failed' ? AlertGlyph : copy.tone === 'warn' ? WarningGlyph : InfoGlyph}
+      detail={copy?.detail}
+      action={action}>
+      {copy?.label ?? COPY.unread}
+    </Line>
+  )
+}
+
+function LiveDraft({
+  sessionId,
+  draft,
+  access,
+  actions,
+  heading,
+}: {
+  sessionId: string
+  draft: HandoffDeliveryDraft
+  access: DeliveryAccess
+  actions?: ReactNode
+  heading: boolean
+}) {
+  const { canReadFiles, offline, status } = access
+  const text = useDraftText(draft)
+  const delivery = useDelivery({ sessionId, status, open: true, offline })
+  const state = delivery.read.kind === 'ready' ? delivery.read.state : undefined
+  const pull = usePullRequest({
+    sessionId,
+    enabled: !!state && prAvailable(state),
+    open: true,
+    offline,
+    canReadFiles,
+    pushed: delivery.outcome?.kind === 'pushed' ? delivery.outcome.result.sha : undefined,
+  })
+  /** The step under way, or `start` while the press reads the state before its first write. */
+  const [running, setRunning] = useState<DeliveryPress | 'start'>()
+  const [held, setHeld] = useState<string>()
+  const prState = pull.read.kind === 'ready' ? pull.read.state : undefined
+  const pr = prState?.pr
+
+  const turnRunning = ACTIVE.has(status)
+  const busy = !!state?.running || delivery.writing !== undefined || delivery.pending.size > 0 || pull.creating
+  const unknown = !!delivery.unknown || !!pull.unknown
+  const locked = running !== undefined || unknown
+  const hold = state ? deliveryHold(state) : undefined
+  const needsMessage = !!state && state.staged.length > 0
+  const pressable =
+    !offline
+    && !turnRunning
+    && !busy
+    && !locked
+    && !!state
+    && !hold
+    && (!needsMessage || !!text.commitMessage.trim())
+    && (!!pr || !!text.prTitle.trim())
+
+  const steps: DeliverySteps = {
+    readState: () => delivery.reload(),
+    commit: message => {
+      setRunning('commit')
+      return delivery.writes.commit(message, false)
+    },
+    push: () => {
+      setRunning('push')
+      return delivery.writes.push()
+    },
+    readPr: () => pull.reload(),
+    createPr: input => {
+      setRunning('pr')
+      return pull.create(input)
+    },
+  }
+  const press = async (from: DeliveryPress = 'commit') => {
+    setHeld(undefined)
+    setRunning('start')
+    try {
+      const run = await runDelivery(
+        { commitMessage: text.commitMessage.trim(), prTitle: text.prTitle.trim(), prBody: text.prBody },
+        steps,
+        from,
+      )
+      if (run.kind === 'held') setHeld(run.code)
+    } finally {
+      setRunning(undefined)
+    }
+  }
+  // A retried write that settled as done goes on with the steps after it, as the press would have.
+  const retry = async () => {
+    const kind = delivery.unknown?.kind
+    const end = await delivery.writes.retry()
+    if (end === 'done' && kind) await press(kind === 'commit' ? 'push' : 'pr')
+  }
+
+  const prRow = pr && (
+    <>
+      <div className="handoff-delivery-pr">
+        <GitPullRequest size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+        {pr.url.startsWith('https://') ? (
+          <a className="handoff-delivery-number" href={pr.url} target="_blank" rel="noopener noreferrer">
+            #{pr.number}
+          </a>
+        ) : (
+          <span className="handoff-delivery-number">#{pr.number}</span>
+        )}
+        <span className="handoff-delivery-title" title={pr.title}>
+          <VisibleText text={pr.title} />
+        </span>
+        <StatusWord tone={pr.state === 'merged' ? 'done' : 'neutral'}>{PR_STATE_WORD[pr.state]}</StatusWord>
+      </div>
+      {canReadFiles && (pr.state === 'open' || prState?.follow?.enabled) && (
+        <PrFollowControl
+          key={pr.url}
+          sessionId={sessionId}
+          number={pr.number}
+          value={prState?.follow}
+          restriction={prState?.automaticRestriction}
+          disabled={offline}
+          reload={() => void pull.reload()}
+        />
+      )}
+    </>
+  )
+  // Delivered: the pull request is there and nothing is left to commit or push into it.
+  const work = !!state && (state.staged.length > 0 || changedCount(state) > 0 || canPush(state))
+  if (pr && !work && !locked && !delivery.failure && !pull.failure)
+    return (
+      <div className="handoff-delivery" role="group" aria-label={COPY.delivery}>
+        {heading && <Heading />}
+        {prRow}
+        {actions && <div className="handoff-result-actions">{actions}</div>}
+      </div>
+    )
+
+  const shownHeld =
+    held === STATE_UNREAD && delivery.read.kind === 'failed'
+      ? delivery.read.code
+      : held === PR_UNREAD && pull.read.kind === 'failed'
+        ? pull.read.code
+        : held
+  // The repository could not be read, or this device may not read its files: nothing can be pressed, and this says why.
+  const unread = delivery.read.kind === 'denied' ? 'file-scope' : delivery.read.kind === 'failed' ? delivery.read.code : undefined
+  const failure = delivery.failure
+  const lines = (
+    <>
+      {hold && hold !== 'git-nothing-staged' ? (
+        <HoldLine code={hold} />
+      ) : !state && unread ? (
+        <HoldLine code={unread} />
+      ) : turnRunning ? (
+        <HoldLine code="git-turn-running" />
+      ) : shownHeld && !failure && !pull.failure ? (
+        <HoldLine code={shownHeld} />
+      ) : null}
+      {state && (!hold || hold === 'git-nothing-staged') && changedCount(state) > 0 && (
+        <Line
+          tone="muted"
+          icon={InfoGlyph}
+          action={
+            <Button
+              size="xs"
+              variant="outline"
+              loading={delivery.pending.size > 0}
+              disabled={offline || turnRunning || busy || locked}
+              onClick={() => delivery.writes.stage(stageAllPaths(state))}>
+              {COPY.stageAll}
+            </Button>
+          }>
+          {COPY.unstaged(changedCount(state))}
+        </Line>
+      )}
+      {delivery.unknown && (
+        <UnknownLine
+          unknown={delivery.unknown}
+          busy={delivery.writing === delivery.unknown.kind}
+          disabled={offline || (busy && delivery.writing !== delivery.unknown.kind)}
+          onRetry={() => void retry()}
+          onAbandon={delivery.writes.abandon}
+        />
+      )}
+      {pull.unknown && (
+        <PrUnknownLine creating={pull.creating} disabled={offline || busy} onRetry={() => void pull.retry()} onAbandon={pull.abandon} />
+      )}
+      {failure?.code === 'git-hook-failed' ? (
+        <HookCard failure={failure} />
+      ) : failure && !(failure.code === 'git-turn-running' && turnRunning) ? (
+        <FailureLine failure={failure} state={state} />
+      ) : null}
+      {pull.failure && <PrFailureLine failure={pull.failure} />}
+    </>
+  )
+  const primary = (
+    <Button
+      size="xs"
+      variant="primary"
+      loading={running !== undefined}
+      loadingLabel={
+        running === 'commit' ? COPY.committing : running === 'push' ? COPY.pushing : running === 'pr' ? COPY.creating : COPY.delivering
+      }
+      disabled={!pressable}
+      onClick={() => void press()}>
+      {COPY.deliver}
+    </Button>
+  )
+  return (
+    <DraftFields
+      draft={draft}
+      text={text}
+      locked={locked}
+      lines={lines}
+      actions={actions}
+      primary={primary}
+      heading={heading}
+      lead={prRow}
+      prBound={!!pr}
+    />
+  )
+}
