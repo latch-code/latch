@@ -2151,6 +2151,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'post-secret': '发言像含有密钥，没有发出。',
     'proposal-secret': '内容像密钥，没有提出。',
     'side-question-secret': '问题或选中的来源可能含有凭据，尚未发送。请移除凭据，或重新选择不含凭据的内容。',
+    'code-context-secret': '问题或引用可能包含凭据，尚未发送。请移除后重试。',
     'tag-secret': '标签像密钥，没有保存。',
     // Daily refusals.
     'workspace-permission': '没有权限访问这个文件夹。请在 系统设置 › 隐私与安全性 里允许 Latch 访问。',
@@ -2247,6 +2248,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'note-secret': 'The note looks like it contains a key, so it was not saved.',
     'post-secret': 'The post looks like it contains a key, so it was not sent.',
     'proposal-secret': 'It looks like a key, so it was not proposed.',
+    'code-context-secret': 'The question or reference may contain credentials, so it was not sent. Remove them and try again.',
     'side-question-secret':
       'The question or selected source may contain credentials. Nothing was sent. Remove the credentials or choose a source without them.',
     'tag-secret': 'A tag looks like a key, so it was not saved.',
