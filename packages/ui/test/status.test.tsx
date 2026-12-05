@@ -150,7 +150,7 @@ describe('status words', () => {
 })
 
 describe('the spinner', () => {
-  it('is a ring of its colour at 22% with one full quarter, 12 to 20 wide, turning once every 800ms', async () => {
+  it('is a ring of its colour at 22% with one full quarter, 12 to 20 wide, turning once every 800ms in 24 steps', async () => {
     const screen = await render(
       <div style={{ color: 'rgb(23, 23, 26)' }}>
         <Spinner size={12} />
@@ -173,6 +173,8 @@ describe('the spinner', () => {
       800,
       Infinity,
     ])
+    // 30 steps a second, as the working shimmer: the window draws at that rate, not the display's, while only it moves.
+    expect(style.animationTimingFunction).toBe('steps(24)')
     expect(spinners.every(item => item.getAttribute('aria-hidden') === 'true')).toBe(true)
   })
 

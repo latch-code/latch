@@ -4,8 +4,10 @@
 }
 
 /*
- * The spinner: a ring of the current colour at 22% with its top quarter in full, turning once every 800ms. 1.5px up
- * to 16, 2px at 20. It pauses out of view (data-offscreen); reduced motion stops it on the still frame.
+ * The spinner: a ring of the current colour at 22% with its top quarter in full, turning once every 800ms in 24 steps:
+ * 30 a second, as the working shimmer, which reads as smooth at these sizes and lets the window draw half as often while
+ * only spinners move. 1.5px up to 16, 2px at 20. It pauses out of view (data-offscreen); reduced motion stops it on the
+ * still frame.
  */
 .ui-spinner {
   --spinner-size: 14px;
@@ -19,7 +21,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .ui-spinner {
-    animation: ui-spin 800ms linear infinite;
+    animation: ui-spin 800ms steps(24) infinite;
   }
 }
 .ui-spinner[data-size='12'] {

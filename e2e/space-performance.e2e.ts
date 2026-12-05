@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { chromium, type Locator, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
@@ -38,6 +40,40 @@ async function switchConversation(page: Page, control: Locator, text: string) {
   await control.click()
   const result = await timed
   await control.evaluate(button => button.removeAttribute('data-measuring-switch'))
+  return result
+}
+
+/** A sidebar row: from the click to the frame where the row is current and its transcript shows `text`. */
+async function openRow(page: Page, row: Locator, text: string) {
+  const timed = row.evaluate(
+    (button, message) =>
+      new Promise<number>((resolve, reject) => {
+        button.addEventListener(
+          'click',
+          event => {
+            const start = event.timeStamp
+            function measure() {
+              const elapsed = performance.now() - start
+              if (
+                button.getAttribute('aria-current') === 'page'
+                && document.querySelector('.transcript-shell')?.textContent?.includes(message)
+              )
+                requestAnimationFrame(() => resolve(performance.now() - start))
+              else if (elapsed > 10_000) reject(new Error('The opened conversation did not appear'))
+              else requestAnimationFrame(measure)
+            }
+            requestAnimationFrame(measure)
+          },
+          { capture: true, once: true },
+        )
+        button.setAttribute('data-measuring-open', '')
+      }),
+    text,
+  )
+  await page.locator('[data-measuring-open]').waitFor({ state: 'attached' })
+  await row.click()
+  const result = await timed
+  await row.evaluate(button => button.removeAttribute('data-measuring-open'))
   return result
 }
 
@@ -158,4 +194,97 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
     }
   },
   process.env.LATCH_SPACE_SOAK === '1' ? 300_000 : 120_000,
+)
+
+// Opening sessions this page has never shown: a click on arrival against a click after the pointer rested on the row.
+it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
+  'measures opening a never-opened session from the sidebar, clicked at once or after resting on its row',
+  async () => {
+    const paragraph = '这是一段固定的历史回复，用来让每个会话的正文有实际的读取与绘制成本。'
+    const plugin: HarnessPlugin = {
+      id: 'space-benchmark',
+      name: '固定会话夹具',
+      version: '1',
+      description: 'Local deterministic provider; no model network',
+      activate(ctx) {
+        ctx.registerProvider({
+          id: 'space-benchmark',
+          name: '固定会话夹具',
+          model: 'fixture',
+          async *stream() {
+            yield { type: 'text', text: paragraph.repeat(60) }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const host = await startTestHost({ demo: false, plugins: [plugin] })
+    const browser = await chromium.launch(browserLaunchOptions())
+    try {
+      await host.enroll({ listener: 'unix' })
+      const bridge = host.host.bridge
+      const sessions: Array<{ id: string; marker: string }> = []
+      for (let i = 0; i < 25; i++) {
+        const marker = `预读样本 ${i} 号`
+        const { sessionId } = await bridge.createTask({
+          prompt: marker,
+          requestId: randomUUID(),
+          mode: 'chat',
+          model: { providerId: 'space-benchmark', model: 'fixture' },
+        })
+        const settle = () =>
+          expect.poll(async () => (await bridge.detail(sessionId)).summary.status, { interval: 5, timeout: 20_000 }).toBe('idle')
+        await settle()
+        for (let turn = 1; turn < 6; turn++) {
+          await bridge.prompt(sessionId, `${marker} 第 ${turn} 轮`, randomUUID())
+          await settle()
+        }
+        sessions.push({ id: sessionId, marker })
+      }
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
+      await enrollBrowser(page, host, { name: '预读验收', scopes: ['view', 'run'] })
+      await connected(page)
+      const row = (id: string) => page.locator('#session-navigation [data-task-id="' + id + '"]')
+      const first = sessions[0]!
+      await row(first.id).click()
+      await page.locator('.transcript-shell').getByText(first.marker, { exact: true }).first().waitFor()
+      const throttle = Number(process.env.LATCH_SPACE_THROTTLE ?? '1')
+      const cdp = await page.context().newCDPSession(page)
+      if (throttle > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle })
+      const samples: Array<{ arm: 'click' | 'rest'; ms: number }> = []
+      for (const [index, session] of sessions.slice(1).entries()) {
+        const arm = index % 2 === 0 ? 'click' : 'rest'
+        // Away from the list, so the next row is entered only by the click or the rest below.
+        await page.mouse.move(900, 450)
+        await delay(300)
+        const target = row(session.id)
+        await target.scrollIntoViewIfNeeded()
+        if (arm === 'rest') {
+          await target.hover()
+          await delay(400)
+        }
+        samples.push({ arm, ms: await openRow(page, target, session.marker) })
+        await delay(300)
+      }
+      const summary = (arm: 'click' | 'rest') => {
+        const values = samples
+          .filter(sample => sample.arm === arm)
+          .map(sample => sample.ms)
+          .toSorted((a, b) => a - b)
+        return { count: values.length, p50: values[Math.floor(values.length / 2)], max: values.at(-1), values }
+      }
+      const label = process.env.LATCH_SPACE_LABEL ?? 'local'
+      if (!/^[a-z0-9-]{1,48}$/u.test(label)) throw new Error('Invalid benchmark label')
+      const output = 'test-results/space-performance'
+      await mkdir(output, { recursive: true })
+      await writeFile(
+        join(output, label + '-open.json'),
+        JSON.stringify({ throttle, click: summary('click'), rest: summary('rest'), samples }, null, 2) + '\n',
+      )
+    } finally {
+      await browser.close()
+      await host.close()
+    }
+  },
+  300_000,
 )

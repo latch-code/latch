@@ -26,6 +26,10 @@ const viewport = process.env.LATCH_STREAM_VIEWPORT === 'desktop' ? { width: 1440
 // Counts React commits and which components rendered in each, through the DevTools hook. It walks the committed tree, so
 // its run's script times are not comparable with a run without it.
 const countRenders = process.env.LATCH_STREAM_RENDERS === '1'
+// Types into the composer while the reply streams and records keydown to the task after the next frame. The keys add script
+// work of their own, so this run's script times are not comparable with a run without it.
+const typing = process.env.LATCH_STREAM_TYPING === '1'
+const typedText = 'abcdefghijklmnopqrstuvwxyzabcdefghijklmn'
 const paragraph = '这是一段固定的中文分析，说明实现、验证和结果。内容需要完整保留，消息身份不随流式更新改变。'
 // Each section also carries a drawing fence: `svg` (drawn), `xml` (the same text, never drawn) or `mermaid`.
 const drawing = (['svg', 'xml', 'mermaid'] as const).find(name => name === process.env.LATCH_STREAM_DRAWING)
@@ -402,6 +406,40 @@ describe.runIf(enabled)('stream performance baseline', () => {
         // The page sends through its normal composer; Host authority, stream parser and message identity stay real.
         await input.fill('benchmark-live')
         await input.press('Meta+Enter')
+        let keys: number[] | undefined
+        if (typing) {
+          await page.waitForFunction(() => (window.latchStreamProbe?.parses.at(-1)?.live ?? 0) >= 2_000, undefined, { timeout: 60_000 })
+          // On the document: the input may be drawn anew as the turn starts.
+          const measured = page.evaluate(
+            count =>
+              new Promise<number[]>(resolve => {
+                const samples: number[] = []
+                const onKey = (event: Event) => {
+                  if (!(event.target instanceof Element) || !event.target.closest('.cm-content')) return
+                  const at = event.timeStamp
+                  requestAnimationFrame(() =>
+                    setTimeout(() => {
+                      samples.push(performance.now() - at)
+                      if (samples.length === count) {
+                        document.removeEventListener('keydown', onKey, true)
+                        resolve(samples)
+                      }
+                    }, 0),
+                  )
+                }
+                document.addEventListener('keydown', onKey, true)
+              }),
+            typedText.length,
+          )
+          await page.locator('.composer-stack .cm-content:visible').first().focus()
+          await page.keyboard.type(typedText, { delay: 50 })
+          keys = await Promise.race([
+            measured,
+            delay(30_000).then(() => {
+              throw new Error('The typed keys did not reach the input')
+            }),
+          ])
+        }
         await expect
           .poll(async () => (await bridge.detail(sessionId)).messages.filter(message => message.role === 'assistant').length, {
             timeout: 90_000,
@@ -554,6 +592,7 @@ describe.runIf(enabled)('stream performance baseline', () => {
           jsonParseMs: distribution(probe.parses.map(item => item.ms)),
           parseSamples: probe.parses,
           scriptMsPerAnimationFrame: distribution(scripts.map(item => item.ms)),
+          ...(keys ? { keyToNextFrameMs: distribution(keys), keySamples: keys } : {}),
           lateStreamingScriptMs: lateScripts,
           budget: {
             maxLateScriptMs: 8,
