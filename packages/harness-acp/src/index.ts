@@ -15,7 +15,7 @@ import { catalogueReadOf } from './catalogue.ts'
 import { AgentRuntime, CLIENT_VERSION } from './runtime.ts'
 import { commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'
 import { harnessLogin, presetRecord, readOwnVersion } from './login.ts'
-import { commandName, selectProfile, validateAgentDefinition } from './permission.ts'
+import { commandName, knownModes, selectProfile, validateAgentDefinition } from './permission.ts'
 import type { HarnessProfile } from './profiles/index.ts'
 import type { ReleaseLookup } from './update-command.ts'
 import {
@@ -254,12 +254,14 @@ function permissionDeclaration(profile: HarnessProfile | undefined): Pick<Harnes
   const { approvals, readback, modeTiers, modeGlyphs, modeLadder, expectedMode } = profile.permission
   // Only modes Latch has a word for are offered before a read: a ladder mode without one is the harness's own.
   const modes = modeLadder?.filter(mode => modeTiers?.[mode])
+  const known = knownModes(profile.permission)
   return {
     permission: {
       approvals,
       readback,
       ...(modeTiers ? { modeTiers: structuredClone(modeTiers) } : {}),
       ...(modeGlyphs ? { modeGlyphs: structuredClone(modeGlyphs) } : {}),
+      ...(known ? { knownModes: known } : {}),
       ...(readback === 'mode' && expectedMode && modes?.includes(expectedMode) ? { modes, startMode: expectedMode } : {}),
     },
   }

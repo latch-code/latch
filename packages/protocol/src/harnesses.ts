@@ -293,6 +293,8 @@ export interface HarnessInfo {
     modeTiers?: Record<string, ModeTier>
     /** Display only: a glyph for a mode from what the harness documents it does, as `SessionPermission.modeGlyphs`. */
     modeGlyphs?: Record<string, ModeGlyph>
+    /** As `SessionPermission.knownModes`. */
+    knownModes?: string[]
     /**
      * The modes Latch knows this harness has, strictest first, and the one a session starts in: a draft may choose one
      * before anything is read, as `LADDER_MODE`. A start the agent then does not offer it to fails before sending.

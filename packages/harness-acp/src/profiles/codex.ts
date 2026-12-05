@@ -149,10 +149,10 @@ export const codexProfile: HarnessProfile = {
     expectedMode: 'read-only',
     modeLadder: ['read-only', 'workspace-write', 'agent', 'agent-full-access'],
     modeTiers: {
-      'read-only': { tier: 'ask', line: '改文件或联网前问你' },
-      'workspace-write': { tier: 'rule', line: '项目内直接做，越界前问你' },
-      agent: { tier: 'model', line: '越界或联网由它的模型判断' },
-      'agent-full-access': { tier: 'never', line: '直接改文件、联网和运行命令' },
+      'read-only': { tier: 'ask', name: 'Read Only', line: '改文件或联网前问你' },
+      'workspace-write': { tier: 'rule', name: 'Workspace Write', line: '项目内直接做，越界前问你' },
+      agent: { tier: 'model', name: 'Auto Review', line: '越界或联网由它的模型判断' },
+      'agent-full-access': { tier: 'never', name: 'Full Access', line: '直接改文件、联网和运行命令' },
     },
     // Codex's review model reports each request it decides (`item/autoApprovalReview/*`), as the wire names it.
     reviewCallPrefix: 'guardian_assessment:',

@@ -997,12 +997,20 @@ export type PermissionTier = 'plan' | 'ask' | 'rule' | 'model' | 'never'
  */
 export type ModeGlyph = 'plan' | 'question'
 
-/** One of a harness's own modes as Latch states it: its tier and one Chinese line on what the harness really does there. */
+/**
+ * One of a harness's own modes as Latch states it: its tier (icon, amber and order only) and one Chinese line on what the
+ * harness really does there. The row's title is the harness's own name for the mode: the one it reports, else `name`.
+ */
 export interface ModeTier {
   tier: PermissionTier
   line: string
-  /** A documented mode whose own name distinguishes it from another mode in the same tier. */
+  /** The harness's own name for the mode, as it documents and reports it. Absent on a mode it has no name for: the tier's. */
   name?: string
+  /**
+   * A mode Latch itself puts the harness in: what it hands the program for it (a variable, a flag, or a short form of the
+   * configuration it writes), shown with the row. A mode of this kind with no `name` is titled by its tier.
+   */
+  sets?: string
 }
 
 export interface SessionPermission {
@@ -1018,6 +1026,11 @@ export interface SessionPermission {
   modeTiers?: Record<string, ModeTier>
   /** Display only: a glyph for a mode, tiered or not, from what the harness documents it does (`ModeGlyph`). */
   modeGlyphs?: Record<string, ModeGlyph>
+  /**
+   * Every mode Latch's profile of the harness knows. A mode the harness reports outside it is 未归类: listed last under
+   * its own name, amber, and counted as the widest. Absent: Latch has no profile, so no mode is unclassified.
+   */
+  knownModes?: string[]
   drift?: { at: string; observed: string }
   /** Display-only Chinese notes on how far the harness's own permissions go. */
   notes: string[]

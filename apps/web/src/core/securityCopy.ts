@@ -1472,8 +1472,12 @@ export const MODE_COPY = defineCopy(
       label: `${agent} 自己的设置`,
       detail: 'Latch 只核对它选的是哪一项，不核对它实际怎么做，也不隔离它。',
     }),
-    /** Latch's word for each tier of a harness's modes; the line under it is the harness's own. */
+    /** Latch's word for each tier of a harness's modes, which titles a row only where the harness has no name of its own. */
     tierTitles: { plan: '只看不改', ask: '先问你', rule: '按规则放行', model: '由模型判断', never: '不再询问' },
+    /** A mode the Harness reports that Latch's profile of it does not know: counted as the widest. */
+    unclassified: '未归类',
+    /** What Latch hands the program for this mode (`ModeTier.sets`): the segment's hover, and first under the strip. */
+    modeSets: (sets: string) => `Latch 设置 ${sets}`,
     /** A fork onto a Harness without the source's row: the row it takes instead, never a wider one unless there is none. */
     forkOtherRow: (was: string, agent: string, now: string, stricter: boolean) =>
       stricter ? `权限「${was}」→ 更严的「${now}」` : `权限「${was}」→ ${agent} 最严的「${now}」`,
@@ -1518,6 +1522,8 @@ export const MODE_COPY = defineCopy(
       detail: 'Latch checks only which option it picked, not what it actually does, and does not isolate it.',
     }),
     tierTitles: { plan: 'Read only', ask: 'Ask first', rule: 'Allow by rules', model: 'Model decides', never: 'Never ask' },
+    unclassified: 'Unclassified',
+    modeSets: (sets: string) => `Latch sets ${sets}`,
     forkOtherRow: (was: string, agent: string, now: string, stricter: boolean) =>
       stricter ? `Permissions “${was}” → stricter “${now}”` : `Permissions “${was}” → ${agent}’s strictest “${now}”`,
     forkNoRow: (was: string, agent: string) => `Permissions “${was}” → ${agent}’s default`,

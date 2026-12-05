@@ -47,7 +47,7 @@ export const MODE_ICONS: Record<ModeIcon, typeof ShieldGlyph> = {
   octagon: Octagon,
 }
 
-type StripRow = Pick<PermissionRow, 'value' | 'name' | 'icon' | 'line' | 'disabledReason' | 'neverAsks' | 'current'>
+type StripRow = Pick<PermissionRow, 'value' | 'name' | 'icon' | 'line' | 'disabledReason' | 'neverAsks' | 'current' | 'sets'>
 
 /**
  * The modes as segments, for every Harness: its reported modes in order (each with a glyph of its own, permission.ts),
@@ -79,6 +79,8 @@ export function PermissionPanel({
   const close = useLayerClose()
   const rows = stripRows(view)
   const keys = controlKeyCaps('permission')
+  // Under the strip: what Latch hands the program for the mode in force, where Latch is the one that implements it.
+  const sets = rows.find(row => row.current)?.sets
   return (
     // What a session may do without asking keeps the product's own tokens under every customisation (tokens.css).
     <div className="permission-panel" data-lock="">
@@ -94,6 +96,8 @@ export function PermissionPanel({
           icon: MODE_ICONS[row.icon],
           ...(row.neverAsks ? { risk: true } : {}),
           ...(row.disabledReason ? { disabledReason: row.disabledReason } : {}),
+          // A mode Latch implements for this Harness: what it hands the program, behind the segment's hover.
+          ...(row.sets ? { hint: MODE_COPY.modeSets(row.sets) } : {}),
         }))}
         onChoose={value => {
           if (!keepOpen) close()
@@ -101,9 +105,10 @@ export function PermissionPanel({
           if (view.rows) onChoose(value)
         }}
       />
-      {view.inEffect?.length ? (
+      {sets || view.inEffect?.length ? (
         <ul className="permission-in-effect">
-          {view.inEffect.map(line => (
+          {sets ? <li key="sets">{escapeHiddenCharacters(MODE_COPY.modeSets(sets))}</li> : null}
+          {(view.inEffect ?? []).map(line => (
             <li key={line}>{escapeHiddenCharacters(line)}</li>
           ))}
         </ul>

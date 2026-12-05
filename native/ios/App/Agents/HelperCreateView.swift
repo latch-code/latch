@@ -295,8 +295,7 @@ struct HelperDefaultFields: View {
         }
     }
     private func modeName(_ mode: String) -> String {
-        let tier = harness["permission"]["modeTiers"][mode]
-        return tier["name"].string ?? tier["tier"].string.flatMap { PhoneConversation.tierTitles[$0] } ?? mode
+        PhoneConversation.modeTitle(mode, reported: nil, tier: harness["permission"]["modeTiers"][mode])
     }
     private func setEffort(_ effort: String?) {
         guard var selected = draft.model?.object else { return }

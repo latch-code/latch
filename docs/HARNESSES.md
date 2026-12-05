@@ -819,21 +819,27 @@ DeepSeek Harness 用 API 密钥时，密钥是 DeepSeek 发给这个人的，Dee
 
 ## 权限菜单
 
-有 profile 的预设给每个模式一个档位与一句话（`modeTiers`），随 `HarnessInfo.permission` 与 `TaskDetail.permission` 发给页面与 iPhone。档位从严到宽：「只看不改」（`plan`）、「先问你」（`ask`）、「按规则放行」（`rule`）、「由模型判断」（`model`）、「不再询问」（`never`）。另有只管图形的 `modeGlyphs`：文档写明某个模式做什么（写计划 `plan`、只问答 `question`）而档位画不出区别时用它，不改档位与排序（Antigravity 的 Plan 没有档位，Cursor 的 Ask 与 Plan 同为只读）。
+有 profile 的预设给每个模式一个档位与一句话（`modeTiers`），随 `HarnessInfo.permission` 与 `TaskDetail.permission` 发给页面与 iPhone。档位从严到宽：「只看不改」（`plan`）、「先问你」（`ask`）、「按规则放行」（`rule`）、「由模型判断」（`model`）、「不再询问」（`never`）；它们只决定图标、琥珀色与排序，不作菜单的标题。另有只管图形的 `modeGlyphs`：文档写明某个模式做什么（写计划 `plan`、只问答 `question`）而档位画不出区别时用它，不改档位与排序（Antigravity 的 Plan 没有档位，Cursor 的 Ask 与 Plan 同为只读）。
 
-| 预设 | 只看不改 | 先问你 | 按规则放行 | 由模型判断 | 不再询问 |
-| --- | --- | --- | --- | --- | --- |
-| Codex | — | `read-only` | `workspace-write` | `agent` | `agent-full-access` |
-| Qwen Code | `plan` | `default` | `auto-edit` | `auto` | `yolo` |
-| goose | `chat` | `approve` | — | `smart_approve` | `auto` |
-| OpenCode | `plan` | `build` | `auto-edit` | — | `yolo` |
-| pi | `plan` | `ask` | `rule` | — | `never` |
-| DeepSeek Harness | `read-only` | — | `workspace-write` | — | `danger-full-access` |
-| Cursor | `ask`、`plan`（官方名称） | `agent` | — | — | `agent-force` |
-| Cursor 经 SDK | `read-only` | — | `sandbox` | — | `full` |
-| Claude Agent | `plan` | `default` | `acceptEdits` | `auto` | `bypassPermissions` |
-| Antigravity | — | `default` | `accept-edits` | `auto` | `turbo` |
-| Latch 内置 | `plan` | `ask` | `rule` | `model` | `never` |
+**菜单每一行的标题是这个模式在 Harness 里的名字**：Agent 报告的名字，没有报告时用 profile 的 `modeTiers[模式].name`（下表括号里的官方名）。跨 Harness 的地方仍用五档的名字：团队成员批量选档，以及分叉草稿说明里两边的档位（`权限「按规则放行」→ 更严的「先问你」`）。
+
+**Latch 自己实现的档位**（下表的 `sets` 一列）标题用 profile 写的原生名（Cursor 的 Ask、Plan），没有原生名的用五档的名字（Agent 报告的名字不作标题：那是 Latch 自己放进选项里的）；`ModeTier.sets` 写明 Latch 交给它的参数或设置，随权限信息发到页面与 iPhone，在该行的悬停与权限面板里显示。
+
+**Agent 报告了 profile 没有的模式**（不在 `SessionPermission.knownModes` 里）按它自己的名字与说明列出，标「未归类」，放在最后，琥珀色；放宽判定（`classifyMode` 只认阶梯，阶梯外的模式两个方向都算放宽）、`modeAnswers`（只认阶梯里的模式）与审计一律按最宽处理。GitHub Copilot 的 `hiddenConfig` 不变。
+
+| 预设 | 只看不改 | 先问你 | 按规则放行 | 由模型判断 | 不再询问 | Latch 交给它的（`sets`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| Codex | — | `read-only`（Read Only） | `workspace-write`（Workspace Write） | `agent`（Auto Review） | `agent-full-access`（Full Access） | — |
+| Qwen Code | `plan`（Plan） | `default`（Default） | `auto-edit`（Auto Edit） | `auto`（Auto） | `yolo`（YOLO） | — |
+| goose | `chat` | `approve` | — | `smart_approve` | `auto` | — |
+| OpenCode | `plan`（Plan） | `build`（Build） | `auto-edit` | — | `yolo` | 两档宽松模式是 `OPENCODE_CONFIG_CONTENT` 里 Latch 声明的主 Agent：`auto-edit` 写 `permission: { '*': ask, edit: allow }`，`yolo` 写 `permission: { '*': allow, external_directory: allow, subagent: allow }` |
+| pi | `plan` | `ask` | `rule` | — | `never` | 私有扩展的 `/latch-permission <档位>` |
+| DeepSeek Harness | `read-only` | — | `workspace-write` | — | `danger-full-access` | `DSH_PERMISSION_MODE=<档位>` |
+| Cursor | `ask`（Ask）、`plan`（Plan） | `agent`（Agent） | — | — | `agent-force` | `--mode ask`、`--mode plan`；`agent-force` 加 `--force` |
+| Cursor 经 SDK | `read-only` | — | `sandbox` | — | `full` | `tools: read, grep, glob, ls`；`sandboxOptions.enabled` 真假 |
+| Claude Agent | `plan`（Plan） | `default`（Manual） | `acceptEdits`（Accept edits） | `auto`（Auto） | `bypassPermissions`（Bypass permissions） | — |
+| Antigravity | — | `default`（Default） | `accept-edits`（Accept edits） | `auto`（Auto） | `turbo` | `turbo` 加启动参数 `--dangerously-skip-permissions` |
+| Latch 内置 | `plan` | `ask` | `rule` | `model` | `never` | 各档对 Host 分级的处置（`R1、R2 问你` 等，见 `BUILTIN_MODE_TIERS`） |
 
 Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，只决定谁来回答，规则见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md#权限档位)。
 
@@ -847,8 +853,8 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 
 规则：
 
-- **没有匹配预设的定义**按 Agent 自己报告的模式与说明列出，没有报告时写「权限无法确认」。Agent 报告了表里没有的模式时菜单不列它，除非会话正处在这个模式。Grok Build 不报告模式，不生成档位。
-- **三行。** 模式超过三个时只列「先问你」、一个中间档（有「由模型判断」用它，否则「按规则放行」）与「不再询问」，其余收在「更多」；当前模式总是列出。「不再询问」是琥珀色，「由模型判断」不是。
+- **没有匹配预设的定义**按 Agent 自己报告的模式与说明列出，没有报告时写「权限无法确认」。Grok Build 不报告模式，不生成档位。
+- **三行。** 模式超过三个时只列「先问你」、一个中间档（有「由模型判断」用它，否则「按规则放行」）与「不再询问」，其余收在「更多」；当前模式总是列出。「不再询问」与「未归类」是琥珀色，「由模型判断」不是。
 - **谁能选。** 有 `run` 的设备都能选任何一档，不弹确认；放宽写 `task.mode.widened`。Latch 内置的档位替人回答审批，所以还要那一档代答的批准权限（「按规则放行」要 `approve:standard`，「由模型判断」与「不再询问」另要 `approve:elevated`）；设备选不了的档位不列出，当前所在的一档除外。
 - **默认。** 会话总从预设的预期模式开始，Latch 从不替人选更宽的一档。设备按 Harness 记住人在草稿里选的模式与其他选项。
 

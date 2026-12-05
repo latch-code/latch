@@ -80,7 +80,7 @@ import {
   type AgentRecord,
   type CliStoreAccess,
 } from '../src/index.ts'
-import { classifyMode, filterPermissionOptions, launchHash, selectProfile, validateAgentDefinition } from '../src/permission.ts'
+import { classifyMode, filterPermissionOptions, knownModes, launchHash, selectProfile, validateAgentDefinition } from '../src/permission.ts'
 import { FALLBACK_PROFILES, HARNESS_PROFILES, profileFor } from '../src/profiles/index.ts'
 import { fingerprintProjectConfig, PROJECT_CONFIG_LIMITS } from '../src/project-config.ts'
 import { agentProbePreview } from '../src/probe.ts'
@@ -730,11 +730,22 @@ describe('ACP driver registration and readiness', () => {
     // A mode where a model approves ranks between asking and never asking; the agent moving itself there is still wider.
     expect(classifyMode(qwen, 'default', 'auto')).toBe('wider')
     expect(classifyMode(qwen, 'yolo', 'auto')).toBe('stricter')
+    // A mode off the ladder ranks past the widest in both directions: from it nothing counts as tightening either.
     expect(classifyMode(qwen, 'default', 'turbo')).toBe('wider')
+    expect(classifyMode(qwen, 'turbo', 'plan')).toBe('wider')
+    expect(classifyMode(qwen, 'turbo', 'other')).toBe('wider')
     expect(classifyMode(qwen, undefined, 'plan')).toBe('wider')
     expect(classifyMode(undefined, 'build', 'build')).toBe('neutral')
     expect(classifyMode(undefined, 'build', 'plan')).toBe('wider')
     expect(classifyMode(profileFor('dsh')!.permission, 'x', 'y')).toBe('wider')
+  })
+
+  it('names every mode a profile knows, so a client can mark the rest 未归类', () => {
+    expect(knownModes(profileFor('qwen')!.permission)).toEqual(['plan', 'default', 'auto-edit', 'auto', 'yolo'])
+    // A mode the profile draws but ranks no tier for is still known: Antigravity's planning.
+    expect(knownModes(profileFor('antigravity')!.permission)).toContain('plan')
+    // Nothing is unclassified where Latch has no profile at all.
+    expect(knownModes(undefined)).toBeUndefined()
   })
 
   it('keeps only one-time options that the profile does not hide', () => {
@@ -1993,7 +2004,7 @@ describe('ACP permission mode', () => {
     const { sessionId } = await bridge.createTask({ prompt: 'echo native mode', requestId: rid() })
     const detail = await settled(bridge, sessionId)
     expect(detail.summary.status).toBe('idle')
-    expect(detail.permission).toMatchObject({ expectedMode: 'default', readback: 'mode', modeTiers: { default: { name: '默认' } } })
+    expect(detail.permission).toMatchObject({ expectedMode: 'default', readback: 'mode', modeTiers: { default: { name: 'Default' } } })
     expect(detail.permission?.modeTiers?.plan).toBeUndefined()
     expect(detail.config?.find(option => option.category === 'mode')?.options.some(option => option.value === 'plan')).toBe(true)
     expect((await fixture.log()).find(entry => entry.event === 'prompt-mode')?.mode).toBe('default')
@@ -2130,7 +2141,7 @@ describe('ACP permission mode', () => {
     const nativeModes = ['default', 'accept-edits', 'auto', 'plan']
     expect(first.config?.find(option => option.category === 'mode')?.options.map(option => option.value)).toEqual(nativeModes)
     expect(nativeModes.map(native => first.permission?.modeTiers?.[native])).toMatchObject([
-      { tier: 'never', name: '默认' },
+      { tier: 'never', name: 'Default' },
       { tier: 'never', name: 'Accept edits' },
       { tier: 'never', name: 'Auto' },
       { tier: 'never', name: 'Plan' },

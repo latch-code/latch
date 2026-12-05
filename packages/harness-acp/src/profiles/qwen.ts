@@ -170,13 +170,13 @@ export const qwenProfile: HarnessProfile = {
     expectedMode: 'default',
     modeLadder: ['plan', 'default', 'auto-edit', 'auto', 'yolo'],
     modeTiers: {
-      plan: { tier: 'plan', line: '只看和规划，不改文件' },
-      default: { tier: 'ask', line: '改文件或运行命令前问你' },
-      'auto-edit': { tier: 'rule', line: '直接改文件，命令前问你' },
+      plan: { tier: 'plan', name: 'Plan', line: '只看和规划，不改文件' },
+      default: { tier: 'ask', name: 'Default', line: '改文件或运行命令前问你' },
+      'auto-edit': { tier: 'rule', name: 'Auto Edit', line: '直接改文件，命令前问你' },
       // The person's allow rules, read-only tools and edits inside the project (not `.git`, `package.json` and the like)
       // pass before its classifier; it asks when the classifier cannot decide, and reports no verdict.
-      auto: { tier: 'model', line: '项目内不问，其余由模型判断' },
-      yolo: { tier: 'never', line: '直接改文件和运行命令' },
+      auto: { tier: 'model', name: 'Auto', line: '项目内不问，其余由模型判断' },
+      yolo: { tier: 'never', name: 'YOLO', line: '直接改文件和运行命令' },
     },
     readback: 'mode',
     inheritEnv: ['QWEN_HOME', 'QWEN_RUNTIME_DIR'],

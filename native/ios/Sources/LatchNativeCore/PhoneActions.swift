@@ -352,7 +352,8 @@ public enum PhoneSessionConfig {
         let config = detail["config"].array, summary = detail["summary"]
         var result: [PhoneConfigControl] = []
         if summary["mode"].string != "chat", (summary["level"].string ?? harness["level"].string) == "L3",
-           let option = config.first(where: { $0["category"].string == "mode" }), let control = permission(option, tiers: detail["permission"]["modeTiers"]) {
+           let option = config.first(where: { $0["category"].string == "mode" }),
+           let control = permission(option, tiers: detail["permission"]["modeTiers"], known: detail["permission"]["knownModes"]) {
             result.append(control)
         }
         for (kind, category) in [(PhoneConfigControl.Kind.model, "model"), (.thinking, "thought_level")] {
@@ -369,21 +370,29 @@ public enum PhoneSessionConfig {
         return result
     }
     /**
-     * Where Latch knows the Harness's modes each is titled by its tier, in tier order, and a mode it has no word for is
-     * left out unless it is the current one. At most three main rows: asking first, the model's (else the rules'), never.
+     * Each row is titled by the Harness's own name for the mode (`PhoneConversation.modeTitle`); where Latch knows its
+     * modes the tier decides the order and the amber only. A mode its profile does not know (`known`) keeps its own name
+     * and description, marked 未归类, last and amber. At most three main rows: asking first, the model's (else the
+     * rules'), never.
      */
-    private static func permission(_ option: NativeJSON, tiers: NativeJSON) -> PhoneConfigControl? {
+    private static func permission(_ option: NativeJSON, tiers: NativeJSON, known: NativeJSON) -> PhoneConfigControl? {
         guard let id = option["id"].string else { return nil }
-        let known = !tiers.object.isEmpty, current = option["currentValue"].string
-        var rows: [(row: PhoneConfigRow, tier: String?)] = values(option).compactMap { item in
+        let ranked = !tiers.object.isEmpty, current = option["currentValue"].string
+        let classified = known != .null ? known.array.compactMap { $0.string } : nil
+        var rows: [(row: PhoneConfigRow, tier: String?, stray: Bool)] = values(option).compactMap { item in
             guard let value = item["value"].string else { return nil }
             let tier = tiers[value]["tier"].string.flatMap { order[$0] == nil ? nil : $0 }
-            if known && tier == nil && value != current { return nil }
-            let name = tiers[value]["name"].string ?? tier.flatMap { PhoneConversation.tierTitles[$0] } ?? item["name"].string ?? value
-            return (PhoneConfigRow(value: value, name: name, line: tiers[value]["line"].string ?? item["description"].string, current: value == current, more: false,
-                neverAsks: tier == "never"), tier)
+            let stray = classified.map { !$0.contains(value) } ?? false
+            let name = PhoneConversation.modeTitle(value, reported: item["name"].string, tier: tiers[value])
+            let own = item["description"].string
+            let line = tiers[value]["line"].string
+                ?? (stray ? [PhoneConversation.unclassifiedWord, own].compactMap { $0 }.joined(separator: " · ") : own)
+            let sets = tiers[value]["sets"].string.map { PhoneConversation.modeSets($0) }
+            let parts = [line, sets].compactMap { $0 }
+            return (PhoneConfigRow(value: value, name: name, line: parts.isEmpty ? nil : parts.joined(separator: " · "),
+                current: value == current, more: false, neverAsks: tier == "never" || stray), tier, stray)
         }
-        if known { rows.sort { (order[$0.tier ?? ""] ?? 5) < (order[$1.tier ?? ""] ?? 5) } }
+        if ranked { rows.sort { (($0.stray ? 6 : order[$0.tier ?? ""] ?? 5)) < (($1.stray ? 6 : order[$1.tier ?? ""] ?? 5)) } }
         guard !rows.isEmpty else { return nil }
         var main = Set(rows.map(\.row.value))
         if rows.count > 3, rows.contains(where: { $0.tier != nil }) {
@@ -687,6 +696,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
                 else if unread && plan.forwarded == nil { pending.append("思考「\(thinkingName ?? thinkingValue)」") }
                 else { lost.append("思考「\(thinkingName ?? thinkingValue)」") }
             }
+            // What a fork keeps compares two Harnesses, so it is said in Latch's five words, not in either one's own names.
             let was = from.map { $0.tier.flatMap { PhoneConversation.tierTitles[$0] } ?? $0.name }
             let rows = base.workspaceId != nil && harness["level"].string == "L3"
             let hasRows = harness["permission"] == .null || harness["permission"]["modeTiers"] != .null
@@ -705,7 +715,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
                     row = stricter.max { PhoneForkPlan.order[$0.tier]! < PhoneForkPlan.order[$1.tier]! } ?? known.min { PhoneForkPlan.order[$0.tier]! < PhoneForkPlan.order[$1.tier]! }
                 }
                 func rowName(_ value: String) -> String {
-                    tiers[value]["tier"].string.flatMap { PhoneConversation.tierTitles[$0] } ?? option["options"].array.first { $0["value"].string == value }?["name"].string ?? value
+                    PhoneConversation.modeTitle(value, reported: option["options"].array.first { $0["value"].string == value }?["name"].string, tier: tiers[value])
                 }
                 if let exact {
                     plan.picks.append(PhoneConfigPick(kind: .permission, configId: id, value: exact, name: rowName(exact)))

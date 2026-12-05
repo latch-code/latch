@@ -106,7 +106,10 @@ export function forkSource(detail: TaskDetail, harness: Pick<HarnessInfo, 'permi
   }
 }
 
-/** The row for a tier: the same tier, else the widest stricter one, else the strictest there is. */
+/**
+ * The row for a tier: the same tier, else the widest stricter one, else the strictest there is. `name` is Latch's word
+ * for the tier, since it is said beside another Harness's row, never the Harness's own name for the mode.
+ */
 export function tierRow(
   option: SessionConfigOption,
   tiers: Readonly<Record<string, ModeTier>>,
@@ -114,7 +117,7 @@ export function tierRow(
 ): { value: string; tier: PermissionTier; name: string } | undefined {
   const rows = option.options.flatMap(item => {
     const known = tiers[item.value]
-    return known ? [{ value: item.value, tier: known.tier, name: known.name ?? MODE_COPY.tierTitles[known.tier] }] : []
+    return known ? [{ value: item.value, tier: known.tier, name: MODE_COPY.tierTitles[known.tier] }] : []
   })
   const stricter = rows.filter(row => TIER_ORDER[row.tier] <= TIER_ORDER[tier])
   if (stricter.length) return stricter.reduce((found, row) => (TIER_ORDER[row.tier] > TIER_ORDER[found.tier] ? row : found))
@@ -179,6 +182,7 @@ function carry(catalog: HostCatalog, base: ComposerChoice, source: ForkSource): 
   }
   let permission: Carried['permission']
   const from = source.mode
+  // What a fork keeps compares two Harnesses, so it is said in Latch's five words, not in either one's own names.
   const was = from && (from.tier ? MODE_COPY.tierTitles[from.tier] : from.name)
   const rows = base.mode !== 'chat' && harness.level === 'L3'
   // A Harness whose profile lists no rows (pi, one Latch cannot read back) has none to carry the source's onto.

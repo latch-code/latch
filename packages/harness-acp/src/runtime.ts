@@ -203,6 +203,7 @@ import {
   classifyMode,
   filterPermissionOptions,
   isVisibleOption,
+  knownModes,
   launchHash,
   selectProfile,
   type LaunchFolders,
@@ -6315,6 +6316,7 @@ export class AgentRuntime implements Bridge {
 
   private permissionView(task: AcpTask): SessionPermission {
     const expected = this.expectedMode(task)
+    const known = knownModes(this.profile)
     return {
       level: 'L3',
       enforcer: 'NONE',
@@ -6330,6 +6332,7 @@ export class AgentRuntime implements Bridge {
       ...(this.profile?.expectedMode !== undefined ? { defaultMode: this.profile.expectedMode } : {}),
       ...(this.profile?.modeTiers ? { modeTiers: structuredClone(this.profile.modeTiers) } : {}),
       ...(this.profile?.modeGlyphs ? { modeGlyphs: structuredClone(this.profile.modeGlyphs) } : {}),
+      ...(known ? { knownModes: known } : {}),
       ...(task.acp.drift ? { drift: task.acp.drift } : {}),
       notes: [...this.permissionNotes(task), ...(this.savedRules.get(task.summary.id) ?? [])],
       ...(task.acp.permissionFacts?.length ? { inEffect: [...task.acp.permissionFacts] } : {}),

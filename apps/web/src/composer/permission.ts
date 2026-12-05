@@ -40,7 +40,11 @@ export interface PermissionRow extends ModeRow {
   tier?: PermissionTier
   /** The agent never asks in this mode. */
   neverAsks: boolean
+  /** A mode the Harness reports that its profile does not know: last, amber, counted as the widest. */
+  unclassified?: true
   line: string
+  /** For a mode Latch itself implements: what Latch hands the program for it (`ModeTier.sets`). */
+  sets?: string
 }
 
 export const TIER_ORDER: Record<PermissionTier, number> = { plan: 0, ask: 1, rule: 2, model: 3, never: 4 }
@@ -53,45 +57,64 @@ const TIER_ICONS: Record<PermissionTier, ModeIcon> = {
 }
 
 /**
- * The agent's modes as rows. Where Latch knows its modes, each is titled by its tier with the harness's own line, in tier
- * order. Unclassified native choices keep their own names and descriptions without acquiring a permission rank.
+ * A mode's title: the Harness's own name for it, the one it reported (a name that only repeats the ID says nothing) or
+ * else the one its profile writes. A mode Latch itself implements for it (`sets`) has no native name, so it keeps the
+ * tier's title.
+ */
+function modeTitle(value: string, reported: string | undefined, tier: ModeTier | undefined): string {
+  if (tier?.sets) return tier.name ?? MODE_COPY.tierTitles[tier.tier]
+  const own = reported !== undefined && reported !== value ? reported : undefined
+  return own ?? tier?.name ?? (tier ? MODE_COPY.tierTitles[tier.tier] : (reported ?? value))
+}
+
+/**
+ * The agent's modes as rows, each titled by the Harness's own name for it (`modeTitle`); where Latch knows its modes,
+ * the tier decides the glyph, the amber and the order only. A mode its profile does not know (`known`) keeps its own name
+ * and description, marked 未归类, last and amber. Other untiered native choices keep their own names without a rank.
  */
 function tierRows(
   option: SessionConfigOption,
   tiers: Readonly<Record<string, ModeTier>> | undefined,
   glyphs: Readonly<Record<string, ModeGlyph>> | undefined,
   locked: string | undefined,
+  known?: readonly string[],
 ): PermissionRow[] {
-  const known = tiers !== undefined && Object.keys(tiers).length > 0
+  const ranked = tiers !== undefined && Object.keys(tiers).length > 0
   // Every row draws a glyph of its own: the one the Harness's profile documents for it, else its tier's; the first mode
   // with neither the plain shield of a Harness's own setting, unless a tier took it; any other a plain shape. Nothing is
   // guessed from a mode's name.
   const taken = new Set<ModeIcon>()
   const unknown = [...UNKNOWN_ICONS]
   const all = modeRows(option, locked)
-  const ranked = new Set(all.flatMap(row => (tiers?.[row.value] ? [TIER_ICONS[tiers[row.value]!.tier]] : [])))
+  const tierIcons = new Set(all.flatMap(row => (tiers?.[row.value] ? [TIER_ICONS[tiers[row.value]!.tier]] : [])))
   const rows = all.flatMap(row => {
     const tier = tiers?.[row.value]
     const glyph = glyphs?.[row.value]
-    const wanted: ModeIcon | undefined = glyph ?? (tier ? TIER_ICONS[tier.tier] : ranked.has('shield') ? undefined : 'shield')
+    const stray = known !== undefined && !known.includes(row.value)
+    const wanted: ModeIcon | undefined = glyph ?? (tier ? TIER_ICONS[tier.tier] : tierIcons.has('shield') ? undefined : 'shield')
     const icon: ModeIcon = wanted && !taken.has(wanted) ? wanted : (unknown.shift() ?? 'circle')
     taken.add(icon)
     return [
       {
         ...row,
-        ...(tier ? { name: tier.name ?? MODE_COPY.tierTitles[tier.tier], tier: tier.tier } : {}),
+        name: modeTitle(row.value, row.name, tier),
+        ...(tier ? { tier: tier.tier } : {}),
         icon,
-        neverAsks: tier?.tier === 'never',
+        // An unclassified mode is treated as the widest, so it reads as one that may not ask.
+        neverAsks: tier?.tier === 'never' || stray,
+        ...(stray ? { unclassified: true as const } : {}),
+        ...(tier?.sets ? { sets: tier.sets } : {}),
         // A row the Harness's own policy forbids says why where its line goes: a phone has no hover for the tooltip.
         line:
           (!row.current ? option.options.find(value => value.value === row.value)?.unavailable : undefined)
           ?? tier?.line
-          ?? row.description
+          ?? (stray ? [MODE_COPY.unclassified, row.description].filter(Boolean).join(' · ') : row.description)
           ?? '',
       },
     ]
   })
-  if (known) rows.sort((a, b) => (a.tier ? TIER_ORDER[a.tier] : 5) - (b.tier ? TIER_ORDER[b.tier] : 5))
+  const rank = (row: PermissionRow) => (row.unclassified ? 6 : row.tier ? TIER_ORDER[row.tier] : 5)
+  if (ranked) rows.sort((a, b) => rank(a) - rank(b))
   return rows
 }
 
@@ -167,10 +190,23 @@ function choosable(value: string, scopes: ReadonlySet<DeviceScope> | undefined):
   return scopes === undefined || modeScopes(mode).every(scope => scopes.has(scope))
 }
 
+/**
+ * The mode a session of this Harness starts in, as the Harness itself names it: its declared `startMode`, else the one
+ * mode of its profile that asks first.
+ */
+function startTier(declared: PermissionHarness['permission']): { name?: string; line?: string } | undefined {
+  const tiers = declared?.modeTiers
+  if (!tiers) return undefined
+  const start = declared?.startMode
+  const tier = (start !== undefined ? tiers[start] : undefined) ?? Object.values(tiers).find(item => item.tier === 'ask')
+  if (!tier) return undefined
+  return { name: start !== undefined ? modeTitle(start, undefined, tier) : tier.name, line: tier.line }
+}
+
 /** The harness's own facts, which need no session: for a draft, and for a session whose detail has not arrived. */
 function declaredPermission(harness: PermissionHarness, read?: DraftRead): PermissionView {
   if (harness.level !== 'L3') {
-    const initial = Object.values(harness.permission?.modeTiers ?? {}).find(tier => tier.tier === 'ask')
+    const initial = startTier(harness.permission)
     return {
       label: initial?.name ?? MODE_COPY.askFirst,
       line: initial?.line ?? MODE_COPY.askBeforeWritesLine,
@@ -198,10 +234,10 @@ function declaredPermission(harness: PermissionHarness, read?: DraftRead): Permi
       amber: true,
     }
   if (declared) {
-    const initial = Object.values(declared.modeTiers ?? {}).find(tier => tier.tier === 'ask')
+    const initial = startTier(declared)
     return {
       label: initial?.name ?? MODE_COPY.askFirst,
-      // A profile's one `ask` mode is the one its sessions start in: the line the session's own row shows.
+      // The mode its sessions start in, under the Harness's own name: the line the session's own row shows.
       line: initial?.line ?? MODE_COPY.askFirstLine,
       icon: 'shield',
       amber: false,
@@ -227,7 +263,7 @@ const chatPermission = (): PermissionView => ({
 export function permissionView(input: {
   harness: PermissionHarness | undefined
   mode?: TaskMode | undefined
-  permission?: Partial<Pick<SessionPermission, 'approvals' | 'readback' | 'modeTiers' | 'modeGlyphs' | 'inEffect'>>
+  permission?: Partial<Pick<SessionPermission, 'approvals' | 'readback' | 'modeTiers' | 'modeGlyphs' | 'knownModes' | 'inEffect'>>
   config: readonly SessionConfigOption[]
   access: Pick<DeviceAccess, 'legacy' | 'local'> & { scopes?: ReadonlySet<DeviceScope> }
   locked?: string
@@ -269,7 +305,7 @@ function baseView(input: Parameters<typeof permissionView>[0]): PermissionView |
     const { note: _beforeStart, ...started } = declared
     return started
   }
-  const rows = tierRows(option, permission?.modeTiers, permission?.modeGlyphs, locked)
+  const rows = tierRows(option, permission?.modeTiers, permission?.modeGlyphs, locked, permission?.knownModes)
   const current = rows.find(row => row.current)
   return {
     label: current?.name ?? option.currentValue,
