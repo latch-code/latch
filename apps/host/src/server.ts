@@ -6061,6 +6061,32 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
     startupCleanup.push(() => automations.close())
+    /** Runs nobody pressed for outside a schedule: an approval one raises expires as a schedule's does. */
+    const unattendedRuns = new UnattendedRuns({
+      now,
+      log,
+      summary: id => hub!.summary(id),
+      cancel: (id, runId) => hub!.cancel(id, runId ? { runId } : undefined),
+      approvalTtlMs: harnessId =>
+        (harnessId !== STANDARD ? policy.get().unattended.approvalTtlHours.acp : policy.get().unattended.approvalTtlHours.standard)
+        * 3_600_000,
+    })
+    startupCleanup.push(() => unattendedRuns.close())
+    /**
+     * Watches the run a turn nobody pressed opened (`requestId`), so its approval expires as a schedule's does and nothing
+     * takes a later run for it; unknown, the watch learns the run at its first look.
+     */
+    async function watchUnattendedRun(id: string, requestId: string, release?: () => void): Promise<void> {
+      const runId = await hub!
+        .detail(id)
+        .then(
+          ({ summary, messages }) =>
+            (ACTIVE_STATUSES.has(summary.status) ? summary.runId : undefined)
+            ?? messages.find(message => message.role === 'user' && message.requestId === requestId)?.turnId,
+        )
+        .catch(() => undefined)
+      unattendedRuns.watch(id, release, runId)
+    }
     pluginTriggers = await PluginTriggers.open({
       dataDir,
       audit,
@@ -6118,31 +6144,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           )
         return { deviceId: standing.id, ...(projectId ? { projectId } : {}) }
       },
-      canContinue: async (sessionId, agentId) => {
+      threadState: async (sessionId, agentId) => {
         if (
           sessionOwner(sessionId) !== agentId
           || hub!.automationOf(sessionId)
           || hub!.pageOriginOf(sessionId)
           || hub!.personalOf(sessionId)
         )
-          return false
+          return 'gone'
         const unique = customAgents.chats()[agentId]
-        if (unique?.state === 'ready' && unique.sessionId === sessionId) return false
+        if (unique?.state === 'ready' && unique.sessionId === sessionId) return 'gone'
         const summary = await hub!.summary(sessionId).catch(() => undefined)
-        return (
-          Boolean(summary)
-          && !summary!.archived
-          && summary!.status === 'idle'
-          && questions.view(sessionId).length === 0
-          && promptQueues.view(sessionId).length === 0
-          && !promptQueues.pendingIn(sessionId)
-        )
+        if (!summary || summary.archived) return 'gone'
+        // Only a turn under way is waited for: it ends by itself, its approval by its expiry. A question or a queued
+        // input on an idle session can stay for good, so that session takes no event, as before.
+        if (ACTIVE_STATUSES.has(summary.status) || unattendedRuns.has(sessionId)) return 'busy'
+        return questions.view(sessionId).length > 0 || promptQueues.view(sessionId).length > 0 || promptQueues.pendingIn(sessionId)
+          ? 'gone'
+          : 'idle'
       },
       startSession: async ({ requestId, agentId, title, prompt, projectId, authorize }) => {
         authorize()
         refuseWhileUpdating('session')
         const plan = agentPlans.automation({ customAgentId: agentId, ...(projectId ? { projectId } : {}) }, 'schedule')
-        return tracked(startRequests, `plugin-trigger:${requestId}`, () =>
+        const started = await tracked(startRequests, `plugin-trigger:${requestId}`, () =>
           unattendedAgentStart({
             requestId,
             title,
@@ -6154,12 +6179,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             outsideStart: true,
           }),
         )
+        await watchUnattendedRun(started.sessionId, requestId)
+        return started
       },
       continueSession: async ({ deviceId, sessionId, requestId, prompt }) => {
         const device = devices.get(deviceId)
         if (!device) throw new AppError(403, 'plugin-trigger-owner', '授权设备已不可用。')
         const caller = queuedCaller({ deviceId, listener: device.listener, dataScope: 'all' })
         await sendPrompt(caller, sessionId, queuedPromptSchema.parse({ requestId, prompt }), false, true, { narrower: true }, true)
+        await watchUnattendedRun(sessionId, requestId)
       },
       changed: () => refresh(),
     })
@@ -6540,17 +6568,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
     startupCleanup.push(() => handoffs.close())
-    /** Runs nobody pressed for outside a schedule: an approval one raises expires as a schedule's does. */
-    const unattendedRuns = new UnattendedRuns({
-      now,
-      log,
-      summary: id => hub!.summary(id),
-      cancel: (id, runId) => hub!.cancel(id, runId ? { runId } : undefined),
-      approvalTtlMs: harnessId =>
-        (harnessId !== STANDARD ? policy.get().unattended.approvalTtlHours.acp : policy.get().unattended.approvalTtlHours.standard)
-        * 3_600_000,
-    })
-    startupCleanup.push(() => unattendedRuns.close())
     const agentCodeReturns = new AgentCodeReturns({
       handoffs,
       now,
@@ -6643,16 +6660,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         release()
         throw error
       }
-      // The run this turn opened, so the watch never takes a later one for it; unknown, the watch learns it at its first look.
-      const turn = await hub!
-        .detail(id)
-        .then(
-          ({ summary, messages }) =>
-            (ACTIVE_STATUSES.has(summary.status) ? summary.runId : undefined)
-            ?? messages.find(message => message.role === 'user' && message.requestId === input.requestId)?.turnId,
-        )
-        .catch(() => undefined)
-      unattendedRuns.watch(id, release, turn)
+      await watchUnattendedRun(id, input.requestId, release)
     }
     /**
      * Results that wait for the person's next turn in this chat, given to it execution-side (never in the person's
@@ -18398,6 +18406,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await automations.close()
           await sideQuestions.close()
           await agentMentions.close()
+          // A trigger waiting behind a running turn ends here, before the turn is ended for the stop.
+          await pluginTriggers?.close()
           await agentCodeReturns.close()
           unattendedRuns.close()
           await handoffs.close()
