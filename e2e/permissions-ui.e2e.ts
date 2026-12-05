@@ -212,12 +212,12 @@ describe('permission states in a browser', () => {
     await page.screenshot({ path: `${OUTPUT}/approval-caps-focused-dark.png`, animations: 'disabled' })
     await card.screenshot({ path: `${OUTPUT}/approval-clean-dark.png`, animations: 'disabled' })
     await page.emulateMedia({ colorScheme: 'light' })
-    // Writing what to do instead: 拒绝 sends it, Esc does not refuse, and ⌘⏎ in the input rejects with the note.
+    // Writing what to do instead: 拒绝 sends it, Esc does not refuse, and the send key in the input rejects with the note.
     await note.fill('只列出文件名')
     await card.getByRole('button', { name: '拒绝并发送', exact: true }).waitFor()
     expect(await activeKeys(card, '拒绝并发送')).toBe('')
     expect(await activeKeys(card, '允许')).toBe('')
-    await note.press('ControlOrMeta+Enter')
+    await note.press('Enter')
     await expect.poll(async () => (await detail(sessionId)).summary.status).toBe('idle')
     const settled = await detail(sessionId)
     expect(settled.messages.find(message => message.role === 'tool')?.tool?.decision).toMatchObject({ outcome: 'rejected' })
