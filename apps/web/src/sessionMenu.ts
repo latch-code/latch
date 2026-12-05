@@ -60,6 +60,7 @@ const COPY = defineCopy(
 
 /** What `PATCH /tasks/:id` changes from a menu; `priority: 'mid'` removes it. */
 export interface SessionPatch {
+  title?: string
   pinned?: boolean
   archived?: boolean
   tags?: string[] | null

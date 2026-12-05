@@ -240,6 +240,29 @@
     translate: 0 100%;
   }
 }
+:where(:root[data-motion='reduce']) .ui-sheet,
+:where(:root[data-motion='reduce']) .ui-sheet[open] {
+  translate: none;
+}
+:where(:root[data-motion='reduce']) .ui-sheet {
+  opacity: 0;
+  transition:
+    opacity calc(var(--m-sheet) * 0.7) var(--e-exit),
+    display calc(var(--m-sheet) * 0.7) allow-discrete,
+    overlay calc(var(--m-sheet) * 0.7) allow-discrete;
+}
+:where(:root[data-motion='reduce']) .ui-sheet[open] {
+  opacity: 1;
+  transition:
+    opacity var(--m-sheet) var(--e-sheet),
+    display var(--m-sheet) allow-discrete,
+    overlay var(--m-sheet) allow-discrete;
+}
+@starting-style {
+  :where(:root[data-motion='reduce']) .ui-sheet[open] {
+    opacity: 0;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-sheet,
   .ui-sheet[open] {
@@ -353,6 +376,23 @@
 }
 
 /* Reduced motion: a dialog only fades, without the scale or the rise, and a sheet changes its height at once. */
+:where(:root[data-motion='reduce']) .ui-dialog,
+:where(:root[data-motion='reduce']) .ui-dialog[open],
+:where(:root[data-motion='reduce']) .ui-dialog[data-placement='dock'],
+:where(:root[data-motion='reduce']) .ui-dialog[data-placement='dock'][open] {
+  scale: none;
+  translate: none;
+}
+@starting-style {
+  :where(:root[data-motion='reduce']) .ui-dialog[open],
+  :where(:root[data-motion='reduce']) .ui-dialog[data-placement='dock'][open] {
+    scale: none;
+    translate: none;
+  }
+}
+:where(:root[data-motion='reduce']) .ui-sheet-surface {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-dialog,
   .ui-dialog[open],

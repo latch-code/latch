@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { scrollMovesAnchor, type MenuSection } from '../src/components/overlays.tsx'
 import { SessionHeader } from '../src/shell/ConversationHeader.tsx'
+import { changesClearance } from '../src/shell/Overlays.tsx'
 import { placeName } from '../src/shell/SessionComposers.tsx'
 import { reservedLabel } from '../src/settings/devices/ReservedAttachments.tsx'
 import { ComputerChip } from '../src/components/Computers.tsx'
@@ -153,7 +154,7 @@ describe('top bar', () => {
       }),
     )
     expect(html).toMatch(/^<header class="topbar" data-phone=""><button[^>]*aria-label="返回会话列表"/)
-    expect(html).toContain('<h1 title="新会话"><span class="topbar-title-text">新会话</span></h1>')
+    expect(html).toContain('<h1><span class="topbar-title-text">新会话</span></h1>')
     expect(html).not.toContain('topbar-subline')
     expect(html).not.toContain('侧边面板')
   })
@@ -176,6 +177,17 @@ describe('popover anchoring', () => {
     expect(scrollMovesAnchor(transcript as unknown as EventTarget, trigger as unknown as Node)).toBe(false)
     expect(scrollMovesAnchor(popover as unknown as EventTarget, trigger as unknown as Node)).toBe(false)
     expect(scrollMovesAnchor(topBar as unknown as EventTarget, null)).toBe(false)
+  })
+})
+
+describe('the toast above the composer', () => {
+  const at = (inTranscript: boolean) =>
+    ({ target: { closest: (selector: string) => (inTranscript && selector === '.transcript' ? {} : null) } }) as unknown as MutationRecord
+  it('measures again for changes outside the transcript, never for a reply streaming inside it', () => {
+    expect(changesClearance([at(true), at(true), at(true)])).toBe(false)
+    expect(changesClearance([at(true), at(false)])).toBe(true)
+    expect(changesClearance([{ target: {} } as unknown as MutationRecord])).toBe(true)
+    expect(changesClearance([])).toBe(false)
   })
 })
 
@@ -275,7 +287,7 @@ it('shows the configured local Host name and the registered remote name in the d
   }
   const local = render('app', '本机演示 Mac')
   expect(local).toContain('>本机演示 Mac</button>')
-  expect(local).toContain('class="computer-pop-name" title="本机演示 Mac"')
+  expect(local).toContain('<span class="computer-pop-name">本机演示 Mac</span>')
   expect(local).not.toContain('system-hostname')
   expect(render('app', '')).toContain('>system-hostname</button>')
   expect(render('app', '', false)).toContain('>这台 Mac</button>')

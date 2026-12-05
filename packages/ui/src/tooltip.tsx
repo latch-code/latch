@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { HOLD_MS, HOLD_SLOP, pinLayer, setPopover } from './internal.ts'
+import { onPointerMoved, pointerStill, watchPointer } from './pointer.ts'
 
 /** Hovering waits this long before a tooltip appears. */
 const HOVER_DELAY = 400
@@ -19,7 +20,9 @@ const markWarm = (element: HTMLElement) => {
  * A tooltip on its trigger, the element just before it: the action's name with its shortcut after it (标签 (⌘X)), or why
  * a disabled control cannot be used. It appears after 400ms of hover with a fade from a scale of .98 (--m-enter), at once on
  * keyboard focus, and when the pointer moves on from a neighbour's tooltip it glides there from where that one stood
- * (--m-micro). It goes as soon as the pointer leaves, the trigger is pressed or Escape is pressed. It is inverted (ink
+ * (--m-micro). Only the pointer's own movement counts as hover: a trigger that scrolls or shifts under a still pointer waits
+ * for the pointer to move before its delay starts, and a scroll of anything holding the trigger takes the tooltip away.
+ * It goes as soon as the pointer leaves, the trigger is pressed or Escape is pressed. It is inverted (ink
  * on light, a lifted grey on dark), 12/16 with 6px corners, and never takes the pointer. Its text describes the
  * trigger for screen readers unless `describe` is false, as for an icon button whose name is already the same text.
  * Touch has no hover: a press and hold on the trigger shows it (the click that ends the hold does not also press the
@@ -76,11 +79,26 @@ export function Tooltip({
     const anchor = element?.previousElementSibling
     if (!active || !element || !(anchor instanceof HTMLElement)) return undefined
     if (describe) anchor.setAttribute('aria-describedby', [anchor.getAttribute('aria-describedby'), id].filter(Boolean).join(' '))
+    watchPointer()
     let timer: ReturnType<typeof setTimeout> | undefined
     let holdTimer: ReturnType<typeof setTimeout> | undefined
     let start: { x: number; y: number } | null = null
     // Shown by a press and hold: lifting the finger keeps it, and the click that ends the hold is swallowed.
     let held = false
+    /** Under the pointer by a scroll or a shift of the page: hover starts with the pointer's next move, if still over it. */
+    let stopWaiting: (() => void) | undefined
+    const wait = () => {
+      stopWaiting?.()
+      stopWaiting = onPointerMoved(() => {
+        stopWaiting?.()
+        stopWaiting = undefined
+        if (anchor.matches(':hover')) show(false)
+      })
+    }
+    const stopWait = () => {
+      stopWaiting?.()
+      stopWaiting = undefined
+    }
     const show = (immediate: boolean) => {
       clearTimeout(timer)
       if (anchor.getAttribute('aria-expanded') === 'true') return
@@ -91,9 +109,10 @@ export function Tooltip({
           if (anchor.getAttribute('aria-expanded') !== 'true') setOpen(true)
         }, HOVER_DELAY)
     }
-    const hide = () => {
+    /** `glideNext`: a neighbour hovered right after takes over from here; not when a scroll moved the trigger away. */
+    const hide = (glideNext = true) => {
       clearTimeout(timer)
-      if (element.matches(':popover-open')) markWarm(element)
+      if (glideNext && element.matches(':popover-open')) markWarm(element)
       setOpen(false)
       stopDismissing()
     }
@@ -101,12 +120,23 @@ export function Tooltip({
       if (anchor.getAttribute('aria-expanded') === 'true') hide()
     })
     expanded.observe(anchor, { attributes: true, attributeFilter: ['aria-expanded'] })
+    // Anything holding the trigger scrolled: the tooltip goes, and the trigger waits for the pointer to move again.
+    const scrolled = (event: Event) => {
+      if (held || !(event.target instanceof Node) || !event.target.contains(anchor)) return
+      hide(false)
+      wait()
+    }
     const enter = (event: PointerEvent) => {
-      if (event.pointerType !== 'touch') show(false)
+      if (event.pointerType === 'touch') return
+      document.addEventListener('scroll', scrolled, true)
+      if (pointerStill(event)) wait()
+      else show(false)
     }
     const leave = (event: PointerEvent) => {
       // A finger leaves the trigger as it lifts: a tooltip it held open stays until the next touch.
       if (event.pointerType === 'touch' && held) return
+      stopWait()
+      document.removeEventListener('scroll', scrolled, true)
       hide()
     }
     const outside = (event: Event) => {
@@ -175,6 +205,8 @@ export function Tooltip({
       clearTimeout(timer)
       cancelHold()
       stopDismissing()
+      stopWait()
+      document.removeEventListener('scroll', scrolled, true)
       anchor.removeEventListener('pointerenter', enter)
       anchor.removeEventListener('pointerleave', leave)
       anchor.removeEventListener('pointerdown', down)

@@ -61,6 +61,15 @@ const tray = (items: PromptQueueItem[], canSend: boolean, options: Partial<Compo
     }),
   )
 describe('queued follow-up presentation', () => {
+  it('gives each row one menu with its order, 编辑 and 移除, and none when the row allows nothing', () => {
+    const two = [item, { ...item, id: 'other', text: 'Second' }]
+    const html = tray(two, true)
+    expect(html.match(/role="menu" aria-label="排队消息操作"/g)).toHaveLength(2)
+    for (const label of ['下移', '上移', '编辑', '移除']) expect(html).toContain(`data-label="${label}"`)
+    expect(html).not.toContain(' title=')
+    const bare = tray([item], false, { canRemove: false, onEdit: undefined })
+    expect(bare).not.toContain('排队消息操作')
+  })
   it('puts a queued draft in the stop slot on desktop and touch', () => {
     const capable = renderComposer(true)
     expect(capable).toContain('aria-label="排队发送"')

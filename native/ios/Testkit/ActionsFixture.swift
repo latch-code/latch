@@ -68,6 +68,16 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
             return result
         }
     }
+    // The same session once its permission says which modes the profile knows: a mode outside that list is 未归类.
+    func classifiedRows() -> Any {
+        var permission = config["permission"].object
+        permission["knownModes"] = .array(config["permission"]["modeTiers"].object.keys.sorted().map { .string($0) })
+        var detail = config.object
+        detail["permission"] = .object(permission)
+        guard let control = PhoneSessionConfig.controls(.object(detail), harness: value["harness"]).first(where: { $0.kind == .permission })
+        else { return NSNull() }
+        return control.rows.map { "\($0.name)|\($0.line ?? "")|\($0.neverAsks)" }
+    }
     return [
         "subagents": value["subagents"].array.map { entry -> Any in
             guard let row = PhoneSubagents.row(entry["message"], requested: entry["requested"].bool, canStop: entry["canStop"].bool, approval: entry["approval"]) else { return NSNull() }
@@ -98,6 +108,7 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
             return [String(describing: choices.primary), choices.alternate.map { String(describing: $0) } ?? ""]
         },
         "controls": controls(config),
+        "classifiedModes": classifiedRows(),
         "launchControls": value["launchConfigs"].array.map(controls),
         "chatControls": PhoneSessionConfig.controls(.object(["config": config["config"], "summary": .object(["mode": .string("chat"), "level": .string("L3")])]), harness: value["harness"]).map(\.kind.rawValue),
         "configWrites": [

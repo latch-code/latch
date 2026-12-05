@@ -3498,7 +3498,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     })
     expect(result.cleared).toEqual([[], ['下一条消息开始新的上下文', '上下文已经清空，Codex 看不到之前的消息，记录仍留在这里。']])
     expect(result.status).toEqual({ text: '命令运行中 · pnpm test', clock: '1:00', tone: 'plain' })
-    expect(result.subtitle).toEqual(['Codex', '不再询问', 'main', '62%'])
+    // The mode under Codex's own name for it; Latch's tier still decides that the row is amber.
+    expect(result.subtitle).toEqual(['Codex', 'Yolo', 'main', '62%'])
     expect(result.neverAsks).toBe(true)
     expect(result.judged).toEqual(['true:拦下', 'false:没有问你', 'false:拦下'])
     expect(result.blocked).toEqual([
@@ -7451,10 +7452,11 @@ S4 -->|是\n继续| End["保留\\n"]`
           summary: { mode: 'agent', level: 'L3' },
           permission: {
             modeTiers: {
-              ask: { tier: 'plan', name: 'Ask' },
+              // A mode of its own that Latch selects with a flag keeps its name; one Latch builds from a flag takes the tier's word.
+              ask: { tier: 'plan', name: 'Ask', sets: '--mode ask' },
               plan: { tier: 'plan', name: 'Plan' },
               agent: { tier: 'ask', name: 'Agent' },
-              force: { tier: 'never', name: 'Agent --force' },
+              force: { tier: 'never', sets: '--force' },
             },
           },
           config: [
@@ -7836,16 +7838,26 @@ S4 -->|是\n继续| End["保留\\n"]`
       ['steer', ''],
     ])
     expect(result.controls).toEqual([
-      // The main rows are asking, the model's and never; reading and the rules' go under 更多, a mode with no tier is left out.
+      // Every row under the Harness's own name; the main ones are asking, the model's and never, the rest under 更多.
       {
         kind: 'permission',
         id: 'mode',
-        label: '不再询问',
+        label: 'Bypass',
         amber: true,
-        rows: ['只看不改+', '先问你', '按规则放行+', '由模型判断', '不再询问*'],
+        rows: ['Plan+', 'Default', 'Accept edits+', 'Auto', 'Bypass*', 'Odd+'],
       },
       { kind: 'model', id: 'model', label: 'Small', amber: false, rows: ['Small*', 'Large'] },
       { kind: 'thinking', id: 'effort', label: '高', amber: false, rows: ['高*'] },
+    ])
+    // Once the session says which modes the profile knows: the rest keep their own name, marked 未归类, last, and are
+    // counted as modes that may not ask.
+    expect(result.classifiedModes).toEqual([
+      'Plan||false',
+      'Default|每一步先问你|false',
+      'Accept edits||false',
+      'Auto||false',
+      'Bypass||true',
+      'Odd|未归类|true',
     ])
     expect(result.chatControls).toEqual(['model', 'thinking'])
     expect(result.launchControls).toEqual([
@@ -7865,9 +7877,9 @@ S4 -->|是\n继续| End["保留\\n"]`
         {
           kind: 'permission',
           id: 'mode',
-          label: 'Agent --force',
+          label: '不再询问',
           amber: true,
-          rows: ['Ask+', 'Plan+', 'Agent', 'Agent --force*'],
+          rows: ['Ask+', 'Plan native+', 'Agent native', '不再询问*'],
           source: 'launch',
           note: '启动设置 · 未独立读回',
           noteDetail: '这项设置通过进程启动参数应用；Agent 没有独立报告该参数的有效值。',
@@ -7956,7 +7968,8 @@ S4 -->|是\n继续| End["保留\\n"]`
             { configId: 'mode', value: 'auto' },
           ],
         },
-        rows: ['', '高', '由模型判断'],
+        // The picked row under the Harness's own name for it, as its own menu titles it.
+        rows: ['', '高', 'Auto'],
       },
       // Another Harness takes the widest row no wider than the source's and says what it could not keep.
       other: {

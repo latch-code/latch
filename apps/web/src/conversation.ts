@@ -609,6 +609,8 @@ export interface ToolLabel {
   verb?: string
   object: string
   mono: boolean
+  /** A command on several lines shows its first; this many more follow it. */
+  more?: number
 }
 
 const PATH_KEYS = ['path', 'file', 'file_path', 'filePath']
@@ -745,15 +747,24 @@ export function toolLabel(message: Pick<Message, 'tool' | 'toolName' | 'state'>)
   const verb = VERBS[kind]
   let object: string | undefined
   let mono = true
+  let more = 0
   // A shell wrapper is not the command: the row shows what it carried, and the reported line stays in its details.
-  if (kind === 'execute') object = commandLine(tool)?.command
-  else if (kind === 'read' || kind === 'edit' || kind === 'delete' || kind === 'move') {
+  if (kind === 'execute') {
+    object = commandLine(tool)?.command
+    // A command on several lines shows its first line, never the raw title with its wrapper; the rest is counted.
+    const whole = object === undefined ? approvalCommand(tool) : undefined
+    if (whole) {
+      const lines = whole.command.split('\n').filter(line => line.trim())
+      object = lines[0]?.replace(/\s*\\$/u, '') || undefined
+      more = lines.length - 1
+    }
+  } else if (kind === 'read' || kind === 'edit' || kind === 'delete' || kind === 'move') {
     const path = tool?.locations?.[0] ?? argument(tool?.input, PATH_KEYS)
     object = path === undefined ? undefined : shortPath(path)
     mono = false
   } else if (kind === 'search') object = argument(tool?.input, ['query', 'pattern', 'q'])
   else if (kind === 'fetch') object = argument(tool?.input, ['url'])
-  if (object !== undefined && verb !== undefined) return { verb, object, mono }
+  if (object !== undefined && verb !== undefined) return { verb, object, mono, ...(more > 0 ? { more } : {}) }
   // A title that only repeats the tool's identifier is the raw name.
   if (tool?.title && tool.title !== message.toolName) return { object: tool.title, mono: false }
   return message.toolName ? { object: message.toolName, mono: true } : { object: COPY.toolCall, mono: false }
@@ -995,12 +1006,12 @@ export function reasoningSections(text: string, live = false): ReasoningSection[
 // ---- A turn's blocks and its fold --------------------------------------------------------------------------------
 
 /**
- * A row of the work: a tool, a block's reasoning, a run of finished quiet steps (reads, listings, searches) as one row,
- * or, where the reader chose to keep the work folded, the steps between the rows that always show.
+ * A row of the work: a tool, a block's reasoning, a run of finished steps with the thoughts between them as one counted
+ * row, or, where the reader chose to keep the work folded, the steps between the rows that always show.
  */
-type WorkStep = { kind: 'tool' | 'thinking'; message: Message }
+export type WorkStep = { kind: 'tool' | 'thinking'; message: Message }
 
-export type WorkItem = WorkStep | { kind: 'reads'; messages: Message[] } | { kind: 'steps'; items: WorkStep[] }
+export type WorkItem = WorkStep | { kind: 'run'; items: WorkStep[] } | { kind: 'steps'; items: WorkStep[] }
 
 /** How much of the work a reader keeps in view (设置 › 通用 › 工作过程). */
 export type WorkLevel = 'all' | 'failures' | 'folded'
@@ -1056,8 +1067,24 @@ export function workSectionSummary(
   const thinking = last?.kind === 'thinking' && last.message.id === thinkingId
   if (!tools.length || thinking) return { words: undefined, running: executing && thinking }
 
-  const counts = { edit: 0, read: 0, list: 0, search: 0, execute: 0, fetch: 0, other: 0 }
-  for (const message of tools) {
+  const counts = stepCounts(tools)
+  // One named file or tool is more informative than a count. Commands stay compact even if their arguments are long.
+  if (tools.length === 1 && !counts.execute) {
+    const only = tools[0]!
+    const label = (counts.edit ? diffLabel(only.tool, false) : undefined) ?? toolLabel(only)
+    if (label.verb || (counts.other && label.object)) {
+      return { words: label.verb ? `${label.verb} ${label.object}` : label.object, running: false }
+    }
+  }
+  return { words: countWords(counts), running: false }
+}
+
+type StepCounts = Record<'edit' | 'read' | 'list' | 'search' | 'execute' | 'fetch' | 'other', number>
+
+/** What the steps did, each counted as it reports itself: a classified command by its actions, the rest once by kind. */
+function stepCounts(messages: readonly Message[]): StepCounts {
+  const counts: StepCounts = { edit: 0, read: 0, list: 0, search: 0, execute: 0, fetch: 0, other: 0 }
+  for (const message of messages) {
     if (isReview(message.tool)) counts.other++
     else if (message.tool?.diffs?.length) counts.edit++
     else {
@@ -1070,14 +1097,11 @@ export function workSectionSummary(
       }
     }
   }
-  // One named file or tool is more informative than a count. Commands stay compact even if their arguments are long.
-  if (tools.length === 1 && !counts.execute) {
-    const only = tools[0]!
-    const label = (counts.edit ? diffLabel(only.tool, false) : undefined) ?? toolLabel(only)
-    if (label.verb || (counts.other && label.object)) {
-      return { words: label.verb ? `${label.verb} ${label.object}` : label.object, running: false }
-    }
-  }
+  return counts
+}
+
+/** Counts in words, the most frequent first (ties in a fixed order), two kinds at most and the rest as 「另 N 项」. */
+function countWords(counts: StepCounts): string {
   const kinds = [
     [counts.edit, COPY.fileOperations],
     [counts.read, COPY.readFiles],
@@ -1087,15 +1111,16 @@ export function workSectionSummary(
     [counts.fetch, COPY.fetches],
     [counts.other, COPY.toolCalls],
   ] as const
+  const ordered = [...kinds].sort((a, b) => b[0] - a[0])
   const parts: string[] = []
   let more = 0
-  for (const [count, describe] of kinds) {
+  for (const [count, describe] of ordered) {
     if (!count) continue
     if (parts.length < 2) parts.push(describe(count))
     else more += count
   }
   if (more) parts.push(COPY.moreActions(more))
-  return { words: parts.join(currentLocale() === 'en' ? ', ' : '，'), running: false }
+  return parts.join(currentLocale() === 'en' ? ', ' : '，')
 }
 
 /** Subagents have their own inspectable group. Attachments and attention labels stay beside the prose. */
@@ -1107,8 +1132,8 @@ function separateWorkRow(message: Message): boolean {
 }
 
 /** The rows a level leaves: all, only the exceptions, or individually expandable sections between the exceptions. */
-function atLevel(items: WorkStep[], level: WorkLevel): WorkItem[] {
-  if (level === 'all') return joinQuiet(items)
+function atLevel(items: WorkStep[], level: WorkLevel, liveId: string | undefined): WorkItem[] {
+  if (level === 'all') return joinRuns(items, liveId)
   const out: WorkItem[] = []
   let rest: WorkStep[] = []
   const flush = () => {
@@ -1125,44 +1150,49 @@ function atLevel(items: WorkStep[], level: WorkLevel): WorkItem[] {
   return out
 }
 
-/** How many consecutive finished quiet steps run together into one row. */
-export const QUIET_GROUP_MIN = 3
+/** How many finished tool steps in a row run together into one counted row; the thoughts between them are not counted. */
+const RUN_MIN = 3
 
 /**
- * A step that runs together with its neighbours: a read, a listing or a search that finished and that nobody had to
- * decide about. A command, an edit, a step that failed, was refused, was interrupted or has an unknown result, one
- * with pictures, a subagent and anything still running always stays a row of its own.
+ * A step that runs together with its neighbours: a read, listing, search, command or other call that finished and that
+ * no person decided about. A judgement that is no decision joins too: a call that ran without an ask (`unasked`, every
+ * call under a model-judged tier) and one Latch 内置's own model approved; the row keeps its note when opened or hovered.
+ * An edit, a person's decision, any other judgement, a review, a step that failed, was refused, was interrupted or has
+ * an unknown result, one with pictures, a subagent, a command past 「操控这台 Mac」 and anything still running stays a
+ * row of its own.
  */
-function quietStep(message: Message): boolean {
+function runStep(message: Message): boolean {
   if (message.state !== 'completed' || shownToolState(message) !== 'completed') return false
   const tool = message.tool
-  if (message.subagent || message.attachments?.length || tool?.decision || tool?.judged || tool?.blocked || tool?.diffs?.length)
-    return false
+  if (tool?.decision || tool?.blocked || tool?.diffs?.length || isReview(tool) || separateWorkRow(message)) return false
+  if (tool?.judged && !quietJudgement(tool.judged)) return false
   const kind = rowKind(message)
-  return kind === 'read' || kind === 'search'
+  return kind !== 'edit' && kind !== 'delete' && kind !== 'move'
 }
 
-/** What a run of quiet steps did, counted from the steps themselves: 「读取 3 个文件，搜索 2 次」. */
-export function quietGroupWords(messages: readonly Message[]): string {
-  const counts = { read: 0, list: 0, search: 0 }
-  for (const message of messages) {
-    const actions = shownActions(message)
-    if (actions) for (const action of actions) counts[action.kind]++
-    else counts[rowKind(message) === 'read' ? 'read' : 'search']++
-  }
-  return quietWords(counts)
-}
+/** A judgement that decided nothing a person needs to see: the call ran unasked, or Latch 内置's own model approved it. */
+const quietJudgement = (judged: NonNullable<NonNullable<Message['tool']>['judged']>) =>
+  judged.own ? judged.outcome === 'approved' : judged.outcome === 'unasked'
 
-function joinQuiet(items: WorkItem[]): WorkItem[] {
+/** The thought that still streams, its answer not begun: like the step still running, it stays out of any run. */
+const liveThought = (item: WorkStep, liveId: string | undefined) =>
+  item.kind === 'thinking' && item.message.id === liveId && !item.message.text
+
+/**
+ * Consecutive finished steps as one row once there are `RUN_MIN` of them. A settled thought never ends a run: it is
+ * part of the run around it, in its place, and of the run that follows or else the one before it. A run keeps the key of
+ * its first step as it grows; the step still running and the thought still streaming stay below it until they settle.
+ */
+function joinRuns(items: readonly WorkStep[], liveId?: string): WorkItem[] {
   const out: WorkItem[] = []
-  let run: Message[] = []
+  let run: WorkStep[] = []
   const flush = () => {
-    if (run.length >= QUIET_GROUP_MIN) out.push({ kind: 'reads', messages: run })
-    else for (const message of run) out.push({ kind: 'tool', message })
+    if (run.filter(item => item.kind === 'tool').length >= RUN_MIN) out.push({ kind: 'run', items: run })
+    else out.push(...run)
     run = []
   }
   for (const item of items) {
-    if (item.kind === 'tool' && quietStep(item.message)) run.push(item.message)
+    if (item.kind === 'thinking' ? !liveThought(item, liveId) : runStep(item.message)) run.push(item)
     else {
       flush()
       out.push(item)
@@ -1170,6 +1200,79 @@ function joinQuiet(items: WorkItem[]): WorkItem[] {
   }
   flush()
   return out
+}
+
+/**
+ * The rows an opened section shows. Its runs are joined as everywhere else, but a section that is one run, with nothing
+ * beside it but what is still running or streaming, shows that run's steps directly: the section's own row already says
+ * what they were, and a live section does not switch between a list and a run row with every step.
+ */
+export function sectionRows(items: readonly WorkStep[], liveId?: string): WorkItem[] {
+  const joined = joinRuns(items, liveId)
+  const runs = joined.filter(item => item.kind === 'run').length
+  if (runs !== 1) return joined
+  const settled = joined.some(
+    item => item.kind === 'tool' && item.message.state !== 'running' && item.message.state !== 'queued' && !liveThought(item, liveId),
+  )
+  return settled ? joined : [...items]
+}
+
+/** The tool messages of a run, in order. */
+export const runTools = (items: readonly WorkStep[]): Message[] => items.filter(item => item.kind === 'tool').map(item => item.message)
+
+/** What a run did, counted from the steps themselves, the most frequent first: 「运行 6 条命令，读取 5 个文件，另 3 项」. */
+export function runWords(messages: readonly Message[]): string {
+  return countWords(stepCounts(messages))
+}
+
+/** A run's glyph: reads or searches alone say so, anything mixed is a list of steps. */
+export function runGlyph(messages: readonly Message[]): 'read' | 'search' | 'steps' {
+  const kinds = messages.map(message => rowKind(message))
+  if (kinds.every(kind => kind === 'read')) return 'read'
+  if (kinds.every(kind => kind === 'search')) return 'search'
+  return 'steps'
+}
+
+/** How many steps an opened run or section lists before 「显示其余 N 步」. */
+export const STEP_CAP = 8
+
+/**
+ * An opened list cut after its first `STEP_CAP` steps: what shows, what waits behind 「显示其余 N 步」 and how many steps
+ * that is. A step that went wrong or waits, and what still runs or streams at the end, is never behind it, and the rows
+ * keep their order. A rest of one step is shown rather than replaced by a button.
+ */
+export function capRows(
+  rows: readonly WorkItem[],
+  liveId?: string,
+): { shown: WorkItem[]; rest: WorkItem[]; tail: WorkItem[]; count: number } {
+  const steps = (item: WorkItem): number =>
+    'items' in item ? item.items.filter(step => step.kind === 'tool').length : item.kind === 'tool' ? 1 : 0
+  const whole = { shown: [...rows], rest: [], tail: [], count: 0 }
+  let cut = 0
+  // A closed run is one row of the list, whatever it holds.
+  const weight = (item: WorkItem) => (item.kind === 'run' ? 1 : steps(item))
+  for (let seen = 0; cut < rows.length && seen + weight(rows[cut]!) <= STEP_CAP; cut++) seen += weight(rows[cut]!)
+  // What is still running or streaming stays below the button.
+  let end = rows.length
+  while (end > cut) {
+    const item = rows[end - 1]!
+    if (
+      item.kind === 'thinking'
+        ? liveThought(item, liveId)
+        : item.kind === 'tool' && (item.message.state === 'running' || item.message.state === 'queued')
+    )
+      end--
+    else break
+  }
+  // Nothing that always shows waits behind it: the list is shown up to the last such row.
+  for (let index = cut; index < end; index++) {
+    const item = rows[index]!
+    if (item.kind === 'tool' && alwaysShown(item.message)) cut = index + 1
+  }
+  const rest = rows.slice(cut, end)
+  const count = rest.reduce((sum, item) => sum + steps(item), 0)
+  if (count < 2) return whole
+  return { shown: rows.slice(0, cut), rest, tail: rows.slice(end), count }
 }
 
 const CHECKLIST_TOOL_NAMES = new Set([
@@ -1223,22 +1326,22 @@ export function planStepActivity(turn: Turn, active: boolean): string | undefine
   return undefined
 }
 
-export type SubagentStepItem = { kind: 'reads'; messages: Message[] } | { kind: 'step'; message: Message }
+export type SubagentStepItem = { kind: 'run'; messages: Message[] } | { kind: 'step'; message: Message }
 
 /**
- * A subagent's own step list with consecutive finished quiet reads/listings/searches collapsed into one row, preserving
- * tool edits, commands, assistant notes, follow-up prompts and nested subagents in order.
+ * A subagent's own step list with consecutive finished steps joined into one counted row by the same rule as the turn's
+ * (`runStep`, `RUN_MIN`), preserving edits, failures, assistant notes, follow-up prompts and nested subagents in order.
  */
 export function joinSubagentSteps(steps: readonly Message[]): SubagentStepItem[] {
   const out: SubagentStepItem[] = []
   let run: Message[] = []
   const flush = () => {
-    if (run.length >= QUIET_GROUP_MIN) out.push({ kind: 'reads', messages: run })
+    if (run.length >= RUN_MIN) out.push({ kind: 'run', messages: run })
     else for (const message of run) out.push({ kind: 'step', message })
     run = []
   }
   for (const step of steps) {
-    if (step.role === 'tool' && quietStep(step)) run.push(step)
+    if (step.role === 'tool' && runStep(step)) run.push(step)
     else {
       flush()
       out.push({ kind: 'step', message: step })
@@ -1304,17 +1407,18 @@ export function subagentDuration(
 }
 
 /**
- * The turn's blocks. Three or more consecutive finished quiet steps are one row, 「读取 4 个文件」, in a running turn as
- * in a settled one: the step still running stays below it and joins it once it finishes. The group is keyed by its
- * first step, so it keeps its place and whether it is open while it grows. `level` then leaves every row, only the rows
- * that always show (`alwaysShown`), or those with the rest folded between them; a block it leaves nothing of is gone.
+ * The turn's blocks. At 「全部显示」 three or more consecutive finished steps, with the thoughts between them, are one
+ * row, 「运行 4 条命令，读取 2 个文件」, in a running turn as in a settled one: the step still running and the thought
+ * still streaming (`liveId`) stay below it and join it once they settle. The run is keyed by its first step, so it keeps
+ * its place and whether it is open while it grows. `level` then leaves every row, only the rows that always show
+ * (`alwaysShown`), or those with the rest folded between them; a block it leaves nothing of is gone.
  */
-export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string): TurnBlock[] {
+export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string, liveId?: string): TurnBlock[] {
   const blocks: TurnBlock[] = []
   let work: WorkStep[] = []
   const flush = () => {
     if (work.length === 0) return
-    const items = atLevel(work, level)
+    const items = atLevel(work, level, liveId)
     if (items.length > 0) blocks.push({ kind: 'work', key: `work:${work[0]!.message.id}`, items })
     work = []
   }

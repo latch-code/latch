@@ -217,7 +217,8 @@
 .palette-row-path-start {
   flex-shrink: 999;
 }
-.palette-row-keys {
+.palette-row-keys,
+.palette-row-trail {
   flex: none;
   margin-inline-start: auto;
   padding-inline-start: var(--sp-16);
@@ -225,6 +226,41 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   white-space: nowrap;
+}
+/* A time is muted, never faint: it is read, not decoration. It stays on touch screens, where keys do not. */
+.palette-row-trail {
+  color: var(--muted);
+}
+/* A session's state, as on its sidebar row: the mark on the Harness icon's corner, the words or the time at the end. */
+.palette-row .session-row-glyph {
+  position: relative;
+  display: inline-flex;
+}
+.palette-row .session-row-state {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--pop);
+  box-shadow: 0 0 0 1px var(--pop);
+}
+.palette-row .session-row-state > :is(.ui-status-glyph, svg) {
+  zoom: calc(10 / 12);
+}
+.palette-row .session-row-glyph[data-tone='running'] .session-row-state,
+.palette-row-trail .ui-spinner {
+  color: var(--work-running);
+}
+.palette-row .session-row-glyph[data-tone='waiting'] .session-row-state {
+  color: var(--amber-icon);
+}
+.palette-row .session-row-glyph[data-tone='failed'] .session-row-state {
+  color: var(--red);
 }
 .palette-note {
   padding: var(--sp-6) var(--sp-10);

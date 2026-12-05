@@ -12,6 +12,7 @@ import { GitReader } from '../src/changes/git.ts'
 import { cleanupOutputs, listSessionOutputs, previewOutputsCleanup } from '../src/changes/outputs.ts'
 import { sessionReferences } from '../src/files/references.ts'
 import { FileReferenceStore } from '../src/files/reference-store.ts'
+import { writeNewFile } from './helpers/file-birth.ts'
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
@@ -43,10 +44,12 @@ async function watchOutputs(options: { hashBytes?: number } = {}) {
       return () => {}
     },
   })
-  // The run must predate the new files even on a file system with coarse birth timestamps.
+  return { ...f, handle: await startBeforeFiles(f), changed }
+}
+// The run must predate the new files even on a file system with coarse timestamps.
+async function startBeforeFiles(f: Awaited<ReturnType<typeof fixture>>) {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 1000)
-  const handle = await f.service.start(f.input).finally(() => clock.mockRestore())
-  return { ...f, handle, changed }
+  return f.service.start(f.input).finally(() => clock.mockRestore())
 }
 describe('bounded per-run workspace changes', () => {
   it('requires a file birth distinguishable from a filesystem returning only its last change time', () => {
@@ -305,7 +308,7 @@ describe('bounded per-run workspace changes', () => {
       },
     })
     await Promise.all(['a.txt', 'b.txt', 'c.txt'].map(name => writeFile(join(f.root, name), 'old')))
-    const handle = await f.service.start(f.input)
+    const handle = await startBeforeFiles(f)
     await mkdir(join(f.root, 'reports'))
     await writeFile(join(f.root, 'reports', 'result.txt'), 'new')
     changed('reports')
@@ -325,7 +328,7 @@ describe('bounded per-run workspace changes', () => {
     await mkdir(join(f.root, 'docs'))
     const path = 'docs/notes.pdf'
     await writeFile(join(f.root, path), 'preexisting document')
-    const handle = await f.service.start(f.input)
+    const handle = await startBeforeFiles(f)
     await writeFile(join(f.root, 'saving.tmp'), 'saved document')
     await rename(join(f.root, 'saving.tmp'), join(f.root, path))
     changed(path)
@@ -604,9 +607,9 @@ describe('bounded per-run workspace changes', () => {
     const f = await fixture({ platform: 'linux', settleMs: 0 })
     await mkdir(join(f.root, 'docs'), { recursive: true })
     await writeFile(join(f.root, 'docs', 'existing.html'), '<h1>Old</h1>')
-    const handle = await f.service.start(f.input)
+    const handle = await startBeforeFiles(f)
     await writeFile(join(f.root, 'docs', 'existing.html'), '<h1>Edited</h1>')
-    await writeFile(join(f.root, 'docs', 'created.html'), '<h1>New</h1>')
+    await writeNewFile(join(f.root, 'docs', 'created.html'), '<h1>New</h1>')
     const settled = await handle.finish()
 
     expect(settled.files.find(file => file.path === 'docs/created.html')).toMatchObject({

@@ -56,6 +56,10 @@ export interface PaletteEntry {
   /** Other words the row answers to; they are not drawn. */
   keywords?: string
   shortcut?: string
+  /** At the row's end where a shortcut would be: a session's state or how long ago it changed. */
+  trail?: ReactNode
+  /** Said after the label to assistive technology, with `sub`: a session's state and time. */
+  description?: string
   icon: ReactNode
   /** Shown before anything is typed. */
   root?: boolean
@@ -116,9 +120,10 @@ export function fileFolder(path: string, name: string, root: string | undefined)
   return [root, folder].filter(Boolean).join('/')
 }
 
-export function recentSessions(tasks: readonly TaskSummary[], limit = 4): TaskSummary[] {
+/** The latest sessions, leaving out the one already in front of you (`open`): choosing it would go nowhere. */
+export function recentSessions(tasks: readonly TaskSummary[], limit = 4, open: string | null = null): TaskSummary[] {
   return tasks
-    .filter(task => !task.archived)
+    .filter(task => !task.archived && task.id !== open)
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, limit)
 }
@@ -200,6 +205,11 @@ export function paletteGroups({
   if (!typed)
     return [sessionGroup(COPY.recent, [...recent]), { label: COPY.commands, rows: commands.filter(command => command.root) }].filter(shown)
   const matchedSessions = matchEntries(sessions, typed)
+  const settingsGroup = { label: COPY.settings, rows: matchEntries(settings, typed) }
+  const commandsGroup = { label: COPY.commands, rows: matchEntries(commands, typed) }
+  // A section found only by a word on its page (密度 under 外观) stays below a command named by the words.
+  const named = (rows: readonly PaletteRow[]) => rows.some(row => row.mark !== undefined)
+  const settingsFirst = named(settingsGroup.rows) || !named(commandsGroup.rows)
   return [
     {
       ...sessionGroup(COPY.sessions, matchedSessions.slice(0, SESSION_ROWS)),
@@ -208,8 +218,7 @@ export function paletteGroups({
     { label: COPY.files, rows: files?.rows ?? [], notes: files ? searchNotes({ ...files, loading: false }, FILE_WORDS) : [] },
     { label: COPY.agents, rows: matchEntries(myAgents, typed) },
     { label: 'Harness', rows: matchEntries(agents, typed) },
-    { label: COPY.settings, rows: matchEntries(settings, typed) },
-    { label: COPY.commands, rows: matchEntries(commands, typed) },
+    ...(settingsFirst ? [settingsGroup, commandsGroup] : [commandsGroup, settingsGroup]),
     {
       label: COPY.inMessages,
       rows: messages?.rows ?? [],

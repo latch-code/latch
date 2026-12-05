@@ -560,6 +560,18 @@ describe('the 权限 panel', () => {
     for (const gone of ['ui-hint', '收起', '更多']) expect(html).not.toContain(gone)
   })
 
+  it('says what Latch hands the program for a mode Latch implements, on the segment’s hover and under the strip', () => {
+    const list = rows(3).map((row, index) => (index === 1 ? { ...row, sets: '--yolo' } : row))
+    const html = renderToStaticMarkup(createElement(PermissionPanel, { view: view(list), onChoose() {} }))
+    // Behind the chosen segment's hover, and once more under the strip, where the Harness's own settings are listed.
+    expect(html.match(/Latch 设置 --yolo/gu)).toHaveLength(2)
+    expect(html).toContain('class="permission-in-effect"')
+    // Nothing is listed for a Harness whose modes are all its own.
+    expect(renderToStaticMarkup(createElement(PermissionPanel, { view: view(rows(3)), onChoose() {} }))).not.toContain(
+      'permission-in-effect',
+    )
+  })
+
   it('draws every Harness’s modes as segments: one mode, more than a row holds, and a mode this device cannot choose', () => {
     // One mode, and before any are reported the one that is true now: a strip of one segment, never a list.
     expect(stripRows(view(rows(1)))).toHaveLength(1)

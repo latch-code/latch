@@ -466,6 +466,15 @@
 
 /* Reduced motion: the approval slot and its preview open and fold at once, the slot fading as it goes; chevrons turn
  * at once and the countdown steps without sliding. */
+:where(:root[data-motion='reduce']) .approval-slot {
+  transition: opacity calc(var(--m-micro) * 0.7) var(--e-exit);
+}
+:where(:root[data-motion='reduce']) .approval-preview,
+:where(:root[data-motion='reduce']) .approval-preview[data-open],
+:where(:root[data-motion='reduce']) .pair-qr,
+:where(:root[data-motion='reduce']) .pair-foot {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .approval-slot {
     transition: opacity calc(var(--m-micro) * 0.7) var(--e-exit);

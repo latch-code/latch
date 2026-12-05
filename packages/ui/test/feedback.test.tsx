@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
 import {
   Button,
@@ -82,6 +83,65 @@ describe('notices and toasts', () => {
     await expect.element(screen.getByRole('status')).toHaveTextContent('已由「我的手机」处理')
     await expect.poll(() => dismissed.mock.calls.length).toBe(1)
   })
+
+  it('holds a toast while the mouse rests on it, then gives it its full time again', async () => {
+    const dismissed = vi.fn()
+    const screen = await render(
+      <div>
+        <button type="button">别处</button>
+        <Toast duration={600} onDismiss={dismissed}>
+          已由「我的手机」处理
+        </Toast>
+      </div>,
+    )
+    const toast = screen.getByRole('status')
+    await userEvent.hover(toast)
+    await new Promise(done => setTimeout(done, 1000))
+    expect(dismissed).not.toHaveBeenCalled()
+    await userEvent.hover(screen.getByRole('button', { name: '别处' }))
+    await expect.poll(() => dismissed.mock.calls.length).toBe(1)
+    // A plain toast has nothing to close; only a failure does.
+    expect(toast.element().querySelector('button')).toBeNull()
+  })
+
+  it('gives a failure longer and a 关闭 that takes it away, held while focus is on it', async () => {
+    const dismissed = vi.fn()
+    const screen = await render(
+      <Toast tone="error" onDismiss={dismissed}>
+        重命名失败，请重试
+      </Toast>,
+    )
+    const close = screen.getByRole('button', { name: '关闭' })
+    close.element().focus()
+    await new Promise(done => setTimeout(done, 300))
+    expect(dismissed).not.toHaveBeenCalled()
+    await close.click()
+    expect(dismissed).toHaveBeenCalledTimes(1)
+  })
+
+  it('fades a leaving toast out over the shorter exit, out of reach, with its time stopped', async () => {
+    const dismissed = vi.fn()
+    const screen = await render(
+      <Toast duration={50} leaving onDismiss={dismissed}>
+        已由「我的手机」处理
+      </Toast>,
+    )
+    const toast = document.querySelector<HTMLElement>('.ui-toast')!
+    expect(toast.hasAttribute('data-leaving')).toBe(true)
+    expect(toast.inert).toBe(true)
+    const style = getComputedStyle(toast)
+    expect(style.animationName).toBe('ui-fade-out')
+    expect(style.animationDuration).toBe('0.112s')
+    expect(style.pointerEvents).toBe('none')
+    await new Promise(done => setTimeout(done, 200))
+    expect(dismissed).not.toHaveBeenCalled()
+    // Reduced motion keeps the fade, on the shortened time.
+    await emulateMedia({ 'prefers-reduced-motion': 'reduce' }, () => {
+      expect(getComputedStyle(toast).animationName).toBe('ui-fade-out')
+      expect(getComputedStyle(toast).animationDuration).toBe('0.084s')
+    })
+    await screen.unmount()
+  })
 })
 
 describe('badges, counts and marks', () => {
@@ -139,6 +199,24 @@ describe('empty, loading and error states', () => {
     await expect.element(screen.getByText('还没有会话')).toBeVisible()
     await expect.element(screen.getByRole('status')).toHaveTextContent('正在连接执行端…')
     expect(screen.container.querySelector('.ui-skeleton')?.getAttribute('aria-hidden')).toBe('true')
+  })
+
+  it('fades loading in after a moment so a quick answer never flashes it, at once on a security surface', async () => {
+    const screen = await render(
+      <div>
+        <Loading label="正在读取…" />
+        <div data-secure="">
+          <Loading label="正在连接…" />
+        </div>
+      </div>,
+    )
+    const [plain, secure] = Array.from(screen.container.querySelectorAll('.ui-loading'), element => getComputedStyle(element))
+    expect([plain?.animationName, plain?.animationDelay, plain?.animationFillMode]).toEqual(['ui-fade-in', '0.16s', 'backwards'])
+    expect(secure?.animationName).toBe('none')
+    await expect.element(screen.getByText('正在读取…')).toBeInTheDocument()
+    await emulateMedia({ 'prefers-reduced-motion': 'reduce' }, () => {
+      expect(plain?.animationName).toBe('none')
+    })
   })
 
   it('puts a red triangle, the title and at most two buttons on the error card', async () => {

@@ -179,6 +179,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),
@@ -461,7 +462,8 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       shell.print('\r\nTypeError: missing fixture value\r\n    at render (app.ts:5:2)\r\nfixture complete\r\n')
       await expect.poll(() => rows.innerText()).toContain('missing fixture value')
       await draft.fill('先保留这段草稿')
-      await panel.getByRole('button', { name: '把最近报错加入草稿', exact: true }).click()
+      await panel.getByRole('button', { name: '更多终端操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: '把最近报错加入草稿', exact: true }).click()
       const raw = [
         '先保留这段草稿',
         '',
@@ -790,11 +792,15 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await expect.poll(async () => (await terminalBackgrounds()).join() === (await workCanvas())).toBe(true)
       await capture(page, 'split-two-row-1440')
 
-      // The header's button splits again; the other direction is refused in a tab whose panes run one way.
-      await panel.getByRole('button', { name: '左右分屏', exact: true }).click()
+      // The header's ⋯ splits again; the other direction is refused in a tab whose panes run one way.
+      const more = panel.getByRole('button', { name: '更多终端操作', exact: true })
+      await more.click()
+      await page.getByRole('menuitem', { name: '左右分屏', exact: true }).click()
       await tabs.getByRole('tab', { name: '终端 1 · 3', exact: true }).waitFor()
       await expect.poll(() => visiblePanes.count()).toBe(3)
-      expect(await panel.getByRole('button', { name: '上下分屏', exact: true }).getAttribute('aria-disabled')).toBe('true')
+      await more.click()
+      expect(await page.getByRole('menuitem', { name: '上下分屏', exact: true }).getAttribute('aria-disabled')).toBe('true')
+      await page.keyboard.press('Escape')
       await expect.poll(panesFit).toBe(true)
       await capture(page, 'split-three-row-1440')
 

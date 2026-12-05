@@ -305,6 +305,47 @@ describe('Host-authorized notifications', () => {
     })
     expect(handlers.get('latch:notifications:get')!('child-frame')).toBeUndefined()
   })
+  it('sends a test notification with fixed words and opens system settings only after a real press in the top frame', async () => {
+    const show = vi.fn((_options: { title: string; body: string }) => ({ close: vi.fn() }))
+    let supported = true
+    const controller = createNotifications({
+      snapshot: async () => undefined,
+      focused: () => true,
+      supported: () => supported,
+      show,
+      open: vi.fn(),
+    })
+    cleanup.push(() => controller.close())
+    const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>()
+    const pressed = new Set(['press'])
+    const openSettings = vi.fn(async () => true)
+    handleNotificationRequests({
+      ipcMain: { handle: (channel: string, handler: (event: unknown, input?: unknown) => unknown) => handlers.set(channel, handler) },
+      trusted: (event: unknown) => event !== 'child-frame',
+      controller,
+      gesture: (event: unknown) => pressed.delete(event as string),
+      openSettings,
+    })
+    const test = handlers.get('latch:notifications:test')!
+    expect(await test('child-frame', { title: 'forged', body: 'forged' })).toBe(false)
+    expect(await test('no-press')).toBe(false)
+    expect(show).not.toHaveBeenCalled()
+    expect(await test('press', { title: 'forged', body: 'forged' })).toBe(true)
+    expect(show).toHaveBeenCalledTimes(1)
+    expect(show.mock.calls[0]![0]).toMatchObject({ title: 'Latch', body: '这是一条测试通知。' })
+    // The press is spent once.
+    expect(await test('press')).toBe(false)
+    supported = false
+    pressed.add('press')
+    expect(await test('press')).toBe(false)
+    const open = handlers.get('latch:notifications:open-settings')!
+    expect(await open('child-frame')).toBe(false)
+    expect(await open('no-press')).toBe(false)
+    expect(openSettings).not.toHaveBeenCalled()
+    pressed.add('press')
+    expect(await open('press')).toBe(true)
+    expect(openSettings).toHaveBeenCalledTimes(1)
+  })
   it('exposes only finite state/choice values through the real preload and retains the old session-click subscription', async () => {
     const state = { completion: false, approval: false, title: false, supported: true, consent: 'unasked' },
       invoke = vi.fn(async () => state)

@@ -14,7 +14,15 @@ import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions, closeSettings, noHorizontalOverflow, openSection, openSettings, reachable } from './helpers/layout.ts'
+import {
+  backToPhoneSessions,
+  closeSettings,
+  noHorizontalOverflow,
+  openAppearanceFold,
+  openSection,
+  openSettings,
+  reachable,
+} from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 function localProvider(calls = { count: 0 }): HarnessPlugin {
@@ -55,6 +63,7 @@ async function launch(host: TestHost, directory: string): Promise<ElectronApplic
       resolve('apps/desktop/src/main.cjs'),
       '--latch-host-state=' + join(host.dataDir, 'host.json'),
       '--latch-user-data=' + directory,
+      '--latch-onboarding=done',
       '--use-mock-keychain',
     ],
     cwd: process.cwd(),
@@ -420,6 +429,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await page.emulateMedia({ reducedMotion: 'no-preference' })
         const settings = await openSettings(page)
         await openSection(settings, '外观')
+        await openAppearanceFold(settings)
         await settings.getByRole('radiogroup', { name: '动效', exact: true }).getByRole('radio', { name: '减弱', exact: true }).click()
         await page.locator('html[data-motion="reduce"]').waitFor({ state: 'attached' })
         await closeSettings(settings)
@@ -562,40 +572,42 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         const owner = await host.enroll({ listener: 'unix' })
         expect((await owner.json<{ agents: AgentSettings[] }>('agents')).agents).toEqual([])
 
-        // Nothing asks for a folder before sending: the headline asks 想做什么？, and 选一个项目 under it opens the list.
-        // The draft stays; nothing has been saved or started.
+        // Nothing asks for a folder before sending: the headline asks 想做什么？, and with no project yet the line under it
+        // is 添加项目…, which opens the system's folder panel at once. The draft stays; nothing has been saved or started.
         const input = page.getByRole('textbox', { name: '新会话消息', exact: true })
         await input.fill('修一下测试')
         const place = page.locator('.workbench-home .home-headline')
         expect(await place.innerText()).toContain('想做什么？')
         expect(await page.getByText('选择项目', { exact: true }).count()).toBe(0)
-        await place.getByRole('button', { name: /^项目：/u }).click()
-        const open = page.getByRole('menuitem', { name: '添加项目…', exact: true })
+        const open = place.getByRole('button', { name: '添加项目…', exact: true })
         await open.waitFor()
+        expect(await place.getByRole('button', { name: /^项目：/u }).count()).toBe(0)
         expect(await promptValue(input)).toBe('修一下测试')
         expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(0)
         expect((await owner.json<{ agents: AgentSettings[] }>('agents')).agents).toEqual([])
 
-        // The Host's data folder remains protected; the refusal keeps the draft in place.
+        // The Host's data folder remains protected; the refusal stands beside the button and keeps the draft in place.
         await application.evaluate(({ BrowserWindow, dialog }, chosen) => {
           dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [chosen] })) as typeof dialog.showOpenDialog
           BrowserWindow.prototype.isFocused = () => true
         }, host.dataDir)
         await open.click()
-        const projectMenu = page.getByRole('menu', { name: '项目', exact: true })
-        expect(await projectMenu.count()).toBe(1)
-        await projectMenu.getByText(/^没有打开 .*不能添加到项目的目录重叠。$/u).waitFor()
+        await place
+          .getByRole('alert')
+          .getByText(/^没有打开 .*不能添加到项目的目录重叠。$/u)
+          .waitFor()
+        await page.screenshot({ path: 'test-results/desktop-first-use/refused-1440.png', animations: 'disabled' })
+        expect(await page.getByRole('menu', { name: '项目', exact: true }).count()).toBe(0)
         expect(await promptValue(input)).toBe('修一下测试')
 
-        // The chosen folder is a project at once, named in the question; a list asked for earlier stays shut.
+        // The chosen folder is a project at once, named in the question.
         await application.evaluate(({ dialog }, chosen) => {
           dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [chosen] })) as typeof dialog.showOpenDialog
         }, project)
         await open.click()
         await page.locator('.home-headline').getByText('rust-learn', { exact: true }).first().waitFor()
-        // Shut by the choice, not opened again: the title can name the project while the list still fades out.
+        expect(await place.getByRole('alert').count()).toBe(0)
         expect(await page.locator('.home-headline [aria-haspopup]').first().getAttribute('aria-expanded')).toBe('false')
-        await open.waitFor({ state: 'hidden' })
         await expect.poll(() => input.evaluate(element => element === document.activeElement)).toBe(true)
 
         // Sending saves the preset's definition and runs it: the person installed it, so nothing asks.

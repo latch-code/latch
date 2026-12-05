@@ -800,22 +800,46 @@ public enum PhoneConversation {
         if !canRun { return "这台手机不能发送消息" }
         return nil
     }
-    /** Latch's word for each tier of a Harness's modes, as the web menu titles them. */
+    /** Latch's word for each tier of a Harness's modes, which titles a row only where the Harness has no name of its own. */
     public static let tierTitles = ["plan": "只看不改", "ask": "先问你", "rule": "按规则放行", "model": "由模型判断", "never": "不再询问"]
-    /** Harness, a 权限 away from the default, branch, and usage from half the context up. */
-    public static func subtitle(_ detail: NativeJSON, engine: String) -> (parts: [String], neverAsks: Bool) {
+    /** A mode the Harness reports that Latch's profile of it does not know: counted as the widest. */
+    public static let unclassifiedWord = "未归类"
+    /** What Latch hands the program for a mode it implements itself (`ModeTier.sets`), as the web says it. */
+    public static func modeSets(_ sets: String) -> String { "Latch 设置 " + sets }
+    /**
+     * A mode's title, as the web's `modeTitle`: the Harness's own name for it, the one it reported (a name that only
+     * repeats the ID says nothing) or else the one its profile writes. A mode Latch implements itself (`sets`) has no
+     * native name, so it keeps the tier's title.
+     */
+    public static func modeTitle(_ value: String, reported: String?, tier: NativeJSON) -> String {
+        let title = tier["name"].string, word = tier["tier"].string.flatMap { tierTitles[$0] }
+        if tier["sets"].string != nil { return title ?? word ?? value }
+        if let reported, reported != value { return reported }
+        return title ?? word ?? reported ?? value
+    }
+    /**
+     * Harness, a 权限 away from the default, branch, and usage from half the context up. `neverAsks`: that 权限 part is
+     * one that may not ask, so the header draws it in amber; it is always the last part appended before the branch.
+     */
+    public static func subtitle(_ detail: NativeJSON, engine: String) -> (parts: [String], neverAsks: Bool, amber: String?) {
         let summary = detail["summary"], permission = detail["permission"]
-        var parts = [engine], neverAsks = false
+        var parts = [engine], neverAsks = false, amber: String?
         let level = permission["level"].string ?? summary["level"].string
         if level == "L3" {
             let mode = detail["config"].array.first { $0["category"].string == "mode" }
             if let mode, let current = mode["currentValue"].string {
                 let tier = permission["modeTiers"][current]["tier"].string
                 let standing = permission["defaultMode"].string ?? permission["expectedMode"].string
-                if tier == "never" { neverAsks = true; parts.append(tierTitles["never"]!) }
-                else if current != standing {
-                    parts.append(tier.flatMap { tierTitles[$0] } ?? mode["options"].array.first { $0["value"].string == current }?["name"].string ?? current)
+                let known = permission["knownModes"].array.compactMap { $0.string }
+                let stray = permission["knownModes"] != .null && !known.contains(current)
+                let title = modeTitle(current, reported: mode["options"].array.first { $0["value"].string == current }?["name"].string,
+                    tier: permission["modeTiers"][current])
+                if tier == "never" || stray {
+                    neverAsks = true
+                    amber = stray ? title + " · " + unclassifiedWord : title
+                    parts.append(amber!)
                 }
+                else if current != standing { parts.append(title) }
             } else if permission["approvals"].string == "none" { parts.append("由 " + engine + " 决定") }
             else if permission != .null, permission["readback"].string != "mode" { parts.append("权限无法确认") }
         }
@@ -824,7 +848,7 @@ public enum PhoneConversation {
             let percent = Int((Double(used) / Double(size) * 100).rounded())
             if percent >= 50 { parts.append("\(percent)%") }
         }
-        return (parts, neverAsks)
+        return (parts, neverAsks, amber)
     }
     /** The line drawn above a turn whose prompt began a new context. */
     public static func divider(_ turn: PhoneTurn) -> String? { turn.user?["freshContext"].bool == true ? "清空了上下文" : nil }

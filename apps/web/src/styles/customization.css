@@ -88,10 +88,3 @@
 .custom-foot > .ui-status-word {
   margin-inline-end: auto;
 }
-.custom-history-when {
-  font-family: var(--mono);
-  font-size: var(--fs-fact);
-  font-variant-numeric: tabular-nums;
-  line-height: var(--lh-fact);
-  letter-spacing: var(--ls-fact);
-}

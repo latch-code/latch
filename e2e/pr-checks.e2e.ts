@@ -144,8 +144,6 @@ it('creates a PR through a fake gh, binds an open one instead of a second, and b
     const primary = panel.locator('.delivery-foot .ui-button[data-variant="primary"]')
     const section = panel.getByRole('region', { name: 'PR', exact: true })
     await expect.poll(() => primary.innerText(), SLOW).toBe('创建 PR')
-    expect(await panel.locator('.delivery-steps [aria-current="step"]').innerText()).toBe('PR')
-    expect(await panel.locator('.delivery-steps li').allInnerTexts()).toEqual(['暂存', '提交', '推送', 'PR'])
     // The title defaults to the last commit's subject, the base to the repository's default branch.
     expect(await section.getByLabel('标题').getAttribute('placeholder')).toBe('Add a currency filter to transactions')
     expect(await section.getByLabel('合入').getAttribute('placeholder')).toBe('main')
@@ -246,7 +244,7 @@ it('creates a PR through a fake gh, binds an open one instead of a second, and b
     await failing.getByText('test (node 24)').waitFor()
     await section.locator('.delivery-check[data-state="pass"]').getByText('0:41').waitFor()
     await section.locator('.delivery-check[data-state="skipped"]').getByText('跳过').waitFor()
-    await panel.locator('.delivery-bar').getByText('检查失败').waitFor()
+    await panel.locator('.delivery-foot').getByText('检查失败').waitFor()
     await row.getByText('要求修改').waitFor()
 
     const draft = page.locator('.composer .composer-input [role="textbox"]').first()

@@ -21,6 +21,7 @@ const COPY = defineCopy(
     prFeedback: '跟进的 PR 有新评审或检查反馈。',
     untitled: '未命名会话',
     otherComputer: '另一台电脑',
+    test: '这是一条测试通知。',
   },
   {
     approval: 'A request needs your attention.',
@@ -38,6 +39,7 @@ const COPY = defineCopy(
     prFeedback: 'A followed PR has new feedback.',
     untitled: 'Untitled session',
     otherComputer: 'Another computer',
+    test: 'This is a test notification.',
   },
 )
 const DEFAULTS = Object.freeze({ completion: false, approval: false, title: false })
@@ -551,6 +553,15 @@ function createNotifications(options) {
         consent: 'accepted',
       }))
     },
+    /**
+     * 「发送测试通知」: one notification with fixed words, whatever the switches say, so the system's own prompt and
+     * banner show while the person is here. True only says it was handed to the system; Latch cannot read whether
+     * macOS shows it.
+     */
+    test() {
+      if (closed || !options.supported()) return false
+      return options.show({ title: 'Latch', body: COPY.test, onClick: () => {} }) !== undefined
+    },
     async poll() {
       if (closed) return
       if (polling) {
@@ -685,10 +696,24 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
   }
 }
 
-/** No notification IPC accepts text, paths, arbitrary IDs or a secondary-frame sender. */
-function handleNotificationRequests({ ipcMain, trusted, controller }) {
+/**
+ * No notification IPC accepts text, paths, arbitrary IDs or a secondary-frame sender. The test notification and the
+ * system settings page also need a real press on the page a moment before (`gesture` takes it), and take no input.
+ */
+function handleNotificationRequests({
+  ipcMain,
+  trusted,
+  controller,
+  gesture = /** @type {(event: Electron.IpcMainInvokeEvent) => boolean} */ (() => false),
+  openSettings = /** @type {(() => Promise<boolean>) | undefined} */ (undefined),
+}) {
   ipcMain.handle('latch:notifications:get', event => (trusted(event) ? controller.view() : undefined))
   ipcMain.handle('latch:notifications:set', (event, input) => (trusted(event) ? controller.set(input) : undefined))
+  ipcMain.handle('latch:notifications:test', event => trusted(event) && gesture(event) === true && controller.test() === true)
+  ipcMain.handle('latch:notifications:open-settings', async event => {
+    if (!openSettings || !trusted(event) || gesture(event) !== true) return false
+    return (await openSettings()) === true
+  })
 }
 module.exports = {
   createNotifications,

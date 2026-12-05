@@ -261,15 +261,17 @@ function appPermissionHandlers(home, window) {
 
 /** 系统设置 › 隐私与安全性 › 本地网络: the one system-settings page the app's own window may open, for 打开系统设置. */
 const LOCAL_NETWORK_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork'
+/** 系统设置 › 通知, for 「打开系统设置」 beside the notification switches; the pane itself, no app is preselected. */
+const NOTIFICATION_SETTINGS = 'x-apple.systempreferences:com.apple.Notifications-Settings.extension'
 
 /**
  * Requested web/mail links use the system handler; unprompted requests are HTTPS-only with a confirmation.
  * The serialized URL is printable ASCII, without credentials or privileged system protocols, except the one
- * Local Network settings page, compared whole and only on a click in this Mac's own window.
+ * Local Network and Notifications settings pages, compared whole and only on a click in this Mac's own window.
  */
 function externalUrl(raw, userGesture = false) {
   if (typeof raw !== 'string' || raw.length > EXTERNAL_URL_LIMIT) return undefined
-  if (raw === LOCAL_NETWORK_SETTINGS) return userGesture ? raw : undefined
+  if (raw === LOCAL_NETWORK_SETTINGS || raw === NOTIFICATION_SETTINGS) return userGesture ? raw : undefined
   let url
   try {
     url = new URL(raw)
@@ -521,7 +523,8 @@ function createExternalOpener({ confirm, open, gate = createDialogGate(), log = 
 const DEBUG_SWITCH =
   /^--?(inspect(-brk|-wait)?(-node)?|inspect-port|inspect-publish-uid|debug|debug-brk|debug-port|remote-debugging-[a-z-]+|use-mock-keychain)(=|$)/i
 const CODE_LOADING_OPTION = /^(-r|--require|--import|--loader|--experimental-loader)(=|$)/i
-const SHELL_ARGUMENT = /^--latch-(host-state|user-data)=./
+// `--latch-onboarding=done` only skips the first-run flow (tests start with a fresh userData).
+const SHELL_ARGUMENT = /^(--latch-(host-state|user-data)=.|--latch-onboarding=done$)/
 
 /**
  * Switches that would let another process attach to or run code in the shell (packaged builds refuse to
@@ -538,7 +541,7 @@ function debugFlagProblems(argv, env) {
   return [...found]
 }
 
-/** A packaged shell accepts only its own two arguments, once each, after the executable. Returns the rest. */
+/** A packaged shell accepts only its own three arguments, once each, after the executable. Returns the rest. */
 function unexpectedArguments(args) {
   const seen = new Set()
   const problems = []
@@ -1431,6 +1434,7 @@ function createShellProxy(options) {
 module.exports = {
   APP_ORIGIN,
   LOCAL_NETWORK_SETTINGS,
+  NOTIFICATION_SETTINGS,
   LOCAL_HOME,
   REMOTE_HOME,
   CLEARING_CODES,

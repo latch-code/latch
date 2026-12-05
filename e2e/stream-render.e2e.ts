@@ -528,7 +528,7 @@ describe('how a turn of work is drawn', () => {
     }
   })
 
-  it('draws three or more finished reads and searches as one row that opens to them', async () => {
+  it('draws three or more finished steps, commands too, as one counted row that opens to them', async () => {
     const id = await start('reads', '读取的会话')
     await poll(async () => (await detail(id)).messages.some(message => message.id.endsWith('act_12')), 'the running read')
     for (const [width, height] of SIZES)
@@ -537,12 +537,11 @@ describe('how a turn of work is drawn', () => {
         try {
           const row = (kind: string, words: string) => page.locator(`.tool-card[data-kind="${kind}"]`).filter({ hasText: words })
           const groups = page.locator('.reads-row')
-          // Four finished quiet steps are one row that says what they were; two are still two rows.
-          expect(await groups.locator('> .process-row').allInnerTexts()).toEqual(['读取 2 个文件，搜索 2 次', '读取 3 个文件'])
-          expect(await row('read', 'a.txt').isVisible()).toBe(true)
-          expect(await row('read', 'b.txt').isVisible()).toBe(true)
-          // A command between them stays a command; a failed read and the one still running stay rows.
-          expect(await page.locator('.tool-card.is-command').filter({ hasText: 'echo ok' }).count()).toBe(1)
+          // Seven finished steps, a command among them, are one row that counts them, the most frequent first.
+          expect(await groups.locator('> .process-row').allInnerTexts()).toEqual(['读取 4 个文件，搜索 2 次，另 1 项', '读取 3 个文件'])
+          expect(await row('read', 'a.txt').isVisible()).toBe(false)
+          expect(await page.locator('.tool-card.is-command').filter({ hasText: 'echo ok' }).isVisible()).toBe(false)
+          // A failed read and the one still running stay rows.
           expect(await row('read', 'missing.txt').getAttribute('class')).toContain('tool-failed')
           expect(await row('read', 'slow.txt').isVisible()).toBe(true)
           expect(await row('read', 'SKILL.md').isVisible()).toBe(false)
@@ -556,6 +555,35 @@ describe('how a turn of work is drawn', () => {
           expect(await skill.locator('.process-folder').innerText()).toBe('notes/')
           expect(await row('search', 'docs').locator('.process-verb').innerText()).toBe('搜索')
           expect(await row('search', 'AGENTS').first().locator('.process-verb').innerText()).toBe('搜索')
+          // Opened, the steps are a compact list: a file in the proportional face, the command quiet.
+          const header = skill.locator('.tool-card-header')
+          if (!(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)))
+            expect(Math.round((await header.boundingBox())!.height)).toBe(22)
+          expect(await skill.locator('.process-object').evaluate(element => getComputedStyle(element).fontFamily)).not.toMatch(
+            /mono|Menlo/iu,
+          )
+          const echo = page.locator('.tool-card.is-command').filter({ hasText: 'echo ok' })
+          expect(await echo.isVisible()).toBe(true)
+          // The command is quiet: its words in the muted ink, its program in the second ink at 600, a 12px glyph.
+          expect(
+            await echo.evaluate(card => {
+              const ink = (name: string) => {
+                const probe = document.createElement('span')
+                probe.style.color = `var(${name})`
+                card.append(probe)
+                const color = getComputedStyle(probe).color
+                probe.remove()
+                return color
+              }
+              const object = getComputedStyle(card.querySelector('.process-object')!)
+              const program = getComputedStyle(card.querySelector('.command-program')!)
+              return {
+                object: object.color === ink('--muted'),
+                program: program.color === ink('--ink-2') && program.fontWeight === '600',
+                glyph: card.querySelector('.kind-glyph svg')!.getBoundingClientRect().width,
+              }
+            }),
+          ).toEqual({ object: true, program: true, glyph: 12 })
           await noHorizontalOverflow(page)
           await shot(page, 'reads-opened', width, theme)
         } catch (error) {
@@ -670,9 +698,10 @@ describe('how a turn of work is drawn', () => {
         try {
           const fold = page.locator('.work-fold[aria-expanded="false"]')
           if ((await fold.count()) > 0) await fold.first().click()
-          // Three plain commands Codex classified are quiet steps, so they are one row; opened, each says what it does.
+          // The finished steps are one row that counts them, a classified command by what it does and the others as
+          // commands; opened, each says what it does.
           const group = page.locator('.reads-row')
-          expect(await group.locator('> .process-row').allInnerTexts()).toEqual(['读取 1 个文件，列出 1 个文件夹，搜索 1 次'])
+          expect(await group.locator('> .process-row').allInnerTexts()).toEqual(['运行 3 条命令，读取 1 个文件，另 2 项'])
           await group.locator('> .process-row').click()
           const read = page.locator('.tool-card[data-kind="read"]').filter({ hasText: 'notes.txt' })
           await read.waitFor()
@@ -878,7 +907,7 @@ describe('how a turn of work is drawn', () => {
           await openSession(page, id)
           seen = rows(page)
           await seen.failed.waitFor()
-          expect(await seen.steps.locator('> .process-row').allInnerTexts()).toEqual(['读取 1 个文件，搜索 2 次', '运行 1 条命令'])
+          expect(await seen.steps.locator('> .process-row').allInnerTexts()).toEqual(['搜索 2 次，读取 1 个文件', '运行 1 条命令'])
           expect([await seen.waiting.count(), await seen.card.count()]).toEqual([1, 1])
           expect(await seen.done.isVisible()).toBe(false)
           await noHorizontalOverflow(page)

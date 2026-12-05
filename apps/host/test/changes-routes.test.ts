@@ -22,6 +22,7 @@ import {
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { AuditLog } from '../src/audit.ts'
+import { writeNewFile } from './helpers/file-birth.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
@@ -727,9 +728,9 @@ describe('gitignored turn filtering and generated outputs cleanup', () => {
                 await mkdir(join(workspace, 'test-results', 'shots'), { recursive: true })
                 await mkdir(join(workspace, 'docs'), { recursive: true })
                 await writeFile(join(workspace, 'src-added.ts'), 'export const x = 1\n')
-                await writeFile(join(workspace, 'test-results', 'shots', 'one.png'), 'png-bytes-1')
-                await writeFile(join(workspace, 'test-results', 'shots', 'edited.png'), 'png-bytes-2')
-                await writeFile(join(workspace, 'docs', 'guide.html'), '<h1>Guide</h1>')
+                await writeNewFile(join(workspace, 'test-results', 'shots', 'one.png'), 'png-bytes-1')
+                await writeNewFile(join(workspace, 'test-results', 'shots', 'edited.png'), 'png-bytes-2')
+                await writeNewFile(join(workspace, 'docs', 'guide.html'), '<h1>Guide</h1>')
                 yield { type: 'text', text: '生成完毕。' }
                 yield { type: 'finish', reason: 'stop' }
               },

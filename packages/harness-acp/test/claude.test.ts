@@ -1169,7 +1169,7 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
     // `low` and nothing above it.
     expect(opened.configOptions[2].options.map((item: { value: string }) => item.value)).toEqual(['default', 'low'])
     expect(opened._meta.latch.permissionNotes.join('\n')).toMatch(/Bash\(npm test:\*\)（用户设置）/u)
-    expect(opened._meta.latch.permissionNotes.join('\n')).toMatch(/默认模式是 acceptEdits；Latch 仍从「询问」开始/u)
+    expect(opened._meta.latch.permissionNotes.join('\n')).toMatch(/默认模式是 acceptEdits；你亲手开的会话从这一档开始/u)
     await expect(
       h.wire.request('session/set_config_option', { sessionId: opened.sessionId, configId: 'mode', value: 'bypassPermissions' }),
     ).rejects.toThrow(/不允许/u)

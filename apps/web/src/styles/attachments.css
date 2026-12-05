@@ -190,7 +190,7 @@ button.attachment-tile-face:disabled {
 }
 @media (prefers-reduced-motion: no-preference) {
   .attachment-tile-progress > span:not([style]) {
-    animation: attachment-busy 1.1s ease-in-out infinite;
+    animation: attachment-busy calc(var(--m-edge) / 2) ease-in-out infinite;
   }
 }
 @keyframes attachment-busy {

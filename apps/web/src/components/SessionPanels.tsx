@@ -1,4 +1,5 @@
-import { FilePreview } from '../preview/FilePreview.tsx'
+import type { FilePreview as FilePreviewBody } from '../preview/FilePreview.tsx'
+import { deferredComponent } from './DeferredContent.tsx'
 import { FileHistoryPreview } from '../preview/FileHistoryPreview.tsx'
 import { fileHistories, recordedFileHistory } from '../preview/fileHistory.ts'
 import type { FileTab } from '../preview/useFileTabs.ts'
@@ -29,6 +30,13 @@ import { referenceIcon } from '../fileReference.ts'
 import { SessionContextPanel } from '../panel/SessionContextPanel.tsx'
 import { useSessionContext } from '../panel/sessionContext.ts'
 
+/** The preview stack (editors, documents, sheets) loads on first use; the shell warms it when idle. */
+export const FilePreview = deferredComponent<Parameters<typeof FilePreviewBody>[0]>(
+  () => import('../preview/FilePreview.tsx').then(module => ({ default: module.FilePreview })),
+  () => COPY.filePreview,
+  (_props, body) => <section className="file-preview">{body}</section>,
+)
+
 const COPY = defineCopy(
   {
     closeTab: (name: string) => `关闭${name}`,
@@ -44,6 +52,7 @@ const COPY = defineCopy(
     empty: '这个会话暂时没有面板内容。',
     retry: '重试',
     loading: '正在读取扩展面板…',
+    filePreview: '文件预览',
   },
   {
     closeTab: (name: string) => `Close ${name}`,
@@ -59,6 +68,7 @@ const COPY = defineCopy(
     empty: 'There is no panel content for this session yet.',
     retry: 'Retry',
     loading: 'Loading extension panel…',
+    filePreview: 'file preview',
   },
 )
 

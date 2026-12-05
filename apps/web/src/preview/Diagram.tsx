@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Maximize2 } from 'lucide-react'
 import {
@@ -19,10 +19,11 @@ import {
 } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { useShellTheme } from '../hooks/useShellTheme.ts'
-import { DiagramCanvas } from './DiagramCanvas.tsx'
+import { DiagramCanvas, surfaceStyle } from './DiagramCanvas.tsx'
 import { HighlightedCode } from './HighlightedCode.tsx'
-import { isSafeDiagramSvg, validDiagramSource } from './diagram-svg.ts'
+import { drawingSizeHint, isSafeDiagramSvg, isSafeDrawingSvg, validDiagramSource, validDrawingSource } from './diagram-svg.ts'
 import { isFrameEvent, type FrameInput } from './types.ts'
+import { useSeen } from './viewportGate.ts'
 
 const COPY = defineCopy(
   {
@@ -36,6 +37,8 @@ const COPY = defineCopy(
     retry: '重试',
     unavailable: '图表暂时无法显示，可查看下方源码。',
     mermaid: 'Mermaid 图表',
+    svg: 'SVG 图',
+    asCode: '按代码显示',
   },
   {
     actions: 'Diagram actions',
@@ -48,43 +51,62 @@ const COPY = defineCopy(
     retry: 'Retry',
     unavailable: 'The diagram could not be shown. Its source is below.',
     mermaid: 'Mermaid diagram',
+    svg: 'SVG drawing',
+    asCode: 'Shown as code',
   },
 )
 
-type DiagramProps = { source: string; renderFrame: (input: FrameInput) => ReactNode }
+type DiagramKind = 'mermaid' | 'svg'
+type DiagramProps = {
+  source: string
+  renderFrame: (input: FrameInput) => ReactNode
+  /** A Mermaid diagram, or a drawing an agent wrote as SVG. */
+  kind?: DiagramKind
+  /** What stands in for a drawing that cannot be drawn, given a short note for its header. */
+  fallback?: (note: string) => ReactNode
+}
 
-function DiagramSource({ source }: { source: string }) {
+function DiagramSource({ source, kind }: { source: string; kind: DiagramKind }) {
   return (
     <pre>
       <code>
-        <HighlightedCode code={source} language="mermaid" enabled={false} />
+        <HighlightedCode code={source} language={kind} enabled={false} />
       </code>
     </pre>
   )
 }
 
+/** Whether a diagram draws as soon as it shows: not on a touch screen or in WebKit, where it waits to be asked. */
+export const drawsOnOpen = (): boolean =>
+  typeof window !== 'undefined'
+  && !window.matchMedia('(pointer: coarse)').matches
+  && !(/AppleWebKit/u.test(navigator.userAgent) && !/Chrome|Chromium/u.test(navigator.userAgent))
+
 export function Diagram(props: DiagramProps) {
-  if (!validDiagramSource(props.source)) return <DiagramSource source={props.source} />
-  return <DiagramPreview key={props.source} {...props} />
+  const kind = props.kind ?? 'mermaid'
+  if (kind === 'svg' ? !validDrawingSource(props.source) : !validDiagramSource(props.source))
+    return props.fallback ? props.fallback(COPY.asCode) : <DiagramSource source={props.source} kind={kind} />
+  return <DiagramPreview key={props.source} {...props} kind={kind} />
 }
 
-function DiagramPreview({ source, renderFrame }: DiagramProps) {
+function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & { kind: DiagramKind }) {
   const theme = useShellTheme()
-  const [show, setShow] = useState(
-    () =>
-      typeof window !== 'undefined'
-      && !window.matchMedia('(pointer: coarse)').matches
-      && !(/AppleWebKit/u.test(navigator.userAgent) && !/Chrome|Chromium/u.test(navigator.userAgent)),
-  )
+  const [show, setShow] = useState(drawsOnOpen)
+  const box = useRef<HTMLDivElement>(null)
+  // A drawing's frame is made only as it nears the view.
+  const seen = useSeen(box)
   const [expanded, setExpanded] = useState(false)
-  const [rendered, setRendered] = useState<{ theme: typeof theme; svg: string }>()
+  const [rendered, setRendered] = useState<{ theme: typeof theme; svg: string; label?: string }>()
   const [url, setUrl] = useState('')
   const [failedTheme, setFailedTheme] = useState<typeof theme>()
+  // The frame or the parent refused it, as opposed to running out of time: retrying cannot change that.
+  const [refusedTheme, setRefusedTheme] = useState<typeof theme>()
   const { state: copyState, copy } = useCopy()
   const data = useMemo(() => new TextEncoder().encode(source).buffer, [source])
   const options = useMemo(() => ({ theme }), [theme])
+  const hint = useMemo(() => (kind === 'svg' ? drawingSizeHint(source) : undefined), [kind, source])
   const failed = failedTheme === theme
-  const rendering = show && !failed && rendered?.theme !== theme
+  const rendering = show && !failed && rendered?.theme !== theme && (kind !== 'svg' || seen)
   const visible = show && !failed && !!url
   useEffect(() => {
     if (!rendering) return
@@ -104,13 +126,18 @@ function DiagramPreview({ source, renderFrame }: DiagramProps) {
     setFailedTheme(theme)
     setExpanded(false)
   }
+  const refuse = () => {
+    setRefusedTheme(theme)
+    fail()
+  }
   const message = (value: unknown) => {
     if (!isFrameEvent(value)) return
     if (value.type === 'diagram') {
-      if (isSafeDiagramSvg(value.svg)) setRendered({ theme, svg: value.svg })
-      else fail()
+      if (kind === 'svg' ? isSafeDrawingSvg(value.svg) : isSafeDiagramSvg(value.svg))
+        setRendered({ theme, svg: value.svg, ...(kind === 'svg' && value.label ? { label: value.label } : {}) })
+      else refuse()
     }
-    if (value.type === 'error') fail()
+    if (value.type === 'error') refuse()
   }
   const items: MenuItem[] = [{ id: 'copy', icon: CodeGlyph, label: COPY.copy, onSelect: () => void copy(source) }]
   if (visible)
@@ -122,13 +149,16 @@ function DiagramPreview({ source, renderFrame }: DiagramProps) {
       onSelect: () => {
         const link = document.createElement('a')
         link.href = url
-        link.download = 'diagram.svg'
+        link.download = kind === 'svg' ? 'drawing.svg' : 'diagram.svg'
         link.click()
       },
     })
   if (show && !failed) items.push({ id: 'source', icon: EyeGlyph, label: COPY.source, onSelect: () => setShow(false) })
+  // A drawing that cannot be drawn is the code it was written as, said once in its header.
+  if (failed && refusedTheme === theme && fallback) return fallback(COPY.asCode)
+  const name = kind === 'svg' ? (rendered?.label ?? COPY.svg) : COPY.mermaid
   return (
-    <div className="message-diagram">
+    <div ref={box} className="message-diagram">
       <div className="message-diagram-controls">
         {(!show || failed) && (
           <Button
@@ -174,18 +204,23 @@ function DiagramPreview({ source, renderFrame }: DiagramProps) {
       </div>
       {rendering && (
         <div className="document-parser-frame">
-          {renderFrame({ kind: 'mermaid', data, versionKey: `${source}\n${theme}`, options, onMessage: message })}
+          {renderFrame({ kind, data, versionKey: `${source}\n${theme}`, options, onMessage: message })}
+        </div>
+      )}
+      {show && !failed && !url && hint && (
+        <div className="diagram-canvas" aria-hidden="true">
+          <div className="diagram-surface" style={surfaceStyle(hint)} />
         </div>
       )}
       {failed && <InlineNotice>{COPY.unavailable}</InlineNotice>}
-      {visible && <DiagramCanvas url={url} onError={fail} />}
-      {(!show || failed) && <DiagramSource source={source} />}
+      {visible && <DiagramCanvas url={url} onError={kind === 'svg' ? refuse : fail} label={name} hint={hint} />}
+      {(!show || failed) && <DiagramSource source={source} kind={kind} />}
       {expanded
         && visible
         && createPortal(
-          <Modal label={COPY.mermaid} onClose={() => setExpanded(false)} className="diagram-viewer">
-            <ModalHeader title={COPY.mermaid} onClose={() => setExpanded(false)} />
-            <DiagramCanvas expanded url={url} onError={fail} />
+          <Modal label={name} onClose={() => setExpanded(false)} className="diagram-viewer">
+            <ModalHeader title={name} onClose={() => setExpanded(false)} />
+            <DiagramCanvas expanded url={url} onError={fail} label={name} />
           </Modal>,
           document.body,
         )}

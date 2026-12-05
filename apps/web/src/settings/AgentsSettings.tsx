@@ -16,7 +16,16 @@ import { deviceAccess, type DeviceAccess } from '../core/permissions.ts'
 import { computerName, RUNS_AS_YOU_COPY, SETUP_COPY } from '../core/securityCopy.ts'
 import { currentShell } from '../core/shell.ts'
 import type { AgentPageTarget } from '../shell/routes.ts'
-import { builtinHarness, harnessName } from '../composerChoice.ts'
+import {
+  builtinHarness,
+  defaultHarnessChoice,
+  harnessName,
+  LAST_USED,
+  pinDefaults,
+  readChoice,
+  validModel,
+  type DefaultHarnessChoice,
+} from '../composerChoice.ts'
 import { foundWithoutAdapter, missingText } from '../core/agentDetection.ts'
 export { missingText } from '../core/agentDetection.ts'
 import { hostOf } from '../format.ts'
@@ -39,6 +48,7 @@ import {
   TextAreaField,
   TextField,
   Tooltip,
+  ValuePicker,
   CopyButton,
   AlertGlyph,
   CircleCheckGlyph,
@@ -53,7 +63,19 @@ import {
 } from '@latch-code/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { IconTile, Loading, MiddleEllipsis, NavRow, NoteLine, ObjectRow, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'
+import {
+  IconTile,
+  MiddleEllipsis,
+  NavRow,
+  NoteLine,
+  ObjectRow,
+  SectionHeading,
+  SettingsGroup,
+  SettingsRow,
+  SkeletonRows,
+} from './common.tsx'
+import { readDenied } from './modelSettingsReads.ts'
+import { useSectionRead } from './sectionMemory.ts'
 import { FieldDialog } from './dialogs.tsx'
 import { AgentProbe } from './AgentProbe.tsx'
 import { LoginGroup } from './LoginGroup.tsx'
@@ -62,7 +84,7 @@ import { ExtensionsLink } from './ExtensionsLink.tsx'
 import { SettingsPages, type SettingsLevel } from './navigation.tsx'
 import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
-import { harnessPresetCopy } from '../core/harnessPresetCopy.ts'
+import { harnessPresetCopy, licenseKind } from '../core/harnessPresetCopy.ts'
 import { harnessAccountAlias } from '../core/harnessName.ts'
 
 const COPY = defineCopy(
@@ -209,6 +231,20 @@ const COPY = defineCopy(
     copyInstallFor: (name: string) => `复制 ${name} 的安装命令`,
     pluginOffers: '插件提供',
     addPluginOffer: (name: string) => `添加 ${name}`,
+    newSessionDefault: '新会话默认',
+    lastUsed: '上次所用',
+    defaultTip: (fallback: string) =>
+      `这台 Mac 上的新会话先选它，其他设备沿用各自上次所用。定时任务和经 API 新建、未指定 Harness 的会话用 ${fallback}。`,
+    defaultUnavailable: (name: string, now: string) => `${name} 现在不能开始，新会话用 ${now}`,
+    defaultUnavailableNoOther: (name: string) => `${name} 现在不能开始`,
+    cannotStart: '现在不能开始',
+    saving: '正在保存…',
+    openSource: '开源',
+    proprietary: '专有',
+    moreInstallable: (count: number) => `还有 ${formatNumber(count)} 个`,
+    allInstallable: (count: number) => `共 ${formatNumber(count)} 个`,
+    showAll: '全部',
+    collapse: '收起',
   },
   {
     accounts: 'Accounts',
@@ -358,10 +394,24 @@ const COPY = defineCopy(
     copyInstallFor: (name: string) => `Copy the ${name} install command`,
     pluginOffers: 'From plugins',
     addPluginOffer: (name: string) => `Add ${name}`,
+    newSessionDefault: 'Default for new sessions',
+    lastUsed: 'Last used',
+    defaultTip: (fallback: string) =>
+      `New sessions on this Mac start with it; other devices keep their own last choice. Schedules and sessions created through the API without a Harness use ${fallback}.`,
+    defaultUnavailable: (name: string, now: string) => `${name} can’t start now; new sessions use ${now}`,
+    defaultUnavailableNoOther: (name: string) => `${name} can’t start now`,
+    cannotStart: 'Can’t start now',
+    saving: 'Saving…',
+    openSource: 'Open source',
+    proprietary: 'Proprietary',
+    moreInstallable: (count: number) => `${formatNumber(count)} more`,
+    allInstallable: (count: number) => `${formatNumber(count)} total`,
+    showAll: 'Show all',
+    collapse: 'Collapse',
   },
 )
 
-interface AgentsResponse {
+export interface AgentsResponse {
   agents: AgentSettings[]
   presets: AgentPresetSettings[]
 }
@@ -1800,7 +1850,12 @@ function InstallRow({
         className="agent-preset"
         leading={<MarkTile mark={preset.id} size={24} />}
         record
-        title={preset.name}
+        title={
+          <span className="settings-row-name">
+            {preset.name}
+            <LicenseMark license={words.license} />
+          </span>
+        }
         description={program ? COPY.needAdapter(program) : words.description}
         trailing={
           <Button
@@ -1845,6 +1900,106 @@ function InstallRow({
   )
 }
 
+/** 开源 or 专有 beside a preset's name, in neutral ink; the licence as it is recorded is its tooltip. */
+function LicenseMark({ license }: { license: string }) {
+  return (
+    <Tooltip content={license}>
+      <span className="settings-row-note" tabIndex={0} data-license={licenseKind(license)}>
+        {licenseKind(license) === 'open' ? COPY.openSource : COPY.proprietary}
+      </span>
+    </Tooltip>
+  )
+}
+
+/** How many presets 可以安装 shows before 全部; one more than this is shown whole rather than folded. */
+export const INSTALLABLE_SHOWN = 5
+
+/** The presets 可以安装 shows now, and how many wait behind 全部. */
+export function installableShown<T>(items: readonly T[], all: boolean): { shown: readonly T[]; hidden: number } {
+  if (all || items.length <= INSTALLABLE_SHOWN + 1) return { shown: items, hidden: 0 }
+  return { shown: items.slice(0, INSTALLABLE_SHOWN), hidden: items.length - INSTALLABLE_SHOWN }
+}
+
+/** The words of the 新会话默认 value: 上次所用 or the pinned Harness, named also while it cannot start. */
+function defaultLabel(choice: DefaultHarnessChoice): string {
+  if (choice.value === LAST_USED) return COPY.lastUsed
+  return choice.options.find(entry => entry.harness.id === choice.value)?.label ?? choice.unavailable?.label ?? choice.value
+}
+
+/**
+ * 新会话默认: the pin 设为新会话默认 writes, set here as well. Only this Mac's desktop app with 管理 sets it, as in the
+ * model menu, since a pin applies to new sessions on this Mac alone; any other device reads it.
+ */
+function DefaultHarnessRow({ snapshot, onChanged }: { snapshot: AppSnapshot; onChanged: () => void | Promise<void> }) {
+  const [error, setError] = useState('')
+  const catalog = snapshot.catalog
+  if (!catalog?.features?.pinnedDefaults) return null
+  const access = deviceAccess(snapshot, currentShell())
+  const canPin = !access.legacy && access.local && access.admin
+  const choice = defaultHarnessChoice(catalog, readChoice(snapshot.device.id), access)
+  const choose = async (value: string) => {
+    setError('')
+    const entry = choice.options.find(item => item.harness.id === value)
+    const pin = value === LAST_USED || !entry ? null : { harness: entry.harness, model: validModel(catalog, catalog.defaults.model) }
+    try {
+      await api('preferences', { method: 'PUT', body: { defaults: pinDefaults(pin) } })
+      await onChanged()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    }
+  }
+  const unavailable = choice.unavailable
+  const note = error
+    ? { tone: 'err', text: error }
+    : unavailable
+      ? {
+          tone: 'warn',
+          text:
+            access.local && choice.now && choice.now !== unavailable.label
+              ? COPY.defaultUnavailable(unavailable.label, choice.now)
+              : COPY.defaultUnavailableNoOther(unavailable.label),
+        }
+      : undefined
+  return (
+    <SettingsRow
+      className="agent-default"
+      title={COPY.newSessionDefault}
+      tip={COPY.defaultTip(choice.fallback ?? '')}
+      description={
+        note && (
+          <span className="agent-default-note" data-tone={note.tone}>
+            {note.text}
+          </span>
+        )
+      }
+      trailing={
+        canPin ? (
+          <ValuePicker
+            label={COPY.newSessionDefault}
+            value={choice.value}
+            bleed="end"
+            width="sm"
+            valueText={defaultLabel(choice)}
+            pendingLabel={COPY.saving}
+            options={[
+              { value: LAST_USED, label: COPY.lastUsed },
+              ...choice.options.map(entry => ({
+                value: entry.harness.id,
+                label: entry.label,
+                media: <HarnessTile harness={entry.harness} size={20} />,
+              })),
+              ...(unavailable ? [{ value: unavailable.id, label: unavailable.label, disabledReason: COPY.cannotStart }] : []),
+            ]}
+            onValueChange={value => (value === choice.value ? undefined : choose(value))}
+          />
+        ) : (
+          <span className="settings-row-value">{defaultLabel(choice)}</span>
+        )
+      }
+    />
+  )
+}
+
 export function AgentsSettings({
   snapshot,
   onChanged,
@@ -1856,10 +2011,11 @@ export function AgentsSettings({
   /** A page to open on, each time a new one is given. */
   initialPage?: AgentPageTarget | undefined
 }) {
-  const [data, setData] = useState<AgentsResponse | null>(null)
+  const [data, setData] = useSectionRead('agents')
   const [error, setError] = useState('')
   const [accountPreset, setAccountPreset] = useState<AgentPreset>()
   const [foldedAccounts, setFoldedAccounts] = useState<ReadonlySet<string>>(() => new Set())
+  const [allInstallable, setAllInstallable] = useState(false)
   const [editing, setEditing] = useState<Editing>(initialPage ? editingOf(initialPage) : null)
   useEffect(() => {
     if (initialPage) setEditing(editingOf(initialPage))
@@ -1868,25 +2024,53 @@ export function AgentsSettings({
   // Keep a failed confirmation beside its Harness when the request settles and the button becomes available again.
   const [confirmationTarget, setConfirmationTarget] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
-  const [offers, setOffers] = useState<HarnessOfferInfo[]>([])
+  const [offered, setOffers] = useSectionRead('harnessOffers')
+  const offers = offered ?? []
   // 「插件提供」 is for this Mac's desktop app with 管理, the only device that may add one.
   const { local: offersLocal, admin: offersAdmin } = deviceAccess(snapshot, currentShell())
   const offersHere = offersLocal && offersAdmin
-  const load = useCallback(async () => {
-    try {
-      const [next, offered] = await Promise.all([
-        api<AgentsResponse>('agents'),
-        offersHere ? api<HarnessOffersResponse>('harness-offers').catch(() => undefined) : undefined,
-      ])
-      setData(next)
-      setOffers(offered?.offers ?? [])
-      setError('')
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
-  }, [offersHere])
+  // Reads overlap (the first paint, the re-check behind it, a toggle's own read): an answer counts only if no read issued
+  // after it has answered already, so a slow re-check never puts back what a later read replaced.
+  const issued = useRef(0)
+  const answered = useRef(0)
+  /** Reads the definitions; `recheck: false` takes the Host's last look for every command instead of looking again. */
+  const load = useCallback(
+    async (recheck = true) => {
+      const request = ++issued.current
+      try {
+        const [next, listed] = await Promise.all([
+          api<AgentsResponse>(recheck ? 'agents' : 'agents?recheck=0'),
+          offersHere ? api<HarnessOffersResponse>('harness-offers').catch(() => undefined) : undefined,
+        ])
+        if (request < answered.current) return
+        answered.current = request
+        setData(next)
+        setOffers(listed?.offers ?? [])
+        setError('')
+      } catch (cause) {
+        // A denied read takes the list away whatever answered before it.
+        const denied = readDenied(cause)
+        if (denied || request > answered.current) setError(errorMessage(cause))
+        if (denied) {
+          setData(null)
+          setOffers(null)
+        }
+      }
+    },
+    [offersHere, setData, setOffers],
+  )
+  const first = useRef(data === null)
   useEffect(() => {
-    void load()
+    let open = true
+    // Opened for the first time this visit: the Host's last look draws the list at once, and the re-check that runs the
+    // programs follows behind it while the section is still open. Opened again: the list kept from before is there, and
+    // the re-check alone follows.
+    if (first.current) {
+      first.current = false
+      void load(false).then(() => {
+        if (open) void load()
+      })
+    } else void load()
     // An agent installed in a terminal shows up when the person comes back to this window.
     const again = () => {
       if (document.visibilityState === 'visible') void load()
@@ -1894,6 +2078,7 @@ export function AgentsSettings({
     window.addEventListener('focus', again)
     document.addEventListener('visibilitychange', again)
     return () => {
+      open = false
       window.removeEventListener('focus', again)
       document.removeEventListener('visibilitychange', again)
     }
@@ -1951,29 +2136,31 @@ export function AgentsSettings({
       setBusy(false)
     }
   }
-  if (data === null) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading />
+  if (data === null && error) return <InlineNotice tone="error">{error}</InlineNotice>
 
   const builtin = builtinHarness(snapshot.catalog)
   const { local, admin } = deviceAccess(snapshot, currentShell())
   const on = onComputer(local, snapshot.hostName)
-  const { found, installable, installed, missing } = settingsEngines(data.presets, data.agents)
+  const { found, installable, installed, missing } = settingsEngines(data?.presets ?? [], data?.agents ?? [])
+  const installableList = installableShown(installable, allInstallable)
   const custom = (preset: AgentPreset) => {
     setEditing({ kind: 'new', preset })
   }
   const newOffers = offers.filter(offer => !offer.agentId)
   const canManageAccounts = local && admin && snapshot.catalog?.features?.harnessAccounts === true
-  const accountPresets = canManageAccounts
-    ? data.presets.filter(
-        preset =>
-          (harnessAccountDirectories(preset.id) || preset.id === 'cursor')
-          && (preset.detected?.found || data.agents.some(agent => agent.presetId === preset.id && agent.detected.found)),
-      )
-    : []
+  const accountPresets =
+    canManageAccounts && data
+      ? data.presets.filter(
+          preset =>
+            (harnessAccountDirectories(preset.id) || preset.id === 'cursor')
+            && (preset.detected?.found || data.agents.some(agent => agent.presetId === preset.id && agent.detected.found)),
+        )
+      : []
   const engineRow = (agent: AgentSettings, accountBrand?: string) => (
     <Fragment key={agent.id}>
       <AgentRow
         agent={agent}
-        preset={data.presets.find(item => item.id === agent.presetId)}
+        preset={data?.presets.find(item => item.id === agent.presetId)}
         harness={snapshot.catalog?.harnesses.find(item => item.id === agent.id)}
         busy={busy}
         accountBrand={accountBrand}
@@ -2016,6 +2203,11 @@ export function AgentsSettings({
   const main = (
     <>
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      {snapshot.catalog?.features?.pinnedDefaults && (
+        <SettingsGroup>
+          <DefaultHarnessRow snapshot={snapshot} onChanged={onChanged} />
+        </SettingsGroup>
+      )}
       <SettingsGroup
         title={COPY.installed}
         meta={
@@ -2065,10 +2257,16 @@ export function AgentsSettings({
             }
           />
         )}
-        {installed.map(renderEngine)}
-        {found.map(preset => (
-          <FoundRow key={preset.id} preset={preset} onOpen={() => custom(preset)} />
-        ))}
+        {data ? (
+          <>
+            {installed.map(renderEngine)}
+            {found.map(preset => (
+              <FoundRow key={preset.id} preset={preset} onOpen={() => custom(preset)} />
+            ))}
+          </>
+        ) : (
+          <SkeletonRows count={4} lead={24} />
+        )}
       </SettingsGroup>
       {offersHere && newOffers.length > 0 && (
         <SettingsGroup title={COPY.pluginOffers}>
@@ -2110,7 +2308,7 @@ export function AgentsSettings({
       {(missing.length > 0 || installable.length > 0) && (
         <SettingsGroup title={COPY.offers}>
           {missing.map(renderEngine)}
-          {installable.map(preset => (
+          {installableList.shown.map(preset => (
             <InstallRow
               key={preset.id}
               preset={preset}
@@ -2119,6 +2317,17 @@ export function AgentsSettings({
               onCustom={() => custom(preset)}
             />
           ))}
+          {installable.length > INSTALLABLE_SHOWN + 1 && (
+            <SettingsRow
+              className="agent-install-more"
+              title={allInstallable ? COPY.allInstallable(installable.length) : COPY.moreInstallable(installableList.hidden)}
+              trailing={
+                <Button variant="link" size="xs" aria-expanded={allInstallable} onClick={() => setAllInstallable(value => !value)}>
+                  {allInstallable ? COPY.collapse : COPY.showAll}
+                </Button>
+              }
+            />
+          )}
         </SettingsGroup>
       )}
     </>
@@ -2144,7 +2353,7 @@ export function AgentsSettings({
         />
       ),
     })
-  const agent = editing?.kind === 'agent' ? data.agents.find(item => item.id === editing.id) : undefined
+  const agent = editing?.kind === 'agent' ? data?.agents.find(item => item.id === editing.id) : undefined
   if (agent)
     levels.push({
       key: `agent:${agent.id}`,
@@ -2156,7 +2365,7 @@ export function AgentsSettings({
         <AgentPage
           key={agent.id}
           agent={agent}
-          preset={data.presets.find(item => item.id === agent.presetId)}
+          preset={data?.presets.find(item => item.id === agent.presetId)}
           harness={snapshot.catalog?.harnesses.find(item => item.id === agent.id)}
           checking={checking}
           probe={snapshot.catalog?.features?.agentProbe === true}
@@ -2198,7 +2407,7 @@ export function AgentsSettings({
             if (unknown) void refreshed()
           }}
           onAdded={(item, created) => {
-            setData({ ...data, agents: [...data.agents.filter(agent => agent.id !== item.id), item] })
+            setData(current => current && { ...current, agents: [...current.agents.filter(agent => agent.id !== item.id), item] })
             setAccountPreset(undefined)
             void refreshed()
             setEditing({ kind: 'agent', id: item.id })

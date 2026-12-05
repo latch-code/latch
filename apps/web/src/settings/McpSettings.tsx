@@ -49,7 +49,9 @@ import { ConfirmDialog } from '../components/overlays.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
 import { dateTime } from '../format.ts'
-import { IconTile, Loading, MiddleEllipsis, NoteLine, ObjectRow, SettingsGroup, SettingsRow } from './common.tsx'
+import { IconTile, MiddleEllipsis, NoteLine, ObjectRow, SettingsGroup, SettingsRow, SkeletonRows } from './common.tsx'
+import { readDenied } from './modelSettingsReads.ts'
+import { useSectionRead } from './sectionMemory.ts'
 import { SettingsPages, type SettingsLevel } from './navigation.tsx'
 import { ExtensionsLink } from './ExtensionsLink.tsx'
 import { ImportDialog, importedForm } from './McpImport.tsx'
@@ -2158,7 +2160,7 @@ function ServerPage({
 }
 
 export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
-  const [data, setData] = useState<McpServersResponse | null>(null)
+  const [data, setData] = useSectionRead('mcp')
   const [error, setError] = useState('')
   const [editing, setEditing] = useState<null | { kind: 'new' } | { kind: 'server'; id: string }>(null)
   const access = deviceAccess(snapshot, currentShell())
@@ -2169,8 +2171,9 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
+      if (readDenied(cause)) setData(null)
     }
-  }, [])
+  }, [setData])
   useEffect(() => {
     void load()
     const again = () => {
@@ -2183,7 +2186,7 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
       document.removeEventListener('visibilitychange', again)
     }
   }, [load])
-  if (data === null) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading />
+  if (data === null && error) return <InlineNotice tone="error">{error}</InlineNotice>
   const changed = (server?: McpServerView) => {
     if (server) setData(current => current && { ...current, servers: current.servers.map(item => (item.id === server.id ? server : item)) })
     void load()
@@ -2193,7 +2196,8 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
       <SettingsGroup
         title={COPY.title}
         meta={
-          local && (
+          local
+          && data && (
             <Button
               variant="link"
               size="xs"
@@ -2205,8 +2209,9 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
           )
         }
         note={<NoteLine brief={BUILTIN_NOTE} />}>
-        {data.servers.length === 0 && <SettingsRow title={COPY.noServers} />}
-        {data.servers.map(server => (
+        {data === null && <SkeletonRows count={2} lead={32} />}
+        {data?.servers.length === 0 && <SettingsRow title={COPY.noServers} />}
+        {data?.servers.map(server => (
           <Fragment key={server.id}>
             <ObjectRow
               data={{ 'data-mcp-server': server.name }}
@@ -2242,7 +2247,7 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
           </Fragment>
         ))}
       </SettingsGroup>
-      {local && (
+      {local && data && (
         <XcodeGroup
           revision={data.revision}
           onAdded={server => {
@@ -2251,7 +2256,7 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
           }}
         />
       )}
-      {local && (
+      {local && data && (
         <ComputerGroup
           revision={data.revision}
           onAdded={server => {
@@ -2269,7 +2274,7 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
     </>
   )
   const levels: SettingsLevel[] = []
-  if (editing?.kind === 'new')
+  if (editing?.kind === 'new' && data)
     levels.push({
       key: 'mcp:new',
       title: COPY.addServer,
@@ -2286,7 +2291,7 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
         />
       ),
     })
-  const open = editing?.kind === 'server' ? data.servers.find(item => item.id === editing.id) : undefined
+  const open = editing?.kind === 'server' ? data?.servers.find(item => item.id === editing.id) : undefined
   if (open)
     levels.push({
       key: `mcp:${open.id}`,

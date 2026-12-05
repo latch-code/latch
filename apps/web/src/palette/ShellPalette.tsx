@@ -35,12 +35,14 @@ import {
 } from '@latch-code/ui'
 import { HARNESS_MARKS, presetOf } from '../brands.ts'
 import { harnessName } from '../composerChoice.ts'
-import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
+import { HarnessTile } from '../components/BrandTile.tsx'
+import { SessionRowGlyph, SessionStatus, statusLabel } from '../components/SessionStatus.tsx'
+import { relativeTime } from '../format.ts'
 import { currentShell } from '../core/shell.ts'
 import { BACKDROP_CHOICES, DENSITY_CHOICES, MOTION_CHOICES, backdropLevel, setPreference, toggleWorkView } from '../preferences.ts'
-import { movedFrom, projectOf } from '../sessions.ts'
+import { movedFrom, projectOf, rowStatus } from '../sessions.ts'
 import { sectionLabel, settingsSections } from '../settings/SettingsPage.tsx'
-import { settingsSectionsAt, type SettingsSection } from '../shell/routes.ts'
+import { paletteSettingsSections, settingsKeywords } from '../settings/search.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { composerActions } from '../shell/composerActions.ts'
 import { shortcutKeys, type ShortcutId } from '../workbenchShortcuts.ts'
@@ -52,12 +54,6 @@ import { defineCopy, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
-    generalKeywords: '外观 主题 通知 发送键',
-    providerKeywords: '模型 密钥',
-    projectKeywords: '文件夹',
-    deviceKeywords: '手机 连接手机 配对 浏览器',
-    shortcutKeywords: '键盘',
-    aboutKeywords: '版本 许可',
     archived: '已归档',
     untitled: '未命名会话',
     nextAttention: '下一个等你处理的请求',
@@ -92,12 +88,6 @@ const COPY = defineCopy(
     appearanceKeywords: '外观',
   },
   {
-    generalKeywords: 'appearance theme notifications send key language',
-    providerKeywords: 'models keys',
-    projectKeywords: 'folders',
-    deviceKeywords: 'phone connect pair browser',
-    shortcutKeywords: 'keyboard',
-    aboutKeywords: 'version license',
     archived: 'Archived',
     untitled: 'Untitled session',
     nextAttention: 'Next request that needs you',
@@ -135,49 +125,6 @@ const COPY = defineCopy(
 
 const glyph = (icon: IconComponent) => <Icon icon={icon} size={16} />
 
-/** Each settings section, in the order of the page, with the words it also answers to. */
-const SETTINGS_ROWS: ReadonlyArray<{ section: SettingsSection; keywords?: string }> = [
-  {
-    section: 'general',
-    get keywords() {
-      return COPY.generalKeywords
-    },
-  },
-  { section: 'appearance' },
-  {
-    section: 'providers',
-    get keywords() {
-      return COPY.providerKeywords
-    },
-  },
-  { section: 'engines', keywords: 'agent' },
-  {
-    section: 'workspaces',
-    get keywords() {
-      return COPY.projectKeywords
-    },
-  },
-  { section: 'plugins' },
-  {
-    section: 'devices',
-    get keywords() {
-      return COPY.deviceKeywords
-    },
-  },
-  {
-    section: 'shortcuts',
-    get keywords() {
-      return COPY.shortcutKeywords
-    },
-  },
-  {
-    section: 'about',
-    get keywords() {
-      return COPY.aboutKeywords
-    },
-  },
-]
-
 /** The palette over the shell: what this device can reach now, and only that. */
 export function ShellPalette({ shell }: { shell: ShellState }) {
   const locale = useLocale()
@@ -213,6 +160,10 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     selectSearchHit,
     commandMode,
     closePalette,
+    connection,
+    stopping,
+    unread,
+    now,
   } = shell
   const fileContext = route.start ? shell.draftFileContext : readingFileContext
   const fileTabs = route.start ? shell.draftFileTabs : readingFileTabs
@@ -255,8 +206,10 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     },
   }))
   const spaces = shell.entries.includes('agents')
+  const frozen = connection === 'reconnecting' || connection === 'offline'
   const sessionEntry = useMemo(() => {
     const workspaces = catalog?.workspaces ?? []
+    const at = new Date(now)
     return (task: (typeof snapshot.tasks)[number]): PaletteEntry => {
       const project = projectOf(task, workspaces)
       const harness = catalog?.harnesses.find(item => item.id === task.harnessId)
@@ -265,31 +218,42 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       const agent = task.agent ? (owner?.name ?? 'Agent') : undefined
       const sub = [project?.name, agent, task.archived ? COPY.archived : ''].filter(Boolean).join(' · ')
       const keywords = [project?.name, agent].filter(Boolean).join(' ')
+      // As its sidebar row: the state on the icon's corner, and the state's words or how long ago it changed at the end.
+      const status = rowStatus(task, { unread: task.id !== selectedId && unread(task), stopping: stopping.has(task.id), frozen })
+      const time = relativeTime(task.updatedAt, at)
+      const mark = harness?.capabilities.display.mark ?? presetOf(task.harnessId, HARNESS_MARKS)
       return {
         id: `session:${task.id}`,
         codeSession: spaces && !task.agent,
         label: task.title || COPY.untitled,
         ...(sub ? { sub } : {}),
         ...(keywords ? { keywords } : {}),
-        icon: task.agent ? (
-          <AgentAvatar avatar={owner?.avatar ?? 'general'} size={16} />
-        ) : harness ? (
-          <HarnessTile harness={harness} size={16} />
-        ) : (
-          <MarkTile mark={presetOf(task.harnessId, HARNESS_MARKS)} size={16} />
+        icon: task.agent ? <AgentAvatar avatar={owner?.avatar ?? 'general'} size={16} /> : <SessionRowGlyph status={status} mark={mark} />,
+        trail: (
+          <SessionStatus
+            status={status}
+            live={task.live}
+            person={task.agent !== undefined}
+            inWaitingShelf={false}
+            time={time}
+            dateTime={task.updatedAt}
+          />
         ),
+        description: [statusLabel(status, task.live), time].filter(Boolean).join(' · '),
         run: () => {
           choose(task.id)
         },
       }
     }
-  }, [catalog?.workspaces, catalog?.harnesses, customAgents, choose, spaces, locale])
+  }, [catalog?.workspaces, catalog?.harnesses, customAgents, choose, spaces, locale, selectedId, unread, stopping, frozen, now])
   // A session its conversation left for another Harness is found as the one it went on in.
   const listed = useMemo(() => {
     const left = movedFrom(snapshot.tasks)
     return snapshot.tasks.filter(task => !left.has(task.id))
   }, [snapshot.tasks])
-  const recent = useMemo(() => recentSessions(listed).map(sessionEntry), [listed, sessionEntry])
+  // The session already in front of you is not a way anywhere; one under 看板, a page or the start screen still is.
+  const open = route.entry === 'sessions' && !route.start && !shell.board ? selectedId : null
+  const recent = useMemo(() => recentSessions(listed, 4, open).map(sessionEntry), [listed, sessionEntry, open])
   const sessions = useMemo(
     () => listed.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(sessionEntry),
     [listed, sessionEntry],
@@ -308,15 +272,13 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
         }))
     : []
 
-  const settings: PaletteEntry[] = SETTINGS_ROWS.filter(
-    row => allowed.includes(row.section) && settingsSectionsAt(phone).includes(row.section),
-  ).map(row => ({
-    id: `settings:${row.section}`,
-    label: sectionLabel(row.section),
-    ...(row.keywords ? { keywords: row.keywords } : {}),
+  const settings: PaletteEntry[] = paletteSettingsSections(allowed, phone).map(section => ({
+    id: `settings:${section}`,
+    label: sectionLabel(section),
+    keywords: settingsKeywords(section),
     icon: glyph(SettingsGlyph),
     run: () => {
-      openSettings(row.section)
+      openSettings(section)
     },
   }))
 

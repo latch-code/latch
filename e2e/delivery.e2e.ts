@@ -179,7 +179,6 @@ touch '${control}/commit-ran'`,
     const panel = await openDelivery(page)
     const primary = panel.locator('.delivery-foot .ui-button[data-variant="primary"]')
     await panel.getByRole('group', { name: '未跟踪' }).getByText('agent-edit.txt').waitFor()
-    expect(await panel.locator('.delivery-steps [aria-current="step"]').innerText()).toBe('暂存')
     expect(await primary.innerText()).toBe('暂存全部')
     await panel.getByText('还没有暂存的文件').waitFor()
     // No remote yet: said in neutral words, not as a failure.
@@ -250,7 +249,7 @@ touch '${control}/commit-ran'`,
     expect(existsSync(join(control, 'commit-ran'))).toBe(true)
     await panel.getByText('没有未提交的改动').waitFor()
     expect(await primary.count()).toBe(0)
-    await panel.getByText('已提交，未推送').waitFor()
+    await panel.getByText('没有远端，提交留在本地').waitFor()
     await shots(page, 'no-remote')
 
     // A remote added in a terminal shows when the window comes back; the branch is new there, and the push sets the upstream.

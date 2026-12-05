@@ -537,6 +537,62 @@ describe('model and usage settings reads', () => {
     }
   })
 
+  it('takes a kept section list away when the read on return is denied', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(12_000)
+    const holds: Array<Awaited<ReturnType<typeof holdRead>>> = []
+    try {
+      const name = 'Harness 读取拒绝'
+      await enrollBrowser(page, host, { name, scopes: ['view', 'run', 'admin'] })
+      const device = host.host.security.devices.list().find(item => item.name === name)!
+      const settings = await openSettings(page)
+      await openSection(settings, 'Harness')
+      const kept = settings.getByRole('heading', { name: '可以安装', exact: true })
+      await kept.waitFor()
+      await openSection(settings, '通用')
+
+      // The page has not heard of the change yet: Harness opens from what it read before, and the Host refuses the next read.
+      const snapshot = await holdRead(page, 'snapshot')
+      holds.push(snapshot)
+      await owner.json(`devices/${device.id}`, { method: 'PATCH', body: { scopes: ['view', 'run'] } })
+      await openSection(settings, 'Harness')
+      await kept.waitFor({ state: 'detached' })
+      await settings.locator('.ui-notice[data-tone="error"]').first().waitFor()
+      expect(await settings.getByRole('heading', { name: '已安装', exact: true }).count()).toBe(0)
+    } finally {
+      holds.forEach(item => item.release())
+      await context.close()
+    }
+  })
+
+  it('reads an open section again when its audience changes and draws its rows back', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(12_000)
+    try {
+      const name = 'MCP 换权限'
+      await enrollBrowser(page, host, { name, scopes: ['view', 'run', 'admin'] })
+      const device = host.host.security.devices.list().find(item => item.name === name)!
+      const settings = await openSettings(page)
+      await openSection(settings, 'MCP')
+      const rows = settings.locator('.settings-group').first().locator('.settings-row:not(.settings-skeleton-row)')
+      await rows.first().waitFor()
+      let reads = 0
+      page.on('request', request => {
+        if (new URL(request.url()).pathname === '/link/api/mcp/servers') reads++
+      })
+
+      // Another scope set is another audience: the section stays open, drops what it read before and reads again.
+      await owner.json(`devices/${device.id}`, { method: 'PATCH', body: { scopes: ['view', 'admin'] } })
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(0), { timeout: 12_000 })
+      await rows.first().waitFor()
+      expect(await settings.locator('.settings-skeleton-row').count()).toBe(0)
+    } finally {
+      await context.close()
+    }
+  })
+
   it('keeps a completed service edit when the previous read is delivered afterwards', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
     const page = await context.newPage()

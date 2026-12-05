@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { publishAppData, publishAppUpdated } from './appEvents.ts'
 import type { AppSnapshot, ChangeEvent, TaskDetail } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, setAuthHooks } from './api.ts'
@@ -6,6 +6,7 @@ import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'
 import { connectEventStream, type EventStreamConnection } from './eventStream.ts'
 import { frameGate } from './frameGate.ts'
+import { bodyOnlyChange, LiveDetail } from './liveDetail.ts'
 import { connectionFailure, noticeOf, parseHostState, type ConnectionFailure, type HostNotice } from './hostState.ts'
 import { hostView } from './permissions.ts'
 import { observeHostTime } from './hostClock.ts'
@@ -67,7 +68,7 @@ export function authStateFor(error: ApiError, renewalFailure: EnrollmentReason |
   return { reason: ENROLLMENT_CODES.has(error.code) ? (error.code as EnrollmentReason) : 'unauthorized' }
 }
 
-/** How often, at most, text-only frames redraw the session list (its times are all they change there). */
+/** How often, at most, text-only frames redraw the page around the transcript (the list's times, the head's clocks). */
 const BODY_LIST_PACE_MS = 1000
 
 /**
@@ -137,10 +138,27 @@ export function useHarness(startAtHome = false) {
   const signedOut = useRef(false)
   const lastSyncFailure = useRef<unknown>(null)
 
-  const publishDetail = useCallback((next: TaskDetail | null, cached = false) => {
-    latestDetail.current = next === null ? EMPTY_DETAIL : { detail: next, cached }
+  /** The newest accepted detail for the transcript: set with every publication, and with every drawn text-only frame. */
+  const [liveDetail] = useState(() => new LiveDetail())
+  /** The detail last handed to the root state, and the one its last render committed. */
+  const rootDetail = useRef(EMPTY_DETAIL)
+  const committedDetail = useRef(EMPTY_DETAIL)
+  useLayoutEffect(() => {
+    committedDetail.current = detailView
+  }, [detailView])
+  const drawRoot = useCallback(() => {
+    rootDetail.current = latestDetail.current
     setDetailView(latestDetail.current)
   }, [])
+  const publishDetail = useCallback(
+    (next: TaskDetail | null, cached = false) => {
+      latestDetail.current = next === null ? EMPTY_DETAIL : { detail: next, cached }
+      // Quietly: the transcript takes it with the root's render, never before it, so it cannot show a body with a stale history.
+      liveDetail.set(next, false)
+      drawRoot()
+    },
+    [liveDetail, drawRoot],
+  )
   const publishSnapshot = useCallback((next: AppSnapshot | null, resync: boolean) => {
     latestSnapshot.current = next
     setSnapshot(next)
@@ -149,24 +167,43 @@ export function useHarness(startAtHome = false) {
   /**
    * A frame in which only the reply's text grew is accepted at once and drawn at most once per animation frame: several
    * that arrive within one frame draw as the last of them, and a hidden page draws none until it is shown again. What is
-   * drawn is always the newest accepted state, so a drawing can never bring an older one back. Such a frame changes the
-   * session's entry in the list only in its times, so the list's copy is drawn at most once a second while they come.
-   * Every other frame (a status, a tool, an approval, a settled turn) is published at once, list and all: notices and
-   * counts depend on it while hidden.
+   * drawn is always the newest accepted state, so a drawing can never bring an older one back. Such a frame changes
+   * nothing but the transcript's text and some times, so only the transcript draws it (`LiveDetail`); the rest of the page
+   * (the list's times, the head) takes the newest state at most once a second while they come. A reply or thinking that
+   * starts, or a root render still on its way, goes to the root at once. Every other frame (a status, a tool, an approval,
+   * a settled turn) is published at once, list and all: notices and counts depend on it while hidden.
    */
-  const listTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [drawBody] = useState(() =>
-    frameGate(() => {
-      if (!alive.current) return
-      setDetailView(latestDetail.current)
-      if (listTimer.current !== null) return
+  const paceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pacedBehind = useRef(false)
+  const [drawBody] = useState(() => {
+    const drawAll = () => {
+      pacedBehind.current = false
+      drawRoot()
       setSnapshot(latestSnapshot.current)
-      listTimer.current = setTimeout(() => {
-        listTimer.current = null
-        if (alive.current) setSnapshot(latestSnapshot.current)
+      paceTimer.current = setTimeout(() => {
+        paceTimer.current = null
+        if (alive.current && pacedBehind.current) drawAll()
       }, BODY_LIST_PACE_MS)
-    }),
-  )
+    }
+    return frameGate(() => {
+      if (!alive.current) return
+      const next = latestDetail.current
+      const root = rootDetail.current
+      const transcriptOnly =
+        paceTimer.current !== null
+        && root === committedDetail.current
+        && root.detail !== null
+        && next.detail !== null
+        && root.cached === next.cached
+        && bodyOnlyChange(root.detail, next.detail)
+      liveDetail.set(next.detail, transcriptOnly)
+      if (paceTimer.current === null) drawAll()
+      else {
+        pacedBehind.current = true
+        if (!transcriptOnly) drawRoot()
+      }
+    })
+  })
   const publishBody = useCallback(
     (next: TaskDetail, merged: AppSnapshot | null) => {
       latestDetail.current = { detail: next, cached: false }
@@ -443,8 +480,36 @@ export function useHarness(startAtHome = false) {
       },
     }
   }, [synchronize, signOut])
+  const ahead = useRef<{ id: string; controller: AbortController } | null>(null)
+  /**
+   * Reads a session's detail before it is opened, so opening it draws at once (`ProjectionGuard.keepAhead`); `null`
+   * stops the read under way. One at a time, only for a listed session, never on a hidden page. The caller decides
+   * which sessions this device may read ahead; the Host checks the read as any other.
+   */
+  const prefetch = useCallback((id: string | null) => {
+    const running = ahead.current
+    if (running && running.id === id) return
+    running?.controller.abort()
+    ahead.current = null
+    if (id === null || !alive.current || document.visibilityState !== 'visible' || !guard.current.wantsAhead(id)) return
+    if (!latestSnapshot.current?.tasks.some(task => task.id === id)) return
+    const ticket = guard.current.aheadTicket()
+    const controller = new AbortController()
+    ahead.current = { id, controller }
+    void readTaskDetail(id, controller.signal)
+      .then(detail => {
+        if (detail && alive.current && !controller.signal.aborted) guard.current.keepAhead(ticket, detail)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (ahead.current?.controller === controller) ahead.current = null
+      })
+  }, [])
   const select = useCallback(
     (id: string | null) => {
+      // The selection reads its own detail; a read ahead still under way only competes with it.
+      ahead.current?.controller.abort()
+      ahead.current = null
       if (id !== guard.current.sessionId) {
         const listed = id !== null && latestSnapshot.current?.tasks.some(task => task.id === id) === true
         const cached = guard.current.select(id, listed)
@@ -704,11 +769,14 @@ export function useHarness(startAtHome = false) {
     startAtHome,
     snapshot,
     detail: detailView.detail,
+    /** The open session's newest text, ahead of `detail` while a reply streams; only the transcript reads it. */
+    liveDetail,
     cachedDetail: detailView.cached,
     confirmedDetailRead,
     currentSyncPass,
     selectedId,
     select,
+    prefetch,
     forgetSession,
     refresh,
     resync,

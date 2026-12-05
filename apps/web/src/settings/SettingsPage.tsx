@@ -10,14 +10,17 @@ import { currentShell, shellComputers } from '../core/shell.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { SettingsNavigationProvider, type SettingsNavigation } from './navigation.tsx'
 import { OpenExtensions } from './extensionsLinkContext.ts'
+import { searchSettings, SETTINGS_REVEAL_EVENT, type SettingsAnchor } from './search.ts'
 import { deferredComponent } from '../components/DeferredContent.tsx'
 import { ProvidersSection } from './ProvidersSection.tsx'
 import { ModelSettingsReads, settingsReadAudience } from './modelSettingsReads.ts'
+import { SectionMemory } from './sectionMemory.ts'
 import {
   CloseGlyph,
   Icon,
   IconButton,
   Kbd,
+  motionAllowed,
   SearchField,
   type IconComponent,
   ChevronLeftGlyph,
@@ -161,52 +164,26 @@ const WorkspacesSettings = deferredComponent(
   () => COPY.projectsLoading,
 )
 
-/** What each section holds, so 搜索设置 finds a setting by the words on its row. */
-const SEARCH_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
-  {
-    general: '布局 侧栏 顶栏 按项目 按状态 发送消息 回车 工作过程 新文档 自动打开 通知 唤醒 名称 语言 界面语言',
-    appearance:
-      '主题 深色 浅色 配色 工作台配色 黑白 墨灰 石墨 雾蓝 暖灰 浮层材质 磨砂 实色 通透 设备主色 强调色 深蓝 青绿 鸢尾紫 背景 背景效果 粒子 01 密度 紧凑 动效 自定义 主色 圆角 字号 恢复默认',
-    providers: '服务 密钥 key 添加服务 添加模型服务 单价 预算 显示的模型 已确认的地址 地址 出站',
-    engines: '已安装 可以安装 怎么装 自定义启动方式 启动方式 环境变量 命令 agent',
-    mcp: 'mcp 服务器 工具 连接器 npx 命令',
-    extensions: '技能 命令 插件 mcp 安装 卸载 更新 harness 自带 latch 提供',
-    workspaces: '文件夹 添加项目 新建项目 快照',
-    plugins: '工具 技能 页面 数据面板',
-    shortcuts: '键盘',
-    data: '数据目录 保留 多久 大小 安全记录 审计 记录 导出 隐私',
-    devices: '设备 手机 连接手机 二维码 配对 重命名 移除 撤销 浏览器 在浏览器中打开 关于连接 policy 开始新会话',
-    relays: '转发服务 中继 直连 直接连接 自建 cloudflare workers linux 服务器 配置文件 中继文件 添加中继',
-    computers: '添加电脑 其他电脑 移除 切换 打开',
-    about: '版本 许可与条款',
-  },
-  {
-    general: 'layout sidebar title bar project status send enter work details documents auto open notification awake name language',
-    appearance:
-      'theme dark light palette monochrome graphite mist blue warm grey floating panel material solid frosted clear glass device accent follow workbench deep blue teal iris background effects particles 01 density compact motion customize accent corners fonts defaults',
-    providers: 'service key add model service price spend budget visible models confirmed addresses',
-    engines: 'installed install how to install startup command environment variables Agent',
-    mcp: 'mcp server tools connector npx command',
-    extensions: 'skills commands plugins mcp install uninstall update harness built-in latch',
-    workspaces: 'folder add project create snapshot',
-    plugins: 'tools skills pages data panels',
-    shortcuts: 'keyboard',
-    data: 'data directory retention size audit log activity records export privacy',
-    devices: 'device phone connect qr code pair rename remove privacy browser open start session',
-    relays: 'relay direct self-hosted cloudflare workers linux server relay file add',
-    computers: 'add computer other remove switch open',
-    about: 'versions licenses terms',
-  },
-)
+/** Each section's own code: fetched once 设置 has painted, so opening a section never waits on a download. */
+const SECTION_CODE: Partial<Record<SettingsSection, { preload: () => void }>> = {
+  about: AboutSettings,
+  engines: AgentsSettings,
+  devices: PhoneDevicesPage,
+  computers: ComputersSettings,
+  general: GeneralSettings,
+  appearance: AppearanceSettings,
+  plugins: PluginsSettings,
+  extensions: ExtensionsSettings,
+  mcp: McpSettings,
+  relays: RelaySettings,
+  data: DataSettings,
+  shortcuts: ShortcutsSettings,
+  workspaces: WorkspacesSettings,
+}
 
-/** The sections a search names: by their label or by the words on their rows, case aside. */
+/** The sections a search names: by their label, a group of theirs or the other words on their rows, case aside. */
 export function searchSections<T extends { id: SettingsSection; label: string }>(list: readonly T[], query: string): T[] {
-  const needle = query.trim().toLocaleLowerCase()
-  if (!needle) return [...list]
-  const matches = list.filter(section => `${section.label} ${SEARCH_TERMS[section.id] ?? ''}`.toLocaleLowerCase().includes(needle))
-  return matches.sort(
-    (a, b) => Number(b.label.toLocaleLowerCase().startsWith(needle)) - Number(a.label.toLocaleLowerCase().startsWith(needle)),
-  )
+  return searchSettings(list, query).map(hit => hit.section)
 }
 
 /**
@@ -334,6 +311,8 @@ export function SettingsPage({
   const audience = settingsReadAudience(snapshot, access)
   const [reads, setReads] = useState(() => new ModelSettingsReads(audience))
   if (reads.audience !== audience) setReads(new ModelSettingsReads(audience))
+  const [memory, setMemory] = useState(() => new SectionMemory(audience))
+  if (memory.audience !== audience) setMemory(new SectionMemory(audience))
   const allowed = settingsSections(snapshot, access)
   const ids = settingsSectionsAt(phone).filter(id => allowed.includes(id))
   const available = ids.flatMap(id =>
@@ -351,12 +330,25 @@ export function SettingsPage({
     },
     [onSection],
   )
-  const found = searchSections(available, query)
-  const groupStarts = new Map<SettingsSection, string>()
+  const found = searchSettings(available, query)
+  const listed = ids.join(' ')
+  useEffect(() => {
+    const warm = () => {
+      for (const id of listed.split(' ')) SECTION_CODE[id as SettingsSection]?.preload()
+    }
+    if (typeof window.requestIdleCallback !== 'function') {
+      const timer = window.setTimeout(warm, 200)
+      return () => window.clearTimeout(timer)
+    }
+    const handle = window.requestIdleCallback(warm, { timeout: 1000 })
+    return () => window.cancelIdleCallback(handle)
+  }, [listed])
+  // A group of one section keeps only the space before it: a heading over a single row says nothing the row does not.
+  const groupStarts = new Map<SettingsSection, string | null>()
   if (!query.trim() && available.length > 6) {
     for (const key of Object.keys(SETTINGS_GROUPS) as Array<keyof typeof SETTINGS_GROUPS>) {
-      const first = SETTINGS_GROUPS[key].find(id => ids.includes(id))
-      if (first) groupStarts.set(first, GROUP_LABELS[key])
+      const shownHere = SETTINGS_GROUPS[key].filter(id => ids.includes(id))
+      if (shownHere[0]) groupStarts.set(shownHere[0], shownHere.length > 1 ? GROUP_LABELS[key] : null)
     }
   }
   const searchable = available.length > 1
@@ -365,7 +357,7 @@ export function SettingsPage({
   // On phones the last section stays laid out under the list, so going back slides it away instead of blanking it.
   const [shown, setShown] = useState<SettingsSection | null>(chosen ?? (phone ? null : (ids[0] ?? null)))
   const { active, panel } = settingsPanel(ids, chosen, phone, shown)
-  const currentTab = found.some(item => item.id === (active ?? shown)) ? (active ?? shown) : found[0]?.id
+  const currentTab = found.some(hit => hit.section.id === (active ?? shown)) ? (active ?? shown) : found[0]?.section.id
   const chosenAllowed = chosen === null || ids.includes(chosen)
   const shownAllowed = shown === null || ids.includes(shown)
   useLayoutEffect(() => {
@@ -395,29 +387,74 @@ export function SettingsPage({
     section: current?.label ?? '',
     layers,
     setDepth,
+    memory,
   }
   const level = !phone ? undefined : depth > 0 && pushed ? 'page' : pushed ? 'section' : 'root'
 
-  const open = (id: SettingsSection) => {
+  // A search hit on a group: once its section's body is in, the group scrolls into view and its card lights up once.
+  const scroller = useRef<HTMLDivElement>(null)
+  const [target, setTarget] = useState<{ section: SettingsSection; anchor: SettingsAnchor } | null>(null)
+  const open = (id: SettingsSection, anchor?: SettingsAnchor) => {
     setShown(id)
     onSection(id)
+    setTarget(anchor ? { section: id, anchor } : null)
   }
+  useEffect(() => {
+    const root = scroller.current
+    if (!target || panel !== target.section || !root) return undefined
+    let frame = 0
+    const find = () => root.querySelector<HTMLElement>(`[data-settings-anchor="${target.anchor}"]`)
+    const land = (element: HTMLElement) => {
+      observer.disconnect()
+      element.dispatchEvent(new CustomEvent(SETTINGS_REVEAL_EVENT, { bubbles: true }))
+      frame = requestAnimationFrame(() => {
+        setTarget(null)
+        const moving = motionAllowed()
+        element.scrollIntoView({ block: 'start', behavior: moving ? 'smooth' : 'auto' })
+        // Security surfaces only scroll: nothing is drawn over them.
+        if (!moving || element.closest('[data-secure], [data-lock]')) return
+        const card = element.querySelector<HTMLElement>(':scope > .settings-card') ?? element
+        card.removeAttribute('data-flash')
+        void card.offsetWidth
+        card.setAttribute('data-flash', '')
+        // Outlives the effect on purpose: it only removes the mark it set.
+        window.setTimeout(() => card.removeAttribute('data-flash'), 1200)
+      })
+    }
+    // The section's body loads on demand: wait for the group to appear, and give up after a while if it never does.
+    const observer = new MutationObserver(() => {
+      const element = find()
+      if (element) land(element)
+    })
+    const ready = find()
+    if (ready) land(ready)
+    else observer.observe(root, { childList: true, subtree: true })
+    const giveUp = window.setTimeout(() => {
+      observer.disconnect()
+      setTarget(null)
+    }, 5000)
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      window.clearTimeout(giveUp)
+    }
+  }, [target, panel])
   const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
     const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']
     if (!keys.includes(event.key)) return
     event.preventDefault()
     if (found.length === 0) return
     const focused = event.target instanceof Element ? event.target.closest('[role="tab"]')?.id : undefined
-    const index = found.findIndex(section => `settings-tab-${section.id}` === focused)
+    const index = found.findIndex(hit => `settings-tab-${hit.section.id}` === focused)
     const next =
       event.key === 'Home'
         ? 0
         : event.key === 'End'
           ? found.length - 1
           : (index + (event.key === 'ArrowDown' ? 1 : -1) + found.length) % found.length
-    const target = found[next]
-    if (!phone) open(target.id)
-    tabs.current?.querySelector<HTMLButtonElement>(`#settings-tab-${target.id}`)?.focus()
+    const hit = found[next]
+    if (!phone) open(hit.section.id, hit.group?.anchor)
+    tabs.current?.querySelector<HTMLButtonElement>(`#settings-tab-${hit.section.id}`)?.focus()
   }
   const back = () => {
     onSection()
@@ -480,7 +517,7 @@ export function SettingsPage({
                     trailing={!phone && !query ? <Kbd>/</Kbd> : undefined}
                     onKeyDown={event => {
                       if (!found[0] || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                      if (event.key === 'Enter') open(found[0].id)
+                      if (event.key === 'Enter') open(found[0].section.id, found[0].group?.anchor)
                       if (event.key === 'ArrowDown') {
                         event.preventDefault()
                         tabs.current?.querySelector<HTMLButtonElement>('button')?.focus()
@@ -496,13 +533,16 @@ export function SettingsPage({
                 aria-orientation="vertical"
                 aria-label={COPY.categories}
                 onKeyDown={keydown}>
-                {found.map(section => (
+                {found.map(({ section, group }) => (
                   <Fragment key={section.id}>
-                    {groupStarts.has(section.id) && (
-                      <span role="presentation" className="settings-nav-heading">
-                        {groupStarts.get(section.id)}
-                      </span>
-                    )}
+                    {groupStarts.has(section.id)
+                      && (groupStarts.get(section.id) ? (
+                        <span role="presentation" className="settings-nav-heading">
+                          {groupStarts.get(section.id)}
+                        </span>
+                      ) : (
+                        <span role="presentation" className="settings-nav-gap" />
+                      ))}
                     <button
                       id={`settings-tab-${section.id}`}
                       type="button"
@@ -510,11 +550,24 @@ export function SettingsPage({
                       aria-selected={active === section.id}
                       aria-controls="settings-panel"
                       tabIndex={currentTab === section.id ? 0 : -1}
+                      data-group={group ? '' : undefined}
+                      // The tab keeps the section's name; where the words were found is its description.
+                      aria-label={group ? section.label : undefined}
+                      aria-describedby={group ? `settings-tab-${section.id}-where` : undefined}
                       onClick={() => {
-                        open(section.id)
+                        open(section.id, group?.anchor)
                       }}>
                       <Icon icon={section.icon} size={phone ? 20 : 16} solid={active === section.id} />
-                      <span>{section.label}</span>
+                      {group ? (
+                        <span className="settings-nav-hit">
+                          <span>{section.label}</span>
+                          <span
+                            id={`settings-tab-${section.id}-where`}
+                            className="settings-nav-where">{`${group.label} · ${section.label}`}</span>
+                        </span>
+                      ) : (
+                        <span>{section.label}</span>
+                      )}
                       {phone && <Icon icon={ChevronRightGlyph} size={16} className="chevron" />}
                     </button>
                   </Fragment>
@@ -543,7 +596,7 @@ export function SettingsPage({
                     <h2>{current?.label}</h2>
                   </header>
                 )}
-                <div className="settings-scroll">
+                <div ref={scroller} className="settings-scroll">
                   {panel !== null && (
                     // 设备 (its list, a device's permissions, pairing) keeps the product's own tokens under every customisation.
                     <div

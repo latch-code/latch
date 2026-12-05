@@ -111,10 +111,10 @@ export const cursorProfile: HarnessProfile = {
     // Ask and plan are documented as read-only.
     modeLadder: ['ask', 'plan', 'agent', 'agent-force'],
     modeTiers: {
-      ask: { tier: 'plan', name: 'Ask', line: '问答，只读。' },
-      plan: { tier: 'plan', name: 'Plan', line: '制定计划，只读。' },
+      ask: { tier: 'plan', name: 'Ask', line: '问答，只读。', sets: '--mode ask' },
+      plan: { tier: 'plan', name: 'Plan', line: '制定计划，只读。', sets: '--mode plan' },
       agent: { tier: 'ask', name: 'Agent', line: '完整工具能力，按 Cursor 权限规则询问。' },
-      'agent-force': { tier: 'never', name: 'Agent --force', line: '启动时 --force；直接允许未被明确拒绝的命令。' },
+      'agent-force': { tier: 'never', line: '直接允许未被明确拒绝的命令。', sets: '--force' },
     },
     // Both read only: Ask answers questions, Plan writes a plan.
     modeGlyphs: { ask: 'question', plan: 'plan' },

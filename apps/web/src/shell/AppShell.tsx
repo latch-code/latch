@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
-import { useLayoutEffect, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { dropAttachments } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
@@ -8,6 +8,7 @@ import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
 import { SIDEBAR_MIN } from './panelLayout.ts'
 import { keepAwakeLine } from '../core/shellLifecycle.ts'
 import { openLayer, useBackLayer } from '../hooks/backStack.ts'
+import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import { FoundHarnessesCard } from '../newSession/NewSession.tsx'
 import { HistoryImportEntry } from '../history/HistoryImport.tsx'
 import { harnessName as harnessLabel, usesDemoModel, listsFoundHarnesses } from '../composerChoice.ts'
@@ -34,15 +35,16 @@ import { PhoneReview } from '../phone-review/PhoneReview.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import { RIGHT_PANEL_MIN } from './panelLayout.ts'
 import { SettingsPage } from '../settings/SettingsPage.tsx'
-import { deferredComponent } from '../components/DeferredContent.tsx'
+import { deferredComponent, preloadWhenIdle } from '../components/DeferredContent.tsx'
 import type { PluginMarketplace as MarketplaceView } from '../plugin-marketplace/PluginMarketplace.tsx'
-import { AgentsPage } from '../agents/AgentsPage.tsx'
+import type { AgentsPage as AgentsView } from '../agents/AgentsPage.tsx'
 import { ProfileLayer } from '../agents/AgentProfile.tsx'
 import { AppsPage } from '../plugin-pages/AppsPage.tsx'
 import { AgentsSpaceList } from '../agents/AgentsSpaceList.tsx'
 import { ShellNewAgent, shellOverview, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
+import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
 import { EditLeaveGuard } from '../preview/EditLeaveGuard.tsx'
 import { EditorChooser } from '../components/OpenInEditor.tsx'
 import { RightPanel, SessionDraftEntry } from './RightPanel.tsx'
@@ -59,8 +61,10 @@ import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import { StartCounts } from './StartCounts.tsx'
-import { BoardSurface } from '../board/BoardSurface.tsx'
 import { codeSession } from '../board/items.ts'
+import type { BoardSurface as BoardView } from '../board/BoardSurface.tsx'
+import { FilePreview } from '../components/SessionPanels.tsx'
+import { DocumentPreview } from '../composer/AttachmentDrafts.tsx'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
 import { backdropLevel } from '../preferences.ts'
@@ -74,11 +78,27 @@ const PluginMarketplace = deferredComponent<Parameters<typeof MarketplaceView>[0
   (_props, body) => <div className="marketplace-workspace-status">{body}</div>,
 )
 
+// 看板 and 我的 Agent can be what a reload opens on, so they start loading with the page itself, beside the first read.
+const AgentsPage = deferredComponent<Parameters<typeof AgentsView>[0]>(
+  () => import('../agents/AgentsPage.tsx').then(module => ({ default: module.AgentsPage })),
+  () => SHELL_COPY.agents,
+  (_props, body) => <section className="settings-page agents-page">{body}</section>,
+)
+const BoardSurface = deferredComponent<Parameters<typeof BoardView>[0]>(
+  () => import('../board/BoardSurface.tsx').then(module => ({ default: module.BoardSurface })),
+  () => SHELL_COPY.board,
+  (_props, body) => <section className="board-surface work-board">{body}</section>,
+)
+AgentsPage.preload()
+BoardSurface.preload()
+
 type Harness = ReturnType<typeof useHarness>
 
 /** The signed-in shell. Mounted once per device identity, so per-device state starts fresh. */
 export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
   const shell = useShellLayout({ harness, snapshot })
+  // Opening a file or an attachment for the first time draws at once.
+  useEffect(() => preloadWhenIdle(FilePreview, DocumentPreview), [])
   const {
     phoneSession: selectedPhoneSession,
     phoneReview,
@@ -166,6 +186,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const stagingWrites = useStagingWrites(summary, snapshot)
   // The fork behind an open /btw panel is the panel's: it joins the list once opened as a session.
   const sideForks = useSideQuestionForks()
+  useRowPrefetch(navigation, shell.prefetchSession, !phone)
   const listed = useMemo(() => withoutSideForks(snapshot, sideForks, selectedId), [snapshot, sideForks, selectedId])
   const board = shell.board
   // 对话's start screen: the new session's input over the session kept under it. Under 看板 it is not drawn at all, so
@@ -418,6 +439,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     sessionMenu={shell.rowMenu}
                     onPinSession={shell.pinTask}
                     onArchiveSession={shell.archiveTask}
+                    onRenameSession={shell.renameTask}
                     clearing={shell.selectedClearing}
                     now={now}
                     apps={entries.includes('apps') ? { current: false, onOpen: () => shell.openApp() } : undefined}
@@ -567,6 +589,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   <aside
                     className="inspector-column"
                     aria-label={SHELL_COPY.sidePanel}
+                    // A floating panel that closes keeps its place while it fades out.
+                    data-leaving={column.leaving && placement.kind === 'sheet' && !shell.marketplace ? '' : undefined}
                     inert={!columnOpen || route.entry !== 'sessions' || board || (start && !shell.homeInspectorOpen) || undefined}
                     onKeyDown={event => {
                       // Esc inside the panel shuts it, after what is inside had its turn; it never reaches a run or a request.
@@ -802,6 +826,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               {entries.includes('agents') && <ProfileLayer shell={shell} />}
               {phone && <DraftFilePanel shell={shell} />}
               <Overlays shell={shell} />
+              <OnboardingLayer shell={shell} />
               <EditLeaveGuard />
               <EditorChooser />
             </div>

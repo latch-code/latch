@@ -3,7 +3,6 @@ import type { AppSnapshot, HarnessInfo, UsageSummary } from '@latch-code/protoco
 import { Button, Modal, ModalHeader, SegmentedControl, Spinner } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
-import { api } from '../core/api.ts'
 import { dateTime, formatTokens } from '../format.ts'
 import { costsText } from '../settings/modelSpend.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
@@ -11,7 +10,7 @@ import { hostView, type DeviceAccess } from '../core/permissions.ts'
 import { LimitWindow } from './LimitWindow.tsx'
 import { harnessLimits, LIMIT_WORDS } from './limits.ts'
 import { usageTotals, type UsageTotals } from './usage.ts'
-import { closeUsage, openUsage, refreshLimits, useUsageRequest, type UsageRequest, type UsageView as View } from './surface.ts'
+import { closeUsage, openUsage, readUsage, refreshLimits, useUsageRequest, type UsageRequest, type UsageView as View } from './surface.ts'
 import { UsageView } from './UsageView.tsx'
 import { defineCopy, formatNumber, listText, useLocale } from '../core/i18n.ts'
 
@@ -162,6 +161,11 @@ function UsageBody({
 }) {
   const usageOffered = snapshot.catalog?.features?.modelUsage === true
   const view: View = usageOffered ? request.view : 'limits'
+  // The usage view is mounted, hidden, from the moment the surface opens, with the request it last showed: its first
+  // read lands while the limits are looked at, and a switch draws the last answer at once, then reads afresh.
+  const [usageRequest, setUsageRequest] = useState<UsageRequest>()
+  if (view === 'usage' && usageRequest !== request) setUsageRequest(request)
+  const usageShown = usageRequest ?? request
   const views = usageOffered && (
     <SegmentedControl
       label={COPY.view}
@@ -208,11 +212,8 @@ function UsageBody({
             </Button>
           </div>
         )}
-        {view === 'limits' ? (
-          <LimitsView request={request} harnesses={snapshot.catalog?.harnesses ?? []} offline={offline} asks={asks} />
-        ) : (
-          <UsageView request={request} snapshot={snapshot} />
-        )}
+        {view === 'limits' && <LimitsView request={request} harnesses={snapshot.catalog?.harnesses ?? []} offline={offline} asks={asks} />}
+        {usageOffered && <UsageView request={usageShown} snapshot={snapshot} active={view === 'usage'} />}
       </div>
     </>
   )
@@ -272,7 +273,7 @@ function useRecentUse(enabled: boolean): ReadonlyMap<string, UsageTotals> {
   useEffect(() => {
     if (!enabled) return undefined
     const abort = new AbortController()
-    void api<UsageSummary>('usage', { method: 'POST', body: { period: '7', group: 'harness', by: 'all' }, signal: abort.signal }).then(
+    void readUsage<UsageSummary>('usage', { period: '7', group: 'harness', by: 'all' }, abort.signal).then(
       summary => {
         const rows = new Map<string, Array<(typeof summary.rows)[number]>>()
         for (const row of summary.rows) if (row.harness) rows.set(row.harness, [...(rows.get(row.harness) ?? []), row])

@@ -467,6 +467,11 @@ export interface PendingSubmission {
   attachmentIds?: string[]
   /** A new session's picks from the Harness's own options. */
   config?: Array<{ configId: string; value: string }>
+  /**
+   * The mode the draft showed as the Harness's own configured one, with no mode picked in `config`: the Host reads those
+   * settings back itself and starts in it only if they still say the same (`cliStartMode`).
+   */
+  startMode?: string
   /** A new session on the Harness's own default model, chosen as such: the project's 默认模型 does not replace it. */
   ownModel?: true
   /** A new session starts in a worktree of its project: `true` from the folder's HEAD, or another start point. */
@@ -672,6 +677,7 @@ export function readPending(key: string): PendingSubmission | null {
       ...(Array.isArray(item.config)
         ? { config: (item.config as Array<{ configId: string; value: string }>).map(({ configId, value }) => ({ configId, value })) }
         : {}),
+      ...(typeof item.startMode === 'string' && item.startMode ? { startMode: item.startMode } : {}),
     }
   } catch {
     return null
@@ -750,6 +756,7 @@ export function submissionRequest(submission: PendingSubmission): { path: string
       ...(submission.forkOf ? { forkOf: submission.forkOf } : {}),
       ...(submission.editOf ? { editOf: submission.editOf } : {}),
       ...(submission.config?.length ? { config: submission.config } : {}),
+      ...(submission.startMode ? { startMode: submission.startMode } : {}),
       ...(submission.ownModel && !model ? { ownModel: true } : {}),
       ...(submission.worktree ? { worktree: submission.worktree } : {}),
       ...(submission.customAgentId ? { customAgentId: submission.customAgentId } : {}),

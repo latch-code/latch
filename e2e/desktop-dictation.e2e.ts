@@ -110,6 +110,7 @@ require(${JSON.stringify(resolve('apps/desktop/src/main.cjs'))})
         bootstrap,
         `--latch-host-state=${join(host.dataDir, 'host.json')}`,
         `--latch-user-data=${join(directory, 'electron')}`,
+        '--latch-onboarding=done',
         '--use-mock-keychain',
         '-AppleLanguages',
         '(zh-CN)',

@@ -1,6 +1,6 @@
 /*
- * The 交付 tab: a 36 row with 暂存 › 提交 › 推送 › PR, then lines, the file groups, the message and the push target, and a
- * footer with the one blue button. Amber only for what waits on the person or warns, red only for a real failure.
+ * The 交付 tab: lines, the file groups, the message and the branch row, then a footer with the running or checks word
+ * (else the footnote) and the one blue button. Amber only for what waits on the person or warns, red only for a real failure.
  */
 .delivery-panel {
   display: flex;
@@ -11,39 +11,8 @@
   overflow: hidden;
   color: var(--ink);
 }
-.delivery-bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--sp-8);
-  min-height: 36px;
-  padding: 0 var(--sp-12);
-}
 .delivery-space {
   flex: 1;
-}
-.delivery-steps {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-}
-.delivery-steps li {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-4);
-}
-.delivery-steps li[data-state='current'] > span {
-  color: var(--ink);
-  font-weight: 500;
-}
-.delivery-steps li[data-state='done'] > span {
-  color: var(--ink-2);
 }
 .delivery-body {
   display: flex;
@@ -274,14 +243,6 @@
   display: flex;
   padding: var(--sp-6) var(--sp-12) 0;
 }
-/* 获取 and 拉取, under the remote's line. */
-.delivery-sync {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-6);
-  padding: var(--sp-6) var(--sp-12) 0;
-}
-
 .delivery-section {
   display: flex;
   flex: none;
@@ -293,12 +254,6 @@
 .delivery-section > .delivery-line,
 .delivery-section > .delivery-stage-all {
   margin: 0 calc(-1 * var(--sp-12));
-}
-.delivery-heading {
-  color: var(--ink);
-  font-size: var(--fs-ui);
-  font-weight: 500;
-  line-height: var(--lh-ui);
 }
 .delivery-message .ui-field-label {
   color: var(--ink);
@@ -330,11 +285,20 @@
 }
 .delivery-remote {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-6);
+  gap: var(--sp-6) var(--sp-8);
   min-width: 0;
   min-height: 32px;
   color: var(--muted);
+}
+/* remote › branch takes what is left; the buttons wrap under it before the names shrink to nothing. */
+.delivery-remote-name {
+  display: flex;
+  flex: 1 1 120px;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
 }
 .delivery-remote code {
   overflow: hidden;
@@ -345,11 +309,21 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.delivery-remote > svg {
+.delivery-remote svg {
   flex: none;
 }
 .delivery-branch {
   min-width: 0;
+}
+.delivery-remote .delivery-count {
+  flex: none;
+}
+/* The push that is not the primary action, 获取 and 拉取, at the row's end. */
+.delivery-sync {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+  margin-inline-start: auto;
 }
 
 .delivery-foot {

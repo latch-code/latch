@@ -282,6 +282,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - “引用报错”从同一条受权限约束的输出读取路由中，提取有界缓存里的最近可识别诊断和相邻调用栈。登录终端拒绝读取。没有匹配时可查找当前终端的文字，选中行后加入草稿。
 - **登录终端。** 命令只由 Host 从定义得出，正文 strict；权限同其他终端。脚本是随机名的 0700 临时文件，shell 只拿到路径；`harness-login` 之下只能开登录命令。设备码不进日志、审计、会话或发给其他设备的事件，「加入对话」拒绝（409 `terminal-login-output`）。
 - **填入命令**只填不执行，从不带换行：多行、结尾的 `\`、控制、不可见与双向字符都拒绝；只填在提示符上空闲、不是登录终端的那一个。
+- **运行 Harness 更新。** 唯一会按回车的是「检查更新」的「更新」：只用 Host 按预设与安装布局推出的更新命令（[HARNESSES](HARNESSES.md#新版本提示)），同样的单行检查，带括号粘贴后加一个回车，总在页面为它新开的默认项目终端里，等 shell 停在提示符上才送；走同一个开终端与输入接口和权限，Host 不另开执行通道。回复与代码块的命令只填不执行。
 
 ### 附件
 
@@ -361,7 +362,8 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **更新源。** 源地址、Ed25519 公钥与是否签名只来自 `update-source.cjs`；页面与插件都不能提供更新地址，页面拿不到下载地址、文件路径或公钥，主进程从不运行任意可执行文件，preload 逐字段校验视图。不支持时不检查。更新源必须验过 Ed25519 签名，字段严格校验，只接受比当前新的稳定版本 `x.y.z`（不降级），过了 `expiresAt` 即使签名正确也拒绝（`feed-expired`）。下载地址必须是 HTTPS、与更新源同源，不跟随重定向、不带凭据；文件 0600、不经链接，流式算 SHA-512，大小或哈希不符即删除、不安装。
 - **安装。** 只在打包且签名的应用里安装，只停桌面端自己启动的 Host（否则 `host-external`）。进入窗口与提交都得到答复才停止 Host 并安装，否则不装；读不到 Host 时按要更新 Host 处理。
 - **安装窗口**（`/host/update-window…`）只给经 `host.sock` 登记、在 `host.sock` 上调用的设备；只有持有者能续期、提交或离开（409 `update-window-held`）；提交时一步核对没有在忙的工作（409 `host-busy`）。提交之后新会话、新的一轮、排队、终端与以你的账户运行的 Git 写入都 409 `host-updating`；记录过的请求重试得到原来的答复。这些都是收紧，审计失败不阻止。
-- **通知。** Host 的 `HostNotificationHub`（`apps/host/src/notifications.ts`）统一计算待我决策（审批、计划确认、提问、待办提案、卡住）、会话就绪（会话完成、团队回合汇总、开启通知的定时结果、跟进 PR 反馈）与异常（失败、结果未知、定时暂停），随 `AppSnapshot.notifications` 按调用方的 `dataScope` 与原生正文窗口权限裁剪后下发；排队中仍有后续消息的中间轮次和团队子成员各自结束不产生完成噪音，并统一遵守 `CustomAgent.notifications` 与 `Automation.notify`。桌面端主进程订阅 `/link/api/events` 实时拉取快照并以 5 秒兜底轮询，正文为固定文案，标题经脱敏、去掉控制与双向覆盖字符并限长、默认隐藏；preload 给页面的状态只有偏好、`supported` 与 `consent`，页面不提交系统通知文案。首个后台待处理或结束事件默认同时开启两类通知，人关掉后不自动再开；事项在其他设备解决后，桌面端与独立浏览器（标签页保持打开时经 `browserNotifications.ts` 调 `window.Notification`）会自动关闭对应状态型系统通知。
+- **首次引导。** 是否已显示只记在主进程的 `userData/onboarding.json`（0600、原子写、严格校验，读不懂即当作没有），经 preload 的 `latchShell.onboarding`（get、finish，无输入，只收本机顶层页）给页面；`--latch-onboarding=done` 当作已有记录（打包版也接受这一个值），供以全新 userData 启动的测试使用。显示与否由页面按本机管理、Host 的完整列表（`tasksComplete`）里没有会话决定；列表不完整时不显示也不记录（见 DESIGN「第一次打开」）。
+- **通知。** Host 的 `HostNotificationHub`（`apps/host/src/notifications.ts`）统一计算待我决策（审批、计划确认、提问、待办提案、卡住）、会话就绪（会话完成、团队回合汇总、开启通知的定时结果、跟进 PR 反馈）与异常（失败、结果未知、定时暂停），随 `AppSnapshot.notifications` 按调用方的 `dataScope` 与原生正文窗口权限裁剪后下发；排队中仍有后续消息的中间轮次和团队子成员各自结束不产生完成噪音，并统一遵守 `CustomAgent.notifications` 与 `Automation.notify`。桌面端主进程订阅 `/link/api/events` 实时拉取快照并以 5 秒兜底轮询，正文为固定文案，标题经脱敏、去掉控制与双向覆盖字符并限长、默认隐藏；preload 给页面的状态只有偏好、`supported` 与 `consent`，页面不提交系统通知文案。首个后台待处理或结束事件默认同时开启两类通知，人关掉后不自动再开（首次引导的「继续」也写入偏好）；「发送测试通知」（`latch:notifications:test`）与「打开系统设置」（`latch:notifications:open-settings`，只开 `proxy.cjs` 里整串比对的通知设置地址）只收本机顶层页、刚有真实点按的请求，不带任何输入，测试通知的文字在主进程固定，只回是否交给了系统；事项在其他设备解决后，桌面端与独立浏览器（标签页保持打开时经 `browserNotifications.ts` 调 `window.Notification`）会自动关闭对应状态型系统通知。
 
 ### 插件设置
 
@@ -968,6 +970,16 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 - 主进程先读那台 Host 的 `GET /health` 得到 hostId（这台 Mac 自己与已添加的电脑被拒绝），再为它新生成设备密钥并登记；确认在那台电脑上用它自己的本机确认完成。
 - 凭据存入 `latch-devices/<hostId>.json`（safeStorage，0600），一台电脑一份，从不复制给另一台。成功后剪贴板里仍是这条链接时清除。
 
+**经 SSH 添加**（`ssh-computers.cjs`）。主进程读 `~/.ssh/config` 与它的 `Include`（一层，相对 `~/.ssh`，可用通配），取具体的别名（跳过含 `*`、`?`、`!` 的模式，最多 128 个），在页面打开「添加电脑」时逐个运行 `ssh -G -o CanonicalizeHostname=no -- <别名>`（只打印生效的配置、不连接、不查 DNS；同一份环境白名单，8 个并行，每个 3 秒、64 KiB 封顶；失败时用 Host 块里的第一个 User 与 HostName）。`Match exec` 照常运行本人配置里的命令。生效用户为 `git`、端口 29418、别名或主机名是公共托管站、`git`/`github`/`gitlab`/`gitea`/`gerrit`/`bitbucket`/`codeberg`，或以 `git.`、`gitlab.`、`gerrit.`、`review.` 开头的标 `hidden`，页面收在「显示全部」里。页面只拿到别名、与本机登录名不同的用户、与别名不同的主机名和 `hidden`，没有密钥路径或其他指令；不显示的先排，各按别名，最多 64 个；列表不保存。读不到时列表为空，页面不显示这一组。用 `--latch-user-data` 指定独立目录（测试）时不读 `~/.ssh`。
+
+- 点别名与添加一样要一秒内的真实点按；主进程只接受 `^[A-Za-z0-9][A-Za-z0-9._-]*$` 且在自己读到的别名里（含 `hidden`，只解析配置、不运行 ssh），忙、只读与数量上限先拒绝，再运行 ssh，被拒绝的添加不会在那台电脑上生成邀请。
+- `/usr/bin/ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no -o RemoteCommand=none -o RequestTTY=no -- <别名> "sh -c '…'"`：主机密钥按本人配置核对（未知或变了都失败），环境只留 `PATH`、`HOME`、`USER`、`LOGNAME`、`SSH_AUTH_SOCK`、`TMPDIR`，stdin 关闭。远端固定脚本只找远端 PATH 上的 `latch`，用 `mktemp -d` 的私有目录运行 `latch device invite --scopes view,run,approve:standard,approve:elevated --code-file "$d/code"`（与「复制链接」相同的权限），把文件打到 stdout，任何情况（含信号）都删掉目录；脚本里没有页面给的内容。
+- 邀请只经 ssh 通道进入主进程内存，然后走与剪贴板相同的添加路径（`GET /health`、hostId 拒绝、那台电脑的本机确认）。它不进日志、参数、环境、错误或页面。stdout 超过 4 KiB 或 30 秒未结束时杀掉 ssh；「取消」也杀掉它。
+- 失败只回主进程自己的码：ssh 退出 255 按它的诊断分成 `ssh-host-key-changed`（先判）、`ssh-host-key-unknown`、`ssh-login` 与 `ssh-unreachable`；远端脚本退出 3 为 `ssh-latch-missing`。邀请失败时（CLI 一律退出 1）脚本再问 `latch status --json`：没有运行为 5 `ssh-host-unavailable`，运行且 CLI 的说明提到 HTTPS 为 6 `ssh-no-https`，其余为 7 `ssh-invite-failed`；超时 `ssh-timeout`，其余 `ssh-failed`。远端与 ssh 的原文留在那边或主进程内存里，不转给页面。
+
+**添加失败的码。** 剪贴板里没有链接为 `invalid-link`，文件不是连接文件为 `invalid-file`、读不到为 `file-unreadable`；hostId 是这台 Mac 自己为 `computer-self`、已在列表里为 `computer-added`。页面按码从 `securityCopy.ts` 的 `describeAddFailure` 取短标签与下一步，主语是那台电脑。
+- 非交互 ssh 的 PATH 通常不含 `~/.local/bin`，那台电脑需让非交互 shell 也能找到 `latch`（如 `~/.zshenv`）；Latch 不改远端的 PATH 或配置。
+
 **来源与分区。** 这台 Mac 的页面是 `latch://app/`。每台其他电脑的页面是 `latch://h-<hostId>/`，在自己的会话分区 `persist:latch-host-<hostId>` 里。页面存储、缓存与协议处理互不相通，主窗口和单独打开的窗口都遵守同样的规则。
 
 - 分区里的 `latch:` 只转发到这台 Host；渲染进程的请求、导航与子框都限制在自己的来源。
@@ -1108,7 +1120,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | 路径 | 谁可调用 | 说明 |
 | --- | --- | --- |
 | `GET /snapshot`、`GET /events?sessionId=`、`GET /tasks/:id` | `view` | 状态、事件流、详情 |
-| `POST /tasks` | `run` | 带 `pluginCreation` 仅限本机管理端、完整数据范围和显式支持的 Harness，Host 绑定专用目录及创作归属（[插件开发](PLUGIN-DEVELOPMENT.md#创造模式与插件市场)）；L3 写启动审计，不弹确认；带 `via` 时是插件页面开始会话（[APP-PAGES.md](APP-PAGES.md#会话)） |
+| `POST /tasks` | `run` | 带 `pluginCreation` 仅限本机管理端、完整数据范围和显式支持的 Harness，Host 绑定专用目录及创作归属（[插件开发](PLUGIN-DEVELOPMENT.md#创造模式与插件市场)）；L3 写启动审计，不弹确认；带 `via` 时是插件页面开始会话（[APP-PAGES.md](APP-PAGES.md#会话)）；`startMode` 只在人亲手开的会话里采用，且要 Host 自己读回同一档（[HARNESSES](HARNESSES.md#起始档)） |
 | `POST /tasks/:id/prompt` | `run` | L3 会话也可以从任何设备输入；`queue: true` 见「排队输入」 |
 | `PATCH`/`DELETE /tasks/:id`、`POST /tasks/batch` | `run` | 重命名、置顶、归档、标签、优先级（`high`、`mid`、`low`）、删除；私有会话另需 `all`；批处理见「会话搜索与批处理」 |
 | `POST /tasks/:id/attend` | `opened`：`view`；`checked`：`run`；私有会话另需 `all` | 看板记号，见「看板的组」 |

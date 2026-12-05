@@ -53,6 +53,12 @@ function notificationState(value) {
   }
 }
 
+function onboardingState(value) {
+  return value !== null && typeof value === 'object' && Object.keys(value).length === 1 && typeof value.done === 'boolean'
+    ? { done: value.done }
+    : undefined
+}
+
 // `updates`: main's updater (updater.cjs). Only this checked view crosses: states, versions, counts, notes and codes,
 // never a URL or a path. 「检查更新…」 in the menu asks the page to show the update area; a request that arrives before
 // the page subscribes waits for the first subscriber.
@@ -364,7 +370,12 @@ const COMPUTER_STATES = new Set([
   'outdated',
 ])
 const HOST_STATE_REASONS = new Set(['restart', 'update', 'sleep', 'shutdown'])
-const ADD_STAGES = new Set(['checking', 'waiting'])
+const ADD_STAGES = new Set(['ssh', 'checking', 'waiting'])
+/** An SSH alias as main offers it (ALIAS in ssh-computers.cjs), and the user and host name shown under it. */
+const SSH_ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const SSH_HOST_NAME = /^[A-Za-z0-9._:-]{1,253}$/
+const SSH_USER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/
+const SSH_HOST_LIMIT = 64
 const FINGERPRINT = /^[A-Z2-7]{4}(?: [A-Z2-7]{4}){4}$/
 const ATTENTION_KINDS = new Set(['approval', 'question', 'stuck'])
 const ATTENTION_LIMIT = 50
@@ -461,13 +472,39 @@ function computersView(value, full) {
       adding
       && typeof adding === 'object'
       && ADD_STAGES.has(adding.stage)
-      && httpsOriginText(adding.origin)
+      // Over SSH there is no address until that computer's link arrives; afterwards there always is.
+      && (adding.stage === 'ssh' ? adding.origin === undefined : httpsOriginText(adding.origin))
+      && (adding.alias === undefined || (typeof adding.alias === 'string' && SSH_ALIAS.test(adding.alias)))
+      && (adding.stage !== 'ssh' || adding.alias !== undefined)
       && (adding.fingerprint === undefined || (typeof adding.fingerprint === 'string' && FINGERPRINT.test(adding.fingerprint)))
     )
-      view.adding = { stage: adding.stage, origin: adding.origin, ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}) }
+      view.adding = {
+        stage: adding.stage,
+        ...(adding.origin ? { origin: adding.origin } : {}),
+        ...(adding.alias ? { alias: adding.alias } : {}),
+        ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}),
+      }
     else return undefined
   }
   return view
+}
+/** main's SSH aliases, each an alias, maybe a user and a host name, and whether it looks like a code host (hidden); anything else makes the list empty. */
+function sshHostsView(value) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.hosts) || value.hosts.length > SSH_HOST_LIMIT) return []
+  const hosts = []
+  for (const item of value.hosts) {
+    if (!item || typeof item !== 'object' || typeof item.alias !== 'string' || !SSH_ALIAS.test(item.alias)) return []
+    if (item.hostName !== undefined && (typeof item.hostName !== 'string' || !SSH_HOST_NAME.test(item.hostName))) return []
+    if (item.user !== undefined && (typeof item.user !== 'string' || !SSH_USER.test(item.user))) return []
+    if (item.hidden !== undefined && item.hidden !== true) return []
+    hosts.push({
+      alias: item.alias,
+      ...(item.user ? { user: item.user } : {}),
+      ...(item.hostName ? { hostName: item.hostName } : {}),
+      ...(item.hidden ? { hidden: true } : {}),
+    })
+  }
+  return hosts
 }
 /** A refusal or an outcome from main, as plain fields. */
 function computerResult(value) {
@@ -596,6 +633,13 @@ function computersApi(full) {
     /** `clipboard`: the link another computer's 复制链接 put there; `file`: a code file chosen in the system's panel. */
     api.add = source => ipcRenderer.invoke('latch:computers:add', source === 'file' ? 'file' : 'clipboard').then(computerResult)
     api.cancelAdd = () => ipcRenderer.invoke('latch:computers:cancel-add').then(computerResult)
+    /** The SSH aliases main read from ~/.ssh/config, resolved with ssh -G: names, users and host names only. */
+    api.sshHosts = () => ipcRenderer.invoke('latch:computers:ssh-hosts').then(sshHostsView)
+    /** Adds that alias's computer: main runs ssh, gets an invitation there and adds it as it adds a copied link. */
+    api.addOverSsh = alias =>
+      typeof alias === 'string' && SSH_ALIAS.test(alias)
+        ? ipcRenderer.invoke('latch:computers:add-ssh', alias).then(computerResult)
+        : Promise.resolve(computerResult(undefined))
     /** 信任新证书 of a computer whose certificate changed: main pins it only when that Host proves it serves it. */
     api.trustCertificate = hostId =>
       typeof hostId === 'string' && HOST_ID.test(hostId)
@@ -821,6 +865,12 @@ if (!REMOTE)
                 .invoke('latch:notifications:set', { completion: value.completion, approval: value.approval, title: value.title })
                 .then(notificationState)
             : Promise.resolve(undefined),
+        /** 「发送测试通知」: main shows one with its own fixed words after a real press; true only means it was handed over. */
+        test: () => ipcRenderer.invoke('latch:notifications:test').then(value => value === true),
+        // 「打开系统设置」: macOS's Notifications settings, opened by main after a real press; nothing goes in.
+        ...(process.platform === 'darwin'
+          ? { openSettings: () => ipcRenderer.invoke('latch:notifications:open-settings').then(value => value === true) }
+          : {}),
         subscribeState: callback => {
           if (typeof callback !== 'function') return () => {}
           const listener = (_event, value) => {
@@ -841,6 +891,11 @@ if (!REMOTE)
           if (early !== undefined) callback(early)
           return () => ipcRenderer.removeListener('latch:notifications:open', listener)
         },
+      }),
+      // Whether this Mac's app showed its first-run flow (onboarding.cjs); main keeps the record, the page only asks.
+      onboarding: Object.freeze({
+        get: () => ipcRenderer.invoke('latch:onboarding:get').then(onboardingState),
+        finish: () => ipcRenderer.invoke('latch:onboarding:finish').then(onboardingState),
       }),
       // This app's own updates (Settings › 关于). Main owns the feed, the files and the install; the page gets the view.
       updates: Object.freeze({

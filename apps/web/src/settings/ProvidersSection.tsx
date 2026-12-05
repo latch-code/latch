@@ -7,7 +7,7 @@ import {
   type ProviderPreset,
   type ProviderSettings,
 } from '@latch-code/protocol'
-import { Button, DemoMark, Dialog, InlineNotice, Menu, EditGlyph, PlusGlyph, TrashGlyph } from '@latch-code/ui'
+import { Button, DemoMark, Dialog, InlineNotice, Menu, EditGlyph, PlusGlyph, Tooltip, TrashGlyph } from '@latch-code/ui'
 import { deferredComponent } from '../components/DeferredContent.tsx'
 import { ProviderTile } from '../components/BrandTile.tsx'
 import { ConfirmDialog } from '../components/overlays.tsx'
@@ -257,9 +257,9 @@ function ServiceStatus({
   onUpdateKey: () => void
 }) {
   const word = (text: string, tone?: 'err' | 'warn', reason?: string) => (
-    <span className="service-status" data-tone={tone} title={reason}>
+    <StatusWord tone={tone} reason={reason}>
       {text}
-    </span>
+    </StatusWord>
   )
   if (!provider.enabled) return word(COPY.disabled)
   if (isUnconfirmed(provider)) return word(PROVIDER_COPY.unconfirmedBadge, 'warn', PROVIDER_COPY.unconfirmedRow(computer))
@@ -296,6 +296,17 @@ function ServiceStatus({
   }
 }
 
+/** A service's state word; the reason or address behind it is its tooltip, reachable by keyboard. */
+function StatusWord({ tone, reason, children }: { tone?: 'err' | 'warn' | undefined; reason?: string | undefined; children: string }) {
+  return (
+    <Tooltip content={reason || undefined}>
+      <span className="service-status" data-tone={tone} tabIndex={reason ? 0 : undefined}>
+        {children}
+      </span>
+    </Tooltip>
+  )
+}
+
 /** A linked service whose offer does not run where it was saved: 未运行, 需要 Key, or 地址变了 with 更新地址. */
 function OfferStatus({
   problem,
@@ -316,9 +327,9 @@ function OfferStatus({
   const { baseURL, offer } = problem
   return (
     <>
-      <span className="service-status" data-tone="warn" title={baseURL}>
+      <StatusWord tone="warn" reason={baseURL}>
         {COPY.moved}
-      </span>
+      </StatusWord>
       {baseURL && (
         <Button variant="outline" disabled={blocked !== undefined} tooltip={blocked} onClick={() => onFollow(baseURL, offer)}>
           {COPY.updateAddress}
@@ -702,16 +713,16 @@ export function ProvidersSection({
               description={providerKindLabels[offer.kind]}
               trailing={
                 <>
-                  <span
-                    className="service-status"
-                    data-tone={offer.state === 'running' ? undefined : 'warn'}
-                    title={offer.state === 'running' ? offer.baseURL : offer.help}>
+                  <StatusWord
+                    tone={offer.state === 'running' ? undefined : 'warn'}
+                    reason={offer.state === 'running' ? offer.baseURL : offer.help}>
                     {offer.state === 'running' ? COPY.running : COPY.notRunning}
-                  </span>
+                  </StatusWord>
                   <Button
                     variant="outline"
                     aria-label={COPY.addOffer(offer.name)}
                     disabled={!data || offer.state !== 'running'}
+                    {...(offer.state === 'running' ? {} : { tooltip: offer.help || COPY.notRunning })}
                     onClick={() => {
                       setAddingOffer(offer)
                     }}>

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { FolderPlus } from 'lucide-react'
-import type { AppSnapshot, HarnessInfo, HostCatalog, ModelRef, SessionConfigOption, TaskMode } from '@latch-code/protocol'
+import type { AppSnapshot, HarnessInfo, HostCatalog, ModelRef, SessionConfigOption, TaskMode, WorkspaceInfo } from '@latch-code/protocol'
 import { api } from '../core/api.ts'
 import { findProvider, noProjectLine, pinnedChoice, startableWorkspaces } from '../composerChoice.ts'
 import {
@@ -15,6 +15,7 @@ import { PROJECT_ICONS, ProjectIcon, projectFolders } from '../projects.tsx'
 import { basename, middleEllipsis } from '../format.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { ProviderTile } from './BrandTile.tsx'
+import { escapeHiddenCharacters } from './VisibleText.tsx'
 import { HealthDot, menuHealth, nameWithHealth } from './ServiceHealth.tsx'
 import type { MenuSection } from './overlays.tsx'
 import { CODE_ROOT_COPY, computerName, SETUP_COPY } from '../core/securityCopy.ts'
@@ -277,6 +278,102 @@ export function ModelAddPanel({
   )
 }
 
+/** More than this many saved projects and the project list takes a search field and a 最近使用 group, as the model list does. */
+const PROJECT_SEARCH_FROM = 8
+/** How many projects 最近使用 holds. */
+const RECENT_PROJECTS = 5
+
+/** Where a project's folders are, in one line: the path, or how many folders and their names. */
+export function projectWhere(workspace: WorkspaceInfo): string {
+  const folders = projectFolders(workspace)
+  return folders.length > 1 ? COPY.folders(folders.map(folder => basename(folder.path))) : middleEllipsis(workspace.path, 44)
+}
+
+/** A chosen project's hover: its whole name and where it is, so a cut name or two projects of one name can be told apart. */
+export function projectHint(workspace: WorkspaceInfo): ReactNode {
+  return (
+    <>
+      {escapeHiddenCharacters(workspace.name || basename(workspace.path))}
+      <br />
+      {escapeHiddenCharacters(projectWhere(workspace))}
+    </>
+  )
+}
+
+/** A search over the project list: loosely on the name, as the model list matches, and literally on the folder's path. */
+export function projectMatch(workspace: WorkspaceInfo | undefined, label: string, query: string): boolean {
+  const needle = query.trim().toLocaleLowerCase()
+  if (!needle) return true
+  if (fuzzyModelMatch(label, needle)) return true
+  return (workspace ? projectFolders(workspace) : []).some(folder => folder.path.toLocaleLowerCase().includes(needle))
+}
+
+/**
+ * The project list's groups: the saved projects (最近使用 first once the list is long, without repeating them below),
+ * then going without a project.
+ */
+export function projectGroups(
+  catalog: HostCatalog,
+  {
+    harness,
+    recent = [],
+    defaultLocation,
+  }: {
+    harness?: HarnessInfo | undefined
+    recent?: readonly string[] | undefined
+    defaultLocation?: { label: string; description: string } | undefined
+  } = {},
+): Array<PickerGroup<string>> {
+  const workspaces = catalog.workspaces
+  const start = workspaces.find(workspace => workspace.id === 'default')
+  const option = (workspace: WorkspaceInfo, label: string) => ({
+    value: workspace.id,
+    label,
+    description: projectWhere(workspace),
+    media: <ProjectIcon project={workspace} size={16} />,
+    disabledReason:
+      workspace.unavailable
+      ?? (harness?.projectFolders?.access === 'all'
+      && harness.projectFolders.max !== undefined
+      && projectFolders(workspace).length > harness.projectFolders.max
+        ? COPY.folderLimit(harness.capabilities.display.label, harness.projectFolders.max)
+        : undefined),
+    tag: workspace.codeRoot ? (
+      <Badge tone="warn">{CODE_ROOT_COPY.badge}</Badge>
+    ) : workspace.id === catalog.defaults.workspaceId ? (
+      <Badge>{COPY.default}</Badge>
+    ) : undefined,
+  })
+  const projects = workspaces
+    .filter(workspace => workspace.id !== 'default')
+    .map(workspace => option(workspace, workspace.name || basename(workspace.path)))
+  const recentOptions =
+    projects.length > PROJECT_SEARCH_FROM
+      ? [...new Set(recent)].flatMap(id => projects.filter(item => item.value === id)).slice(0, RECENT_PROJECTS)
+      : []
+  const shown = new Set(recentOptions.map(item => item.value))
+  return [
+    ...(recentOptions.length ? [{ id: '~recent', label: COPY.recent, options: recentOptions }] : []),
+    { id: 'projects', options: projects.filter(item => !shown.has(item.value)) },
+    ...(start
+      ? [
+          {
+            id: 'start',
+            options: [
+              {
+                ...option(start, defaultLocation?.label ?? COPY.noProject),
+                tag: undefined,
+                // The Host's own start directory gives each session a new folder; one the owner set is used as it is.
+                description:
+                  defaultLocation?.description ?? (catalog.sessionFolders ? noProjectLine(harness) : middleEllipsis(start.path, 44)),
+              },
+            ],
+          },
+        ]
+      : []),
+  ].filter(group => group.options.length)
+}
+
 /**
  * The project of a new session: the saved projects with their paths (the default one marked) and going without, then
  * 添加项目… and 管理项目…. In the desktop app 添加项目… opens the system's folder panel and the folder becomes a project at
@@ -298,7 +395,7 @@ export function ProjectPicker({
   onClosed,
   defaultLocation,
   face,
-  hint,
+  recent,
 }: {
   catalog: HostCatalog
   harness?: HarnessInfo | undefined
@@ -321,58 +418,15 @@ export function ProjectPicker({
   defaultLocation?: { label: string; description: string }
   /** The words the trigger shows instead of the chosen project's name (「选一个项目」 under the start page's headline). */
   face?: string
-  /** The trigger's hover: a long name in full. */
-  hint?: string
+  /** Project IDs, most recently used first, for 最近使用 once the list is long enough to search. */
+  recent?: readonly string[]
 }) {
   const workspaces = catalog.workspaces
-  const start = workspaces.find(workspace => workspace.id === 'default')
   const [open, setOpen] = useState(false)
   const computer = useComputerName(open && !onCreate)
-  const option = (workspace: (typeof workspaces)[number], label: string) => ({
-    value: workspace.id,
-    label,
-    description:
-      projectFolders(workspace).length > 1
-        ? COPY.folders(projectFolders(workspace).map(folder => basename(folder.path)))
-        : middleEllipsis(workspace.path, 44),
-    media: <ProjectIcon project={workspace} size={16} />,
-    disabledReason:
-      workspace.unavailable
-      ?? (harness?.projectFolders?.access === 'all'
-      && harness.projectFolders.max !== undefined
-      && projectFolders(workspace).length > harness.projectFolders.max
-        ? COPY.folderLimit(harness.capabilities.display.label, harness.projectFolders.max)
-        : undefined),
-    tag: workspace.codeRoot ? (
-      <Badge tone="warn">{CODE_ROOT_COPY.badge}</Badge>
-    ) : workspace.id === catalog.defaults.workspaceId ? (
-      <Badge>{COPY.default}</Badge>
-    ) : undefined,
-  })
-  const groups: Array<PickerGroup<string>> = [
-    {
-      id: 'projects',
-      options: workspaces
-        .filter(workspace => workspace.id !== 'default')
-        .map(workspace => option(workspace, workspace.name || basename(workspace.path))),
-    },
-    ...(start
-      ? [
-          {
-            id: 'start',
-            options: [
-              {
-                ...option(start, defaultLocation?.label ?? COPY.noProject),
-                tag: undefined,
-                // The Host's own start directory gives each session a new folder; one the owner set is used as it is.
-                description:
-                  defaultLocation?.description ?? (catalog.sessionFolders ? noProjectLine(harness) : middleEllipsis(start.path, 44)),
-              },
-            ],
-          },
-        ]
-      : []),
-  ]
+  const groups = projectGroups(catalog, { harness, recent, defaultLocation })
+  const searchable = workspaces.filter(workspace => workspace.id !== 'default').length > PROJECT_SEARCH_FROM
+  const chosen = inline ? workspaces.find(item => item.id === value && item.id !== 'default') : undefined
   return (
     <ValuePicker
       variant={variant}
@@ -382,7 +436,15 @@ export function ProjectPicker({
       menuChevron={variant !== 'row'}
       openRequest={openRequest}
       {...(face !== undefined ? { valueText: face } : {})}
-      {...(hint !== undefined ? { hint } : {})}
+      {...(chosen ? { hint: projectHint(chosen) } : {})}
+      searchable={searchable}
+      searchMatch={(option, query) =>
+        projectMatch(
+          workspaces.find(item => item.id === option.value),
+          option.label,
+          query,
+        )
+      }
       onOpenChange={next => {
         setOpen(next)
         if (!next) onClosed?.()

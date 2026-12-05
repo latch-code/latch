@@ -8,8 +8,8 @@ import { formatDuration } from '../format.ts'
 import {
   alwaysShown,
   joinSubagentSteps,
-  quietGroupWords,
-  rowKind,
+  runGlyph,
+  runWords,
   runClock,
   subagentDuration,
   subagentStepCount,
@@ -159,7 +159,7 @@ function SubagentReadsRow({
 }) {
   const [open, setOpen] = useState(false)
   const locale = useLocale()
-  const words = useMemo(() => quietGroupWords(messages), [locale, messages])
+  const words = useMemo(() => runWords(messages), [locale, messages])
   return (
     <div className="reads-row" data-open={open ? '' : undefined}>
       <button
@@ -169,7 +169,7 @@ function SubagentReadsRow({
         onClick={() => {
           setOpen(!open)
         }}>
-        <KindGlyph kind={messages.every(message => rowKind(message) === 'read') ? 'read' : 'search'} />
+        <KindGlyph kind={runGlyph(messages)} />
         <span className="process-label">
           <span className="process-object">{words}</span>
         </span>
@@ -234,7 +234,7 @@ export function SubagentStepsRail({
     while (foldEnd < cutoff) {
       const item = joined[foldEnd]!
       if (item.kind === 'step' && item.message.role === 'tool' && alwaysShown(item.message)) break
-      hiddenSteps += item.kind === 'reads' ? item.messages.length : 1
+      hiddenSteps += item.kind === 'run' ? item.messages.length : 1
       foldEnd++
     }
     if (foldEnd >= 2) visible = joined.slice(foldEnd)
@@ -259,10 +259,10 @@ export function SubagentStepsRail({
         </button>
       )}
       {visible.map(item => {
-        if (item.kind === 'reads') {
+        if (item.kind === 'run') {
           return (
             <SubagentReadsRow
-              key={`reads:${item.messages[0]!.id}`}
+              key={`run:${item.messages[0]!.id}`}
               messages={item.messages}
               approvals={approvals}
               frozen={frozen}

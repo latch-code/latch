@@ -10,7 +10,16 @@ import { latchEnv } from '@latch-code/host/env'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions, closeSettings, openSection, openSession, openSettings, settleShell } from './helpers/layout.ts'
+import {
+  backToPhoneSessions,
+  closeSettings,
+  openAppearanceFold,
+  openSection,
+  openSession,
+  openSettings,
+  settleShell,
+} from './helpers/layout.ts'
+import { promptSelection, promptValue } from './helpers/prompt.ts'
 import { homeInput } from './helpers/workbench.ts'
 
 /** Shows the new draft, which is the home's input: already in sight, or where 新建会话 leads. */
@@ -321,6 +330,7 @@ describe('streamed messages in the real workspace', () => {
     try {
       const settings = await openSettings(page)
       await openSection(settings, '外观')
+      await openAppearanceFold(settings)
       await settings.getByRole('radiogroup', { name: '背景效果' }).getByRole('radio', { name: '标准', exact: true }).click()
       await closeSettings(settings)
       const { id, reply: history } = await start(page, '准备阅读旧的会话记录')
@@ -472,6 +482,7 @@ describe('streamed messages in the real workspace', () => {
       expect(await canvas.count()).toBe(0)
       const settings = await openSettings(page)
       await openSection(settings, '外观')
+      await openAppearanceFold(settings)
       const backdrop = settings.getByRole('radiogroup', { name: '背景效果' })
       expect(await backdrop.getByRole('radio', { name: '关', exact: true }).getAttribute('aria-checked')).toBe('true')
       await backdrop.getByRole('radio', { name: '轻', exact: true }).click()
@@ -490,6 +501,7 @@ describe('streamed messages in the real workspace', () => {
 
       await openSettings(page)
       await openSection(settings, '外观')
+      await openAppearanceFold(settings)
       expect(await backdrop.getByRole('radio', { name: '轻', exact: true }).getAttribute('aria-checked')).toBe('true')
       await backdrop.getByRole('radio', { name: '关', exact: true }).click()
       await closeSettings(settings)
@@ -558,6 +570,138 @@ describe('streamed messages in the real workspace', () => {
       const committed = (await host.bridge.detail(id)).messages.filter(message => message.role === 'assistant')
       expect(committed).toHaveLength(1)
       expect(committed[0]!.id).toBe(messageId)
+    } finally {
+      await context.close()
+    }
+  })
+
+  it('walks the sent prompts with ↑ and ↓, pages the conversation from the input, names the session in the title and shows what ⌘Enter does', async () => {
+    const { context, page } = await open(1280, 820)
+    try {
+      const first = '核对输入历史：第一条'
+      const { id, reply } = await start(page, first)
+      reply.append(Array.from({ length: 60 }, (_, index) => `第 ${index + 1} 段：供翻页阅读的回复内容。`).join('\n\n'))
+      reply.finish()
+      await expect.poll(async () => (await host.bridge.detail(id)).summary.status, { interval: 20 }).toBe('idle')
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      const send = async (prompt: string) => {
+        const next = new ControlledReply()
+        replies.set(prompt, next)
+        await input.fill(prompt)
+        expect(await promptValue(input)).toBe(prompt)
+        // A mention's menu opens as it is typed; Esc shuts it, so Enter sends.
+        if (await input.getAttribute('aria-controls')) await input.press('Escape')
+        await input.press('Enter')
+        await expect.poll(async () => (await host.bridge.detail(id)).messages.some(message => message.text === prompt)).toBe(true)
+        next.append('已收到。')
+        next.finish()
+        await expect.poll(async () => (await host.bridge.detail(id)).summary.status, { interval: 20 }).toBe('idle')
+        await expect.poll(() => promptValue(input)).toBe('')
+      }
+      const second = '核对输入历史：第二条 @文档'
+      const third = '核对输入历史：第三条\n它有第二行'
+      await send(second)
+      await send(third)
+      // The tab names the open session, after what waits for this person.
+      const title = (await host.bridge.detail(id)).summary.title
+      expect(title).toBeTruthy()
+      await expect
+        .poll(async () => (await page.title()).endsWith(` ${title} · Latch`) || (await page.title()) === `${title} · Latch`)
+        .toBe(true)
+
+      await input.focus()
+      const walk = async (key: 'ArrowUp' | 'ArrowDown', draft: string, caret: number) => {
+        await input.press(key)
+        await expect.poll(() => promptValue(input)).toBe(draft)
+        expect((await promptSelection(input)).head).toBe(caret)
+      }
+      // Back from the empty input, newest first; a prompt of several lines opens at its first line so ↑ goes on at once.
+      await walk('ArrowUp', third, 0)
+      await walk('ArrowUp', second, second.length)
+      // A recalled mention does not open its menu.
+      expect(await input.getAttribute('aria-controls')).toBeNull()
+      await walk('ArrowUp', first, first.length)
+      await input.press('ArrowUp')
+      expect(await promptValue(input)).toBe(first)
+      await walk('ArrowDown', second, second.length)
+      await walk('ArrowDown', third, third.length)
+      await walk('ArrowDown', '', 0)
+      // Keys an input method is composing with stay its own.
+      const composing = (key: string) =>
+        input.evaluate((element, key) => {
+          element.dispatchEvent(new KeyboardEvent('keydown', { key, isComposing: true, bubbles: true, cancelable: true }))
+        }, key)
+      await composing('ArrowUp')
+      expect(await promptValue(input)).toBe('')
+      // An edit ends the walk: the arrows move the caret through the text again.
+      await walk('ArrowUp', third, 0)
+      await input.press('End')
+      await input.pressSequentially('。')
+      const edited = third.replace('第三条', '第三条。')
+      await input.press('ArrowDown')
+      await input.press('ArrowDown')
+      expect(await promptValue(input)).toBe(edited)
+      await input.fill('')
+
+      // Page Up and Page Down read the conversation without leaving the input.
+      await settleShell(page)
+      await expect.poll(async () => (await geometry(page)).gap, { interval: 20 }).toBeLessThanOrEqual(4)
+      await composing('PageUp')
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      expect((await geometry(page)).gap).toBeLessThanOrEqual(4)
+      expect(await page.getByRole('button', { name: '回到最新', exact: true }).count()).toBe(0)
+      const bottom = (await geometry(page)).top
+      await input.press('PageUp')
+      await page.getByRole('button', { name: '回到最新', exact: true }).waitFor()
+      const paged = (await geometry(page)).top
+      expect(bottom - paged).toBeGreaterThan(400)
+      expect(await input.evaluate(element => element.contains(document.activeElement))).toBe(true)
+      await input.press('PageUp')
+      await expect.poll(async () => (await geometry(page)).top).toBeLessThan(paged - 400)
+      await input.press('PageDown')
+      await input.press('PageDown')
+      await expect.poll(async () => (await geometry(page)).gap, { interval: 20 }).toBeLessThanOrEqual(4)
+      await page.getByRole('button', { name: '回到最新', exact: true }).waitFor({ state: 'hidden' })
+
+      // While a turn runs, holding ⌘ in the input shows what ⌘Enter does instead; the button's name stays the default.
+      const running = new ControlledReply()
+      replies.set('核对按住修饰键', running)
+      await input.fill('核对按住修饰键')
+      await input.press('Enter')
+      await page.getByRole('button', { name: '停止', exact: true }).waitFor()
+      await input.fill('排在后面的话')
+      const button = page.locator('form.composer:visible').getByRole('button', { name: '立即发送', exact: true })
+      const shown = button.locator('.queue-button-label > span').first()
+      // Layout width: the button may still be scaling in.
+      const width = await button.evaluate(element => (element as HTMLElement).offsetWidth)
+      await expect.poll(() => shown.textContent()).toBe('立即发送')
+      const composer = page.locator('form.composer:visible')
+      await composer.screenshot({ path: 'test-results/streaming/held-modifier-none.png', animations: 'disabled' })
+      await page.keyboard.down('Meta')
+      await expect.poll(() => shown.textContent()).toBe('排队')
+      expect(await button.evaluate(element => (element as HTMLElement).offsetWidth)).toBe(width)
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        await composer.screenshot({ path: `test-results/streaming/held-modifier-${theme}.png`, animations: 'disabled' })
+      }
+      await page.emulateMedia({ colorScheme: 'light' })
+      await page.keyboard.up('Meta')
+      await expect.poll(() => shown.textContent()).toBe('立即发送')
+      expect(await promptValue(input)).toBe('排在后面的话')
+      running.finish()
+      await expect.poll(async () => (await host.bridge.detail(id)).summary.status, { interval: 20 }).toBe('idle')
+
+      // A double click on a session's row in the sidebar opens it and edits its title in place.
+      await newDraft(page)
+      const entry = page.locator(`.session-entry[data-flip-id="${id}"] .session-item`)
+      await entry.locator('button.session-item-main').dblclick()
+      const field = entry.locator('input.session-title-field')
+      await expect.poll(() => field.evaluate(element => element === document.activeElement)).toBe(true)
+      await page.waitForTimeout(300)
+      expect(await field.evaluate(element => element === document.activeElement)).toBe(true)
+      expect(await field.inputValue()).toBe(title)
+      await page.keyboard.press('Escape')
+      await expect.poll(() => entry.locator('button.session-item-main').getAttribute('aria-current')).toBe('page')
     } finally {
       await context.close()
     }

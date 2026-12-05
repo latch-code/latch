@@ -743,6 +743,13 @@ const createTaskSchema = promptSchema.extend({
     .max(16)
     .refine(entries => new Set(entries.map(entry => entry.configId)).size === entries.length, '每个设置只能选一次')
     .optional(),
+  /**
+   * The mode the draft showed as the harness's own configured one, with no mode picked in `config`: the person is
+   * starting the session the harness's own settings say, not choosing a mode. The Host reads those settings back itself
+   * for the session's own directory and starts in it only if they still say the same; anything else starts in the
+   * strictest mode of the harness that asks. Ignored for the built-in harness and for every start nobody made by hand.
+   */
+  startMode: z.string().min(1).max(256).optional(),
 })
 /**
  * A start as the Host takes it: the request's choices and the Host's own marks. `pageStart`: a plugin page started it
@@ -762,6 +769,11 @@ type SessionStart = z.infer<typeof createTaskSchema> & {
   outsideStart?: true
   /** Its first message holds words of a device the Host cannot name (a handoff's user message): no simulator grant. */
   withoutDeviceGrant?: true
+  /**
+   * A person's own `POST /tasks` on a device of theirs, and nothing else: only such a start may begin in the mode a
+   * Harness's own CLI is configured for (docs/HARNESSES.md#起始档). Every other path leaves it unset.
+   */
+  byHand?: true
   /** Host-pinned receiver permissions for this one delegated turn. */
   agentConsultation?: AgentConsultationMode
   authorizeMention?: () => void
@@ -8781,21 +8793,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /**
-     * Starts of Latch 内置 sessions at a wider level, by request, while the driver creates them: who chose it, and the
-     * widening's record once the driver has the session's ID (`modeWidened`).
+     * Starts in a mode wider than the strictest one of its Harness that asks, by request, while the driver creates the
+     * session: a level chosen for Latch 内置, or (`source: 'cli-default'`) the mode an external Harness's own CLI is
+     * configured to start in. Who the start is on record as, and the widening's record once the driver has the session's
+     * ID (`modeWidened`).
      */
-    const startWidenings = new Map<string, { caller: DeviceCaller; mode: BuiltinMode; seq?: number }>()
-    async function modeWidened(input: { sessionId: string; mode: string; requestId: string }): Promise<void> {
+    const startWidenings = new Map<string, { caller: DeviceCaller; mode: string; source?: 'cli-default'; seq?: number }>()
+    async function modeWidened(input: { sessionId: string; mode: string; requestId: string; source?: 'cli-default' }): Promise<void> {
       const pending = startWidenings.get(input.requestId)
-      if (!pending || pending.mode !== input.mode) throw new AppError(403, 'mode-unauthorized', '这个权限档位没有经过这台设备选择。')
+      if (!pending || pending.mode !== input.mode || pending.source !== input.source)
+        throw new AppError(403, 'mode-unauthorized', '这个权限档位没有经过这台设备。')
       recheck(pending.caller, 'run')
-      for (const scope of modeScopes(pending.mode)) recheck(pending.caller, scope)
+      // Latch 内置's own levels answer approvals for the person; an external Harness's modes are its own.
+      const builtin = pending.source === undefined ? builtinMode(pending.mode) : undefined
+      if (builtin) for (const scope of modeScopes(builtin)) recheck(pending.caller, scope)
       pending.seq = await audited({
         action: 'task.mode.widened',
         actor: actorOf(pending.caller),
         target: input.sessionId,
         stepup: 'none',
-        detail: { sessionId: input.sessionId, toHash: sha256Hex(input.mode) },
+        detail: { sessionId: input.sessionId, toHash: sha256Hex(input.mode), ...(pending.source ? { source: pending.source } : {}) },
       })
     }
 
@@ -9866,7 +9883,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             defaultModel: savedDefaultModel,
             tmpRoot: runtime.tmpRoot,
             securityEvent,
-            ...(driver.id === STANDARD ? { modeWidened } : {}),
+            // Latch 内置's chosen level, and a Harness's own configured start mode: both are on record before the start.
+            // Only a widening this Host registered for the request is recorded; any other call is refused.
+            modeWidened,
             clock,
             // Turns the gateway does not meter, for 额度与用量: an ACP Harness on its own login, and the built-in harness on
             // a plugin's own provider. Saved services are in the ledger already; the demo model is counted nowhere.
@@ -11610,6 +11629,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ...(modelUnavailable ? { modelUnavailable: true as const } : {}),
         ...gateway,
         ...(pinned ? { pinned: true as const } : {}),
+        ...(saved.pinned === true && !pinned ? { pinnedUnavailable: saved.harnessId ?? STANDARD } : {}),
       }
     }
 
@@ -13078,7 +13098,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(409, 'app-draft-folder', '创造模式使用新 Agent 会话自己的文件夹。')
       }
       if (!input.customAgentId) {
-        json(res, await startPersonSession(req, caller, input, res), 201)
+        // The person's own start, typed in a composer of this device: the only one that may take a mode off this Mac.
+        json(res, await startPersonSession(req, caller, input, res, false, { byHand: true }), 201)
         return
       }
       json(res, await startAgentChatRequest(req, res, caller, input), 201)
@@ -13211,6 +13232,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         teamMember?: true
         teamFileEdits?: () => void
         withoutDeviceGrant?: true
+        /** `POST /tasks` itself: the person typed this start in a composer of their own device (`SessionStart.byHand`). */
+        byHand?: true
       } = {},
     ): Promise<{ sessionId: string }> {
       if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始 Code 会话。')
@@ -13232,6 +13255,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(from.teamMember ? { teamMember: true as const } : {}),
           ...(from.teamFileEdits ? { teamFileEdits: from.teamFileEdits } : {}),
           ...(from.withoutDeviceGrant ? { withoutDeviceGrant: true as const } : {}),
+          ...(from.byHand ? { byHand: true as const } : {}),
         },
         res,
       )
@@ -13587,6 +13611,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         pageStart,
         outsideStart,
         withoutDeviceGrant: _grant,
+        byHand: handStart,
         agentConsultation,
         authorizeMention,
         recordConsultationGuard,
@@ -14184,7 +14209,37 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               })
             : prompt,
         )
-        const preview = await hub!.launchPreviewOf(harnessId, cwd, folders ? { workspaceId, folders } : undefined, modelRoute, input.config)
+        // Only a start the person made by hand (`SessionStart.byHand`) takes a default read off this Mac, and only when
+        // its first words are their own as well: every other start uses explicit settings (docs/HARNESSES.md#起始档).
+        const byHand =
+          handStart === true
+          && !pageStart
+          && !outsideStart
+          && !withoutPrivateContext
+          && !start.withoutDeviceGrant
+          && !teamMember
+          && !teamLeadWait
+          && !privateFrom
+          && !agentConsultation
+          && !agentContext
+          && !customAgentId
+          && !generalChat
+          && !fork
+          && !edited
+          && !input.pluginCreation
+          && input.mode !== 'chat'
+        const modePicked = input.config?.some(
+          item =>
+            item.configId === LADDER_MODE
+            || harness.catalogue?.options.some(option => option.id === item.configId && option.category === 'mode'),
+        )
+        // The mode the draft showed as the Harness's own configured one, as the Host reads those settings back itself for
+        // the session's own directory: a client's word alone never widens a start, and a read that says anything else
+        // leaves the strictest mode of the Harness that asks.
+        const configured = byHand && input.startMode !== undefined && !modePicked ? await hub!.cliStartModeOf(harnessId, cwd) : undefined
+        const cliStart = configured?.mode === input.startMode ? configured : undefined
+        const startConfig = cliStart ? [...(input.config ?? []), { configId: LADDER_MODE, value: cliStart.mode }] : input.config
+        const preview = await hub!.launchPreviewOf(harnessId, cwd, folders ? { workspaceId, folders } : undefined, modelRoute, startConfig)
         // The folders the agent receives besides its working directory, for the audit.
         const passed = [
           ...new Set([
@@ -14217,7 +14272,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // The intent is on record before the driver can spawn anything; the session id exists only once it has, so the
         // record naming it is a commit that may fail without stopping a session the intent already covers.
         // What the start chose, a wider mode among it, is on record with it; the values are the agent's own words.
-        const configAudited = input.config?.length ? { configHash: sha256Hex(canonicalJson(input.config)) } : {}
+        const configAudited = startConfig?.length ? { configHash: sha256Hex(canonicalJson(startConfig)) } : {}
         // The service its requests go to, by ID, and the route as the launch fingerprint covers it.
         const routeAudited = modelRoute ? { providerId: modelRoute.providerId, routeHash: sha256Hex(canonicalJson(modelRoute)) } : {}
         const intent = await audited({
@@ -14226,6 +14281,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           stepup: 'none',
           detail: { harnessId, launchHash, promptHash, ...foldersAudited, ...configAudited, ...routeAudited },
         })
+        // The mode the Harness's own settings name goes with the start as a choice of that mode would, and the driver
+        // records the widening with this device before the session exists (`modeWidened`).
+        const modeStart = cliStart ? { config: startConfig, cliStartMode: cliStart.mode } : {}
+        if (cliStart?.wider) {
+          if (startWidenings.has(input.requestId)) {
+            auditFailed(intent, caller)
+            throw new AppError(409, 'request-in-progress', '同一个请求正在处理。')
+          }
+          startWidenings.set(input.requestId, { caller, mode: cliStart.mode, source: 'cli-default' })
+        }
         let created: { sessionId: string }
         try {
           checkStart()
@@ -14234,6 +14299,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ? createInOwnFolder(
                   {
                     ...task,
+                    ...modeStart,
                     cwd: own.path,
                     sessionFolder: own.name,
                     expectedLaunchHash: launchHash,
@@ -14245,6 +14311,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               : createInWorktree(() =>
                   hub!.createTask({
                     ...task,
+                    ...modeStart,
                     ...(folders ? { folders } : {}),
                     expectedLaunchHash: launchHash,
                     ...(firstStart ? { firstStart } : {}),
@@ -14252,8 +14319,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ),
           )
         } catch (error) {
+          auditFailed(startWidenings.get(input.requestId)?.seq, caller)
           auditFailed(intent, caller)
           throw error
+        } finally {
+          startWidenings.delete(input.requestId)
         }
         const mcpSetHash = await mcpSetHashOf(created.sessionId, harnessId)
         await audited(

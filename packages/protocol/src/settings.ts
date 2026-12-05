@@ -282,6 +282,11 @@ export interface SessionDefaults {
   gatewayUnavailable?: true
   /** The engine and model were set on the Host computer as where every new session starts, not only a first-use fallback. */
   pinned?: true
+  /**
+   * The Harness pinned on the Host computer while it or its model cannot start: the pin is kept but not applied, so
+   * `harnessId` is the fallback and new sessions start from each device's own last choice until it can.
+   */
+  pinnedUnavailable?: string
 }
 
 /**

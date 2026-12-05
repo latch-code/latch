@@ -1,0 +1,162 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { AppSnapshot, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { api } from '../src/core/api.ts'
+import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
+import { useHarness } from '../src/core/useHarness.ts'
+import { ROW_REST_MS, useRowPrefetch } from '../src/hooks/useRowPrefetch.ts'
+
+vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/eventStream.ts', async original => ({
+  ...(await original<typeof import('../src/core/eventStream.ts')>()),
+  connectEventStream: vi.fn(),
+}))
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.mocked(api).mockReset()
+})
+
+const time = '2026-12-05T00:00:00.000Z'
+const summary = (id: string): TaskSummary => ({ harnessId: 'standard', id, title: id, status: 'idle', updatedAt: time })
+const detail = (id: string): TaskDetail => ({
+  summary: summary(id),
+  messages: [{ id: `${id}-ask`, role: 'user', text: `Question ${id}` }],
+  approvals: [],
+  liveText: '',
+  cursor: 1,
+  sync: { instanceId: 'host', revision: 1 },
+})
+const snapshot = (): AppSnapshot => ({
+  instanceId: 'host',
+  host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+  demo: true,
+  hostName: 'test',
+  revision: 1,
+  tasks: [summary('open'), summary('next'), summary('third')],
+  tasksComplete: true,
+  approvals: [],
+  device: {
+    id: 'reader',
+    name: 'Reader',
+    current: true,
+    listener: 'loopback-tcp',
+    scopes: ['view'],
+    status: 'active',
+    dataScope: 'all',
+    renewAfter: '',
+    createdAt: '',
+    lastSeenAt: '',
+    credentialExpiresAt: '',
+    fingerprint: '',
+    pairedBy: { method: 'invitation' },
+  },
+})
+
+it('reads a session ahead of its opening, one at a time and never on a hidden page, and opens on what it read', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const reads: Array<{ path: string; signal: AbortSignal | undefined; answer: (value: TaskDetail) => void }> = []
+  vi.mocked(api).mockImplementation((path, options) => {
+    if (path === 'snapshot') return Promise.resolve(snapshot())
+    if (path === 'tasks/open') return Promise.resolve(detail('open'))
+    return new Promise(resolve => {
+      reads.push({ path, signal: options?.signal, answer: resolve as (value: TaskDetail) => void })
+    })
+  })
+  let handlers!: EventStreamHandlers
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => handlers.onOpen())
+    await act(async () => harness.select('open'))
+    await act(async () => handlers.onOpen())
+    expect(harness.detail?.summary.id).toBe('open')
+
+    // The open session and an unlisted one are never read ahead; a second row stops the first row's read.
+    await act(async () => harness.prefetch('open'))
+    await act(async () => harness.prefetch('missing'))
+    expect(reads).toEqual([])
+    await act(async () => harness.prefetch('third'))
+    await act(async () => harness.prefetch('next'))
+    expect(reads.map(read => read.path)).toEqual(['tasks/third', 'tasks/next'])
+    expect(reads[0]!.signal?.aborted).toBe(true)
+    expect(reads[1]!.signal?.aborted).toBe(false)
+    await act(async () => reads[1]!.answer(detail('next')))
+
+    // Opening it draws what was read at once, marked as not yet confirmed, while the selection reads it again.
+    await act(async () => harness.select('next'))
+    expect(harness.detail?.summary.id).toBe('next')
+    expect(harness.cachedDetail).toBe(true)
+    expect(reads.at(-1)?.path).toBe('tasks/next')
+
+    // Leaving a row stops its read; a hidden page reads nothing ahead.
+    await act(async () => harness.prefetch('third'))
+    const leaving = reads.at(-1)!
+    await act(async () => harness.prefetch(null))
+    expect(leaving.signal?.aborted).toBe(true)
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const count = reads.length
+    await act(async () => harness.prefetch('third'))
+    expect(reads.length).toBe(count)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})
+
+it('starts a read once the pointer has rested on a sidebar row, stops it on leaving, and leaves touch alone', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const container = document.createElement('div')
+  container.innerHTML =
+    '<aside><button class="session-item-main" data-task-id="a"><span>A</span></button><button class="session-item-main" data-task-id="b">B</button></aside>'
+  document.body.append(container)
+  const aside = { current: container.querySelector('aside') }
+  const prefetch = vi.fn()
+  const root = createRoot(document.createElement('div'))
+  function Probe() {
+    useRowPrefetch(aside, prefetch, true)
+    return null
+  }
+  const [a, b] = [...container.querySelectorAll('button')]
+  const pointer = (type: string, target: Element, pointerType = 'mouse', relatedTarget: Element | null = null) =>
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, relatedTarget }))
+  try {
+    await act(async () => root.render(createElement(Probe)))
+    pointer('pointerover', a!.querySelector('span')!)
+    vi.advanceTimersByTime(ROW_REST_MS - 1)
+    expect(prefetch).not.toHaveBeenCalled()
+    // Moving within the row keeps the wait.
+    pointer('pointerout', a!.querySelector('span')!, 'mouse', a!)
+    pointer('pointerover', a!)
+    vi.advanceTimersByTime(1)
+    expect(prefetch).toHaveBeenLastCalledWith('a')
+    pointer('pointerout', a!, 'mouse', b!)
+    expect(prefetch).toHaveBeenLastCalledWith(null)
+    // Passing over a row stops before its read begins.
+    pointer('pointerover', b!)
+    pointer('pointerout', b!, 'mouse', null)
+    vi.advanceTimersByTime(ROW_REST_MS)
+    expect(prefetch.mock.calls.map(([id]) => id)).toEqual(['a', null, null])
+    pointer('pointerover', b!, 'touch')
+    vi.advanceTimersByTime(ROW_REST_MS)
+    expect(prefetch).toHaveBeenCalledTimes(3)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    vi.useRealTimers()
+  }
+})

@@ -1,6 +1,7 @@
 import { isFileMetadata, type FileContext } from '@latch-code/protocol'
 import { api, fileBytes } from '../core/api.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'
+import { DRAWING_LIMITS } from './diagram-svg.ts'
 
 export type MediaKind = 'image' | 'video' | 'audio'
 
@@ -169,4 +170,44 @@ export async function resolveFileImage(scope: string | FileContext, reference: s
   const media = await resolveFileMedia(scope, reference, rootId, signal)
   if (media.kind !== 'image') throw new Error('image-unavailable')
   return { url: media.url, width: media.width!, height: media.height! }
+}
+
+/** An SVG file a reply names, to draw through the same checks as a ```svg fence; never drawn from its handle directly. */
+export interface FileDrawing {
+  url: string
+  name: string
+}
+
+/** Whether a reference's extension says SVG, only to decide whether asking the Host for a drawing is worth it. */
+export const drawingTypeOf = (reference: string): boolean => /\.svg$/iu.test(reference.split(/[\\/]/u).at(-1) ?? '')
+
+/**
+ * The Host's answer for one reference as a drawing: a regular SVG file the Host would preview, that may not hold a
+ * secret, small enough for a drawing's source. Its bytes are read through the same version-bound handle.
+ */
+export function drawingFromAnswer(answer: { status?: string; file?: unknown } | undefined): FileDrawing | undefined {
+  const file = answer?.file
+  if (answer?.status !== 'ok' || !isFileMetadata(file) || file.secret || !file.actions.preview || file.size > file.limit) return undefined
+  if (file.kind !== 'svg' || file.mime !== 'image/svg+xml' || file.size > DRAWING_LIMITS.sourceBytes) return undefined
+  return { url: `/link/api/files/${file.handle}?v=${file.etag.slice(1, -1)}`, name: file.name }
+}
+
+/** Resolve a reference as a drawing through the same session authorization as a clicked file reference, and read its text. */
+export async function resolveFileDrawing(
+  scope: string | FileContext,
+  reference: string,
+  rootId: string | undefined,
+  signal: AbortSignal,
+): Promise<{ source: string; name: string }> {
+  const context: FileContext = typeof scope === 'string' ? { kind: 'session', sessionId: scope } : scope
+  const result = await api<{ files?: Array<{ status?: string; file?: unknown }> }>(fileRoute(context, 'resolve'), {
+    method: 'POST',
+    body: { ...fileContextBody(context), paths: [reference], ...(rootId ? { rootId } : {}) },
+    signal,
+  })
+  const drawing = drawingFromAnswer(result.files?.[0])
+  if (!drawing) throw new Error('drawing-unavailable')
+  const bytes = await mediaBytes(drawing.url, location.href, signal)
+  if (bytes.byteLength > DRAWING_LIMITS.sourceBytes) throw new Error('drawing-unavailable')
+  return { source: new TextDecoder('utf-8', { fatal: true }).decode(bytes), name: drawing.name }
 }

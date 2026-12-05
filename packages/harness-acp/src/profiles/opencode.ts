@@ -230,10 +230,14 @@ export const opencodeAcpProfile: HarnessProfile = {
     expectedMode: 'build',
     modeLadder: ['plan', 'build', EDIT_AGENT, YOLO_AGENT],
     modeTiers: {
-      plan: { tier: 'plan', line: '只看和规划，不改文件' },
-      build: { tier: 'ask', line: '读文件不问，其余问你' },
-      [EDIT_AGENT]: { tier: 'rule', line: '直接改文件，命令和目录外问你' },
-      [YOLO_AGENT]: { tier: 'never', line: '直接改文件和运行命令，.env 不读' },
+      plan: { tier: 'plan', name: 'Plan', line: '只看和规划，不改文件' },
+      build: { tier: 'ask', name: 'Build', line: '读文件不问，其余问你' },
+      [EDIT_AGENT]: { tier: 'rule', line: '直接改文件，命令和目录外问你', sets: "permission: { '*': ask, edit: allow }" },
+      [YOLO_AGENT]: {
+        tier: 'never',
+        line: '直接改文件和运行命令，.env 不读',
+        sets: "permission: { '*': allow, external_directory: allow, subagent: allow }",
+      },
     },
     readback: 'mode',
     // The configuration keys above are those of OpenCode 1.x, which 2.x still reads as the same ordered rules (`task` as

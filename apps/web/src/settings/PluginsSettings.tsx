@@ -14,6 +14,8 @@ import { api, errorMessage, inlineError } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { Button, ChevronRightGlyph, EmptyState, Icon, InlineNotice, Switch, PlusGlyph } from '@latch-code/ui'
 import { Loading, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'
+import { readDenied } from './modelSettingsReads.ts'
+import { useSectionRead } from './sectionMemory.ts'
 import { NavigationContext, SettingsPages } from './navigation.tsx'
 import { packageState, PluginReachGroup, usePluginAssets } from './PluginAssetsSettings.tsx'
 import { canEditPluginPackages, needsPageBuild, packageReach, pluginInUseReason, pluginReach, type PluginReach } from './pluginAssets.ts'
@@ -516,7 +518,7 @@ export function PluginsSettings({
 }) {
   useLocale()
   const reasonId = useId()
-  const [plugins, setPlugins] = useState<PluginInfo[] | null>(null)
+  const [plugins, setPlugins] = useSectionRead('plugins')
   const [chosen, setChosen] = useState<string | null>(initialPluginId ? `package:${initialPluginId}` : null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -528,8 +530,9 @@ export function PluginsSettings({
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
+      if (readDenied(cause)) setPlugins(null)
     }
-  }, [])
+  }, [setPlugins])
   useEffect(() => {
     void load()
   }, [load])

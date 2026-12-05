@@ -55,7 +55,7 @@ ACP Agent 是本机可信代码，Latch 不给它加操作系统沙箱，也不�
 
 1. 在运行 Host 的电脑上安装 Agent，并按它自己的方式登录。
 2. 新会话在本机管理设备上列出已安装的预设（`catalog.harnesses` 中带 `offer` 的项）。第一次打开模型面板或发送消息时，页面先保存预设定义。按预设原样绑定的命令可直接保存，命令绑定有变化时沿用本机确认。也可在「设置 → Harness」选预设或填自定义命令（可执行文件名或绝对路径、参数、环境变量）。
-3. 新建会话默认用这台设备上次的 Harness，否则按预设顺序取第一个能开始的，Latch 内置排最后。没有选项目时，如果启动目录由 Host 自动选择（`catalog.sessionFolders`），pi 等 Agent 会在新的空文件夹里开始。显式指定的启动目录或项目与 Latch 程序目录重叠时，界面提示构建与重启的影响，仍可直接发送。
+3. 新建会话默认用这台设备上次的 Harness，否则按预设顺序取第一个能开始的，Latch 内置排最后。这台 Mac 上钉住的新会话默认（模型菜单「设为新会话默认」或「设置 › Harness › 新会话默认」）优先，它不能开始时不生效。没有选项目时，如果启动目录由 Host 自动选择（`catalog.sessionFolders`），pi 等 Agent 会在新的空文件夹里开始。显式指定的启动目录或项目与 Latch 程序目录重叠时，界面提示构建与重启的影响，仍可直接发送。
 4. 会话头部显示 Agent 提供的模型、模式等选项，修改从下一轮生效；任何档位都能直接选（见「权限菜单」）。
 
 **预设命令不确认，其他命令要在这台 Mac 上确认。**
@@ -114,6 +114,7 @@ OpenCode 的后备规则（适配器与预设是同一个程序，按参数区�
 | Cursor | `cursor-agent acp` | 专有（Cursor 服务条款） | 官方安装脚本 | `cursor-agent login` |
 | Antigravity | `agy acp --disable-telemetry --process-per-session` | 专有（Google Antigravity 条款） | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`，1.5.8 起 | `agy acp --login` |
 | Grok Build | `grok --no-auto-update --permission-mode default agent stdio` | 发布版条款；源码 Apache-2.0 | `npm i -g @xai-official/grok`，1.0.77 起 | `grok login` |
+| GitHub Copilot | `copilot --no-auto-update --acp --stdio`（ACP 是公开预览） | 专有（GitHub Copilot CLI License） | `npm install -g @github/copilot`（Node.js 22 起），1.0.120 起 | `copilot login` |
 
 - Cursor 的安装脚本同时建 `agent` 与 `cursor-agent` 两个链接，预设用后者：`agent` 这个名字可能属于别的程序。
 - Claude Agent 与 Cursor 不是开源软件。Latch 不读取、保存或转交任何一家的凭据，不调用私有接口。对外宣传「可用 Claude 订阅」之前要先取得 Anthropic 的书面确认；个人在自己电脑上使用不受影响。
@@ -140,6 +141,7 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 | DeepSeek Harness | 0.2.2-rc.1（0.2.1-rc.1 之前的 ACP 一轮不等子 Agent 结算，取消也不等真实停止） | 同左 |
 | Antigravity | 1.5.8 | 不支持 |
 | Grok Build | 1.0.77 | 同左 |
+| GitHub Copilot | 1.0.120（`copilot --no-auto-update --version` 打印 `GitHub Copilot CLI 1.0.120.`；官方没有写最低版本，这是核对过的版本） | 不支持 |
 | OpenCode | 直连 2.2.6（`opencode --version` 打印 `opencode v2.2.6`）；`opencode acp` 无（版本规则 1.x、2.x） | 2.2.6 |
 | Qwen Code | 默认账号无；独立账号 0.27.4，版本无法确认时拒绝 | 0.26.8 |
 | goose | 无 | 1.57.0 |
@@ -161,10 +163,16 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 
 ### 新版本提示
 
-设置里 Harness 的「检测」与管理设备的工作台「检查更新」在版本够新、但有更新的发布时提示「有新版本」：最新版本、当前版本，能看出安装方式时附更新命令（复制或填入终端），也可跳到该 Harness 的设置页。Latch 从不运行升级命令。
+设置里 Harness 的「检测」与管理设备的工作台「检查更新」在版本够新、但有更新的发布时提示「有新版本」：最新版本、当前版本，能看出安装方式时附更新命令（复制或填入终端），也可跳到该 Harness 的设置页。
+
+Latch 只在人按下「检查更新」里的「更新」或「全部更新」时运行升级命令，在默认项目的一个 Latch 终端里，不弹出终端，运行的就是这里显示的命令：Host 按预设与安装布局推出的那条（下面的规则，或过旧时的 `outdated.upgrade`），不含任何来源的回答。
+
+- 能用 Latch 终端的设备（这台 Mac 的桌面端，终端照旧限 `host.sock`、`run` 与数据范围 `all`）才有这两个按钮；其他设备只能复制。页面经终端接口开一个新终端，等 shell 停在带括号粘贴的提示符上（15 秒内没等到就关掉它，按钮旁说「没有开始更新」），把命令作为一次带括号的粘贴加回车送进去，与终端输入同一个接口，Host 不另开执行通道；多行、过长或含控制字符的命令不给按钮。
+- 每次按下开一个新终端，标签是 Harness 名称（只在这个页面，重新载入后回到「终端 N」）；它在默认项目的「终端」里也看得到。悬停按钮显示要运行的那一行。运行中行上有「查看输出」，在对话框里打开这个终端，可以回答更新程序的提问；关掉对话框不停止运行。「全部更新」把各条命令（相同的只留一次）用 `;` 接成一行放在同一个终端里依次运行：一条失败不拦后面的，也不会两个 `brew` 同时运行；在终端里按 Ctrl-C 停下整行。
+- 页面每秒读一次该终端列表，shell 自己回到新的提示符（没有程序占着终端）、终端结束或被关掉时，按「重新检测」重读 Harness 版本，并按 Host 这次的回答判断：升级成功的条目消失，终端随之关闭；还要更新的条目标红色「未能更新」，留着终端与「查看输出」，读完关掉对话框时终端一起关闭，再按「更新」时旧终端让位。之后的检查不再列出它时，留着的终端也关闭。Homebrew 升级后真实路径变了时，条目会变成「需要确认」新程序，这是原有规则。
 
 - 范围：profile 的 `minimumVersion.source` 写了来源的预设，只看它自己的程序。npm 包：Claude 直连 `@anthropic-ai/claude-code`、Codex `@openai/codex`、OpenCode 直连 `@opencode/cli`、pi `@earendil-works/pi-coding-agent`、DeepSeek Harness `@deepseek-ai/dsh`；Homebrew：Claude cask `claude-code` 与 `claude-code@latest`、Codex cask `codex`、OpenCode formula `opencode`、goose formula `block-goose-cli`；独立安装器：pi 官方安装器与 Antigravity 的 `~/.local/bin/agy`。goose 没有版本门槛，profile 的 `releases` 只为此读 `goose --version`（门槛 `0.0.0`，从不拒绝，启动不等它）。Grok Build、Qwen Code 与适配器没有。当前版本只用版本门槛（或 `releases`）已读出的那次结果。
-- 来源随安装方式：Homebrew 的 `Cellar/<formula>/` 或 `Caskroom/<cask>/` 下、且是 profile 列出的名称，问 `https://formulae.brew.sh/api/<formula|cask>/<名称>.json`（formula 取 `versions.stable`，cask 取 `version` 逗号前的部分）；Homebrew 的构建比 npm 晚几小时，不拿 npm 比。未列出的 Homebrew 安装不问。pi 官方安装器的安装问 `https://pi.dev/api/latest-version`（取 `version`），这是 `pi update` 自己取的版本，npm 发布得更早时也不提示。Antigravity 官方 `install.sh` 装在 `/.local/bin/agy` 的独立版问 `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<平台>.json`（`darwin_arm64`、`darwin_amd64`、`linux_arm64`、`linux_amd64`，取 `version`）；桌面端应用包内的 `agy` 不提示独立更新命令。其他布局在 profile 写了 npm 包时问 `https://registry.npmjs.org/-/package/<包>/dist-tags`，否则不问（goose 自己的安装器没有来源）。见 [ARCHITECTURE](ARCHITECTURE.md#各功能的安全规则)。结果只在内存，每个包、formula、cask、pi.dev 或 Antigravity 平台 6 小时；失败或形状不对不提示，10 分钟内不再问。只在管理设备读取 Agent 设置（`GET /link/api/agents`；工作台首次加载有已启用外部 Harness 时用 `?recheck=0` 复用已读版本，点开「检查更新」或「重新检测」时重读命令版本）时问，不定时；已启用定义的 `update` 与 `outdated` 只投影给有 `admin` 的设备的 `catalog.harnesses`。只有启动脚本传入 `startServer({ harnessUpdates })` 时开启，测试 Host 不发请求。
+- 来源随安装方式：Homebrew 的 `Cellar/<formula>/` 或 `Caskroom/<cask>/` 下、且是 profile 列出的名称，问 `https://formulae.brew.sh/api/<formula|cask>/<名称>.json`（formula 取 `versions.stable`，cask 取 `version` 逗号前的部分）；Homebrew 的构建比 npm 晚几小时，不拿 npm 比。未列出的 Homebrew 安装不问。pi 官方安装器的安装问 `https://pi.dev/api/latest-version`（取 `version`），这是 `pi update` 自己取的版本，npm 发布得更早时也不提示。Antigravity 官方 `install.sh` 装在 `/.local/bin/agy` 的独立版问 `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<平台>.json`（`darwin_arm64`、`darwin_amd64`、`linux_arm64`、`linux_amd64`，取 `version`）；桌面端应用包内的 `agy` 不提示独立更新命令。其他布局在 profile 写了 npm 包时问 `https://registry.npmjs.org/-/package/<包>/dist-tags`，否则不问（goose 自己的安装器没有来源）。见 [ARCHITECTURE](ARCHITECTURE.md#各功能的安全规则)。结果只在内存，每个包、formula、cask、pi.dev 或 Antigravity 平台 6 小时；失败或形状不对不提示，10 分钟内不再问。只在管理设备读取 Agent 设置（`GET /link/api/agents`；工作台首次加载有已启用外部 Harness 时、设置 › Harness 先画列表时用 `?recheck=0` 复用已读版本，打开设置 › Harness 后、点开「检查更新」或「重新检测」时重读命令版本）时问，不定时；已启用定义的 `update` 与 `outdated` 只投影给有 `admin` 的设备的 `catalog.harnesses`。只有启动脚本传入 `startServer({ harnessUpdates })` 时开启，测试 Host 不发请求。
 - Claude 的通道（只用于 npm 来源）：读 Claude 配置目录（`CLAUDE_CONFIG_DIR`，否则 `~/.claude`）里 `settings.json` 的 `autoUpdatesChannel` 这一个键（不跟随链接，最多 1 MiB）；`stable` 取 `stable` 标签，缺失或其他值取 `latest`；那个标签不存在就不提示。不读登录与凭据。
 - 比较：当前版本严格低于该标签才提示；比较不了、相同或本机预发布版更高都不提示。已有 `outdated` 时不另提示，那一行已带命令。
 - 命令按找到的路径、`realpath` 与安装布局选择，不运行 `npm prefix`、`brew --prefix` 或版本管理器：
@@ -186,7 +194,7 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 - **`version` 计入启动指纹。** 改变 profile 的行为时递增它；已有会话因此停止接受输入，换新会话继续。DSH 的前台文字委托在普通会话指纹之上另绑定本轮运行 ID 和文字限制版本。更改仅用于委托的适配时递增该版本，已有人工聊天继续沿用原指纹。
 - **选择。** 按定义的 `presetId`，否则按命令的文件名匹配预设。选中预设后它的环境变量与模式规则就生效。
 - **已验证的预设。** 只有 `presetId` 与参数都与预设一致、命令就是预设的命令、且定义没有设置 profile 的 `configEnv` 变量时才算，否则显示「未验证的定义」。「就是预设的命令」指只写命令名，或写 Host 按该名字找到的那个文件（按真实路径比，指向它的链接也算）；其他目录里的同名文件不算。每次启动重新判断。
-- **`configEnv`。** 会改变 Agent 读取配置位置的变量，比较不区分大小写：OpenCode 是 `XDG_*`、`OPENCODE_*`、`USERPROFILE`，Grok Build 是 `GROK_*`。设置了其中之一的定义仍可保存和运行，会话权限说明里注明它可能覆盖 Latch 设置的询问规则。
+- **`configEnv`。** 会改变 Agent 读取配置位置的变量，比较不区分大小写：OpenCode 是 `XDG_*`、`OPENCODE_*`、`USERPROFILE`，Grok Build 是 `GROK_*`，GitHub Copilot 是 `COPILOT_*`（其中 `COPILOT_ALLOW_ALL` 定义不能设置）。设置了其中之一的定义仍可保存和运行，会话权限说明里注明它可能覆盖 Latch 设置的询问规则。
 - **没有匹配预设的定义**不设置模式，但 Agent 自行改变模式一律按漂移处理。
 - **所有预设**一律隐藏 `allow_always` 与 `reject_always` 类型的选项，不可配置。
 
@@ -204,6 +212,7 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 | Cursor 经 SDK | 创建或恢复 agent 时的工具名单与沙箱 | `read-only` | `read-only`、`sandbox`、`full` | 不询问，没有选项 | 运行器报告它交给 SDK 的档位 |
 | Antigravity | 「不再询问」用启动参数 `--dangerously-skip-permissions` | `default` | `default`、`accept-edits`、`auto`、`turbo` | — | 原生模式可读回；`turbo` 只标为启动设置 |
 | Grok Build | 预设参数 `--permission-mode default` | 无 | 无 | — | 不报告模式（`readback: 'none'`），不生成档位；`/always-approve` 不列出、不转发（`modeCommands`） |
+| GitHub Copilot | — | 无 | 无 | — | 报告 `agent`、`plan`、`autopilot`（它自己说「enables allow-all」），不能如实对应 Latch 的档位，所以 `mode` 与 `allow_all` 两项都不提供（`hiddenConfig`），会话停在 Copilot 自己开始时的模式，不读回（`readback: 'none'`）；`/allow-all`、`/yolo`、`/permissions`、`/autopilot` 不列出、不转发（`modeCommands`）；定义不能设置 `COPILOT_ALLOW_ALL` |
 
 **DeepSeek Harness。**
 
@@ -245,6 +254,8 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 - 创建空会话可能加载扩展，所以草稿首次选中定义时预读一次（`catalogueRead.when === 'select'`），空会话在进程退出后经 `agy conversations clean --yes <uuid>` 清理。
 - 会话绑定时只读检查 `~/.gemini/antigravity-cli/settings.json`（只取已知枚举 `toolPermission`、布尔 `allowNonWorkspaceAccess` 与 `permissions.allow` 的条数，不读规则内容或凭据）以及用户或项目向上各级 `.agents/hooks.json`（含 `.agent`、`_agents`、`_agent`）是否配置了钩子，作为权限说明展示（`savedRules`）。
 
+**GitHub Copilot。** 1.0.120 只核对了 `initialize` 与空的 `session/new`，没有发提示。它在 `configOptions` 里报告 `allow_all`（「Permissions」，off/auto/on），开启后工具、路径与网址都不再询问；`mode` 里的 `autopilot` 同样开启 allow-all。profile 的 `hiddenConfig` 让 Latch 在每次读选项时去掉这两项：会话、草稿目录与读取都不列，开始时选其中一项按「不再提供」拒绝，`set_config_option` 返回 404。`COPILOT_ALLOW_ALL` 与 GitHub 令牌变量不在继承名单里，Host 环境里有也不交给它。它把未声明交互的客户端当作自动化调用（`copilot help acp`），这对询问的影响没有核对。
+
 **Grok Build。** stdio 模式是独立的 Agent 进程，不连接终端用的共享 leader；Latch 不运行 `grok leader kill`，只停自己启动的进程。继承 `GROK_HOME` 的名字与路径，不读其中的登录文件；会话经它自己的 ACP 列出与载入（见「接入已有会话」）。
 
 - **模式。** 1.0.89 的 initialize 与 `session/new` 都不报告模式。`session/set_mode` 只接受 `default`、`ask`、`plan`，只有进入 `plan` 时推送 `current_mode_update`；`auto`、`bypassPermissions`、`always-approve` 都是 -32602。`_meta.yoloMode`、`_meta.autoMode`（`session/new`、`session/load`、`session/resume`）是文档化的入口，但设了之后没有任何通知或回答提到它（`_x.ai/yolo_mode_changed` 没有出现）。所以 Latch 仍不生成档位。
@@ -276,6 +287,7 @@ OpenCode 2.x 的核对依据是它的源码与按源码手写的回放（`replay
 | Cursor | `.cursor/`、`.cursorrules` | — |
 | Antigravity | `.agents`、`.agent`、`_agents`、`_agent`、`.gemini/config.json`（清单引用的这些目录之外的代码不在覆盖范围内） | — |
 | Grok Build | `.grok/`，以及它兼容读取的 `.claude/`、`.mcp.json`、`.cursor/`、`.agents/` | `.claude/worktrees` |
+| GitHub Copilot | `.github/` 下的 `copilot/`、`hooks/`、`agents/`、`skills/`、`prompts/`、`extensions/`、`mcp.json`、`lsp.json`，以及它兼容读取的 `.claude/`、`.agents/skills/`、`.mcp.json`、`.vscode/mcp.json` | `.claude/worktrees` |
 | goose | `.goose/`、`.agents/recipes/`、`.agents/agents/`（`summon` 读的配方与 agent 源，能把子 Agent 换到别的 provider）；同样会读的 `.claude/agents/` 是 Claude 的设置，不读 | — |
 | DeepSeek Harness | 无 | — |
 
@@ -293,7 +305,7 @@ OpenCode 2.x 的核对依据是它的源码与按源码手写的回放（`replay
 | Codex | 直连：`workspace-write` 一轮的可写根（`sandboxPolicy.writableRoots`）；经 codex-acp：ACP 的 `additionalDirectories` | `{ access: 'all' }` |
 | Antigravity | ACP 的 `additionalDirectories` | `{ access: 'all' }` |
 | Qwen Code | 定义的参数之后，每个文件夹追加一次 `--include-directories <真实路径>` | `{ access: 'all', max: 5 }` |
-| OpenCode、Claude Agent | 不传；它们访问会话目录以外的路径时询问 | `primary-asks` |
+| OpenCode、Claude Agent、GitHub Copilot | 不传；它们访问会话目录以外的路径时询问（Copilot 另放行系统临时目录） | `primary-asks` |
 | pi、goose | 不传；它们不限制工具能访问的路径 | `primary-unbounded` |
 | DeepSeek Harness | 不传（它拒绝这个字段） | `primary` |
 | Cursor、Grok Build、未匹配预设的定义 | 不传 | 无（客户端按 `primary` 显示） |
@@ -370,6 +382,7 @@ Agent 详情页的「测试启动」：`POST /link/api/agents/:id/probe { reques
 | goose | `GOOSE_PATH_ROOT`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME` |
 | Claude Agent | `CLAUDE_CONFIG_DIR`（定义不能设置） |
 | Grok Build | `GROK_HOME` |
+| GitHub Copilot | `COPILOT_HOME` |
 
 - 没有预设的自定义定义只继承第 1、2 项。
 - `inheritEnv` 不能点名 `*_KEY`、`*_TOKEN` 这类秘密。读登录 shell 时只取点名的变量，其余输出丢弃、不记日志；shell 拿不到 `LATCH_*` 与 `NODE_OPTIONS`。
@@ -634,6 +647,7 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 | Qwen Code | 每次模型调用（含子 Agent 的）后一条空文字的 `agent_message_chunk` 的 `_meta.usage`（`callUsage`，0.26.8），只在已发出的一轮里收，相加；载入历史时重放的不收 | 一轮 | 已含；有一次没报缓存，这一轮就不记缓存 |
 | Cursor 经 SDK | 运行结束时 `RunResult.usage`（没有时 `run.usage`）；花费是 `agent.getUsage()` 的 `cost.chargedCents`，经 `usage_update` | 一轮 | 未核实，按原样（`cacheReadTokens`、`cacheWriteTokens` 另列） |
 | DeepSeek Harness | 适配器不报告 tokens（`usage_update` 只有上下文）；自己登录的轮次由 Host 读它这一个会话的日志（见下） | 一轮，只进轮次记录 | 日志里输入不含缓存，加回 |
+| GitHub Copilot | 没有核对（没发过提示），不记（`usageScope: 'none'`） | — | — |
 | goose | `PromptResponse.usage` 是这个会话最后一次模型调用的上下文（1.57.0 `session.usage`），既不是这一轮也不是累计，不记（`usageScope: 'none'`）；Host 读它的 `usage_ledger`（见「CLI 自己的存储」） | 一轮，只进轮次记录 | 已含（goose 的 `Usage` 输入含缓存） |
 
 ### DeepSeek Harness 的会话日志
@@ -809,21 +823,27 @@ DeepSeek Harness 用 API 密钥时，密钥是 DeepSeek 发给这个人的，Dee
 
 ## 权限菜单
 
-有 profile 的预设给每个模式一个档位与一句话（`modeTiers`），随 `HarnessInfo.permission` 与 `TaskDetail.permission` 发给页面与 iPhone。档位从严到宽：「只看不改」（`plan`）、「先问你」（`ask`）、「按规则放行」（`rule`）、「由模型判断」（`model`）、「不再询问」（`never`）。另有只管图形的 `modeGlyphs`：文档写明某个模式做什么（写计划 `plan`、只问答 `question`）而档位画不出区别时用它，不改档位与排序（Antigravity 的 Plan 没有档位，Cursor 的 Ask 与 Plan 同为只读）。
+有 profile 的预设给每个模式一个档位与一句话（`modeTiers`），随 `HarnessInfo.permission` 与 `TaskDetail.permission` 发给页面与 iPhone。档位从严到宽：「只看不改」（`plan`）、「先问你」（`ask`）、「按规则放行」（`rule`）、「由模型判断」（`model`）、「不再询问」（`never`）；它们只决定图标、琥珀色与排序，不作菜单的标题。另有只管图形的 `modeGlyphs`：文档写明某个模式做什么（写计划 `plan`、只问答 `question`）而档位画不出区别时用它，不改档位与排序（Antigravity 的 Plan 没有档位，Cursor 的 Ask 与 Plan 同为只读）。
 
-| 预设 | 只看不改 | 先问你 | 按规则放行 | 由模型判断 | 不再询问 |
-| --- | --- | --- | --- | --- | --- |
-| Codex | — | `read-only` | `workspace-write` | `agent` | `agent-full-access` |
-| Qwen Code | `plan` | `default` | `auto-edit` | `auto` | `yolo` |
-| goose | `chat` | `approve` | — | `smart_approve` | `auto` |
-| OpenCode | `plan` | `build` | `auto-edit` | — | `yolo` |
-| pi | `plan` | `ask` | `rule` | — | `never` |
-| DeepSeek Harness | `read-only` | — | `workspace-write` | — | `danger-full-access` |
-| Cursor | `ask`、`plan`（官方名称） | `agent` | — | — | `agent-force` |
-| Cursor 经 SDK | `read-only` | — | `sandbox` | — | `full` |
-| Claude Agent | `plan` | `default` | `acceptEdits` | `auto` | `bypassPermissions` |
-| Antigravity | — | `default` | `accept-edits` | `auto` | `turbo` |
-| Latch 内置 | `plan` | `ask` | `rule` | `model` | `never` |
+**菜单每一行的标题是这个模式在 Harness 里的名字**：Agent 报告的名字，没有报告时用 profile 的 `modeTiers[模式].name`（下表括号里的官方名）。跨 Harness 的地方仍用五档的名字：团队成员批量选档，以及分叉草稿说明里两边的档位（`权限「按规则放行」→ 更严的「先问你」`）。
+
+**Latch 自己实现的档位**（下表的 `sets` 一列）标题用 profile 写的原生名（Cursor 的 Ask、Plan），没有原生名的用五档的名字（Agent 报告的名字不作标题：那是 Latch 自己放进选项里的）；`ModeTier.sets` 写明 Latch 交给它的参数或设置，随权限信息发到页面与 iPhone，在该行的悬停与权限面板里显示。
+
+**Agent 报告了 profile 没有的模式**（不在 `SessionPermission.knownModes` 里）按它自己的名字与说明列出，标「未归类」，放在最后，琥珀色；放宽判定（`classifyMode` 只认阶梯，阶梯外的模式两个方向都算放宽）、`modeAnswers`（只认阶梯里的模式）与审计一律按最宽处理。GitHub Copilot 的 `hiddenConfig` 不变。
+
+| 预设 | 只看不改 | 先问你 | 按规则放行 | 由模型判断 | 不再询问 | Latch 交给它的（`sets`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| Codex | — | `read-only`（Read Only） | `workspace-write`（Workspace Write） | `agent`（Auto Review） | `agent-full-access`（Full Access） | — |
+| Qwen Code | `plan`（Plan） | `default`（Default） | `auto-edit`（Auto Edit） | `auto`（Auto） | `yolo`（YOLO） | — |
+| goose | `chat` | `approve` | — | `smart_approve` | `auto` | — |
+| OpenCode | `plan`（Plan） | `build`（Build） | `auto-edit` | — | `yolo` | 两档宽松模式是 `OPENCODE_CONFIG_CONTENT` 里 Latch 声明的主 Agent：`auto-edit` 写 `permission: { '*': ask, edit: allow }`，`yolo` 写 `permission: { '*': allow, external_directory: allow, subagent: allow }` |
+| pi | `plan` | `ask` | `rule` | — | `never` | 私有扩展的 `/latch-permission <档位>` |
+| DeepSeek Harness | `read-only` | — | `workspace-write` | — | `danger-full-access` | `DSH_PERMISSION_MODE=<档位>` |
+| Cursor | `ask`（Ask）、`plan`（Plan） | `agent`（Agent） | — | — | `agent-force` | `--mode ask`、`--mode plan`；`agent-force` 加 `--force` |
+| Cursor 经 SDK | `read-only` | — | `sandbox` | — | `full` | `tools: read, grep, glob, ls`；`sandboxOptions.enabled` 真假 |
+| Claude Agent | `plan`（Plan） | `default`（Manual） | `acceptEdits`（Accept edits） | `auto`（Auto） | `bypassPermissions`（Bypass permissions） | — |
+| Antigravity | — | `default`（Default） | `accept-edits`（Accept edits） | `auto`（Auto） | `turbo` | `turbo` 加启动参数 `--dangerously-skip-permissions` |
+| Latch 内置 | `plan` | `ask` | `rule` | `model` | `never` | 各档对 Host 分级的处置（`R1、R2 问你` 等，见 `BUILTIN_MODE_TIERS`） |
 
 Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，只决定谁来回答，规则见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md#权限档位)。
 
@@ -837,8 +857,8 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 
 规则：
 
-- **没有匹配预设的定义**按 Agent 自己报告的模式与说明列出，没有报告时写「权限无法确认」。Agent 报告了表里没有的模式时菜单不列它，除非会话正处在这个模式。Grok Build 不报告模式，不生成档位。
-- **三行。** 模式超过三个时只列「先问你」、一个中间档（有「由模型判断」用它，否则「按规则放行」）与「不再询问」，其余收在「更多」；当前模式总是列出。「不再询问」是琥珀色，「由模型判断」不是。
+- **没有匹配预设的定义**按 Agent 自己报告的模式与说明列出，没有报告时写「权限无法确认」。Grok Build 不报告模式，不生成档位。
+- **三行。** 模式超过三个时只列「先问你」、一个中间档（有「由模型判断」用它，否则「按规则放行」）与「不再询问」，其余收在「更多」；当前模式总是列出。「不再询问」与「未归类」是琥珀色，「由模型判断」不是。
 - **谁能选。** 有 `run` 的设备都能选任何一档，不弹确认；放宽写 `task.mode.widened`。Latch 内置的档位替人回答审批，所以还要那一档代答的批准权限（「按规则放行」要 `approve:standard`，「由模型判断」与「不再询问」另要 `approve:elevated`）；设备选不了的档位不列出，当前所在的一档除外。
 - **默认。** 会话总从预设的预期模式开始，Latch 从不替人选更宽的一档。设备按 Harness 记住人在草稿里选的模式与其他选项。
 
@@ -860,6 +880,23 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 - **记录。** 每个审阅结论、每个被模型拦下的调用与每个这样没问就运行的调用写一条 `task.tool.judged`：`callHash`、`modeHash`、类别、结果（`approved`、`denied`、`timed-out`、`aborted`、`unknown`、`ran-unasked`）与来源（`agent-report` 或 `no-ask-seen`），只有哈希与枚举。这是事后的记录，不是关口；写不进去时取消这一轮并写明。
 
 ## 权限模式
+
+### 起始档
+
+新会话起始档的顺序：**草稿里的显式选择**（含设备按 Harness 记住的）>**CLI 自己配置的默认档**>**profile 最严的询问档**（`AcpPermissionProfile.expectedMode`）。
+
+「CLI 自己配置的默认档」只认人写在那个 CLI 自己配置里的值，不认适配器或程序的内部默认：Claude 的适配器不设模式就进 `auto`，Latch 仍把每轮设回 `default`。
+
+- **读。** 驱动的 `Bridge.cliStartMode(cwd)` 在一个只读进程里读那个 CLI 自己的设置，不开会话、不跑轮次；读失败、超时（5 秒）或读到的不是阶梯里的模式都当读不到。它另外在不发提示的选项读取里跑一次（那次在一个空文件夹里，所以项目自己的设置不会放宽草稿的显示），结果记进 `HarnessCatalogue.cliStartMode` 给草稿。
+- **只限人亲手开的会话。** 草稿把它显示的那一档随开始请求发出（`startMode`，不进 `config`），Host 自己按会话真正的目录再读一遍，只在仍然一样时采用；对不上、读不到、管理策略不允许就用最严的询问档（拿不准则拒绝）。只有 `POST /tasks` 这一条路把开始标成人亲手开的（`SessionStart.byHand`），其余一律没有，不靠逐条排除：插件页面（`via`）、`待办` 与接手的会话、团队的主与成员、我的 Agent 与通用的会话、投递与导入、定时与派活的运行都不带它，`待办` 的开始连请求里都不收这个字段；在那一条路上，分叉、从这里编辑、创造模式与 `chat` 也都不采用。
+- **记录与显示。** 起始档比最严询问档宽时，驱动在会话存在之前经 `HarnessHostOptions.modeWidened` 让 Host 写 `task.mode.widened`（`detail.source` 为 `cli-default`，strict schema），写不进就不开会话；失败的开始把这条记录标为失败。草稿的权限控件直接显示这一档，悬停写「来自 〈Harness〉 的设置」。会话开始后照常设到这一档并读回。
+
+| 预设 | 起始档的来源 |
+| --- | --- |
+| Claude Agent 经 Agent SDK 线 | Claude 自己设置里的 `permissions.defaultMode`（`resolveSettings` + `filterEscalatingDefaultMode`，所以仓库自己的设置不能把它放宽）。设置禁用了「不再询问」或 Host 以 root 运行时不采用 `bypassPermissions`，禁用了自动模式时不采用 `auto`。只在 Host 可以读 CLI 自己的记录时读（`ServerOptions.cliStore`，启动脚本一直带着） |
+| 其他全部预设 | 尚未实现：用 profile 最严的询问档 |
+
+尚未实现的原因：Claude 的 ACP 适配器路线不读它自己的记录（只有直连线读），所以读不到；Codex 直连的有效配置里审批策略加沙箱对不上唯一一档（`workspace-write` 与 `agent` 的审批策略与沙箱相同，只差审阅者），不能「恰好等于四档之一」；Qwen Code、goose 与 codex-acp 报告的初始模式分不清「人配置的」与「程序默认」；Antigravity 的 `toolPermission`（`strict`、`proceed-in-sandbox`、`always-proceed`）不是它阶梯里的模式名，映射拿不准；Cursor、Cursor 经 SDK、pi、OpenCode 的两档宽松模式、DeepSeek Harness 与 Latch 内置没有可读的人为默认。
 
 - 停止一轮后可以在原会话换档。换档期间，ACP 驱动拒绝并发的新输入。换档完成后，下一轮按新档位核对权限。
 - 每轮输入前设到预期模式并读回。读不回时（409 `permission-unverified`）这一轮什么都没发，输入框保持可用，页面给「在新会话中继续」（带上没发出的文字）与「重试」。切换模式时读不回同样如此。
@@ -910,7 +947,7 @@ ACP 没有会话之外的模型接口，模型、思考与模式随 `session/new
 - 在 Host 临时目录的新空文件夹里启动 Agent，`session/new` 带空的 `mcpServers`，不发提示；Agent 若在 `session/new` 返回后的下一事件循环才推送 `available_commands_update`，最多等 250 ms 收齐，再按声明用 `session/delete`、profile 的删除请求（Qwen Code 的 `deleteSession`）或 `session/close` 结束空会话，停止进程并删除文件夹，最多 20 秒。同一次读取一并把该定义自身的命令（及空目录里报告的技能）记入 `acp.json`（`AcpState.ownCommands`，`HarnessInfo.commandCatalogue` 的 `checked` 与 `reportedAt`），供草稿 `/` 菜单使用。DeepSeek Harness 不能删会话，连这个空会话也写进它的历史，所以进程停下后由 Host 删掉（见「CLI 自己的存储」）。
 - Codex 不开会话：只发 `initialize`、`config/read` 与 `model/list`（最多 5 页）；直连同时记下自身的 `/compact` 命令。经 codex-acp 时用定义的命令加 `cli app-server`。它不报告模式，`catalogueRead.modes` 是 `false`。
 - Grok Build 不开会话：它对 `initialize` 的回答 `_meta.modelState` 已有默认模型、模型列表与每个模型的思考档位（`reasoningEfforts`），Latch 照 `session/new` 报告的样子写成 `model` 与 `reasoning_effort` 两项（`profiles/grok.ts` 的 `grokStartCatalogue`，ID 与取值对真实 1.0.89 核对过），并一并收下 `_meta.availableCommands` 里的命令列表。这个进程不开会话，不启动人配置的 MCP 服务器与钩子（1.0.89 核对）。每个模型的思考都已知，选模型时不再读。`catalogueRead.modes` 是 `false`。
-- **草稿自动预取与按需补读。** 桌面端、浏览器与原生 iOS 在草稿显示或切换 Harness 时读取项目缓存。已确认定义允许 `catalogueRead.when === 'select'` 时，自动读取缺少的模型目录。旧目录已含模型但尚未核对自身命令时，项目缓存未命中也会提前补读一次（`auto: true`，Host 复查），在同一次读取里把模型、思考档位、权限模式与自身斜杠命令全部写入 `acp.json`。Codex、Grok Build 与 Claude Code 直连在首次预取时即记下全部模型的思考档位。请求中的读取由模型面板和斜杠菜单共用。Host 回 `ran: false`（如命令未在这台 Mac 确认）后，同一观测只响应显式打开或读取。声明 `when === 'request'` 的定义等打开相应菜单后再读。待添加的预设只在桌面或本机管理员浏览器打开模型面板、草稿 `/` 菜单或开始会话时先保存定义再读取。草稿选中的自管模型缺少思考档位时，为该模型单独预读一次。读取失败可在模型面板重试。
+- **草稿自动预取与按需补读。** 桌面端、浏览器与原生 iOS 在草稿显示或切换 Harness 时读取项目缓存。已确认定义允许 `catalogueRead.when === 'select'` 时，自动读取缺少的模型目录。旧目录已含模型但尚未核对自身命令时，项目缓存未命中也会提前补读一次（`auto: true`，Host 复查），在同一次读取里把模型、思考档位、权限模式与自身斜杠命令全部写入 `acp.json`。Codex、Grok Build 与 Claude Code 直连在首次预取时即记下全部模型的思考档位。请求中的读取由模型面板和斜杠菜单共用。Host 回 `ran: false`（如命令未在这台 Mac 确认）后，同一观测只响应显式打开或读取。声明 `when === 'request'` 的定义（GitHub Copilot：空会话会载入人自己的 MCP、插件与钩子）等打开相应菜单后再读。待添加的预设只在桌面或本机管理员浏览器打开模型面板、草稿 `/` 菜单或开始会话时先保存定义再读取。草稿选中的自管模型缺少思考档位时，为该模型单独预读一次。读取失败可在模型面板重试。
 - **预取照常启动 CLI。** 空文件夹与空的 `mcpServers` 只挡住项目配置和 Latch 的 MCP 服务器，挡不住人自己的全局配置：Claude Agent、Claude Code 直连与 pi 会运行人的会话开始钩子并加载插件或扩展，Antigravity 可能加载人的钩子与插件，Qwen Code 的 `session/new` 连接人配置的 MCP 服务器并触发 `SessionStart` 钩子（0.27.4 源码，没有开关能关），goose 的 `session/new` 启动人在 goose 里启用的全部扩展（含 stdio MCP 程序）并等它们（1.57.0 实测一个不握手的扩展让它等了 20 秒）。这些在每个定义第一次展示草稿时发生一次。
 
 - **命令核对。** 预读发现命令未经确认或已经指向别的程序时，Host 返回 `ran: false`。显式请求遇到相同情况返回原因（如 409 `harness-unconfirmed`）。仅选中待添加的预设不会保存定义或启动进程。

@@ -3476,9 +3476,12 @@ describe('workspaces, policy and audit', () => {
     const removed = await desktop.request('policy', { method: 'PATCH', body: { confirmedAddresses: { remove: [address] } } })
     expect(removed.status).toBe(200)
     expect((await defaults()).pinned).toBeUndefined()
+    // The page can still name what was pinned, to say what starts instead.
+    expect((await defaults()).pinnedUnavailable).toBe('standard')
 
     await desktop.confirmed('provider-origins', { method: 'POST', body: { baseURL: model.baseURL } })
     expect(await defaults()).toMatchObject({ model: pin.model, pinned: true })
+    expect((await defaults()).pinnedUnavailable).toBeUndefined()
   })
 
   it('disables saved workspaces that no longer pass the registration rules, keeps them listed and refuses their sessions', async () => {

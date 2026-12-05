@@ -1241,6 +1241,16 @@
   line-height: var(--lh-ui);
   white-space: nowrap;
 }
+.queue-button-label {
+  display: inline-grid;
+  text-align: start;
+}
+.queue-button-label > span {
+  grid-area: 1 / 1;
+}
+.queue-button-label > span + span {
+  visibility: hidden;
+}
 /* On touch the send and stop buttons draw a 36px circle inside a 44px hit box (the pseudo-element is part of the
  * button), so the toolbar keeps its height and neighbouring boxes do not overlap. */
 @media (pointer: coarse) {
@@ -1279,6 +1289,20 @@
   .composer-toolbar {
     padding: var(--sp-2) var(--sp-6) var(--sp-6) var(--sp-8);
   }
+}
+
+/* Two notices over the composer are one card: rows under a fine line, the card's corners only at its ends. */
+.composer-notices {
+  display: grid;
+}
+.composer-notices > .ui-notice:not(:first-child) {
+  border-block-start-width: 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.composer-notices > .ui-notice:not(:last-child) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
 }
 
 /*
@@ -1555,6 +1579,13 @@
   display: flex;
   gap: var(--sp-4);
   flex-shrink: 0;
+}
+/* The grip, 编辑 and 移除 come with the pointer or focus on the row; 引导 and 发送 always show, and touch shows all. */
+@media (hover: hover) and (pointer: fine) {
+  .prompt-queue-row:not(:hover, :focus-within, [data-drop])
+    :is(.prompt-queue-grip, .prompt-queue-hover):not([aria-expanded='true'], [aria-busy='true']) {
+    opacity: 0;
+  }
 }
 @media (max-width: 767.98px) {
   .prompt-queue-row {

@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 
-import { Button, Hint, InlineNotice, StatusWord, LaptopGlyph } from '@latch-code/ui'
+import { Button, Collapse, CopyGlyph, FileGlyph, InlineNotice, StatusWord, LaptopGlyph, TerminalGlyph, Tooltip } from '@latch-code/ui'
 import { ConfirmDialog } from '../components/overlays.tsx'
-import { describeFailure } from '../core/securityCopy.ts'
+import { describeAddFailure, describeFailure } from '../core/securityCopy.ts'
 import { computerState } from '../core/computers.ts'
-import { shellComputers, type ComputersView, type ComputerView } from '../core/shell.ts'
-import { IconTile, Loading, NoteLine, ObjectRow, SettingsGroup } from './common.tsx'
+import { shellComputers, type ComputersView, type ComputerView, type ShellComputers, type SshHostView } from '../core/shell.ts'
+import { IconTile, NavRow, NoteLine, ObjectRow, SettingsGroup, SettingsRow, SkeletonRows } from './common.tsx'
+import { useSectionRead } from './sectionMemory.ts'
 import { MessageError } from '../core/api.ts'
 import { LATCH_COMMAND } from '../core/commands.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
@@ -20,25 +21,32 @@ const COPY = defineCopy(
     updateFirst: '在那台电脑上更新 Latch 后再连接。',
     readFailed: '无法读取电脑列表。',
     add: '添加电脑',
+    link: '另一台电脑的链接',
+    linkTip: '在那台电脑的 Latch 里打开 设置 › 设备，点「复制链接」，再回来粘贴。确认在那台电脑上完成。',
+    paste: '粘贴链接',
+    file: '连接文件',
+    fileTip: (command: string) => `${command} 写出的文件。确认在那台电脑上完成。`,
     chooseFile: '选择文件…',
-    addFromOther: '从另一台电脑添加',
     updateWithApp: '随 App 一起更新',
     thisMac: '这台 Mac',
     open: '打开',
     trust: '信任新证书',
+    trustFailed: '没有信任',
     remove: '移除',
     connecting: '正在连接',
     confirmThere: '在那台电脑上确认',
     verificationCode: '· 校验码',
+    added: '已添加',
     cancel: '取消',
     empty: '还没有添加其他电脑。',
     credentialsUnavailable: '无法打开其他电脑的设备凭据，电脑列表暂时只读。请检查后重新打开 Latch。',
     removeDetails: '这台 Mac 上保存的它的连接与页面数据会被删除。',
-    addGuide: (command: string) =>
-      `在那台电脑的 Latch 里打开 设置 › 设备，点「复制链接」，再回到这里点「添加电脑」；或选择 ${command} 写出的文件。确认在那台电脑上完成。`,
     state: (name: string, status: string) => `${name}：${status}`,
     removeTitle: (name: string) => `移除 ${name}？`,
     removeThere: (name: string) => `在 ${name} 的 设置 › 设备 里移除这台设备。`,
+    sshHosts: 'SSH 主机',
+    sshAdd: '添加',
+    showAll: '显示全部',
   },
   {
     removed: 'That computer removed this device. Remove the connection to add it again.',
@@ -49,26 +57,33 @@ const COPY = defineCopy(
     updateFirst: 'Update Latch on that computer before reconnecting.',
     readFailed: 'Couldn’t load the computers list.',
     add: 'Add computer',
+    link: 'Link from another computer',
+    linkTip: 'On that computer, open Settings › Devices in Latch and select Copy link, then come back and paste. Confirm on that computer.',
+    paste: 'Paste link',
+    file: 'Connection file',
+    fileTip: (command: string) => `A file written by ${command}. Confirm on that computer.`,
     chooseFile: 'Choose file…',
-    addFromOther: 'Add from another computer',
     updateWithApp: 'Updates with the app',
     thisMac: 'This Mac',
     open: 'Open',
     trust: 'Trust new certificate',
+    trustFailed: 'Not trusted',
     remove: 'Remove',
     connecting: 'Connecting',
     confirmThere: 'Confirm on that computer',
     verificationCode: '· Verification code',
+    added: 'Added',
     cancel: 'Cancel',
     empty: 'No other computers have been added.',
     credentialsUnavailable:
       'Latch couldn’t open the device credentials for other computers. The list is read-only for now. Check access to the credentials, then reopen Latch.',
     removeDetails: 'Its connection and page data will be removed from this Mac.',
-    addGuide: (command: string) =>
-      `On that computer, open Settings › Devices in Latch and select Copy link. Return here and select Add computer, or choose a file created by ${command}. Confirm on that computer.`,
     state: (name: string, status: string) => `${name} · ${status}`,
     removeTitle: (name: string) => `Remove ${name}?`,
     removeThere: (name: string) => `On ${name}, remove this device in Settings › Devices.`,
+    sshHosts: 'SSH hosts',
+    sshAdd: 'Add',
+    showAll: 'Show all',
   },
 )
 
@@ -79,6 +94,146 @@ function host(origin: string): string {
   } catch {
     return origin
   }
+}
+
+type Adding = NonNullable<ComputersView['adding']>
+/** Where an add started: 粘贴链接, 选择文件… or an SSH host's 添加. */
+type Source = 'clipboard' | 'file' | `ssh:${string}`
+/** How an add that started on a row ended, shown on that row until the next add there. */
+type Outcome = { kind: 'added' } | { kind: 'failed'; code: string }
+
+/** Refusals the person caused and already sees: nothing to report on the row. */
+const QUIET = new Set(['canceled', 'add-cancelled'])
+
+/**
+ * The state of an add on the row that started it: connecting, then 在那台电脑上确认 with the code to compare; or how it
+ * ended: 已添加, or a red label whose hover says what is wrong and the one thing to do.
+ */
+function AddStatus({ adding, outcome }: { adding: Adding | null; outcome: Outcome | undefined }) {
+  if (adding?.stage === 'waiting')
+    return (
+      <>
+        <StatusWord tone="waiting">{COPY.confirmThere}</StatusWord>
+        {adding.fingerprint && (
+          <span className="computers-code">
+            {' '}
+            {COPY.verificationCode} {adding.fingerprint}
+          </span>
+        )}
+      </>
+    )
+  if (adding)
+    return (
+      <>
+        <StatusWord tone="running">{COPY.connecting}</StatusWord>
+        {adding.origin && <span> · {host(adding.origin)}</span>}
+      </>
+    )
+  if (outcome?.kind === 'added') return <StatusWord tone="done">{COPY.added}</StatusWord>
+  if (outcome?.kind === 'failed') {
+    const failure = describeAddFailure(outcome.code)
+    return (
+      <Tooltip content={failure.detail}>
+        <StatusWord tone="failed" role="alert" tabIndex={0} data-add-failed={outcome.code}>
+          {failure.label}
+        </StatusWord>
+      </Tooltip>
+    )
+  }
+  return null
+}
+
+/** An SSH host's target under its alias: `user@host` when the config makes it differ from the alias. */
+function sshTarget(item: SshHostView): string | undefined {
+  if (!item.user && !item.hostName) return undefined
+  return `${item.user ? `${item.user}@` : ''}${item.hostName ?? item.alias}`
+}
+
+/**
+ * The SSH aliases main read from ~/.ssh/config, resolved with `ssh -G`: 添加 makes main sign in over ssh, get a one-time
+ * link from that computer's own `latch` and add it as it adds a copied link. Hosts that look like code-hosting services
+ * wait behind 显示全部. Absent when there are no aliases. Read when the panel first opens.
+ */
+function SshHosts({
+  api,
+  adding,
+  outcomes,
+  start,
+}: {
+  api: ShellComputers
+  adding: Adding | null
+  outcomes: Partial<Record<Source, Outcome>>
+  start: (source: Source, run: () => Promise<{ ok: boolean; error?: string }>) => void
+}) {
+  const [hosts, setHosts] = useState<SshHostView[]>([])
+  const [showAll, setShowAll] = useState(false)
+  const hiddenId = useId()
+  useEffect(() => {
+    if (!api.sshHosts) return undefined
+    let active = true
+    void api
+      .sshHosts()
+      .then(next => {
+        if (active) setHosts(next)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [api])
+  if (!api.addOverSsh || hosts.length === 0) return null
+  const addOverSsh = api.addOverSsh
+  const row = (item: SshHostView) => {
+    const source: Source = `ssh:${item.alias}`
+    const running = adding?.alias === item.alias ? adding : null
+    const status = <AddStatus adding={running} outcome={outcomes[source]} />
+    const target = sshTarget(item)
+    return (
+      <ObjectRow
+        key={item.alias}
+        data={{ 'data-ssh-host': item.alias }}
+        leading={<IconTile icon={TerminalGlyph} />}
+        title={item.alias}
+        description={running || outcomes[source] ? status : target}
+        dim={item.hidden}
+        label={item.alias}
+        trailing={
+          running ? (
+            <Button size="sm" variant="ghost" onClick={() => void api.cancelAdd?.()}>
+              {COPY.cancel}
+            </Button>
+          ) : (
+            <Button size="sm" variant="secondary" disabled={adding !== null} onClick={() => start(source, () => addOverSsh(item.alias))}>
+              {COPY.sshAdd}
+            </Button>
+          )
+        }
+      />
+    )
+  }
+  const shown = hosts.filter(item => !item.hidden)
+  const hidden = hosts.filter(item => item.hidden)
+  // A hidden host that is being added stays in sight.
+  const open = showAll || hidden.some(item => item.alias === adding?.alias)
+  return (
+    <SettingsGroup title={COPY.sshHosts}>
+      {shown.map(row)}
+      {hidden.length > 0 && (
+        <>
+          <NavRow
+            className="computers-show-all"
+            title={COPY.showAll}
+            value={hidden.length}
+            disclosure={{ expanded: open, controls: hiddenId }}
+            onClick={() => setShowAll(value => !value)}
+          />
+          <Collapse open={open} id={hiddenId} lazy>
+            {hidden.map(row)}
+          </Collapse>
+        </>
+      )}
+    </SettingsGroup>
+  )
 }
 
 /** What a state asks of the person, behind ⓘ. */
@@ -92,17 +247,23 @@ const STATE_DETAIL: Partial<Record<ComputerView['state'], 'removed' | 'identityC
   }
 
 /**
- * 设置 › 电脑 in the desktop app: this Mac and the other computers it reaches, their states, and adding (from a link that
- * another computer's 「复制链接」 put on the clipboard, or a code file) and removing them. Another computer's page lists
- * and opens them only.
+ * 设置 › 电脑 in the desktop app: this Mac and the other computers it reaches, their states, and adding and removing
+ * them. 添加电脑 opens the ways to add in place: 粘贴链接 (main reads the clipboard on that click; the page never sees the
+ * link), 选择文件… (a connection file, read by main) and the SSH hosts. Each way shows its progress, the code to compare
+ * and how it ended on its own row. Another computer's page lists and opens them only.
  */
 export function ComputersSettings() {
   useLocale()
   const api = shellComputers()
-  const [view, setView] = useState<ComputersView | undefined>()
-  const [errorCode, setError] = useState('')
+  const [view, setView] = useSectionRead('computers')
+  const [listFailed, setListFailed] = useState(false)
   const [removedComputer, setNotice] = useState('')
-  const error = errorCode === 'list-failed' ? COPY.readFailed : errorCode ? describeFailure(0, errorCode) : ''
+  const [panel, setPanel] = useState(false)
+  /** The row a link or file add started on: main's progress names an SSH alias, but not these two. */
+  const [started, setStarted] = useState<'clipboard' | 'file' | null>(null)
+  const [outcomes, setOutcomes] = useState<Partial<Record<Source, Outcome>>>({})
+  const [trustFailures, setTrustFailures] = useState<Record<string, string>>({})
+  const panelId = useId()
   const notice = removedComputer ? COPY.removeThere(removedComputer) : ''
   const [removing, setRemoving] = useState<ComputerView | null>(null)
   useEffect(() => {
@@ -112,10 +273,10 @@ export function ComputersSettings() {
       .list()
       .then(next => {
         if (active && next) setView(next)
-        else if (active) setError('list-failed')
+        else if (active) setListFailed(true)
       })
       .catch(() => {
-        if (active) setError('list-failed')
+        if (active) setListFailed(true)
       })
     const stop = api.subscribe(next => {
       if (active) setView(next)
@@ -124,45 +285,89 @@ export function ComputersSettings() {
       active = false
       stop()
     }
-  }, [api])
+  }, [api, setView])
   if (!api) return null
-  if (!view) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading />
-  const add = async (source: 'clipboard' | 'file') => {
-    if (!api.add) return
-    setError('')
+  if (!view && listFailed) return <InlineNotice tone="error">{COPY.readFailed}</InlineNotice>
+  const start = (source: Source, run: () => Promise<{ ok: boolean; error?: string }>) => {
     setNotice('')
-    const result = await api.add(source)
-    if (!result.ok && result.error !== 'canceled' && result.error !== 'add-cancelled') setError(result.error || 'add-failed')
+    setOutcomes(({ [source]: _, ...rest }) => rest)
+    if (source === 'clipboard' || source === 'file') setStarted(source)
+    const settle = (outcome: Outcome | undefined) => {
+      if (source === 'clipboard' || source === 'file') setStarted(null)
+      if (outcome) setOutcomes(current => ({ ...current, [source]: outcome }))
+    }
+    void run().then(
+      result =>
+        settle(
+          result.ok
+            ? { kind: 'added' }
+            : QUIET.has(result.error ?? '')
+              ? undefined
+              : { kind: 'failed', code: result.error || (source.startsWith('ssh:') ? 'ssh-failed' : 'add-failed') },
+        ),
+      () => settle({ kind: 'failed', code: source.startsWith('ssh:') ? 'ssh-failed' : 'add-failed' }),
+    )
   }
-  const adding = view.adding ?? null
-  const remote = view.computers.filter(computer => !computer.local)
+  const adding = view?.adding ?? null
+  // An add of a link or file in progress: on the row it started on, or 粘贴链接's after a reload.
+  const linkAdding = adding && !adding.alias ? adding : null
+  const linkRow = linkAdding ? (started ?? 'clipboard') : started
+  const panelOpen = panel || adding !== null
+  const remote = view?.computers.filter(computer => !computer.local) ?? []
+  const statusOf = (source: 'clipboard' | 'file'): ReactNode =>
+    (linkRow === source && linkAdding) || outcomes[source] ? (
+      <AddStatus adding={linkRow === source ? linkAdding : null} outcome={outcomes[source]} />
+    ) : undefined
+  const addRow = (source: 'clipboard' | 'file', icon: typeof FileGlyph, title: string, tip: string, action: string) => {
+    const running = linkRow === source ? linkAdding : null
+    return (
+      <SettingsRow
+        key={source}
+        className="computers-add-way"
+        leading={<IconTile icon={icon} />}
+        title={title}
+        tip={tip}
+        description={statusOf(source)}
+        trailing={
+          running ? (
+            <Button size="sm" variant="ghost" onClick={() => void api.cancelAdd?.()}>
+              {COPY.cancel}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant={source === 'clipboard' ? 'primary' : 'secondary'}
+              disabled={adding !== null || started !== null}
+              onClick={() => start(source, () => api.add!(source))}>
+              {action}
+            </Button>
+          )
+        }
+      />
+    )
+  }
   return (
     <>
       <SettingsGroup
         meta={
           api.add ? (
-            <>
-              <Button size="sm" variant="primary" disabled={adding !== null} onClick={() => void add('clipboard')}>
-                {COPY.add}
-              </Button>
-              <Button size="sm" variant="secondary" disabled={adding !== null} onClick={() => void add('file')}>
-                {COPY.chooseFile}
-              </Button>
-            </>
-          ) : undefined
-        }
-        note={
-          api.add ? (
-            <div className="settings-note">
-              <Hint label={COPY.addFromOther}>{COPY.addGuide(`${LATCH_COMMAND} device invite --code-file`)}</Hint>
-            </div>
+            <Button
+              size="sm"
+              variant="primary"
+              aria-expanded={panelOpen}
+              aria-controls={panelId}
+              onClick={() => setPanel(value => !value || adding !== null)}>
+              {COPY.add}
+            </Button>
           ) : undefined
         }>
-        {view.computers.map(computer => {
+        {!view && <SkeletonRows count={1} lead={32} />}
+        {view?.computers.map(computer => {
           const state = computerState(computer)
           const parts = computer.local
             ? [COPY.updateWithApp]
             : [computer.origin ? host(computer.origin) : undefined, computer.version].filter((part): part is string => Boolean(part))
+          const trustFailure = trustFailures[computer.hostId]
           return (
             <ObjectRow
               key={computer.hostId}
@@ -170,10 +375,18 @@ export function ComputersSettings() {
               leading={<IconTile icon={LaptopGlyph} />}
               title={computer.local ? COPY.thisMac : computer.name}
               description={
-                <>
-                  <StatusWord tone={state.tone}>{state.text}</StatusWord>
-                  {parts.length > 0 && <span> · {parts.join(' · ')}</span>}
-                </>
+                trustFailure ? (
+                  <Tooltip content={describeFailure(0, trustFailure)}>
+                    <StatusWord tone="failed" role="alert" tabIndex={0}>
+                      {COPY.trustFailed}
+                    </StatusWord>
+                  </Tooltip>
+                ) : (
+                  <>
+                    <StatusWord tone={state.tone}>{state.text}</StatusWord>
+                    {parts.length > 0 && <span> · {parts.join(' · ')}</span>}
+                  </>
+                )
               }
               dim={!computer.local && computer.state !== 'online' && computer.state !== 'connecting'}
               label={computer.local ? COPY.thisMac : computer.name}
@@ -189,9 +402,10 @@ export function ComputersSettings() {
                       size="sm"
                       variant="secondary"
                       onClick={() => {
-                        setError('')
+                        setTrustFailures(({ [computer.hostId]: _, ...rest }) => rest)
                         void api.trustCertificate!(computer.hostId).then(result => {
-                          if (!result.ok) setError(result.error || 'certificate-refused')
+                          if (!result.ok)
+                            setTrustFailures(current => ({ ...current, [computer.hostId]: result.error || 'certificate-refused' }))
                         })
                       }}>
                       {COPY.trust}
@@ -213,34 +427,16 @@ export function ComputersSettings() {
             />
           )
         })}
-        {adding && (
-          <div className="settings-row" data-adding="">
-            <span className="settings-row-text">
-              <span className="settings-row-title">{host(adding.origin)}</span>
-              <span className="settings-row-description">
-                {adding.stage === 'checking' ? (
-                  <StatusWord tone="running">{COPY.connecting}</StatusWord>
-                ) : (
-                  <>
-                    <StatusWord tone="waiting">{COPY.confirmThere}</StatusWord>
-                    {adding.fingerprint && (
-                      <span className="computers-code">
-                        {' '}
-                        {COPY.verificationCode} {adding.fingerprint}
-                      </span>
-                    )}
-                  </>
-                )}
-              </span>
-            </span>
-            <span className="settings-row-end">
-              <Button size="sm" variant="ghost" onClick={() => void api.cancelAdd?.()}>
-                {COPY.cancel}
-              </Button>
-            </span>
-          </div>
-        )}
       </SettingsGroup>
+      {api.add && (
+        <Collapse open={panelOpen} id={panelId} lazy className="computers-add-panel" data-computers-add="">
+          <SettingsGroup>
+            {addRow('clipboard', CopyGlyph, COPY.link, COPY.linkTip, COPY.paste)}
+            {addRow('file', FileGlyph, COPY.file, COPY.fileTip(`${LATCH_COMMAND} device invite --code-file`), COPY.chooseFile)}
+          </SettingsGroup>
+          <SshHosts api={api} adding={adding} outcomes={outcomes} start={start} />
+        </Collapse>
+      )}
       {remote.flatMap(computer => {
         const detail = STATE_DETAIL[computer.state]
         return detail
@@ -252,9 +448,8 @@ export function ComputersSettings() {
             ]
           : []
       })}
-      {remote.length === 0 && !adding && api.add && <p className="settings-caption">{COPY.empty}</p>}
-      {view.problem === 'credentials' && <InlineNotice tone="error">{COPY.credentialsUnavailable}</InlineNotice>}
-      {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      {view && remote.length === 0 && !adding && api.add && <p className="settings-caption">{COPY.empty}</p>}
+      {view?.problem === 'credentials' && <InlineNotice tone="error">{COPY.credentialsUnavailable}</InlineNotice>}
       {notice && <InlineNotice>{notice}</InlineNotice>}
       {removing && api.remove && (
         <ConfirmDialog

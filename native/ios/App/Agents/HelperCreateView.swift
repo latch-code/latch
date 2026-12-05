@@ -341,7 +341,7 @@ struct HelperPermissionPicker: View {
     }
     private func tier(_ mode: String) -> NativeJSON { harness["permission"]["modeTiers"][mode] }
     private func name(_ mode: String) -> String {
-        tier(mode)["name"].string ?? tier(mode)["tier"].string.flatMap { PhoneConversation.tierTitles[$0] } ?? mode
+        PhoneConversation.modeTitle(mode, reported: nil, tier: tier(mode))
     }
     private func select(_ mode: String?) { PhoneHelperCreate.selectPermission(mode, harnessId: harnessId, options: &options) }
     private func choice(_ name: String, current: Bool, detail: String? = nil) -> some View {

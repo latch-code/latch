@@ -121,6 +121,7 @@ it.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON_E2E')
           await trustBootstrap(directory, tls.ca),
           '--latch-host-state=' + join(source.dataDir, 'host.json'),
           '--latch-user-data=' + join(directory, 'electron'),
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),
@@ -158,6 +159,7 @@ it.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON_E2E')
       const settings = page.locator('.settings-page')
       await openSection(settings, '电脑')
       await settings.getByRole('button', { name: '添加电脑', exact: true }).click()
+      await settings.getByRole('button', { name: '粘贴链接', exact: true }).click()
       await settings.locator(`[data-computer="${target.host.hostId}"]`).getByText('在线', { exact: true }).waitFor()
       const deviceId = await app.evaluate(async ({ dialog }, hostId) => {
         const fixture = Reflect.get(globalThis, 'multiHostFixture') as Fixture

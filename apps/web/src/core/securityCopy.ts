@@ -1473,8 +1473,17 @@ export const MODE_COPY = defineCopy(
       label: `${agent} 自己的设置`,
       detail: 'Latch 只核对它选的是哪一项，不核对它实际怎么做，也不隔离它。',
     }),
-    /** Latch's word for each tier of a harness's modes; the line under it is the harness's own. */
+    /** The start takes the mode this Harness's own CLI is configured for (`HarnessCatalogue.cliStartMode`). */
+    fromOwnSettings: (agent: string): Brief => ({
+      label: `来自 ${agent} 的设置`,
+      detail: '你亲手开的会话从它自己配置的默认档开始；读不到时从最严的询问档开始，无人值守的运行只用显式设置。',
+    }),
+    /** Latch's word for each tier of a harness's modes, which titles a row only where the harness has no name of its own. */
     tierTitles: { plan: '只看不改', ask: '先问你', rule: '按规则放行', model: '由模型判断', never: '不再询问' },
+    /** A mode the Harness reports that Latch's profile of it does not know: counted as the widest. */
+    unclassified: '未归类',
+    /** What Latch hands the program for this mode (`ModeTier.sets`): the segment's hover, and first under the strip. */
+    modeSets: (sets: string) => `Latch 设置 ${sets}`,
     /** A fork onto a Harness without the source's row: the row it takes instead, never a wider one unless there is none. */
     forkOtherRow: (was: string, agent: string, now: string, stricter: boolean) =>
       stricter ? `权限「${was}」→ 更严的「${now}」` : `权限「${was}」→ ${agent} 最严的「${now}」`,
@@ -1518,7 +1527,14 @@ export const MODE_COPY = defineCopy(
       label: `${agent}’s own setting`,
       detail: 'Latch checks only which option it picked, not what it actually does, and does not isolate it.',
     }),
+    fromOwnSettings: (agent: string): Brief => ({
+      label: `From ${agent}’s settings`,
+      detail:
+        'A session you start by hand begins in the mode it is configured for; otherwise it asks at every step, and an unattended run takes only explicit settings.',
+    }),
     tierTitles: { plan: 'Read only', ask: 'Ask first', rule: 'Allow by rules', model: 'Model decides', never: 'Never ask' },
+    unclassified: 'Unclassified',
+    modeSets: (sets: string) => `Latch sets ${sets}`,
     forkOtherRow: (was: string, agent: string, now: string, stricter: boolean) =>
       stricter ? `Permissions “${was}” → stricter “${now}”` : `Permissions “${was}” → ${agent}’s strictest “${now}”`,
     forkNoRow: (was: string, agent: string) => `Permissions “${was}” → ${agent}’s default`,
@@ -1895,6 +1911,14 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'post-reply-not-found': '找不到这条回复。',
     'simulator-not-booted': '模拟器未启动。',
     'simulator-control-required': '请先在设备面板里接管这台设备。',
+    'ssh-login': '这台 Mac 不能免密码登录那台电脑：密钥没有载入、需要密码，或还没有记下那台电脑的主机密钥。先在终端里用 ssh 连接它一次。',
+    'ssh-unreachable': '经 SSH 连不上那台电脑。检查它是否开机、在同一网络，以及 SSH 配置里的地址。',
+    'ssh-timeout': '那台电脑 30 秒内没有回应。',
+    'ssh-latch-missing':
+      '那台电脑经 ssh 运行的 shell 找不到 latch 命令。在它的 Latch 里链接命令行，并确认非交互 shell 的 PATH 含有它（如写在 ~/.zshenv）。',
+    'ssh-host-unavailable': '那台电脑的 Latch 没有运行，或没有配置 HTTPS 入口。',
+    'ssh-failed': '没能经 SSH 取得那台电脑的连接链接。',
+    'ssh-host-unknown': '这个 SSH 主机已不在 ~/.ssh/config 里。',
     'preferences-failed': '无法保存设置，请重试。',
     'too-many-computers': '已连接的电脑太多，请先移除一台。',
     'workspace-invalid': '这个目录不能添加到项目。',
@@ -2016,6 +2040,16 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'post-reply-not-found': 'This reply could not be found.',
     'simulator-not-booted': 'The simulator is not running.',
     'simulator-control-required': 'Take control of this device in its panel first.',
+    'ssh-login':
+      'This Mac can’t sign in to that computer without a prompt: the key isn’t loaded, a password is needed, or its host key isn’t known yet. Connect to it once with ssh in Terminal.',
+    'ssh-unreachable':
+      'Couldn’t reach that computer over SSH. Check that it’s on, on the same network, and the address in your SSH config.',
+    'ssh-timeout': 'That computer didn’t answer within 30 seconds.',
+    'ssh-latch-missing':
+      'The shell that ssh runs on that computer can’t find the latch command. Link the command line in its Latch, and make sure a non-interactive shell’s PATH includes it (for example in ~/.zshenv).',
+    'ssh-host-unavailable': 'Latch isn’t running on that computer, or its HTTPS entry isn’t set up.',
+    'ssh-failed': 'Couldn’t get a connection link from that computer over SSH.',
+    'ssh-host-unknown': 'This SSH host is no longer in ~/.ssh/config.',
     'preferences-failed': 'Couldn’t save settings. Try again.',
     'too-many-computers': 'Too many computers are connected. Remove one before adding another.',
     'workspace-invalid': 'This path cannot be added to a project.',
@@ -2456,3 +2490,192 @@ export function describeFailure(status: number, code: string, words: FailureWord
   if (status <= 0 || refusedBeforeAccepting(status, code)) return FAILURE_COPY.refused(shown)
   return FAILURE_COPY.unknown(shown ?? status)
 }
+
+/** An add's failure as a row shows it: a short label in place, and what to do behind hover. */
+type AddFailureCopy = Record<string, { label: string; detail: string }>
+
+/**
+ * Why adding another computer did not work (设置 › 电脑), by the code the desktop app's main process gives
+ * (computers.cjs, remote-proxy.cjs, ssh-computers.cjs, main.cjs). The subject is 「那台电脑」, the computer being added:
+ * the catalog above speaks of 「这台 Mac」 for some of the same codes (presence-unavailable, tls-not-configured).
+ */
+const ADD_FAILURES = defineCopy<AddFailureCopy>(
+  {
+    'invalid-link': { label: '剪贴板里没有链接', detail: '在那台电脑的 Latch 里打开 设置 › 设备，点「复制链接」，再回来粘贴。' },
+    'invalid-file': { label: '不是连接文件', detail: `选择那台电脑上 ${LATCH_COMMAND} device invite --code-file 写出的文件。` },
+    'file-unreadable': { label: '读不到文件', detail: '确认文件还在、这台 Mac 能读取它，再选一次。' },
+    busy: { label: '另一个对话框开着', detail: '先关掉它再试。' },
+    'add-busy': { label: '正在添加另一台', detail: '等它完成或取消后再试。' },
+    'computers-read-only': { label: '列表只能查看', detail: '打不开其他电脑的设备凭据。检查后重新打开 Latch。' },
+    'too-many-computers': { label: '电脑已达上限', detail: '先移除一台再添加。' },
+    'computer-self': { label: '这是这台 Mac', detail: '这个链接来自这台 Mac 自己。在另一台电脑上复制链接。' },
+    'computer-added': { label: '已经添加过', detail: '这台电脑已在列表里。' },
+    'computer-refused': { label: '没有添加', detail: '这台电脑已在列表里，或链接来自这台 Mac 自己。' },
+    offline: { label: '连不上', detail: '连不上那台电脑的 HTTPS 地址。确认它已开机、Latch 在运行，并且这台 Mac 能访问那个地址。' },
+    'cert-error': { label: '证书不受信任', detail: '那台电脑的 HTTPS 证书不受这台 Mac 信任，或与地址不符。给它换一张受信任的证书。' },
+    outdated: { label: 'Latch 版本较旧', detail: '先在那台电脑上更新 Latch。' },
+    'wrong-host': { label: '身份无效', detail: '这个地址上的服务没有给出有效的 Latch 身份，已停止添加。' },
+    'fingerprint-mismatch': { label: '密钥不一致', detail: '这台设备的密钥和那台电脑读到的不一致，已停止添加。重新复制链接再试。' },
+    'invitation-invalid': { label: '链接已失效', detail: '链接过期或已用过。在那台电脑上重新复制链接。' },
+    'invitation-required': { label: '需要新链接', detail: '在那台电脑上重新复制链接。' },
+    'enrollment-expired': { label: '确认超时', detail: '那台电脑上没有及时确认。重新复制链接再试。' },
+    'enrollment-cancelled': { label: '那边已取消', detail: '那台电脑上取消了这次添加。' },
+    'add-expired': { label: '确认超时', detail: '那台电脑上没有及时确认。重新复制链接再试。' },
+    'add-denied': { label: '对方拒绝', detail: '那台电脑拒绝了这台设备。' },
+    'presence-unavailable': {
+      label: '不能确认新设备',
+      detail: '那台电脑上没有确认组件（目前只有 macOS 有），无法在那里确认新设备。这样的电脑暂时还不能添加。',
+    },
+    'presence-busy': { label: '那边正在确认', detail: '那台电脑上另一个确认还没完成。先在那里完成或取消它，再试一次。' },
+    'presence-blocked': { label: '那边暂时不能确认', detail: '那台电脑上有外部 Harness 的会话正在运行或等你处理，结束后再试。' },
+    'presence-cooldown': { label: '稍后再试', detail: '那台电脑上连续取消了确认，过几分钟再试。' },
+    'rate-limited': { label: '请求太频繁', detail: '稍后再试。' },
+    'add-failed': { label: '没有添加', detail: '在那台电脑上重新复制链接后再试。' },
+    'ssh-login': { label: '需要登录', detail: '这台 Mac 不能免密码登录那台电脑。把密钥载入 ssh-agent，或先在终端里用 ssh 登录一次。' },
+    'ssh-host-key-unknown': {
+      label: '主机密钥未知',
+      detail: '这台 Mac 还没有记下那台电脑的主机密钥。先在终端里用 ssh 连接它一次，核对并接受密钥。',
+    },
+    'ssh-host-key-changed': {
+      label: '主机密钥变了',
+      detail: '那台电脑的主机密钥和这台 Mac 记下的不同：可能重装过，也可能有人冒充。先在终端里查明原因，不要直接删掉旧记录。',
+    },
+    'ssh-unreachable': { label: '连不上', detail: '经 SSH 连不上那台电脑。检查它是否开机、在同一网络，以及 SSH 配置里的地址。' },
+    'ssh-timeout': { label: '没有回应', detail: '那台电脑 30 秒内没有回应。' },
+    'ssh-latch-missing': {
+      label: '找不到 latch',
+      detail:
+        '经 ssh 运行的 shell 在 PATH 上找不到 latch。在那台电脑的 Latch 里链接命令行，并让非交互 shell 也能找到它（如写进 ~/.zshenv）。',
+    },
+    'ssh-host-unavailable': { label: 'Latch 没有运行', detail: '那台电脑上的 Latch 没有运行。先在那台电脑上打开 Latch。' },
+    'ssh-no-https': {
+      label: '没有 HTTPS 地址',
+      detail: '那台电脑的 Latch 还没有配置 HTTPS 入口，其他电脑连不进去。先在那台电脑上配置 HTTPS。',
+    },
+    'ssh-invite-failed': {
+      label: '没能生成链接',
+      detail: `那台电脑的 Latch 拒绝生成链接。在那台电脑上运行 ${LATCH_COMMAND} device invite --code-file <文件> 查看原因。`,
+    },
+    'ssh-failed': { label: '没有取回链接', detail: '没能经 SSH 取得那台电脑的链接。在那台电脑上复制链接，再回来粘贴。' },
+    'ssh-host-unknown': { label: '主机已不在配置里', detail: '这个 SSH 主机已不在 ~/.ssh/config 里。' },
+  },
+  {
+    'invalid-link': {
+      label: 'No link on the clipboard',
+      detail: 'On that computer, open Settings › Devices in Latch and select Copy link, then come back and paste.',
+    },
+    'invalid-file': {
+      label: 'Not a connection file',
+      detail: `Choose the file that ${LATCH_COMMAND} device invite --code-file wrote on that computer.`,
+    },
+    'file-unreadable': {
+      label: 'Couldn’t read the file',
+      detail: 'Check that the file is still there and this Mac can read it, then choose it again.',
+    },
+    busy: { label: 'Another dialog is open', detail: 'Close it and try again.' },
+    'add-busy': { label: 'Adding another', detail: 'Wait for it to finish, or cancel it, then try again.' },
+    'computers-read-only': {
+      label: 'List is read-only',
+      detail: 'The device credentials for other computers could not be opened. Check them and reopen Latch.',
+    },
+    'too-many-computers': { label: 'Limit reached', detail: 'Remove a computer before adding another.' },
+    'computer-self': { label: 'This is this Mac', detail: 'This link came from this Mac. Copy a link on the other computer.' },
+    'computer-added': { label: 'Already added', detail: 'This computer is already in the list.' },
+    'computer-refused': { label: 'Not added', detail: 'This computer is already in the list, or the link came from this Mac.' },
+    offline: {
+      label: 'Unreachable',
+      detail: 'Couldn’t reach that computer’s HTTPS address. Check that it is on, Latch is running, and this Mac can reach the address.',
+    },
+    'cert-error': {
+      label: 'Untrusted certificate',
+      detail: 'This Mac does not trust that computer’s HTTPS certificate, or it does not match the address. Give it a trusted certificate.',
+    },
+    outdated: { label: 'Latch is outdated', detail: 'Update Latch on that computer first.' },
+    'wrong-host': { label: 'Invalid identity', detail: 'The service at this address gave no valid Latch identity. Adding stopped.' },
+    'fingerprint-mismatch': {
+      label: 'Key mismatch',
+      detail: 'This device’s key does not match what that computer read. Adding stopped. Copy a new link and try again.',
+    },
+    'invitation-invalid': { label: 'Link expired', detail: 'The link has expired or was already used. Copy a new link on that computer.' },
+    'invitation-required': { label: 'New link needed', detail: 'Copy a new link on that computer.' },
+    'enrollment-expired': { label: 'Timed out', detail: 'No one confirmed on that computer in time. Copy a new link and try again.' },
+    'enrollment-cancelled': { label: 'Cancelled there', detail: 'Adding was cancelled on that computer.' },
+    'add-expired': { label: 'Timed out', detail: 'No one confirmed on that computer in time. Copy a new link and try again.' },
+    'add-denied': { label: 'Declined', detail: 'That computer declined this device.' },
+    'presence-unavailable': {
+      label: 'Can’t confirm devices',
+      detail:
+        'That computer has no confirmation component (only macOS has one today), so new devices can’t be confirmed there. Computers like it can’t be added yet.',
+    },
+    'presence-busy': {
+      label: 'Confirming another',
+      detail: 'Another confirmation on that computer is not finished. Finish or cancel it there, then try again.',
+    },
+    'presence-blocked': {
+      label: 'Can’t confirm now',
+      detail: 'A session with an external Harness is running or needs you on that computer. Try again once it ends.',
+    },
+    'presence-cooldown': {
+      label: 'Try again later',
+      detail: 'Confirmations were cancelled several times on that computer. Try again in a few minutes.',
+    },
+    'rate-limited': { label: 'Too many requests', detail: 'Try again shortly.' },
+    'add-failed': { label: 'Not added', detail: 'Copy a new link on that computer and try again.' },
+    'ssh-login': {
+      label: 'Sign-in needed',
+      detail:
+        'This Mac can’t sign in to that computer without a prompt. Load the key into ssh-agent, or sign in once with ssh in Terminal.',
+    },
+    'ssh-host-key-unknown': {
+      label: 'Unknown host key',
+      detail:
+        'This Mac hasn’t recorded that computer’s host key yet. Connect to it once with ssh in Terminal, check the key and accept it.',
+    },
+    'ssh-host-key-changed': {
+      label: 'SSH host key changed',
+      detail:
+        'That computer’s host key differs from the one this Mac recorded: it may have been reinstalled, or something may be impersonating it. Find out why in Terminal first; don’t just delete the old entry.',
+    },
+    'ssh-unreachable': {
+      label: 'Unreachable',
+      detail: 'Couldn’t reach that computer over SSH. Check that it’s on, on the same network, and the address in your SSH config.',
+    },
+    'ssh-timeout': { label: 'No response', detail: 'That computer didn’t answer within 30 seconds.' },
+    'ssh-latch-missing': {
+      label: 'No latch command',
+      detail:
+        'The shell ssh runs on that computer can’t find latch on its PATH. Link the command line in its Latch, and make sure a non-interactive shell finds it too (for example in ~/.zshenv).',
+    },
+    'ssh-host-unavailable': { label: 'Latch isn’t running', detail: 'Latch isn’t running on that computer. Open Latch there first.' },
+    'ssh-no-https': {
+      label: 'No HTTPS address',
+      detail: 'Latch on that computer has no HTTPS entry yet, so other computers can’t connect. Set up HTTPS there first.',
+    },
+    'ssh-invite-failed': {
+      label: 'Couldn’t make a link',
+      detail: `Latch on that computer refused to make a link. Run ${LATCH_COMMAND} device invite --code-file <file> there to see why.`,
+    },
+    'ssh-failed': {
+      label: 'No link returned',
+      detail: 'Couldn’t get a link from that computer over SSH. Copy a link on that computer, then come back and paste.',
+    },
+    'ssh-host-unknown': { label: 'No longer in config', detail: 'This SSH host is no longer in ~/.ssh/config.' },
+  },
+)
+
+const ADD_FAILURE_FALLBACK = defineCopy({ label: '没有添加' }, { label: 'Not added' })
+
+/**
+ * An add's failure for the row that started it (设置 › 电脑): the catalog's label and what to do for a known code;
+ * otherwise 「没有添加」 with `describeFailure`'s sentence for the code.
+ */
+export function describeAddFailure(code: string): { label: string; detail: string } {
+  if (Object.hasOwn(ADD_FAILURES, code)) {
+    const { label, detail } = ADD_FAILURES[code]!
+    return { label, detail }
+  }
+  return { label: ADD_FAILURE_FALLBACK.label, detail: describeFailure(0, code) }
+}
+
+/** The codes `describeAddFailure` has its own words for. */
+export const ADD_FAILURE_CODES: readonly string[] = Object.keys(ADD_FAILURES)

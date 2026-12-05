@@ -11,6 +11,7 @@ import {
   type HarnessInfo,
   type HostCatalog,
   type ModelWire,
+  type SessionConfigOption,
   type TaskSummary,
 } from '@latch-code/protocol'
 import { readPending, submissionRequest, writePending, type PendingSubmission } from '../src/core/api.ts'
@@ -33,11 +34,16 @@ import {
   isPinnedChoice,
   pickedOwnDefault,
   pinnedChoice,
+  pinDefaults,
+  defaultHarnessChoice,
+  LAST_USED,
   projectDefault,
   loginHarness,
   servicePick,
   startConfig,
   startChoices,
+  cliStartMode,
+  withCliStartMode,
   withOwnDefault,
   withServicePick,
   type ComposerChoice,
@@ -383,6 +389,52 @@ describe('composer choice', () => {
     expect(isPinnedChoice(pinned, testHarness('standard', { kind: 'builtin' }), undefined)).toBe(false)
   })
 
+  it('writes the same pin from the model menu and from 设置 › Harness, the model only on Latch 内置', () => {
+    const model = { providerId: 'deepseek', model: 'deepseek-chat' }
+    expect(pinDefaults({ harness: testHarness('codex'), model })).toEqual({ harnessId: 'codex', pinned: true })
+    expect(pinDefaults({ harness: testHarness('standard', { kind: 'builtin' }), model })).toEqual({
+      harnessId: 'standard',
+      model,
+      pinned: true,
+    })
+    // Taking the pin back leaves the Host's fallback Harness as it is.
+    expect(pinDefaults(null)).toEqual({ pinned: false })
+  })
+
+  it('reads 新会话默认 as the pin, names a pinned Harness that cannot start and what starts instead', () => {
+    const local = { legacy: false, local: true }
+    const remote = { legacy: false, local: false }
+    const offered = testHarness('qwen', { kind: 'agent', label: 'Qwen Code', presetId: 'qwen' })
+    offered.offer = { presetId: 'qwen' }
+    const harnesses = [...catalog().harnesses, offered]
+    const base = { mode: 'agent' as const, workspaceId: 'default', model: { providerId: 'deepseek', model: 'deepseek-chat' } }
+    // Nothing pinned: 上次所用, and only saved Harnesses that can start are offered.
+    const plain = defaultHarnessChoice(catalog({ harnesses }), { harnessId: 'standard' }, local)
+    expect(plain).toMatchObject({ value: LAST_USED, now: 'Latch 内置', fallback: 'Latch 内置' })
+    expect(plain.options.map(entry => entry.harness.id)).toEqual(['codex', 'standard'])
+    expect(plain).not.toHaveProperty('unavailable')
+    // Pinned and ready: what new sessions start on here, and what schedules fall back to.
+    const pinned = catalog({ harnesses, defaults: { ...base, harnessId: 'codex', pinned: true } })
+    expect(defaultHarnessChoice(pinned, { harnessId: 'standard' }, local)).toMatchObject({
+      value: 'codex',
+      now: 'Codex',
+      fallback: 'Codex',
+    })
+    // On another device the pin does not apply: its own last choice starts.
+    expect(defaultHarnessChoice(pinned, { harnessId: 'standard' }, remote)).toMatchObject({ value: 'codex', now: 'Latch 内置' })
+    // Pinned but unable to start: the Host keeps the pin, falls back to Latch 内置, and this device's memory starts.
+    const held = catalog({ harnesses, defaults: { ...base, harnessId: 'standard', pinnedUnavailable: 'pi' } })
+    expect(defaultHarnessChoice(held, { harnessId: 'codex' }, local)).toMatchObject({
+      value: 'pi',
+      unavailable: { id: 'pi', label: 'pi' },
+      now: 'Codex',
+      fallback: 'Latch 内置',
+    })
+    // A pin the catalog no longer lists is named by its ID.
+    const gone = catalog({ harnesses, defaults: { ...base, harnessId: 'standard', pinnedUnavailable: 'removed' } })
+    expect(defaultHarnessChoice(gone, null, local).unavailable).toEqual({ id: 'removed', label: 'removed' })
+  })
+
   it('says a named engine is gone', () => {
     const local = { legacy: false, local: true }
     expect(startBlock(snapshot({ catalog: catalog() }), { mode: 'agent', harnessId: 'deleted-agent' })).toMatchObject({
@@ -498,6 +550,7 @@ describe('composer choice', () => {
       'cursor',
       'antigravity',
       'grok',
+      'copilot',
     ])
   })
 
@@ -853,6 +906,7 @@ describe('harness entries', () => {
       'cursor',
       'antigravity',
       'grok',
+      'copilot',
     ])
     expect(presetsToAdd(undefined)).toHaveLength(AGENT_PRESETS.length)
   })
@@ -954,5 +1008,66 @@ describe('a model service for a Harness with its own models', () => {
     const away = resolveChoice(services, { harnessId: 'standard', otherPicks: { codex: picked! } })
     expect(away.config).toBeUndefined()
     expect(away.model).toEqual({ providerId: 'deepseek', model: 'deepseek-chat' })
+  })
+
+  it("names the Harness's own configured mode only while the draft picked none of its own", () => {
+    const mode: SessionConfigOption = {
+      id: 'mode',
+      name: '权限',
+      category: 'mode',
+      currentValue: 'read-only',
+      options: [
+        { value: 'read-only', name: 'Read Only' },
+        { value: 'workspace-write', name: 'Workspace Write' },
+      ],
+    }
+    const configured = testHarness('codex', {
+      catalogue: {
+        options: [mode],
+        perModel: [],
+        reportedAt: '2026-12-05T00:00:00.000Z',
+        source: 'check',
+        cliStartMode: 'workspace-write',
+      },
+    })
+    const quiet = testHarness('codex', {
+      catalogue: { options: [mode], perModel: [], reportedAt: '2026-12-05T00:00:00.000Z', source: 'check' },
+    })
+    expect(cliStartMode(configured, undefined)).toBe('workspace-write')
+    expect(withCliStartMode('workspace-write', [mode])![0]!.currentValue).toBe('workspace-write')
+    // A pick of its own, by the Harness's option or before any list arrived, outranks the settings.
+    expect(cliStartMode(configured, { mode: 'read-only' })).toBeUndefined()
+    expect(cliStartMode(configured, { [LADDER_MODE]: 'read-only' })).toBeUndefined()
+    // Nothing read, and a mode the Harness no longer offers.
+    expect(cliStartMode(quiet, undefined)).toBeUndefined()
+    expect(cliStartMode(undefined, undefined)).toBeUndefined()
+    expect(
+      cliStartMode(
+        testHarness('codex', {
+          catalogue: { options: [mode], perModel: [], reportedAt: '2026-12-05T00:00:00.000Z', source: 'check', cliStartMode: 'gone' },
+        }),
+        undefined,
+      ),
+    ).toBeUndefined()
+    expect(withCliStartMode(undefined, [mode])![0]!.currentValue).toBe('read-only')
+  })
+
+  it('sends the configured start mode with a new session only, and keeps it across a reload', () => {
+    const started: PendingSubmission = { prompt: 'x', requestId: 'r', harnessId: 'codex', startMode: 'workspace-write' }
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    })
+    writePending('pending-start-mode', started)
+    const request = submissionRequest(readPending('pending-start-mode')!)
+    expect(request.path).toBe('tasks')
+    expect(request.body.startMode).toBe('workspace-write')
+    expect(request.body).not.toHaveProperty('config')
+    // A 待办's start and a message to a running session take no mode off this Mac.
+    expect(submissionRequest({ ...started, itemId: 'item', itemRevision: 1 }).body).not.toHaveProperty('startMode')
+    expect(submissionRequest({ ...started, sessionId: 'task-1' }).body).not.toHaveProperty('startMode')
+    vi.unstubAllGlobals()
   })
 })

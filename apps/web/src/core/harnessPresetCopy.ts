@@ -49,6 +49,11 @@ const ENGLISH: Readonly<
     license: 'Grok Build release terms. Open-source code is Apache-2.0.',
     installNote: 'Version 1.0.77 or later',
   },
+  copilot: {
+    description: 'Uses the models and login of the GitHub Copilot CLI on this computer.',
+    license: 'Proprietary (GitHub Copilot CLI License)',
+    installNote: 'Node.js 22 or later; version 1.0.120 or later',
+  },
 }
 
 /** These are Latch’s preset descriptions. A Host may return the adapter as its effective route. */
@@ -68,4 +73,15 @@ export function harnessPresetCopy(preset: AgentPreset) {
     adapterDescription: text(preset.fallback?.description, official?.fallback?.description, words?.adapterDescription),
     direct: text(preset.fallback?.direct, official?.fallback?.direct, words?.direct),
   }
+}
+
+/** Open-source licences by their SPDX identifier, as a preset records the licence of its own command. */
+const OPEN_SOURCE = new Set(['MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'MPL-2.0'])
+
+/**
+ * 开源 or 专有, for the mark beside a preset: open source only when the recorded licence is exactly one such identifier.
+ * Anything else, such as release terms over open-source code, is the vendor's own terms.
+ */
+export function licenseKind(license: string): 'open' | 'proprietary' {
+  return OPEN_SOURCE.has(license.trim()) ? 'open' : 'proprietary'
 }

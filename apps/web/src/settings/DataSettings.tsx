@@ -25,7 +25,9 @@ import { api, errorMessage, MessageError, newRequestId } from '../core/api.ts'
 import { folderNotice, useFolderExport } from '../agents/AgentDeleteDialog.tsx'
 import { shellFolders } from '../core/shell.ts'
 import { absoluteTime, formatSize, relativeTime } from '../format.ts'
-import { Loading, MiddleEllipsis, NavRow, SettingsGroup, SettingsRow } from './common.tsx'
+import { Loading, MiddleEllipsis, NavRow, SettingsGroup, SettingsRow, SkeletonRows } from './common.tsx'
+import { readDenied } from './modelSettingsReads.ts'
+import { useSectionRead } from './sectionMemory.ts'
 import { SettingsPages } from './navigation.tsx'
 import { auditActionLabel, auditKindLabel } from './auditCopy.ts'
 import { currentLocale, defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
@@ -211,7 +213,7 @@ function sizeText(kind: DataInventory['kinds'][number]): string | undefined {
 }
 
 function DataMain({ onAudit }: { onAudit: () => void }) {
-  const [inventory, setInventory] = useState<DataInventory | null>(null)
+  const [inventory, setInventory] = useSectionRead('data')
   const [error, setError] = useState('')
   const [counting, setCounting] = useState(false)
   const folders = shellFolders()
@@ -222,10 +224,11 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
+      if (readDenied(cause)) setInventory(null)
     } finally {
       setCounting(false)
     }
-  }, [])
+  }, [setInventory])
   useEffect(() => {
     let live = true
     void api<DataInventory>('data')
@@ -236,13 +239,15 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
         if (!view.sizedAt) void count()
       })
       .catch((cause: unknown) => {
-        if (live) setError(errorMessage(cause))
+        if (!live) return
+        setError(errorMessage(cause))
+        if (readDenied(cause)) setInventory(null)
       })
     return () => {
       live = false
     }
-  }, [count])
-  if (!inventory) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading />
+  }, [count, setInventory])
+  if (!inventory && error) return <InlineNotice tone="error">{error}</InlineNotice>
   return (
     <div className="data-settings">
       <SettingsGroup
@@ -252,7 +257,7 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
             <span className="data-sized">
               <Spinner size={12} /> {COPY.calculating}
             </span>
-          ) : inventory.sizedAt ? (
+          ) : inventory?.sizedAt ? (
             <span className="data-sized">
               <span title={absoluteTime(Date.parse(inventory.sizedAt))}>{COPY.tallyAt(relativeTime(inventory.sizedAt))}</span>
               <Button size="xs" variant="ghost" onClick={() => void count()}>
@@ -261,41 +266,51 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
             </span>
           ) : undefined
         }>
-        <SettingsRow
-          className="data-location"
-          title={COPY.dataDirectory}
-          description={<MiddleEllipsis text={inventory.dataDir} />}
-          trailing={
-            folders?.revealData ? (
-              <Button size="sm" variant="outline" onClick={() => void folders.revealData?.()}>
-                {COPY.reveal}
-              </Button>
-            ) : undefined
-          }
-        />
-        {inventory.kinds.map(kind => (
-          <SettingsRow
-            key={kind.id}
-            className="data-kind"
-            title={<Hint label={KIND_COPY[kind.id] ?? kind.label}>{kind.entries.join(currentLocale() === 'zh-CN' ? '、' : ', ')}</Hint>}
-            description={kind.retention}
-            trailing={sizeText(kind) !== undefined ? <span className="data-size">{sizeText(kind)}</span> : undefined}
-          />
-        ))}
+        {inventory ? (
+          <>
+            <SettingsRow
+              className="data-location"
+              title={COPY.dataDirectory}
+              description={<MiddleEllipsis text={inventory.dataDir} />}
+              trailing={
+                folders?.revealData ? (
+                  <Button size="sm" variant="outline" onClick={() => void folders.revealData?.()}>
+                    {COPY.reveal}
+                  </Button>
+                ) : undefined
+              }
+            />
+            {inventory.kinds.map(kind => (
+              <SettingsRow
+                key={kind.id}
+                className="data-kind"
+                title={<Hint label={KIND_COPY[kind.id] ?? kind.label}>{kind.entries.join(currentLocale() === 'zh-CN' ? '、' : ', ')}</Hint>}
+                description={kind.retention}
+                trailing={sizeText(kind) !== undefined ? <span className="data-size">{sizeText(kind)}</span> : undefined}
+              />
+            ))}
+          </>
+        ) : (
+          <SkeletonRows count={5} />
+        )}
       </SettingsGroup>
-      <SettingsGroup title={COPY.outsideDataDirectory}>
-        {inventory.elsewhere.map(place => (
-          <SettingsRow
-            key={place.label}
-            title={place.label}
-            description={place.retention}
-            trailing={<MiddleEllipsis className="data-where" text={place.where} />}
-          />
-        ))}
-      </SettingsGroup>
-      <div className="settings-note">
-        <Hint label={COPY.external}>{COPY.externalData}</Hint>
-      </div>
+      {inventory && (
+        <>
+          <SettingsGroup title={COPY.outsideDataDirectory}>
+            {inventory.elsewhere.map(place => (
+              <SettingsRow
+                key={place.label}
+                title={place.label}
+                description={place.retention}
+                trailing={<MiddleEllipsis className="data-where" text={place.where} />}
+              />
+            ))}
+          </SettingsGroup>
+          <div className="settings-note">
+            <Hint label={COPY.external}>{COPY.externalData}</Hint>
+          </div>
+        </>
+      )}
       <LeftoverFolders />
       <SettingsGroup title={COPY.recordsAndExport}>
         <NavRow title={COPY.audit} description={COPY.auditHint} onClick={onAudit} />

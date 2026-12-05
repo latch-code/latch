@@ -536,11 +536,11 @@ export interface HarnessProfile {
     readonly minimum: string
     /** Every launch needs fresh proof from the native command because an unsupported CLI can use other credentials. */
     readonly requireKnown?: true
-    /** The command a person runs to upgrade; Latch never runs it. */
+    /** The command that upgrades it; Latch runs it only when a person presses 「更新」, in a visible Latch terminal. */
     readonly upgrade: string
     /**
-     * Where this very program is published, for telling a person a newer one exists (`update-command.ts`); Latch never
-     * runs the update. Absent: no update hint.
+     * Where this very program is published, for telling a person a newer one exists (`update-command.ts`); the update
+     * runs only when a person presses 「更新」. Absent: no update hint.
      */
     readonly source?: ReleaseSource
   }
@@ -619,6 +619,12 @@ export interface HarnessProfile {
    */
   readonly reactiveSubagentWakeup?: true
   readonly extensions?: HarnessExtensions
+  /**
+   * Its own session options Latch never reads, offers or sets, on every session and in every read of its lists: one that
+   * turns its approvals off outside any mode Latch can read back (Copilot's `allow_all`). Exact option IDs. A routed
+   * session's `gateway.hiddenConfig` is applied as well.
+   */
+  readonly hiddenConfig?: readonly string[]
   /**
    * Its own commands that change its permission mode without reporting the change over ACP (Grok's
    * `/always-approve`): left out of the commands a session lists, and a prompt that starts with one is refused, so the

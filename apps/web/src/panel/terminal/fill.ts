@@ -24,6 +24,7 @@ const COPY = defineCopy(
 /**
  * 「在终端里打开」: a command typed in at the shell's prompt for the person, who presses Enter. Text a model wrote reaches
  * their own login shell, so it goes in only as one plain line, only as a bracketed paste, and never with a line break.
+ * The one exception is `runData`, which only 检查更新's 「更新」 uses for the update command the Host derived itself.
  */
 
 /** Longer than any command a person reads before pressing Enter. */
@@ -59,6 +60,16 @@ export function fillRefusal(text: string, streaming = false): string | undefined
 export function pasteData(text: string): string | undefined {
   if (fillRefusal(text) !== undefined) return undefined
   return `${PASTE_START}${fillCommand(text)}${PASTE_END}`
+}
+
+/**
+ * The bytes that type the line in and press Enter: `pasteData` plus one carriage return after the closing bracket.
+ * Only for a Harness's update command, which the Host derives from the preset and install layout and a person asked to
+ * run by pressing 「更新」; never for text a model wrote. Undefined for anything `fillRefusal` turns down.
+ */
+export function runData(text: string): string | undefined {
+  const data = pasteData(text)
+  return data === undefined ? undefined : `${data}\r`
 }
 
 /**

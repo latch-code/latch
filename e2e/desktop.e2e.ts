@@ -23,7 +23,16 @@ import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { closeSettings, layersInWindow, openSection, openSettings, reachable, settleShell, tooltipText } from './helpers/layout.ts'
+import {
+  closeSettings,
+  layersInWindow,
+  openAppearanceFold,
+  openSection,
+  openSettings,
+  reachable,
+  settleShell,
+  tooltipText,
+} from './helpers/layout.ts'
 
 const MARK_TOOL = 'mark_release'
 const R2_PROMPT = '标记发布版本'
@@ -319,6 +328,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -383,6 +393,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -407,6 +418,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await click('settings')
         await settings.waitFor()
         await settings.getByText('外观', { exact: true }).first().click()
+        await openAppearanceFold(settings)
         await settings.getByRole('radiogroup', { name: '背景样式' }).waitFor()
       }
       await appearance()
@@ -508,6 +520,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
 
       // The effects can be enabled from settings.
       await palettes.getByRole('radio', { name: '黑白', exact: true }).click()
+      await openAppearanceFold(settings)
       const effects = settings.getByRole('radiogroup', { name: '背景效果' })
       expect(await effects.getByRole('radio', { name: '关', exact: true }).getAttribute('aria-checked')).toBe('true')
       await shot(page, 'settings-appearance')
@@ -574,6 +587,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${userData}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
           // A failed network-isolation check still reaches only the local counter.
@@ -602,6 +616,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
             folders: Object.keys(shell.folders as object),
             files: Object.keys(shell.files as object),
             notifications: Object.keys(shell.notifications as object),
+            onboarding: Object.keys(shell.onboarding as object),
             browser: Object.keys(shell.browser as object),
             openInBrowser: typeof shell.openInBrowser,
             copyComputerLink: typeof shell.copyComputerLink,
@@ -646,7 +661,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         dictation: ['available', 'start', 'stop', 'cancel', 'subscribe'],
         editors: ['protocolVersion', 'list', 'choose'],
         harnessAccounts: ['chooseConfigDirectory'],
-        notifications: ['get', 'set', 'subscribeState', 'subscribe'],
+        notifications: ['get', 'set', 'test', 'openSettings', 'subscribeState', 'subscribe'],
+        onboarding: ['get', 'finish'],
         updates: ['get', 'check', 'download', 'install', 'cancelWaiting', 'setAutoDownload', 'onChange', 'onShow'],
         computers: [
           'list',
@@ -665,6 +681,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           'openWorkPost',
           'add',
           'cancelAdd',
+          'sshHosts',
+          'addOverSsh',
           'trustCertificate',
           'remove',
         ],
@@ -1783,6 +1801,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -1959,6 +1978,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -2134,6 +2154,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -2203,6 +2224,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
           // Exercise the permission handler without waiting for macOS microphone discovery.

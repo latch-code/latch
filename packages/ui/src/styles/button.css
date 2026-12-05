@@ -319,6 +319,20 @@
 }
 
 /* Reduced motion: a press does not scale; the fills still change. */
+:where(:root[data-motion='reduce']) .ui-button {
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
+}
+:where(:root[data-motion='reduce'])
+  .ui-button:active:not([aria-disabled='true'], [aria-busy='true'], [data-menu], [aria-haspopup], [aria-expanded]) {
+  transform: none;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-button {
     transition:

@@ -1,7 +1,7 @@
 import { SHELL_COPY } from './copy.ts'
 import { removeAgentAnswers } from '../core/sessionDrafts.ts'
 import { SIDE_QUESTION_COPY, useCodeSideQuestionEditor, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
 import {
@@ -12,6 +12,7 @@ import {
   type QueuedPromptContent,
   type SessionConfigOption,
   type TaskSummary,
+  type WorkspaceInfo,
 } from '@latch-code/protocol'
 import {
   Button,
@@ -39,10 +40,13 @@ import {
   moveTargets,
   sessionAccounts,
   startConfig,
+  cliStartMode,
+  withCliStartMode,
   withLadderMode,
   worktreeProject,
 } from '../composerChoice.ts'
 import { harnessCommandSource } from '../composer/SlashCommands.tsx'
+import { sentPrompts } from '../composer/promptHistory.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, CODE_ROOT_COPY, computerName } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
@@ -83,7 +87,7 @@ import { QueueEditForm } from '../composer/QueueEditForm.tsx'
 import { QueueDrawer } from '../composer/QueueDrawer.tsx'
 import { WorkspaceRecovery } from '../composer/WorkspaceRecovery.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
-import { ModeSwitch, ProjectPicker } from '../components/Pickers.tsx'
+import { ModeSwitch, ProjectPicker, projectWhere } from '../components/Pickers.tsx'
 import { HarnessInstallCard, SetupCard } from '../newSession/NewSession.tsx'
 import { StartComputer } from '../newSession/StartComputer.tsx'
 import { hostView } from '../core/permissions.ts'
@@ -107,7 +111,6 @@ import { defineCopy } from '../core/i18n.ts'
 const COMPOSER_COPY = defineCopy(
   {
     service: (harness: string) => `${harness} 用的模型服务`,
-    project: (name: string) => `项目 ${name}`,
     rebuild: '第一条消息会把重建的对话文字一起发给',
     fork: (title: string) => `从「${title}」分叉`,
     moved: (title: string) => `接着「${title}」聊`,
@@ -117,6 +120,7 @@ const COMPOSER_COPY = defineCopy(
     ask: '想做什么？',
     skipProject: '不选项目直接开始',
     pickProject: '选一个项目',
+    addProject: '添加项目…',
     place: '在哪里开始',
     purpose: '模式',
     regular: '常规',
@@ -135,7 +139,6 @@ const COMPOSER_COPY = defineCopy(
   },
   {
     service: (harness: string) => `Model service used by ${harness}`,
-    project: (name: string) => `Project ${name}`,
     rebuild: 'The first message sends the reconstructed conversation to',
     fork: (title: string) => `Fork from “${title}”`,
     moved: (title: string) => `Continue “${title}”`,
@@ -145,6 +148,7 @@ const COMPOSER_COPY = defineCopy(
     ask: 'What should we build?',
     skipProject: 'Start without a project',
     pickProject: 'Choose a project',
+    addProject: 'Add project…',
     place: 'Where it starts',
     purpose: 'Mode',
     regular: 'Standard',
@@ -170,14 +174,25 @@ export function SendingBubble({ shell }: { shell: ShellState }) {
   return <SendingMessage key={sendingView.submission.requestId} view={sendingView} />
 }
 
-/** A project's name on the headline is cut past this many characters; its hover shows it whole. */
-const LONG_PROJECT = 28
+/** Saved projects by their newest session, newest first: the project list's 最近使用, read from the sessions themselves. */
+export function recentProjects(tasks: readonly TaskSummary[], workspaces: readonly WorkspaceInfo[]): string[] {
+  const newest = new Map<string, number>()
+  for (const task of tasks) {
+    const id = projectOf(task, workspaces)?.id
+    const at = Date.parse(task.updatedAt)
+    if (id === undefined || id === 'default' || !Number.isFinite(at)) continue
+    if (at > (newest.get(id) ?? -Infinity)) newest.set(id, at)
+  }
+  return [...newest].sort((a, b) => b[1] - a[1]).map(([id]) => id)
+}
 
 /**
  * The start page's headline over its input: 「想在 〈项目〉 里做什么？」, the project's name with a dotted underline that
- * opens the project list, and under it one small action, 「不选项目直接开始」. With no project chosen it asks
- * 「想做什么？」 and the small line 「选一个项目」 opens the list. What the list offers (不选项目, adding one, the reason a
- * folder was refused) is the project picker's own.
+ * opens the project list (its hover: the whole name and where it is), and under it one small action, 「不选项目直接开始」.
+ * With no project chosen it asks 「想做什么？」 and the small line 「选一个项目」 opens the list. What the list offers (不选项目,
+ * adding one, the reason a folder was refused) is the project picker's own. With no saved project yet, where this
+ * device adds projects, the small line is 「添加项目…」 and opens the system's folder panel at once; a refusal stands
+ * beside it.
  */
 function HomeHeadline({ shell }: { shell: ShellState }) {
   const { catalog, choice, newChoicesLocked, access, owner, openSettings, createProject, projectAsk, chooseProject } = shell
@@ -192,6 +207,7 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
     )
   const project = catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
   const name = project ? escapeHiddenCharacters(project.name || basename(project.path)) : undefined
+  const firstProject = createProject && !catalog.workspaces.some(item => item.id !== 'default')
   const picker = (face: string | undefined) => (
     <ProjectPicker
       inline
@@ -206,8 +222,8 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
       openRequest={projectAsk.request}
       notice={projectAsk.notice}
       onClosed={projectAsk.clearNotice}
+      recent={recentProjects(shell.snapshot.tasks, catalog.workspaces)}
       {...(face !== undefined ? { face } : {})}
-      {...(name && name.length > LONG_PROJECT ? { hint: name } : {})}
     />
   )
   return (
@@ -228,10 +244,23 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
           <button type="button" className="home-headline-skip" disabled={newChoicesLocked} onClick={() => chooseProject('default')}>
             {COMPOSER_COPY.skipProject}
           </button>
+        ) : firstProject ? (
+          <button
+            type="button"
+            className="home-headline-skip"
+            data-add-project=""
+            disabled={newChoicesLocked}
+            onClick={() => {
+              projectAsk.clearNotice()
+              createProject()
+            }}>
+            {COMPOSER_COPY.addProject}
+          </button>
         ) : (
           <span className="home-headline-pick">{picker(COMPOSER_COPY.pickProject)}</span>
         )}
       </p>
+      {!name && firstProject && projectAsk.notice && <InlineNotice tone="error">{projectAsk.notice}</InlineNotice>}
     </div>
   )
 }
@@ -528,14 +557,20 @@ export function SessionComposer({
   const startingChoice = selectedId === null ? undefined : shell.startingChoice
   const displayedChoice = startingChoice?.choice ?? choice
   const draftHarness = startingChoice ? findHarness(startingChoice.catalog, displayedChoice.harnessId) : chosenHarness
+  // The mode the Harness's own CLI is configured for, where this start would take it: shown as the one it starts in.
+  const draftCliMode = cliStartMode(draftHarness, displayedChoice.config)
   const draftMode =
     selectedId === null || startingChoice
       ? draftPermission(
           draftHarness,
           displayedChoice.mode,
-          withLadderMode(draftHarness, draftConfig(draftHarness, displayedChoice.config)?.config, displayedChoice.config),
+          withCliStartMode(
+            draftCliMode,
+            withLadderMode(draftHarness, draftConfig(draftHarness, displayedChoice.config)?.config, displayedChoice.config),
+          ),
           draftRead(draftHarness, access, draftReading),
           access.scopes,
+          draftCliMode,
         )
       : undefined
   const permission =
@@ -633,10 +668,7 @@ export function SessionComposer({
         />
       ) : project && choice.mode !== 'chat' ? (
         <>
-          <FolderSegment
-            name={project.name || basename(project.path)}
-            tip={COMPOSER_COPY.project(project.name || basename(project.path))}
-          />
+          <FolderSegment name={project.name || basename(project.path)} tip={projectWhere(project)} />
           {project.branch && <ProjectBranch projectId={project.id} branch={project.branch} switchable={branchSwitchable} />}
         </>
       ) : undefined
@@ -988,6 +1020,8 @@ export function SessionComposer({
       ? COMPOSER_COPY.commands
       : words
   const [referencing, setReferencing] = useState<string>()
+  const sentMessages = current?.messages
+  const prompts = useMemo(() => (sentMessages ? sentPrompts(sentMessages) : undefined), [sentMessages])
   const referenceTarget =
     current?.canReferenceConversation && current.summary.id === selectedId && !answer && gate.kind === 'open' && canSend
       ? current.summary
@@ -1076,7 +1110,8 @@ export function SessionComposer({
         }
         showSlashButton={speaker === undefined}
         textareaRef={composerRef}
-        lastPrompt={current?.messages.findLast(message => message.role === 'user')?.text}
+        prompts={prompts}
+        onPage={home ? undefined : base.reading.page}
         attachments={
           !(home && base.creator) && catalog?.features?.attachments === true && gate.kind === 'open' && !answer
             ? attachmentDraft

@@ -110,6 +110,10 @@
 .settings-nav-heading:first-child {
   padding-top: var(--sp-2);
 }
+/* A group of one section: the space before it, without a heading. */
+.settings-nav-gap {
+  height: var(--sp-16);
+}
 @media (max-width: 767px) {
   .settings-nav > .settings-nav-heading {
     padding: var(--sp-12) var(--sp-16) var(--sp-6);
@@ -117,6 +121,10 @@
   }
   .settings-nav-heading:first-child {
     padding-top: var(--sp-8);
+  }
+  .settings-nav > .settings-nav-gap {
+    height: var(--sp-12);
+    background: var(--sidebar);
   }
 }
 /* A device without 管理此 Host: one quiet line under the sections says what is hidden and where to grant it. */
@@ -183,6 +191,25 @@
 .settings-nav > button[aria-selected='true'] > .ui-icon {
   color: var(--ink);
 }
+/* A search hit on a group: the section's name, and under it where the words were found (组名 · 分区). */
+.settings-nav > button[data-group] {
+  height: auto;
+  min-height: 32px;
+  padding-block: var(--sp-6);
+}
+.settings-nav-hit {
+  display: grid;
+  min-width: 0;
+}
+.settings-nav-where {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 
 .settings-panel {
   display: flex;
@@ -236,6 +263,9 @@
     opacity: 0;
     transform: translateY(4px);
   }
+}
+:where(:root[data-motion='reduce']) .settings-enter {
+  animation-name: fade-in;
 }
 @media (prefers-reduced-motion: reduce) {
   .settings-enter {
@@ -398,6 +428,10 @@
   .settings-nav > button > .chevron {
     margin-left: auto;
   }
+  .settings-nav > button[data-group] {
+    min-height: 52px;
+    padding-block: var(--sp-8);
+  }
   .settings-nav > button[aria-selected='true'] {
     background: transparent;
     font-weight: 400;
@@ -418,6 +452,40 @@
   }
 }
 /* Reduced motion: levels cross-fade (120ms) instead of sliding. */
+@media (max-width: 767.98px) {
+  :where(:root[data-motion='reduce']) .settings-nav-pane,
+  :where(:root[data-motion='reduce']) .settings-panel,
+  :where(:root[data-motion='reduce']) .settings-level {
+    transition:
+      opacity var(--m-micro) var(--e-micro),
+      visibility 0s linear var(--m-micro);
+  }
+  :where(:root[data-motion='reduce']) .settings-panel,
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='section'] > .settings-nav-pane,
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='page'] > .settings-nav-pane,
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='page'] > .settings-panel,
+  :where(:root[data-motion='reduce']) .settings-level[data-state='under'],
+  :where(:root[data-motion='reduce']) .settings-level[data-state='leaving'] {
+    transform: none;
+    opacity: 0;
+  }
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='section'] > .settings-panel,
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='root'] > .settings-nav-pane,
+  :where(:root[data-motion='reduce']) .settings-level {
+    opacity: 1;
+  }
+  :where(:root[data-motion='reduce']) .settings-level[data-state='under'],
+  :where(:root[data-motion='reduce']) .settings-level[data-state='leaving'] {
+    opacity: 0;
+    transition-delay: 0s, var(--m-micro);
+  }
+  @starting-style {
+    :where(:root[data-motion='reduce']) .settings-level {
+      transform: none;
+      opacity: 0;
+    }
+  }
+}
 @media (max-width: 767.98px) and (prefers-reduced-motion: reduce) {
   .settings-nav-pane,
   .settings-panel,
@@ -480,7 +548,7 @@
   line-height: var(--lh-ui-para);
 }
 
-/* Groups: a heading with its action on the right, 8 above the rows; a caption 8 under them; 32 between groups. */
+/* Groups: a heading with its action on the right, 12 above the rows; a caption 8 under them; 32 between groups. */
 .settings-group {
   display: grid;
   gap: var(--sp-8);
@@ -495,6 +563,7 @@
   justify-content: space-between;
   gap: var(--sp-12);
   min-height: 28px;
+  margin-bottom: var(--sp-4);
   padding-inline-start: var(--sp-16);
 }
 /* Without a group title, the actions stand on the well's edge instead of taking the label's 16 inset. */
@@ -504,11 +573,18 @@
 .settings-group-head:not(:has(> h3)) > .settings-group-meta {
   flex-wrap: wrap;
 }
-/* A group's name is a quiet label over its well, on the rows' 16 inset; the section's name above is the heading. */
+/* Words alone (「仅此设备」) are not a title: they keep to the end, where a titled group has them. */
+.settings-group-head[data-words-only] {
+  justify-content: flex-end;
+}
+/*
+ * A group's name over its well, on the rows' 16 inset: a step above the rows' own words, so the page reads as groups;
+ * the section's name above is the heading.
+ */
 .settings-group-head h3 {
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
   font-weight: 500;
 }
 .settings-group-meta {
@@ -523,6 +599,30 @@
 .settings-group-meta > .ui-search {
   width: 180px;
 }
+/* A search landed here: the card lights up once and fades back (set only when motion is allowed). */
+[data-settings-anchor] [data-flash],
+[data-settings-anchor][data-flash] {
+  position: relative;
+}
+[data-settings-anchor] [data-flash]::after,
+[data-settings-anchor][data-flash]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--press);
+  pointer-events: none;
+  animation: settings-flash 1200ms var(--e-exit) forwards;
+}
+/* A group with no well (外观's tiles) lights up within the card radius. */
+.settings-group[data-bare][data-flash] {
+  border-radius: var(--r-12);
+}
+@keyframes settings-flash {
+  to {
+    opacity: 0;
+  }
+}
 .settings-caption {
   display: flex;
   align-items: flex-start;
@@ -531,6 +631,10 @@
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
+}
+/* The fold under 外观's tiles stands apart from the last of them. */
+.settings-group[data-bare] > .settings-disclosure {
+  margin-top: var(--sp-16);
 }
 /* A group whose children lay out themselves (the look tiles) has no well, so its words stand on the panel's edge too. */
 .settings-group[data-bare] > :is(.settings-group-head, .settings-caption) {
@@ -671,6 +775,18 @@
   flex-shrink: 0;
   margin-inline-start: auto;
 }
+/* Rows still being read take a described row's box; like a loading line, they come in one beat late so a quick read never flashes them. */
+.settings-skeleton-row {
+  min-height: 60px;
+}
+.settings-skeleton-row > .settings-row-text {
+  gap: var(--sp-8);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .settings-skeleton-row {
+    animation: ui-fade-in var(--m-enter) var(--e-enter) var(--m-enter) backwards;
+  }
+}
 .settings-row-value {
   color: var(--muted);
   font-size: var(--fs-ui);
@@ -790,6 +906,9 @@
   inset-inline: var(--row-rule-inset, 0);
   height: 1px;
   background: var(--line);
+}
+:where(:root[data-motion='reduce']) .settings-fold {
+  transition-property: opacity;
 }
 @media (prefers-reduced-motion: reduce) {
   .settings-fold {
@@ -1106,7 +1225,7 @@
   inset-inline-start: var(--account-row-indent);
 }
 .settings-card > :is(.settings-row, .agent-account-group) + .agent-account-group > .settings-row::before,
-.settings-card > .agent-account-group + .settings-row::before {
+.settings-card > :is(.agent-account-group, .agent-install) + .settings-row::before {
   content: '';
   position: absolute;
   top: 0;
@@ -1750,8 +1869,12 @@
 .service-status[data-tone='err'] {
   color: var(--red);
 }
-.service-status[data-tone='warn'] {
+.service-status[data-tone='warn'],
+.agent-default-note[data-tone='warn'] {
   color: var(--amber);
+}
+.agent-default-note[data-tone='err'] {
+  color: var(--red);
 }
 /* How the Host's real requests to a service fare: a dot with its word, the latest failure behind the tooltip. */
 .service-health {
@@ -2411,6 +2534,17 @@
 
 .computers-code {
   font-family: var(--mono);
+}
+
+/* 添加电脑's ways, opened in place under the list and spaced as the groups around them. */
+.computers-add-panel > .ui-collapse-inner > .settings-group:first-child {
+  padding-top: var(--sp-8);
+}
+
+/* SSH hosts that look like code hosts wait behind a quiet 显示全部. */
+.computers-show-all .settings-row-title {
+  color: var(--ink-2);
+  font-weight: 400;
 }
 
 /* 关于: 导出诊断 with its outcome beside the button. */

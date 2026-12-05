@@ -1,6 +1,6 @@
 'use strict'
 // Latch desktop shell. Started as:
-//   electron apps/desktop/src/main.cjs --latch-host-state=<data>/host.json [--latch-user-data=<dir>]
+//   electron apps/desktop/src/main.cjs --latch-host-state=<data>/host.json [--latch-user-data=<dir>] [--latch-onboarding=done]
 // The renderer loads latch://app/link/; main answers that scheme over the Host's unix socket and
 // holds the device key and credential. No environment variable carries a URL or a credential.
 const electron = require('electron')
@@ -35,12 +35,14 @@ const {
 const { constants: fsConstants } = require('node:fs')
 const { createHash } = require('node:crypto')
 const { lstat, open: openFile, readdir, readFile, realpath, rm, stat } = require('node:fs/promises')
-const { hostname } = require('node:os')
+const { homedir, hostname } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
 const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, socketRequest } = require('./host.cjs')
 const { openCredentialStore, secureStorageProblem } = require('./credentials.cjs')
 // Through the module objects, so the multi-computer end-to-end test's bootstrap can trust its test certificate.
 const remotes = require('./remote-proxy.cjs')
+// Through the module object, so the multi-computer end-to-end test's bootstrap can give it a fake ssh and home.
+const sshComputers = require('./ssh-computers.cjs')
 const {
   createComputers,
   createSenderOf,
@@ -133,8 +135,10 @@ const {
   appPermissionHandlers,
   LOCAL_HOME,
   LOCAL_NETWORK_SETTINGS,
+  NOTIFICATION_SETTINGS,
   unexpectedArguments,
 } = require('./proxy.cjs')
+const { handleOnboardingRequests } = require('./onboarding.cjs')
 
 const APP_URL = 'latch://app/link/'
 /** A development run is Electron's own bundle, whose version is Electron's; the desktop package says this app's. */
@@ -1276,6 +1280,9 @@ const COMPUTER_CHANNELS = Object.freeze({
   startHere: 'latch:computers:start-here',
   add: 'latch:computers:add',
   cancelAdd: 'latch:computers:cancel-add',
+  /** This Mac's page: the SSH aliases of ~/.ssh/config, and adding one's computer over SSH. */
+  sshHosts: 'latch:computers:ssh-hosts',
+  addSsh: 'latch:computers:add-ssh',
   trustCertificate: 'latch:computers:trust-certificate',
   remove: 'latch:computers:remove',
   changed: 'latch:computers:changed',
@@ -1680,15 +1687,20 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
         if (picked.canceled || picked.filePaths.length !== 1) return { ok: false, error: 'canceled', message: '' }
         const path = picked.filePaths[0]
         const info = await lstat(path)
-        if (!info.isFile() || info.size > CODE_FILE_LIMIT) return { ok: false, error: 'invalid-link', message: '这个文件不是连接文件。' }
+        if (!info.isFile() || info.size > CODE_FILE_LIMIT) return { ok: false, error: 'invalid-file', message: '这个文件不是连接文件。' }
         text = await readFile(path, 'utf8')
       } catch {
-        return { ok: false, error: 'invalid-link', message: '无法读取这个文件。' }
+        return { ok: false, error: 'file-unreadable', message: '无法读取这个文件。' }
       } finally {
         dialogGate.leave()
       }
     } else text = await clipboard.readText()
-    const result = await computers.add(text)
+    const added = await computers.add(text)
+    // A file without a link says so as a file, not as the clipboard.
+    const result =
+      source === 'file' && !added.ok && added.error === 'invalid-link'
+        ? { ...added, error: 'invalid-file', message: '这个文件不是连接文件。' }
+        : added
     // A link that added its computer is spent: the clipboard forgets it if it still holds it.
     if (result.ok && source !== 'file') {
       const digest = value => createHash('sha256').update(value).digest('hex')
@@ -1698,6 +1710,21 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
     return result
   })
   ipcMain.handle(COMPUTER_CHANNELS.cancelAdd, event => (senderOf(event) === 'full' ? computers.cancelAdd() : refused))
+  // ~/.ssh/config of the person who runs Latch; a separate user-data folder (as the tests use) reads none.
+  const sshHome = () => sshComputers.settings.home ?? (argument('latch-user-data') === undefined ? homedir() : undefined)
+  ipcMain.handle(COMPUTER_CHANNELS.sshHosts, async event => {
+    if (senderOf(event) !== 'full') return refused
+    return { ok: true, hosts: await sshComputers.readSshHosts({ home: sshHome() }).catch(() => []) }
+  })
+  ipcMain.handle(COMPUTER_CHANNELS.addSsh, async (event, alias) => {
+    if (senderOf(event) !== 'full') return refused
+    if (!sshComputers.validAlias(alias)) return { ok: false, error: 'ssh-host-unknown', message: '找不到这个 SSH 主机。' }
+    if (!gestureOf(event)) return noGesture
+    // Only an alias main itself offers (hidden ones included): the page cannot point ssh at a name of its own.
+    const aliases = await sshComputers.readSshAliases({ home: sshHome() }).catch(() => [])
+    if (!aliases.some(host => host.alias === alias)) return { ok: false, error: 'ssh-host-unknown', message: '找不到这个 SSH 主机。' }
+    return computers.add(undefined, { alias, read: signal => sshComputers.fetchInvitation({ alias, signal }) })
+  })
   ipcMain.handle(COMPUTER_CHANNELS.trustCertificate, (event, hostId) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture
@@ -1990,7 +2017,21 @@ async function start() {
     onForget: hostId => notifications.forgetRemote(hostId),
   })
   notifications.configure(await readNotificationPreferences(app.getPath('userData')))
-  handleNotificationRequests({ ipcMain, trusted, controller: notifications })
+  handleNotificationRequests({
+    ipcMain,
+    trusted,
+    controller: notifications,
+    gesture: event => gestures.get(event.sender)?.take() === true,
+    ...(process.platform === 'darwin'
+      ? { openSettings: () => openExternal(NOTIFICATION_SETTINGS, mainWindow, { userGesture: true }) }
+      : {}),
+  })
+  handleOnboardingRequests({
+    ipcMain,
+    trusted,
+    directory: app.getPath('userData'),
+    preset: argument('latch-onboarding') === 'done',
+  })
   const notificationEvents = watchNotificationEvents({
     openStream: signal =>
       proxy.handle(

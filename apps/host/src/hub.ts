@@ -534,6 +534,16 @@ export class HarnessHub implements Bridge {
     })
   }
 
+  /**
+   * The mode this Harness's own CLI is configured to start a session in `cwd` in, as its driver reads that CLI's own
+   * settings (`Bridge.cliStartMode`); undefined when the driver cannot read them or they name no mode Latch would run.
+   */
+  async cliStartModeOf(harnessId: string, cwd: string): Promise<{ mode: string; wider: boolean } | undefined> {
+    const member = this.member(harnessId)
+    if (!member?.bridge.cliStartMode) return undefined
+    return member.bridge.cliStartMode(cwd)
+  }
+
   /** Draft command suggestions: a previous real session's report or the Harness's own definition-level commands. */
   async commandCatalogueOf(
     harnessId: string,

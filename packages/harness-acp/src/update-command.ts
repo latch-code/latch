@@ -1,6 +1,7 @@
 /**
  * The command that updates a found program the way it was installed, inferred from its layout: nothing is run to ask
- * (no `npm prefix`, `brew --prefix` or version manager), and Latch never runs the command it returns.
+ * (no `npm prefix`, `brew --prefix` or version manager). Latch runs the command it returns only when a person presses
+ * 「更新」 in 检查更新, typed into a visible Latch terminal; nothing of a release source's answer goes into it.
  */
 import type { ReleaseSource } from './profiles/types.ts'
 

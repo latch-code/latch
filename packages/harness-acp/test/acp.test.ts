@@ -80,7 +80,7 @@ import {
   type AgentRecord,
   type CliStoreAccess,
 } from '../src/index.ts'
-import { classifyMode, filterPermissionOptions, launchHash, selectProfile, validateAgentDefinition } from '../src/permission.ts'
+import { classifyMode, filterPermissionOptions, knownModes, launchHash, selectProfile, validateAgentDefinition } from '../src/permission.ts'
 import { FALLBACK_PROFILES, HARNESS_PROFILES, profileFor } from '../src/profiles/index.ts'
 import { fingerprintProjectConfig, PROJECT_CONFIG_LIMITS } from '../src/project-config.ts'
 import { agentProbePreview } from '../src/probe.ts'
@@ -544,6 +544,8 @@ describe('ACP driver registration and readiness', () => {
       'INITIAL_AGENT_MODE',
       'GOOSE_MODE',
       'DSH_PERMISSION_MODE',
+      'COPILOT_ALLOW_ALL',
+      'copilot_allow_all',
       'OPENCODE_CONFIG_CONTENT',
       'CODEX_HOME',
       'NODE_TLS_REJECT_UNAUTHORIZED',
@@ -728,11 +730,22 @@ describe('ACP driver registration and readiness', () => {
     // A mode where a model approves ranks between asking and never asking; the agent moving itself there is still wider.
     expect(classifyMode(qwen, 'default', 'auto')).toBe('wider')
     expect(classifyMode(qwen, 'yolo', 'auto')).toBe('stricter')
+    // A mode off the ladder ranks past the widest in both directions: from it nothing counts as tightening either.
     expect(classifyMode(qwen, 'default', 'turbo')).toBe('wider')
+    expect(classifyMode(qwen, 'turbo', 'plan')).toBe('wider')
+    expect(classifyMode(qwen, 'turbo', 'other')).toBe('wider')
     expect(classifyMode(qwen, undefined, 'plan')).toBe('wider')
     expect(classifyMode(undefined, 'build', 'build')).toBe('neutral')
     expect(classifyMode(undefined, 'build', 'plan')).toBe('wider')
     expect(classifyMode(profileFor('dsh')!.permission, 'x', 'y')).toBe('wider')
+  })
+
+  it('names every mode a profile knows, so a client can mark the rest 未归类', () => {
+    expect(knownModes(profileFor('qwen')!.permission)).toEqual(['plan', 'default', 'auto-edit', 'auto', 'yolo'])
+    // A mode the profile draws but ranks no tier for is still known: Antigravity's planning.
+    expect(knownModes(profileFor('antigravity')!.permission)).toContain('plan')
+    // Nothing is unclassified where Latch has no profile at all.
+    expect(knownModes(undefined)).toBeUndefined()
   })
 
   it('keeps only one-time options that the profile does not hide', () => {
@@ -1991,7 +2004,7 @@ describe('ACP permission mode', () => {
     const { sessionId } = await bridge.createTask({ prompt: 'echo native mode', requestId: rid() })
     const detail = await settled(bridge, sessionId)
     expect(detail.summary.status).toBe('idle')
-    expect(detail.permission).toMatchObject({ expectedMode: 'default', readback: 'mode', modeTiers: { default: { name: '默认' } } })
+    expect(detail.permission).toMatchObject({ expectedMode: 'default', readback: 'mode', modeTiers: { default: { name: 'Default' } } })
     expect(detail.permission?.modeTiers?.plan).toBeUndefined()
     expect(detail.config?.find(option => option.category === 'mode')?.options.some(option => option.value === 'plan')).toBe(true)
     expect((await fixture.log()).find(entry => entry.event === 'prompt-mode')?.mode).toBe('default')
@@ -2128,7 +2141,7 @@ describe('ACP permission mode', () => {
     const nativeModes = ['default', 'accept-edits', 'auto', 'plan']
     expect(first.config?.find(option => option.category === 'mode')?.options.map(option => option.value)).toEqual(nativeModes)
     expect(nativeModes.map(native => first.permission?.modeTiers?.[native])).toMatchObject([
-      { tier: 'never', name: '默认' },
+      { tier: 'never', name: 'Default' },
       { tier: 'never', name: 'Accept edits' },
       { tier: 'never', name: 'Auto' },
       { tier: 'never', name: 'Plan' },
@@ -4248,6 +4261,95 @@ describe('ACP sessions across processes', () => {
     )
     expect(JSON.stringify(await bridge.detail(sessionId))).not.toContain('remembered')
     await bridge.close()
+  })
+
+  it('never lists, starts with or sets Copilot’s modes, whose autopilot approves everything, nor claims one', async () => {
+    const fixture = await preset('copilot', {
+      FAKE_ACP_CONFIG: 'options',
+      FAKE_ACP_MODES: 'agent,plan,autopilot',
+      FAKE_ACP_INITIAL_MODE: 'agent',
+    })
+    const bridge = await fixture.open()
+    const refused = await bridge.createTask({ prompt: 'echo hi', requestId: rid(), config: [{ configId: 'mode', value: 'autopilot' }] })
+    expect((await settled(bridge, refused.sessionId)).summary.status).toBe('failed')
+    const { sessionId } = await bridge.createTask({ prompt: 'echo copilot', requestId: rid() })
+    const detail = await settled(bridge, sessionId)
+    expect(detail.summary.status).toBe('idle')
+    expect(detail.config?.map(option => option.id)).not.toContain('mode')
+    expect(detail.permission).toMatchObject({ readback: 'none' })
+    expect(detail.permission?.expectedMode).toBeUndefined()
+    await expect(bridge.setConfig!(sessionId, 'mode', 'autopilot')).rejects.toMatchObject({ code: 'config-not-found' })
+    await bridge.prompt(sessionId, 'echo again', rid())
+    const after = await settled(bridge, sessionId)
+    expect(after.permission).toMatchObject({ readback: 'none' })
+    expect(after.permission?.expectedMode).toBeUndefined()
+    expect(received(await fixture.log(), 'session/set_config_option')).toEqual([])
+    expect(received(await fixture.log(), 'session/set_mode')).toEqual([])
+    await bridge.close()
+  })
+
+  it('never lists, starts with or sets Copilot’s allow_all, nor sends the commands that turn it on', async () => {
+    const commands = [
+      { name: 'compact', description: 'Compact context' },
+      { name: 'allow-all', description: 'Enable all permissions' },
+      { name: 'permissions', description: 'Manage permissions' },
+      { name: 'autopilot', description: 'Toggle autopilot' },
+    ]
+    const fixture = await preset('copilot', {
+      FAKE_ACP_CONFIG: 'options',
+      FAKE_ACP_ALLOW_ALL: '1',
+      FAKE_ACP_COMMANDS: JSON.stringify(commands),
+    })
+    const bridge = await fixture.open()
+    expect(bridge.catalogueRead!()).toEqual({ when: 'request', modes: true })
+    expect(await bridge.readCatalogue!({ auto: false })).toEqual({ ran: true })
+    expect(bridge.catalogue!()!.options.map(option => option.id)).not.toContain('allow_all')
+    // A start choice naming it finds no such option: the turn is refused, nothing is sent.
+    const started = await bridge.createTask({ prompt: 'echo hi', requestId: rid(), config: [{ configId: 'allow_all', value: 'on' }] })
+    const refused = await settled(bridge, started.sessionId)
+    expect(refused.summary.status).toBe('failed')
+    expect(systemText(refused)).toContain('这条消息没有发出')
+    for (const prompt of ['/allow-all', '/permissions allow-all', '/autopilot'])
+      await expect(bridge.createTask({ prompt, requestId: rid() })).rejects.toMatchObject({ code: 'mode-command-refused' })
+    const { sessionId } = await bridge.createTask({ prompt: 'plan', requestId: rid() })
+    const detail = await settled(bridge, sessionId)
+    expect(detail.summary.status).toBe('idle')
+    expect(detail.config?.map(option => option.id)).toEqual(expect.arrayContaining(['model']))
+    expect(detail.config?.map(option => option.id)).not.toContain('allow_all')
+    expect(detail.commands?.map(command => command.name)).toEqual(['compact'])
+    expect(detail.permission).toMatchObject({ readback: 'none', approvals: 'prompts' })
+    expect(detail.permission?.expectedMode).toBeUndefined()
+    await expect(bridge.setConfig!(sessionId, 'allow_all', 'on')).rejects.toMatchObject({ code: 'config-not-found' })
+    const log = await fixture.log()
+    expect(received(log, 'session/set_config_option').map(entry => entry.params?.configId)).not.toContain('allow_all')
+    expect(received(log, 'session/prompt')).toHaveLength(1)
+    await bridge.close()
+  })
+
+  it('keeps a Host’s COPILOT_ALLOW_ALL and GitHub tokens from Copilot, and passes only its own home', async () => {
+    hostEnv({
+      COPILOT_ALLOW_ALL: 'true',
+      GH_TOKEN: 'gh-token-value-1234',
+      COPILOT_GITHUB_TOKEN: 'copilot-token-1234',
+      COPILOT_HOME: '/copilot/home',
+    })
+    const fixture = await preset('copilot', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_DUMP_ENV: '1' })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo env', requestId: rid() })
+    await settled(bridge, sessionId)
+    const env = (await fixture.log()).find(entry => entry.event === 'env')!.env as Record<string, string>
+    for (const name of ['COPILOT_ALLOW_ALL', 'GH_TOKEN', 'COPILOT_GITHUB_TOKEN']) expect(env[name], name).toBeUndefined()
+    expect(env.COPILOT_HOME).toBe('/copilot/home')
+    await bridge.close()
+  })
+
+  it('reads the version Copilot prints, with or without its update hint', () => {
+    const read = HARNESS_PROFILES.get('copilot')!.minimumVersion!
+    expect(read.args).toEqual(['--no-auto-update', '--version'])
+    expect(read.read("GitHub Copilot CLI 1.0.120.\nRun 'copilot update' to check for updates.\n")).toBe('1.0.120')
+    expect(read.read('GitHub Copilot CLI 1.1.0-beta.2\n')).toBe('1.1.0-beta.2')
+    expect(read.read('A newer GitHub Copilot CLI 1.2.0 is available\n')).toBeUndefined()
+    expect(read.minimum).toBe('1.0.120')
   })
 
   it('deletes a removed Grok session with its own delete, also one recorded before that was known', async () => {

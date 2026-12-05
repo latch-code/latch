@@ -268,7 +268,7 @@ function loginOf(account: unknown): { kind: string; label: string } | undefined 
 /**
  * What Claude's own settings do to a session that Latch cannot see in its approvals, as display-only notes: the rules
  * that let calls through without asking and where each is written, hooks, an organization's policy, and the mode the
- * settings name, which Latch never starts in (it starts every session asking).
+ * settings name, which a session a person starts by hand begins in (`Bridge.cliStartMode`).
  */
 function settingsNotes(settings: ClaudeSettings | undefined): string[] {
   if (!settings) return []
@@ -281,7 +281,7 @@ function settingsNotes(settings: ClaudeSettings | undefined): string[] {
   if (settings.hooks) notes.push('Claude 设置里有 hooks，它们先于 Latch 运行')
   if (settings.managed) notes.push('这台电脑有 Claude 的组织托管设置，优先于你的设置')
   if (settings.startMode && settings.startMode !== 'default')
-    notes.push(`Claude 设置的默认模式是 ${settings.startMode}；Latch 仍从「询问」开始`)
+    notes.push(`Claude 设置的默认模式是 ${settings.startMode}；你亲手开的会话从这一档开始，无人值守的运行从「询问」开始`)
   if (settings.disableBypass) notes.push('Claude 设置禁用了「不再询问」模式')
   if (settings.disableAuto) notes.push('Claude 设置禁用了自动模式')
   return notes

@@ -592,6 +592,7 @@ export function ConversationView({
                                   <Transcript
                                     detail={current}
                                     projectSessionContext={projectContext}
+                                    live={shell.liveDetail}
                                     observeStream={showTranscript && frozenAt === undefined}
                                     projection={projection}
                                     replyViewport={reading.containerRef}

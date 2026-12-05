@@ -3,6 +3,7 @@ import { defineCopy, formatNumber } from '../core/i18n.ts'
 export const SESSION_LIST_COPY = defineCopy(
   {
     untitled: '未命名会话',
+    titleField: '会话名称',
     worktree: '工作树',
     worktreeRemoved: '工作树已移除',
     gatewayRoute: '经 Latch 网关',
@@ -45,6 +46,7 @@ export const SESSION_LIST_COPY = defineCopy(
   },
   {
     untitled: 'Untitled session',
+    titleField: 'Session name',
     worktree: 'Worktree',
     worktreeRemoved: 'Worktree removed',
     gatewayRoute: 'Via Latch gateway',

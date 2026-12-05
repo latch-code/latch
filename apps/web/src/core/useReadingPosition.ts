@@ -33,6 +33,8 @@ const bottom = (geometry: ViewportGeometry) => Math.max(0, geometry.extent - geo
 const close = (left: number, right: number) => Math.abs(left - right) < 0.75
 /** Space kept above a revealed row so it does not sit under the pane's top edge. */
 const REVEAL_MARGIN = 24
+/** How much of the viewport one page moves: the rest stays in view, as a browser's own PageUp and PageDown keep it. */
+const PAGE_SHARE = 0.875
 
 /** Input intent and session positions, independent of React and DOM measurement. */
 export class ReadingPositionController {
@@ -205,6 +207,33 @@ export class ReadingPositionController {
       this.position.mode = 'read'
       this.capture(viewport)
     }
+  }
+
+  /**
+   * One page up or down from outside the scroller (the input's PageUp and PageDown), as the scroller's own keys would
+   * go: upwards reads from there, and a page that reaches the bottom follows again.
+   */
+  page(direction: -1 | 1, viewport: ReadingViewport): void {
+    const position = this.position
+    if (!this.ready || !position) return
+    this.clearInput()
+    const geometry = viewport.measure()
+    const end = bottom(geometry)
+    const target = Math.max(0, Math.min(end, geometry.top + direction * Math.max(geometry.height * PAGE_SHARE, 1)))
+    if (direction > 0 && end - target <= 4) {
+      this.jumpToLatest(viewport)
+      return
+    }
+    if (direction < 0 && end <= 1) return
+    position.mode = 'read'
+    position.anchor = null
+    position.top = target
+    position.heldFromFollow = false
+    position.closingFromFollow = false
+    position.openingUntil = 0
+    position.pin = null
+    this.report(false)
+    this.layout(viewport)
   }
 
   pointer(active: boolean): void {
@@ -584,6 +613,12 @@ export function useReadingPosition({
     },
     [controller, viewport],
   )
+  const page = useCallback(
+    (direction: -1 | 1) => {
+      if (containerRef.current && contentRef.current) controller.page(direction, viewport)
+    },
+    [controller, viewport],
+  )
   const show = useCallback(
     (sessionId: string, messageId?: string) => {
       controller.show(sessionId, messageId, containerRef.current && contentRef.current ? viewport : null)
@@ -597,6 +632,7 @@ export function useReadingPosition({
     jumpToLatest,
     reveal,
     show,
+    page,
     handlers,
     getReadingMessageId: controller.getReadingMessageId,
     subscribeToReadingAnchor: controller.subscribeToReadingAnchor,

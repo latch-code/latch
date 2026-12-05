@@ -49,7 +49,13 @@ import { basename } from '../format.ts'
 import { readPreferences, setPreference, switchWorkView, toggleWorkView, usePreferences } from '../preferences.ts'
 import { openItemPage, type WorkItemSessionTarget } from '../board/itemPage.ts'
 import { useProposalWrites } from '../board/proposals.ts'
-import { shortcutMatches, shortcutWorksOnPage, workbenchShortcut, type TerminalPaneAction } from '../workbenchShortcuts.ts'
+import {
+  shortcutMatches,
+  shortcutWorksOnPage,
+  workbenchShortcut,
+  type TerminalPaneAction,
+  type WorkbenchAction,
+} from '../workbenchShortcuts.ts'
 import { frameShortcutAllowed, listedApps } from '../plugin-pages/model.ts'
 import { isMarketplaceLink, marketplaceAvailable, marketplaceUrl, type MarketplaceTab } from '../plugin-marketplace/route.ts'
 import { conversationShown } from '../composer/useArmed.ts'
@@ -60,6 +66,7 @@ import {
   rightPanelMax,
   DOCK_DEFAULT,
   DOCK_MIN,
+  SIDEBAR_DEFAULT,
   SIDEBAR_SNAP_MS,
   changesPanelWidth,
   clampDockHeight,
@@ -71,7 +78,7 @@ import {
   sidebarAfterDrag,
   sidebarMax,
 } from './panelLayout.ts'
-import { backRoute, initialRoute, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
+import { backRoute, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
@@ -199,6 +206,23 @@ function focusNextFrame(target: RefObject<PromptInput | null>) {
     target.current?.focus({ preventScroll: true })
   })
 }
+
+/**
+ * The keys that open and shut something: a held key's repeats would flap it open and shut, so only the first press
+ * counts. Moving between sessions and pages still repeats.
+ */
+const TOGGLES: ReadonlySet<WorkbenchAction> = new Set([
+  'sidebar',
+  'side-panel',
+  'panel-add',
+  'terminal',
+  'changes',
+  'browser',
+  'view',
+  'shortcuts',
+  'usage',
+])
+export const ignoresRepeat = (action: WorkbenchAction, repeat: boolean): boolean => repeat && TOGGLES.has(action)
 
 /** Everything the signed-in shell holds beside the open session: its columns, its pages, its keys and its lists. */
 export function useShellLayout({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
@@ -803,7 +827,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setOutputsTarget(undefined)
     setChangesTotals(undefined)
   }, [contextKey, fileAuthority])
-  const storedSidebar = preferences.sidebar.width ?? 264
+  const storedSidebar = preferences.sidebar.width ?? SIDEBAR_DEFAULT
   const sidebarWidth = clampSidebar(storedSidebar, windowWidth)
   const sidebarCollapsed = sidebarShut
   // What stands left of the conversation: the open sidebar, or a tablet's rail.
@@ -1113,19 +1137,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
   })
   const goSpace = (target: 'code' | 'agents') => {
-    const before = document.activeElement
-    const fromSwitch = before instanceof HTMLElement && before.closest('.space-switch, .space-buttons, .phone-tabs')
+    const refocus = keepSwitchFocus(document.activeElement)
     moveSpace(target)
-    if (!fromSwitch) return
-    requestAnimationFrame(() => {
-      if (document.activeElement !== before && document.activeElement !== document.body) return
-      const control = [
-        ...document.querySelectorAll<HTMLElement>(
-          '.space-switch [aria-checked="true"], .space-buttons [aria-pressed="true"], .phone-tabs [aria-current="page"]',
-        ),
-      ].find(element => element.checkVisibility({ visibilityProperty: true }) && !element.closest('[inert]'))
-      control?.focus({ preventScroll: true })
-    })
+    if (refocus) requestAnimationFrame(refocus)
   }
   // Moving between Code and 我的 Agent fades the arriving page in; 对话 ⇄ 看板 cross-fades the whole window
   // (`switchWorkView`) and unmounts nothing of 对话.
@@ -2169,6 +2183,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       return
     }
     event.preventDefault()
+    if (ignoresRepeat(action, event.repeat)) return
     if (action === 'view') {
       toggleWorkView()
       return
@@ -3121,6 +3136,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     column,
     page,
     closeInfoPage,
+    liveDetail: harness.liveDetail,
   }
 }
 

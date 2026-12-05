@@ -14,12 +14,15 @@ import { THOUGHT_WORDS } from '../agents/personWords.ts'
 import { TeamResults } from '../teams/TeamResults.tsx'
 import { returnOf } from '../teams/model.ts'
 import {
+  capRows,
   deliveryWords,
   foldWords,
   planStepActivity,
-  quietGroupWords,
   reasoningSections,
-  rowKind,
+  runGlyph,
+  runTools,
+  runWords,
+  sectionRows,
   isBlocked,
   isPictureRow,
   isLive,
@@ -43,6 +46,7 @@ import {
   type Turn,
   type TurnOutcome,
   type WorkItem,
+  type WorkStep,
 } from '../conversation.ts'
 import { useTranscriptProjection } from '../conversation/useTranscriptProjection.ts'
 import { CodeSideAnswers } from '../conversation/CodeSideQuestions.tsx'
@@ -87,6 +91,7 @@ import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useLiveDetail, type LiveDetail } from '../core/liveDetail.ts'
 import {
   Button,
   Collapse,
@@ -100,7 +105,7 @@ import {
 } from '@latch-code/ui'
 import { parseDuration, parseTime } from '../core/hostClock.ts'
 import { RunClock, ThinkingLine } from './SessionStatus.tsx'
-import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
@@ -113,6 +118,7 @@ const COPY = defineCopy(
     speakerStarted: (value1: string | number) => `${value1} 已开始`,
     otherService: '另一个模型服务',
     sourceSession: '返回来源会话',
+    restSteps: (count: number) => `显示其余 ${formatNumber(count)} 步`,
   },
   {
     forkBegin: 'Forked from “',
@@ -124,6 +130,7 @@ const COPY = defineCopy(
     speakerStarted: (value1: string | number) => `${value1} started`,
     otherService: 'Another model service',
     sourceSession: 'Back to source session',
+    restSteps: (count: number) => plural(count, { one: 'Show {n} more step', other: 'Show {n} more steps' }),
   },
 )
 
@@ -167,11 +174,53 @@ function QuestionRow({ message, context }: { message: Message; context: RowConte
   return <ToolRow message={message} context={context} />
 }
 
-/** A run of finished reads, listings and searches as one row; opening it lists them as the rows they were. */
-function ReadsRow({ messages, context }: { messages: Message[]; context: RowContext }) {
+/**
+ * An opened list of steps, compact: its first `STEP_CAP` steps, then 「显示其余 N 步」 with the rest kept in the document
+ * (find and `reveal` open it), and what still runs or streams below. Nothing that always shows is behind the button.
+ */
+function StepList({ rows, context, visible }: { rows: readonly WorkItem[]; context: RowContext; visible: boolean }) {
+  const [all, setAll] = useState(false)
+  const capped = useMemo(() => capRows(rows, context.streamingId), [rows, context.streamingId])
+  const row = (item: WorkItem) => <WorkRow key={workItemKey(item)} item={item} context={context} visible={visible} />
+  if (capped.count === 0) return <div className="reads-rows">{rows.map(row)}</div>
+  return (
+    <div className="reads-rows">
+      {capped.shown.map(row)}
+      {!all && (
+        <button
+          type="button"
+          className="process-row steps-rest"
+          onClick={() => {
+            setAll(true)
+          }}>
+          <span className="kind-glyph" aria-hidden="true" />
+          <span className="process-label">
+            <span className="process-object">{COPY.restSteps(capped.count)}</span>
+          </span>
+        </button>
+      )}
+      <Collapse
+        className="steps-rest-body"
+        open={all}
+        onReveal={() => {
+          setAll(true)
+        }}>
+        {capped.rest.map(row)}
+      </Collapse>
+      {capped.tail.map(row)}
+    </div>
+  )
+}
+
+/**
+ * Consecutive finished steps as one counted row, 「运行 6 条命令，读取 5 个文件，另 3 项」, closed until the reader opens
+ * it; opened, it lists its steps and the thoughts between them as compact rows.
+ */
+function RunRow({ items, context }: { items: WorkStep[]; context: RowContext }) {
   const [open, setOpen] = useState(false)
   const locale = useLocale()
-  const words = useMemo(() => quietGroupWords(messages), [locale, messages])
+  const tools = useMemo(() => runTools(items), [items])
+  const words = useMemo(() => runWords(tools), [locale, tools])
   return (
     <div className="reads-row" data-open={open ? '' : undefined}>
       <button
@@ -181,7 +230,7 @@ function ReadsRow({ messages, context }: { messages: Message[]; context: RowCont
         onClick={() => {
           setOpen(!open)
         }}>
-        <KindGlyph kind={messages.every(message => rowKind(message) === 'read') ? 'read' : 'search'} />
+        <KindGlyph kind={runGlyph(tools)} />
         <span className="process-label">
           <span className="process-object">{words}</span>
         </span>
@@ -192,19 +241,15 @@ function ReadsRow({ messages, context }: { messages: Message[]; context: RowCont
         onReveal={() => {
           setOpen(true)
         }}>
-        <div className="reads-rows">
-          {messages.map(message => (
-            <ToolRow key={message.id} message={message} context={context} />
-          ))}
-        </div>
+        <StepList rows={items} context={context} visible={open} />
       </Collapse>
     </div>
   )
 }
 
 const workItemKey = (item: WorkItem): string =>
-  item.kind === 'reads'
-    ? `reads:${item.messages[0]!.id}`
+  item.kind === 'run'
+    ? `run:${runTools(item.items)[0]!.id}`
     : item.kind === 'steps'
       ? `steps:${workItemKey(item.items[0]!)}`
       : `${item.kind}:${item.message.id}`
@@ -239,6 +284,7 @@ function StepsRow({
     ?? (thinking ? (context.person ? THOUGHT_WORDS.live : MESSAGE_COPY.thinking) : settledThoughtWords(duration, context.person))
   const text = thought?.reasoning
   const sections = useMemo(() => (text ? reasoningSections(text, thinking) : undefined), [text, thinking])
+  const rows = useMemo(() => (thought ? [] : sectionRows(items, context.streamingId)), [thought, items, context.streamingId])
   const [open, setOpen] = useState(false)
   // An open group shows activity on the step itself. A lone thought owns its body and keeps the indicator here.
   const showSpinner = summary.running && (!open || thought !== undefined)
@@ -278,11 +324,7 @@ function StepsRow({
         {sections ? (
           <ThinkingBody sections={sections} open={open} streaming={thinking} observe={context.observeStream === true && !context.frozen} />
         ) : (
-          <div className="reads-rows">
-            {items.map(item => (
-              <WorkRow key={workItemKey(item)} item={item} context={context} visible={open} />
-            ))}
-          </div>
+          <StepList rows={rows} context={context} visible={open} />
         )}
       </Collapse>
     </div>
@@ -316,7 +358,7 @@ function WorkRow({
   clock?: RunLive | undefined
 }) {
   if (item.kind === 'steps') return <StepsRow items={item.items} context={context} clock={clock} />
-  if (item.kind === 'reads') return <ReadsRow messages={item.messages} context={context} />
+  if (item.kind === 'run') return <RunRow items={item.items} context={context} />
   if (item.kind === 'tool' && item.message.subagent) return <SubagentRow message={item.message} frozen={context.frozen} />
   if (item.kind === 'tool') return <ToolRow message={item.message} context={context} onRetry={onRetry} />
   const streaming = visible && item.message.id === context.streamingId
@@ -588,7 +630,9 @@ const TurnView = memo(function TurnView({
   // 工作过程, this device's choice: what always shows (approvals, failures, unknown results) is never among what it hides.
   const workDisplay = usePreferences().workDisplay
   const level = contextToolMessageId && workDisplay === 'failures' ? 'folded' : workDisplay
-  const blocks = useMemo(() => turnBlocks(turn, level, contextToolMessageId), [turn, level, contextToolMessageId])
+  // The thought still streaming stays out of a run until it settles, as the step still running does.
+  const liveId = rowContext.streamingId
+  const blocks = useMemo(() => turnBlocks(turn, level, contextToolMessageId, liveId), [turn, level, contextToolMessageId, liveId])
   // What the turn's generated pictures measure, so the reply's 「下载原图」 to the same file is not shown again.
   const pictured = useMemo(
     () =>
@@ -910,6 +954,8 @@ const TurnView = memo(function TurnView({
  */
 interface TranscriptProps {
   detail: TaskDetail
+  /** The open conversation's newest text, drawn here ahead of `detail` while a reply streams (`useHarness`). */
+  live?: LiveDetail | undefined
   projection?: TranscriptProjection
   /** The known nearest scrollport for ordinary reply Markdown. */
   replyViewport?: RefObject<Element | null>
@@ -983,7 +1029,6 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
   const locale = useLocale()
   const {
     login,
-    detail,
     replyViewport,
     approvals,
     harnessName,
@@ -1015,6 +1060,7 @@ export function Transcript({ projectSessionContext, ...props }: TranscriptProps 
     onFailureStep,
     checkUnknown,
   } = props
+  const detail = useLiveDetail(props.detail, props.live)
   const ownProjection = useTranscriptProjection(props.projection ? null : detail)
   const projection = props.projection ?? ownProjection
   const tail = liveTurn(projection, detail)

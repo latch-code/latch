@@ -80,6 +80,7 @@ const proxy = require('../src/proxy.cjs') as {
   isAppUrl(url: string): boolean
   externalUrl(url: string, userGesture?: boolean): string | undefined
   LOCAL_NETWORK_SETTINGS: string
+  NOTIFICATION_SETTINGS: string
   externalLinkDialog(url: string): DialogOptions
   createDialogGate(): { enter(): boolean; leave(): void }
   createExternalGesture(now?: () => number): {
@@ -532,6 +533,10 @@ describe('desktop shell policy', () => {
     expect(proxy.LOCAL_NETWORK_SETTINGS).toBe('x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork')
     expect(proxy.externalUrl(proxy.LOCAL_NETWORK_SETTINGS, true)).toBe(proxy.LOCAL_NETWORK_SETTINGS)
     expect(proxy.externalUrl(proxy.LOCAL_NETWORK_SETTINGS)).toBeUndefined()
+    expect(proxy.NOTIFICATION_SETTINGS).toBe('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
+    expect(proxy.externalUrl(proxy.NOTIFICATION_SETTINGS, true)).toBe(proxy.NOTIFICATION_SETTINGS)
+    expect(proxy.externalUrl(proxy.NOTIFICATION_SETTINGS)).toBeUndefined()
+    expect(proxy.externalUrl(`${proxy.NOTIFICATION_SETTINGS}?id=other`, true)).toBeUndefined()
     for (const url of [
       'x-apple.systempreferences:com.apple.preference.security?Privacy_FullDisk',
       'x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork&x',
@@ -890,6 +895,11 @@ describe('desktop shell policy', () => {
   it('accepts only the shell arguments, once each, for packaged builds', () => {
     expect(proxy.unexpectedArguments([])).toEqual([])
     expect(proxy.unexpectedArguments(['--latch-host-state=/data/host.json', '--latch-user-data=/user'])).toEqual([])
+    expect(proxy.unexpectedArguments(['--latch-host-state=/data/host.json', '--latch-onboarding=done'])).toEqual([])
+    expect(proxy.unexpectedArguments(['--latch-onboarding=', '--latch-onboarding=open'])).toEqual([
+      '--latch-onboarding',
+      '--latch-onboarding',
+    ])
     expect(
       proxy.unexpectedArguments([
         '--latch-host-state=/data/host.json',

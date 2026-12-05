@@ -166,11 +166,11 @@ const CLAUDE_PERMISSION = {
   // Claude reports what its classifier denied (`readDenial`), not what it let run: a call that ran in `auto` is
   // recorded as run unasked.
   modeTiers: {
-    plan: { tier: 'plan', line: '只看和规划，不改文件' },
-    default: { tier: 'ask', line: '改文件或运行命令前问你' },
-    acceptEdits: { tier: 'rule', line: '直接改文件，命令前问你' },
-    auto: { tier: 'model', line: '由它的分类器判断' },
-    bypassPermissions: { tier: 'never', line: '直接改文件和运行命令' },
+    plan: { tier: 'plan', name: 'Plan', line: '只看和规划，不改文件' },
+    default: { tier: 'ask', name: 'Manual', line: '改文件或运行命令前问你' },
+    acceptEdits: { tier: 'rule', name: 'Accept edits', line: '直接改文件，命令前问你' },
+    auto: { tier: 'model', name: 'Auto', line: '由它的分类器判断' },
+    bypassPermissions: { tier: 'never', name: 'Bypass permissions', line: '直接改文件和运行命令' },
   },
   modeAnswers: [
     // ExitPlanMode's one-time choice: leave the plan and ask before each edit.
@@ -290,7 +290,8 @@ const CLAUDE_SOURCE = {
  */
 export const claudeProfile: HarnessProfile = {
   presetId: 'claude-agent',
-  version: 1,
+  // 2: a session a person starts by hand begins in the mode Claude's own settings configure (docs/HARNESSES.md#起始档).
+  version: 2,
   wire: 'claude',
   accountSwitch: true,
   gateway: {

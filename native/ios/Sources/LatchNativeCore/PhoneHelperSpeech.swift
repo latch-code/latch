@@ -62,7 +62,9 @@ public enum PhoneHelperSpeech {
            mode?["currentValue"].string != expected { return PhoneHelperPermission(words: "权限没确认", warning: true, blocked: true) }
         if let current = mode?["currentValue"].string {
             let tier = permission["modeTiers"][current]["tier"].string
-            if tier == "never" { return PhoneHelperPermission(words: "不先问你", warning: true, blocked: false) }
+            // A mode its profile does not know counts as the widest, so it warns like one that never asks.
+            let stray = permission["knownModes"] != .null && !permission["knownModes"].array.compactMap { $0.string }.contains(current)
+            if tier == "never" || stray { return PhoneHelperPermission(words: "不先问你", warning: true, blocked: false) }
             if tier == nil { return PhoneHelperPermission(words: PhoneConversation.visible(mode?["options"].array.first { $0["value"].string == current }?["name"].string ?? current), warning: false, blocked: false) }
         } else if permission["approvals"].string == "none" { return PhoneHelperPermission(words: "不先问你", warning: true, blocked: false) }
         else if permission["readback"].string == "none" { return PhoneHelperPermission(words: "权限没确认", warning: true, blocked: false) }

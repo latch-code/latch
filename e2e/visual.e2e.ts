@@ -1904,7 +1904,7 @@ describe('visual capture of the real product', () => {
       // 外观 holds the theme, the background, density and motion (4c9d4d2d moved them out of 通用).
       await openSection(settings, '外观')
       await settings.getByRole('radiogroup', { name: '主题', exact: true }).getByRole('radio', { name: '跟随系统', exact: true }).waitFor()
-      await settings.getByRole('radiogroup', { name: '动效', exact: true }).waitFor()
+      await settings.getByRole('button', { name: '材质、背景与动效', exact: true }).waitFor()
       await noHorizontalOverflow(target, settings)
       await recorder.capture(target, viewport, 'settings-appearance', 'appearance')
       for (const [surface, section, ready] of [

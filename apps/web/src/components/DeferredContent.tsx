@@ -55,23 +55,51 @@ function DeferredFailure({ label, importFailed, retry }: { label: string; import
   )
 }
 
+/** A deferred body that can be fetched before it is shown: `preload` starts the download and never throws. */
+export type DeferredComponent<P extends object> = FunctionComponent<P> & { preload: () => void }
+
+/**
+ * Fetches deferred bodies once the page is idle, so the first time one is opened it draws at once. Returns the cleanup for
+ * an effect.
+ */
+export function preloadWhenIdle(...bodies: Array<{ preload: () => void }>): () => void {
+  const warm = () => {
+    for (const body of bodies) body.preload()
+  }
+  if (typeof window.requestIdleCallback !== 'function') {
+    const timer = window.setTimeout(warm, 200)
+    return () => window.clearTimeout(timer)
+  }
+  const handle = window.requestIdleCallback(warm, { timeout: 2000 })
+  return () => window.cancelIdleCallback(handle)
+}
+
 /** Keep the already-open shell and its focus; only an optional body waits or fails. */
 export function deferredComponent<P extends object>(
   load: () => Promise<{ default: FunctionComponent<P> }>,
   label: string | (() => string),
   frame?: (props: P, body: ReactNode) => ReactNode,
-): FunctionComponent<P> {
-  async function loadModule() {
-    try {
-      return await load()
-    } catch (cause) {
-      // Only a failed import can be explained by an asset from a different build.
-      throw new ModuleLoadError('Optional module could not be loaded', { cause })
-    }
+): DeferredComponent<P> {
+  // One download serves the preload and the first render; once it is in, the body renders without suspending at all.
+  let loading: Promise<{ default: FunctionComponent<P> }> | undefined
+  let Loaded: FunctionComponent<P> | undefined
+  function loadModule() {
+    loading ??= load().then(
+      module => {
+        Loaded = module.default
+        return module
+      },
+      (cause: unknown) => {
+        // A later try downloads again; only a failed import can be explained by an asset from a different build.
+        loading = undefined
+        throw new ModuleLoadError('Optional module could not be loaded', { cause })
+      },
+    )
+    return loading
   }
   let InitialContent = lazy(loadModule)
-  return function DeferredContent(props: P) {
-    const [Content, replace] = useState(() => InitialContent)
+  function DeferredContent(props: P) {
+    const [Content, replace] = useState<FunctionComponent<P>>(() => Loaded ?? InitialContent)
     const title = typeof label === 'function' ? label() : label
     const wrap = (body: ReactNode) => (frame ? frame(props, body) : body)
     return (
@@ -95,4 +123,9 @@ export function deferredComponent<P extends object>(
       </ErrorBoundary>
     )
   }
+  return Object.assign(DeferredContent, {
+    preload: () => {
+      void loadModule().catch(() => undefined)
+    },
+  })
 }

@@ -5,7 +5,9 @@ export interface StreamBlock {
 }
 
 // Definitions, HTML, quotes, directives and display math may change the meaning of an earlier block.
-const DOCUMENT_CONTEXT = /[\r\uFEFF]|\[\^|\]:|<[A-Za-z!?/]|\\\[|^ {0,3}(?:>|:::|\$\$)|^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)+>/mu
+const DOCUMENT_CONTEXT = /[\r\uFEFF]|\[\^|\]:|\\\[|^ {0,3}(?:>|:::|\$\$)|^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)+>/mu
+// Raw HTML, judged line by line outside fenced code: inside a fence, `<` is the code's own text (an svg drawing, say).
+const HTML = /<[A-Za-z!?/]/u
 const FENCE = /^ {0,3}(`{3,}|~{3,})/u
 const CONTINUATION = /^(?:[ \t]|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/u
 
@@ -21,12 +23,15 @@ export function splitStreamBlocks(source: string): StreamBlock[] | null {
     blank = false
   let fence: { marker: string; indent: number } | undefined
   for (const line of source.split('\n')) {
-    const marker = FENCE.exec(line)?.[1]
+    let marker = FENCE.exec(line)?.[1]
+    // A backtick fence's info string has no backtick: such a line is a paragraph with code in it, not a fence.
+    if (marker?.[0] === '`' && line.slice(line.indexOf(marker) + marker.length).includes('`')) marker = undefined
     if (fence) {
       // Dedenting a container can end its code block; that requires the Markdown parser's container state.
       if (/\S/u.test(line.slice(0, fence.indent))) return null
       if (marker?.[0] === fence.marker[0] && marker.length >= fence.marker.length && line.trim() === marker) fence = undefined
-    } else if (line.trim() === '') blank = true
+    } else if (HTML.test(line)) return null
+    else if (line.trim() === '') blank = true
     else {
       if (blank && offset > from && !CONTINUATION.test(line)) {
         blocks.push({ start: from, text: source.slice(from, offset) })

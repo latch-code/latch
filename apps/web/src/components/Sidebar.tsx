@@ -1,7 +1,7 @@
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import { isPersonalChat } from '../agents/chat.ts'
-import { ProjectGroupHeading, ShelfHead, type ProjectNavigationActions } from './ProjectNavigation.tsx'
-import { Fragment, memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { foldSummary, ProjectGroupHeading, ShelfHead, type FoldSummary, type ProjectNavigationActions } from './ProjectNavigation.tsx'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Coffee, FolderGit2 } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
 import { HARNESS_MARKS, harnessArt, presetOf } from '../brands.ts'
@@ -42,6 +42,7 @@ import {
   ChevronRightGlyph,
   Collapse,
   ICON_STROKE,
+  motionAllowed,
   Icon,
   IconButton,
   Tooltip,
@@ -51,10 +52,12 @@ import {
   PinGlyph,
   PlusGlyph,
   UnpinGlyph,
+  useScrollHover,
 } from '@latch-code/ui'
 import { originTitle } from '../plugin-pages/model.ts'
 import { connectionTrouble, NavFoot, NavTop, NewSessionRow, type SpacesProps } from '../shell/SpaceNav.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
+import { useStableCallback } from '../hooks/useStableCallback.ts'
 
 export const connectionLabels = defineCopy<Record<ConnectionStatus, string>>(
   { connected: '已连接', connecting: '同步中', reconnecting: '重新连接中', offline: '离线' },
@@ -85,8 +88,67 @@ export function taskHarness(snapshot: AppSnapshot, task: TaskSummary): TaskHarne
 }
 
 /**
- * A session row: the Harness's icon with the row's state on its corner, then the title. The hover names the Harness,
- * the model the session runs on now where one was reported, and the gateway where the model goes through it. Where the
+ * A row's hover: the title, then what it is doing and when it last changed (the row itself shows only the mark on its
+ * icon), then where it runs.
+ */
+const rowHint = (parts: ReadonlyArray<string | false | null | undefined>): string => parts.filter(Boolean).join(' · ')
+
+/** The Host's longest session title (`taskPatchSchema`). */
+const TITLE_LIMIT = 120
+
+/** The 重命名 item of a row's menu, made to edit the title in place; the header, the board and the phone keep the dialog. */
+export const renameInPlace = (sections: MenuSection[], edit: () => void): MenuSection[] =>
+  sections.map(section => ({
+    ...section,
+    items: section.items.map(item => (item.id === 'rename' && !('choices' in item) ? { ...item, onSelect: edit } : item)),
+  }))
+
+/**
+ * The title turned into a field, in its place on the row. Enter or leaving it saves, Esc puts it back; it settles once.
+ * Its Esc is its own: the drawer around it stays open (`data-own-escape`).
+ */
+function RowTitleField({ title, onDone }: { title: string; onDone: (next: string | null, refocus: boolean) => void }) {
+  const field = useRef<HTMLInputElement>(null)
+  const settled = useRef(false)
+  // The menu gives focus back to where it opened before it calls 重命名; the field takes it after that.
+  useEffect(() => {
+    field.current?.focus({ preventScroll: true })
+    field.current?.select()
+  }, [])
+  const settle = (next: string | null, refocus: boolean) => {
+    if (settled.current) return
+    settled.current = true
+    onDone(next, refocus)
+  }
+  return (
+    <input
+      ref={field}
+      className="session-title-field"
+      aria-label={COPY.titleField}
+      defaultValue={title}
+      placeholder={COPY.untitled}
+      maxLength={TITLE_LIMIT}
+      autoComplete="off"
+      spellCheck={false}
+      data-own-escape=""
+      onKeyDown={event => {
+        // The key that ends a composition (Safari reports it as 229) is the input method's, not a save.
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return
+        if (event.key !== 'Enter' && event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        settle(event.key === 'Enter' ? event.currentTarget.value : null, true)
+      }}
+      onBlur={event => {
+        settle(event.currentTarget.value, false)
+      }}
+    />
+  )
+}
+
+/**
+ * A session row: the Harness's icon with the row's state on its corner, then the title. The hover says the state and
+ * the time, and names the Harness, the model the session runs on now where one was reported, and the gateway where the model goes through it. Where the
  * row has a second line (the other computers' rows), it carries what waits and the project in 等你处理.
  */
 const SessionItem = memo(function SessionItem({
@@ -106,14 +168,18 @@ const SessionItem = memo(function SessionItem({
   menu,
   onPin,
   onArchive,
+  onRename,
   clearing,
   handoffWaits = false,
   from,
   member = false,
   memberCount,
   membersFolded = false,
+  membersHidden,
   onFoldMembers,
 }: {
+  /** What the folded members' marks would say. */
+  membersHidden?: FoldSummary | undefined
   /** A member of the team of the session above it: drawn one step in, on a thin line down from that session. */
   member?: boolean
   /** How many members sit under this session, whether they are folded away, and the way to fold them. */
@@ -144,10 +210,44 @@ const SessionItem = memo(function SessionItem({
   menu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
   onPin?: ((task: TaskSummary) => void) | undefined
   onArchive?: ((task: TaskSummary) => void) | undefined
+  /** Renames the session; where it is given, 重命名 edits the title in place. */
+  onRename?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
   clearing?: boolean | undefined
 }) {
   useLocale()
-  const title = task.title || COPY.untitled
+  const [editing, setEditing] = useState(false)
+  // The title just saved, shown until the Host answers; then the Host's title stands, whatever it says.
+  const [saving, setSaving] = useState<string | null>(null)
+  const flight = useRef(0)
+  const main = useRef<HTMLButtonElement>(null)
+  const refocus = useRef(false)
+  const renaming = editing && !leaving && onRename !== undefined
+  useEffect(() => {
+    if (renaming || !refocus.current) return
+    refocus.current = false
+    main.current?.focus({ preventScroll: true })
+  }, [renaming])
+  const rename = useStableCallback((next: string | null, back: boolean) => {
+    refocus.current = back && !leaving
+    setEditing(false)
+    const value = next?.trim()
+    if (leaving || !onRename || !value || value === task.title) return
+    const mine = ++flight.current
+    setSaving(value)
+    void onRename(task, value).finally(() => {
+      if (flight.current === mine) setSaving(null)
+    })
+  })
+  // A double click or F2 on the row edits the title, where its menu offers 重命名 now.
+  const startRename = () => {
+    if (leaving || !onRename) return false
+    const offered = menu(task, clearing).some(section =>
+      section.items.some(item => item.id === 'rename' && !('choices' in item) && !item.disabled && !item.disabledReason),
+    )
+    if (offered) setEditing(true)
+    return offered
+  }
+  const title = saving ?? (task.title || COPY.untitled)
   const time = relativeTime(task.updatedAt, new Date(now))
   const status = rowStatus(task, { unread, stopping, frozen: frozen !== null })
   const engine = harnessLabel
@@ -182,6 +282,17 @@ const SessionItem = memo(function SessionItem({
     .filter(Boolean)
     .map(word => COPY.detailSeparator + word)
     .join('')
+  const lead = (
+    <>
+      <SessionRowGlyph status={status} mark={harnessMark} />
+      {task.pinned && !inPinnedShelf && (
+        <PinGlyph className="session-pin" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-label={COPY.pinned} />
+      )}
+      {worktree && (
+        <FolderGit2 className="session-worktree" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-label={worktree} />
+      )}
+    </>
+  )
   return (
     <li
       className="session-entry"
@@ -190,104 +301,145 @@ const SessionItem = memo(function SessionItem({
       data-leaving={leaving ? '' : undefined}
       inert={leaving || undefined}>
       <div
-        className={`session-item ${selected ? 'is-selected' : ''} ${strong ? 'is-strong' : ''} ${showsUnread(status) ? 'is-unread' : ''}`}>
-        <Tooltip
-          content={[title, engine, model, gateway && COPY.gatewayRoute, inPinnedShelf && project, worktree ?? branch]
-            .filter(Boolean)
-            .join(' · ')}
-          describe={false}>
-          <button
-            type="button"
-            className="session-item-main"
-            data-task-id={leaving ? undefined : task.id}
-            aria-current={selected ? 'page' : undefined}
-            onClick={() => {
-              onSelect(task.id)
-            }}>
+        className={`session-item ${selected ? 'is-selected' : ''} ${strong ? 'is-strong' : ''} ${showsUnread(status) ? 'is-unread' : ''}`}
+        data-renaming={renaming ? '' : undefined}>
+        {renaming ? (
+          <div className="session-item-main">
             <span className="session-line">
-              <SessionRowGlyph status={status} mark={harnessMark} />
-              {task.pinned && !inPinnedShelf && (
-                <PinGlyph className="session-pin" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-label={COPY.pinned} />
-              )}
-              {worktree && (
-                <FolderGit2 className="session-worktree" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-label={worktree} />
-              )}
-              <span className="session-title">{title}</span>
-              {handoffWaits && (
-                <span className="session-handoff" aria-hidden="true">
-                  {COPY.returnPending}
-                </span>
-              )}
-              <SessionStatus
-                className="session-status"
-                status={status}
-                live={task.live}
-                inWaitingShelf={inWaitingShelf}
-                time={time}
-                dateTime={task.updatedAt}
-              />
+              {lead}
+              <RowTitleField title={task.title} onDone={rename} />
             </span>
-            <span className="session-meta" aria-hidden="true">
-              <span className="session-mark">
-                <MarkTile mark={harnessMark} size={14} />
+          </div>
+        ) : (
+          <Tooltip
+            content={rowHint([
+              title,
+              said,
+              // An ended row's words already count its unknown results; a failed one's do not.
+              status.kind === 'failed' && note,
+              status.kind === 'frozen' && frozen,
+              time,
+              engine,
+              model,
+              gateway && COPY.gatewayRoute,
+              inPinnedShelf && project,
+              worktree ?? branch,
+            ])}
+            describe={false}>
+            <button
+              ref={main}
+              type="button"
+              className="session-item-main"
+              data-task-id={leaving ? undefined : task.id}
+              aria-current={selected ? 'page' : undefined}
+              onClick={() => {
+                onSelect(task.id)
+              }}
+              onDoubleClick={() => {
+                startRename()
+              }}
+              onKeyDown={event => {
+                if (event.key !== 'F2' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                if (startRename()) event.preventDefault()
+              }}>
+              <span className="session-line">
+                {lead}
+                <span className="session-title">{title}</span>
+                {handoffWaits && (
+                  <span className="session-handoff" aria-hidden="true">
+                    {COPY.returnPending}
+                  </span>
+                )}
+                <SessionStatus
+                  className="session-status"
+                  status={status}
+                  live={task.live}
+                  inWaitingShelf={inWaitingShelf}
+                  time={time}
+                  dateTime={task.updatedAt}
+                />
               </span>
-              {wait ? <span className="session-wait">{wait}</span> : model !== undefined && <span className="session-model">{model}</span>}
-              {named && <span className="session-harness">{engine}</span>}
-              {wait && <span className="session-meta-rest">{`· ${project ?? COPY.noProject}`}</span>}
-              {note && <span className="session-meta-rest">{`· ${note}`}</span>}
-              {from && <span className="session-meta-rest session-from">{`· ${COPY.fromPage(from)}`}</span>}
-              {status.kind === 'frozen' && <span className="session-frozen">{frozen}</span>}
-            </span>
-            <span className="sr-only">{details}</span>
-          </button>
-        </Tooltip>
-        {memberCount !== undefined && onFoldMembers && (
-          <TeamFold
-            count={memberCount}
-            folded={membersFolded}
-            onToggle={() => {
-              onFoldMembers(task.id)
-            }}
-          />
+              <span className="session-meta" aria-hidden="true">
+                <span className="session-mark">
+                  <MarkTile mark={harnessMark} size={14} />
+                </span>
+                {wait ? (
+                  <span className="session-wait">{wait}</span>
+                ) : (
+                  model !== undefined && <span className="session-model">{model}</span>
+                )}
+                {named && <span className="session-harness">{engine}</span>}
+                {wait && <span className="session-meta-rest">{`· ${project ?? COPY.noProject}`}</span>}
+                {note && <span className="session-meta-rest">{`· ${note}`}</span>}
+                {from && <span className="session-meta-rest session-from">{`· ${COPY.fromPage(from)}`}</span>}
+                {status.kind === 'frozen' && <span className="session-frozen">{frozen}</span>}
+              </span>
+              <span className="sr-only">{details}</span>
+            </button>
+          </Tooltip>
         )}
-        <span className="session-actions">
-          {onPin && !task.archived && (
-            <IconButton
-              className="session-item-pin"
-              size="xs"
-              label={task.pinned ? COPY.unpinSession(title) : COPY.pinSession(title)}
-              tooltip={task.pinned ? COPY.unpin : COPY.pin}
-              icon={task.pinned ? UnpinGlyph : PinGlyph}
-              onClick={() => onPin(task)}
+        {/* The row's end: the members' fold in flow, and the actions laid over the title just before it. */}
+        <span className="session-tail">
+          {memberCount !== undefined && onFoldMembers && (
+            <TeamFold
+              count={memberCount}
+              folded={membersFolded}
+              hidden={membersHidden}
+              onToggle={() => {
+                onFoldMembers(task.id)
+              }}
             />
           )}
-          {onArchive && !task.archived && (
-            <IconButton
-              className="session-item-archive"
-              size="xs"
-              label={COPY.archiveSession(title)}
-              tooltip={COPY.archive}
-              icon={ArchiveGlyph}
-              onClick={() => onArchive(task)}
-            />
-          )}
-          <Menu
-            label={COPY.actionsFor(title)}
-            placement="bottom-end"
-            context={rowOf('.session-item')}
-            sections={() => menu(task, clearing)}
-            frosted
-            trigger={props => (
+          <span className="session-actions">
+            {onPin && !task.archived && (
               <IconButton
-                {...props}
-                className="session-item-more"
+                className="session-item-pin"
                 size="xs"
-                label={COPY.moreFor(title)}
-                tooltip={COPY.more}
-                icon={MoreGlyph}
+                label={task.pinned ? COPY.unpinSession(title) : COPY.pinSession(title)}
+                tooltip={task.pinned ? COPY.unpin : COPY.pin}
+                icon={task.pinned ? UnpinGlyph : PinGlyph}
+                onClick={() => onPin(task)}
               />
             )}
-          />
+            {onArchive && !task.archived && (
+              <IconButton
+                className="session-item-archive"
+                size="xs"
+                label={COPY.archiveSession(title)}
+                tooltip={COPY.archive}
+                icon={ArchiveGlyph}
+                onClick={event => {
+                  // From the keyboard, focus goes on to the next row before this one leaves and takes it away.
+                  const next = event.detail === 0 ? neighbourRow(event.currentTarget) : null
+                  onArchive(task)
+                  next?.focus()
+                }}
+              />
+            )}
+            <Menu
+              label={COPY.actionsFor(title)}
+              placement="bottom-end"
+              context={rowOf('.session-item')}
+              sections={() =>
+                onRename
+                  ? renameInPlace(menu(task, clearing), () => {
+                      setEditing(true)
+                    })
+                  : menu(task, clearing)
+              }
+              frosted
+              trigger={props => (
+                <IconButton
+                  {...props}
+                  className="session-item-more"
+                  size="xs"
+                  label={COPY.moreFor(title)}
+                  tooltip={COPY.more}
+                  icon={MoreGlyph}
+                />
+              )}
+            />
+          </span>
         </span>
       </div>
     </li>
@@ -316,6 +468,7 @@ function SessionGroupView({
   menu,
   onPin,
   onArchive,
+  onRename,
   clearing,
   others = [],
 }: ProjectNavigationActions & {
@@ -344,6 +497,7 @@ function SessionGroupView({
   menu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
   onPin?: ((task: TaskSummary) => void) | undefined
   onArchive?: ((task: TaskSummary) => void) | undefined
+  onRename?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
   clearing?: boolean | undefined
 }) {
   const shown = useMemo(() => foldMembers(group.tasks, group.members, foldedSet), [group.tasks, group.members, foldedSet])
@@ -354,6 +508,13 @@ function SessionGroupView({
   const workspaces = snapshot.catalog?.workspaces
   const manageable = snapshot.catalog !== undefined
   const count = group.tasks.length + others.reduce((sum, other) => sum + (other.live ? other.items.length : 0), 0)
+  const statusOf = (task: TaskSummary) =>
+    rowStatus(task, { unread: task.id !== selectedId && isUnread(task), stopping: cancelling.has(task.id), frozen: frozen !== null })
+  // Folded, the header says what its rows' marks would: what waits, failed, runs or is new in there.
+  const hidden = folded ? foldSummary(group.tasks.map(statusOf)) : undefined
+  // And a session whose members are folded away says the same of them.
+  const membersHidden = (leadId: string) =>
+    foldedSet.has(teamFoldKey(leadId)) ? foldSummary(membersOf(group.tasks, group.members, leadId).map(statusOf)) : undefined
   return (
     <section className="session-group" aria-label={group.label} data-shelf={group.id} data-flip-id={`group:${group.id}`} data-flip-scope="">
       {group.project ? (
@@ -362,6 +523,7 @@ function SessionGroupView({
           folded={folded}
           onFold={onFold}
           count={count}
+          hidden={hidden}
           onNew={workspaceId && onNewIn ? () => onNewIn(workspaceId) : undefined}
           onEditProject={onEditProject}
         />
@@ -371,6 +533,8 @@ function SessionGroupView({
           folded={folded}
           onFold={onFold}
           count={(waiting && count > 0) || folded ? count : undefined}
+          hidden={hidden}
+          name={group.label}
           actions={
             group.id === 'other' && onNewWithoutProject ? (
               <IconButton size="xs" label={COPY.newShort} tooltip={COPY.newShort} icon={PlusGlyph} onClick={onNewWithoutProject} />
@@ -390,6 +554,7 @@ function SessionGroupView({
                 member={group.members?.has(task.id) === true}
                 memberCount={memberCount}
                 membersFolded={memberCount !== undefined ? foldedSet.has(teamFoldKey(task.id)) : false}
+                membersHidden={memberCount !== undefined ? membersHidden(task.id) : undefined}
                 onFoldMembers={memberCount !== undefined ? onFoldMembers : undefined}
                 handoffWaits={awaiting.has(task.id)}
                 from={originTitle(task, snapshot)}
@@ -410,6 +575,7 @@ function SessionGroupView({
                 menu={menu}
                 onPin={manageable ? onPin : undefined}
                 onArchive={manageable && !isPersonalChat(snapshot, task) ? onArchive : undefined}
+                onRename={manageable ? onRename : undefined}
                 clearing={selected ? clearing : undefined}
               />
             )
@@ -454,6 +620,7 @@ export function Sidebar({
   sessionMenu,
   onPinSession,
   onArchiveSession,
+  onRenameSession,
   clearing,
   now,
   keepAwake,
@@ -515,6 +682,8 @@ export function Sidebar({
   sessionMenu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
   onPinSession?: ((task: TaskSummary) => void) | undefined
   onArchiveSession?: ((task: TaskSummary) => void) | undefined
+  /** Renames a session from its row, in place; without it 重命名 opens the menu's own dialog. */
+  onRenameSession?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
   clearing?: boolean | undefined
   now: number
   onBrowseProjects?: () => void
@@ -564,6 +733,7 @@ export function Sidebar({
             sessionMenu={sessionMenu}
             onPinSession={onPinSession}
             onArchiveSession={onArchiveSession}
+            onRenameSession={onRenameSession}
             clearing={clearing}
             now={now}
             space={spaces ? 'code' : undefined}
@@ -592,6 +762,108 @@ export function Sidebar({
   )
 }
 
+/** The members drawn under a session in a shelf: those after it, up to the next session that is not a member. */
+function membersOf(tasks: readonly TaskSummary[], members: ReadonlySet<string> | undefined, leadId: string): TaskSummary[] {
+  const at = tasks.findIndex(task => task.id === leadId)
+  if (at < 0 || !members?.size) return []
+  const after = tasks.slice(at + 1)
+  const end = after.findIndex(task => !members.has(task.id))
+  return end < 0 ? after : after.slice(0, end)
+}
+
+/** What a person can reach now: not leaving, not inside a folded shelf. */
+const reachable = (element: Element) =>
+  element.closest('[data-leaving]') === null && element.closest(".ui-collapse:not([data-state='open'])") === null
+const reachableRows = (list: Element): HTMLElement[] =>
+  [...list.querySelectorAll<HTMLElement>('.session-item-main[data-task-id]')].filter(reachable)
+
+/** What the arrow keys move between: each shelf's name and the rows a person can reach, in screen order. */
+const STOP = 'button.shelf-toggle, button.session-item-main'
+const VERTICAL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
+export const listStops = (list: Element): HTMLElement[] => [...list.querySelectorAll<HTMLElement>(STOP)].filter(reachable)
+
+/** The name of the shelf a row sits in. */
+const shelfOf = (row: Element): HTMLElement | null =>
+  row.closest('.session-group')?.querySelector<HTMLElement>(':scope > .shelf-head button.shelf-toggle') ?? null
+
+/**
+ * What an arrow key does from a shelf's name or a row: ↑/↓ step through what can be reached (a folded shelf's name stays
+ * one stop, its rows do not), Home/End go to the ends, → opens a folded shelf and steps into an open one, ← shuts an open
+ * shelf and goes from a row up to its shelf's name. Null where the key has nothing to do there (Enter stays the button's).
+ */
+export function arrowMove(
+  from: HTMLElement,
+  key: string,
+): { kind: 'focus'; to: HTMLElement } | { kind: 'fold'; toggle: HTMLElement } | null {
+  const list = from.closest('.session-list')
+  if (!list || !from.matches(STOP)) return null
+  const stops = listStops(list)
+  const at = stops.indexOf(from)
+  if (at < 0) return null
+  const focus = (to: HTMLElement | undefined) => (to && to !== from ? { kind: 'focus' as const, to } : null)
+  const shelf = from.matches('.shelf-toggle')
+  const open = shelf && from.getAttribute('aria-expanded') === 'true'
+  switch (key) {
+    case 'ArrowDown':
+      return focus(stops[at + 1])
+    case 'ArrowUp':
+      return focus(stops[at - 1])
+    case 'Home':
+      return focus(stops[0])
+    case 'End':
+      return focus(stops.at(-1))
+    case 'ArrowRight': {
+      if (!shelf) return null
+      if (!open) return { kind: 'fold', toggle: from }
+      const next = stops[at + 1]
+      return next && next.matches('.session-item-main') && shelfOf(next) === from ? focus(next) : null
+    }
+    case 'ArrowLeft':
+      if (open) return { kind: 'fold', toggle: from }
+      return shelf ? null : focus(shelfOf(from) ?? undefined)
+    default:
+      return null
+  }
+}
+
+/** The row after the one `from` is in, or the one before it where it is the last; never another copy of the same session. */
+export function neighbourRow(from: Element): HTMLElement | null {
+  const list = from.closest('.session-list')
+  const own = from.closest('.session-item')?.querySelector<HTMLElement>('.session-item-main[data-task-id]')
+  if (!list || !own) return null
+  const id = own.dataset.taskId
+  const rows = reachableRows(list)
+  const at = rows.indexOf(own)
+  if (at < 0) return null
+  const others = (side: HTMLElement[]) => side.find(row => row.dataset.taskId !== id) ?? null
+  return others(rows.slice(at + 1)) ?? others(rows.slice(0, at).reverse())
+}
+
+/**
+ * Where to scroll a list so a row shows: null while one of the session's rows (a pinned one has two) is already in view,
+ * else the scroll position that brings the first one just inside the nearer edge. The list's foot fades out, so a row
+ * there counts as in view only above the fade; at the top, a row's `inset` is what its shelf's name, held at the top
+ * while the shelf scrolls, covers.
+ */
+export function revealScroll(
+  view: { top: number; bottom: number },
+  rows: ReadonlyArray<{ top: number; bottom: number; inset?: number }>,
+  scrollTop: number,
+  fade = 20,
+): number | null {
+  const bottom = view.bottom - fade
+  const top = (row: { inset?: number }) => view.top + (row.inset ?? 0)
+  if (rows.length === 0 || rows.some(row => row.top >= top(row) && row.bottom <= bottom)) return null
+  const row = rows[0]!
+  return Math.max(0, row.top < top(row) ? scrollTop - (top(row) - row.top) : scrollTop + (row.bottom - bottom))
+}
+
+/** Where a row or shelf name sits for {@link revealScroll}; a row's top scroll margin is its shelf's name above it. */
+const revealBox = (element: HTMLElement) => {
+  const { top, bottom } = element.getBoundingClientRect()
+  return { top, bottom, inset: Number.parseFloat(getComputedStyle(element).scrollMarginTop) || 0 }
+}
+
 const SHELF_BODY = '.session-group > .ui-collapse'
 const shelfLayoutMoving = (list: HTMLElement) =>
   list.querySelector(`${SHELF_BODY}:is([data-state='closing'], [data-state='open']:not([data-settled]))`) !== null
@@ -614,6 +886,7 @@ const CodeList = memo(function CodeList({
   sessionMenu,
   onPinSession,
   onArchiveSession,
+  onRenameSession,
   clearing,
   now,
   space,
@@ -635,12 +908,43 @@ const CodeList = memo(function CodeList({
   sessionMenu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
   onPinSession?: ((task: TaskSummary) => void) | undefined
   onArchiveSession?: ((task: TaskSummary) => void) | undefined
+  onRenameSession?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
   clearing?: boolean | undefined
   now: number
   space: Space | undefined
   projectTree: boolean
 }) {
   const list = useRef<HTMLElement>(null)
+  useScrollHover(list)
+  // The session last opened from this list: the list is already where that row is.
+  const picked = useRef<string | null>(null)
+  const pick = useCallback(
+    (id: string) => {
+      picked.current = id
+      onSelect(id)
+    },
+    [onSelect],
+  )
+  // A session opened from elsewhere (the palette, a key, a notification) scrolls its row into view, unless it is
+  // already in view or its shelf is folded.
+  useEffect(() => {
+    const from = picked.current
+    picked.current = null
+    const element = list.current
+    if (selectedId === null || from === selectedId || !element) return undefined
+    const frame = requestAnimationFrame(() => {
+      const view = element.getBoundingClientRect()
+      if (view.height === 0) return
+      const rows = reachableRows(element)
+        .filter(row => row.dataset.taskId === selectedId)
+        .map(revealBox)
+      const top = revealScroll(view, rows, element.scrollTop)
+      if (top !== null) element.scrollTo({ top, behavior: motionAllowed() ? 'smooth' : 'auto' })
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+    }
+  }, [selectedId])
   const [folded, toggleShelf] = useFoldedShelves(shelvesKey(snapshot.device.id))
   const foldTeamMembers = useCallback(
     (leadId: string) => {
@@ -712,6 +1016,26 @@ const CodeList = memo(function CodeList({
       className="session-list"
       aria-label={COPY.navigation}
       data-session-filter={filter}
+      onKeyDown={event => {
+        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (event.nativeEvent.isComposing || !(event.target instanceof HTMLElement)) return
+        const move = arrowMove(event.target, event.key)
+        if (move?.kind === 'fold') move.toggle.click()
+        else if (move) {
+          move.to.focus({ preventScroll: true })
+          const scroller = event.currentTarget
+          const top = revealScroll(scroller.getBoundingClientRect(), [revealBox(move.to)], scroller.scrollTop)
+          if (top !== null) scroller.scrollTo({ top })
+        } else if (!(VERTICAL_KEYS.has(event.key) && event.target.matches(STOP))) return
+        // ↑/↓ at either end stay put rather than scroll the list away from the focus.
+        event.preventDefault()
+      }}
+      onScroll={event => {
+        // Rows pass under a shelf's name only past the list's top padding; until then the names paint nothing.
+        const scroller = event.currentTarget
+        const held = scroller.scrollTop > (Number.parseFloat(getComputedStyle(scroller).paddingTop) || 0)
+        if (held !== scroller.hasAttribute('data-shelf-held')) scroller.toggleAttribute('data-shelf-held', held)
+      }}
       onTransitionEnd={event => {
         if (
           event.propertyName === 'grid-template-rows'
@@ -759,12 +1083,13 @@ const CodeList = memo(function CodeList({
               foldedSet={folded}
               onFoldMembers={foldTeamMembers}
               now={now}
-              onSelect={onSelect}
+              onSelect={pick}
               onNewIn={onNewIn}
               onNewWithoutProject={onNewWithoutProject}
               menu={sessionMenu}
               onPin={onPinSession}
               onArchive={onArchiveSession}
+              onRename={onRenameSession}
               clearing={clearing}
               {...(group.id === 'waiting' ? { others } : {})}
               onEditProject={onEditProject}

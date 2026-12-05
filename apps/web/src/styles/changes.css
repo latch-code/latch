@@ -656,6 +656,13 @@
 .session-panel-changes[hidden] {
   display: none;
 }
+:where(:root[data-motion='reduce']) .changes-receipt {
+  animation: none;
+}
+:where(:root[data-motion='reduce']) .changes-chevron,
+:where(:root[data-motion='reduce']) .changes-receipt-scope > svg {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .changes-receipt {
     animation: none;

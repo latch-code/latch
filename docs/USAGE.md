@@ -50,6 +50,7 @@ Latch 不下载、不安装 Agent，也不代为登录。在运行 Host 的电�
 | [Cursor](https://cursor.com/docs/cli/acp) | 见链接 | `cursor-agent acp`；定义在这台 Mac 上带 `CURSOR_API_KEY` 时改用官方 SDK `@cursor/sdk`，不逐次询问 | 专有（Cursor 服务条款） |
 | [Antigravity](https://antigravity.google/download) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy acp …` | 专有（Google Antigravity 条款） |
 | [Grok Build](https://docs.x.ai/build) | `npm i -g @xai-official/grok` | `grok … agent stdio` | Grok Build 发布版条款；开源源码 Apache-2.0 |
+| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli) | `npm install -g @github/copilot` | `copilot … --acp --stdio`（ACP 是公开预览） | 专有（GitHub Copilot CLI License） |
 
 - 每个预设的最低版本、登录命令、权限模式与已知限制见 [HARNESSES.md](HARNESSES.md)。预设定义在 `packages/protocol/src/agent-presets.ts`。
 - 若用 pi 官方安装器安装，运行 `pi update --self` 更新这份安装，然后在「设置 › Harness › pi」按「重新检测」。[Pi 命令行文档](https://docs.pi.dev/latest/cli#update-pi-or-packages)
@@ -216,8 +217,15 @@ pnpm desktop -- --tailnet \
 **添加另一台电脑（桌面端）：** 一台 Mac 的桌面端可以连接另一台 Mac 的 Host。
 
 1. 在被连接的电脑上按上面的方法配置 HTTPS，运行 `pnpm latch device invite --code-file <新文件>`（或在它的桌面端「设置 → 设备」点「复制链接」），把文件或链接带到这台 Mac。
-2. 在这台 Mac 的「设置 → 电脑」点「添加电脑」。链接与连接码只由主进程读取，页面看不到。
-3. 被连接的电脑上弹出确认表单；核对两边的校验码后允许。
+2. 在这台 Mac 的「设置 → 电脑」点「添加电脑」，再点「粘贴链接」（这时才读剪贴板）或「选择文件…」。链接与连接码只由主进程读取，页面看不到。
+3. 被连接的电脑上弹出确认表单；核对两边的校验码后允许。进度、校验码和失败原因都显示在你点的那一行，悬停看下一步。
+
+那台电脑需要本机确认组件（目前只有 macOS 有）。没有的电脑在那一行显示「不能确认新设备」，暂时还不能添加。
+
+这台 Mac 已能用 SSH 密钥免密码登录那台电脑时，可以不带文件或链接：「添加电脑」下的「SSH 主机」列出 `~/.ssh/config` 里的主机，各自写出 `ssh -G` 得到的用户与地址；看起来是代码托管服务的（用户 `git`、Gerrit 端口、`git.`、`gitlab.`、`gerrit.`、`review.` 开头的名字、公共托管站）收在「显示全部」里。点一台旁边的「添加」。Latch 用系统的 ssh 在那台电脑上运行 `latch device invite --code-file`（写进临时目录，用完即删），取回链接后同上添加；仍要在那台电脑上确认。
+
+- 那台电脑需要已配置 HTTPS、Host 在运行，并且非交互的 ssh 会话能找到 `latch` 命令：在它的「设置 → 命令行」链接后，确认 `~/.local/bin` 在非交互 shell 的 PATH 里（如写进 `~/.zshenv`）。行上分别显示「Latch 没有运行」「没有 HTTPS 地址」「找不到 latch」。
+- ssh 不会询问密码或主机密钥，也不转发 ssh-agent。行上显示「需要登录」或「主机密钥未知」时，先在终端里用 `ssh <主机>` 连接一次，并让密钥由 ssh-agent 载入；「主机密钥变了」时先查明原因。
 
 配对后，点桌面端左下角状态栏里的电脑名，再点要去的电脑。主窗口会切到那台电脑的工作区。要回来，在同一个菜单里选「这台 Mac」，刚才的页面和草稿会保留。需要并排看两台电脑时，右键另一台电脑，选「在单独窗口打开」。
 

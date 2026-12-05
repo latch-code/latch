@@ -735,6 +735,19 @@ function configOptions(session, shape = 'full') {
           },
         ]
       : ownLevels(session)),
+    // As Copilot 1.0.120: a permissions switch outside the modes, which approves every tool when on.
+    ...(env.FAKE_ACP_ALLOW_ALL === '1'
+      ? [
+          {
+            id: 'allow_all',
+            name: 'Permissions',
+            category: 'permissions',
+            type: 'select',
+            currentValue: session.allow_all ?? 'off',
+            options: ['off', 'auto', 'on'].map(value => ({ value, name: value })),
+          },
+        ]
+      : []),
   ]
 }
 

@@ -404,7 +404,7 @@ export function UpdateArea({
           <SwitchRow
             className="settings-row"
             title={copy.autoDownload}
-            description={copy.autoDownloadDetail}
+            tooltip={copy.autoDownloadDetail}
             checked={view.autoDownload}
             onCheckedChange={actions.setAutoDownload}
           />

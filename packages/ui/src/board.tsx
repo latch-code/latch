@@ -32,6 +32,8 @@ export interface ModeStripOption<T extends string> {
   risk?: boolean
   /** Why it cannot be chosen: the segment's tooltip, and it stays focusable. */
   disabledReason?: string
+  /** A detail of the mode itself, behind the segment's hover; `disabledReason` takes the tooltip when both are there. */
+  hint?: string
 }
 
 /** The most segments in one row of a mode strip. */
@@ -135,7 +137,7 @@ export function ModeStrip<T extends string>({
           setHovered(null)
         }}>
         {options.map((option, index) => (
-          <Tooltip key={option.value} content={option.disabledReason}>
+          <Tooltip key={option.value} content={option.disabledReason ?? option.hint}>
             <button
               ref={element => {
                 buttons.current[index] = element

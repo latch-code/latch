@@ -371,6 +371,10 @@
   gap: 0;
   padding: 0;
 }
+/* The start page pads its input box at the top; this box opens with the lead band, flush with the rounded edge. */
+.workbench-home-composer .composer.team-start-box {
+  padding-top: 0;
+}
 .team-start-head {
   display: grid;
   gap: var(--sp-4);
@@ -1026,27 +1030,31 @@ button.team-member-main:hover {
   .team-bead {
     display: inline;
   }
-  /* Handed out as the drawing appears, member after member; a result reaching the results once, as its member ends. */
+  /*
+   * The drawing keeps time with one pass of a member's light (--m-edge): a bead crosses in 3/8 of it and goes round in
+   * 2/3, the second bead half a round behind. Handed out as the drawing appears, member after member; a result reaching
+   * the results once, as its member ends.
+   */
   .team-bead[data-run='sent'],
   .team-bead[data-run='back'] {
-    animation: team-bead 0.9s var(--e-enter) both;
+    animation: team-bead calc(var(--m-edge) * 3 / 8) var(--e-enter) both;
     animation-delay: calc(0.15s + var(--team-row, 0) * 0.12s);
   }
   /* Work carried to a member at work, and every result carried in while they wait to go back: two runs apart, on. */
   .team-bead[data-run='flow'],
   .team-bead[data-run='stream'] {
-    animation: team-bead 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    animation: team-bead calc(var(--m-edge) * 2 / 3) cubic-bezier(0.45, 0, 0.55, 1) infinite;
     animation-delay: calc(var(--team-row, 0) * -0.4s);
   }
   .team-bead.is-second[data-run='flow'],
   .team-bead.is-second[data-run='stream'] {
-    animation-delay: calc(var(--team-row, 0) * -0.4s - 0.8s);
+    animation-delay: calc(var(--team-row, 0) * -0.4s - var(--m-edge) / 3);
   }
   .team-end[data-end='returned'] > .team-node {
-    animation: team-arrive 0.9s var(--e-enter) 0.4s backwards;
+    animation: team-arrive calc(var(--m-edge) * 3 / 8) var(--e-enter) calc(var(--m-edge) / 6) backwards;
   }
   .team-member[data-work] .team-member-main::after {
-    animation: team-light 2.4s var(--e-micro) infinite;
+    animation: team-light var(--m-edge) var(--e-micro) infinite;
     animation-delay: calc(var(--team-row) * -0.6s);
   }
   .team-wire {

@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { closeSettings, noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
+import { closeSettings, noHorizontalOverflow, openAppearanceFold, openSection, openSettings } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
 import { homeInput } from './helpers/workbench.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -77,6 +77,7 @@ it('applies appearance commands locally and reads the same choices back in setti
     expect(await promptValue(input)).toBe('切换外观前保留的草稿')
     const settings = await openSettings(page)
     await openSection(settings, '外观')
+    await openAppearanceFold(settings)
     for (const [group, label] of [
       ['背景效果', '关'],
       ['动效', '减弱'],
@@ -258,11 +259,10 @@ it.each([
       await input.fill('面板项目')
       const projectSessions = palette.getByRole('group', { name: '会话', exact: true }).getByRole('option')
       await expect.poll(() => projectSessions.count()).toBe(3)
-      expect(await projectSessions.evaluateAll(rows => rows.map(row => row.getAttribute('aria-description')))).toEqual([
-        '面板项目',
-        '面板项目',
-        '面板项目',
-      ])
+      // The project, then the state and time the row's end shows.
+      const descriptions = await projectSessions.evaluateAll(rows => rows.map(row => row.getAttribute('aria-description')))
+      for (const description of descriptions) expect(description).toMatch(/^面板项目(?: · [^·]+)? · 刚刚$/u)
+      expect(descriptions).toContain('面板项目 · 等你处理 · 刚刚')
       expect(['升级依赖', '补充审批的端到端测试', '修复设置页密钥丢失']).toContain(await selectedRow())
       await shot(page, 'project-sessions')
 

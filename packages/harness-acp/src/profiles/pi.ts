@@ -52,10 +52,10 @@ export const piProfile: HarnessProfile = {
     expectedMode: 'ask',
     modeLadder: ['plan', 'ask', 'rule', 'never'],
     modeTiers: {
-      plan: { tier: 'plan', line: '只读文件，改文件和命令被拦下' },
-      ask: { tier: 'ask', line: '读文件不问，其余问你' },
-      rule: { tier: 'rule', line: '直接改文件，命令前问你' },
-      never: { tier: 'never', line: '直接改文件和运行命令' },
+      plan: { tier: 'plan', line: '只读文件，改文件和命令被拦下', sets: '/latch-permission plan' },
+      ask: { tier: 'ask', line: '读文件不问，其余问你', sets: '/latch-permission ask' },
+      rule: { tier: 'rule', line: '直接改文件，命令前问你', sets: '/latch-permission rule' },
+      never: { tier: 'never', line: '直接改文件和运行命令', sets: '/latch-permission never' },
     },
     readback: 'mode',
     // Where pi keeps its sessions, as in the person's terminal: the same files are listed for 接入已有会话.

@@ -12,7 +12,8 @@
 .message-content > :last-child {
   margin-bottom: 0;
 }
-.message-content p {
+.message-content p,
+.message-content .message-drawing-file {
   margin: 0 0 var(--sp-12);
 }
 /*
@@ -161,6 +162,14 @@
   font-family: var(--mono);
   font-size: var(--fs-meta);
   line-height: var(--lh-caption);
+}
+/* A drawing shown as the code it was written as. */
+.message-code-note {
+  margin-inline-end: auto;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  white-space: nowrap;
 }
 .message-code-copy,
 .message-code-expand {

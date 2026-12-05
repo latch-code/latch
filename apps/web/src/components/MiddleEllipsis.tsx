@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { Tooltip } from '@latch-code/ui'
 import { escapeHiddenCharacters } from './VisibleText.tsx'
 
 /** Where a path or command is cut: before its last two parts when they are short, else before the last one. */
@@ -20,10 +22,37 @@ function branchTailStart(text: string): number {
   return text.length - 12
 }
 
+/** A box that clips its text: wider inside than it is shown. Inline boxes have no width of their own and never clip. */
+const clips = (element: Element) => element.clientWidth > 0 && element.scrollWidth - element.clientWidth > 1
+
+/**
+ * Whether a line of text is cut short where it stands now: the element or one of its parts clips. Measured again
+ * whenever its box changes size or `text` changes, so a hover can say the whole text only when some of it is hidden.
+ */
+export function useCutText<T extends HTMLElement>(text: unknown): readonly [RefObject<T | null>, boolean] {
+  const ref = useRef<T>(null)
+  const [cut, setCut] = useState(false)
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element || typeof ResizeObserver !== 'function') return undefined
+    const measure = () => {
+      setCut(clips(element) || [...element.children].some(clips))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    for (const part of element.children) observer.observe(part)
+    return () => {
+      observer.disconnect()
+    }
+  }, [text])
+  return [ref, cut] as const
+}
+
 /**
  * A path or command on one line that keeps its end in view: when the line is too narrow, the middle gives way to an
- * ellipsis. The whole text is what assistive technology reads, and the native tooltip unless `title` is false (inside
- * a `Tooltip` that already has it).
+ * ellipsis. The whole text is what assistive technology reads, and the hover while some of it is cut, unless `title`
+ * is false (inside a `Tooltip` that already has it).
  */
 export function MiddleEllipsis({
   text,
@@ -37,12 +66,15 @@ export function MiddleEllipsis({
   /** What stays in view: a path's last parts, or a branch name's last word. */
   tail?: 'path' | 'branch'
 }) {
-  const cut = tail === 'branch' ? branchTailStart(text) : tailStart(text)
+  const [ref, cut] = useCutText<HTMLSpanElement>(text)
+  const at = tail === 'branch' ? branchTailStart(text) : tailStart(text)
   return (
-    <span className={className ? `middle-ellipsis ${className}` : 'middle-ellipsis'} {...(title ? { title: text } : {})}>
-      <span className="middle-ellipsis-head">{text.slice(0, cut)}</span>
-      <span className="middle-ellipsis-tail">{text.slice(cut)}</span>
-    </span>
+    <Tooltip content={title && cut ? text : undefined} describe={false}>
+      <span ref={ref} className={className ? `middle-ellipsis ${className}` : 'middle-ellipsis'}>
+        <span className="middle-ellipsis-head">{text.slice(0, at)}</span>
+        <span className="middle-ellipsis-tail">{text.slice(at)}</span>
+      </span>
+    </Tooltip>
   )
 }
 

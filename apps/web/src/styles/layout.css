@@ -292,6 +292,22 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
     padding-top: 0;
   }
 }
+@media (max-width: 1023.98px) {
+  :where(:root[data-motion='reduce']) .sidebar,
+  :where(:root[data-motion='reduce']) .sidebar.is-open {
+    transform: none;
+    opacity: 0;
+    transition:
+      opacity var(--m-micro) var(--e-micro),
+      visibility 0s linear var(--m-micro);
+  }
+  :where(:root[data-motion='reduce']) .sidebar.is-open {
+    opacity: 1;
+    transition:
+      opacity var(--m-micro) var(--e-micro),
+      visibility 0s;
+  }
+}
 @media (max-width: 1023.98px) and (prefers-reduced-motion: reduce) {
   .sidebar,
   .sidebar.is-open {
@@ -1176,7 +1192,8 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
  * The conversation would go under its minimum: the panel floats over it as a docked layer of the popover kind
  * (DESIGN「浮层」), below the title row, without a scrim.
  */
-.app-shell[data-inspector='sheet'] .inspector-column {
+.app-shell[data-inspector='sheet'] .inspector-column,
+.inspector-column[data-leaving] {
   /* Out of its track, whose area would otherwise be what it is placed against. */
   grid-area: auto;
   position: absolute;
@@ -1192,13 +1209,19 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
   box-shadow: var(--sh-pop);
   animation: fade-in var(--m-enter) var(--e-enter);
 }
-.app-shell[data-inspector='sheet'] .inspector-column-inner {
+.app-shell[data-inspector='sheet'] .inspector-column-inner,
+.inspector-column[data-leaving] .inspector-column-inner {
   width: 100%;
   border: 0;
 }
 .app-shell:not([data-inspector]) .inspector-column {
   visibility: hidden;
   transition: visibility 0s linear calc(var(--m-panel) * 0.7);
+}
+/* Closing, a floating panel fades out where it floated, as it came in. */
+.app-shell .inspector-column[data-leaving] {
+  pointer-events: none;
+  animation: ui-fade-out calc(var(--m-enter) * 0.7) var(--e-exit) both;
 }
 .inspector-resize {
   top: var(--panel-top, var(--title-row));
@@ -1319,8 +1342,32 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
   transform: translateX(-50%);
   animation: rise-in var(--m-enter) var(--e-enter);
 }
+/* Opacity only: its centring is a transform. */
+.toast[data-leaving] {
+  animation: ui-fade-out calc(var(--m-enter) * 0.7) var(--e-exit) both;
+}
 
 /* Reduced motion: the columns and the resize handle move at once; pages and floating pieces only fade. */
+:where(:root[data-motion='reduce']) .app-shell,
+:where(:root[data-motion='reduce']) .titlebar-lead,
+:where(:root[data-motion='reduce']) .sidebar-resize,
+:where(:root[data-motion='reduce']) .workspace {
+  transition: none;
+}
+:where(:root[data-motion='reduce']) .jump-latest,
+:where(:root[data-motion='reduce']) .info-page,
+:where(:root[data-motion='reduce']) .toast {
+  animation: fade-in var(--m-micro) var(--e-micro);
+}
+:where(:root[data-motion='reduce']) .info-page[data-leaving],
+:where(:root[data-motion='reduce']) .toast[data-leaving] {
+  animation: page-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) forwards;
+}
+:where(:root[data-motion='reduce']) .workspace-view > *,
+:where(:root[data-motion='reduce']) .workspace[data-info-page] .workspace-view > * {
+  translate: none;
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .app-shell,
   .titlebar-lead,
@@ -1333,7 +1380,8 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
   .toast {
     animation: fade-in var(--m-micro) var(--e-micro);
   }
-  .info-page[data-leaving] {
+  .info-page[data-leaving],
+  .toast[data-leaving] {
     animation: page-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) forwards;
   }
   .workspace-view > *,

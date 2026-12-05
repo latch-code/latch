@@ -152,10 +152,14 @@ export const antigravityProfile: HarnessProfile = {
     // Plan adds instructions, not a tool boundary. It is deliberately not ordered as a stricter permission mode.
     modeLadder: ['default', 'accept-edits', 'auto', 'turbo'],
     modeTiers: {
-      default: { tier: 'ask', name: '默认', line: '沿用 Antigravity 的工具权限规则' },
-      'accept-edits': { tier: 'rule', line: '直接修改目录内文件，命令按自身规则询问' },
-      auto: { tier: 'model', line: '自动改文件和评估命令，风险操作询问' },
-      turbo: { tier: 'never', line: '自动批准这个会话的工具调用，包括终端命令和工作目录外的文件访问。' },
+      default: { tier: 'ask', name: 'Default', line: '沿用 Antigravity 的工具权限规则' },
+      'accept-edits': { tier: 'rule', name: 'Accept edits', line: '直接修改目录内文件，命令按自身规则询问' },
+      auto: { tier: 'model', name: 'Auto', line: '自动改文件和评估命令，风险操作询问' },
+      turbo: {
+        tier: 'never',
+        line: '自动批准这个会话的工具调用，包括终端命令和工作目录外的文件访问。',
+        sets: SKIP,
+      },
     },
     // Plan is drawn as writing a plan, neither a second 默认 nor read-only (its docs: modes, planning).
     modeGlyphs: { plan: 'plan' },
@@ -226,7 +230,12 @@ export const antigravityFixedPermissions: HarnessProfile = {
     ...antigravityProfile.permission,
     approvals: 'none',
     modeLadder: ['default', 'accept-edits', 'auto'],
-    modeTiers: { default: fixedMode('默认'), 'accept-edits': fixedMode('Accept edits'), auto: fixedMode('Auto'), plan: fixedMode('Plan') },
+    modeTiers: {
+      default: fixedMode('Default'),
+      'accept-edits': fixedMode('Accept edits'),
+      auto: fixedMode('Auto'),
+      plan: fixedMode('Plan'),
+    },
     notes: [`定义已设置 ${SKIP}。要恢复工具询问，请修改启动参数。`],
   },
 }

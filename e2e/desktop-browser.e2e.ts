@@ -210,6 +210,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),
@@ -302,27 +303,39 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       expect(await foot.locator('[data-tone="warn"]').count()).toBe(1)
       await captureThemes(app, page, 'loaded--1440')
 
-      // Viewport presets: the page lays out at the preset's width, scaled into the panel; rotated; and back.
+      // Viewport presets, in ⋯: the page lays out at the preset's width, scaled into the panel; rotated; and back. A
+      // viewport or appearance that is not the default shows as one tag at the end of the address.
       const width = () => inGuest<number>(guestId, 'innerWidth')
-      await panel.getByRole('button', { name: '视口：适应面板', exact: true }).click()
-      await page.getByRole('menuitemradio', { name: /^手机/u }).click()
+      const tag = panel.locator('.browser-address-tag')
+      const more = panel.locator('.browser-toolbar').getByRole('button', { name: '更多', exact: true })
+      const choose = async (entry: '视口' | '外观', option: string | RegExp) => {
+        await more.click()
+        await page.getByRole('menuitem', { name: entry }).click()
+        await page.getByRole('menuitemradio', { name: option }).click()
+      }
+      const rotate = async () => {
+        await more.click()
+        await page.getByRole('menuitem', { name: '旋转', exact: true }).click()
+      }
+      expect(await tag.count()).toBe(0)
+      await choose('视口', /^手机/u)
       await waitFor(async () => (await width()) === 390)
       await panel.getByText(/^390 × 844 @3x · \d+%$/u).waitFor()
+      expect(await tag.innerText()).toBe('手机')
       // A phone has Latch's frame around it, outside the page.
       await panel.locator('.browser-phone-frame').waitFor()
       const phone = (await viewOf(guestId))!.bounds
       expect(phone.width).toBeLessThan(placed.width)
       expect(phone.height / phone.width).toBeCloseTo(844 / 390, 1)
       await captureThemes(app, page, 'phone--1440')
-      await panel.getByRole('button', { name: '旋转', exact: true }).click()
+      await rotate()
       await waitFor(async () => (await width()) === 844)
-      await panel.getByRole('button', { name: '视口：手机', exact: true }).click()
-      await page.getByRole('menuitemradio', { name: /^Android 手机/u }).click()
+      await choose('视口', /^Android 手机/u)
       // A fractional pixel ratio may round the layout width by one pixel.
       await waitFor(async () => Math.abs((await width()) - 915) <= 1)
       // The panel has the new preset before it turns it.
-      await panel.getByRole('button', { name: '视口：Android 手机', exact: true }).waitFor()
-      await panel.getByRole('button', { name: '旋转', exact: true }).click()
+      await expect.poll(() => tag.innerText()).toBe('Android 手机')
+      await rotate()
       await waitFor(async () => Math.abs((await width()) - 412) <= 1)
       expect(await inGuest<number>(guestId, 'devicePixelRatio')).toBeCloseTo(2.625, 2)
       await captureThemes(app, page, 'android--1440')
@@ -330,28 +343,27 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         ['小屏手机', 375],
         ['大屏手机', 440],
       ] as const) {
-        await panel.locator('.browser-toolbar button[aria-label^="视口："]').click()
-        await page.getByRole('menuitemradio', { name: new RegExp(`^${label}`, 'u') }).click()
+        await choose('视口', new RegExp(`^${label}`, 'u'))
         await waitFor(async () => (await width()) === size)
-        await panel.getByRole('button', { name: `视口：${label}`, exact: true }).waitFor()
+        await expect.poll(() => tag.innerText()).toBe(label)
         await captureThemes(app, page, `${size === 375 ? 'phone-small' : 'phone-large'}--1440`)
       }
-      await panel.getByRole('button', { name: '视口：大屏手机', exact: true }).click()
-      await page.getByRole('menuitemradio', { name: '适应面板', exact: true }).click()
+      await choose('视口', '适应面板')
       await waitFor(async () => (await width()) === placed.width)
+      await tag.waitFor({ state: 'detached' })
 
       // Appearance: the page's prefers-color-scheme follows the choice.
       const dark = () => inGuest<boolean>(guestId, `matchMedia('(prefers-color-scheme: dark)').matches`)
       // Playwright emulates light on every page it attaches to, the views too: the starting value is that.
       const systemDark = await dark()
-      await panel.getByRole('button', { name: '外观：跟随系统', exact: true }).click()
-      await page.getByRole('menuitemradio', { name: systemDark ? '浅色' : '深色', exact: true }).click()
+      await choose('外观', systemDark ? '浅色' : '深色')
       await waitFor(async () => (await dark()) === !systemDark)
-      await panel.getByRole('button', { name: /^外观：(浅色|深色)$/u }).click()
-      await page.getByRole('menuitemradio', { name: '跟随系统', exact: true }).click()
+      await expect.poll(() => tag.innerText()).toBe(systemDark ? '浅色' : '深色')
+      await choose('外观', '跟随系统')
       // Back to the system's own scheme (Playwright's own emulation of the page goes with the override).
       const nativeDark = await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors)
       await waitFor(async () => (await dark()) === nativeDark)
+      await tag.waitFor({ state: 'detached' })
 
       // 截图 puts the visible page into the draft's attachments; nothing is sent.
       const draft = page.locator('.composer .composer-input [role="textbox"]').first()

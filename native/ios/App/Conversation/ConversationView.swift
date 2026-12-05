@@ -174,14 +174,15 @@ struct ConversationView: View {
         } else { title }
     }
     private var title: some View {
-        let line: (parts: [String], neverAsks: Bool) = hasContent ? PhoneConversation.subtitle(model.detail, engine: engine) : ([engine], false)
+        let line: (parts: [String], neverAsks: Bool, amber: String?) =
+            hasContent ? PhoneConversation.subtitle(model.detail, engine: engine) : ([engine], false, nil)
         let delegated = PhoneAgents.ownerName(model.snapshot, task: hasContent ? model.detail["summary"] : summary, windowOpen: model.verifiedUntil != nil)
         let current = hasContent ? model.detail["summary"] : summary
         let imported = PhoneHistory.mark(current, sourceLabel: current["imported"]["from"].string.flatMap { from in
             model.engineInfo(from) != .null ? model.engineName(from) : nil
         })
         return HeaderTitle(title: (hasContent ? model.detail["summary"]["title"].string : nil) ?? model.summary(of: id)["title"].string ?? "会话",
-            subtitle: (([delegated, imported?.label].compactMap { $0 }) + line.parts, line.neverAsks), detail: imported?.detail)
+            subtitle: (([delegated, imported?.label].compactMap { $0 }) + line.parts, line.neverAsks, line.amber), detail: imported?.detail)
     }
     /** After a declined Face ID or a closed window: the session's name stays, and one plain way back in. There is no unlock screen before the first try. */
     private var locked: some View {
@@ -710,14 +711,14 @@ extension View {
 
 private struct HeaderTitle: View {
     let title: String
-    let subtitle: (parts: [String], neverAsks: Bool)
+    let subtitle: (parts: [String], neverAsks: Bool, amber: String?)
     /** What a part of the line stands for in full (from where and how a session was brought in), for VoiceOver. */
     var detail: String? = nil
     @Environment(\.horizontalSizeClass) private var width
     private var line: Text {
         subtitle.parts.enumerated().reduce(Text("")) { text, entry in
             let part = Text((entry.offset > 0 ? " · " : "") + entry.element)
-            return text + (subtitle.neverAsks && entry.element == PhoneConversation.tierTitles["never"] ? part.foregroundColor(PhoneTheme.amber) : part)
+            return text + (subtitle.neverAsks && entry.element == subtitle.amber ? part.foregroundColor(PhoneTheme.amber) : part)
         }
     }
     var body: some View {

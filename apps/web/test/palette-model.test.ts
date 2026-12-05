@@ -43,6 +43,19 @@ describe('palette groups', () => {
     expect(groups[1]!.rows.map(row => row.id)).toEqual(['new'])
   })
 
+  it('puts commands named by the words above settings sections found only by a word on their page', () => {
+    const groups = (settings: PaletteEntry[]) =>
+      paletteGroups({
+        ...none,
+        level: 'root',
+        query: '密度',
+        settings,
+        commands: [entry('density', '密度：标准')],
+      }).map(group => group.label)
+    expect(groups([entry('settings:appearance', '外观', { keywords: '主题 密度' })])).toEqual(['命令', '设置'])
+    expect(groups([entry('settings:density', '密度设置')])).toEqual(['设置', '命令'])
+  })
+
   it('shows a shared Code workspace once while keeping mixed-source results distinguishable', () => {
     const code = entry('c', 'release', { codeSession: true, sub: 'latch' })
     const agent = entry('a', 'release checks', { sub: 'Reviewer' })
@@ -65,7 +78,8 @@ describe('palette groups', () => {
       commands: [entry('c', '轮换密钥'), entry('n', '新会话', { root: true })],
       messages: search({ rows: [entry('m', '…写入密钥')] }),
     })
-    expect(groups.map(group => group.label)).toEqual(['会话', '文件', 'Harness', '设置', '命令', '在消息中'])
+    // 模型服务 holds 密钥 only as a word on its page, while 轮换密钥 is named by it: the command comes first.
+    expect(groups.map(group => group.label)).toEqual(['会话', '文件', 'Harness', '命令', '设置', '在消息中'])
     expect(groups.find(group => group.label === 'Harness')!.rows.map(row => row.id)).toEqual(['a'])
     expect(groups.find(group => group.label === '命令')!.rows.map(row => row.id)).toEqual(['c'])
   })
@@ -139,6 +153,13 @@ describe('palette matching', () => {
       2,
     )
     expect(recent.map(item => item.id)).toEqual(['new', 'mid'])
+  })
+
+  it('leaves the session already in front of you out of 最近会话', () => {
+    const task = (id: string, updatedAt: string) => ({ id, updatedAt }) as unknown as TaskSummary
+    const tasks = [task('open', '2026-05-01'), task('b', '2026-04-01'), task('c', '2026-03-01')]
+    expect(recentSessions(tasks, 2, 'open').map(item => item.id)).toEqual(['b', 'c'])
+    expect(recentSessions(tasks, 2, null).map(item => item.id)).toEqual(['open', 'b'])
   })
 
   it('starts a long snippet just before its match', () => {

@@ -151,7 +151,7 @@ describe('conversation forks', () => {
         .toContain('权限「按规则放行」→ 更严的「先问你」')
       // That files are not copied or rolled back is the notice's tooltip.
       expect(await tooltipText(page, notice.locator('.ui-hint-label'))).toBe('文件不会复制或回滚；同一项目中的会话共用项目文件夹。')
-      await expect.poll(() => permissionWords(page)).toContain('先问你')
+      await expect.poll(() => permissionWords(page)).toContain('approve')
       await page.screenshot({ path: 'test-results/fork-popover-1440.png' })
       await notice.getByRole('button', { name: '取消分叉', exact: true }).click()
 
@@ -261,10 +261,10 @@ describe('conversation forks', () => {
         .first()
         .click()
       await pick(page, 'Qwen Code').click()
-      await expect.poll(() => label(/^权限：/u), { timeout: 20_000 }).toContain('先问你')
+      await expect.poll(() => label(/^权限：/u), { timeout: 20_000 }).toContain('Default')
       await permissionControl(page).click()
-      await pick(page, '不再询问').click()
-      await expect.poll(() => label(/^权限：/u)).toContain('不再询问')
+      await pick(page, 'YOLO').click()
+      await expect.poll(() => label(/^权限：/u)).toContain('YOLO')
       await page.keyboard.press('Escape')
 
       await page.keyboard.press('Meta+k')
@@ -275,7 +275,7 @@ describe('conversation forks', () => {
       await page.getByRole('button', { name: '从这里分叉', exact: true }).first().click()
       await notice.waitFor()
       // The same Harness: the source's row, model and thinking, with nothing to explain.
-      expect(await label(/^权限：/u)).toContain('按规则放行')
+      expect(await label(/^权限：/u)).toContain('Auto Edit')
       expect(await label(/^模型：/u)).toBe('模型：Large')
       expect(await page.locator('.model-level').filter({ visible: true }).first().innerText()).toBe('High')
       expect(await notice.locator('.fork-missed').count()).toBe(0)
@@ -306,7 +306,7 @@ describe('conversation forks', () => {
       expect([...shown].filter(line => !mapped.includes(line))).toEqual([
         '来源会话的模型「Large」、思考「High」与权限「按规则放行」要等读到 goose 的选项后才能沿用。',
       ])
-      expect(await label(/^权限：/u)).toContain('先问你')
+      expect(await label(/^权限：/u)).toContain('approve')
       await page.screenshot({ path: 'test-results/fork-carry-1280.png', fullPage: true })
       const input = page.getByRole('textbox', { name: '新会话消息', exact: true })
       await input.fill('在 goose 里继续')
@@ -346,7 +346,7 @@ describe('conversation forks', () => {
       await page.locator('.composer-stop').getByText('Harness 的设置变了', { exact: true }).waitFor()
       await page.getByRole('button', { name: '在新会话中继续', exact: true }).click()
       await notice.waitFor()
-      await expect.poll(() => label(/^权限：/u)).toContain('先问你')
+      await expect.poll(() => label(/^权限：/u)).toContain('Default')
       expect(await notice.locator('.fork-missed').count()).toBe(0)
       await page.screenshot({ path: 'test-results/fork-drift-1280.png', fullPage: true })
       await input.fill('换个会话接着问')
@@ -383,7 +383,7 @@ describe('conversation forks', () => {
       await expect
         .poll(() => notice.locator('.fork-missed').allInnerTexts(), { timeout: 20_000 })
         .toContain('来源不读写文件，用 Qwen Code 的默认项')
-      expect(await label(/^权限：/u)).toContain('先问你')
+      expect(await label(/^权限：/u)).toContain('Default')
       await page.screenshot({ path: 'test-results/fork-chat-1280.png', fullPage: true })
       await context.close()
       expect(found.toSorted()).toEqual(expect.arrayContaining(['goose', 'qwen']))

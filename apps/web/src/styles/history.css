@@ -304,6 +304,9 @@
   .history-level[data-level='preview'] {
     animation: page-in var(--m-push) var(--e-push);
   }
+  :where(:root[data-motion='reduce']) .history-level[data-level='preview'] {
+    animation: fade-in var(--m-micro) var(--e-micro);
+  }
   @media (prefers-reduced-motion: reduce) {
     .history-level[data-level='preview'] {
       animation: fade-in var(--m-micro) var(--e-micro);

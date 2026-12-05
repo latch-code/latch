@@ -399,8 +399,10 @@ describe('tool rows and command blocks', () => {
         .evaluate(element => element.scrollWidth > element.clientWidth + 1)
       if (cutShort) expect(await done.locator('.command-line').innerText()).toBe(`$ ${RUNNING}`)
       else expect(await done.locator('.command-line').count()).toBe(0)
-      // A command on several lines opens to the same evidence, whole, never to a list of its arguments.
-      const several = settled.locator('.tool-card').filter({ hasText: 'Write notes' })
+      // A command on several lines shows its first line, unwrapped, and how many more; it opens to the same evidence,
+      // whole, never to a list of its arguments.
+      const several = settled.locator('.tool-card').filter({ hasText: 'cat <<EOF > notes.txt' })
+      expect(await several.locator('.process-more').innerText()).toBe('+2 行')
       await several.locator('.tool-card-header').click()
       expect(await several.locator('.command-line').innerText()).toBe('$ cat <<EOF > notes.txt\nfirst\nEOF')
       expect(await several.locator('.argument-list').count()).toBe(0)

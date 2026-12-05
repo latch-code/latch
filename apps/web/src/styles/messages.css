@@ -1061,14 +1061,72 @@
   min-height: 30px;
 }
 
-/* A settled turn's reads, as one row that opens to the rows they were, on a rail of their own. */
+/* An opened run or section: its steps as a compact list on a rail of their own. */
 .reads-rows {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: 0;
   margin: 0 0 var(--sp-4) var(--sp-8);
   padding: var(--sp-2) 0 var(--sp-2) var(--sp-16);
   box-shadow: inset 1px 0 0 var(--line);
+}
+.reads-rows > .steps-rest-body > .ui-collapse-inner {
+  display: flex;
+  flex-direction: column;
+}
+/*
+ * A step in the list is 22 high with a 12px glyph. A file is in the proportional face, its name in the second ink and
+ * its folder fainter; a query and a command are 12px mono, the command quiet with only its program in the second ink.
+ * A command that runs or whose outcome is uncertain keeps its block.
+ */
+.work-rows .reads-rows .tool-card:not(.is-block) > .tool-tray > .tool-card-header,
+.work-rows .reads-rows .steps-rest {
+  min-height: 22px;
+  font-size: var(--fs-mono);
+  line-height: var(--lh-mono);
+}
+.work-rows .reads-rows .tool-card:not(.is-block) .kind-glyph svg {
+  width: 12px;
+  height: 12px;
+}
+.work-rows .reads-rows .tool-card:not(.is-block) .process-object.is-path {
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.work-rows .reads-rows .tool-card:not(.is-block) .process-object.is-mono {
+  font-size: var(--fs-code);
+}
+.work-rows .reads-rows .tool-card.is-command:not(.is-block) .process-object.is-mono {
+  color: var(--muted);
+}
+.work-rows .reads-rows .tool-card:not(.is-block) .command-program {
+  color: var(--ink-2);
+}
+/* A thought between steps is a 20 high line of faint 12px words, without a glyph, aligned with the steps' words. */
+.work-rows .reads-rows .thinking > .thinking-toggle {
+  min-height: 20px;
+  color: var(--faint);
+  font-size: var(--fs-code);
+  line-height: var(--lh-mono);
+}
+.work-rows .reads-rows .thinking > .thinking-toggle > .kind-glyph {
+  visibility: hidden;
+}
+.work-rows .reads-rows .thinking > .thinking-toggle > .thinking-label {
+  color: inherit;
+}
+.work-rows .reads-rows .steps-rest {
+  color: var(--muted);
+}
+/* How many more lines a command has after the one its row shows. */
+.process-more {
+  flex-shrink: 0;
+  color: var(--faint);
+  font-size: var(--fs-code);
+  line-height: var(--lh-mono);
+  white-space: nowrap;
 }
 /* The disclosure clips its contents on the right. Keep the whole keyboard focus ring inside it. */
 .work-rows .steps-row :is(.process-row, .tool-tray > .tool-card-header) {
@@ -1092,6 +1150,15 @@
 @media (pointer: coarse) {
   .work-rows .steps-row .process-row,
   .work-rows .steps-row .reads-rows .tool-card > .tool-tray > .tool-card-header {
+    min-height: 44px;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+@media (pointer: coarse) {
+  .work-rows .reads-row > .process-row,
+  .work-rows .reads-rows .tool-card:not(.is-block) > .tool-tray > .tool-card-header,
+  .work-rows .reads-rows .steps-rest,
+  .work-rows .reads-rows .thinking > .thinking-toggle {
     min-height: 44px;
     -webkit-tap-highlight-color: transparent;
   }

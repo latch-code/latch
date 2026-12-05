@@ -62,6 +62,8 @@ import {
   type SessionStopCode,
 } from '../core/securityCopy.ts'
 import { retryOfRefused, type RefusedInput } from '../core/refusedInput.ts'
+import { SHELL_COPY } from './copy.ts'
+import { mayReadAhead, privateSession, windowTitle } from './frontSession.ts'
 import { sessionMenuSections, type BoardMarkActions, type SessionPatch } from '../sessionMenu.ts'
 import { askJoinItem, leaveItem } from '../board/ItemPageJoin.tsx'
 import { codeSession, itemOfSession } from '../board/items.ts'
@@ -216,9 +218,6 @@ function useReadMarkers(deviceId: string, tasks: TaskSummary[], selected: Pick<T
 
 /** Session IDs are never empty. */
 const NEW_SESSION_DRAFT = ''
-/** Text only a device that may read every kind of data sees: an agent's session, or one an assistant ran. */
-const privateSession = (task: TaskSummary | undefined): boolean =>
-  task !== undefined && (task.personal !== undefined || task.agent !== undefined || task.agentPrivate === true)
 
 type Harness = ReturnType<typeof useHarness>
 type ToastMessage = { text: string; tone: 'ok' | 'error' }
@@ -988,9 +987,10 @@ export function useSessionController({
     () => snapshot.tasks.some(task => !task.archived && task.status === 'idle' && unread(task)),
     [snapshot.tasks, unread],
   )
+  const title = windowTitle(inFront ? summary : undefined, SHELL_COPY.untitled, waiting, hasUnreadReady)
   useEffect(() => {
-    document.title = waiting ? `(${waiting}) Latch` : hasUnreadReady ? '• Latch' : 'Latch'
-  }, [waiting, hasUnreadReady])
+    document.title = title
+  }, [title])
 
   useEffect(() => {
     // The list can pass over a settlement: a newer run is not the one being stopped.
@@ -1581,6 +1581,15 @@ export function useSessionController({
       return false
     }
   })
+  /**
+   * 重命名 in the sidebar's row: a plain request, no requestId and nothing kept pending. A refusal or no answer is said
+   * once and the list is read again, so the row shows the title the Host has.
+   */
+  const renameTask = useStableCallback(async (task: TaskSummary, title: string) => {
+    const done = await patchTask(task, { title })
+    if (!done) void refresh()
+    return done
+  })
   const [archivedLast, setArchivedLast] = useState<TaskSummary | null>(null)
   const undoArchive = useStableCallback(() => {
     if (archivedLast) void patchTask(archivedLast, { archived: false })
@@ -1591,7 +1600,10 @@ export function useSessionController({
   })
   const exportTask = useStableCallback(async (task: TaskSummary) => {
     try {
-      const data = task.id === current?.summary.id ? current : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
+      const data =
+        task.id === current?.summary.id
+          ? harness.liveDetail.freshest(current)
+          : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await saveText(
         exportFileName(data.summary.title),
         transcriptMarkdown(data, { harness: runningHarness(catalog, data.summary)?.capabilities.display.label }),
@@ -1618,7 +1630,10 @@ export function useSessionController({
   )
   const copyTask = useStableCallback(async (task: TaskSummary) => {
     try {
-      const data = task.id === current?.summary.id ? current : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
+      const data =
+        task.id === current?.summary.id
+          ? harness.liveDetail.freshest(current)
+          : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await writeClipboard(transcriptMarkdown(data))
       setToast({
         get text() {
@@ -2013,6 +2028,21 @@ export function useSessionController({
                 ? COPY.messageTopic(topicName)
                 : startWords
 
+  /**
+   * Reads a session ahead of its opening, as a pointer rests on its row: only one this device may read here (a private
+   * session only with the full data scope), while connected, and never the open one. `null` stops the read.
+   */
+  const prefetchSession = useStableCallback((id: string | null) => {
+    const task = id === null ? undefined : snapshot.tasks.find(item => item.id === id)
+    const reader = {
+      privateVisible,
+      view: access.legacy || access.scopes.has('view'),
+      connected: harness.connection === 'connected',
+      selectedId,
+    }
+    harness.prefetch(mayReadAhead(task, reader) ? task.id : null)
+  })
+
   return {
     parkInputDraft: () => {
       const hidden = inputId !== null && (summary === undefined || privateSession(summary) || privateDraftId.current === inputId)
@@ -2147,6 +2177,7 @@ export function useSessionController({
     runningInfo,
     harnessName,
     reading,
+    prefetchSession,
     stopSession,
     submission,
     choice,
@@ -2216,6 +2247,7 @@ export function useSessionController({
     selectedClearing,
     pinTask,
     archiveTask,
+    renameTask,
     sessionMenu,
     clearable,
     armClear,

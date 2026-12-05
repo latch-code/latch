@@ -376,7 +376,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     routeHash: 'short',
     mcpSetHash: 'short',
   },
-  'task.mode.widened': { sessionId: 'short', toHash: 'short' },
+  'task.mode.widened': { sessionId: 'short', toHash: 'short', source: 'show' },
   'task.model.bypassed': { sessionId: 'short' },
   'task.model.fallback': { sessionId: 'short', providerId: 'short', candidate: 'show', errorClass: 'show' },
   'task.model.route-changed': { sessionId: 'short', toHash: 'short', providerId: 'short', routeHash: 'short' },

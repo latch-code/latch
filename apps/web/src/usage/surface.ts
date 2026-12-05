@@ -30,6 +30,22 @@ export async function refreshLimits(ids?: readonly string[], retry = false): Pro
   }
 }
 
+let reads: Promise<unknown> = Promise.resolve()
+
+/**
+ * One read of the usage records. The Host reads them one at a time and tells a second to come back a second later, so
+ * the page queues its own: the limits' recent use and the usage view's first read, asked together on opening, both
+ * land at once. A read aborted while it waits is never sent.
+ */
+export function readUsage<T>(route: 'usage' | 'model-usage', body: object, signal?: AbortSignal): Promise<T> {
+  const read = reads.then(() => {
+    signal?.throwIfAborted()
+    return api<T>(route, { method: 'POST', body, ...(signal ? { signal } : {}) })
+  })
+  reads = read.catch(() => {})
+  return read
+}
+
 let current: UsageRequest | null = null
 const listeners = new Set<() => void>()
 const notify = () => {

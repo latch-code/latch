@@ -254,10 +254,24 @@ export type ComputerView = ComputerSummary
 
 export interface ComputersView {
   computers: ComputerView[]
-  /** Only on this Mac's own page: an addition in progress, and the code to compare once it waits on the other computer. */
-  adding?: { stage: 'checking' | 'waiting'; origin: string; fingerprint?: string } | null
+  /**
+   * Only on this Mac's own page: an addition in progress, and the code to compare once it waits on the other computer.
+   * Over SSH (`alias`) it first fetches that computer's link (`ssh`, no address yet).
+   */
+  adding?: { stage: 'ssh' | 'checking' | 'waiting'; origin?: string; alias?: string; fingerprint?: string } | null
   /** Only on this Mac's own page: another computer's credentials could not be opened, so the list is read-only. */
   problem?: 'credentials'
+}
+
+/** An SSH alias from this Mac's ~/.ssh/config, with its effective target as `ssh -G` resolves it. */
+export interface SshHostView {
+  alias: string
+  /** The effective login name, when it is not this Mac's own. */
+  user?: string
+  /** The effective host name, when it is not the alias. */
+  hostName?: string
+  /** It looks like a code-hosting service: listed behind 显示全部. */
+  hidden?: true
 }
 
 export type ComputerResult = { ok: true; hostId?: string; revokedThere?: boolean } | { ok: false; error: string; message: string }
@@ -296,6 +310,10 @@ export interface ShellComputers {
   openWorkPost?(itemId: string, postId: string): Promise<ComputerResult>
   add?(source: 'clipboard' | 'file'): Promise<ComputerResult>
   cancelAdd?(): Promise<ComputerResult>
+  /** This Mac's page: the SSH aliases main read from ~/.ssh/config (never a key path or another setting). */
+  sshHosts?(): Promise<SshHostView[]>
+  /** This Mac's page: main runs ssh to that alias, gets a one-time link there and adds it as it adds a copied one. */
+  addOverSsh?(alias: string): Promise<ComputerResult>
   trustCertificate?(hostId: string): Promise<ComputerResult>
   remove?(hostId: string): Promise<ComputerResult>
 }
@@ -460,6 +478,15 @@ export interface LatchShell {
     set(value: Pick<NotificationPreferences, 'completion' | 'approval' | 'title'>): Promise<NotificationPreferences | undefined>
     subscribeState?(callback: (state: NotificationPreferences) => void): () => void
     subscribe(callback: (sessionId: string) => void): () => void
+    /** 「发送测试通知」: main's own fixed words, after a real press; true only says it was handed to the system. */
+    test?(): Promise<boolean>
+    /** 「打开系统设置」 for notifications, macOS only, after a real press; resolves whether it opened. */
+    openSettings?(): Promise<boolean>
+  }
+  /** Whether this Mac's app has shown its first-run flow; main keeps the record. Absent on other computers' pages. */
+  onboarding?: {
+    get(): Promise<{ done: boolean } | undefined>
+    finish(): Promise<{ done: boolean } | undefined>
   }
   kind: 'electron'
   devMode: boolean

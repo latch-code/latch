@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { FolderTree, Redo2, WrapText } from 'lucide-react'
+import { FolderTree, Redo2 } from 'lucide-react'
 import type { ChangedFile, ChangeList, Message, NotRestoredFile, ReviewNote, TaskSummary, TurnChanges } from '@latch-code/protocol'
 import {
   Button,
@@ -11,7 +11,6 @@ import {
   Menu,
   MenuFooterNote,
   Popover,
-  SegmentedControl,
   Spinner,
   useLayerClose,
   type MenuSection,
@@ -148,6 +147,8 @@ const COPY = defineCopy(
     goDelivery: '去交付',
     layout: '排列',
     wrap: '自动换行',
+    on: '开',
+    off: '关',
     tree: '文件树',
     more: '更多',
     copyPatch: '复制补丁',
@@ -235,6 +236,8 @@ const COPY = defineCopy(
     goDelivery: 'Go to delivery',
     layout: 'Layout',
     wrap: 'Wrap lines',
+    on: 'On',
+    off: 'Off',
     tree: 'File tree',
     more: 'More',
     copyPatch: 'Copy patch',
@@ -901,7 +904,6 @@ function ReadableChanges({
   const treeOn = !git && !phone && (preferences.diffTree ?? treeOpensAlone(files.length, width)) && files.length > 0
   const treeW = treeOn ? treeWidth(width) : 0
   const layout = phone ? 'unified' : layoutFor(preferences.diffMode, width - treeW)
-  const narrow = width < 520
   const canArrange = !stagingView && !phone
   const modes = [
     { value: 'auto', label: COPY.auto },
@@ -1108,26 +1110,6 @@ function ReadableChanges({
           </Button>
         )}
         <span className="changes-scope-space" />
-        {!narrow && canArrange && (
-          <SegmentedControl
-            label={COPY.layout}
-            size="xs"
-            value={preferences.diffMode}
-            options={modes}
-            onValueChange={value => {
-              setPreference('diffMode', value)
-            }}
-          />
-        )}
-        <IconButton
-          size="xs"
-          icon={WrapText}
-          label={COPY.wrap}
-          pressed={preferences.diffWrap}
-          onClick={() => {
-            setPreference('diffWrap', !preferences.diffWrap)
-          }}
-        />
         {!git && !phone && (
           <IconButton
             size="xs"
@@ -1139,31 +1121,43 @@ function ReadableChanges({
             }}
           />
         )}
-        {(!git || (narrow && canArrange)) && (
-          <Menu
-            label={COPY.more}
-            align="end"
-            sections={[
-              ...(narrow && canArrange
-                ? [
-                    {
-                      id: 'modes',
-                      items: modes.map(mode => ({
-                        id: mode.value,
-                        label: mode.label,
-                        checked: preferences.diffMode === mode.value,
-                        onSelect: () => {
-                          setPreference('diffMode', mode.value)
-                        },
-                      })),
-                    },
-                  ]
-                : []),
-              ...(!git ? [{ id: 'copy', items: [{ id: 'patch', label: COPY.copyPatch, onSelect: copyPatch }] }] : []),
-            ]}
-            trigger={menu => <IconButton {...menu} size="xs" icon={MoreGlyph} label={COPY.more} />}
-          />
-        )}
+        <Menu
+          label={COPY.more}
+          align="end"
+          sections={[
+            {
+              id: 'view',
+              items: [
+                ...(canArrange
+                  ? [
+                      {
+                        id: 'layout',
+                        label: COPY.layout,
+                        choices: modes.map(mode => ({
+                          id: mode.value,
+                          label: mode.label,
+                          checked: preferences.diffMode === mode.value,
+                          onSelect: () => {
+                            setPreference('diffMode', mode.value)
+                          },
+                        })),
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'wrap',
+                  label: COPY.wrap,
+                  choices: [
+                    { id: 'on', label: COPY.on, checked: preferences.diffWrap, onSelect: () => setPreference('diffWrap', true) },
+                    { id: 'off', label: COPY.off, checked: !preferences.diffWrap, onSelect: () => setPreference('diffWrap', false) },
+                  ],
+                },
+              ],
+            },
+            ...(!git ? [{ id: 'copy', items: [{ id: 'patch', label: COPY.copyPatch, onSelect: copyPatch }] }] : []),
+          ]}
+          trigger={menu => <IconButton {...menu} size="xs" icon={MoreGlyph} label={COPY.more} />}
+        />
       </div>
       <StagingFeedback staging={staging} offline={offline} />
       {git?.kind === 'staging' ? (

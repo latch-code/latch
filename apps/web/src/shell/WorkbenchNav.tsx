@@ -14,9 +14,10 @@ import {
   ICON_STROKE,
   LiveDot,
   StatusStrip,
+  Tooltip,
   type StripFact,
 } from '@latch-code/ui'
-import { currentShell, type ComputersView } from '../core/shell.ts'
+import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
 import { ShellNewAgent, SpaceButtons, shellOverview, shellSpaces } from './SpaceNav.tsx'
 import { BrandMark } from '../components/ui.tsx'
 import { ComputerChip, SidebarComputerTrigger } from '../components/Computers.tsx'
@@ -143,18 +144,20 @@ export function PhoneComputer({ shell }: { shell: ShellState }) {
       shell={shell}
       computers={undefined}
       trigger={(props, here) => (
-        <button {...props} type="button" className="phone-list-host" title={here.name}>
-          <LaptopGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-          <span className="phone-list-host-name">{here.name}</span>
-        </button>
+        <Tooltip content={here.name} describe={false}>
+          <button {...props} type="button" className="phone-list-host">
+            <LaptopGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+            <span className="phone-list-host-name">{here.name}</span>
+          </button>
+        </Tooltip>
       )}
     />
   )
 }
 
 /**
- * The computer popover with this shell's ways out: 设置 › 电脑 where the chip used to lead, 设置 › 设备 where this device
- * sees it, and 连接新设备 where this device can pair.
+ * The computer popover with this shell's ways out: 设置 › 电脑 where the chip used to lead, 添加电脑 there where this page
+ * adds computers (this Mac's own page), 设置 › 设备 where this device sees it, and 连接新设备 where this device can pair.
  */
 export function ShellComputer({
   shell,
@@ -181,6 +184,7 @@ export function ShellComputer({
         settings: settings ? () => shell.openSettings('computers') : undefined,
         devices: devices ? { open: () => shell.openSettings('devices'), count: shell.access.admin } : undefined,
         connect: pair ? () => shell.openSettings('devices') : undefined,
+        addComputer: settings && shellComputers()?.add ? () => shell.openSettings('computers') : undefined,
       }}
       trigger={trigger}
     />

@@ -19,6 +19,7 @@ import {
   type PendingSubmission,
 } from '../core/api.ts'
 import {
+  cliStartMode,
   draftStart,
   findHarness,
   harnessPicks,
@@ -461,6 +462,11 @@ export function useSubmission({
             ...(choice.harnessId ? { harnessId: choice.harnessId } : {}),
             ...(!pluginCreation && choice.workspaceId ? { workspaceId: choice.workspaceId } : {}),
             ...startChoices(catalog, choice, fork !== null),
+            // A start the person makes here, with no mode of its own picked: the Harness's own configured mode, which
+            // the Host reads back itself before it starts in it.
+            ...(fork === null && !pluginCreation
+              ? (mode => (mode ? { startMode: mode } : {}))(cliStartMode(findHarness(catalog, choice.harnessId), choice.config))
+              : {}),
             ...(!pluginCreation && worktree ? { worktree: worktree.from === 'head' ? (true as const) : worktree } : {}),
             ...(itemRef.current && !fork ? { itemId: itemRef.current.id, itemRevision: itemRef.current.revision } : {}),
             // Stored with the submission, so a start whose result stayed unknown still stays on the board after a reload.
