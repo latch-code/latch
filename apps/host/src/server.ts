@@ -3057,6 +3057,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (input.tool === WEB_SEARCH_TOOL || input.tool === WEB_FETCH_TOOL) {
                 try {
                   if (input.context.turn !== 'running') throw new AppError(409, 'no-turn', '当前没有正在运行的回合。')
+                  // As with `github_read` here: no approval reaches the gateway, so what would ask is refused.
+                  if (input.tool === WEB_FETCH_TOOL && githubRuns.hasRead(input.sessionId, input.context.runId))
+                    throw new AppError(403, 'web-fetch-needs-approval', '本轮读过 GitHub，读取网页要先经你批准，没有读取。')
                   const text = await runWebTool(
                     input.tool,
                     input.args,
@@ -8788,7 +8791,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         demo: options.demo,
         folders: await callFolders(input),
         ...(browser ? { browser } : {}),
-        directWebRead: !!(input.sessionId && input.runId && consultationTurns.personForRun(input.sessionId, input.runId)),
+        // After a GitHub read in this run a page fetch asks: its address could carry what was read there.
+        directWebRead: !!(
+          input.sessionId
+          && input.runId
+          && consultationTurns.personForRun(input.sessionId, input.runId)
+          && !githubRuns.hasRead(input.sessionId, input.runId)
+        ),
         ...(input.fromHost
           ? { hostOwnChat: true, hostConsultation: true, hostReference: true, hostWebSearch: true, hostGitHub: true }
           : {}),

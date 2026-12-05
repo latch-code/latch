@@ -159,6 +159,12 @@ export class GitHubRuns {
     return !runId || run?.runId !== runId || run.outside
   }
 
+  /** This run has read GitHub: what it fetches from the web next could carry what it read there. */
+  hasRead(sessionId: string, runId: string | undefined): boolean {
+    const run = this.runs.get(sessionId)
+    return !!runId && run?.runId === runId && run.reads > 0
+  }
+
   /** One read of this run, refused past `GITHUB_READS_PER_RUN`. */
   take(sessionId: string, runId: string | undefined): void {
     const run = this.runs.get(sessionId)

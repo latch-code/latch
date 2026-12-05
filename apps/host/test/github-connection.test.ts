@@ -290,7 +290,7 @@ test('a page read earlier in the run makes a watched read ask; a read whose reco
   expect(await readCalls(gh)).toEqual([])
 }, 60_000)
 
-test("the other order: in the person's own turn, web_fetch and web_search after a github_read still run unasked", async () => {
+test("the other order: in the person's own turn, web_fetch after a github_read asks; web_search does not", async () => {
   const search = createServer((req, res) => {
     if (req.url?.startsWith('/search')) {
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -316,14 +316,17 @@ test("the other order: in the person's own turn, web_fetch and web_search after 
     { tool: 'web_fetch', args: { url: 'https://article.example/' } },
     { tool: 'web_search', args: { query: 'currency filter' } },
   ])
+  // The page's address could carry what the read returned, so the fetch waits for the person.
+  await expect.poll(async () => (await user.json<TaskDetail>(`tasks/${sessionId}`)).approvals.length, { timeout: 20_000 }).toBe(1)
+  const waiting = (await user.json<TaskDetail>(`tasks/${sessionId}`)).approvals[0]!
+  expect(waiting.toolName).toBe('web_fetch')
+  expect(webPublicFetch).not.toHaveBeenCalled()
+  await user.json(`approvals/${waiting.id}`, { method: 'POST', body: { decision: 'reject', requestId: randomUUID() } })
   await settled(user, sessionId)
-  // What the code does today: a person's own turn reads pages and searches freely (R0) whatever the run read before.
   expect((await user.json<TaskDetail>(`tasks/${sessionId}`)).approvals).toEqual([])
   expect(await readCalls(gh)).toHaveLength(1)
-  expect(webPublicFetch).toHaveBeenCalledTimes(1)
-  expect(seen.outputs.at(-2)).toContain('Public article')
+  expect(webPublicFetch).not.toHaveBeenCalled()
   expect(seen.outputs.at(-1)).toContain('Search hit')
-  expect((await audit(host)).filter(record => record.action === 'task.tool.judged')).toEqual([])
 }, 60_000)
 
 test('through the ACP tool gateway: listed only when on, a watched read runs, and one that would ask is refused', async () => {
