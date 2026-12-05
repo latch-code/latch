@@ -365,7 +365,7 @@ public enum PhoneActivity {
             switch kind {
             case "topic":
                 guard let session = item["sessionId"].string else { return nil }
-                let title = item["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名会话"
+                let title = item["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名聊天"
                 return PhoneActivityRow(id: id, at: at, kind: kind, lead: "新话题", subject: visible(title), state: nil, tone: .neutral, target: .session(session))
             case "run":
                 let state = item["state"].string ?? ""
@@ -405,7 +405,7 @@ public enum PhoneActivity {
                 default: return nil
                 }
             }
-            let title = group["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名会话"
+            let title = group["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名聊天"
             return PhoneLibraryGroup(sessionId: session, title: PhoneConversation.visible(title), at: at, run: group["automationId"].string != nil,
                 files: files, more: Int(group["more"].integer ?? 0))
         }

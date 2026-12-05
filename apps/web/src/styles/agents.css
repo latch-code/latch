@@ -1,7 +1,7 @@
 /*
  * 我的 Agent: laid out as 设置 is (settings.css). On wide windows its people stand where the sidebar stands (the 侧栏
  * layout's roster under the sidebar's own top rows, or the 顶栏 layout's queue); the work panel holds the space's 总览,
- * 全部话题, the creation page or a new topic with an Agent.
+ * 全部聊天, the creation page or a new topic with an Agent.
  */
 
 .agents-nav-body {
@@ -1433,7 +1433,7 @@ button.agent-library-file:focus-visible {
 }
 
 /*
- * Creating a helper: 「你想让谁成为你的帮手？」 in the question size, then one card per candidate in the raised list,
+ * Creating a helper: 「用哪个 Harness 运行」 in the question size, then one card per candidate in the raised list,
  * its face, name and mark, one line and its abilities as small tags; 不先问你 in amber. The ones not ready fold below,
  * greyed. The second step is the form under a one-line 「选了 … · 换」.
  */
@@ -1691,7 +1691,7 @@ button.helper-card:focus-visible {
 }
 
 /*
- * 我的 Agent's pages in the work panel. The space's 总览 and 全部话题 are Code's own surfaces (the home and the session
+ * 我的 Agent's pages in the work panel. The space's 总览 and 全部聊天 are Code's own surfaces (the home and the session
  * list) filled with people, so they take those styles and only fit themselves to the panel; in the 顶栏 layout they have
  * no rail beside them and take the whole width.
  */

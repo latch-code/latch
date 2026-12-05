@@ -23,7 +23,7 @@ const COPY = defineCopy(
     notifications: '通知',
     macApp: '通知范围',
     notificationScope:
-      '这个 Agent 的话题和定时运行完成、失败或等你处理时，已开启提醒的桌面端、浏览器和 iPhone / iPad 按这里决定是否发通知。',
+      '这个 Agent 的聊天和定时运行完成、失败或等你处理时，已开启提醒的桌面端、浏览器和 iPhone / iPad 按这里决定是否发通知。',
     woke: (when: string) => `上次唤醒 ${when}`,
     missed: (count: number) => `错过 ${formatNumber(count)} 次`,
   },
@@ -42,7 +42,7 @@ const COPY = defineCopy(
     notifications: 'Notifications',
     macApp: 'Notification scope',
     notificationScope:
-      'Enabled desktop, browser, iPhone and iPad notifications follow these settings when this Agent’s topics or scheduled runs finish, fail or need you.',
+      'Enabled desktop, browser, iPhone and iPad notifications follow these settings when this Agent’s chats or scheduled runs finish, fail or need you.',
     woke: (when: string) => `Last wake ${when}`,
     missed: (count: number) => plural(count, { one: '{n} missed run', other: '{n} missed runs' }),
   },

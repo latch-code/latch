@@ -189,7 +189,7 @@ describe('a conversation of 我的 Agent reads as the helper', () => {
   })
 })
 
-describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
+describe('creating a helper: 「用哪个 Harness 运行」', () => {
   it('offers each ready Harness that can take an Agent, Latch 内置 first, and greys the rest with their reason', () => {
     const { ready, waiting } = helperCandidates(catalog())
     expect(ready.map(item => item.harness.id)).toEqual(['standard', 'codex', 'pi', 'fake-agent'])
@@ -275,7 +275,7 @@ describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
     )
     expect(html).toContain('添加工作电脑上的 Agent')
     expect(html).toContain('给它起个名字')
-    expect(html).not.toContain('你想让谁成为你的帮手？')
+    expect(html).not.toContain('用哪个 Harness 运行')
   })
 
   it('draws the question and the cards before anything is created', () => {
@@ -291,7 +291,7 @@ describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
         onCancel: () => {},
       }),
     )
-    expect(html).toContain('你想让谁成为你的帮手？')
+    expect(html).toContain('用哪个 Harness 运行')
     expect(html).toContain('稳当，动手前每次问你。')
     // 不先问你 stands beside the name of the one it is said of, not among what it can do.
     expect(html).toMatch(/class="helper-card-name">(?:(?!helper-card-line).)*helper-unasked[^>]*>(?:<[^>]*>)*不先问你/u)

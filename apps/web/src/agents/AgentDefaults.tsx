@@ -29,7 +29,7 @@ const COPY = defineCopy(
   {
     model: 'Model',
     thinking: 'Thinking',
-    beforeActing: 'Permissions for new chats',
+    beforeActing: 'Permission for new chats',
     confirmingWrite: 'Confirming the change',
     resetDefaults: 'Restore default model and permissions',
     defaultHarness: 'Use Harness default',

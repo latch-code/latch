@@ -30,7 +30,7 @@ const COPY = defineCopy(
     exportReadFailed: '没有读到要导出的内容，请重试。',
     exportFailed: '没有导出，请重试。',
     export: '导出',
-    exportDetail: '一个文件：名称、职责、指令、头像样式、已保存的记忆和定时。不含模型、项目、技能、密钥和话题。',
+    exportDetail: '一个文件：名称、职责、指令、头像样式、已保存的记忆和定时。不含模型、项目、技能、密钥和聊天。',
     exported: '已导出',
     notExported: '没有导出',
     notHere: '这台电脑上没有',
@@ -71,7 +71,7 @@ const COPY = defineCopy(
     exportFailed: 'Couldn’t export. Try again.',
     export: 'Export',
     exportDetail:
-      'One file with the name, role, instructions, avatar style, saved memories, and schedules. Models, projects, skills, keys, and topics are excluded.',
+      'One file with the name, role, instructions, avatar style, saved memories, and schedules. Models, projects, skills, keys, and chats are excluded.',
     exported: 'Exported',
     notExported: 'Export failed',
     notHere: 'Unavailable on this computer',

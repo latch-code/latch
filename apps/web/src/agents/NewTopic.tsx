@@ -27,7 +27,7 @@ import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 const COPY = defineCopy(
   {
     carry: '带入上次成果…',
-    noPrevious: '还没有之前的话题',
+    noPrevious: '还没有之前的聊天',
     inProject: '在项目里做',
     noProject: '不在项目里',
     folderLimit: (limit: number, count: number) => `最多用 ${formatNumber(limit)} 个文件夹，这个项目有 ${formatNumber(count)} 个`,
@@ -52,7 +52,7 @@ const COPY = defineCopy(
   },
   {
     carry: 'Bring in previous results…',
-    noPrevious: 'No earlier topics yet',
+    noPrevious: 'No earlier chats yet',
     inProject: 'Work in a project',
     noProject: 'No project',
     folderLimit: (limit: number, count: number) =>
@@ -74,7 +74,7 @@ const COPY = defineCopy(
     addAttachmentsAgain: 'Add the attachments again.',
     placeLead: 'Working in ',
     placeTail: '',
-    removeProject: 'Remove this project from the topic',
+    removeProject: 'Remove this project from the chat',
   },
 )
 

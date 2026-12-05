@@ -9871,7 +9871,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       ['定时', '早间精选', '运行中', 'running', 'session:run1'],
       ['记忆 −1', '', '', 'neutral', 'memory'],
       ['提议定时', '', '等你决定', 'warn', 'session:t1'],
-      ['新话题', '未命名会话', '', 'neutral', 'session:t1'],
+      ['新话题', '未命名聊天', '', 'neutral', 'session:t1'],
       ['定时', '周报', '错过', 'warn', ''],
     ])
     expect(result.buckets).toEqual([
@@ -9890,7 +9890,7 @@ S4 -->|是\n继续| End["保留\\n"]`
         ],
         3,
       ],
-      ['未命名会话', false, [], 0],
+      ['未命名聊天', false, [], 0],
     ])
     expect(result.paths).toEqual([
       `/link/api/custom-agents/${owner}/activity`,

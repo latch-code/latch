@@ -88,7 +88,7 @@ const COPY = defineCopy(
     recipient: 'Send to',
     remoteScope: 'Only this post will be sent to the work computer.',
     makePrivate: 'Sending makes this work item permanently private.',
-    bindingChanged: 'The work computer or assistant binding has changed. Select the recipient again.',
+    bindingChanged: 'The work computer or Agent binding has changed. Select the recipient again.',
     session: 'Session',
     noChat: 'No chat yet',
     noMatch: 'No matching sessions or Agents',

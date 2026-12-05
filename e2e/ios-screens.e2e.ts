@@ -731,7 +731,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                           ...(scene === 'code-side-question-mention' ? ['去网络诊断的聊天'] : []),
                         ]
                       : [selected ? '问网络诊断' : '问助手', 'PhoneAgents.swift']
-                  const hidden = ['问我的 Agent', ...(inline || handoff ? ['选择助手'] : [selected ? '问助手' : '问网络诊断'])]
+                  const hidden = ['问我的 Agent', ...(inline || handoff ? ['选择 Agent'] : [selected ? '问助手' : '问网络诊断'])]
                   const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
                     string,
                     number[]

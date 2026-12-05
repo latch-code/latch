@@ -15,7 +15,7 @@ import { MODE_COPY, type Brief } from '../core/securityCopy.ts'
 import { agentHarnesses } from './model.ts'
 
 /**
- * 「你想让谁成为你的帮手？」: each ready Harness that can take an Agent is a candidate, Latch 内置 first. A card says only
+ * 「用哪个 Harness 运行」: each ready Harness that can take an Agent is a candidate, Latch 内置 first. A card says only
  * what is true of it: its preset's line and abilities (`HelperCard`, with their source), what the Harness itself reports
  * (a Harness Latch knows cannot run commands loses 跑命令), and 不先问你 where it never asks before acting.
  */

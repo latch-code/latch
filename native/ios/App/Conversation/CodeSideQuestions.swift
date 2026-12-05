@@ -398,7 +398,7 @@ private struct SideQuestionEditor: View {
                 }
             }
         } label: {
-            PhoneActionLabel(selectedName == nil ? "选择助手" : title, systemImage: "chevron.up.chevron.down")
+            PhoneActionLabel(selectedName == nil ? "选择 Agent" : title, systemImage: "chevron.up.chevron.down")
         }.buttonStyle(PhoneActionStyle(.quiet))
     }
 

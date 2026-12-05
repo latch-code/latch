@@ -206,7 +206,7 @@ struct HelperAvatarPicker: View {
 struct HelperDefaultFields: View {
     @Binding var draft: PhoneHelperDraft
     let catalog: NativeJSON
-    var permissionsTitle = "做事前"
+    var permissionsTitle = "新聊天的权限"
     private var harness: NativeJSON { PhoneStart.harness(catalog, draft.harnessId) }
     private var options: [NativeJSON] {
         var offered = harness["catalogue"]["options"].array

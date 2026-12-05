@@ -525,7 +525,7 @@ struct AgentSettingsSection: View {
                 field("名称") { Text(agent["name"].string ?? "") }
                 if let described = agent["description"].string, !described.isEmpty { field("说明") { Text(described) } }
                 field("Harness · 模型") { Text(PhoneAgents.runsWith(catalog, agent: agent)) }
-                field("默认项目") { Text(PhoneAgents.worksIn(catalog, projectId: agent["defaultProjectId"].string)) }
+                field("工作位置") { Text(PhoneAgents.worksIn(catalog, projectId: agent["defaultProjectId"].string)) }
             }
             field("指令") {
                 let text = agent["instructions"].string ?? ""

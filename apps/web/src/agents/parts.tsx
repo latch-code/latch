@@ -177,7 +177,7 @@ export function IsolationNote({
 }
 
 /**
- * 「做事前」 where a person picks or keeps a helper (creation's 更多): interactive mode picker defaulting to 先问你 when the
+ * 「新聊天的权限」 where a person picks or keeps a helper (creation's 更多): interactive mode picker defaulting to 先问你 when the
  * Harness offers modes, otherwise the declared tier with its isolation note.
  */
 export function BeforeActing({

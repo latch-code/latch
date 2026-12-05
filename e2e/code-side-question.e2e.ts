@@ -46,7 +46,7 @@ const RECOVERY_ANSWER = '先看这次提问的回执。'
 const mainInput = (page: Page) => page.getByRole('textbox', { name: '继续对话', exact: true })
 const askLabel = '问' + TARGET
 const sendLabel = '发送给' + TARGET
-const continueLabel = `去助手聊天，${TARGET}`
+const continueLabel = `去${TARGET}的聊天`
 const askButton = (surface: Locator, target?: string) =>
   surface.getByRole('button', { name: target ? '问' + target : '问助手', exact: true })
 const targetOption = (page: Page) => page.getByRole('option', { name: new RegExp(TARGET, 'u') })
@@ -715,7 +715,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     await page.getByRole('option', { name: new RegExp(EMPTY_TARGET, 'u') }).click()
     const emptyTargetForm = page.getByRole('form', { name: `问${EMPTY_TARGET}`, exact: true })
     await emptyTargetForm.getByRole('textbox', { name: '问题', exact: true }).fill(EMPTY_CHAT_QUESTION)
-    await emptyTargetForm.getByRole('button', { name: `去助手聊天，${EMPTY_TARGET}`, exact: true }).click()
+    await emptyTargetForm.getByRole('button', { name: `去${EMPTY_TARGET}的聊天`, exact: true }).click()
     const firstDraft = `${EMPTY_CHAT_DRAFT}\n\n${EMPTY_CHAT_QUESTION}`
     await expect.poll(() => promptValue(firstMessage)).toBe(firstDraft)
     expect(await chatOf(emptyAgent.id)).toMatchObject({ state: 'empty' })

@@ -231,7 +231,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     // Create one on the fake ACP Harness, working in the project, from the sidebar's own 新建 Agent: first who, then
     // its name and duty, with the project under 更多.
     await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Fake Agent', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字').fill('资料助手')
@@ -702,10 +702,10 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await narrow.getByRole('button', { name: '返回', exact: true }).first().click()
     await expect.poll(() => narrow.locator('.app-shell').getAttribute('data-entry')).toBe('agents')
     await row.waitFor()
-    // 全部话题 is pushed the same way, and comes back to the roster.
-    await narrow.getByRole('button', { name: '全部话题', exact: true }).click()
-    await narrow.getByRole('region', { name: '全部话题', exact: true }).locator(`[data-task-id="${topic!.id}"]`).waitFor()
-    await narrow.getByRole('region', { name: '全部话题', exact: true }).getByRole('button', { name: '返回', exact: true }).click()
+    // 全部聊天 is pushed the same way, and comes back to the roster.
+    await narrow.getByRole('button', { name: '全部聊天', exact: true }).click()
+    await narrow.getByRole('region', { name: '全部聊天', exact: true }).locator(`[data-task-id="${topic!.id}"]`).waitFor()
+    await narrow.getByRole('region', { name: '全部聊天', exact: true }).getByRole('button', { name: '返回', exact: true }).click()
     await row.waitFor()
     await phone.close()
   } finally {
@@ -803,7 +803,7 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     await card.waitFor()
     expect(await home.getByRole('region', { name: '等你处理', exact: true }).innerText()).toContain('小满')
     await page.waitForTimeout(1_000)
-    const toast = page.locator('.toast').filter({ hasText: '另一个话题等你处理' })
+    const toast = page.locator('.toast').filter({ hasText: '另一个聊天等你处理' })
     expect(await toast.count()).toBe(0)
     expect(await hidden()).toEqual({ inert: true, opacity: 0 })
     await page.screenshot({ path: `${OUT}/home-approval-1440.png` })

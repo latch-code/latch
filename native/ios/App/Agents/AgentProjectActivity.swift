@@ -267,7 +267,7 @@ struct AgentProjectActivityView: View {
                         Image(systemName: "chevron.up.chevron.down")
                             .foregroundStyle(PhoneTheme.muted).frame(minWidth: 44, minHeight: 44)
                     }.buttonStyle(.plain)
-                        .accessibilityLabel("选择助手")
+                        .accessibilityLabel("选择 Agent")
                         .accessibilityIdentifier("agents.project-recipient")
                 }
             }

@@ -1,6 +1,6 @@
 import type { AgentBracket, AgentEyes } from './custom-agents.ts'
 
-/** What a helper on this Harness does, as its card in 「你想让谁成为你的帮手？」 lists it: only what it really does. */
+/** What a helper on this Harness does, as its card in 「用哪个 Harness 运行」 lists it: only what it really does. */
 export type HelperAbility = 'files' | 'commands' | 'mcp' | 'ask' | 'memory' | 'schedule'
 
 /**

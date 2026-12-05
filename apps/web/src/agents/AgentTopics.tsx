@@ -17,20 +17,20 @@ import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 const TONE = { waiting: 'waiting', running: 'running', failed: 'failed', idle: 'neutral' } as const
 const COPY = defineCopy(
   {
-    untitled: '未命名会话',
-    topicActions: (title: string) => `话题操作：${title}`,
+    untitled: '未命名聊天',
+    topicActions: (title: string) => `聊天操作：${title}`,
     more: (title: string) => `更多操作：${title}`,
     archived: '已归档',
-    emptyArchive: '没有已归档的话题',
-    empty: '还没有话题',
+    emptyArchive: '没有已归档的聊天',
+    empty: '还没有聊天',
   },
   {
-    untitled: 'Untitled session',
-    topicActions: (title: string) => `Topic actions for ${title}`,
+    untitled: 'Untitled chat',
+    topicActions: (title: string) => `Chat actions for ${title}`,
     more: (title: string) => `More actions for ${title}`,
     archived: 'Archived',
-    emptyArchive: 'No archived topics',
-    empty: 'No topics yet',
+    emptyArchive: 'No archived chats',
+    empty: 'No chats yet',
   },
 )
 
@@ -70,7 +70,7 @@ function TopicRow({ shell, task, frozen, asking }: { shell: ShellState; task: Ta
 }
 
 /**
- * 全部话题: every topic of 我的 Agent grouped under its Agent (the queue's rows hold only people), newest first, with the
+ * 全部聊天: every topic of 我的 Agent grouped under its Agent (the queue's rows hold only people), newest first, with the
  * archived ones behind 已归档. A deleted Agent's topics stay, under 「已删除的 Agent」.
  */
 export function AgentTopics({ shell, onBack }: { shell: ShellState; onBack: () => void }) {

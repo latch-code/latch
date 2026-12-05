@@ -1486,7 +1486,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (!phone && route.entry === 'sessions' && placed.kind === 'sheet') setFindOpen(false)
     openProfile(owner)
   }
-  /** 全部话题: every topic of 我的 Agent grouped by its Agent; `archived` opens it on the archived ones. */
+  /** 全部聊天: every topic of 我的 Agent grouped by its Agent; `archived` opens it on the archived ones. */
   const openAgentTopics = (archived = false) => {
     drawer.setOpen(false)
     setAgentsFilter(archived ? 'archived' : 'all')

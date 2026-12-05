@@ -484,7 +484,7 @@ it('does not restore a revoked creation or clear a newer request when its old re
     await page.getByText('这台设备看不到 Agent', { exact: true }).filter({ visible: true }).waitFor()
     await expect.poll(() => page.evaluate(id => Object.values(localStorage).some(value => value.includes(id)), ids[0]!)).toBe(false)
     expect((await owner.confirmed(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     await choose()
     await form.getByLabel('名字', { exact: true }).fill('新的已授权创建')
     await form.getByRole('button', { name: '创建', exact: true }).click()
@@ -544,7 +544,7 @@ it('keeps a sensitive creation out of storage and requires an explicit decision 
     await shoot(page, 'creation-private-unknown-1440-light')
     await page.getByRole('button', { name: '放弃这次创建的等待', exact: true }).click()
     await page.getByRole('button', { name: '放弃等待', exact: true }).click()
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     expect(sent).toBe(1)
     expect((await owner.json<CustomAgentList>('custom-agents')).agents.filter(agent => agent.name === '私有创建')).toHaveLength(1)
   } finally {
@@ -599,7 +599,7 @@ it('coordinates two windows retrying one creation without replacing its request'
     await other.getByRole('textbox', { name: '给双窗口只建一次发消息', exact: true }).waitFor()
     expect(sent).toHaveLength(2)
     expect(sent[1]).toEqual(sent[0])
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     expect((await owner.json<CustomAgentList>('custom-agents')).agents.filter(agent => agent.name === '双窗口只建一次')).toHaveLength(1)
   } finally {
     release?.()
@@ -1130,13 +1130,13 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
 
     // Step one: who. Latch 内置 is the first card; the fake one has no card of its own, so it is its name alone.
     await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     const cards = page.getByRole('list', { name: '候选' }).getByRole('button')
     expect(await cards.allInnerTexts()).toEqual([expect.stringContaining('Latch 内置'), expect.stringContaining('Fake Agent')])
     expect(await cards.first().innerText()).toContain('稳当，动手前每次问你。')
     await shoot(page, 'create-who-1440-light')
 
-    // Step two: who it is. The Harness is said once, here, with 换; the model, 做事前 and the project are under 更多.
+    // Step two: who it is. The Harness is said once, here, with 换; the model, 新聊天的权限 and 工作位置 are under 更多.
     await cards.first().click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.locator('.helper-chosen').getByText('选了').waitFor()
@@ -1144,7 +1144,7 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
     expect(await form.getByRole('button', { name: '资料整理', exact: true }).count()).toBe(0)
     expect(await form.getByLabel('名字').inputValue()).toBe('晨报')
     await form.getByRole('button', { name: '更多' }).click()
-    await form.getByText('做事前', { exact: true }).waitFor()
+    await form.getByText('新聊天的权限', { exact: true }).waitFor()
     // The test Host's default is the demo model: this helper uses the local service from the start.
     await form.getByRole('button', { name: /^模型：/u }).click()
     await modelChoice(page, 'fixture-one').click()
@@ -1309,11 +1309,11 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
             .filter({ visible: true })
             .last()
         await visible('新建 Agent').click()
-        await view.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+        await view.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
         await shoot(view, `create-who-${width}-${scheme}`)
         await view.getByRole('list', { name: '候选' }).getByRole('button').first().click()
         await view.getByRole('form', { name: '新建 Agent' }).getByRole('button', { name: '更多' }).click()
-        await view.getByRole('form', { name: '新建 Agent' }).getByText('做事前', { exact: true }).waitFor()
+        await view.getByRole('form', { name: '新建 Agent' }).getByText('新聊天的权限', { exact: true }).waitFor()
         await shoot(view, `create-about-${width}-${scheme}`)
         await view.getByRole('form', { name: '新建 Agent' }).getByRole('button', { name: '取消', exact: true }).click()
         await visible(/^晨报/u).click()

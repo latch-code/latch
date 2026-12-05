@@ -98,7 +98,7 @@ const COPY = defineCopy(
     newSchedule: 'New schedule',
     profile: 'Profile',
     sourceSettings:
-      'These settings belong to the original computer. Open the assistant on its work computer to change the skills and tools for new requests.',
+      'These settings belong to the original computer. Open the Agent on its work computer to change the skills and tools for new requests.',
     missing: 'Agent not found',
     missingDetail: 'It may have been deleted elsewhere.',
     readFailed: 'Couldn’t load the Agent',
@@ -112,7 +112,7 @@ const COPY = defineCopy(
     runtime: 'Runtime settings',
     loading: 'Loading',
     upcoming: 'Upcoming',
-    place: 'Workspace',
+    place: 'Work location',
     skills: 'Skills',
     allSkills: 'All enabled',
     noSkills: 'None selected',

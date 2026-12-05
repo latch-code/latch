@@ -143,7 +143,7 @@ const COPY = defineCopy(
     macTime: 'This Mac’s time',
     macTimeDetail:
       'Schedules use this Mac’s current time zone. Runs missed while the Mac is asleep or off aren’t made up. Use Run now when needed.',
-    workspace: 'Workspace',
+    workspace: 'Work location',
     home: 'Home',
     homeDetail: 'This Agent’s shared working folder',
     agentWrote: 'Written by the Agent',

@@ -56,8 +56,8 @@ function AgentsNav({ shell }: { shell: ShellState }) {
 
 /**
  * 我的 Agent. Like 设置, it covers the session's columns without unmounting them. On wide windows the people stand at the
- * left and the work panel shows the space's 总览, 全部话题, the creation page or a new topic with an Agent. On phones the
- * roster is the root page, and a topic, the creation page and 全部话题 are pushed over it.
+ * left and the work panel shows the space's 总览, 全部聊天, the creation page or a new topic with an Agent. On phones the
+ * roster is the root page, and a topic, the creation page and 全部聊天 are pushed over it.
  */
 export function AgentsPage({ shell }: { shell: ShellState }) {
   const { snapshot, route, phone, connection, titleSlot } = shell

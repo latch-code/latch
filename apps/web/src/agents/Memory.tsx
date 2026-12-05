@@ -27,7 +27,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     external: '来自外部内容',
-    untitled: '未命名会话',
+    untitled: '未命名聊天',
     modified: '已修改',
     generalFacts: '通用里你确认过的事',
     generalEmpty: '通用里还没有',
@@ -58,7 +58,7 @@ const COPY = defineCopy(
     deleted: '已删除',
     deletedAt: '已删除 ·',
     sevenDays: '7 天',
-    undoWindow: '7 天后或按「清除」后不能再撤销，记忆与它的提议里不再留这段文字；话题里的对话记录不变。',
+    undoWindow: '7 天后或按「清除」后不能再撤销，记忆与它的提议里不再留这段文字；聊天里的对话记录不变。',
     undo: '撤销',
     clear: '清除',
     confirmClear: '清除这条记忆？',
@@ -70,7 +70,7 @@ const COPY = defineCopy(
   },
   {
     external: 'From external content',
-    untitled: 'Untitled session',
+    untitled: 'Untitled chat',
     modified: 'Edited',
     generalFacts: 'Facts you confirmed in General',
     generalEmpty: 'No facts in General yet',
