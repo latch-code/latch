@@ -41,7 +41,7 @@ extension PhoneModel {
     func openUsageWindow() async {
         do { try await ensureVerified() } catch {
             guard !(error is CancellationError), (error as? NativeFailure) != .declined, !wentAway(error) else { return }
-            report(error)
+            report(error, retry: { @MainActor [weak self] in await self?.openUsageWindow() })
         }
     }
 }

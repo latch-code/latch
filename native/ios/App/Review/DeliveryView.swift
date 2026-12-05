@@ -54,11 +54,8 @@ struct DeliveryView: View {
                 if denied { lockedBody }
                 else if let state { groups(state) }
                 else if let readFailure {
-                    VStack(spacing: 8) {
-                        Text(readFailure).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
-                        Button("重试") { Task { await load() } }.buttonStyle(PhoneActionStyle(.secondary))
-                    }.frame(maxWidth: .infinity).padding(.top, 48)
-                } else { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }.padding(.top, 24) }
+                    PhoneStateView(title: readFailure, action: ("重试", { Task { await load() } }), fill: false)
+                } else { PhoneStateView.loading("正在读取…", fill: false) }
             }.padding(16)
         }
         .background(PhoneTheme.canvas)

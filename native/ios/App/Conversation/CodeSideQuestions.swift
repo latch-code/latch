@@ -159,13 +159,13 @@ struct CodeSideQuestionsModifier: ViewModifier {
     private func handoff(_ target: String, question: String, excerpt: String?, answer: String?, stamp: SideWindow) {
         guard window == stamp, canWrite, sending == nil, pending.isEmpty else { return }
         guard let destination = chatDestination(target), listing["targets"].array.contains(where: { $0["id"].string == target }) else {
-            if form == nil { model.error = "这个固定聊天暂不可用。" }
+            if form == nil { model.notify("这个固定聊天暂不可用。") }
             else { notice = "这个固定聊天暂不可用。" }
             return
         }
         guard model.heldDrafts.addressedDraft(for: target) == nil else {
             let words = "目标聊天已有协作草稿，请先处理。"
-            if form == nil { model.error = words }
+            if form == nil { model.notify(words) }
             else { notice = words }
             return
         }
@@ -174,7 +174,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
         let quote = PhoneSideQuestions.chatQuote(excerpt: excerpt, answer: answer)
         guard let draft = PhoneSideQuestions.joinChatDraft(existing, question: question, quote: quote) else {
             let words = "草稿或引用过长，请缩短后重试。"
-            if form == nil { model.error = words }
+            if form == nil { model.notify(words) }
             else { notice = words }
             return
         }

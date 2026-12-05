@@ -5756,6 +5756,27 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(replaced[0]![1]).toBe(500)
     expect(replaced.find(([at]) => at >= 200)?.[1]).toBe(30)
   })
+  it('stops the person only for trust, identity, storage and unknown results, and offers 重试 only for a transient failure of a repeatable call', async () => {
+    const alerts = [
+      'invalidRecord',
+      'identityMismatch',
+      'revoked',
+      'storageUnavailable',
+      'forbidden',
+      'contextChanged',
+      'notVerified',
+      'resultUnknown',
+      'sessionLost',
+      'terminalOpen',
+    ]
+    const transient = ['unavailable', 'busy', 'eventOverflow', 'other']
+    const final = ['unsupported', 'changedElsewhere', 'notStoppable', 'declined', 'expired']
+    const result = await invoke({ operation: 'phoneFailures', failures: [...alerts, ...transient, ...final] })
+    const shown = result.shown as Record<string, [string, string]>
+    for (const name of alerts) expect(shown[name], name).toEqual(['alert', 'alert'])
+    for (const name of transient) expect(shown[name], name).toEqual(['retry', 'notice'])
+    for (const name of final) expect(shown[name], name).toEqual(['notice', 'notice'])
+  })
   it('keeps settled turns while a reply streams and rebuilds them when the messages change', async () => {
     const user = (id: string, text: string) => ({ id, role: 'user', text })
     const reply = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'assistant', text, ...extra })

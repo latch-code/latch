@@ -314,7 +314,7 @@ private struct ConversationReferenceSources: View {
                 let request = try NativePendingWrite(method: .post, path: "/link/api/tasks/\(target)/conversation-references", fields: fields, requestId: rid)
                 if await addToDraft(request) { dismiss() }
                 else if valid { errorText = model.error ?? "未能添加引用，请重试。" }
-            } catch { model.report(error); errorText = model.error }
+            } catch { model.report(error); errorText = PhoneFailures.words(error) }
         }
     }
 
@@ -329,7 +329,7 @@ private struct ConversationReferenceSources: View {
                     authorized.removeAll { $0["reference"].string == ref }
                     if authorized.isEmpty { managing = false }
                 } else { errorText = model.error ?? "未能撤销引用，请重试。" }
-            } catch { model.report(error); errorText = model.error }
+            } catch { model.report(error); errorText = PhoneFailures.words(error) }
         }
     }
 
@@ -343,7 +343,7 @@ private struct ConversationReferenceSources: View {
             }
         } catch {
             if !Task.isCancelled, valid, model.generation == host, model.contentGeneration == reading {
-                model.report(error); grantReadError = model.error
+                model.report(error); grantReadError = PhoneFailures.words(error)
             }
         }
     }

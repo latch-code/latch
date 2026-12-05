@@ -153,7 +153,7 @@ extension PhoneModel {
             await refresh()
         } catch {
             guard current() else { return }
-            if (error as? NativeFailure) != .declined, !wentAway(error) { report(error) }
+            if (error as? NativeFailure) != .declined, !wentAway(error) { report(error, retry: { @MainActor [weak self] in await self?.openWorkWindow() }) }
         }
     }
 

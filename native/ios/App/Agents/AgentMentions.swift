@@ -375,7 +375,7 @@ struct AgentMentionField<Content: View>: View {
                     target = PhoneAgents.entry(model.snapshot, id: id); previous = text; message = input["text"].string ?? ""
                 }
                 failure = PhoneConversation.visible(reason.message)
-                if target == nil { model.error = failure }
+                if target == nil, let failure { model.notify(failure) }
             case .unknown: break
             case .failed: failure = "暂时无法发送，请再试一次。"
             }

@@ -111,9 +111,9 @@ extension PhoneModel {
                 releaseImportPreview(request)
                 switch PhoneHistory.outcome(refusal, retry: retry) {
                 case let .open(taskId): await openImported(taskId)
-                case .notDone: error = PhoneHistory.notDoneWords
-                case .deletedSince: error = PhoneHistory.deletedSinceWords
-                default: error = refusal.message.isEmpty ? "没有接入" : refusal.message
+                case .notDone: notify(PhoneHistory.notDoneWords)
+                case .deletedSince: notify(PhoneHistory.deletedSinceWords)
+                default: notify(refusal.message.isEmpty ? "没有接入" : refusal.message)
                 }
             case let .failed(failure): releaseImportPreview(request); report(failure)
             case let .unknown(refusal): if let refusal, !refusal.message.isEmpty { error = "结果未确认 · " + refusal.message }
@@ -122,8 +122,8 @@ extension PhoneModel {
         }
         if PhoneAgentWrites.handles(request) || PhoneHelperCreate.isCreation(request) {
             switch await writeAgent(request) {
-            case let .refused(words): error = words
-            case .changed: error = "已在别处修改"
+            case let .refused(words): notify(words)
+            case .changed: notify("已在别处修改")
             case .done, .unknown: break
             }
             return
@@ -131,7 +131,7 @@ extension PhoneModel {
         let special = PhoneDelivery.pendingWords(request) ?? PhoneFileEdit.pendingWords(request) ?? PhoneHandoffs.pendingWords(request) ?? PhoneReview.pendingWords(request)
         guard special != nil else { await submit(request); return }
         switch await write(request, timeout: PhoneDelivery.timeout(request), retryAnswered: PhoneDelivery.retryAnswered(request)) {
-        case let .refused(refusal): error = refusal.message.isEmpty ? "没有完成" : refusal.message
+        case let .refused(refusal): notify(refusal.message.isEmpty ? "没有完成" : refusal.message)
         case let .failed(failure): report(failure)
         case .done, .unknown: break
         }

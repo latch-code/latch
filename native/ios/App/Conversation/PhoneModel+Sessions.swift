@@ -51,7 +51,8 @@ extension PhoneModel {
                 await refreshControlPending()
                 // The pending bar already says it and offers the same request again.
                 if (error as? NativeFailure) == .resultUnknown || error is CancellationError { return nil }
-                report(error)
+                // Turning an approval down is a decision: its failure stays an alert; a stop's is a notice.
+                report(error, blocking: path.hasPrefix("/link/api/approvals/"))
                 return false
             }
         }
@@ -82,7 +83,7 @@ extension PhoneModel {
         }
         catch {
             guard stillReading(), !(error is CancellationError) else { return }
-            if (error as? NativeFailure) != .declined, !wentAway(error) { report(error) }
+            if (error as? NativeFailure) != .declined, !wentAway(error) { report(error, retry: { @MainActor [weak self] in await self?.openSession(id) }) }
             return
         }
         let transport = installedTransport
@@ -228,7 +229,7 @@ extension PhoneModel {
             }
             switch outcome {
             case .done: receipt.clearSentDraft(in: heldDrafts); return true
-            case let .refused(refusal): error = refusal.message.isEmpty ? "未能派给团队成员" : refusal.message
+            case let .refused(refusal): notify(refusal.message.isEmpty ? "未能派给团队成员" : refusal.message)
             case let .unknown(refusal): if let refusal, !refusal.message.isEmpty { error = "结果未确认 · " + refusal.message }
             case let .failed(problem): if !(problem is CancellationError) { report(problem) }
             }
@@ -246,7 +247,7 @@ extension PhoneModel {
             }
             switch outcome {
             case .done: return true
-            case let .refused(refusal): error = refusal.message.isEmpty ? "暂时无法完成操作" : refusal.message
+            case let .refused(refusal): notify(refusal.message.isEmpty ? "暂时无法完成操作" : refusal.message)
             case let .unknown(refusal): if let refusal, !refusal.message.isEmpty { error = "结果未确认 · " + refusal.message }
             case let .failed(problem): if !(problem is CancellationError) { report(problem) }
             }
@@ -262,7 +263,7 @@ extension PhoneModel {
         // Older pending writes belong to this Host and may already have succeeded. Only their original request may settle them.
         if !pending.contains(where: { $0.requestId == request.requestId }) {
             let owner = PhonePending.topicOwner(request) ?? PhoneHistory.promptSession(request.path).flatMap { PhoneAgentChat.owner(summary(of: $0)) }
-            if let reason = agentDestination(owner).localBlocker { error = reason; return false }
+            if let reason = agentDestination(owner).localBlocker { notify(reason); return false }
         }
         let selected = sessionId, reading = contentGeneration
         busy = true; defer { if generation == current { busy = false } }
@@ -358,7 +359,7 @@ extension PhoneModel {
             if retried, key.hasPrefix("\u{0}"), let text = PhonePending.prompt(request), !text.isEmpty { returnedText[key] = text }
             return
         }
-        error = refusal.message.isEmpty ? "暂时无法完成，请稍后重试。" : refusal.message
+        notify(refusal.message.isEmpty ? "暂时无法完成，请稍后重试。" : refusal.message)
     }
     /** A person releases this phone's pending queue change, team round or team control write. The Host keeps its delivery record. */
     func abandonSessionWrite(_ request: NativePendingWrite) async {
@@ -424,7 +425,8 @@ extension PhoneModel {
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             return await submit(try NativePendingWrite(method: method, path: path, fields: fields), whileCurrent: whileCurrent)
         }
-        catch { noteWriteFailure(error); report(error); return false }
+        // A decision on an approval is consent: its failure stays an alert.
+        catch { noteWriteFailure(error); report(error, blocking: path.hasPrefix("/link/api/approvals/")); return false }
     }
     /** Captures the run the stop button was drawn for, including a newer body than the session list. */
     var currentStopContext: PhoneDecisionContext? {

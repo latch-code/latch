@@ -54,13 +54,12 @@ struct ConversationView: View {
                 TranscriptPageView(page: page)
             }
             else if model.waitingForTappedSession && !model.offline {
-                ProgressView(model.connected ? "正在读取会话列表…" : "正在连接…")
-                    .controlSize(.small).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
+                PhoneStateView.loading(model.connected ? "正在读取会话列表…" : "正在连接…")
             }
             else if model.verifiedUntil == nil && !model.verifying { locked }
             else if model.detailFailed == id { unreadable }
             else if !model.connected && !model.verifying { macAway }
-            else { ProgressView().controlSize(.small).tint(PhoneTheme.muted).frame(maxWidth: .infinity, maxHeight: .infinity) }
+            else { PhoneStateView.loading() }
         }
         .conversationDock { if let work { workDock(work) } else { dock } }
         .navigationBarTitleDisplayMode(.inline)
@@ -118,6 +117,20 @@ struct ConversationView: View {
             ToolbarItem(placement: placement) { titleMenu }
         }
 
+        if model.offline && !model.connected && model.selectedHost != nil {
+            // Out of reach: one tap tries the Mac again, from the conversation as from the list.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { model.retryConnection() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "wifi.slash")
+                        Text("重试")
+                    }.font(.subheadline.weight(.medium)).fixedSize().padding(.horizontal, 4).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .tint(PhoneTheme.amber).foregroundStyle(PhoneTheme.amber)
+                .disabled(model.busy)
+                .accessibilityLabel("Mac 不在线，重试连接")
+            }
+        }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if canFind {
                 Button {
@@ -169,14 +182,9 @@ struct ConversationView: View {
             } else { macAway }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    private var macAway: some View {
-        Text("Mac 不在线，连上后可以查看内容").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
+    private var macAway: some View { PhoneStateView(title: "Mac 不在线，连上后可以查看内容") }
     private var unreadable: some View {
-        VStack(spacing: 12) {
-            Text("没能读取这个会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
-            Button("重试") { Task { await model.openSession(id) } }.buttonStyle(PhoneActionStyle(.secondary))
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        PhoneStateView(title: "没能读取这个会话", action: ("重试", { Task { await model.openSession(id) } }))
     }
     private var transcript: some View {
         #if LATCH_SCREENS

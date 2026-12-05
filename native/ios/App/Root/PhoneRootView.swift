@@ -54,6 +54,8 @@ struct PhoneRootView: View {
             PairingView { scan = false }.environmentObject(model)
         }
         .modifier(QuestionLiveActivityObserver())
+        // Ordinary failures and undo pass at the top, above sheets too; what needs a decision stays an alert below.
+        .background(PhoneNoticeWindow(notices: model.notices))
         // A decision is felt when the Host's receipt arrives, and a failed tap when it fails; nothing streamed is felt.
         .sensoryFeedback(trigger: model.actionFeedback) { _, feedback in feedback?.sensory }
         .onChange(of: push.revision, initial: true) { _, _ in pushChanged() }

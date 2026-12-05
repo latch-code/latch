@@ -420,6 +420,21 @@ import UIKit
         case "delete":
             model.tab = .code; model.deleting = value["tasks"].array.first { $0["id"].string == "ses_site" }
         case "archived": model.tab = .code; model.showArchived = true
+        case "notice-failure":
+            // An ordinary failure passes at the top with 重试, over the conversation it happened in.
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                model.notify(NativeFailure.unavailable.errorDescription ?? "", retry: {})
+            }
+        case "conversation-offline":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
+            stageDisconnected(model)
+        case "state-error":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = .null; model.detailFailed = "ses_review"
+        case "state-empty":
+            model.tab = .code
+            model.snapshot = patched(value) { $0["tasks"] = .array([]); $0["tasksComplete"] = .bool(true) }
         case "code-status":
             // Each state a row can be in: at work (with its activity and clock), silent, failed, stopped, and a new answer.
             model.tab = .code

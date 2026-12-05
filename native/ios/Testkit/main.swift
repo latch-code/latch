@@ -110,6 +110,7 @@ do {
     case "phoneRichText": result = try phoneRichTextFixture(data)
     case "phoneRichStream": result = try phoneRichStreamFixture(data)
     case "phoneReveal": result = try phoneRevealFixture(data)
+    case "phoneFailures": result = try phoneFailuresFixture(data)
     case "phoneTranscriptTurns": result = try phoneTranscriptTurnsFixture(data)
     case "phoneDictationDraft": result = try phoneDictationDraftFixture(input)
     case "phoneTeamReturn": result = try phoneTeamReturnFixture(data)

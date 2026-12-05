@@ -108,7 +108,10 @@ struct PhoneActionFeedback: Equatable {
     /** The Mac removed this phone. */
     @Published var removedByMac = false
     @Published var status = "选择一台电脑"
+    /** A failure that needs a decision or a step on the Mac, shown as an alert; ordinary ones go to `notices`. */
     @Published var error: String?
+    /** Passing notices (`PhoneNotices`): their own object, so showing one does not redraw what observes the model. */
+    let notices = PhoneNotices()
     @Published var connected = false {
         didSet {
             if connected { offline = false; hostNotice = nil; lastConfirmed = Date() }
@@ -423,6 +426,7 @@ struct PhoneActionFeedback: Equatable {
      * revocation, a dead connection, a network change, a computer switch or the time running out tear everything down.
      */
     func enterBackground() {
+        notices.clear()
         // The default path may look identical after moving to another Wi-Fi while the process was suspended.
         networkGeneration = UUID(); directHints.removeAll()
         guard workspace != nil, transportReady, store != nil, pairing == nil, draft == nil, !protectedDataLocked,
@@ -591,7 +595,7 @@ struct PhoneActionFeedback: Equatable {
             if let workspace, let proof = await workspace.verifiedRevocation() { await retire(host, proof: proof, retiredStore: store); return }
             guard generation == current, storageAvailable, !(connected && installedTransport?.valid == true) else { return }
             connected = false; offline = true; status = "不在线"
-            if !Self.outOfReach(error) { report(error) }
+            if !Self.outOfReach(error) { report(error, retry: { @MainActor [weak self] in self?.retryConnection() }) }
             startReconnect()
         }
     }
@@ -650,7 +654,7 @@ struct PhoneActionFeedback: Equatable {
         guard let workspace else { return }
         let current = generation
         do { let value = try await workspace.pendingControl(); if generation == current { controlPending = value ?? .null } }
-        catch { if generation == current { report(error) } }
+        catch { if generation == current { report(error, retry: { @MainActor [weak self] in await self?.refreshControlPending() }) } }
     }
     func retryControl(path expectedPath: String? = nil, run expectedRun: String? = nil, whileCurrent: () -> Bool = { true }) async {
         guard let workspace, transportReady, !busy, whileCurrent() else { return }
@@ -871,7 +875,7 @@ struct PhoneActionFeedback: Equatable {
             guard request == transcriptRequest, bodyIsCurrent(context), !(error is CancellationError) else { return }
             if [NativeFailure.expired, .forbidden, .revoked, .unsupported].contains(error as? NativeFailure)
                 || (error as? NativeReadFailure) == .bodyAccessChanged { clearPrivateContent() }
-            report(error)
+            report(error, retry: { @MainActor [weak self] in await self?.openTranscriptRow(index: index, details: details, part: part, version: version) })
         }
     }
     private func queueBody(_ update: NativeBodyUpdate, context: PhoneBodyRead) {
@@ -976,7 +980,7 @@ struct PhoneActionFeedback: Equatable {
             if wentAway(error) {
                 if let transport { recoverTransport(on: transport) }
             } else {
-                report(error)
+                report(error, retry: { @MainActor [weak self] in _ = await self?.refresh() })
                 if selected == sessionId, detail == .null, verifiedUntil != nil { detailFailed = selected }
             }
             return false
@@ -1634,7 +1638,8 @@ struct PhoneActionFeedback: Equatable {
         var removed = false
         let finish = { @MainActor in
             do { try await remove(); removed = true }
-            catch { if !localOnly, self.generation == current { self.report(error) } }
+            // Removing a computer takes access away: its failure stays an alert.
+            catch { if !localOnly, self.generation == current { self.report(error, blocking: true) } }
         }
         if isCurrent {
             storageOpening.close {
@@ -1665,7 +1670,12 @@ struct PhoneActionFeedback: Equatable {
         }
         return removed
     }
-    func report(_ failure: Error) {
+    /**
+     * A failed action, told once: trust, identity, storage and results not yet known stop the person with an alert; any
+     * other is a passing notice (`PhoneFailures.shown`). `retry` asks again: only a read or a request that sets a value,
+     * never a write whose result is unknown. `blocking` keeps an alert for an action that grants or removes access.
+     */
+    func report(_ failure: Error, retry: (@MainActor () async -> Void)? = nil, blocking: Bool = false) {
         guard !(failure is CancellationError) else { return }
         if (failure as? NativeFailure) == .expired {
             // The conversation offers the way back in; a closed window is not an error to report.
@@ -1673,13 +1683,29 @@ struct PhoneActionFeedback: Equatable {
             else if bodyLease == nil { verifiedUntil = nil; clearPrivateContent(); startEvents() }
             return
         } else if (failure as? NativeFailure) == .forbidden || (failure as? NativeFailure) == .contextChanged { clearPrivateContent() }
-        error = (failure as? NativeFailure)?.errorDescription ?? "暂时无法完成，请稍后重试。"
+        let words = PhoneFailures.words(failure)
+        switch blocking ? .alert : PhoneFailures.shown(failure, retryable: retry != nil) {
+        case .alert: error = words
+        case let .notice(again): notify(words, retry: again ? retry : nil)
+        }
+    }
+    /** An ordinary failure in its own words, as a passing notice; `retry` only where asking again is safe. */
+    func notify(_ words: String, retry: (@MainActor () async -> Void)? = nil) {
+        let current = generation
+        notices.show(PhoneNotice(kind: .failure, words: words, action: retry.map { run in
+            ("重试", { @MainActor [weak self] in
+                // Another computer, or this one again after a reconnect, is not where the failure happened.
+                guard let self, self.generation == current else { return }
+                await run()
+            })
+        }))
     }
     func withdrawWorkContent() {
         clearPrivateContent()
         Task { await refresh() }
     }
     private func clearPrivateContent() {
+        notices.clear()
         agentDraftDestination = nil; codeSideQuestionDrafts.removeAll()
         agentProjectSelection = nil
         agentProjectReturn = nil

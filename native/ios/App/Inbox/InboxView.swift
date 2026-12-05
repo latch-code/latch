@@ -11,6 +11,8 @@ struct InboxView: View {
     @State private var query = ""
     @State private var creating = false
     @State private var swiped = 0
+    /** 正在连接… waits 800 ms, so a brief reconnect does not flash a row. */
+    @State private var connectingShown = false
     @State private var creatingWorkItem: PhoneWorkReadStamp?
     @State private var disclosure = PhoneShelfDisclosure()
     @State private var sideQuestionRecipient: CodeSideQuestionRecipient?
@@ -18,6 +20,8 @@ struct InboxView: View {
     @State private var visibility = NavigationSplitViewVisibility.automatic
     @State private var visibilityBeforeReview: NavigationSplitViewVisibility?
     private var showsConnectionStatus: Bool { !model.connected && (model.selectedHost != nil || model.offline || model.hostNotice != nil) }
+    private var connecting: Bool { showsConnectionStatus && !model.offline && model.hostNotice == nil }
+    private var connectionRowShown: Bool { showsConnectionStatus && (!connecting || connectingShown) }
     private var frozen: Bool { !model.connected }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var computer: String { model.selectedHost?.id ?? "" }
@@ -138,8 +142,14 @@ struct InboxView: View {
 
     private var sidebar: some View {
         Group {
-            if model.workItemsShown && model.offersWorkItems { WorkItemList(disclosure: $disclosure, showsConnectionStatus: showsConnectionStatus) }
+            if model.workItemsShown && model.offersWorkItems { WorkItemList(disclosure: $disclosure, showsConnectionStatus: connectionRowShown) }
             else { sessionList }
+        }
+        .task(id: connecting) {
+            connectingShown = false
+            guard connecting else { return }
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { connectingShown = true }
         }
         // The bar holds only the computer and the actions; 会话 | 待办 gets a full-width row under it, so a long
         // computer name never squeezes the switch.
@@ -224,7 +234,7 @@ struct InboxView: View {
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
         return List(selection: selection) {
             InboxSearchField(query: $query, prompt: model.showArchived ? "搜索已归档的会话" : "搜索会话或项目", identifier: "inbox.search").plainRow()
-            if showsConnectionStatus { CodeConnectionRow() }
+            if connectionRowShown { CodeConnectionRow() }
             if model.offersProjectActivity && !model.showArchived && !filtering {
                 Button {
                     Task { await model.showProjectActivity() }
@@ -365,14 +375,9 @@ struct InboxView: View {
                 Button("刷新会话") { Task { await model.refreshInbox() } }
                     .buttonStyle(PhoneActionStyle(.quiet))
             }.frame(maxWidth: .infinity).padding(.vertical, 20)
-        } else if model.showArchived { Text("没有已归档的会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48) }
-        else if filtering { Text("没有符合的会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48) }
-        else if model.connected {
-            VStack(spacing: 8) {
-                Text("还没有会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                Button("新会话") { creating = true }.buttonStyle(PhoneActionStyle(.secondary))
-            }.frame(maxWidth: .infinity).padding(.top, 48)
-        }
+        } else if model.showArchived { PhoneStateView(title: "没有已归档的会话", fill: false) }
+        else if filtering { PhoneStateView(title: "没有符合的会话", fill: false) }
+        else if model.connected { PhoneStateView(title: "还没有会话", action: ("新会话", { creating = true }), fill: false) }
     }
 }
 
