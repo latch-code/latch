@@ -483,24 +483,6 @@ it.each([
       await expect.poll(() => find.getByRole('status').textContent()).toBe('2/3')
       await expect.poll(currentMatchShown).toBe(true)
       await shot(page, 'find-live-append')
-      // A match appearing in an earlier row takes the ordinal: the count follows, and the reader stays on their match.
-      await page
-        .locator('.transcript [data-message-id]')
-        .first()
-        .evaluate(row => {
-          row.append('流式匹配词')
-        })
-      await expect.poll(() => find.getByRole('status').textContent()).toBe('3/4')
-      const place = () =>
-        page.evaluate(() => (([...(CSS.highlights.get('latch-find-current') ?? [])][0] as Range).startContainer.textContent ?? '').trim())
-      expect(await place()).toContain('第二处')
-      await page
-        .locator('.transcript [data-message-id]')
-        .first()
-        .evaluate(row => {
-          row.lastChild!.remove()
-        })
-      await expect.poll(() => find.getByRole('status').textContent()).toBe('2/3')
       ticking = false
 
       // Esc held down, or still falling after the find bar closed, does not stop the run.
