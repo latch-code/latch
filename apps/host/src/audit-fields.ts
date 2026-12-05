@@ -238,6 +238,13 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     urlHash: 'short',
     promptHash: 'short',
   },
+  'handoff.delivery-drafted': {
+    handoffId: 'short',
+    customAgentId: 'short',
+    sessionId: 'short',
+    targetSessionId: 'short',
+    draftHash: 'short',
+  },
   'handoff.withdrawn': { handoffId: 'short', from: 'show' },
   'history.import': {
     harnessId: 'short',

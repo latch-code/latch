@@ -89,8 +89,23 @@ export interface Handoff {
   /** With `start-failed`, why; with `start-unknown`, why the last retry was refused. */
   failure?: { code: string; message: string }
   result?: HandoffResult
+  /**
+   * The commit message and pull request the dispatching Agent drafted (`draft_delivery`), for a reader of the target's
+   * content only. Text: nothing was committed, pushed or opened; a person's press sends it through the Git routes.
+   */
+  deliveryDraft?: HandoffDeliveryDraft
   createdAt: string
   updatedAt: string
+}
+
+export interface HandoffDeliveryDraft {
+  commitMessage: string
+  /** One line. */
+  prTitle: string
+  prBody: string
+  /** SHA-256 of the canonical text: a newer draft has another. */
+  hash: string
+  at: string
 }
 
 /** `POST /handoffs`. */

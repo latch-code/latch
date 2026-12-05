@@ -122,12 +122,12 @@ export function namedGitHubItems(prompt: string | undefined): GitHubItemRef[] {
  * outside content.
  */
 export class GitHubRuns {
-  private readonly runs = new Map<string, { runId: string; outside: boolean; reads: number }>()
+  private readonly runs = new Map<string, { runId: string; outside: boolean; reads: number; drafts: number }>()
   private readonly pending = new Set<string>()
 
   start(sessionId: string, runId: string, outside = false): void {
     const seeded = this.pending.delete(sessionId)
-    this.runs.set(sessionId, { runId, outside: outside || seeded, reads: 0 })
+    this.runs.set(sessionId, { runId, outside: outside || seeded, reads: 0, drafts: 0 })
     if (this.runs.size > 4096) this.runs.delete(this.runs.keys().next().value!)
   }
 
@@ -171,6 +171,14 @@ export class GitHubRuns {
     if (!runId || run?.runId !== runId) throw new AppError(409, 'no-turn', '当前没有正在运行的回合。')
     if (run.reads >= GITHUB_READS_PER_RUN) throw new AppError(429, 'github-read-limit', `每轮最多读取 ${GITHUB_READS_PER_RUN} 次 GitHub。`)
     run.reads++
+  }
+
+  /** One `draft_delivery` of this run, refused past `limit`. */
+  takeDraft(sessionId: string, runId: string | undefined, limit: number): void {
+    const run = this.runs.get(sessionId)
+    if (!runId || run?.runId !== runId) throw new AppError(409, 'no-turn', '当前没有正在运行的回合。')
+    if (run.drafts >= limit) throw new AppError(429, 'delivery-draft-limit', `每轮最多保存 ${limit} 次交付草稿。`)
+    run.drafts++
   }
 
   private addPending(sessionId: string): void {

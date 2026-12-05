@@ -3,6 +3,7 @@ import { CHAT_HISTORY_TOOL } from './agent-chat-history.ts'
 import { PROJECT_SESSIONS_TOOL_NAME } from '@latch-code/protocol'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './web-search.ts'
 import { GITHUB_READ_TOOL } from './github-read.ts'
+import { DRAFT_DELIVERY_TOOL } from './delivery-draft.ts'
 import { posix, win32 } from 'node:path'
 import type { ApprovalRiskReason, RiskLevel } from '@latch-code/protocol'
 import { BROWSER_READS, isBrowserTool, type OriginClass } from './browser-broker.ts'
@@ -42,6 +43,8 @@ export interface StandardCallInput {
   hostGitHub?: boolean
   /** That read needs nobody's answer (`githubReadGrant`): the watched repository, or the item the person named. */
   githubFree?: boolean
+  /** The Host offered its `draft_delivery` on this Agent's run. */
+  hostDraftDelivery?: boolean
 }
 
 /** What the Host knows of the tab a browser call names, from the desktop app's reports. */
@@ -144,6 +147,8 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
   }
   if (input.hostGitHub && input.pluginId === undefined && input.toolName === GITHUB_READ_TOOL)
     return input.githubFree === true ? { risk: 'R0' } : { risk: 'R2', reason: 'github-read' }
+  // Text kept on the Host's own record; only a person's press commits, pushes or opens the pull request.
+  if (input.hostDraftDelivery && input.pluginId === undefined && input.toolName === DRAFT_DELIVERY_TOOL) return { risk: 'R0' }
   const key = `${input.pluginId ?? ''}:${input.toolName}`
   const builtin = input.pluginId !== undefined
   if (input.pluginId === BROWSER_PLUGIN && isBrowserTool(input.toolName))

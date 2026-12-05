@@ -44,6 +44,16 @@ describe('classifyStandardCall', () => {
     expect(classifyStandardCall({ ...web, directWebRead: true, pluginId: 'third-party' })).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
   })
 
+  it('keeps the Host’s delivery draft at R0 only when the Host offered it', () => {
+    const draft = call(undefined, 'draft_delivery', { session: 'session-1' })
+    expect(classifyStandardCall(draft)).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+    expect(classifyStandardCall({ ...draft, hostDraftDelivery: true })).toEqual({ risk: 'R0' })
+    expect(classifyStandardCall({ ...draft, hostDraftDelivery: true, pluginId: 'third-party' })).toEqual({
+      risk: 'R2',
+      reason: 'unlisted-tool',
+    })
+  })
+
   it('treats the project lookup as a read when supplied by the Host', () => {
     const lookup = call(undefined, 'list_project_sessions')
     expect(classifyStandardCall(lookup)).toEqual({ risk: 'R2', reason: 'unlisted-tool' })

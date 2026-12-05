@@ -28,6 +28,8 @@ import type { AuditActor, AuditLog } from './audit.ts'
 import { checkedFileMentions } from './file-mentions.ts'
 import { ProtectedPaths, realRoots, resolveRecorded, type FileRoot } from './files/resolve.ts'
 import { isInsidePath } from './paths.ts'
+import { MESSAGE_LIMIT } from './git-delivery.ts'
+import { BODY_LIMIT, validTitle } from './git-pr.ts'
 import type { DeviceCaller } from './routes/registry.ts'
 
 export const MAX_HANDOFFS = 256
@@ -128,6 +130,25 @@ const prNewsSchema = z.strictObject({
   outcome: z.enum(['sent', 'busy', 'policy', 'changed', 'unknown']).optional(),
 })
 export type PrNews = z.infer<typeof prNewsSchema>
+/**
+ * The commit message and pull request an Agent drafted for its dispatched Code session (`draft_delivery`): text only,
+ * delivered by nobody but a person's press. Bounded as the commit and create-PR routes bound them.
+ */
+const deliveryDraftSchema = z.strictObject({
+  commitMessage: z
+    .string()
+    .min(1)
+    .refine(value => bytes(value) <= MESSAGE_LIMIT)
+    .refine(plain),
+  prTitle: z.string().min(1).refine(validTitle),
+  prBody: z
+    .string()
+    .refine(value => bytes(value) <= BODY_LIMIT)
+    .refine(plain),
+  at,
+  hash,
+})
+
 /** Turns a chat was sent this way, for the hourly bound: kept an hour, at most this many. */
 const MAX_SENT_STAMPS = 1024
 const SENT_WINDOW_MS = 60 * 60_000
@@ -206,6 +227,8 @@ const record = z.strictObject({
    * `next`: a notice that came while this one was `sending`, merged in or sent after it once that settles.
    */
   prNews: z.strictObject({ state: deliveryState, at, news: prNewsSchema, next: prNewsSchema.optional() }).optional(),
+  /** The Agent's draft of this target's delivery: one per handoff, the newest replacing the last; gone when it closes. */
+  deliveryDraft: deliveryDraftSchema.optional(),
   /** The first message exactly as sent, kept until the start has an answer, so a retry sends the same. */
   pending: z
     .strictObject({
@@ -855,6 +878,7 @@ export class Handoffs {
         } catch {
           audited = false
         }
+        delete item.deliveryDraft
         if (from === 'started') item.status = 'closed'
         else {
           item.status = 'withdrawn'
@@ -995,6 +1019,54 @@ export class Handoffs {
   }
 
   /**
+   * Keeps `agentId`'s draft of the delivery of `session` on the handoff that made it (`draft_delivery`), replacing any
+   * earlier draft: only the newest started or returned handoff whose target is that session, dispatched by this very
+   * Agent. Anything else is refused alike, saying nothing of which. `audit` runs inside the write, before anything is
+   * kept: when it throws, nothing is. `authorize` checks the Agent's switches again at the write.
+   */
+  async saveDeliveryDraft(input: {
+    session: string
+    agentId: string
+    draft: { commitMessage: string; prTitle: string; prBody: string; hash: string }
+    authorize: () => void
+    audit: (handoff: { id: string; sourceSessionId: string; targetSessionId: string }) => Promise<void>
+    refused: () => AppError
+  }): Promise<{ id: string; sourceSessionId: string }> {
+    if (!sessionId.safeParse(input.session).success) throw input.refused()
+    await this.journal.recover()
+    await this.sweepDeletions()
+    const at = this.stamp()
+    const draft = deliveryDraftSchema.parse({
+      commitMessage: input.draft.commitMessage,
+      prTitle: input.draft.prTitle,
+      prBody: input.draft.prBody,
+      hash: input.draft.hash,
+      at,
+    })
+    const written = await this.journal.change(
+      `delivery-draft:${input.session}:${draft.hash}`,
+      digest(['delivery-draft', input.session, input.agentId, draft.hash, at]),
+      async state => {
+        const item = state.handoffs.findLast(
+          entry =>
+            entry.targetSessionId === input.session
+            && entry.agentId !== undefined
+            && !entry.contentRemoved
+            && (entry.status === 'started' || entry.status === 'returned'),
+        )
+        if (!item || item.agentId !== input.agentId || !item.targetSessionId) throw input.refused()
+        await input.audit({ id: item.id, sourceSessionId: item.sourceSessionId, targetSessionId: item.targetSessionId })
+        item.deliveryDraft = draft
+        item.updatedAt = at
+        return { value: { id: item.id, sourceSessionId: item.sourceSessionId } }
+      },
+      input.authorize,
+    )
+    this.options.changed([written.sourceSessionId, input.session])
+    return written
+  }
+
+  /**
    * Keeps PR news for the Agent a handoff belongs to: new when none waits, merged into one not yet sent, held as `next`
    * behind one on its way. Whether anything changed.
    */
@@ -1110,6 +1182,7 @@ export class Handoffs {
           delete item.pending
           delete item.failure
           delete item.prNews
+          delete item.deliveryDraft
           item.contentRemoved = true
           item.updatedAt = this.stamp()
           changed = true
@@ -1390,6 +1463,17 @@ export class Handoffs {
       status: item.status,
       ...(item.contentRemoved ? { contentRemoved: true as const } : {}),
       ...(item.failure ? { failure: item.failure } : {}),
+      ...(targetReadable && item.deliveryDraft && !item.contentRemoved && (item.status === 'started' || item.status === 'returned')
+        ? {
+            deliveryDraft: {
+              commitMessage: item.deliveryDraft.commitMessage,
+              prTitle: item.deliveryDraft.prTitle,
+              prBody: item.deliveryDraft.prBody,
+              hash: item.deliveryDraft.hash,
+              at: item.deliveryDraft.at,
+            },
+          }
+        : {}),
       ...(item.result
         ? {
             result: {

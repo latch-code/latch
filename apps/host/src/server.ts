@@ -380,6 +380,14 @@ import {
   readGitHubItem,
   type GitHubCliOptions,
 } from './github-read.ts'
+import {
+  DRAFT_DELIVERY_DEFINITION,
+  DRAFT_DELIVERY_TOOL,
+  DRAFTS_PER_RUN,
+  draftSavedText,
+  draftSessionRefused,
+  parseDeliveryDraft,
+} from './delivery-draft.ts'
 import { BROWSER_TOOL_DEFINITIONS, browserFailure, browserResultText, createBrowserToolsPlugin } from './plugins/tools/browser/index.ts'
 import {
   DEVICE_INPUTS,
@@ -3010,6 +3018,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                     WEB_SEARCH_TOOL,
                     WEB_FETCH_TOOL,
                     GITHUB_READ_TOOL,
+                    DRAFT_DELIVERY_TOOL,
                   ]
                 : false
             },
@@ -3023,6 +3032,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...WEB_TOOLS.filter(tool => !sessionId || (canSearch && (tool.name !== WEB_SEARCH_TOOL || searchReady))),
                 // Without a session, the list a call is checked against: whether this session may read is decided at the call.
                 ...(!sessionId || githubOffered(owner) ? [GITHUB_READ_DEFINITION] : []),
+                ...(!sessionId || deliveryDraftOffered(owner) ? [DRAFT_DELIVERY_DEFINITION] : []),
                 REFERENCE_TOOL,
                 ...BROWSER_TOOL_DEFINITIONS,
                 ...(simulators.ready
@@ -3040,6 +3050,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               }))
             },
             call: async input => {
+              if (input.tool === DRAFT_DELIVERY_TOOL) {
+                try {
+                  if (input.context.turn !== 'running' || !input.context.runId)
+                    throw new AppError(409, 'no-turn', '当前没有正在运行的回合。')
+                  const text = await runDraftDelivery(input.args, input.sessionId, input.context.runId, input.signal)
+                  return { content: [{ type: 'text', text }] }
+                } catch (error) {
+                  return {
+                    isError: true,
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '没有保存交付草稿。' }],
+                  }
+                }
+              }
               if (input.tool === GITHUB_READ_TOOL) {
                 try {
                   if (input.context.turn !== 'running' || !input.context.runId)
@@ -5265,6 +5288,58 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** `github_read` joins a run of an Agent with GitHub on, on this Mac, while `gh` was last seen logged in. */
     function githubOffered(owner: string | undefined): boolean {
       return !!owner && githubGrant(owner) && githubCli.cached()?.gh === 'ready'
+    }
+
+    /** `draft_delivery` joins a run of an Agent with both GitHub and code dispatch on, on this Mac. It runs no `gh`. */
+    function deliveryDraftOffered(owner: string | undefined): boolean {
+      return !!owner && githubGrant(owner) && codeDispatchGrant(owner)
+    }
+
+    /**
+     * One `draft_delivery`: the text checked, the session one this Agent dispatched, the audit written, then the draft
+     * kept on that handoff. Both switches, their revocation and the person's turn are checked before and at the write.
+     * Allowed in a turn nobody pressed: it changes nothing outside the Host's own record.
+     */
+    async function runDraftDelivery(args: unknown, sessionId: string, runId: string | undefined, signal: AbortSignal): Promise<string> {
+      const owner = sessionOwner(sessionId) ?? hub?.startingAgentId()
+      const revoked = owner && githubRevocations.get(owner)
+      const person = runId ? consultationTurns.personForRun(sessionId, runId) : undefined
+      const authorize = () => {
+        signal.throwIfAborted()
+        if (!owner || !deliveryDraftOffered(owner) || githubRevocations.get(owner) !== revoked)
+          throw new AppError(403, 'delivery-draft-disabled', '这个 Agent 没有同时开启 GitHub 与派出代码任务。')
+        if (person) {
+          if (!runId || consultationTurns.personForRun(sessionId, runId) !== person || person.owner !== owner)
+            throw new AppError(403, 'delivery-draft-turn-changed', '发起草稿的回合已变化。')
+          agentAccess(person.caller, true)
+        }
+      }
+      authorize()
+      const draft = parseDeliveryDraft(args)
+      githubRuns.takeDraft(sessionId, runId, DRAFTS_PER_RUN)
+      await handoffs.saveDeliveryDraft({
+        session: draft.session,
+        agentId: owner!,
+        draft,
+        authorize,
+        refused: draftSessionRefused,
+        audit: async handoff => {
+          await audited({
+            action: 'handoff.delivery-drafted',
+            actor: { listener: 'host' },
+            target: handoff.id,
+            detail: {
+              handoffId: handoff.id,
+              customAgentId: owner!,
+              sessionId: handoff.sourceSessionId,
+              targetSessionId: handoff.targetSessionId,
+              draftHash: draft.hash,
+            },
+          })
+        },
+      })
+      authorize()
+      return draftSavedText(draft.session)
     }
 
     function githubCallKey(sessionId: string, args: unknown): string {
@@ -8799,7 +8874,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           && !githubRuns.hasRead(input.sessionId, input.runId)
         ),
         ...(input.fromHost
-          ? { hostOwnChat: true, hostConsultation: true, hostReference: true, hostWebSearch: true, hostGitHub: true }
+          ? {
+              hostOwnChat: true,
+              hostConsultation: true,
+              hostReference: true,
+              hostWebSearch: true,
+              hostGitHub: true,
+              hostDraftDelivery: true,
+            }
           : {}),
         ...(github && input.sessionId
           ? { githubFree: githubReadFree(input.sessionId, input.runId, input.arguments, input.runOutside === true) }
@@ -10149,6 +10231,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const approved = classified === 'R2' || context.approvalId !== undefined
             return { text: await runGitHubRead(args, sessionId, runId, context.signal, approved) }
           },
+        })
+      }
+      if (
+        runId
+        && webOwner
+        && teamReturnInput.getStore()?.sessionId !== sessionId
+        && deliveryDraftOffered(webOwner)
+        && toolOwner(DRAFT_DELIVERY_TOOL) === undefined
+      ) {
+        remote.push({
+          ...DRAFT_DELIVERY_DEFINITION,
+          kind: 'other',
+          requiresApproval: false,
+          execute: async (args, context) => ({ text: await runDraftDelivery(args, sessionId, runId, context.signal) }),
         })
       }
       if (!runId || unattended !== false || !conversationRefs.has(sessionId) || toolOwner(REFERENCE_TOOL.name) !== undefined) return remote

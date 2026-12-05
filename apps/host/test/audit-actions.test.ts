@@ -379,6 +379,13 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     urlHash: hex,
     promptHash: hex,
   },
+  'handoff.delivery-drafted': {
+    handoffId: 'hof_1',
+    customAgentId: 'agt_1',
+    sessionId,
+    targetSessionId: 'session-2',
+    draftHash: hex,
+  },
 }
 
 describe('audit actions', () => {

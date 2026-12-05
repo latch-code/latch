@@ -347,6 +347,7 @@ export class AgentPlans {
         ...(facts.length ? { facts } : {}),
         ...(digest ? { digest } : {}),
         ...(agent.canUseGitHub && !agent.workComputer && !consultation ? { github: true } : {}),
+        ...(agent.canUseGitHub && agent.canDispatchCode && !agent.workComputer && !consultation ? { deliveryDraft: true } : {}),
       },
     })
   }

@@ -95,6 +95,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'handoff.returned': 'Returned handoff',
   'handoff.delivered': 'Gave a returned result to the Agent',
   'handoff.pr-news': 'Gave pull request news to the Agent',
+  'handoff.delivery-drafted': 'Agent drafted a delivery',
   'handoff.withdrawn': 'Withdrew handoff',
   'team.started': 'Started a team',
   'team.returned': 'Handed a team’s results back',

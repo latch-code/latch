@@ -759,4 +759,11 @@ test('the GitHub guidance joins an Agent’s private instructions and first brie
   const delivery = { agentName: '代码审阅', engineName: 'Standard', instructions: '', memories: [], skillNames: [] }
   expect(firstTurnBrief(delivery)).toBeUndefined()
   expect(JSON.stringify(firstTurnBrief({ ...delivery, github: true }))).toContain('github_read')
+  // With code dispatch on too, and only then, it says what draft_delivery does and that the person delivers.
+  expect(privateInstructions({ ...base, github: true })).not.toContain('draft_delivery')
+  const both = privateInstructions({ ...base, github: true, deliveryDraft: true })
+  expect(both).toContain('draft_delivery')
+  expect(both).toContain('the person does that with one press')
+  expect(both).toContain('这些由用户按一下完成')
+  expect(JSON.stringify(firstTurnBrief({ ...delivery, github: true, deliveryDraft: true }))).toContain('draft_delivery')
 })

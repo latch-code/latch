@@ -70,6 +70,18 @@ export const SESSION_ACTIONS = {
     urlHash: hex64,
     promptHash: hex64,
   }),
+  /**
+   * An Agent's draft of the commit message and pull request of the Code session it dispatched (`draft_delivery`), kept
+   * before it is stored: the handoff, the Agent, its chat (`sessionId`) and the Code session, and the draft by its hash.
+   * Never the text; nothing is committed, pushed or opened by it.
+   */
+  'handoff.delivery-drafted': z.strictObject({
+    handoffId: opaqueId,
+    customAgentId: opaqueId,
+    sessionId: opaqueId,
+    targetSessionId: opaqueId,
+    draftHash: hex64,
+  }),
   /** Withdrawn before a target existed, or closed once it had (`started`). */
   'handoff.withdrawn': z.strictObject({ handoffId: opaqueId, from: z.enum(['start-failed', 'start-unknown', 'started']) }),
   /**
