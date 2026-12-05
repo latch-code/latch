@@ -2,8 +2,10 @@
 // 添加电脑 over SSH (设置 › 电脑): main reads the person's ~/.ssh/config for host aliases and, on a real click, runs the
 // system ssh once with a fixed remote command. That command makes a one-time invitation there with
 // `latch device invite --code-file` in a private temporary folder, prints it and removes the folder. The link travels
-// only inside the ssh channel into main's memory and then goes the way a copied link goes (computers.cjs `add`). The
-// page sees alias names and HostNames only: never a key path, another directive, the link or anything ssh printed.
+// only inside the ssh channel into main's memory and then goes the way a copied link goes (computers.cjs `add`). Each
+// alias's effective user and host come from `ssh -G` (local only: it prints the configuration and connects nowhere).
+// The page sees alias names, users and host names only: never a key path, another directive, the link or anything ssh
+// printed.
 const { spawn } = require('node:child_process')
 const { readdir, readFile, stat } = require('node:fs/promises')
 const { isAbsolute, join } = require('node:path')
@@ -11,13 +13,27 @@ const { isAbsolute, join } = require('node:path')
 /** An alias the page may name and main passes to ssh (after `--`): no option, pattern or shell syntax. */
 const ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const ALIAS_LIMIT = 64
-/** A HostName shown on hover: a name or an address, nothing ssh would expand (`%h`). */
+/** A host name shown under the alias: a name or an address, nothing ssh would expand (`%h`). */
 const HOST_NAME = /^[A-Za-z0-9._:-]{1,253}$/
+/** A user name shown with the host: what a login name may be, nothing a shell or ssh would expand. */
+const USER_NAME = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/
+/** What the page gets; the shown ones come first. */
 const HOST_LIMIT = 64
+/** The concrete aliases read from the config and resolved with `ssh -G`, before any is hidden. */
+const CANDIDATE_LIMIT = 128
 const FILE_LIMIT = 256 * 1024
 const INCLUDE_LIMIT = 32
 /** Hosts that only serve Git: never another computer's Latch. Matched as the alias or HostName, or a name under them. */
 const FORGES = ['github.com', 'gitlab.com', 'bitbucket.org', 'codeberg.org']
+/** Aliases people give a code-hosting service, and the first labels of such a service's name. */
+const CODE_HOST_ALIASES = new Set(['git', 'github', 'gitlab', 'gitea', 'gerrit', 'bitbucket', 'codeberg'])
+const CODE_HOST_PREFIXES = ['git.', 'gitlab.', 'gerrit.', 'review.']
+/** Gerrit's SSH port: a code review server, not a computer. */
+const GERRIT_PORT = 29418
+/** `ssh -G` only prints the configuration; these bound it all the same. */
+const RESOLVE_TIMEOUT_MS = 3_000
+const RESOLVE_OUTPUT_LIMIT = 64 * 1024
+const RESOLVE_CONCURRENCY = 8
 const TIMEOUT_MS = 30_000
 /** An invitation link is under 200 bytes; anything past this is not one. */
 const OUTPUT_LIMIT = 4096
@@ -29,8 +45,10 @@ const INVITE_SCOPES = 'view,run,approve:standard,approve:elevated'
 /**
  * The remote command, one POSIX sh script run with `sh -c '…'` so the remote login shell (sh, bash, zsh or fish) only
  * has to read one single-quoted word: the script holds no single quote or backslash. Only `latch` on that computer's
- * PATH runs; nothing in it comes from the page. Exit 3: no `latch`; 4: no temporary folder; 5: the invitation failed
- * (that Host is not running or has no HTTPS entry). The folder goes in every case, signals included.
+ * PATH runs; nothing in it comes from the page. Exit 3: no `latch`; 4: no temporary folder. When the invitation fails
+ * (the CLI exits 1 for every cause), `latch status` tells 5: that Host is not running, from 6: it runs and refused
+ * because it has no HTTPS entry (its message names HTTPS), and 7: it runs and refused for another reason. What the CLI
+ * printed stays in the folder there; only the exit code comes back. The folder goes in every case, signals included.
  */
 const REMOTE_SCRIPT = [
   'command -v latch >/dev/null 2>&1 || exit 3',
@@ -38,7 +56,11 @@ const REMOTE_SCRIPT = [
   'c() { rm -rf "$d"; }',
   'trap c EXIT',
   'trap "exit 129" HUP INT TERM PIPE',
-  `latch device invite --scopes ${INVITE_SCOPES} --code-file "$d/code" </dev/null >/dev/null 2>&1 || exit 5`,
+  `if ! latch device invite --scopes ${INVITE_SCOPES} --code-file "$d/code" </dev/null >/dev/null 2>"$d/e"; then`
+    + ' latch status --json </dev/null 2>/dev/null | grep -q status.:.running || exit 5;'
+    + ' grep -q HTTPS "$d/e" && exit 6;'
+    + ' exit 7;'
+    + ' fi',
   'cat "$d/code"',
 ].join('; ')
 const REMOTE_COMMAND = `sh -c '${REMOTE_SCRIPT}'`
@@ -55,7 +77,11 @@ function validAlias(value) {
   return typeof value === 'string' && value.length <= ALIAS_LIMIT && ALIAS.test(value)
 }
 
-/** The arguments of the one ssh run: batch mode (no prompt), no forwarding or local command, the alias after `--`. */
+/**
+ * The arguments of the one ssh run: batch mode (no prompt), no tty, no forwarding of ports, the agent or X11, no local
+ * command and no RemoteCommand of the config (which ssh would refuse next to ours), the alias after `--`. Host keys stay
+ * as the person's config has them: an unknown or changed key fails here.
+ */
 function sshArguments(alias) {
   if (!validAlias(alias)) throw new TypeError('invalid alias')
   return [
@@ -69,11 +95,25 @@ function sshArguments(alias) {
     '-o',
     'ClearAllForwardings=yes',
     '-o',
+    'ForwardAgent=no',
+    '-o',
+    'ForwardX11=no',
+    '-o',
     'PermitLocalCommand=no',
+    '-o',
+    'RemoteCommand=none',
+    '-o',
+    'RequestTTY=no',
     '--',
     alias,
     REMOTE_COMMAND,
   ]
+}
+
+/** `ssh -G` for one alias: print the effective configuration, without canonicalising the name (no DNS lookup). */
+function resolveArguments(alias) {
+  if (!validAlias(alias)) throw new TypeError('invalid alias')
+  return ['-G', '-o', 'CanonicalizeHostname=no', '--', alias]
 }
 
 /** One config line as keyword and arguments (`Key value`, `Key=value`, double-quoted arguments), or undefined. */
@@ -125,19 +165,37 @@ async function configText(path) {
   }
 }
 
-function isForge(name) {
+/**
+ * A name of a code-hosting service: a public forge (or a name under it), a usual alias for one, or a name under `git.`,
+ * `gitlab.`, `gerrit.` or `review.`.
+ */
+function isCodeHost(name) {
   const lower = name.toLowerCase()
-  return FORGES.some(forge => lower === forge || lower.endsWith(`.${forge}`))
+  return (
+    FORGES.some(forge => lower === forge || lower.endsWith(`.${forge}`))
+    || CODE_HOST_ALIASES.has(lower)
+    || CODE_HOST_PREFIXES.some(prefix => lower.startsWith(prefix))
+  )
 }
 
 /**
- * The SSH aliases of `<home>/.ssh/config` (and the files its own Include lines name, one level) that may be another
- * computer: a concrete alias (no `*`, `?` or `!`), not a Git forge and not a `User git` host. Each with its HostName when
- * that block gives a plain one. A missing or unreadable file gives an empty list.
- * @param {{ home: string | undefined }} options
- * @returns {Promise<Array<{ alias: string, hostName?: string }>>}
+ * Whether an alias most likely reaches a code-hosting service rather than another computer: its effective user is `git`,
+ * it uses Gerrit's port, or its alias or host name is a code host's (`isCodeHost`). Such a host stays listed, hidden.
+ * @param {{ alias: string, user?: string, hostName?: string, port?: number }} host
  */
-async function readSshHosts({ home }) {
+function looksLikeCodeHost({ alias, user, hostName, port }) {
+  return user?.toLowerCase() === 'git' || port === GERRIT_PORT || isCodeHost(alias) || (hostName !== undefined && isCodeHost(hostName))
+}
+
+/**
+ * The concrete aliases of `<home>/.ssh/config` and the files its own Include lines name (one level): no `*`, `?` or `!`,
+ * no option or shell syntax, each once, in the files' order, with the first User and plain HostName its Host block gives
+ * (`Match` blocks are not read here; `ssh -G` applies them). A missing or unreadable file gives an empty list. Main checks
+ * an alias the page names against this list, hidden ones included, without running ssh.
+ * @param {{ home: string | undefined }} options
+ * @returns {Promise<Array<{ alias: string, user?: string, hostName?: string }>>}
+ */
+async function readSshAliases({ home }) {
   if (typeof home !== 'string' || !isAbsolute(home)) return []
   /** @type {Array<{ patterns: string[], user?: string, hostName?: string }>} */
   const blocks = []
@@ -167,20 +225,129 @@ async function readSshHosts({ home }) {
   const root = await configText(join(home, '.ssh', 'config'))
   if (root === undefined) return []
   await read(root, 0)
-  const hosts = []
+  const aliases = []
   const seen = new Set()
   for (const block of blocks) {
-    if (block.user?.toLowerCase() === 'git') continue
+    const user = block.user && USER_NAME.test(block.user) ? block.user : undefined
     const hostName = block.hostName && HOST_NAME.test(block.hostName) ? block.hostName : undefined
-    if (block.hostName && isForge(block.hostName)) continue
     for (const alias of block.patterns) {
-      if (/[*?!]/u.test(alias) || !validAlias(alias) || isForge(alias) || seen.has(alias)) continue
+      if (/[*?!]/u.test(alias) || !validAlias(alias) || seen.has(alias)) continue
       seen.add(alias)
-      hosts.push({ alias, ...(hostName && hostName !== alias ? { hostName } : {}) })
-      if (hosts.length >= HOST_LIMIT) return hosts
+      aliases.push({ alias, ...(user ? { user } : {}), ...(hostName ? { hostName } : {}) })
+      if (aliases.length >= CANDIDATE_LIMIT) return aliases
     }
   }
-  return hosts
+  return aliases
+}
+
+/** The user, host name and port in `ssh -G`'s output, each only when it is a plain value. */
+function resolvedConfig(text) {
+  /** @type {{ user?: string, hostName?: string, port?: number }} */
+  const result = {}
+  for (const line of text.split('\n')) {
+    const match = /^(user|hostname|port) (\S+)$/u.exec(line.trimEnd())
+    if (!match) continue
+    if (match[1] === 'user' && USER_NAME.test(match[2])) result.user = match[2]
+    else if (match[1] === 'hostname' && HOST_NAME.test(match[2])) result.hostName = match[2]
+    else if (match[1] === 'port' && /^\d{1,5}$/u.test(match[2])) result.port = Number(match[2])
+  }
+  return result
+}
+
+/**
+ * The effective user, host name and port of one alias as `ssh -G` prints them after applying Host and Match blocks
+ * (`Match exec` runs the person's own command, as any ssh run to that alias would). It connects nowhere. Resolves
+ * undefined when ssh fails, gives no host name, prints too much or takes too long.
+ * @param {{ alias: string, sshPath?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number, spawnProcess?: typeof spawn }} options
+ * @returns {Promise<{ user?: string, hostName?: string, port?: number } | undefined>}
+ */
+function resolveAlias({ alias, sshPath = settings.sshPath, env = process.env, timeoutMs = RESOLVE_TIMEOUT_MS, spawnProcess = spawn }) {
+  if (!validAlias(alias)) return Promise.resolve(undefined)
+  return new Promise(resolve => {
+    let child
+    try {
+      child = spawnProcess(sshPath, resolveArguments(alias), {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: sshEnvironment(env),
+        windowsHide: true,
+      })
+    } catch {
+      resolve(undefined)
+      return
+    }
+    let output = ''
+    let settled = false
+    const finish = result => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+    const stop = () => {
+      try {
+        child.kill('SIGKILL')
+      } catch {}
+      child.stdout.destroy()
+      finish(undefined)
+    }
+    const timer = setTimeout(stop, timeoutMs)
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => {
+      if (output.length + chunk.length > RESOLVE_OUTPUT_LIMIT) stop()
+      else output += chunk
+    })
+    child.on('error', () => finish(undefined))
+    child.on('close', code => {
+      if (code !== 0) return finish(undefined)
+      const config = resolvedConfig(output)
+      finish(config.hostName ? config : undefined)
+    })
+  })
+}
+
+/** Runs `task` over `items`, at most `limit` at a time, keeping their order. */
+async function mapLimit(items, limit, task) {
+  const results = new Array(items.length)
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await task(items[index])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return results
+}
+
+const byAlias = (a, b) => a.alias.localeCompare(b.alias, 'en', { sensitivity: 'base' }) || (a.alias < b.alias ? -1 : 1)
+
+/**
+ * The SSH aliases offered under 添加电脑: each of `readSshAliases` resolved with `ssh -G` (when that fails, what its Host
+ * block says). One whose effective target looks like a code-hosting service comes back `hidden` (behind 显示全部 on the
+ * page). Each carries its user when that is not this Mac's own login name, and its host name when that is not the alias.
+ * Shown ones first, each part by alias, at most HOST_LIMIT. Nothing is kept: the list is read again each time.
+ * @param {{ home: string | undefined, sshPath?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number }} options
+ * @returns {Promise<Array<{ alias: string, user?: string, hostName?: string, hidden?: true }>>}
+ */
+async function readSshHosts({ home, sshPath = settings.sshPath, env = process.env, timeoutMs = RESOLVE_TIMEOUT_MS }) {
+  const candidates = await readSshAliases({ home })
+  const self = typeof env.USER === 'string' && env.USER ? env.USER : undefined
+  const hosts = await mapLimit(candidates, RESOLVE_CONCURRENCY, async candidate => {
+    const effective = (await resolveAlias({ alias: candidate.alias, sshPath, env, timeoutMs })) ?? {
+      user: candidate.user,
+      hostName: candidate.hostName,
+    }
+    const host = { alias: candidate.alias, ...effective }
+    return {
+      alias: host.alias,
+      ...(host.user && host.user !== self ? { user: host.user } : {}),
+      ...(host.hostName && host.hostName.toLowerCase() !== host.alias.toLowerCase() ? { hostName: host.hostName } : {}),
+      ...(looksLikeCodeHost(host) ? { hidden: /** @type {const} */ (true) } : {}),
+    }
+  })
+  const shown = hosts.filter(host => !host.hidden).sort(byAlias)
+  const hidden = hosts.filter(host => host.hidden).sort(byAlias)
+  return [...shown, ...hidden].slice(0, HOST_LIMIT)
 }
 
 /** A refusal of this step with main's own code and words; computers.cjs passes only these to the page. */
@@ -194,21 +361,28 @@ class SshError extends Error {
 
 const FAILURES = {
   'ssh-login': '这台 Mac 无法免密码登录那台电脑。',
+  'ssh-host-key-unknown': '这台 Mac 还没有记下那台电脑的主机密钥。',
+  'ssh-host-key-changed': '那台电脑的主机密钥和这台 Mac 记下的不同。',
   'ssh-unreachable': '无法经 SSH 连接到那台电脑。',
   'ssh-latch-missing': '那台电脑上找不到 latch 命令。',
-  'ssh-host-unavailable': '那台电脑的 Latch 没有运行，或没有配置 HTTPS。',
+  'ssh-host-unavailable': '那台电脑的 Latch 没有运行。',
+  'ssh-no-https': '那台电脑的 Latch 没有 HTTPS 入口。',
+  'ssh-invite-failed': '那台电脑的 Latch 没能生成链接。',
   'ssh-timeout': '那台电脑没有及时回应。',
   'ssh-failed': '没能经 SSH 取得那台电脑的邀请。',
 }
 const fail = code => new SshError(code, FAILURES[code])
 
-/** ssh's own exit (255) as a refused login (key not loaded, password needed, unknown host key) or an unreachable host. */
+/**
+ * ssh's own exit (255), read from its diagnostics: a host key that changed (checked first: ssh also says verification
+ * failed), one it does not know yet, a refused login (key not loaded, password needed), else an unreachable host.
+ */
 function sshFailure(errors) {
-  return /permission denied|host key verification failed|host key for .* has changed|no .*host key is known|passphrase|password|too many authentication failures/iu.test(
-    errors,
-  )
-    ? 'ssh-login'
-    : 'ssh-unreachable'
+  if (/remote host identification has changed|host key for .* has changed|possible dns spoofing/iu.test(errors))
+    return 'ssh-host-key-changed'
+  if (/host key verification failed|no .*host key is known/iu.test(errors)) return 'ssh-host-key-unknown'
+  if (/permission denied|passphrase|password|too many authentication failures/iu.test(errors)) return 'ssh-login'
+  return 'ssh-unreachable'
 }
 
 /** What a finished run means: the printed link, or one of main's own refusals. */
@@ -221,6 +395,8 @@ function outcome(code, stdout, errors) {
   if (code === 255) return { error: sshFailure(errors) }
   if (code === 3) return { error: 'ssh-latch-missing' }
   if (code === 5) return { error: 'ssh-host-unavailable' }
+  if (code === 6) return { error: 'ssh-no-https' }
+  if (code === 7) return { error: 'ssh-invite-failed' }
   return { error: 'ssh-failed' }
 }
 
@@ -314,7 +490,11 @@ module.exports = {
   REMOTE_COMMAND,
   REMOTE_SCRIPT,
   fetchInvitation,
+  looksLikeCodeHost,
+  readSshAliases,
   readSshHosts,
+  resolveAlias,
+  resolveArguments,
   settings,
   sshArguments,
   sshEnvironment,

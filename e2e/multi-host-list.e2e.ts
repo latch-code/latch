@@ -171,6 +171,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await settings.getByRole('heading', { name: '电脑', exact: true }).first().waitFor()
       await settings.locator(`[data-computer="${a.host.hostId}"]`).waitFor()
       await settings.getByRole('button', { name: '添加电脑', exact: true }).click()
+      await settings.getByRole('button', { name: '粘贴链接', exact: true }).click()
       await settings.locator(`[data-computer="${b.host.hostId}"]`).getByText('在线', { exact: true }).waitFor({ timeout: 30_000 })
       const lookAtB = () =>
         app.evaluate(async (_electron, hostId) => {

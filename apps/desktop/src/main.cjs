@@ -1687,15 +1687,20 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
         if (picked.canceled || picked.filePaths.length !== 1) return { ok: false, error: 'canceled', message: '' }
         const path = picked.filePaths[0]
         const info = await lstat(path)
-        if (!info.isFile() || info.size > CODE_FILE_LIMIT) return { ok: false, error: 'invalid-link', message: '这个文件不是连接文件。' }
+        if (!info.isFile() || info.size > CODE_FILE_LIMIT) return { ok: false, error: 'invalid-file', message: '这个文件不是连接文件。' }
         text = await readFile(path, 'utf8')
       } catch {
-        return { ok: false, error: 'invalid-link', message: '无法读取这个文件。' }
+        return { ok: false, error: 'file-unreadable', message: '无法读取这个文件。' }
       } finally {
         dialogGate.leave()
       }
     } else text = await clipboard.readText()
-    const result = await computers.add(text)
+    const added = await computers.add(text)
+    // A file without a link says so as a file, not as the clipboard.
+    const result =
+      source === 'file' && !added.ok && added.error === 'invalid-link'
+        ? { ...added, error: 'invalid-file', message: '这个文件不是连接文件。' }
+        : added
     // A link that added its computer is spent: the clipboard forgets it if it still holds it.
     if (result.ok && source !== 'file') {
       const digest = value => createHash('sha256').update(value).digest('hex')
@@ -1715,9 +1720,9 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
     if (senderOf(event) !== 'full') return refused
     if (!sshComputers.validAlias(alias)) return { ok: false, error: 'ssh-host-unknown', message: '找不到这个 SSH 主机。' }
     if (!gestureOf(event)) return noGesture
-    // Only an alias main itself offers: the page cannot point ssh at a name of its own.
-    const hosts = await sshComputers.readSshHosts({ home: sshHome() }).catch(() => [])
-    if (!hosts.some(host => host.alias === alias)) return { ok: false, error: 'ssh-host-unknown', message: '找不到这个 SSH 主机。' }
+    // Only an alias main itself offers (hidden ones included): the page cannot point ssh at a name of its own.
+    const aliases = await sshComputers.readSshAliases({ home: sshHome() }).catch(() => [])
+    if (!aliases.some(host => host.alias === alias)) return { ok: false, error: 'ssh-host-unknown', message: '找不到这个 SSH 主机。' }
     return computers.add(undefined, { alias, read: signal => sshComputers.fetchInvitation({ alias, signal }) })
   })
   ipcMain.handle(COMPUTER_CHANNELS.trustCertificate, (event, hostId) => {

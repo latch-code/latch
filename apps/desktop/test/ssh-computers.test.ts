@@ -15,8 +15,16 @@ const ssh = require('../src/ssh-computers.cjs') as {
   settings: { sshPath: string; home: string | undefined; timeoutMs: number }
   validAlias(value: unknown): boolean
   sshArguments(alias: string): string[]
+  resolveArguments(alias: string): string[]
   sshEnvironment(env: Record<string, string | undefined>): Record<string, string>
-  readSshHosts(options: { home: string | undefined }): Promise<Array<{ alias: string; hostName?: string }>>
+  readSshAliases(options: { home: string | undefined }): Promise<Array<{ alias: string; user?: string; hostName?: string }>>
+  readSshHosts(options: {
+    home: string | undefined
+    sshPath?: string
+    env?: Record<string, string | undefined>
+    timeoutMs?: number
+  }): Promise<Array<{ alias: string; user?: string; hostName?: string; hidden?: true }>>
+  looksLikeCodeHost(host: { alias: string; user?: string; hostName?: string; port?: number }): boolean
   fetchInvitation(options: {
     alias: string
     signal?: AbortSignal
@@ -66,8 +74,49 @@ async function home(files: Record<string, string>) {
   return root
 }
 
+/**
+ * A fake ssh for `ssh -G`: it records each call's arguments and environment, then prints the configuration `table` gives
+ * for the alias (its last argument) or exits as the table says. Unlisted aliases print `user me` and their own name.
+ * These tests never run the real ssh, which would read this computer's own ~/.ssh.
+ */
+async function fakeResolver(table: Record<string, string | number> = {}) {
+  const root = await directory()
+  const path = join(root, 'ssh')
+  const cases = Object.entries(table)
+    .map(([alias, answer]) =>
+      typeof answer === 'number' ? `  ${alias}) exit ${answer};;` : `  ${alias}) printf ${JSON.stringify(`${answer}\n`)};;`,
+    )
+    .join('\n')
+  await writeFile(
+    path,
+    [
+      '#!/bin/sh',
+      // One write per call: several run at once.
+      `echo "$*" >> "${root}/calls"`,
+      `env > "${root}/env"`,
+      'for last in "$@"; do alias="$last"; done',
+      'case "$alias" in',
+      cases,
+      `  *) printf 'user me\\nhostname %s\\nport 22\\nforwardagent no\\n' "$alias";;`,
+      'esac',
+      '',
+    ].join('\n'),
+    { mode: 0o700 },
+  )
+  return {
+    path,
+    calls: async () =>
+      (await readFile(join(root, 'calls'), 'utf8').catch(() => ''))
+        .trimEnd()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.trimEnd().split(' ')),
+    env: () => readFile(join(root, 'env'), 'utf8'),
+  }
+}
+
 describe('SSH aliases from ~/.ssh/config', () => {
-  it('lists concrete aliases with their HostName, and skips patterns, negations, Git hosts and forges', async () => {
+  it('reads concrete aliases with their first User and HostName, and skips patterns, negations and odd names', async () => {
     const root = await home({
       config: [
         '# my machines',
@@ -102,14 +151,129 @@ describe('SSH aliases from ~/.ssh/config', () => {
         '',
       ].join('\n'),
     })
-    expect(await ssh.readSshHosts({ home: root })).toEqual([
-      { alias: 'build-mini', hostName: '10.0.0.12' },
-      { alias: 'studio.local', hostName: '10.0.0.12' },
+    expect(await ssh.readSshAliases({ home: root })).toEqual([
+      { alias: 'build-mini', user: 'me', hostName: '10.0.0.12' },
+      { alias: 'studio.local', user: 'me', hostName: '10.0.0.12' },
       { alias: 'spare' },
+      { alias: 'gitbox', user: 'git', hostName: 'git.internal' },
+      { alias: 'github.com', hostName: 'github.com' },
+      { alias: 'gh', hostName: 'github.com' },
+      { alias: 'mirror', hostName: 'ssh.gitlab.com' },
+      { alias: 'codeberg.org' },
+      { alias: 'bitbucket.org' },
       { alias: 'equals-form', hostName: 'equals.example' },
       { alias: 'quoted-name' },
       { alias: 'percent' },
     ])
+  })
+
+  it('resolves each alias with ssh -G, hides code hosts behind it, and shows only what differs from the alias', async () => {
+    const root = await home({
+      config: [
+        'Host devbox build-mini gitr review-box gerrit-box gh plain mirror code.corp.example broken',
+        '  HostName 10.0.0.9',
+        'Host gerrit',
+        'Match host gitr',
+        '  User git',
+        '',
+      ].join('\n'),
+    })
+    const fake = await fakeResolver({
+      // What a Match block or a later Host block makes effective, which the config's first lines do not say.
+      devbox: 'user dev\nhostname devbox.corp.example\nport 22',
+      'build-mini': 'user me\nhostname build-mini\nport 22',
+      gitr: 'user git\nhostname 10.0.0.9\nport 22',
+      'review-box': 'user me\nhostname review.corp.example\nport 22',
+      'gerrit-box': 'user me\nhostname 10.0.0.9\nport 29418',
+      gh: 'user me\nhostname github.com\nport 22',
+      plain: 'user me\nhostname plain\nport 22',
+      mirror: 'user me\nhostname git.corp.example\nport 22',
+      broken: 255,
+    })
+    const hosts = await ssh.readSshHosts({
+      home: root,
+      sshPath: fake.path,
+      env: { USER: 'me', PATH: '/usr/bin:/bin', LATCH_API_KEY: 'sk-x' },
+    })
+    expect(hosts).toEqual([
+      // Shown first, by alias: the user only when it is not this Mac's own, the host only when it is not the alias.
+      { alias: 'broken', hostName: '10.0.0.9' },
+      { alias: 'build-mini' },
+      { alias: 'code.corp.example' },
+      { alias: 'devbox', user: 'dev', hostName: 'devbox.corp.example' },
+      { alias: 'plain' },
+      // Then the code hosts, still there behind 显示全部: a git user, a git./review. name, Gerrit's port, a usual alias.
+      { alias: 'gerrit', hidden: true },
+      { alias: 'gerrit-box', hostName: '10.0.0.9', hidden: true },
+      { alias: 'gh', hostName: 'github.com', hidden: true },
+      { alias: 'gitr', user: 'git', hostName: '10.0.0.9', hidden: true },
+      { alias: 'mirror', hostName: 'git.corp.example', hidden: true },
+      { alias: 'review-box', hostName: 'review.corp.example', hidden: true },
+    ])
+    // ssh -G only, the alias after `--`, the name not canonicalised; and ssh's environment holds nothing of Latch's.
+    const calls = await fake.calls()
+    expect(calls).toHaveLength(11)
+    expect(calls).toContainEqual(ssh.resolveArguments('devbox'))
+    expect(ssh.resolveArguments('devbox')).toEqual(['-G', '-o', 'CanonicalizeHostname=no', '--', 'devbox'])
+    expect(await fake.env()).not.toContain('LATCH_API_KEY')
+  })
+
+  it('hides a host that looks like a code-hosting service by its user, port or name, and nothing else', () => {
+    for (const host of [
+      { alias: 'box', user: 'git' },
+      { alias: 'box', user: 'GIT' },
+      { alias: 'box', port: 29418 },
+      { alias: 'box', hostName: 'git.corp.example' },
+      { alias: 'box', hostName: 'gitlab.corp.example' },
+      { alias: 'box', hostName: 'gerrit.corp.example' },
+      { alias: 'box', hostName: 'review.corp.example' },
+      { alias: 'box', hostName: 'ssh.github.com' },
+      { alias: 'bitbucket.org' },
+      { alias: 'gitlab' },
+      { alias: 'git' },
+    ])
+      expect(ssh.looksLikeCodeHost(host)).toBe(true)
+    for (const host of [
+      { alias: 'devbox', user: 'dev', hostName: '10.0.0.2', port: 22 },
+      { alias: 'gitter-box' },
+      { alias: 'box', hostName: 'digit.corp.example' },
+      { alias: 'reviewer' },
+      { alias: 'box', port: 2222 },
+    ])
+      expect(ssh.looksLikeCodeHost(host)).toBe(false)
+  })
+
+  it('falls back to the config’s own User and HostName when ssh -G fails, and caps the list with shown hosts first', async () => {
+    const aliases = Array.from({ length: 70 }, (_, index) => `box-${String(index).padStart(2, '0')}`)
+    const root = await home({
+      config: ['Host aa-git', '  User git', 'Host zz-fallback', '  HostName 10.0.0.3', `Host ${aliases.join(' ')}`, ''].join('\n'),
+    })
+    const fake = await fakeResolver({ 'aa-git': 1, 'zz-fallback': 1 })
+    const hosts = await ssh.readSshHosts({ home: root, sshPath: fake.path, env: { USER: 'me' } })
+    expect(hosts).toHaveLength(64)
+    expect(hosts.every(host => !host.hidden)).toBe(true)
+    expect(hosts[0]).toEqual({ alias: 'box-00' })
+    expect(hosts.at(-1)).toEqual({ alias: 'box-63' })
+    const few = await home({ config: 'Host aa-git\n  User git\nHost zz-fallback\n  HostName 10.0.0.3\n' })
+    expect(await ssh.readSshHosts({ home: few, sshPath: fake.path, env: { USER: 'me' } })).toEqual([
+      { alias: 'zz-fallback', hostName: '10.0.0.3' },
+      { alias: 'aa-git', user: 'git', hidden: true },
+    ])
+  })
+
+  it('gives up on an ssh -G that hangs, and runs none without a config', async () => {
+    const root = await home({ config: 'Host slow\n  HostName 10.0.0.4\n' })
+    const fake = await fakeResolver({ slow: 0 })
+    await writeFile(fake.path, `#!/bin/sh\nsleep 20\n`, { mode: 0o700 })
+    const started = Date.now()
+    expect(await ssh.readSshHosts({ home: root, sshPath: fake.path, env: {}, timeoutMs: 200 })).toEqual([
+      { alias: 'slow', hostName: '10.0.0.4' },
+    ])
+    expect(Date.now() - started).toBeLessThan(5_000)
+    const none = await fakeResolver()
+    expect(await ssh.readSshHosts({ home: undefined, sshPath: none.path })).toEqual([])
+    expect(await ssh.readSshHosts({ home: await directory(), sshPath: none.path })).toEqual([])
+    expect(await none.calls()).toEqual([])
   })
 
   it('reads one level of Include: relative to ~/.ssh, from ~/ and absolute, with globs, in order', async () => {
@@ -125,7 +289,7 @@ describe('SSH aliases from ~/.ssh/config', () => {
     const absolute = join(root, 'absolute.conf')
     await writeFile(absolute, 'Host from-absolute\n')
     await writeFile(join(root, '.ssh', 'config'), `${await readFile(join(root, '.ssh', 'config'), 'utf8')}\nInclude ${absolute}\n`)
-    expect((await ssh.readSshHosts({ home: root })).map(host => host.alias)).toEqual([
+    expect((await ssh.readSshAliases({ home: root })).map(host => host.alias)).toEqual([
       'from-a',
       'from-b',
       'first',
@@ -136,13 +300,13 @@ describe('SSH aliases from ~/.ssh/config', () => {
   })
 
   it('gives an empty list without a config, an absolute home or a readable file', async () => {
-    expect(await ssh.readSshHosts({ home: await directory() })).toEqual([])
-    expect(await ssh.readSshHosts({ home: undefined })).toEqual([])
-    expect(await ssh.readSshHosts({ home: 'relative/home' })).toEqual([])
+    expect(await ssh.readSshAliases({ home: await directory() })).toEqual([])
+    expect(await ssh.readSshAliases({ home: undefined })).toEqual([])
+    expect(await ssh.readSshAliases({ home: 'relative/home' })).toEqual([])
     const root = await home({ 'config/inside': 'Host a-directory\n' })
-    expect(await ssh.readSshHosts({ home: root })).toEqual([])
+    expect(await ssh.readSshAliases({ home: root })).toEqual([])
     const missing = await home({ config: 'Include nowhere/*\nInclude gone\nHost kept\n' })
-    expect(await ssh.readSshHosts({ home: missing })).toEqual([{ alias: 'kept' }])
+    expect(await ssh.readSshAliases({ home: missing })).toEqual([{ alias: 'kept' }])
   })
 
   it('never reads this computer’s own ~/.ssh in these tests', () => {
@@ -158,7 +322,7 @@ describe('the ssh command', () => {
     expect(() => ssh.sshArguments('-oProxyCommand=evil')).toThrow()
   })
 
-  it('runs ssh in batch mode with the alias after -- and one fixed remote command', () => {
+  it('runs ssh in batch mode without a tty or any forwarding, with the alias after -- and one fixed remote command', () => {
     expect(ssh.sshArguments('build-mini')).toEqual([
       '-T',
       '-o',
@@ -170,7 +334,15 @@ describe('the ssh command', () => {
       '-o',
       'ClearAllForwardings=yes',
       '-o',
+      'ForwardAgent=no',
+      '-o',
+      'ForwardX11=no',
+      '-o',
       'PermitLocalCommand=no',
+      '-o',
+      'RemoteCommand=none',
+      '-o',
+      'RequestTTY=no',
       '--',
       'build-mini',
       ssh.REMOTE_COMMAND,
@@ -201,14 +373,18 @@ describe('the ssh command', () => {
 
 /** The remote script as that computer's shell runs it, with a fake `latch` on PATH. */
 describe('the remote command on the other computer', () => {
-  async function remoteRun(latch: string | undefined, through = 'sh') {
+  /** `latch` runs `invite` for `device …` and `status` for `status --json` (by default: no Host running). */
+  async function remoteRun(invite: string | undefined, through = 'sh', status = `echo '{"status":"stopped","dataDir":"/x"}'`) {
     const root = await directory()
     const bin = join(root, 'bin')
     const temporary = join(root, 'tmp')
     await mkdir(bin)
     await mkdir(temporary)
-    if (latch !== undefined) {
-      await writeFile(join(bin, 'latch'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/argv"\n${latch}\n`)
+    if (invite !== undefined) {
+      await writeFile(
+        join(bin, 'latch'),
+        `#!/bin/sh\nif [ "$1" = status ]; then printf '%s\\n' "$@" > "${root}/status-argv"; ${status}; exit 0; fi\nprintf '%s\\n' "$@" > "${root}/argv"\n${invite}\n`,
+      )
       await chmod(join(bin, 'latch'), 0o755)
     }
     // As sshd does: the login shell reads the remote command as one line.
@@ -250,11 +426,21 @@ describe('the remote command on the other computer', () => {
     expect(run.leftover).toEqual([])
   })
 
-  it('exits 5 when the invitation fails, and still removes the folder', async () => {
-    const run = await remoteRun(`echo "没有可确认的运行中 Host。请先启动 Host。" >&2; exit 1`)
-    expect(run).toMatchObject({ code: 5, stdout: '', stderr: '' })
-    expect(run.argv).toHaveLength(6)
-    expect(run.leftover).toEqual([])
+  it('tells a Host that is not running from one without HTTPS and from another refusal, and still removes the folder', async () => {
+    const running = `echo '{"status":"running","dataDir":"/x","version":"1"}'`
+    const stopped = await remoteRun(`echo "没有可确认的运行中 Host。请先启动 Host。" >&2; exit 1`)
+    expect(stopped).toMatchObject({ code: 5, stdout: '', stderr: '' })
+    expect(stopped.argv).toHaveLength(6)
+    expect(stopped.leftover).toEqual([])
+    expect((await readFile(join(stopped.root, 'status-argv'), 'utf8')).trim().split('\n')).toEqual(['status', '--json'])
+    // A stopped Host's message would not name HTTPS anyway; its state decides first.
+    expect(await remoteRun(`echo "HTTPS ${LINK}" >&2; exit 1`)).toMatchObject({ code: 5, stdout: '' })
+    const noHttps = await remoteRun(`echo "尚未配置 HTTPS 入口，无法生成手机配对码" >&2; exit 1`, 'sh', running)
+    expect(noHttps).toMatchObject({ code: 6, stdout: '', stderr: '' })
+    expect(noHttps.leftover).toEqual([])
+    const other = await remoteRun(`echo "请求过于频繁 ${LINK}" >&2; exit 1`, 'sh', running)
+    expect(other).toMatchObject({ code: 7, stdout: '', stderr: '' })
+    expect(other.leftover).toEqual([])
   })
 
   it('exits 3 without latch on PATH', async () => {
@@ -291,8 +477,13 @@ describe('fetching an invitation over ssh', () => {
 
   it.each([
     ['Permission denied (publickey,password).', 'ssh-login'],
-    ['Host key verification failed.', 'ssh-login'],
-    ['No ED25519 host key is known for mini and you have requested strict checking.', 'ssh-login'],
+    ['Enter passphrase for key: ', 'ssh-login'],
+    ['Host key verification failed.', 'ssh-host-key-unknown'],
+    ['No ED25519 host key is known for mini and you have requested strict checking.', 'ssh-host-key-unknown'],
+    [
+      '@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@ Host key for mini has changed and you have requested strict checking. Host key verification failed.',
+      'ssh-host-key-changed',
+    ],
     ['ssh: Could not resolve hostname mini: nodename nor servname provided', 'ssh-unreachable'],
     ['ssh: connect to host mini port 22: Operation timed out', 'ssh-unreachable'],
   ])('reads ssh’s own failure (%s) as %s, never echoing it', async (stderr, code) => {
@@ -306,6 +497,8 @@ describe('fetching an invitation over ssh', () => {
   it.each([
     [3, 'ssh-latch-missing'],
     [5, 'ssh-host-unavailable'],
+    [6, 'ssh-no-https'],
+    [7, 'ssh-invite-failed'],
     [4, 'ssh-failed'],
     [1, 'ssh-failed'],
   ])('maps the remote command’s exit %i to %s', async (exit, code) => {
@@ -495,11 +688,26 @@ describe('the SSH part of the computers preload', () => {
     const local = await load('latch://app/link/')
     local.invoke.mockResolvedValueOnce({
       ok: true,
-      hosts: [{ alias: 'mini', hostName: '10.0.0.2', identityFile: '~/.ssh/id' }, { alias: 'b' }],
+      hosts: [
+        { alias: 'mini', user: 'dev', hostName: '10.0.0.2', identityFile: '~/.ssh/id' },
+        { alias: 'b' },
+        { alias: 'gitr', user: 'git', hidden: true },
+      ],
     })
-    expect(await local.computers.sshHosts!()).toEqual([{ alias: 'mini', hostName: '10.0.0.2' }, { alias: 'b' }])
-    local.invoke.mockResolvedValueOnce({ ok: true, hosts: [{ alias: '-oProxyCommand=x' }] })
-    expect(await local.computers.sshHosts!()).toEqual([])
+    expect(await local.computers.sshHosts!()).toEqual([
+      { alias: 'mini', user: 'dev', hostName: '10.0.0.2' },
+      { alias: 'b' },
+      { alias: 'gitr', user: 'git', hidden: true },
+    ])
+    for (const bad of [
+      { alias: '-oProxyCommand=x' },
+      { alias: 'a', user: '$(x)' },
+      { alias: 'a', user: '-l' },
+      { alias: 'a', hidden: 'yes' },
+    ]) {
+      local.invoke.mockResolvedValueOnce({ ok: true, hosts: [{ alias: 'kept' }, bad] })
+      expect(await local.computers.sshHosts!()).toEqual([])
+    }
     local.invoke.mockClear()
     expect(await local.computers.addOverSsh!('-oProxyCommand=x')).toMatchObject({ ok: false })
     expect(local.invoke).not.toHaveBeenCalled()

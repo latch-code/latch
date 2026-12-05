@@ -424,7 +424,7 @@ function refusal(status, error, message) {
  * @param {() => { name?: string, state: string }} options.local  this Mac's Host as the list shows it
  * @param {(hostId: string) => Promise<any>} options.openStore  credentials.cjs openCredentialStore for that hostId
  * @param {(input: { hostId: string, origin: string, store: any, onStatus: (event: any) => void }) => any} options.makeProxy
- * @param {(link: { origin: string, code: string }, hooks: { signal: AbortSignal, onWaiting: (state: { fingerprint: string, hostId: string }) => void, refuse: (hostId: string) => string | undefined }) => Promise<{ hostId: string, certificate?: string, key: any, deviceId: string, credential: string }>} options.enroll
+ * @param {(link: { origin: string, code: string }, hooks: { signal: AbortSignal, onWaiting: (state: { fingerprint: string, hostId: string }) => void, refuse: (hostId: string) => { code: string, message: string } | undefined }) => Promise<{ hostId: string, certificate?: string, key: any, deviceId: string, credential: string }>} options.enroll
  * @param {(link: string) => { origin: string, code: string } | undefined} options.parseLink
  * @param {(hostId: string) => Promise<void> | void} [options.forgetPartition]  closes the computer's windows and clears its storage
  * @param {(kind?: 'list' | 'attention') => void} [options.onChange]  the list, a state or what waits on a computer changed
@@ -756,9 +756,9 @@ function createComputers(options) {
           changed()
         },
         refuse: hostId => {
-          if (hostId === localHostId) return '这是这台 Mac 自己。'
+          if (hostId === localHostId) return { code: 'computer-self', message: '这是这台 Mac 自己。' }
           const existing = entries.get(hostId)
-          return existing && existing.status.state !== 'revoked' ? '已添加这台电脑。' : undefined
+          return existing && existing.status.state !== 'revoked' ? { code: 'computer-added', message: '已添加这台电脑。' } : undefined
         },
       })
       const previous = entries.get(result.hostId)

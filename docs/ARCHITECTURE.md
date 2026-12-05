@@ -961,12 +961,14 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 - 主进程先读那台 Host 的 `GET /health` 得到 hostId（这台 Mac 自己与已添加的电脑被拒绝），再为它新生成设备密钥并登记；确认在那台电脑上用它自己的本机确认完成。
 - 凭据存入 `latch-devices/<hostId>.json`（safeStorage，0600），一台电脑一份，从不复制给另一台。成功后剪贴板里仍是这条链接时清除。
 
-**经 SSH 添加**（`ssh-computers.cjs`）。主进程读 `~/.ssh/config` 与它的 `Include`（一层，相对 `~/.ssh`，可用通配），把可能是另一台电脑的别名交给这台 Mac 的页面：跳过含 `*`、`?`、`!` 的模式、`User git` 的主机与 GitHub、GitLab、Bitbucket、Codeberg（按别名或 HostName）。页面只拿到别名与 HostName，没有密钥路径或其他指令；读不到时列表为空，页面不显示这一组。用 `--latch-user-data` 指定独立目录（测试）时不读 `~/.ssh`。
+**经 SSH 添加**（`ssh-computers.cjs`）。主进程读 `~/.ssh/config` 与它的 `Include`（一层，相对 `~/.ssh`，可用通配），取具体的别名（跳过含 `*`、`?`、`!` 的模式，最多 128 个），在页面打开「添加电脑」时逐个运行 `ssh -G -o CanonicalizeHostname=no -- <别名>`（只打印生效的配置、不连接、不查 DNS；同一份环境白名单，8 个并行，每个 3 秒、64 KiB 封顶；失败时用 Host 块里的第一个 User 与 HostName）。`Match exec` 照常运行本人配置里的命令。生效用户为 `git`、端口 29418、别名或主机名是公共托管站、`git`/`github`/`gitlab`/`gitea`/`gerrit`/`bitbucket`/`codeberg`，或以 `git.`、`gitlab.`、`gerrit.`、`review.` 开头的标 `hidden`，页面收在「显示全部」里。页面只拿到别名、与本机登录名不同的用户、与别名不同的主机名和 `hidden`，没有密钥路径或其他指令；不显示的先排，各按别名，最多 64 个；列表不保存。读不到时列表为空，页面不显示这一组。用 `--latch-user-data` 指定独立目录（测试）时不读 `~/.ssh`。
 
-- 点别名与添加一样要一秒内的真实点按；主进程只接受 `^[A-Za-z0-9][A-Za-z0-9._-]*$` 且在自己列出的别名，忙、只读与数量上限先拒绝，再运行 ssh，被拒绝的添加不会在那台电脑上生成邀请。
-- `/usr/bin/ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ClearAllForwardings=yes -o PermitLocalCommand=no -- <别名> "sh -c '…'"`：环境只留 `PATH`、`HOME`、`USER`、`LOGNAME`、`SSH_AUTH_SOCK`、`TMPDIR`，stdin 关闭。远端固定脚本只找远端 PATH 上的 `latch`，用 `mktemp -d` 的私有目录运行 `latch device invite --scopes view,run,approve:standard,approve:elevated --code-file "$d/code"`（与「复制链接」相同的权限），把文件打到 stdout，任何情况（含信号）都删掉目录；脚本里没有页面给的内容。
+- 点别名与添加一样要一秒内的真实点按；主进程只接受 `^[A-Za-z0-9][A-Za-z0-9._-]*$` 且在自己读到的别名里（含 `hidden`，只解析配置、不运行 ssh），忙、只读与数量上限先拒绝，再运行 ssh，被拒绝的添加不会在那台电脑上生成邀请。
+- `/usr/bin/ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no -o RemoteCommand=none -o RequestTTY=no -- <别名> "sh -c '…'"`：主机密钥按本人配置核对（未知或变了都失败），环境只留 `PATH`、`HOME`、`USER`、`LOGNAME`、`SSH_AUTH_SOCK`、`TMPDIR`，stdin 关闭。远端固定脚本只找远端 PATH 上的 `latch`，用 `mktemp -d` 的私有目录运行 `latch device invite --scopes view,run,approve:standard,approve:elevated --code-file "$d/code"`（与「复制链接」相同的权限），把文件打到 stdout，任何情况（含信号）都删掉目录；脚本里没有页面给的内容。
 - 邀请只经 ssh 通道进入主进程内存，然后走与剪贴板相同的添加路径（`GET /health`、hostId 拒绝、那台电脑的本机确认）。它不进日志、参数、环境、错误或页面。stdout 超过 4 KiB 或 30 秒未结束时杀掉 ssh；「取消」也杀掉它。
-- 失败只回主进程自己的码：ssh 退出 255 按它的诊断分成 `ssh-login`（密钥未载入、要密码或主机密钥未知：先在终端用 ssh 连一次）与 `ssh-unreachable`；远端脚本退出 3 为 `ssh-latch-missing`，5 为 `ssh-host-unavailable`（Host 没有运行或没有 HTTPS 入口，CLI 对两者都退出 1）；超时 `ssh-timeout`，其余 `ssh-failed`。远端与 ssh 的原文不转给页面。
+- 失败只回主进程自己的码：ssh 退出 255 按它的诊断分成 `ssh-host-key-changed`（先判）、`ssh-host-key-unknown`、`ssh-login` 与 `ssh-unreachable`；远端脚本退出 3 为 `ssh-latch-missing`。邀请失败时（CLI 一律退出 1）脚本再问 `latch status --json`：没有运行为 5 `ssh-host-unavailable`，运行且 CLI 的说明提到 HTTPS 为 6 `ssh-no-https`，其余为 7 `ssh-invite-failed`；超时 `ssh-timeout`，其余 `ssh-failed`。远端与 ssh 的原文留在那边或主进程内存里，不转给页面。
+
+**添加失败的码。** 剪贴板里没有链接为 `invalid-link`，文件不是连接文件为 `invalid-file`、读不到为 `file-unreadable`；hostId 是这台 Mac 自己为 `computer-self`、已在列表里为 `computer-added`。页面按码从 `securityCopy.ts` 的 `describeAddFailure` 取短标签与下一步，主语是那台电脑。
 - 非交互 ssh 的 PATH 通常不含 `~/.local/bin`，那台电脑需让非交互 shell 也能找到 `latch`（如 `~/.zshenv`）；Latch 不改远端的 PATH 或配置。
 
 **来源与分区。** 这台 Mac 的页面是 `latch://app/`。每台其他电脑的页面是 `latch://h-<hostId>/`，在自己的会话分区 `persist:latch-host-<hostId>` 里。页面存储、缓存与协议处理互不相通，主窗口和单独打开的窗口都遵守同样的规则。

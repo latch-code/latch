@@ -61,7 +61,7 @@ const remote = require('../src/remote-proxy.cjs') as {
     name: string
     request?: Send
     wait?: (ms: number) => Promise<void>
-    refuse?: (hostId: string) => string | undefined
+    refuse?: (hostId: string) => { code: string; message: string } | undefined
     onWaiting?: (state: { fingerprint: string }) => void
   }): Promise<Enrolled>
   createRemoteProxy(options: {
@@ -622,7 +622,7 @@ describe('another computer’s Host over HTTPS', () => {
 
     // This Mac's own Host is never added as another computer.
     const own = await registry.add((await a.invite()).url)
-    expect(own).toMatchObject({ ok: false, error: 'computer-refused' })
+    expect(own).toMatchObject({ ok: false, error: 'computer-self' })
     expect(await registry.add('not a link')).toMatchObject({ ok: false, error: 'invalid-link' })
 
     const added = await registry.add((await b.invite()).url)
@@ -636,7 +636,7 @@ describe('another computer’s Host over HTTPS', () => {
     expect(view.computers[1]).toMatchObject({ hostId: b.host.hostId, local: false, state: 'online', origin: b.host.tlsOrigin })
     // Another computer's page gets no address.
     expect(registry.view().computers[1]).not.toHaveProperty('origin')
-    expect(await registry.add((await b.invite()).url)).toMatchObject({ ok: false, error: 'computer-refused' })
+    expect(await registry.add((await b.invite()).url)).toMatchObject({ ok: false, error: 'computer-added' })
     const credentialFile = join(userData, 'latch-devices', `${b.host.hostId}.json`)
     expect((await stat(credentialFile)).mode & 0o777).toBe(0o600)
 
@@ -700,7 +700,7 @@ describe('another computer’s Host over HTTPS', () => {
       alias: 'build-mini',
       read: signal => ssh.fetchInvitation({ alias: 'build-mini', signal, sshPath: join(bin, 'ssh') }),
     })
-    expect(again).toMatchObject({ ok: false, error: 'computer-refused' })
+    expect(again).toMatchObject({ ok: false, error: 'computer-added' })
     const own = (await a.invite()).url
     await writeFile(join(bin, 'link'), own)
     expect(
@@ -708,7 +708,7 @@ describe('another computer’s Host over HTTPS', () => {
         alias: 'studio',
         read: signal => ssh.fetchInvitation({ alias: 'studio', signal, sshPath: join(bin, 'ssh') }),
       }),
-    ).toMatchObject({ ok: false, error: 'computer-refused' })
+    ).toMatchObject({ ok: false, error: 'computer-self' })
     const saved = await readFile(join(userData, 'computers.json'), 'utf8')
     for (const code of [invitation.code, remote.parseComputerLink(own)!.code]) {
       expect(saved).not.toContain(code)

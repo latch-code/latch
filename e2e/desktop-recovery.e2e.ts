@@ -245,6 +245,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           fixture.clipboardText = value
         }, invitation.url)
         await settings.getByRole('button', { name: '添加电脑', exact: true }).click()
+        await settings.getByRole('button', { name: '粘贴链接', exact: true }).click()
         const row = settings.locator(`[data-computer="${remoteId}"]`)
         await row.getByText('在线', { exact: true }).waitFor()
         const separate = application.waitForEvent('window')

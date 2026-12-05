@@ -387,7 +387,7 @@ function versionOf(value) {
  * @param {typeof httpsRequest} [options.request]
  * @param {(state: { fingerprint: string, hostId: string }) => void} [options.onWaiting]
  * @param {AbortSignal} [options.signal]
- * @param {(hostId: string) => string | undefined} [options.refuse]  a refusal message for a hostId main will not add
+ * @param {(hostId: string) => { code: string, message: string } | undefined} [options.refuse]  main's refusal of a hostId it will not add (`computer-self`, `computer-added`)
  * @param {() => ReturnType<typeof generateDeviceKey>} [options.generateKey]
  * @param {(ms: number) => Promise<void>} [options.wait]
  */
@@ -396,7 +396,7 @@ async function enrollRemote({ link, name, request = httpsRequest, onWaiting, sig
   const { hostId, certificate } = await readHealth(link.origin, request)
   if (certificate === undefined) throw new RemoteError('cert-error', STATE_MESSAGES['cert-error'])
   const refused = refuse?.(hostId)
-  if (refused) throw new ProxyError(409, 'computer-refused', refused)
+  if (refused) throw new ProxyError(409, refused.code, refused.message)
   const call = async (method, path, value) => {
     if (signal?.aborted) throw new ProxyError(499, 'add-cancelled', '已取消添加')
     try {

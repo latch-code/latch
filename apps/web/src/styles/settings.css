@@ -2532,6 +2532,17 @@
   font-family: var(--mono);
 }
 
+/* 添加电脑's ways, opened in place under the list and spaced as the groups around them. */
+.computers-add-panel > .ui-collapse-inner > .settings-group:first-child {
+  padding-top: var(--sp-8);
+}
+
+/* SSH hosts that look like code hosts wait behind a quiet 显示全部. */
+.computers-show-all .settings-row-title {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
 /* 关于: 导出诊断 with its outcome beside the button. */
 .about-diagnostics {
   display: inline-flex;

@@ -366,9 +366,10 @@ const COMPUTER_STATES = new Set([
 ])
 const HOST_STATE_REASONS = new Set(['restart', 'update', 'sleep', 'shutdown'])
 const ADD_STAGES = new Set(['ssh', 'checking', 'waiting'])
-/** An SSH alias as main offers it (ALIAS in ssh-computers.cjs), and a HostName shown on its hover. */
+/** An SSH alias as main offers it (ALIAS in ssh-computers.cjs), and the user and host name shown under it. */
 const SSH_ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const SSH_HOST_NAME = /^[A-Za-z0-9._:-]{1,253}$/
+const SSH_USER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/
 const SSH_HOST_LIMIT = 64
 const FINGERPRINT = /^[A-Z2-7]{4}(?: [A-Z2-7]{4}){4}$/
 const ATTENTION_KINDS = new Set(['approval', 'question', 'stuck'])
@@ -482,14 +483,21 @@ function computersView(value, full) {
   }
   return view
 }
-/** main's SSH aliases, each an alias and maybe a HostName; anything else makes the list empty. */
+/** main's SSH aliases, each an alias, maybe a user and a host name, and whether it looks like a code host (hidden); anything else makes the list empty. */
 function sshHostsView(value) {
   if (!value || typeof value !== 'object' || !Array.isArray(value.hosts) || value.hosts.length > SSH_HOST_LIMIT) return []
   const hosts = []
   for (const item of value.hosts) {
     if (!item || typeof item !== 'object' || typeof item.alias !== 'string' || !SSH_ALIAS.test(item.alias)) return []
     if (item.hostName !== undefined && (typeof item.hostName !== 'string' || !SSH_HOST_NAME.test(item.hostName))) return []
-    hosts.push({ alias: item.alias, ...(item.hostName ? { hostName: item.hostName } : {}) })
+    if (item.user !== undefined && (typeof item.user !== 'string' || !SSH_USER.test(item.user))) return []
+    if (item.hidden !== undefined && item.hidden !== true) return []
+    hosts.push({
+      alias: item.alias,
+      ...(item.user ? { user: item.user } : {}),
+      ...(item.hostName ? { hostName: item.hostName } : {}),
+      ...(item.hidden ? { hidden: true } : {}),
+    })
   }
   return hosts
 }
@@ -620,7 +628,7 @@ function computersApi(full) {
     /** `clipboard`: the link another computer's 复制链接 put there; `file`: a code file chosen in the system's panel. */
     api.add = source => ipcRenderer.invoke('latch:computers:add', source === 'file' ? 'file' : 'clipboard').then(computerResult)
     api.cancelAdd = () => ipcRenderer.invoke('latch:computers:cancel-add').then(computerResult)
-    /** The SSH aliases main read from ~/.ssh/config that may be another computer: names and HostNames only. */
+    /** The SSH aliases main read from ~/.ssh/config, resolved with ssh -G: names, users and host names only. */
     api.sshHosts = () => ipcRenderer.invoke('latch:computers:ssh-hosts').then(sshHostsView)
     /** Adds that alias's computer: main runs ssh, gets an invitation there and adds it as it adds a copied link. */
     api.addOverSsh = alias =>

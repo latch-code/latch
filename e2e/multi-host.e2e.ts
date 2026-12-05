@@ -13,6 +13,7 @@ import { startTestHost, type TestHost } from './helpers/host.ts'
 import { openEntry, openSection, openSessions } from './helpers/layout.ts'
 
 const SHOTS = 'test-results/multi-host'
+const ADD_SHOTS = 'test-results/computers-add'
 /** What another computer's 「复制链接」 asks for (COMPUTER_INVITATION in apps/desktop/src/proxy.cjs). */
 const COMPUTER_SCOPES = ['view', 'run', 'approve:standard', 'approve:elevated'] as const
 
@@ -107,7 +108,8 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       let b: TestHost | undefined = await startTestHost({ tls: listener, dataDir: bData, workspaceRoot: bWorkspace })
       let other: TestHost | undefined
       const userData = join(directory, 'electron')
-      // A fake ~/.ssh/config and ssh: `build-mini` prints the link in `ssh-link`, `locked-box` refuses the login.
+      // A fake ~/.ssh/config and ssh: `ssh -G` prints each alias's configuration (`gitbox` signs in as git, `review-box`
+      // is a review server); `build-mini` prints the link in `ssh-link`, `locked-box` refuses the login.
       const sshHome = join(directory, 'ssh-home')
       await mkdir(join(sshHome, '.ssh'), { recursive: true })
       await writeFile(
@@ -120,7 +122,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           'Host locked-box',
           'Host github.com',
           'Host gitbox',
-          '  User git',
+          'Host review-box',
           '',
         ].join('\n'),
       )
@@ -128,7 +130,20 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       const sshPath = join(directory, 'fake-ssh')
       await writeFile(
         sshPath,
-        `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(directory, 'ssh-argv')}"\ncase " $* " in *" locked-box "*) echo 'Permission denied (publickey).' >&2; exit 255;; esac\ncat "${sshLink}"\n`,
+        [
+          '#!/bin/sh',
+          'if [ "$1" = -G ]; then',
+          '  for last in "$@"; do alias="$last"; done',
+          '  case "$alias" in gitbox) user=git;; *) user=tester;; esac',
+          '  case "$alias" in build-mini) name=10.0.0.12;; review-box) name=review.corp.example;; *) name="$alias";; esac',
+          `  printf 'user %s\\nhostname %s\\nport 22\\n' "$user" "$name"`,
+          '  exit 0',
+          'fi',
+          `printf '%s\\n' "$@" > "${join(directory, 'ssh-argv')}"`,
+          `case " $* " in *" locked-box "*) echo 'Permission denied (publickey).' >&2; exit 255;; esac`,
+          `cat "${sshLink}"`,
+          '',
+        ].join('\n'),
         { mode: 0o700 },
       )
       let application: ElectronApplication | undefined
@@ -245,17 +260,25 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await settings.locator(`[data-computer="${a.host.hostId}"]`).getByText('这台 Mac', { exact: true }).waitFor()
         await settings.getByText('还没有添加其他电脑。', { exact: true }).waitFor()
         const headingBox = await settings.locator('.settings-title').boundingBox()
-        const addBox = await settings.getByRole('button', { name: '添加电脑', exact: true }).boundingBox()
-        const fileBox = await settings.getByRole('button', { name: '选择文件…', exact: true }).boundingBox()
+        const addButton = settings.getByRole('button', { name: '添加电脑', exact: true })
+        const addBox = await addButton.boundingBox()
         const cardBox = await settings.locator('.settings-card').first().boundingBox()
         expect(headingBox).not.toBeNull()
         expect(addBox).not.toBeNull()
-        expect(fileBox).not.toBeNull()
         expect(cardBox).not.toBeNull()
         expect(Math.abs(addBox!.x - cardBox!.x)).toBeLessThanOrEqual(1)
         expect(Math.abs(addBox!.x - headingBox!.x)).toBeLessThanOrEqual(1)
-        expect(Math.abs(addBox!.y - fileBox!.y)).toBeLessThanOrEqual(1)
+        // 添加电脑 opens the ways to add in place; nothing is read until one of them is pressed.
+        expect(await addButton.getAttribute('aria-expanded')).toBe('false')
         await shots('empty')
+        const panel = settings.locator('[data-computers-add]')
+        const pasteLink = settings.getByRole('button', { name: '粘贴链接', exact: true })
+        const linkRow = panel.locator('.computers-add-way').first()
+        await addButton.click()
+        await pasteLink.waitFor()
+        await panel.getByRole('button', { name: '选择文件…', exact: true }).waitFor()
+        await settings.locator('[data-ssh-host="build-mini"]').getByText('tester@10.0.0.12', { exact: true }).waitFor()
+        expect(await exists(join(directory, 'ssh-argv'))).toBe(false)
 
         const putClipboardText = (text: string) =>
           app.evaluate((_, value) => {
@@ -267,10 +290,29 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
             const fixture = Reflect.get(globalThis, 'multiHostFixture') as { clipboardText: string }
             return fixture.clipboardText === value
           }, text)
-        // No invitation on the fixture clipboard: 添加电脑 says so and leaves the text alone.
+        // No invitation on the fixture clipboard: 粘贴链接 says so on its own row and leaves the text alone.
         await putClipboardText('just some text')
-        await settings.getByRole('button', { name: '添加电脑', exact: true }).click()
-        await settings.getByText(/没有找到电脑链接/u).waitFor()
+        await pasteLink.click()
+        await linkRow.locator('[data-add-failed="invalid-link"]').getByText('剪贴板里没有链接', { exact: true }).waitFor()
+        expect(await settings.locator('.ui-inline-notice').count()).toBe(0)
+        /** 添加电脑 open at 1440, light and dark (`fail`: after a 粘贴链接 with no link, its reason on hover). */
+        async function addShots(name: string, fail = false) {
+          for (const theme of ['light', 'dark'] as const) {
+            await showComputers(theme)
+            await addButton.click()
+            await settings.locator('[data-ssh-host="build-mini"]').waitFor()
+            if (fail) {
+              await pasteLink.click()
+              const failure = linkRow.locator('[data-add-failed="invalid-link"]')
+              await failure.hover()
+              await page.getByRole('tooltip').waitFor()
+            }
+            await page.evaluate(() => document.fonts.ready)
+            await page.screenshot({ path: join(ADD_SHOTS, `${name}--${theme}--1440.png`), animations: 'disabled' })
+          }
+          await showComputers('light')
+          await addButton.click()
+        }
         // Main refuses an add that no click on the page started.
         expect(
           await page.evaluate(() =>
@@ -282,12 +324,16 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           error: 'gesture-required',
         })
         expect(await clipboardHasText('just some text')).toBe(true)
+        await mkdir(ADD_SHOTS, { recursive: true })
+        await addShots('panel')
+        await addShots('paste-failed', true)
 
         // Main reads the one-time link from its fixture clipboard and clears it when consumed.
         const invitation = await b.invite([...COMPUTER_SCOPES])
         await putClipboardText(invitation.url)
-        await settings.getByRole('button', { name: '添加电脑', exact: true }).click()
+        await pasteLink.click()
         await row.getByText('在线', { exact: true }).waitFor({ timeout: 30_000 })
+        await linkRow.getByText('已添加', { exact: true }).waitFor()
         expect(await clipboardHasText('')).toBe(true)
         const pageText = await page.evaluate(() => document.documentElement.outerHTML)
         expect(pageText.includes(invitation.code)).toBe(false)
@@ -626,10 +672,26 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
 
         // 添加电脑 over SSH: only the aliases that may be another computer, by name.
         await showComputers()
+        await addButton.click()
         const sshRows = settings.locator('[data-ssh-host]')
         await sshRows.first().waitFor()
         expect(await sshRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-ssh-host')))).toEqual(['build-mini', 'locked-box'])
         expect(await page.evaluate(() => document.documentElement.outerHTML.includes('id_test'))).toBe(false)
+        // Code hosts (a git user, a forge, a review server) stay reachable behind 显示全部.
+        const showAll = settings.getByRole('button', { name: /^显示全部/u })
+        await showAll.click()
+        await settings.locator('[data-ssh-host="review-box"]').waitFor()
+        expect(await sshRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-ssh-host')))).toEqual([
+          'build-mini',
+          'locked-box',
+          'gitbox',
+          'github.com',
+          'review-box',
+        ])
+        await settings.locator('[data-ssh-host="gitbox"]').getByText('git@gitbox', { exact: true }).waitFor()
+        await page.evaluate(() => document.fonts.ready)
+        await page.screenshot({ path: join(ADD_SHOTS, 'ssh-all--light--1440.png'), animations: 'disabled' })
+        await showAll.click()
         // Main runs ssh only after a click on the page, and only for an alias it offers.
         const addOverSsh = (alias: string) =>
           page.evaluate(
@@ -646,7 +708,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         // A refused login stands on its row.
         const locked = settings.locator('[data-ssh-host="locked-box"]')
         await locked.getByRole('button', { name: '添加', exact: true }).click()
-        await locked.getByText('需要登录', { exact: true }).waitFor()
+        await locked.locator('[data-add-failed="ssh-login"]').getByText('需要登录', { exact: true }).waitFor()
         // B again, over SSH: the same confirmation there, then online here.
         const sshInvitation = await b.invite([...COMPUTER_SCOPES])
         await writeFile(sshLink, sshInvitation.url, { mode: 0o600 })
@@ -654,13 +716,18 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await row.getByText('在线', { exact: true }).waitFor({ timeout: 30_000 })
         expect(await page.evaluate(() => document.documentElement.outerHTML)).not.toContain(sshInvitation.code)
         expect((await readFile(join(directory, 'ssh-argv'), 'utf8')).trim().split('\n').slice(-3, -1)).toEqual(['--', 'build-mini'])
+        await settings.locator('[data-ssh-host="build-mini"]').getByText('已添加', { exact: true }).waitFor()
         for (const theme of ['light', 'dark'] as const) {
           await showComputers(theme)
+          await addButton.click()
           await settings.locator('[data-ssh-host="build-mini"]').waitFor()
           await locked.getByRole('button', { name: '添加', exact: true }).click()
-          await locked.getByText('需要登录', { exact: true }).waitFor()
+          const failure = locked.locator('[data-add-failed="ssh-login"]')
+          await failure.waitFor()
+          await failure.hover()
+          await page.getByRole('tooltip').waitFor()
           await page.evaluate(() => document.fonts.ready)
-          await page.screenshot({ path: join(SHOTS, `computers-ssh--${theme}--1440.png`), animations: 'disabled' })
+          await page.screenshot({ path: join(ADD_SHOTS, `ssh-failed--${theme}--1440.png`), animations: 'disabled' })
         }
         await showComputers('light')
       } finally {

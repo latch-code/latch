@@ -40,7 +40,7 @@ const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
     data: '数据目录 保留 多久 大小 安全记录 审计 记录 导出 隐私',
     devices: '设备 手机 连接手机 二维码 配对 重命名 移除 撤销 浏览器 在浏览器中打开 关于连接 policy 开始新会话',
     relays: '转发服务 中继 直连 直接连接 自建 cloudflare workers linux 服务器 配置文件 中继文件 添加中继',
-    computers: '添加电脑 其他电脑 移除 切换 打开',
+    computers: '添加电脑 其他电脑 粘贴链接 连接文件 SSH 主机 移除 切换 打开',
     about: '版本 许可与条款 更新',
   },
   {
@@ -56,7 +56,7 @@ const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
     data: 'data directory retention size audit log activity records export privacy',
     devices: 'device phone connect qr code pair rename remove privacy browser open start session',
     relays: 'relay direct self-hosted cloudflare workers linux server relay file add',
-    computers: 'add computer other remove switch open',
+    computers: 'add computer other paste link connection file SSH host remove switch open',
     about: 'versions licenses terms update',
   },
 )

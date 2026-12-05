@@ -263,10 +263,15 @@ export interface ComputersView {
   problem?: 'credentials'
 }
 
-/** An SSH alias that may be another computer, with the HostName its config gives. */
+/** An SSH alias from this Mac's ~/.ssh/config, with its effective target as `ssh -G` resolves it. */
 export interface SshHostView {
   alias: string
+  /** The effective login name, when it is not this Mac's own. */
+  user?: string
+  /** The effective host name, when it is not the alias. */
   hostName?: string
+  /** It looks like a code-hosting service: listed behind 显示全部. */
+  hidden?: true
 }
 
 export type ComputerResult = { ok: true; hostId?: string; revokedThere?: boolean } | { ok: false; error: string; message: string }
