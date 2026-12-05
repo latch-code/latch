@@ -8751,6 +8751,16 @@ S4 -->|是\n继续| End["保留\\n"]`
             returnScope: 'none',
             updatedAt: at('11:00'),
           },
+          // An Agent's dispatched Code session: the Host returns its result by itself, so the list marks nothing.
+          {
+            id: 'h3',
+            sourceSessionId: 'ses_chat',
+            targetSessionId: 'ses_old',
+            status: 'started',
+            returnScope: 'summary-and-evidence',
+            autoReturn: true,
+            updatedAt: at('10:30'),
+          },
         ],
       },
       shortcuts: [

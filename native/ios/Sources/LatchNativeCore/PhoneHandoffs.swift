@@ -92,10 +92,11 @@ public enum PhoneHandoffs {
     public static func awaitsReturn(_ handoff: NativeJSON, target: NativeJSON?) -> Bool {
         handoff["status"].string == "started" && handoff["returnScope"].string != "none" && target.map { !running($0) } == true
     }
+    /** Sessions where a return waits for the person, for the list's marker. The Host returns an Agent's (`autoReturn`) itself. */
     public static func awaiting(_ snapshot: NativeJSON) -> Set<String> {
         var result = Set<String>()
         for item in snapshot["handoffs"].array {
-            guard let id = item["targetSessionId"].string else { continue }
+            guard let id = item["targetSessionId"].string, !item["autoReturn"].bool else { continue }
             if awaitsReturn(item, target: snapshot["tasks"].array.first { $0["id"].string == id }) { result.insert(id) }
         }
         return result
