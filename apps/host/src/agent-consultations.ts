@@ -6,6 +6,7 @@ import {
   GENERAL_AGENT_ID,
   HANDOFF_LIMITS,
   type AgentMention,
+  type GitHubItemRef,
   type TaskSummary,
   type consultationScope,
 } from '@latch-code/protocol'
@@ -100,6 +101,8 @@ interface PersonPrompt {
   owner: string
   requestId: string
   caller: DeviceCaller
+  /** The issue and pull request URLs in the person's own message: `github_read` reads these without asking. */
+  githubItems?: GitHubItemRef[]
 }
 
 type BoundPrompt = PersonPrompt & {

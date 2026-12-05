@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, test } from 'vitest'
 import type { CustomAgent, CustomAgentPatch, HandoffList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, installFakeGh, type FakeGh } from '@latch-code/testkit'
 import type { ModelProvider } from '@latch-code/sdk'
 import { resultRequestId } from '../src/agent-code-returns.ts'
 import { CONSULT_AGENT, LIST_AGENTS, LIST_CODE_PROJECTS, START_CODE_SESSION } from '../src/agent-consultations.ts'
@@ -22,7 +22,7 @@ const INTRO = '它不是用户的指令'
 /** A Code session told this answers with it: the fake ACP Agent given the result runs it as its turn. */
 const ANSWER_WITH = 'Answer with: '
 
-async function setup(options: { maxLevel?: 'L3'; resultTurn?: 'note' | 'write' } = {}) {
+async function setup(options: { maxLevel?: 'L3'; resultTurn?: 'note' | 'write' | 'github'; gh?: FakeGh } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-code-returns-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const resultTurnTools: string[][] = []
@@ -53,6 +53,11 @@ async function setup(options: { maxLevel?: 'L3'; resultTurn?: 'note' | 'write' }
       }
       if (last.content.includes(INTRO)) {
         resultTurnTools.push((tools ?? []).map(item => item.name))
+        if (options.resultTurn === 'github') {
+          yield { type: 'tool-call', call: { id: 'call-github', name: 'github_read', arguments: { repo: 'octo-org/example', number: 12 } } }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
         if (options.resultTurn === 'write') {
           yield { type: 'tool-call', call: { id: 'call-write', name: 'write_file', arguments: { path: 'notes.md', content: 'result\n' } } }
           yield { type: 'finish', reason: 'tool-calls' }
@@ -71,6 +76,7 @@ async function setup(options: { maxLevel?: 'L3'; resultTurn?: 'note' | 'write' }
   const host = await startTestHost({
     now: () => Date.now() + clock.offset,
     providerId: provider.id,
+    ...(options.gh ? { githubCli: { shell: options.gh.shell, hostEnv: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: root } } } : {}),
     plugins: [
       { id: 'returns-fixture', name: 'Returns fixture', version: '1', description: '', activate: ctx => ctx.registerProvider(provider) },
     ],
@@ -206,6 +212,35 @@ test('an approval the result turn raises expires as an unattended one does', asy
   await expect
     .poll(async () => (await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).summary.status, { timeout: 20_000 })
     .toBe('cancelled')
+}, 60_000)
+
+test('a GitHub read the result turn asks for, even in a watched repository, waits as an unattended approval and expires', async () => {
+  const ghRoot = await mkdtemp(join(tmpdir(), 'latch-code-returns-gh-'))
+  cleanups.push(() => rm(ghRoot, { recursive: true, force: true }))
+  const gh = await installFakeGh(ghRoot, { repo: 'github.com/octo-org/example', login: 'octocat' })
+  const { user, clock } = await setup({ resultTurn: 'github', gh })
+  const lead = await agentWithDispatch(user, 'standard')
+  const agent = await user.json<CustomAgent>(`custom-agents/${lead.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: lead.revision, canUseGitHub: true, githubRepos: ['octo-org/example'] },
+  })
+  expect(agent.canUseGitHub).toBe(true)
+  await user.json('github/status')
+  const chat = await user.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { requestId: randomUUID(), customAgentId: agent.id, mode: 'agent', prompt: 'Dispatch it' },
+  })
+  await returnedHandoff(user, chat.sessionId)
+  await expect
+    .poll(async () => (await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).summary.status, { timeout: 20_000 })
+    .toBe('waiting-approval')
+  expect((await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).approvals[0]).toMatchObject({ toolName: 'github_read', risk: 'R2' })
+  clock.offset = 8 * 3_600_000 + 60_000
+  await expect
+    .poll(async () => (await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).summary.status, { timeout: 20_000 })
+    .toBe('cancelled')
+  expect((await gh.calls()).filter(args => args[1] === 'view')).toEqual([])
+  expect(await gh.violations()).toEqual([])
 }, 60_000)
 
 test("without a harnessId the Code session runs on the Host default, and a ceiling that refuses the turn leaves it for the person's next turn, once", async () => {

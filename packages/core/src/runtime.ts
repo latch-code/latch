@@ -1934,7 +1934,9 @@ class HarnessRuntime implements Bridge {
         cwd: run.cwd,
         sessionId: run.sessionId,
         folders: structuredClone(run.folders),
-        ...(run.hostTools?.includes(tool) ? { fromHost: true as const, runId: run.id } : {}),
+        ...(run.hostTools?.includes(tool)
+          ? { fromHost: true as const, runId: run.id, ...(run.outside ? { runOutside: true as const } : {}) }
+          : {}),
       })
     } catch {
       return { risk: 'R2' }

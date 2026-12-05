@@ -217,6 +217,9 @@ export interface AgentDraft {
   useOwnPermissionsForConsultations?: boolean
   canDispatchCode?: boolean
   canSearchWeb?: boolean
+  canUseGitHub?: boolean
+  /** As stored: `owner/name`, or `host/owner/name` off github.com. */
+  githubRepos?: string[]
   /** Absent: every enabled plugin (no extra limit). */
   tools?: string[]
 }
@@ -236,6 +239,8 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     useOwnPermissionsForConsultations: !!agent.useOwnPermissionsForConsultations,
     canDispatchCode: !!agent.canDispatchCode,
     canSearchWeb: !!agent.canSearchWeb,
+    canUseGitHub: !!agent.canUseGitHub,
+    githubRepos: agent.githubRepos ?? [],
     ...(agent.tools ? { tools: agent.tools } : {}),
   }
 }
@@ -307,6 +312,8 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
     patch.useOwnPermissionsForConsultations = !!next.useOwnPermissionsForConsultations
   if (!!base.canDispatchCode !== !!next.canDispatchCode) patch.canDispatchCode = !!next.canDispatchCode
   if (!!base.canSearchWeb !== !!next.canSearchWeb) patch.canSearchWeb = !!next.canSearchWeb
+  if (!!base.canUseGitHub !== !!next.canUseGitHub) patch.canUseGitHub = !!next.canUseGitHub
+  if (!same(base.githubRepos ?? [], next.githubRepos ?? [])) patch.githubRepos = next.githubRepos ?? []
   if (base.mode !== next.mode) patch.mode = next.mode
   if (!same(base.model, next.model)) patch.model = next.model ?? null
   if (!same(base.engineOptions, next.engineOptions)) patch.engineOptions = next.engineOptions ?? null
@@ -329,6 +336,8 @@ const DRAFT_FIELDS = [
   'useOwnPermissionsForConsultations',
   'canDispatchCode',
   'canSearchWeb',
+  'canUseGitHub',
+  'githubRepos',
   'skills',
   'tools',
 ] as const

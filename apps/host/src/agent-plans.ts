@@ -346,6 +346,7 @@ export class AgentPlans {
         skillNames: this.skillNames(harness, agent.skills),
         ...(facts.length ? { facts } : {}),
         ...(digest ? { digest } : {}),
+        ...(agent.canUseGitHub && !agent.workComputer && !consultation ? { github: true } : {}),
       },
     })
   }

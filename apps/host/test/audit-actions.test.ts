@@ -327,6 +327,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'agent.deleted': { agentId: 'codex', directoryRemoval: true },
   'session.account.changed': { sessionId, from: 'codex', to: 'codex-work', sameStore: true },
   'agent.changed': { kind: 'agent', operation: 'update', before: hex, after: hex, customAgentId: 'agt_1' },
+  'github.read': { customAgentId: 'agt_1', sessionId, repoHash: hex, number: 12, kind: 'pull', grant: 'watched' },
   'agent.home.assigned': { homeHash: hex, recreated: true },
   'agent.folder.removing': { customAgentId: 'agt_1', homeHash: hex, rootHash: hex },
   'agent.folder.removed': { customAgentId: 'agt_1', homeHash: hex, rootHash: hex, outcome: 'deleted', entries: 4 },

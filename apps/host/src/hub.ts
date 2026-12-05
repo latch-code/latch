@@ -150,6 +150,11 @@ export interface HubOptions {
   teamOf?: (sessionId: string) => TeamMembership | undefined
   /** Before a session is removed, with whether it is private now: what holds it may need to remember that. A throw keeps it. */
   beforeRemove?: (sessionId: string, isPrivate: boolean) => Promise<void>
+  /**
+   * Outside content is about to reach the session: marked (`markOutsideContent`), or carried by a prompt
+   * (`PromptOptions.outsideContent`). Told before the driver is, so a run never holds it unannounced.
+   */
+  outsideContent?: (sessionId: string, via: 'mark' | 'prompt') => void
 }
 
 interface Entry {
@@ -1413,6 +1418,7 @@ export class HarnessHub implements Bridge {
     authorizeMention?: () => void,
   ): Promise<void> {
     const member = await this.route(sessionId)
+    if (options?.outsideContent) this.options.outsideContent?.(sessionId, 'prompt')
     if (options?.outsideContent && !member.bridge.markOutsideContent) {
       if (member.trust.kind !== 'plugin' || !options.authorizeConsultation || options.consultation || !this.agentOf(sessionId))
         throw new AppError(503, 'post-unmarked', '这个 Harness 不能把这次发送标为外部内容，没有发出。')
@@ -1515,6 +1521,7 @@ export class HarnessHub implements Bridge {
   }
 
   async markOutsideContent(sessionId: string, origin?: MessageOrigin): Promise<void> {
+    this.options.outsideContent?.(sessionId, 'mark')
     const { bridge } = await this.route(sessionId)
     if (!bridge.markOutsideContent) throw new AppError(503, 'mcp-prompt-unmarked', '该 Harness 无法保存外部内容的来源')
     await bridge.markOutsideContent(sessionId, origin)

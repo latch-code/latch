@@ -24,6 +24,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'agent.defined': { agentId: 'short', definitionHash: 'short', created: 'show', sharedSessions: 'show' },
   'agent.deleted': { agentId: 'short', directoryRemoval: 'show' },
   'agent.exported': { customAgentId: 'short', memories: 'show', schedules: 'show' },
+  'github.read': { customAgentId: 'short', sessionId: 'short', repoHash: 'short', number: 'show', kind: 'show', grant: 'show' },
   'agent.home.assigned': { homeHash: 'short', recreated: 'show' },
   'agent.folder.removing': { customAgentId: 'short', homeHash: 'short', rootHash: 'short' },
   'agent.folder.removed': { customAgentId: 'short', homeHash: 'short', rootHash: 'short', outcome: 'show', entries: 'show' },

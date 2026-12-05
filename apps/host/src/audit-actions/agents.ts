@@ -85,6 +85,18 @@ export const AGENT_ACTIONS = {
   }),
   /** An Agent written to a file for the person, and one created from such a file: IDs and counts only. */
   'agent.exported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count }),
+  /**
+   * `github_read`, before `gh` runs: which repository (`repoHash`, of its lower-case `host/owner/name`), which number,
+   * and whether it needed nobody's answer (`watched`, `named`) or was approved. Never what it read.
+   */
+  'github.read': z.strictObject({
+    customAgentId: opaqueId,
+    sessionId: opaqueId,
+    repoHash: hex64,
+    number: count,
+    kind: z.enum(['issue', 'pull', 'either']),
+    grant: z.enum(['watched', 'named', 'approved']),
+  }),
   'agent.imported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count, fileHash: hex64 }),
   /** A memory proposal kept pending for the person; never its text. */
   'agent.memory.proposed': z.strictObject({

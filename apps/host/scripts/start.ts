@@ -275,6 +275,8 @@ async function main(): Promise<void> {
       : {}),
     detectPreset: detectPresetCommands,
     loginPrograms: resolveCommand,
+    // Each Agent's GitHub connection runs the person's own gh through the login shell (github-read.ts).
+    githubCli: {},
     // DeepSeek Harness's DeepSeek balance, read with its own key from this home (cli-quota.ts).
     cliQuota: { home: homedir() },
     cliUsage: { home: homedir() },

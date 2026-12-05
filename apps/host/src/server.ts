@@ -92,6 +92,8 @@ import {
   type AgentNote,
   type AutomationConfig,
   type ModelChoice,
+  githubRepoKey,
+  type GitHubItemRef,
 } from '@latch-code/protocol'
 import { readPreviewFrame, WORKER_CSP } from './preview-frames.ts'
 import { readAppFrame } from './app-frame.ts'
@@ -357,6 +359,17 @@ import {
   webSearchDestination,
   webSearchUpdateSchema,
 } from './web-search.ts'
+import {
+  GITHUB_READ_DEFINITION,
+  GITHUB_READ_TOOL,
+  GitHubCli,
+  GitHubRuns,
+  githubReadGrant,
+  namedGitHubItems,
+  parseGitHubRead,
+  readGitHubItem,
+  type GitHubCliOptions,
+} from './github-read.ts'
 import { BROWSER_TOOL_DEFINITIONS, browserFailure, browserResultText, createBrowserToolsPlugin } from './plugins/tools/browser/index.ts'
 import {
   DEVICE_INPUTS,
@@ -1163,6 +1176,11 @@ export interface ServerOptions {
   nativeDirectoryFetch?: FetchLike
   /** Composition-root injection for `web_fetch`; production uses a public-only, DNS-checked fetch without the model allowlist. */
   webPublicFetch?: FetchLike
+  /**
+   * The person's `gh`, for each Agent's GitHub connection (`github-read.ts`). The start script passes `{}`: the login
+   * shell and the Host's environment. Left out, as in tests, nothing is run and `gh` counts as missing.
+   */
+  githubCli?: GitHubCliOptions
   /** Tests; default per-user runtime dir. */
   runtimeParent?: string
   agentsDir?: string
@@ -2797,6 +2815,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const consultationTurns = new ConsultationTurns()
     const consultationReplies = new ConsultationReplies()
     const webRevocations = new Map<string, symbol>()
+    const githubRevocations = new Map<string, symbol>()
+    const githubCli = new GitHubCli(options.githubCli, now)
+    const githubRuns = new GitHubRuns()
+    /** How the runtime classed each `github_read` call it is about to run, by session and arguments. */
+    const githubClassified = new Map<string, 'R0' | 'R2'>()
     let revokeAgentTeamVerification: ((owner: string) => void) | undefined
     const customAgents = await CustomAgents.open({
       dataDir,
@@ -2804,10 +2827,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       now,
       consultationChanged: (owner, change) => {
         if (change.webSearchOff) webRevocations.set(owner, Symbol())
+        if (change.githubOff) githubRevocations.set(owner, Symbol())
         if (change.codeDispatchOff) revokeAgentTeamVerification?.(owner)
         consultationTurns.changed(owner, change)
       },
     })
+    // An Agent with GitHub on finds `gh`'s login already read on its first turn.
+    if (!customAgents.hasPending() && [customAgents.general(), ...customAgents.list()].some(agent => agent?.canUseGitHub))
+      void githubCli.status().catch(() => undefined)
     // A deleted memory's text goes when its undo window ends, whether or not anything is written meanwhile.
     const purgeMemories = () => void customAgents.purgeExpired().catch(error => log(`过期的已删除记忆没有清除：${errorText(error)}`))
     purgeMemories()
@@ -2972,6 +2999,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                     PROJECT_SESSIONS_TOOL.name,
                     WEB_SEARCH_TOOL,
                     WEB_FETCH_TOOL,
+                    GITHUB_READ_TOOL,
                   ]
                 : false
             },
@@ -2983,6 +3011,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               return [
                 ...(!sessionId || owner ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS, CHAT_HISTORY_TOOL, PROJECT_SESSIONS_TOOL] : []),
                 ...WEB_TOOLS.filter(tool => !sessionId || (canSearch && (tool.name !== WEB_SEARCH_TOOL || searchReady))),
+                // Without a session, the list a call is checked against: whether this session may read is decided at the call.
+                ...(!sessionId || githubOffered(owner) ? [GITHUB_READ_DEFINITION] : []),
                 REFERENCE_TOOL,
                 ...BROWSER_TOOL_DEFINITIONS,
                 ...(simulators.ready
@@ -3000,6 +3030,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               }))
             },
             call: async input => {
+              if (input.tool === GITHUB_READ_TOOL) {
+                try {
+                  if (input.context.turn !== 'running' || !input.context.runId)
+                    throw new AppError(409, 'no-turn', '当前没有正在运行的回合。')
+                  // No approval of the Host's reaches a call through the gateway: what would ask is refused.
+                  const text = await runGitHubRead(input.args, input.sessionId, input.context.runId, input.signal, false)
+                  return { content: [{ type: 'text', text }] }
+                } catch (error) {
+                  return {
+                    isError: true,
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '没有读取 GitHub。' }],
+                  }
+                }
+              }
               if (input.tool === WEB_SEARCH_TOOL || input.tool === WEB_FETCH_TOOL) {
                 try {
                   if (input.context.turn !== 'running') throw new AppError(409, 'no-turn', '当前没有正在运行的回合。')
@@ -3264,6 +3308,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const teamVerifications = new Map<string, TeamVerification>()
     lifecycleListeners.on('runStarted', ({ sessionId, runId }) => {
       consultationTurns.start(sessionId, runId)
+      githubRuns.start(sessionId, runId, hub?.outsideStartOf(sessionId) === true)
       autoTeamTurns.delete(sessionId)
       const auto = autoTeamInput.getStore()
       if (auto && !auto.bound && (auto.sessionId === undefined || auto.sessionId === sessionId)) {
@@ -3291,12 +3336,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     lifecycleListeners.on('runSettled', ({ sessionId, runId }) => {
       consultationTurns.end(sessionId, runId)
+      githubRuns.end(sessionId, runId)
       if (autoTeamTurns.get(sessionId)?.runId === runId) autoTeamTurns.delete(sessionId)
       if (teamVerifications.get(sessionId)?.runId === runId) teamVerifications.delete(sessionId)
       removeSimulatorRun(sessionId, runId)
     })
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
       consultationTurns.end(sessionId)
+      githubRuns.forget(sessionId)
       autoTeamTurns.delete(sessionId)
       teamVerifications.delete(sessionId)
       removeSimulatorRun(sessionId)
@@ -3365,6 +3412,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       dataDir,
       assertAgentWorksHere: id => customAgents.assertWorksHere(id),
+      outsideContent: (id, via) => (via === 'mark' ? githubRuns.outside(id) : githubRuns.prompted(id)),
       defaultId: defaultHarnessId,
       log,
       now,
@@ -4474,6 +4522,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         removed: async id => {
           if (customAgents.list().some(agent => agent.id === id)) return
           webRevocations.delete(id)
+          githubRevocations.delete(id)
           consultationTurns.forget(id)
           await sideQuestions.forget('agent', id).catch(() => log('未能清理已删除 Agent 的旁支问题。'))
           await agentMentions.forget('agent', id).catch(error => log(`清理已删除 Agent 的提及失败：${errorText(error)}`))
@@ -5181,10 +5230,125 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return text
     }
 
+    function githubGrant(owner: string): boolean {
+      if (customAgents.hasPending()) return false
+      const agent = customAgents.find(owner)
+      return !!agent && !agent.workComputer && !!agent.canUseGitHub
+    }
+
+    /** `gh`'s login, read now when the last answer is old, or the last answer once a few seconds have passed. */
+    async function githubStatusSoon(signal: AbortSignal): Promise<void> {
+      await Promise.race([
+        githubCli.status().catch(() => undefined),
+        new Promise(resolve => {
+          const timer = setTimeout(resolve, 3_000)
+          timer.unref()
+          signal.addEventListener('abort', () => resolve(undefined), { once: true })
+        }),
+      ])
+    }
+
+    /** `github_read` joins a run of an Agent with GitHub on, on this Mac, while `gh` was last seen logged in. */
+    function githubOffered(owner: string | undefined): boolean {
+      return !!owner && githubGrant(owner) && githubCli.cached()?.gh === 'ready'
+    }
+
+    function githubCallKey(sessionId: string, args: unknown): string {
+      try {
+        return `${sessionId}:${canonicalJson(args)}`
+      } catch {
+        return `${sessionId}:?`
+      }
+    }
+
+    /**
+     * Whether this read needs nobody's answer now (`githubReadGrant`); arguments it cannot read ask. `runOutside`: the
+     * runtime's own record says the run read outside content (a recalled outside memory, say).
+     */
+    function githubReadFree(sessionId: string, runId: string | undefined, args: unknown, runOutside = false): boolean {
+      try {
+        return githubReadDecision(sessionId, runId, parseGitHubRead(args).item, runOutside) !== undefined
+      } catch {
+        return false
+      }
+    }
+
+    function githubReadDecision(
+      sessionId: string,
+      runId: string | undefined,
+      item: GitHubItemRef,
+      runOutside = false,
+    ): 'named' | 'watched' | undefined {
+      const owner = sessionOwner(sessionId) ?? hub?.startingAgentId()
+      const agent = owner ? customAgents.find(owner) : undefined
+      if (!owner || !agent) return undefined
+      const person = runId ? consultationTurns.personForRun(sessionId, runId) : undefined
+      return githubReadGrant({
+        item,
+        watched: agent.githubRepos ?? [],
+        outside: runOutside || githubRuns.holdsOutside(sessionId, runId),
+        named: person?.owner === owner ? (person.githubItems ?? []) : [],
+      })
+    }
+
+    /**
+     * One `github_read`. Free (`watched` or `named`, decided again now) or approved through the normal approval path
+     * (`approved`: Standard asked, or its level answered); otherwise refused. The Agent's switch, its revocations, the
+     * person's turn and `gh`'s login on the host are checked before anything runs, before each `gh` run and before the
+     * text goes back. Audited first; the run holds outside content from then on.
+     */
+    async function runGitHubRead(
+      args: unknown,
+      sessionId: string,
+      runId: string | undefined,
+      signal: AbortSignal,
+      approved: boolean,
+    ): Promise<string> {
+      const owner = sessionOwner(sessionId) ?? hub?.startingAgentId()
+      const revoked = owner && githubRevocations.get(owner)
+      const person = runId ? consultationTurns.personForRun(sessionId, runId) : undefined
+      const authorize = () => {
+        signal.throwIfAborted()
+        if (!owner || !githubGrant(owner) || githubRevocations.get(owner) !== revoked)
+          throw new AppError(403, 'github-disabled', '这个 Agent 没有开启 GitHub。')
+        if (person) {
+          if (!runId || consultationTurns.personForRun(sessionId, runId) !== person || person.owner !== owner)
+            throw new AppError(403, 'github-turn-changed', '发起读取的回合已变化。')
+          agentAccess(person.caller, true)
+        }
+      }
+      authorize()
+      const request = parseGitHubRead(args)
+      const grant = githubReadDecision(sessionId, runId, request.item)
+      if (!grant && !approved) throw new AppError(403, 'github-read-needs-approval', '这次读取要先经你批准，没有读取。')
+      if (!githubCli.loginOn(request.item.host) && !(await githubCli.status()).hosts.some(entry => entry.host === request.item.host))
+        throw new AppError(409, 'github-host-unavailable', `这台 Mac 上的 gh 没有登录 ${request.item.host}，没有读取。`)
+      authorize()
+      githubRuns.take(sessionId, runId)
+      await audited({
+        action: 'github.read',
+        actor: { listener: 'host' },
+        target: sessionId,
+        detail: {
+          customAgentId: owner!,
+          sessionId,
+          repoHash: sha256Hex(githubRepoKey(request.item)),
+          number: request.item.number,
+          kind: request.item.kind ?? 'either',
+          grant: grant ?? 'approved',
+        },
+      })
+      authorize()
+      await hub!.markOutsideContent(sessionId)
+      return readGitHubItem({ cli: githubCli, request, authorize, signal })
+    }
+
     /** Bind only a directly submitted personal-chat prompt. A peer's run has no authority to contact another peer or dispatch code. */
-    function personChatTurn<T>(owner: string | undefined, caller: DeviceCaller, requestId: string, start: () => T): T {
+    function personChatTurn<T>(owner: string | undefined, caller: DeviceCaller, requestId: string, start: () => T, prompt?: string): T {
       const scope = owner && consultationGrant(owner)
       const codeDispatch = owner ? codeDispatchGrant(owner) : false
+      // Only what the person typed: never a carried result, a quote or a referenced conversation.
+      const githubItems = owner && githubGrant(owner) ? namedGitHubItems(prompt) : []
       return consultationTurns.prompt(
         owner
           ? {
@@ -5194,6 +5358,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               deviceScopeEpoch: devices.prFollowEpoch(caller.device.id),
               ...(scope ? { scope } : {}),
               ...(codeDispatch ? { codeDispatch } : {}),
+              ...(githubItems.length ? { githubItems } : {}),
             }
           : undefined,
         start,
@@ -8494,11 +8659,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function classifyCall(
-      input: { toolName: string; arguments: Record<string, unknown>; sessionId?: string; runId?: string; fromHost?: true } & SessionScope,
+      input: {
+        toolName: string
+        arguments: Record<string, unknown>
+        sessionId?: string
+        runId?: string
+        fromHost?: true
+        runOutside?: true
+      } & SessionScope,
     ) {
       const pluginId = toolOwner(input.toolName)
       const browser = pluginId === BROWSER_PLUGIN && isBrowserTool(input.toolName) ? browserFacts(input) : undefined
-      return classifyStandardCall({
+      const github = input.fromHost && pluginId === undefined && input.toolName === GITHUB_READ_TOOL
+      const classified = classifyStandardCall({
         pluginId,
         toolName: input.toolName,
         args: input.arguments,
@@ -8506,8 +8679,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         folders: await callFolders(input),
         ...(browser ? { browser } : {}),
         directWebRead: !!(input.sessionId && input.runId && consultationTurns.personForRun(input.sessionId, input.runId)),
-        ...(input.fromHost ? { hostOwnChat: true, hostConsultation: true, hostReference: true, hostWebSearch: true } : {}),
+        ...(input.fromHost
+          ? { hostOwnChat: true, hostConsultation: true, hostReference: true, hostWebSearch: true, hostGitHub: true }
+          : {}),
+        ...(github && input.sessionId
+          ? { githubFree: githubReadFree(input.sessionId, input.runId, input.arguments, input.runOutside === true) }
+          : {}),
       })
+      if (input.sessionId && github) {
+        githubClassified.set(githubCallKey(input.sessionId, input.arguments), classified.risk === 'R0' ? 'R0' : 'R2')
+        if (githubClassified.size > 512) githubClassified.delete(githubClassified.keys().next().value!)
+      } else if (input.sessionId && classified.risk === 'R2') {
+        // As the runtime does: whatever a call the Host does not know may read counts as outside from before it runs.
+        githubRuns.outside(input.sessionId)
+      }
+      return classified
     }
 
     /** What the broker's tab table says about the tab a browser call names. */
@@ -9827,6 +10013,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }),
           })
         }
+      }
+      const githubRun = runId && webOwner && teamReturnInput.getStore()?.sessionId !== sessionId && githubGrant(webOwner)
+      // The first run after the switch is turned on waits briefly for `gh`'s login, at most once a minute.
+      if (githubRun) await githubStatusSoon(signal)
+      if (githubRun && githubOffered(webOwner) && toolOwner(GITHUB_READ_TOOL) === undefined) {
+        remote.push({
+          ...GITHUB_READ_DEFINITION,
+          kind: 'fetch',
+          requiresApproval: false,
+          execute: async (args, context) => {
+            // Asked (or answered by the session's level) when the runtime classed it R2; a free read is decided again.
+            const key = githubCallKey(sessionId, args)
+            const classified = githubClassified.get(key)
+            githubClassified.delete(key)
+            const approved = classified === 'R2' || context.approvalId !== undefined
+            return { text: await runGitHubRead(args, sessionId, runId, context.signal, approved) }
+          },
+        })
       }
       if (!runId || unattended !== false || !conversationRefs.has(sessionId) || toolOwner(REFERENCE_TOOL.name) !== undefined) return remote
       return [
@@ -13373,8 +13577,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           caller,
           recorded?.harnessId ?? agentHarness ?? input.harnessId ?? config.settings().defaults.harnessId,
         )
-        return personChatTurn(quote === undefined ? input.customAgentId : undefined, caller, input.requestId, () =>
-          startSession(caller, input, res, dispatched),
+        return personChatTurn(
+          quote === undefined ? input.customAgentId : undefined,
+          caller,
+          input.requestId,
+          () => startSession(caller, input, res, dispatched),
+          input.prompt,
         )
       }
       const started = input.customAgentId ? await startAgentChat(caller, input, start) : await start()
@@ -15588,8 +15796,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const carried = owner ? await carryResults(caller, id, owner, input.requestId) : undefined
         let sent: PromptOutcome
         try {
-          sent = await personChatTurn(owner, caller, input.requestId, () =>
-            sendPrompt(caller, id, input, false, false, carried ? { guide: carried.guide } : {}),
+          sent = await personChatTurn(
+            owner,
+            caller,
+            input.requestId,
+            () => sendPrompt(caller, id, input, false, false, carried ? { guide: carried.guide } : {}),
+            input.prompt,
           )
         } catch (error) {
           if (carried && error instanceof AppError && refusedBeforeAccepting(error.status, error.code)) await uncarry(carried.ids)
@@ -16429,6 +16641,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         json(res, await remoteModels(res, { kind: input.kind, baseURL: input.baseURL, apiKey: apiKey ?? '' }, true, fetch))
+        return true
+      }
+      if (path === '/link/api/github/status' && method === 'GET') {
+        agentAccess(caller)
+        const fresh = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('refresh') === '1'
+        const status = await githubCli.status(fresh)
+        agentAccess(caller)
+        json(res, status)
         return true
       }
       if (path === '/link/api/web-search' && method === 'GET') {

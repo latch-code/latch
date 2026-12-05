@@ -674,3 +674,89 @@ test('the avatar changes through the audited patch: strict, answered by its rece
   expect(() => store.patch(created.id, { requestId: randomUUID(), baseRevision: 2, glyph: 'glasses' } as never, actor)).toThrow()
   expect(store.get(created.id).avatar).toEqual(request.avatar)
 })
+
+test('GitHub: turning it on or adding a repository is audited first; turning it off or removing one is not held up', async () => {
+  const changed = vi.fn()
+  const { store, audit, open: reopen } = await fixture({ consultationChanged: changed })
+  const agent = (await store.create(definition(), actor)).value
+  const before = store.definitionHash(agent.id)
+  const on = { requestId: randomUUID(), baseRevision: agent.revision, canUseGitHub: true, githubRepos: ['octo-org/example'] }
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  await expect(store.patch(agent.id, on, actor)).rejects.toThrow('audit down')
+  expect(store.get(agent.id)).not.toHaveProperty('canUseGitHub')
+  const granted = await store.patch(agent.id, on, actor)
+  expect(granted.audited).toBe(true)
+  expect(granted.value).toMatchObject({ canUseGitHub: true, githubRepos: ['octo-org/example'] })
+  expect(store.definitionHash(agent.id)).not.toBe(before)
+
+  // Stored in one form: the host lower case, github.com left out, a repeat dropped, whatever the case.
+  const normalized = await store.patch(
+    agent.id,
+    {
+      requestId: randomUUID(),
+      baseRevision: granted.value.revision,
+      githubRepos: ['octo-org/example', 'GitHub.Example.Test/octo-org/example', 'github.com/Octo-Org/Example'],
+    },
+    actor,
+  )
+  expect(normalized.value.githubRepos).toEqual(['octo-org/example', 'github.example.test/octo-org/example'])
+  for (const githubRepos of [
+    ['https://github.com/octo-org/example'],
+    ['octo-org'],
+    ['octo-org/example/extra/more'],
+    Array.from({ length: 17 }, (_, at) => `octo-org/example-${at}`),
+  ])
+    await expect(async () =>
+      store.patch(agent.id, { requestId: randomUUID(), baseRevision: normalized.value.revision, githubRepos }, actor),
+    ).rejects.toMatchObject({ name: 'ZodError' })
+  expect(changed).not.toHaveBeenCalled()
+
+  // Adding one is a grant: the audit must be written.
+  const add = {
+    requestId: randomUUID(),
+    baseRevision: normalized.value.revision,
+    githubRepos: ['octo-org/example', 'github.example.test/octo-org/example', 'octo-org/other'],
+  }
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  await expect(store.patch(agent.id, add, actor)).rejects.toThrow('audit down')
+  expect(store.get(agent.id).githubRepos).toHaveLength(2)
+
+  // Removing one revokes at once, written or not.
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  const removed = await store.patch(
+    agent.id,
+    { requestId: randomUUID(), baseRevision: normalized.value.revision, githubRepos: ['octo-org/example'] },
+    actor,
+  )
+  expect(removed.audited).toBe(false)
+  expect(removed.value.githubRepos).toEqual(['octo-org/example'])
+  expect(changed).toHaveBeenLastCalledWith(agent.id, expect.objectContaining({ githubOff: true }))
+
+  // So does the switch; the repositories stay for when it is turned on again.
+  changed.mockClear()
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  const off = await store.patch(agent.id, { requestId: randomUUID(), baseRevision: removed.value.revision, canUseGitHub: false }, actor)
+  expect(off.audited).toBe(false)
+  expect(off.value.canUseGitHub).toBeUndefined()
+  expect(off.value.githubRepos).toEqual(['octo-org/example'])
+  expect(changed).toHaveBeenLastCalledWith(agent.id, expect.objectContaining({ githubOff: true }))
+
+  // Not carried in an exported file: an imported Agent starts with it off.
+  const on2 = await store.patch(agent.id, { requestId: randomUUID(), baseRevision: off.value.revision, canUseGitHub: true }, actor)
+  const exported = JSON.stringify(store.exportFile(agent.id, []).file)
+  expect(exported).not.toContain('canUseGitHub')
+  expect(exported).not.toContain('octo-org')
+  await store.close()
+  const restored = await reopen()
+  stores.push(restored)
+  expect(restored.get(agent.id)).toMatchObject({ canUseGitHub: true, githubRepos: ['octo-org/example'], revision: on2.value.revision })
+})
+
+test('the GitHub guidance joins an Agent’s private instructions and first brief only when it is on', () => {
+  const base = { instructions: '', memories: [] }
+  expect(privateInstructions(base)).not.toContain('github_read')
+  expect(privateInstructions({ ...base, github: true })).toContain('github_read')
+  const delivery = { agentName: '代码审阅', engineName: 'Standard', instructions: '', memories: [], skillNames: [] }
+  expect(firstTurnBrief(delivery)).toBeUndefined()
+  expect(JSON.stringify(firstTurnBrief({ ...delivery, github: true }))).toContain('github_read')
+})

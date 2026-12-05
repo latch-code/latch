@@ -137,6 +137,27 @@ describe('我的 Agent model', () => {
     expect(rebased.draft).toMatchObject({ description: 'remote edit', canSearchWeb: true, engineOptions: { mode: 'rule' } })
   })
 
+  it('sends the GitHub switch and its repositories only when they change', () => {
+    const baseAgent = {
+      ...summary(),
+      instructions: '',
+      skills: [],
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    } satisfies CustomAgentDetail['agent']
+    const initial = draftOf(baseAgent)
+    expect(initial).toMatchObject({ canUseGitHub: false, githubRepos: [] })
+    expect(patchOf(initial, { ...initial })).toEqual({})
+    const on = { ...initial, canUseGitHub: true, githubRepos: ['octo-org/example'] }
+    expect(patchOf(initial, on)).toEqual({ canUseGitHub: true, githubRepos: ['octo-org/example'] })
+    const stored = draftOf({ ...baseAgent, canUseGitHub: true, githubRepos: ['octo-org/example'] })
+    expect(patchOf(stored, { ...stored, githubRepos: [] })).toEqual({ githubRepos: [] })
+    expect(patchOf(stored, { ...stored, canUseGitHub: false })).toEqual({ canUseGitHub: false })
+    const rebased = rebaseDraft(initial, draftOf({ ...baseAgent, description: 'remote edit' }), on)
+    expect(rebased.conflicts).toEqual([])
+    expect(rebased.draft).toMatchObject({ description: 'remote edit', canUseGitHub: true, githubRepos: ['octo-org/example'] })
+  })
+
   it('says the duty and where it works in one line each', () => {
     expect(dutyLine({ description: '  一页摘要\n多余', instructions: 'x' })).toBe('一页摘要')
     expect(dutyLine({ description: '', instructions: '\n  查资料  \n写摘要' })).toBe('查资料')

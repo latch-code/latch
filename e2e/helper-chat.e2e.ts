@@ -1,11 +1,12 @@
 import { chromium, type BrowserContext, type Page } from '@playwright/test'
-import { mkdir, rmdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
 import type { AgentMention, AppSnapshot, CustomAgent, CustomAgentList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, installFakeGh, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, tooltipText } from './helpers/layout.ts'
@@ -324,6 +325,95 @@ it('shows a desktop Agent-initiated consultation in place and returns to the sam
     await host.close()
   }
 })
+
+it('turns GitHub on in 资料 › 设置 with what gh on this Mac says, and keeps the repositories it may read', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-e2e-gh-'))
+  const gh = await installFakeGh(root, { repo: 'github.com/octo-org/example', login: 'octocat' })
+  const host = await startTestHost({
+    plugins: [fixture],
+    githubCli: { shell: gh.shell, hostEnv: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: root } },
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  try {
+    page.setDefaultTimeout(15_000)
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await createPeer(owner, '审阅', '看 issue 与 PR')
+    await fullScopeBrowser(page, host, owner, 'GitHub 设置')
+    await mkdir(OUT, { recursive: true })
+    await place(page, '我的 Agent').click()
+    await page.locator(`button[data-agent-id="${agent.id}"]`).filter({ visible: true }).first().click()
+    const profile = page.getByRole('region', { name: '审阅 的资料', exact: true })
+    const openSettings = async () => {
+      await page.getByRole('button', { name: '审阅 的资料', exact: true }).click()
+      await profile.getByRole('button', { name: '设置', exact: true }).click()
+    }
+    await openSettings()
+    const github = profile.getByRole('switch', { name: 'GitHub', exact: true })
+    expect(await github.getAttribute('aria-checked')).toBe('false')
+    expect(await profile.getByRole('textbox', { name: '直接读取的仓库' }).count()).toBe(0)
+    await github.click()
+    await profile.getByText('octocat@github.com', { exact: true }).waitFor()
+    const field = profile.getByRole('textbox', { name: '直接读取的仓库' })
+    await field.fill('https://github.com/octo-org/example')
+    await field.press('Enter')
+    await profile.getByText('写成 owner/name，或 host/owner/name', { exact: true }).waitFor()
+    await field.fill('octo-org/example')
+    await field.press('Enter')
+    await field.fill('GitHub.Example.Test/octo-org/example')
+    await profile.getByRole('button', { name: '添加', exact: true }).click()
+    await profile.getByText('github.example.test/octo-org/example', { exact: true }).waitFor()
+    for (const [width, height] of [
+      [390, 844],
+      [834, 1112],
+      [1440, 900],
+    ] as const)
+      for (const scheme of ['light', 'dark'] as const) {
+        await page.setViewportSize({ width, height })
+        await page.emulateMedia({ colorScheme: scheme })
+        await profile.getByRole('list', { name: '直接读取的仓库' }).scrollIntoViewIfNeeded()
+        await shoot(page, `github-settings-${width}-${scheme}`)
+      }
+    await profile.getByRole('button', { name: '移除 github.example.test/octo-org/example', exact: true }).click()
+    await profile.getByRole('button', { name: '保存', exact: true }).click()
+    await expect
+      .poll(async () => {
+        const saved = (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)
+        return [saved?.canUseGitHub, saved?.githubRepos]
+      })
+      .toEqual([true, ['octo-org/example']])
+
+    // Logged out, then not installed: the word changes, with the command to copy or the page to install from.
+    await gh.update(state => {
+      state.loggedIn = false
+    })
+    await page.waitForTimeout(2_100)
+    await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await openSettings()
+    await profile.getByText('未登录', { exact: true }).waitFor()
+    await profile.getByText('gh auth login', { exact: true }).waitFor()
+    await profile.getByRole('button', { name: '复制登录命令' }).waitFor()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await github.scrollIntoViewIfNeeded()
+    await shoot(page, 'github-logged-out-390-dark')
+    await gh.setMissing(true)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.waitForTimeout(2_100)
+    await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await openSettings()
+    await profile.getByText('未安装', { exact: true }).waitFor()
+    expect(await profile.getByRole('link', { name: /cli\.github\.com/u }).getAttribute('href')).toBe('https://cli.github.com')
+    await github.scrollIntoViewIfNeeded()
+    await shoot(page, 'github-missing-1440-light')
+    for (const args of await gh.calls()) expect(args).toEqual(['auth', 'status'])
+    expect(await gh.violations()).toEqual([])
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 90_000)
 
 it('opens the delegated approval from its receipt before a reply exists, and returns to the same exchange', async () => {
   const host = await startTestHost({ plugins: [fixture] })

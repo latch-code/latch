@@ -30,6 +30,8 @@ export interface ToolRiskInput {
   fromHost?: true
   /** Execution that requested this classification, when the driver can identify it. */
   runId?: string
+  /** With `fromHost`: the run has read outside content by its own record (a recalled outside memory among others). */
+  runOutside?: true
   toolName: string
   arguments: Record<string, unknown>
   cwd: string

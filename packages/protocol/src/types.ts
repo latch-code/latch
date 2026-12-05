@@ -33,6 +33,7 @@ export type { HarnessMcpReport, HarnessMcpServer, HarnessMcpState, HarnessOwnMcp
 export type * from './gateway-translations.ts'
 export type * from './settings.ts'
 export type * from './web-search.ts'
+export type * from './github.ts'
 export type * from './model-usage.ts'
 export type * from './changes.ts'
 export type * from './workbench.ts'

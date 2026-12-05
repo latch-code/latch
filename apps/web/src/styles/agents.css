@@ -520,6 +520,68 @@ button.agent-memory-topic:hover {
 .agent-form-spacer {
   flex: 1;
 }
+/* GitHub: the switch, what gh needs on this Mac, then the repositories read without asking. */
+.agent-github {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-github > .ui-switch-row {
+  justify-self: stretch;
+}
+.agent-github-command {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+.agent-github-command code,
+.agent-github-repo > span {
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+  line-height: var(--lh-mono);
+}
+.agent-github-repos {
+  display: grid;
+  gap: var(--sp-8);
+  justify-self: stretch;
+  min-width: 0;
+}
+.agent-github-add {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-github-add > .ui-field {
+  flex: 1;
+  min-width: 0;
+  max-width: 360px;
+}
+.agent-github-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-github-repo {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: 100%;
+  padding-inline: var(--sp-8) 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  color: var(--ink);
+  background: var(--surface);
+}
+.agent-github-repo > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .agent-request-id {
   font-family: var(--mono);
   color: var(--muted);

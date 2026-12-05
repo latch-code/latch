@@ -790,6 +790,7 @@ export type ApprovalRiskReason =
   | 'sensitive-field'
   | 'mcp-tool'
   | 'web-fetch'
+  | 'github-read'
 
 export interface Approval {
   id: string

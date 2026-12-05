@@ -127,6 +127,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'agent.chat.restored': ['agents', 'Agent 的聊天换家未成，原聊天保留'],
   'agent.changed': ['agents', '修改 Agent 或记忆'],
   'agent.exported': ['agents', '导出 Agent'],
+  'github.read': ['agents', 'Agent 读取 GitHub'],
   'agent.imported': ['agents', '导入 Agent'],
   'agent.memory.proposed': ['agents', '提议记忆'],
   'automation.changed': ['agents', '修改定时任务'],

@@ -48,6 +48,26 @@ const fail = (text, code = 1) => {
 }
 const save = () => writeFileSync(statePath, JSON.stringify(state, null, 2))
 
+if (positional[0] === 'auth' && positional[1] === 'status' && option('hostname') === undefined) {
+  // Every host, as `gh auth status` prints them (to standard output, as newer releases do), masked token lines and all.
+  if (state.statusOutput !== undefined) {
+    process.stdout.write(state.statusOutput)
+    process.exit(state.statusExit ?? 0)
+  }
+  if (!state.loggedIn) fail('You are not logged into any GitHub hosts. To log in, run: gh auth login')
+  const login = state.login ?? 'tester'
+  for (const host of ['github.com', ...(state.hosts ?? [])]) {
+    if ((state.expiredHosts ?? []).includes(host))
+      out(
+        `${host}\n  X Failed to log in to ${host} account ${login} (keyring)\n  - Active account: true\n  - The token in keyring is invalid.`,
+      )
+    else
+      out(
+        `${host}\n  ✓ Logged in to ${host} account ${login} (keyring)\n  - Active account: true\n  - Git operations protocol: https\n  - Token: gho_************************************\n  - Token scopes: 'gist', 'read:org', 'repo'`,
+      )
+  }
+  process.exit((state.expiredHosts ?? []).length ? 1 : 0)
+}
 if (positional[0] === 'auth' && positional[1] === 'status') {
   const host = option('hostname')
   const known = host === 'github.com' || (state.hosts ?? []).includes(host)
@@ -66,6 +86,45 @@ if (!state.loggedIn)
 const repo = option('repo')
 const [command, sub] = positional
 if (repo !== undefined && repo !== state.repo) fail(`GraphQL: Could not resolve to a Repository with the name '${repo}'. (repository)`)
+
+/**
+ * What the Host's `--jq` makes of an issue or pull request, with the cuts it names: the fake reads the limits out of the
+ * `--jq` it was given, so a template that stops cutting fails here as it would against GitHub.
+ */
+function itemOf(item, pull) {
+  const jq = option('jq') ?? ''
+  const limit = pattern => Number(pattern.exec(jq)?.[1] ?? Infinity)
+  const bodyLimit = limit(/body: \(\(\.body \/\/ ""\)\[:(\d+)\]\), commentCount/u)
+  const commentLimit = limit(/createdAt, body: \(\(\.body \/\/ ""\)\[:(\d+)\]\)/u)
+  const lastComments = limit(/\(\.comments \/\/ \[\]\)\[-(\d+):\]/u)
+  const comments = item.comments ?? []
+  const shape = {
+    number: item.number,
+    title: (item.title ?? '').slice(0, 400),
+    state: item.state,
+    author: item.author?.login ?? null,
+    labels: (item.labels ?? []).map(label => (label.name ?? '').slice(0, 100)).slice(0, 30),
+    body: (item.body ?? '').slice(0, bodyLimit),
+    commentCount: comments.length,
+    comments: comments.slice(-lastComments).map(comment => ({
+      author: comment.author?.login ?? null,
+      createdAt: comment.createdAt,
+      body: (comment.body ?? '').slice(0, commentLimit),
+    })),
+  }
+  if (!pull) return shape
+  return {
+    ...shape,
+    isDraft: item.isDraft,
+    reviewDecision: item.reviewDecision,
+    reviews: (item.reviews ?? []).slice(-100).map(review => ({ author: review.author?.login ?? null, state: review.state })),
+    checks: (item.statusCheckRollup ?? []).map(check => ({
+      name: (check.name ?? check.context ?? '').slice(0, 100),
+      status: check.status ?? '',
+      conclusion: check.conclusion ?? check.state ?? '',
+    })),
+  }
+}
 
 const view = (pr, fields) => {
   const all = { ...pr }
@@ -115,11 +174,19 @@ if (command === 'repo' && sub === 'view') {
   // Made on GitHub, and the answer is late: the caller cannot tell whether it was.
   if (state.createDelayMs) await new Promise(resolve => setTimeout(resolve, state.createDelayMs))
   out(`\nCreating pull request for ${head} into ${base} in ${state.repo.split('/').slice(1).join('/')}\n\n${url}`)
+} else if (command === 'issue' && sub === 'view') {
+  const issue = (state.issues ?? []).find(item => String(item.number) === positional[2])
+  if (!issue) fail(`GraphQL: Could not resolve to an Issue with the number of ${positional[2]}. (repository.issue)`)
+  if (option('jq') === undefined) fail('fake gh: issue view is answered only with --jq')
+  out(JSON.stringify(itemOf(issue, false)))
 } else if (command === 'pr' && sub === 'view') {
   const pr = state.prs.find(item => String(item.number) === positional[2])
   if (!pr) fail(`GraphQL: Could not resolve to a PullRequest with the number of ${positional[2]}. (repository.pullRequest)`)
+  if (state.readDelayMs) await new Promise(resolve => setTimeout(resolve, state.readDelayMs))
+  // No exit after writing: on macOS a pipe is written asynchronously, and exiting would cut a long answer.
+  if (option('jq') !== undefined && (option('json') ?? '').startsWith('number,title,state,author,')) out(JSON.stringify(itemOf(pr, true)))
   // The discussion as the Host's --jq keeps it: the newest 100 of each, and how many there are.
-  if (option('jq') !== undefined && option('json') === 'reviews,comments')
+  else if (option('jq') !== undefined && option('json') === 'reviews,comments')
     out(
       JSON.stringify({ reviews: pr.reviews.slice(-100), comments: pr.comments.slice(-100), total: pr.reviews.length + pr.comments.length }),
     )

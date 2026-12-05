@@ -24,6 +24,7 @@ import { type ConsultationScope, draftOf, normalizedDraft, patchOf, rebaseDraft,
 import { isolationBrief } from './helpers.ts'
 import { writeFor, type AgentWrites, type WriteState } from './useAgentWrites.ts'
 import { AgentDefaults } from './AgentDefaults.tsx'
+import { GitHubSetting } from './GitHubSetting.tsx'
 import { BudgetControl, useModelSpend } from '../settings/ModelSpend.tsx'
 
 const COPY = defineCopy(
@@ -629,6 +630,15 @@ export function AgentForm({
           {...(onManageProviders ? { onManageSearch: onManageProviders } : {})}
           disabled={locked}
           onChange={scope => update({ consultation: scope })}
+        />
+      )}
+      {!agent.workComputer && (
+        <GitHubSetting
+          on={!!draft.canUseGitHub}
+          repos={draft.githubRepos ?? []}
+          disabled={locked}
+          onChange={value => update({ canUseGitHub: value })}
+          onReposChange={githubRepos => update({ githubRepos })}
         />
       )}
       <AgentCapabilities

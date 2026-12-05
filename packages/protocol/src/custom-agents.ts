@@ -173,6 +173,8 @@ export interface AgentConsultationSettings {
   canDispatchCode?: boolean
   /** Allows this Agent's sessions to call Latch's controlled `web_search` and read-only `web_fetch` tools. */
   canSearchWeb?: boolean
+  /** Allows this Agent's turns `github_read`, through the person's own `gh` on this Mac. */
+  canUseGitHub?: boolean
 }
 
 export function consultationScope(agent: AgentConsultationSettings): 'off' | 'builtin' | 'legacy-dsh' | 'local' {
@@ -183,6 +185,11 @@ export function consultationScope(agent: AgentConsultationSettings): 'off' | 'bu
 
 export interface CustomAgent extends CustomAgentConfig, AgentConsultationSettings {
   id: string
+  /**
+   * Repositories `github_read` reads without asking while nothing from outside has entered the turn: `owner/name` on
+   * github.com, `host/owner/name` elsewhere (`GITHUB_REPOS_MAX`). Absent: none.
+   */
+  githubRepos?: string[]
   /** Host-allocated path relative to its start directory. Clients cannot choose or change it. */
   home?: string
   avatar: AgentAvatar
@@ -236,6 +243,8 @@ export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools'
     tools?: string[] | null
     defaultProjectId?: string | null
     workComputer?: AgentWorkComputer | null
+    /** The whole list; an empty one removes them all. */
+    githubRepos?: string[]
   }
 
 /**

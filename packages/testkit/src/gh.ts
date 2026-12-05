@@ -35,6 +35,20 @@ export interface FakeGhPr {
   reviews: Array<{ author: { login: string }; state: string; body: string; submittedAt: string }>
   comments: Array<{ author: { login: string }; body: string; createdAt: string }>
   lineComments: Array<{ user: { login: string }; path: string; line: number; body: string; created_at: string }>
+  author?: { login: string }
+  body?: string
+  labels?: Array<{ name: string }>
+}
+
+/** An issue as `gh issue view --json` reads it. */
+export interface FakeGhIssue {
+  number: number
+  title: string
+  state: 'OPEN' | 'CLOSED'
+  author?: { login: string }
+  body?: string
+  labels?: Array<{ name: string }>
+  comments?: Array<{ author: { login: string }; body: string; createdAt: string }>
 }
 
 export interface FakeGhState {
@@ -56,6 +70,14 @@ export interface FakeGhState {
   hosts?: string[]
   /** Of those, the ones whose login no longer works. */
   expiredHosts?: string[]
+  /** The account `gh auth status` names on every host (`tester` by default). */
+  login?: string
+  /** `gh auth status` without `--hostname` prints exactly this, and exits with `statusExit`. */
+  statusOutput?: string
+  statusExit?: number
+  issues?: FakeGhIssue[]
+  /** `pr view` waits this long before it answers. */
+  readDelayMs?: number
 }
 
 export interface FakeGh {

@@ -2,6 +2,7 @@ import { CONSULT_AGENT, LIST_AGENTS, LIST_CODE_PROJECTS, START_CODE_SESSION } fr
 import { CHAT_HISTORY_TOOL } from './agent-chat-history.ts'
 import { PROJECT_SESSIONS_TOOL_NAME } from '@latch-code/protocol'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './web-search.ts'
+import { GITHUB_READ_TOOL } from './github-read.ts'
 import { posix, win32 } from 'node:path'
 import type { ApprovalRiskReason, RiskLevel } from '@latch-code/protocol'
 import { BROWSER_READS, isBrowserTool, type OriginClass } from './browser-broker.ts'
@@ -37,6 +38,10 @@ export interface StandardCallInput {
   /** The Host offered its controlled `web_search` and `web_fetch` tools on this Agent's session. */
   hostWebSearch?: boolean
   directWebRead?: boolean
+  /** The Host offered its `github_read` on this Agent's run. */
+  hostGitHub?: boolean
+  /** That read needs nobody's answer (`githubReadGrant`): the watched repository, or the item the person named. */
+  githubFree?: boolean
 }
 
 /** What the Host knows of the tab a browser call names, from the desktop app's reports. */
@@ -137,6 +142,8 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
     if (input.toolName === WEB_SEARCH_TOOL) return { risk: 'R0' }
     if (input.toolName === WEB_FETCH_TOOL) return input.directWebRead ? { risk: 'R0' } : { risk: 'R2', reason: 'web-fetch' }
   }
+  if (input.hostGitHub && input.pluginId === undefined && input.toolName === GITHUB_READ_TOOL)
+    return input.githubFree === true ? { risk: 'R0' } : { risk: 'R2', reason: 'github-read' }
   const key = `${input.pluginId ?? ''}:${input.toolName}`
   const builtin = input.pluginId !== undefined
   if (input.pluginId === BROWSER_PLUGIN && isBrowserTool(input.toolName))
