@@ -27,7 +27,19 @@ const viewport = process.env.LATCH_STREAM_VIEWPORT === 'desktop' ? { width: 1440
 // its run's script times are not comparable with a run without it.
 const countRenders = process.env.LATCH_STREAM_RENDERS === '1'
 const paragraph = '这是一段固定的中文分析，说明实现、验证和结果。内容需要完整保留，消息身份不随流式更新改变。'
-const section = `### 可重复的工作记录\n\n${paragraph.repeat(8)}\n\n- 检查输入与上下文\n- 保留原始内容\n- 验证实际结果\n\n| 项目 | 结果 |\n| --- | --- |\n| 身份 | 稳定 |\n| 状态 | 已核对 |\n\n\`\`\`ts\nconst value = 1\nconst twice = value * 2\nconsole.log(twice)\n\`\`\`\n\n${paragraph.repeat(4)}\n\n`
+// Each section also carries a drawing fence: `svg` (drawn), `xml` (the same text, never drawn) or `mermaid`.
+const drawing = (['svg', 'xml', 'mermaid'] as const).find(name => name === process.env.LATCH_STREAM_DRAWING)
+const boxes = Array.from(
+  { length: 4 },
+  (_, i) =>
+    `<rect x="${20 + i * 165}" y="30" width="150" height="56" rx="10" fill="var(--latch-surface)" stroke="var(--latch-border)"/>\n<text x="${95 + i * 165}" y="63" text-anchor="middle" fill="var(--latch-text)">步骤 ${i + 1}</text>\n`,
+).join('')
+const fence = !drawing
+  ? ''
+  : drawing === 'mermaid'
+    ? '```mermaid\nflowchart LR\n  A[步骤 1] --> B[步骤 2] --> C[步骤 3] --> D[步骤 4]\n```\n\n'
+    : `\`\`\`${drawing}\n<svg viewBox="0 0 680 120" xmlns="http://www.w3.org/2000/svg">\n${boxes}</svg>\n\`\`\`\n\n`
+const section = `### 可重复的工作记录\n\n${paragraph.repeat(8)}\n\n- 检查输入与上下文\n- 保留原始内容\n- 验证实际结果\n\n| 项目 | 结果 |\n| --- | --- |\n| 身份 | 稳定 |\n| 状态 | 已核对 |\n\n\`\`\`ts\nconst value = 1\nconst twice = value * 2\nconsole.log(twice)\n\`\`\`\n\n${fence}${paragraph.repeat(4)}\n\n`
 const liveText = Array.from({ length: Math.ceil(20_000 / section.length) }, () => section)
   .join('')
   .slice(0, 20_000)
@@ -510,6 +522,7 @@ describe.runIf(enabled)('stream performance baseline', () => {
           reducedMotion: !motion,
           concurrentLoad: { coordinatedQuietWindow: process.env.LATCH_STREAM_QUIET === '1', loadBefore, loadAfter: loadavg() },
           fixture: {
+            drawing: drawing ?? null,
             liveCharacters: liveText.length,
             liveSha256: createHash('sha256').update(liveText).digest('hex'),
             historyCharactersPerReply: historyText.length,

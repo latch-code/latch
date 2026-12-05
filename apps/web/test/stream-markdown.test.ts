@@ -77,6 +77,11 @@ const samples = [
   '**a\n\nb**',
   '``a\n\nb``',
   '[a](url\n\nrest)',
+  '前文\n\n```svg\n<svg viewBox="0 0 10 10">\n\n<rect width="4" height="4"/>\n</svg>\n```\n\n后文',
+  '```svg\n<svg/>\n```\n\n<div>原样</div>\n\n后文',
+  '~~~svg\n<svg/>\n~~~\n\n<br>\n\n后文',
+  '```a`b\n<div>\n\ntext',
+  '- a\n\n  ```svg\n  <svg/>\n  ```\n\n后文',
 ]
 
 describe('streaming Markdown blocks', () => {
@@ -113,6 +118,31 @@ describe('streaming Markdown blocks', () => {
     const final = 'first\n\n**second word'
     expect(renderToStaticMarkup(render(final, false))).toBe(html(final))
     expect(parse.mock.calls.map(call => call[0])).toEqual([final])
+  })
+
+  it('keeps blocks for `<` inside fenced code, and still falls back for raw HTML outside it', () => {
+    expect(splitStreamBlocks('前文\n\n```svg\n<svg viewBox="0 0 1 1"><rect/>')).toHaveLength(2)
+    expect(splitStreamBlocks('前文\n\n```svg\n<svg/>\n```\n\n后文')).toHaveLength(3)
+    expect(splitStreamBlocks('```svg\n<svg/>\n```\n\n<div>raw</div>')).toBeNull()
+    expect(splitStreamBlocks('<div>raw</div>\n\n```svg\n<svg/>\n```')).toBeNull()
+    expect(splitStreamBlocks('text <b>bold</b>')).toBeNull()
+    expect(splitStreamBlocks('`<b>` in a sentence')).toBeNull()
+    expect(splitStreamBlocks('    <div>indented code</div>')).toBeNull()
+    // Not fences: an info string with a backtick, and a fence line that is itself HTML.
+    expect(splitStreamBlocks('```a`b\n<svg/>')).toBeNull()
+    expect(splitStreamBlocks('```svg <x\n<svg/>')).toBeNull()
+  })
+
+  it('reparses only the open drawing while it arrives', () => {
+    const parse = vi.fn(markdown)
+    const render = createStreamingMarkdown(parse, (_source, child, index) => createElement(Fragment, { key: index }, child))
+    const intro = '这一轮改了请求路径，下面是结构图。\n\n'
+    const reply = `${intro}\`\`\`svg\n<svg viewBox="0 0 680 240">\n${'<rect x="20" y="20" width="160" height="64" rx="10"/>\n'.repeat(20)}</svg>\n\`\`\`\n\n图里每个框是一个进程。`
+    for (let end = 40; end < reply.length; end += 40) void render(reply.slice(0, end), true)
+    const parsed = parse.mock.calls.map(call => call[0])
+    // The paragraph before the drawing is parsed once; never the whole reply again.
+    expect(parsed.filter(text => text === intro)).toHaveLength(1)
+    expect(parsed.every(text => !text.startsWith(intro) || text === intro)).toBe(true)
   })
 
   it('invalidates cached interpretations when document-wide context arrives', () => {

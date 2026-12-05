@@ -69,7 +69,7 @@ function Sandbox(input: FrameInput) {
       ref={iframe}
       title="文档沙箱"
       sandbox="allow-scripts"
-      src={`/preview-frame/${input.kind === 'mermaid' ? 'diagram' : 'office'}.html#nonce=${nonce}`}
+      src={`/preview-frame/${input.kind === 'mermaid' || input.kind === 'svg' ? 'diagram' : 'office'}.html#nonce=${nonce}`}
     />
   )
 }

@@ -1,6 +1,7 @@
 import mermaid from 'mermaid'
-import { isSafeDiagramSvg, validDiagramSource } from './diagram-svg.ts'
+import { DRAWING_LIMITS, isSafeDiagramSvg, validDiagramSource } from './diagram-svg.ts'
 import { mermaidThemeVariables } from './diagramTheme.ts'
+import { prepareDrawing } from './drawing-frame.ts'
 const nonce = new URLSearchParams(location.hash.slice(1)).get('nonce')
 let port: MessagePort | undefined
 const send = (data: unknown) => port?.postMessage(data)
@@ -14,9 +15,9 @@ const initialize = (event: MessageEvent) => {
     || input?.nonce !== nonce
     || input.type !== 'init'
     || input.protocol !== 1
-    || input.kind !== 'mermaid'
+    || (input.kind !== 'mermaid' && input.kind !== 'svg')
     || !(input.data instanceof ArrayBuffer)
-    || input.data.byteLength > 50_000
+    || input.data.byteLength > (input.kind === 'svg' ? DRAWING_LIMITS.sourceBytes : 50_000)
     || event.ports.length !== 1
   )
     return
@@ -24,19 +25,35 @@ const initialize = (event: MessageEvent) => {
   port = event.ports[0]
   port!.start()
   send({ type: 'initialized' })
-  const source = new TextDecoder('utf-8', { fatal: true }).decode(input.data)
-  if (!validDiagramSource(source)) {
+  let source: string
+  try {
+    source = new TextDecoder('utf-8', { fatal: true }).decode(input.data)
+  } catch {
     send({ type: 'error', code: 'invalid-file' })
     return
   }
   const options = input.options as Record<string, unknown> | undefined
+  const theme = options?.theme === 'dark' ? 'dark' : 'light'
+  if (input.kind === 'svg') {
+    try {
+      const drawing = prepareDrawing(source, theme, new DOMParser())
+      send(drawing ? { type: 'diagram', ...drawing } : { type: 'error', code: 'invalid-file' })
+    } catch {
+      send({ type: 'error', code: 'render-failed' })
+    }
+    return
+  }
+  if (!validDiagramSource(source)) {
+    send({ type: 'error', code: 'invalid-file' })
+    return
+  }
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
     htmlLabels: false,
     // The page's surfaces and inks, in its theme: a diagram reads as part of the reply in light and dark alike.
     theme: 'base',
-    themeVariables: mermaidThemeVariables(options?.theme === 'dark' ? 'dark' : 'light'),
+    themeVariables: mermaidThemeVariables(theme),
     look: 'classic',
     fontFamily: 'system-ui,sans-serif',
     maxTextSize: 50_000,

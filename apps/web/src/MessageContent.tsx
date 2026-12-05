@@ -20,7 +20,7 @@ import { HighlightedCode } from './preview/HighlightedCode.tsx'
 import { MathFormula } from './preview/MathFormula.tsx'
 import { useHeightTransition } from './hooks/useHeightTransition.ts'
 import { useSeen } from './preview/viewportGate.ts'
-import { Diagram } from './preview/Diagram.tsx'
+import { Diagram, drawsOnOpen } from './preview/Diagram.tsx'
 import type { FrameInput } from './preview/types.ts'
 import { normalizeMathDelimiters, restrictInlineMath } from './preview/math.ts'
 
@@ -28,7 +28,14 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { FileChip, FileRootContext, FileSession } from './components/FileChip.tsx'
 import { FileOpenContext } from './preview/fileContext.ts'
 import { FileSandbox } from './preview/FileSandbox.tsx'
-import { drawableMedia, mediaTypeOf, resolveFileMedia, type ResolvedMedia } from './preview/fileImages.ts'
+import {
+  drawableMedia,
+  drawingTypeOf,
+  mediaTypeOf,
+  resolveFileDrawing,
+  resolveFileMedia,
+  type ResolvedMedia,
+} from './preview/fileImages.ts'
 import { InlineMedia } from './components/InlineMedia.tsx'
 import { KnownFilesContext, ReplySettled, useKnownFiles } from './components/FileReferences.tsx'
 import { ReplyFileIcon } from './components/ReplyFileIcon.tsx'
@@ -94,6 +101,8 @@ export interface MarkdownFiles {
   resolveImage?: (reference: string, signal: AbortSignal) => Promise<{ url: string; width?: number; height?: number }>
   /** A reference as a picture, video or sound the Host authorized; a reply's files have it, a document's do not. */
   resolveMedia?: (reference: string, signal: AbortSignal) => Promise<ResolvedMedia>
+  /** An SVG file a reply names, as the source of a drawing; a reply's files have it, a document's do not. */
+  resolveDrawing?: (reference: string, signal: AbortSignal) => Promise<{ source: string }>
 }
 export interface MessageContentProps extends MarkdownFiles {
   text: string
@@ -240,7 +249,18 @@ function samePicture(media: ResolvedMedia, picture: TurnPicture): boolean {
   )
 }
 
-const CodeBlock = memo(function CodeBlock({ code, language, closed = true }: { code: string; language?: string; closed?: boolean }) {
+const CodeBlock = memo(function CodeBlock({
+  code,
+  language,
+  closed = true,
+  note,
+}: {
+  code: string
+  language?: string | undefined
+  closed?: boolean
+  /** A quiet word in the header, as for a drawing shown as its code. */
+  note?: string
+}) {
   const [expanded, setExpanded] = useState(false)
   const [copyResult, setCopyResult] = useState<CopyResult>(null)
   const [copying, setCopying] = useState(false)
@@ -287,6 +307,7 @@ const CodeBlock = memo(function CodeBlock({ code, language, closed = true }: { c
     <div className={`message-code${collapsed ? ' is-collapsed' : ''}${closed ? '' : ' is-open'}${tail ? ' is-tail' : ''}`}>
       <div className="message-code-toolbar">
         <span className="message-code-language">{language || COPY.code}</span>
+        {note && <span className="message-code-note">{note}</span>}
         {hidden && (
           <span className="message-code-hidden" title={COPY.invisibleTip}>
             {COPY.invisible}
@@ -379,6 +400,16 @@ function ClosedCode({ code, language, start, end }: { code: string; language?: s
   const delimited = start !== undefined && end !== undefined && codeClosed(source, start, end)
   const closed = settled || delimited
   if (language === 'mermaid' && delimited && renderFrame) return <Diagram key={code} source={code} renderFrame={renderFrame} />
+  if (language === 'svg' && delimited && renderFrame)
+    return (
+      <Diagram
+        key={code}
+        kind="svg"
+        source={code}
+        renderFrame={renderFrame}
+        fallback={note => <CodeBlock code={code} language={language} note={note} />}
+      />
+    )
   return <CodeBlock code={code} language={language} closed={closed} />
 }
 
@@ -517,6 +548,60 @@ function MarkdownFile({
   )
 }
 
+/** A paragraph that is one local SVG picture and nothing else: a drawing may take its place. */
+const DrawingParagraph = createContext(false)
+function soleDrawing(node: HastNode | undefined): boolean {
+  const children = (node?.children ?? []).filter(child => child.type !== 'text' || child.value?.trim())
+  const src = children[0]?.type === 'element' && children[0].tagName === 'img' ? children[0].properties?.src : undefined
+  return children.length === 1 && typeof src === 'string' && !/^https?:/iu.test(src) && drawingTypeOf(src)
+}
+
+/**
+ * `![](…)` of a local file: an SVG file alone in its paragraph is drawn like a ```svg fence where diagrams draw on their
+ * own (a touch screen or WebKit keeps the chip, which opens the file); anything else as before.
+ */
+function MarkdownImage({ reference, alt }: { reference: string; alt?: string }) {
+  const files = useContext(MarkdownFileContext),
+    sole = useContext(DrawingParagraph)
+  const path = relativeFile(reference, files.path)
+  if (sole && path && files.resolveDrawing && drawingTypeOf(path) && drawsOnOpen())
+    return <MarkdownDrawing reference={reference} path={path} {...(alt ? { alt } : {})} />
+  return <MarkdownFile reference={reference} image {...(alt ? { alt } : {})} />
+}
+
+/**
+ * An SVG file the reply names, once the reply settled and the place nears the view: its text is read through the
+ * handle the Host authorized and drawn by the same frame and checks as a ```svg fence. What the Host does not answer
+ * with, or what cannot be drawn, stays the file's chip.
+ */
+function MarkdownDrawing({ reference, path, alt }: { reference: string; path: string; alt?: string }) {
+  const files = useContext(MarkdownFileContext),
+    settled = useContext(ReplySettled),
+    renderFrame = useContext(FrameRenderer),
+    anchor = useRef<HTMLSpanElement>(null),
+    seen = useSeen(anchor),
+    [drawing, setDrawing] = useState<{ path: string; source: string }>()
+  const resolve = files.resolveDrawing
+  const ready = settled && seen && !!renderFrame && !!resolve
+  useEffect(() => {
+    if (!ready || !resolve) return
+    const controller = new AbortController()
+    void resolve(path, controller.signal)
+      .then(found => {
+        if (!controller.signal.aborted) setDrawing({ path, source: found.source })
+      })
+      .catch(() => undefined)
+    return () => {
+      controller.abort()
+      setDrawing(undefined)
+    }
+  }, [ready, path, resolve])
+  const chip = <MarkdownFileLink reference={reference} path={path} image alt={alt} />
+  if (drawing?.path === path && renderFrame)
+    return <Diagram key={drawing.source} kind="svg" source={drawing.source} renderFrame={renderFrame} fallback={() => chip} />
+  return <span ref={anchor}>{chip}</span>
+}
+
 function MarkdownFileLink({
   reference,
   path,
@@ -644,12 +729,22 @@ function mediaFlowChildren(node: HastNode | undefined, children: ReactNode): Rea
   return out
 }
 
+function Paragraph({ node, children, ...props }: ComponentProps<'p'> & { node?: unknown }) {
+  const files = useContext(MarkdownFileContext)
+  // A block drawing cannot sit inside a paragraph element.
+  if (files.resolveDrawing && soleDrawing(node as HastNode | undefined) && drawsOnOpen())
+    return (
+      <div className="message-drawing-file">
+        <DrawingParagraph.Provider value>{children}</DrawingParagraph.Provider>
+      </div>
+    )
+  return <p {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</p>
+}
+
 // Component identities stay stable as tokens arrive, preserving code-block focus,
 // expanded state, and the reader's scroll position.
 const components: Components = {
-  p({ node, children, ...props }) {
-    return <p {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</p>
-  },
+  p: Paragraph,
   li({ node, children, ...props }) {
     return <li {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</li>
   },
@@ -684,7 +779,7 @@ const components: Components = {
       )
     const path = src ? referenceText(src) : undefined
     return path ? (
-      <MarkdownFile reference={path} image {...(alt?.trim() ? { alt: alt.trim() } : {})} />
+      <MarkdownImage reference={path} {...(alt?.trim() ? { alt: alt.trim() } : {})} />
     ) : (
       <span className="message-image">
         {COPY.imagePrefix}
@@ -730,6 +825,7 @@ export const MessageContent = memo(function MessageContent({
         ? {
             onOpenFile: reference => openFile({ sessionId: session.id, reference, ...(rootId ? { rootId } : {}) }),
             resolveMedia: (reference, signal) => resolveFileMedia(session.id, reference, rootId, signal),
+            resolveDrawing: (reference, signal) => resolveFileDrawing(session.id, reference, rootId, signal),
           }
         : {},
     [openFile, session?.id, rootId],
@@ -738,6 +834,7 @@ export const MessageContent = memo(function MessageContent({
   // A document given its own image resolver draws only its pictures, as before; a reply draws any media it names.
   const effectiveImage = resolveImage ?? inherited.resolveImage
   const effectiveMedia = resolveImage ? undefined : inherited.resolveMedia
+  const effectiveDrawing = resolveImage ? undefined : inherited.resolveDrawing
   const normalized = useMemo(() => normalizeMathDelimiters(text), [text])
   // Footnote ids must be unique across messages in the same conversation.
   const footnoteLabel = COPY.footnotes
@@ -819,8 +916,14 @@ export const MessageContent = memo(function MessageContent({
     [normalized, streaming, path, renderer],
   )
   const files = useMemo(
-    () => ({ path, onOpenFile: effectiveOpenFile, resolveImage: effectiveImage, resolveMedia: effectiveMedia }),
-    [path, effectiveOpenFile, effectiveImage, effectiveMedia],
+    () => ({
+      path,
+      onOpenFile: effectiveOpenFile,
+      resolveImage: effectiveImage,
+      resolveMedia: effectiveMedia,
+      resolveDrawing: effectiveDrawing,
+    }),
+    [path, effectiveOpenFile, effectiveImage, effectiveMedia, effectiveDrawing],
   )
   const plain = <PlainText text={text} />
   const content = (

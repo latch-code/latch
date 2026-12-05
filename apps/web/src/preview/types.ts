@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { FileMetadata } from '@latch-code/protocol'
 import type { PreviewQuote } from './quote.ts'
 export type OfficeKind = 'pptx' | 'docx' | 'xlsx'
-export type FrameKind = OfficeKind | 'mermaid' | 'html' | 'html-script'
+export type FrameKind = OfficeKind | 'mermaid' | 'svg' | 'html' | 'html-script'
 export interface GridCell {
   text: string
   formula?: string
@@ -38,7 +38,7 @@ export type FrameEvent =
   | { type: 'quote'; id: string; text: string; page?: number }
   | { type: 'initialized' }
   | { type: 'view'; fit: boolean; zoomPercent: number }
-  | { type: 'diagram'; svg: string }
+  | { type: 'diagram'; svg: string; label?: string }
   | {
       type: 'html'
       blocked: number
@@ -140,7 +140,12 @@ export function isFrameEvent(value: unknown): value is FrameEvent {
             && Number(value.canvas.height) >= 240))
       )
     case 'diagram':
-      return keys(value, ['type', 'svg']) && typeof value.svg === 'string' && value.svg.length <= 2_000_000
+      return (
+        keys(value, ['type', 'svg', 'label'])
+        && typeof value.svg === 'string'
+        && value.svg.length <= 2_000_000
+        && (value.label === undefined || (typeof value.label === 'string' && value.label.length <= 120))
+      )
     case 'view':
       return (
         keys(value, ['type', 'fit', 'zoomPercent'])

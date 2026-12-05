@@ -10,10 +10,32 @@ const COPY = defineCopy(
 const STEPS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const
 const MAX_SCALE = STEPS[STEPS.length - 1]
 
-export function DiagramCanvas({ url, expanded = false, onError }: { url: string; expanded?: boolean; onError: () => void }) {
+/** The inline surface for a picture of this size: its own shape, no taller than it is or than the reply allows. */
+export function surfaceStyle(size: Room) {
+  return {
+    aspectRatio: `${size.width} / ${size.height}`,
+    maxHeight: `min(${size.height}px, calc(min(480px, 58svh) - 2 * var(--sp-12)))`,
+  }
+}
+
+export function DiagramCanvas({
+  url,
+  expanded = false,
+  onError,
+  label = COPY.diagram,
+  hint,
+}: {
+  url: string
+  expanded?: boolean
+  onError: () => void
+  /** The image's accessible name. */
+  label?: string
+  /** The size the picture is expected to have, to hold its place before it loads. */
+  hint?: Room | undefined
+}) {
   const viewport = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
-  const [size, setSize] = useState<Room>()
+  const [size, setSize] = useState<Room | undefined>(hint)
   const [room, setRoom] = useState<Room>()
   const [zoom, setZoom] = useState<number>()
   const fit = size && room ? fitScale(size, room) : 1
@@ -101,16 +123,7 @@ export function DiagramCanvas({ url, expanded = false, onError }: { url: string;
   }
   return (
     <div className={`diagram-canvas${expanded ? ' expanded' : ''}`} data-compact={(!expanded && room && room.height < 120) || undefined}>
-      <div
-        className="diagram-surface"
-        style={
-          size && !expanded
-            ? {
-                aspectRatio: `${size.width} / ${size.height}`,
-                maxHeight: `min(${size.height}px, calc(min(480px, 58svh) - 2 * var(--sp-12)))`,
-              }
-            : undefined
-        }>
+      <div className="diagram-surface" style={size && !expanded ? surfaceStyle(size) : undefined}>
         <div
           ref={viewport}
           className="diagram-viewport"
@@ -147,7 +160,7 @@ export function DiagramCanvas({ url, expanded = false, onError }: { url: string;
             <img
               ref={image}
               src={url}
-              alt={COPY.diagram}
+              alt={label}
               draggable={false}
               style={size && room ? { width: size.width * scale, height: size.height * scale } : { visibility: 'hidden' }}
               onLoad={event => {
