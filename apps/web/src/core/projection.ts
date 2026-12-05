@@ -5,6 +5,12 @@ export interface ProjectionTicket {
   sessionId: string | null
 }
 
+/** What a read ahead of its selection began under: a result is kept only if neither changed meanwhile. */
+export interface AheadTicket {
+  authority: number
+  instanceId: string | null
+}
+
 type DetailSource = 'http' | 'stream'
 type ReadDetail = { detail: TaskDetail; source: DetailSource }
 const RECENT_DETAILS = 8
@@ -50,6 +56,12 @@ export class ProjectionGuard {
   private displayed: ReadDetail | null = null
   private readonly recent = new Map<string, ReadDetail & { cost: number }>()
   private recentCost = 0
+  /**
+   * One detail read before it was opened (a pointer resting on its row). It shares the recent details' budget but never
+   * displaces one of them: it is the first to go when they need the room, and it is not an opened session.
+   */
+  private ahead: (ReadDetail & { cost: number }) | null = null
+  private authority = 0
   instanceId: string | null = null
   sessionId: string | null = null
 
@@ -70,6 +82,8 @@ export class ProjectionGuard {
     this.reset()
     this.recent.clear()
     this.recentCost = 0
+    this.ahead = null
+    this.authority++
   }
   bind(instanceId: string | null): void {
     if (this.instanceId === instanceId) return
@@ -79,7 +93,9 @@ export class ProjectionGuard {
   select(sessionId: string | null, warm = false): TaskDetail | null {
     if (this.sessionId === sessionId) return null
     const previous = this.displayed
-    const saved = warm && sessionId !== null ? this.recent.get(sessionId) : undefined
+    const aheadOf = this.ahead?.detail.summary.id === sessionId ? this.ahead : null
+    if (aheadOf) this.ahead = null
+    const saved = warm && sessionId !== null ? (this.recent.get(sessionId) ?? aheadOf ?? undefined) : undefined
     if (saved) this.dropRecent(saved.detail.summary.id)
     this.sessionId = sessionId
     this.reset()
@@ -101,8 +117,32 @@ export class ProjectionGuard {
   }
   private trimRecent(count: number): void {
     while (this.recent.size > count || this.recentCost > RECENT_DETAIL_BUDGET) this.dropRecent(this.recent.keys().next().value!)
+    if (this.ahead && (this.recentCost + this.ahead.cost > RECENT_DETAIL_BUDGET || this.recent.has(this.ahead.detail.summary.id)))
+      this.ahead = null
+  }
+  /** Whether a read ahead of `sessionId` could add anything: it is neither open nor already held. */
+  wantsAhead(sessionId: string): boolean {
+    return sessionId !== this.sessionId && !this.recent.has(sessionId) && this.ahead?.detail.summary.id !== sessionId
+  }
+  aheadTicket(): AheadTicket {
+    return { authority: this.authority, instanceId: this.instanceId }
+  }
+  /**
+   * Keeps a detail read ahead of its selection, in place of the one held before. Refused when this page's authority or
+   * Host changed since the read began, when the session was opened meanwhile, or when it does not fit beside the recent
+   * details.
+   */
+  keepAhead(ticket: AheadTicket, detail: TaskDetail): boolean {
+    const id = detail.summary.id
+    if (ticket.authority !== this.authority || ticket.instanceId === null || ticket.instanceId !== this.instanceId) return false
+    if (detail.sync?.instanceId !== this.instanceId || id === this.sessionId || this.recent.has(id)) return false
+    const cost = detailCost(detail)
+    if (this.recentCost + cost > RECENT_DETAIL_BUDGET) return false
+    this.ahead = { detail, source: 'http', cost }
+    return true
   }
   forget(sessionId: string): void {
+    if (this.ahead?.detail.summary.id === sessionId) this.ahead = null
     this.dropRecent(sessionId)
     if (this.sessionId === sessionId) this.reset()
   }
@@ -117,6 +157,8 @@ export class ProjectionGuard {
       if (listed.has(id) || (detail.sync?.revision ?? -1) > snapshot.revision) continue
       this.dropRecent(id)
     }
+    const ahead = this.ahead?.detail
+    if (ahead && !listed.has(ahead.summary.id) && (ahead.sync?.revision ?? -1) <= snapshot.revision) this.ahead = null
     if (current === null || !selected || listed.has(current) || (selected.detail.sync?.revision ?? -1) > snapshot.revision) return null
     this.sessionId = null
     this.reset()

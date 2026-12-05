@@ -237,6 +237,15 @@ const SessionItem = memo(function SessionItem({
       if (flight.current === mine) setSaving(null)
     })
   })
+  // A double click or F2 on the row edits the title, where its menu offers 重命名 now.
+  const startRename = () => {
+    if (leaving || !onRename) return false
+    const offered = menu(task, clearing).some(section =>
+      section.items.some(item => item.id === 'rename' && !('choices' in item) && !item.disabled && !item.disabledReason),
+    )
+    if (offered) setEditing(true)
+    return offered
+  }
   const title = saving ?? (task.title || COPY.untitled)
   const time = relativeTime(task.updatedAt, new Date(now))
   const status = rowStatus(task, { unread, stopping, frozen: frozen !== null })
@@ -324,6 +333,13 @@ const SessionItem = memo(function SessionItem({
               aria-current={selected ? 'page' : undefined}
               onClick={() => {
                 onSelect(task.id)
+              }}
+              onDoubleClick={() => {
+                startRename()
+              }}
+              onKeyDown={event => {
+                if (event.key !== 'F2' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                if (startRename()) event.preventDefault()
               }}>
               <span className="session-line">
                 {lead}

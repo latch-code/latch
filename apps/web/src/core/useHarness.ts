@@ -480,8 +480,36 @@ export function useHarness(startAtHome = false) {
       },
     }
   }, [synchronize, signOut])
+  const ahead = useRef<{ id: string; controller: AbortController } | null>(null)
+  /**
+   * Reads a session's detail before it is opened, so opening it draws at once (`ProjectionGuard.keepAhead`); `null`
+   * stops the read under way. One at a time, only for a listed session, never on a hidden page. The caller decides
+   * which sessions this device may read ahead; the Host checks the read as any other.
+   */
+  const prefetch = useCallback((id: string | null) => {
+    const running = ahead.current
+    if (running && running.id === id) return
+    running?.controller.abort()
+    ahead.current = null
+    if (id === null || !alive.current || document.visibilityState !== 'visible' || !guard.current.wantsAhead(id)) return
+    if (!latestSnapshot.current?.tasks.some(task => task.id === id)) return
+    const ticket = guard.current.aheadTicket()
+    const controller = new AbortController()
+    ahead.current = { id, controller }
+    void readTaskDetail(id, controller.signal)
+      .then(detail => {
+        if (detail && alive.current && !controller.signal.aborted) guard.current.keepAhead(ticket, detail)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (ahead.current?.controller === controller) ahead.current = null
+      })
+  }, [])
   const select = useCallback(
     (id: string | null) => {
+      // The selection reads its own detail; a read ahead still under way only competes with it.
+      ahead.current?.controller.abort()
+      ahead.current = null
       if (id !== guard.current.sessionId) {
         const listed = id !== null && latestSnapshot.current?.tasks.some(task => task.id === id) === true
         const cached = guard.current.select(id, listed)
@@ -748,6 +776,7 @@ export function useHarness(startAtHome = false) {
     currentSyncPass,
     selectedId,
     select,
+    prefetch,
     forgetSession,
     refresh,
     resync,

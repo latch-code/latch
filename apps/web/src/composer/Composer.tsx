@@ -20,6 +20,7 @@ import { SlashCommands, useSlashCommands, type CommandListSource, type SlashActi
 import { promptLengthError } from './promptLength.ts'
 import { latchActionOf } from './latchActions.ts'
 import { PromptEditor, type PromptInput } from './PromptEditor.tsx'
+import { promptStep, type PromptWalk } from './promptHistory.ts'
 import {
   CancelDictationButton,
   ComposerDictationStatus,
@@ -242,7 +243,8 @@ export function Composer({
   fileMentions,
   agentMentions,
   members,
-  lastPrompt,
+  prompts,
+  onPage,
   dictationScope,
 }: {
   queueable?: boolean
@@ -263,7 +265,10 @@ export function Composer({
     sending: boolean
     sendLabel: string
   }
-  lastPrompt?: string
+  /** What the person sent in this session, oldest first (`sentPrompts`): ↑ and ↓ on an empty input walk through it. */
+  prompts?: readonly string[]
+  /** PageUp and PageDown from the input page the conversation above it. */
+  onPage?: (direction: -1 | 1) => void
   /** Identity of the visible draft that may accept dictated text. */
   dictationScope?: string | undefined
   attachments?: AttachmentDraftController
@@ -504,6 +509,35 @@ export function Composer({
   useShortcutBindings()
   const desktop = clientKind() === 'desktop'
   const chords = queueDraft && followUpShortcuts(followUpDefault, desktop, { sendKey, coarse })
+  // While a modifier is held in the input, the send button names what Enter with it would do, when that is the other way.
+  const [heldAction, setHeldAction] = useState<FollowUpDefault | null>(null)
+  const previewChords = chooseDelivery && !coarse && chords ? chords : null
+  const steerChord = previewChords?.steer ?? null
+  const queueChord = previewChords?.queue ?? null
+  useEffect(() => {
+    setHeldAction(null)
+    if (steerChord === null && queueChord === null) return
+    const update = (event: KeyboardEvent) => {
+      const inside = box.current?.contains(document.activeElement) === true
+      const held = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
+      const stroke = { key: 'Enter', code: 'Enter', ...modifiers(event), typing: true }
+      const action =
+        inside && held && !event.isComposing
+          ? ([['steer', steerChord] as const, ['queue', queueChord] as const].find(([, chord]) => shortcutChordMatches(stroke, chord))?.[0]
+            ?? null)
+          : null
+      setHeldAction(action)
+    }
+    const clear = () => setHeldAction(null)
+    window.addEventListener('keydown', update, true)
+    window.addEventListener('keyup', update, true)
+    window.addEventListener('blur', clear)
+    return () => {
+      window.removeEventListener('keydown', update, true)
+      window.removeEventListener('keyup', update, true)
+      window.removeEventListener('blur', clear)
+    }
+  }, [steerChord, queueChord])
   const submit = () => {
     if (dictation.active()) return
     if (answer) answer.onSubmit()
@@ -530,6 +564,19 @@ export function Composer({
       submit()
   }, [draft, sendable, submit, textareaRef, slashSendRevision, run, answer])
   const escapeAt = useRef({ at: 0, run: run?.id })
+  const promptWalk = useRef<PromptWalk | null>(null)
+  const recalled = useRef<{ draft: string; caret: number } | null>(null)
+  // After the input took a recalled prompt (its own layout effect runs first): the caret goes where the walk needs it.
+  useLayoutEffect(() => {
+    const target = recalled.current
+    if (!target) return
+    recalled.current = null
+    const input = textareaRef.current
+    if (target.draft !== draft || !input) return
+    input.setSelectionRange(target.caret, target.caret)
+    // A recalled command or mention is text to send again, not a word being typed: no menu opens over the walk.
+    setCompletion({ draft, at: null })
+  }, [draft, textareaRef])
   const slash = useSlashCommands({
     draft,
     caret: completionCaret,
@@ -601,20 +648,31 @@ export function Composer({
       return
     }
     escapeAt.current.at = 0
-    if (
-      event.key === 'ArrowUp'
-      && !draft
-      && lastPrompt
-      && !locked
-      && readOnly === undefined
-      && !event.altKey
-      && !event.ctrlKey
-      && !event.metaKey
-      && !event.shiftKey
-    ) {
-      event.preventDefault()
-      onDraft(lastPrompt)
-      return
+    const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+    // Only from the first line upwards or the last line downwards, so the keys still move the caret inside a longer text.
+    const edge = (direction: -1 | 1) => {
+      if (!input || input.selectionStart !== input.selectionEnd) return !input && !draft
+      return direction < 0 ? !draft.slice(0, input.selectionStart).includes('\n') : !draft.slice(input.selectionEnd).includes('\n')
+    }
+    if ((event.key === 'PageUp' || event.key === 'PageDown') && plain && onPage && !slash.open && !mentions.open) {
+      const direction = event.key === 'PageUp' ? -1 : 1
+      if (edge(direction)) {
+        event.preventDefault()
+        onPage(direction)
+        return
+      }
+    }
+    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && plain && prompts && !locked && readOnly === undefined) {
+      const direction = event.key === 'ArrowUp' ? -1 : 1
+      const step = !slash.open && !mentions.open && edge(direction) ? promptStep(prompts, promptWalk.current, draft, direction) : undefined
+      if (step) {
+        event.preventDefault()
+        promptWalk.current = step.walk
+        // Upwards into a text of several lines the caret starts on its first line, so the next ↑ goes on back.
+        recalled.current = { draft: step.draft, caret: direction < 0 && step.draft.includes('\n') ? 0 : step.draft.length }
+        onDraft(step.draft)
+        return
+      }
     }
     if (variant === 'session' && chords && sendable && !slash.open && !mentions.open && !(event.metaKey && event.ctrlKey)) {
       const stroke = {
@@ -767,6 +825,7 @@ export function Composer({
       ) : chords ? (
         <FollowUpButton
           defaultQueue={defaultQueue}
+          held={heldAction === null ? undefined : heldAction === 'queue'}
           sendable={sendable}
           coarse={coarse}
           tip={sendTip}
@@ -1045,6 +1104,7 @@ export function Composer({
 
 function FollowUpButton({
   defaultQueue,
+  held,
   sendable,
   coarse,
   tip,
@@ -1055,6 +1115,8 @@ function FollowUpButton({
   choices,
 }: {
   defaultQueue: boolean
+  /** A modifier is held: what Enter with it does, queue (`true`) or send now; the button's name stays the default. */
+  held?: boolean | undefined
   sendable: boolean
   coarse: boolean
   tip: string | undefined
@@ -1064,7 +1126,8 @@ function FollowUpButton({
   deferPointerPreview: RefObject<boolean>
   choices: { queue(): void; steer(): void } | undefined
 }) {
-  const Glyph = defaultQueue ? ListPlus : SendGlyph
+  const shownQueue = held ?? defaultQueue
+  const Glyph = shownQueue ? ListPlus : SendGlyph
   const button = (menu?: MenuTriggerProps) => (
     <button
       {...menu}
@@ -1086,7 +1149,11 @@ function FollowUpButton({
         } else if (menu['aria-expanded']) menu.onClick()
       }}>
       <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-      {defaultQueue ? COPY.queue : COPY.sendNow}
+      <span className="queue-button-label">
+        <span>{shownQueue ? COPY.queue : COPY.sendNow}</span>
+        {/* The default's words keep their room, so a held key does not move the row. */}
+        {shownQueue !== defaultQueue && <span aria-hidden="true">{defaultQueue ? COPY.queue : COPY.sendNow}</span>}
+      </span>
     </button>
   )
   if (!choices || !sendable)
@@ -1261,3 +1328,10 @@ function RunBar({ run }: { run?: RunState }) {
     </Collapse>
   )
 }
+
+const modifiers = (event: KeyboardEvent) => ({
+  metaKey: event.metaKey,
+  ctrlKey: event.ctrlKey,
+  altKey: event.altKey,
+  shiftKey: event.shiftKey,
+})

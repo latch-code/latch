@@ -153,6 +153,71 @@ describe('authoritative stream projection', () => {
     expect(guard.select('second', true)).toBe(second)
   })
 
+  it('keeps one session read ahead, draws it on opening, and never lets it displace an opened one', () => {
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select('open')
+    expect(guard.accept(guard.capture(), detail('open', 1))).toBe(true)
+    expect(guard.wantsAhead('open')).toBe(false)
+    expect(guard.wantsAhead('next')).toBe(true)
+    const next = detail('next', 2)
+    expect(guard.keepAhead(guard.aheadTicket(), next)).toBe(true)
+    expect(guard.wantsAhead('next')).toBe(false)
+    // A second read ahead takes the one slot.
+    const other = detail('other', 3)
+    expect(guard.keepAhead(guard.aheadTicket(), other)).toBe(true)
+    expect(guard.wantsAhead('next')).toBe(true)
+    expect(guard.select('other', true)).toBe(other)
+    // Opened, it is a recent one like any other; the slot is free again.
+    expect(guard.wantsAhead('other')).toBe(false)
+    expect(guard.select('open', true)?.summary.id).toBe('open')
+    expect(guard.select('other', true)).toBe(other)
+    // Unopened it is never drawn for a session the listing does not hold (`warm` false), and it is gone after that.
+    expect(guard.keepAhead(guard.aheadTicket(), next)).toBe(true)
+    expect(guard.select('next', false)).toBeNull()
+    expect(guard.wantsAhead('next')).toBe(false)
+    guard.select('open', true)
+    expect(guard.select('next', true)).toBeNull()
+  })
+
+  it('refuses a read ahead begun before a change of authority or Host, one that opened meanwhile, and one that does not fit', () => {
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select('open')
+    const before = guard.aheadTicket()
+    guard.invalidate()
+    expect(guard.keepAhead(before, detail('next', 2))).toBe(false)
+    expect(guard.keepAhead(guard.aheadTicket(), detail('next', 2, 'other-host'))).toBe(false)
+    const unsynced = detail('next', 2)
+    delete unsynced.sync
+    expect(guard.keepAhead(guard.aheadTicket(), unsynced)).toBe(false)
+    const ticket = guard.aheadTicket()
+    guard.select('next')
+    expect(guard.keepAhead(ticket, detail('next', 2))).toBe(false)
+    // The opened sessions' budget comes first: a read ahead too large beside them is not kept, and a later one pushes it out.
+    const large = (id: string) => {
+      const value = detail(id, 4)
+      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(1_200_000) }]
+      return value
+    }
+    for (const id of ['a', 'b', 'c']) {
+      guard.select(id)
+      expect(guard.accept(guard.capture(), large(id))).toBe(true)
+    }
+    guard.select('d')
+    expect(guard.keepAhead(guard.aheadTicket(), large('e'))).toBe(false)
+    expect(guard.keepAhead(guard.aheadTicket(), detail('f', 5))).toBe(true)
+    // A whole listing without it, a deletion, or a change of authority drops it.
+    expect(guard.retain({ tasks: [], tasksComplete: true, revision: 6 })).toBeNull()
+    expect(guard.wantsAhead('f')).toBe(true)
+    expect(guard.keepAhead(guard.aheadTicket(), detail('f', 5))).toBe(true)
+    guard.forget('f')
+    expect(guard.wantsAhead('f')).toBe(true)
+    expect(guard.keepAhead(guard.aheadTicket(), detail('f', 5))).toBe(true)
+    guard.invalidate()
+    expect(guard.wantsAhead('f')).toBe(true)
+  })
+
   it('rejects older revisions, old Host instances and old selection generations, including A → B → A', () => {
     const guard = new ProjectionGuard()
     guard.bind('host')

@@ -1241,6 +1241,16 @@
   line-height: var(--lh-ui);
   white-space: nowrap;
 }
+.queue-button-label {
+  display: inline-grid;
+  text-align: start;
+}
+.queue-button-label > span {
+  grid-area: 1 / 1;
+}
+.queue-button-label > span + span {
+  visibility: hidden;
+}
 /* On touch the send and stop buttons draw a 36px circle inside a 44px hit box (the pseudo-element is part of the
  * button), so the toolbar keeps its height and neighbouring boxes do not overlap. */
 @media (pointer: coarse) {

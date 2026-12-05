@@ -482,3 +482,41 @@ it('pins a disclosure header situated above the first message anchor across expa
     expect(f.geometry.top).toBe(500)
   }
 })
+
+it('pages from the input: upwards holds the row it reached while output grows, a page to the bottom follows again', () => {
+  const f = fixture()
+  f.controller.sync('a', true, f.viewport)
+  f.controller.scroll(f.viewport)
+  expect(f.geometry.top).toBe(800)
+  f.controller.page(-1, f.viewport)
+  expect(f.geometry.top).toBe(625)
+  expect(f.controller.isFollowing).toBe(false)
+  expect(f.changed).toHaveBeenLastCalledWith(false)
+  // Its own write is not a reader's scroll, and new output below leaves the page where it was.
+  f.controller.scroll(f.viewport)
+  f.geometry.extent = 1400
+  f.controller.layout(f.viewport)
+  expect(f.geometry.top).toBe(625)
+  f.controller.page(-1, f.viewport)
+  expect(f.geometry.top).toBe(450)
+  f.controller.page(1, f.viewport)
+  expect(f.geometry.top).toBe(625)
+  expect(f.controller.isFollowing).toBe(false)
+  for (let i = 0; i < 4; i++) f.controller.page(1, f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+  expect(f.geometry.top).toBe(1200)
+  f.geometry.extent = 1500
+  f.controller.layout(f.viewport)
+  expect(f.geometry.top).toBe(1300)
+})
+
+it('pages nowhere before the detail is ready, and upwards only where there is something to read', () => {
+  const f = fixture()
+  f.controller.sync('a', false, f.viewport)
+  f.controller.page(-1, f.viewport)
+  expect(f.write).not.toHaveBeenCalled()
+  f.geometry.extent = 150
+  f.controller.sync('a', true, f.viewport)
+  f.controller.page(-1, f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+})

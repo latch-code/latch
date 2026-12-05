@@ -8,6 +8,7 @@ import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
 import { SIDEBAR_MIN } from './panelLayout.ts'
 import { keepAwakeLine } from '../core/shellLifecycle.ts'
 import { openLayer, useBackLayer } from '../hooks/backStack.ts'
+import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import { FoundHarnessesCard } from '../newSession/NewSession.tsx'
 import { HistoryImportEntry } from '../history/HistoryImport.tsx'
 import { harnessName as harnessLabel, usesDemoModel, listsFoundHarnesses } from '../composerChoice.ts'
@@ -183,6 +184,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const stagingWrites = useStagingWrites(summary, snapshot)
   // The fork behind an open /btw panel is the panel's: it joins the list once opened as a session.
   const sideForks = useSideQuestionForks()
+  useRowPrefetch(navigation, shell.prefetchSession, !phone)
   const listed = useMemo(() => withoutSideForks(snapshot, sideForks, selectedId), [snapshot, sideForks, selectedId])
   const board = shell.board
   // 对话's start screen: the new session's input over the session kept under it. Under 看板 it is not drawn at all, so

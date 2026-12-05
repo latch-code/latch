@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { chromium, type Browser, type BrowserContext, type Page, type Request } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -664,6 +664,45 @@ describe('session panel', () => {
     await field.fill('已读会话')
     await page.keyboard.press('Enter')
     await expect.poll(() => title.textContent()).toBe('已读会话')
+  })
+
+  it('renames a row from F2, and reads a row ahead only once the pointer rests on it', async () => {
+    const item = page.locator('.session-entry[data-flip-id="read"] .session-item')
+    const field = item.locator('input.session-title-field')
+    const main = item.locator('button.session-item-main')
+    // A double click does the same on a session the Host holds (streaming-ui.e2e).
+    const sent = renames.length
+    await main.focus()
+    await page.keyboard.press('F2')
+    await expect.poll(() => field.evaluate(element => element === document.activeElement)).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => main.evaluate(element => element === document.activeElement)).toBe(true)
+    expect(await item.locator('.session-title').textContent()).toBe('已读会话')
+    expect(renames).toHaveLength(sent)
+
+    const reads: string[] = []
+    const count = (request: Request) => {
+      const path = new URL(request.url()).pathname
+      // Only the row under test: the focused row above may be read ahead too.
+      if (request.method() === 'GET' && path === '/link/api/tasks/stopped') reads.push('stopped')
+    }
+    page.on('request', count)
+    try {
+      const target = page.locator('.session-entry[data-flip-id="stopped"] button.session-item-main')
+      expect(await target.getAttribute('aria-current')).toBeNull()
+      const box = (await target.boundingBox())!
+      // Passing over the row reads nothing.
+      await page.mouse.move(720, 450)
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.mouse.move(720, 450)
+      await page.waitForTimeout(400)
+      expect(reads).toEqual([])
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await expect.poll(() => reads).toEqual(['stopped'])
+      await page.mouse.move(720, 450)
+    } finally {
+      page.off('request', count)
+    }
   })
 
   it('keeps the drawer open when Esc puts a title back on a tablet', async () => {

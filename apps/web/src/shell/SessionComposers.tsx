@@ -1,5 +1,5 @@
 import { SHELL_COPY } from './copy.ts'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
 import {
@@ -39,6 +39,7 @@ import {
   worktreeProject,
 } from '../composerChoice.ts'
 import { harnessCommandSource } from '../composer/SlashCommands.tsx'
+import { sentPrompts } from '../composer/promptHistory.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, CODE_ROOT_COPY, computerName } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
@@ -1000,6 +1001,8 @@ export function SessionComposer({
       ? COMPOSER_COPY.commands
       : words
   const [referencing, setReferencing] = useState<string>()
+  const sentMessages = current?.messages
+  const prompts = useMemo(() => (sentMessages ? sentPrompts(sentMessages) : undefined), [sentMessages])
   const referenceTarget =
     current?.canReferenceConversation && current.summary.id === selectedId && !answer && gate.kind === 'open' && canSend
       ? current.summary
@@ -1068,7 +1071,8 @@ export function SessionComposer({
         }
         showSlashButton={speaker === undefined}
         textareaRef={composerRef}
-        lastPrompt={current?.messages.findLast(message => message.role === 'user')?.text}
+        prompts={prompts}
+        onPage={home ? undefined : base.reading.page}
         attachments={
           !(home && base.creator) && catalog?.features?.attachments === true && gate.kind === 'open' && !answer
             ? attachmentDraft
