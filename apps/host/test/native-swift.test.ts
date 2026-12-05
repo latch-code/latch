@@ -9270,6 +9270,7 @@ S4 -->|是\n继续| End["保留\\n"]`
     const snapshot = {
       catalog: { features: { customAgents: true } },
       customAgents: [{ id: owner, name: '代码审阅' }],
+      generalAgent: { id: 'general', name: '通用' },
       device: { status: 'active', dataScope: 'all', scopes: ['view'] },
       tasks: [
         { id: 'source', agent: { customAgentId: owner } },
@@ -9454,7 +9455,7 @@ S4 -->|是\n继续| End["保留\\n"]`
           enabled: false,
           state: 'paused',
         },
-        { id: 'auto_c', name: '早报', schedule: { kind: 'daily', time: '08:00' }, enabled: false, state: 'off' },
+        { id: 'auto_c', name: '早报', customAgentId: 'general', schedule: { kind: 'daily', time: '08:00' }, enabled: false, state: 'off' },
       ],
       apps: [
         { pluginId: 'release-check', appId: 'main', title: '发布检查', pluginName: '发布检查', status: 'ready' },
@@ -9555,6 +9556,7 @@ S4 -->|是\n继续| End["保留\\n"]`
         { ...snapshot, tasks: [{ id: 'aw', status: 'waiting-approval', updatedAt: at(2), agent: { customAgentId: review } }] },
       ],
       unsplit: { ...snapshot, catalog: { ...catalog, features: {} } },
+      withoutGeneral: { ...snapshot, generalAgent: undefined },
     })
     expect(result.tabs).toEqual([
       ['Code', '设置'],
@@ -9595,21 +9597,15 @@ S4 -->|是\n继续| End["保留\\n"]`
       ['ready', 'closed'],
       ['ready', 'closed'],
     ])
+    // A kept 通用 starts from its own record, like any Agent: its Harness, never the Code defaults or a built-in one.
     expect(result.generalDefaults).toEqual([
       {
         harness: 'standard',
         block: '',
-        fields: {
-          prompt: '你好',
-          customAgentId: 'general',
-          harnessId: 'standard',
-          mode: 'agent',
-          workspaceId: 'default',
-          model: { providerId: 'svc', model: 'm1' },
-        },
+        fields: { prompt: '你好', customAgentId: 'general', harnessId: 'standard', mode: 'agent', workspaceId: 'default' },
       },
-      { harness: 'standard', block: 'Latch 内置暂不可用', fields: null },
-      { harness: 'standard', block: 'Latch 内置暂不可用', fields: null },
+      { harness: '', block: '先选 Harness', fields: null },
+      { harness: '', block: '先选 Harness', fields: null },
     ])
     expect(result.destinations).toEqual([
       { route: ['local'], canStart: true },
@@ -9707,19 +9703,19 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
     expect(result.topicWords).toEqual(['', '', '', '', '', '运行中', ''])
     expect(result.placeholder).toBe('给 代码审阅 发消息…')
-    expect(result.generalChoice).toEqual(['standard', '', 'm1'])
-    expect(result.generalFields).toEqual([
-      {
-        prompt: '你好',
-        customAgentId: 'general',
-        harnessId: 'standard',
-        mode: 'agent',
-        workspaceId: 'default',
-        model: { providerId: 'svc', model: 'm1' },
-      },
-      null,
-    ])
-    expect(result.generalBlockers).toEqual(['', 'Latch 内置暂不可用', 'Mac 不在线，恢复后再发'])
+    expect(result.generalChoice).toEqual(['standard', 'default', ''])
+    // A stale pick moves 通用 to no other Harness or project.
+    const generalStart = {
+      prompt: '你好',
+      customAgentId: 'general',
+      harnessId: 'standard',
+      mode: 'agent',
+      workspaceId: 'default',
+      model: { providerId: 'svc', model: 'm1' },
+    }
+    expect(result.generalFields).toEqual([generalStart, generalStart])
+    expect(result.generalBlockers).toEqual(['', '先选 Harness', 'Mac 不在线，恢复后再发'])
+    expect(result.withoutGeneral).toEqual({ record: true, entries: [review, daily, docs], fields: true, owner: '已删除的 Agent' })
     expect(result.kits).toEqual(['2 个技能 · 全部插件', '全部已启用的技能 · 全部插件', '全部已启用的技能 · 全部插件'])
     expect(result.owners).toEqual(['代码审阅', '代码审阅', '代码审阅', '', '已删除的 Agent', '通用', '代码审阅'])
     // Outside a window nothing of an Agent shows, and closing one takes the lists and proposal counts out of memory.

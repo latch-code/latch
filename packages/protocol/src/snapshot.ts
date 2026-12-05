@@ -86,7 +86,10 @@ export interface AppSnapshot {
   catalog?: HostCatalog
   /** 我的 Agent, for devices that may read them; absent otherwise and on older Hosts. */
   customAgents?: CustomAgentSummary[]
-  /** 通用's execution settings and availability, under the same scope as customAgents; absent on older Hosts. */
+  /**
+   * A 通用 kept from an earlier version, listed as one of 我的 Agent, under the same scope as customAgents; absent where
+   * there is none. Nothing is built in.
+   */
   generalAgent?: GeneralAgentSummary
   /** Stable interactive chats by Agent owner, under the same scope as customAgents. */
   agentChats?: Record<string, PersonalAgentChat>

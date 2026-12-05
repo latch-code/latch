@@ -1,6 +1,6 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 
-import { GENERAL_AGENT_ID, type TaskSummary } from '@latch-code/protocol'
+import type { TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   Count,
@@ -9,6 +9,7 @@ import {
   Icon,
   MessageGlyph,
   OverviewGlyph,
+  PlusGlyph,
   RunningGlyph,
   ScheduleGlyph,
   Skeleton,
@@ -16,7 +17,6 @@ import {
   WaitingGlyph,
 } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { startBlock } from '../composerChoice.ts'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
@@ -25,18 +25,18 @@ import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
-import { generalChoice, readsAgents, RUN_WORDS } from './model.ts'
-import { isPersonalChat, personalChat } from './chat.ts'
+import { readsAgents, RUN_WORDS } from './model.ts'
+import { isPersonalChat, personalChat, topicOwner } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
 import { LockedAgents } from './parts.tsx'
-import { addressable, agentsOverview, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
+import { addressable, agentsOverview, defaultAddressee, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
 import { scheduleOverview, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
 
 /** A topic's row is signed by its helper: the face and the name, never a project, Harness or model. */
 const personOf = (rows: readonly RosterRow[], task: TaskSummary) => {
   const row = rowFor(rows, task)
-  return { name: row?.name ?? 'Agent', avatar: row?.avatar ?? ('general' as const) }
+  return { name: row?.name ?? 'Agent', avatar: row?.avatar ?? ('unknown' as const) }
 }
 
 /** 「还有 N 件」 under a group that holds more than it shows. */
@@ -68,7 +68,7 @@ function WorkRow({
 }) {
   const content = (
     <>
-      <AgentAvatar avatar={agent?.avatar ?? 'general'} size={22} />
+      <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={22} />
       <span className="agents-home-schedule-text">
         <span className="work-overview-row-title">
           <VisibleText text={title} />
@@ -112,39 +112,57 @@ export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapsho
   return { attention, delegated, running, results, upcoming, recent }
 }
 
+/** A Host with no Agents: the one way on is to create one. */
+export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connection' | 'openMyAgent'> }) {
+  const canCreate = shell.access.scopes.has('run')
+  const title = useId()
+  return (
+    <section className="agents-first-task" aria-labelledby={title} data-empty="agents">
+      <AgentAvatar avatar="unknown" size={40} />
+      <h2 id={title}>{COPY.noAgents}</h2>
+      {canCreate ? (
+        <Button
+          variant="primary"
+          icon={PlusGlyph}
+          disabled={shell.connection === 'offline'}
+          onClick={() => {
+            shell.openMyAgent({ id: 'new' })
+          }}>
+          {COPY.newAgent}
+        </Button>
+      ) : (
+        <div className="agents-first-state">{COPY.viewOnly}</div>
+      )}
+    </section>
+  )
+}
+
 /**
- * The space before anything has happened: 通用 and what it can be handed here. A starter fills 通用's draft and opens the
- * chat; nothing is sent until the person sends it.
+ * The space before anything has happened: the Agent the input would address and what it can be handed here. A starter
+ * fills its draft and opens the chat; nothing is sent until the person sends it.
  */
-function FirstTask({ shell }: { shell: ShellState }) {
-  const { snapshot, access, connection, catalog } = shell
-  const chat = personalChat(snapshot, GENERAL_AGENT_ID)
-  const block = startBlock(snapshot, generalChoice(catalog ?? undefined, snapshot.generalAgent))
+function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
+  const { snapshot, access, connection } = shell
+  const owner = row.id
+  const chat = personalChat(snapshot, owner)
   const canRun = access.scopes.has('run')
   const online = connection === 'connected'
-  const model = block?.kind === 'model-required'
-  const setup = model ? shell.manageProviders : shell.owner ? () => shell.openSettings('engines') : undefined
-  const pending = shell.delegation.pending?.customAgentId === GENERAL_AGENT_ID
-  const canAddress = chat?.state === 'ready' || pending || (online && canRun && chat?.state === 'empty' && !block)
-  const blocked = !pending && chat?.state === 'empty' && block
-  const starters = canAddress && canRun && online && chat?.state !== 'starting' && !pending ? agentOpening(shell, GENERAL_AGENT_ID) : []
+  const pending = shell.delegation.pending?.customAgentId === owner
+  const canAddress = chat?.state === 'ready' || pending || (online && canRun && chat?.state === 'empty' && !row.unavailable)
+  const blocked = !pending && chat?.state === 'empty' && row.unavailable
+  const starters = canAddress && canRun && online && chat?.state !== 'starting' && !pending ? agentOpening(shell, owner) : []
+  const repair = shell.owner && online ? () => shell.openSettings('engines') : undefined
   let state: ReactNode = null
   if (!canRun) state = COPY.viewOnly
-  else if (blocked)
-    state =
-      setup && online ? (
-        <Hint label={model ? COPY.noModel : COPY.noHarness}>{blocked.message}</Hint>
-      ) : model ? (
-        COPY.needsModel
-      ) : (
-        COPY.needsHarness
-      )
-  else if (catalog && !catalog.features?.singleAgentChat) state = COPY.updateChat
+  else if (blocked) state = <Hint label={COPY.cannotStart}>{blocked}</Hint>
+  else if (shell.catalog && !shell.catalog.features?.singleAgentChat) state = COPY.updateChat
   else if (!chat || chat.state === 'starting') state = COPY.confirming
   return (
     <section className="agents-first-task" aria-labelledby="agents-first-title">
-      <AgentAvatar avatar="general" size={40} />
-      <h2 id="agents-first-title">{canAddress && canRun ? COPY.firstTask : COPY.general}</h2>
+      <AgentAvatar avatar={row.avatar} size={40} />
+      <h2 id="agents-first-title">
+        <VisibleText text={row.name} />
+      </h2>
       {state && <div className="agents-first-state">{state}</div>}
       {starters.length > 0 && (
         <div className="agents-first-starters" role="group" aria-label={COPY.starters}>
@@ -156,7 +174,7 @@ function FirstTask({ shell }: { shell: ShellState }) {
               data-starter={action.id}
               disabled={shell.delegation.sending}
               onClick={() => {
-                shell.fillAgentDraft(GENERAL_AGENT_ID, action.text)
+                shell.fillAgentDraft(owner, action.text)
               }}>
               {action.label}
             </Button>
@@ -169,12 +187,12 @@ function FirstTask({ shell }: { shell: ShellState }) {
           icon={MessageGlyph}
           onClick={() => {
             if (chat?.state === 'empty' && !pending) askDelegateFocus()
-            shell.openMyAgent({ id: GENERAL_AGENT_ID })
+            shell.openMyAgent({ id: owner })
           }}>
-          {COPY.talkToGeneral}
+          {COPY.startChat}
         </Button>
       )}
-      {blocked && canRun && setup && online && <Button onClick={setup}>{model ? COPY.configureModel : COPY.configureHarness}</Button>}
+      {blocked && canRun && repair && <Button onClick={repair}>{COPY.configureHarness}</Button>}
     </section>
   )
 }
@@ -198,8 +216,10 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
         <LockedAgents />
       </div>
     )
+  const firstId = defaultAddressee(rows)
+  const first = rows.find(row => row.id === firstId)
   const activeDecision = attention.some(task => task.id === opened) ? opened : attention.find(task => !delegated.has(task.id))?.id
-  const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === (automation.customAgentId ?? GENERAL_AGENT_ID))
+  const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === automation.customAgentId)
   return (
     <div className={compact ? 'agents-home agents-home-compact' : 'workbench-home agents-home'}>
       <div className="agents-home-content">
@@ -301,8 +321,8 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     at={recent.updatedAt}
                     now={now}
                     action={() => {
-                      const owner = recent.agent?.customAgentId ?? GENERAL_AGENT_ID
-                      if (shell.delegation.pending?.customAgentId === owner) shell.openMyAgent({ id: owner })
+                      const owner = topicOwner(recent)
+                      if (owner && shell.delegation.pending?.customAgentId === owner) shell.openMyAgent({ id: owner })
                       else shell.choose(recent.id)
                     }}
                     link={COPY.continueChat}
@@ -321,7 +341,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     ))}
                   </ul>
                 )
-              : !results.length && !upcoming.length && <FirstTask shell={shell} />)}
+              : !results.length && !upcoming.length && (first ? <FirstTask shell={shell} row={first} /> : <NoAgents shell={shell} />))}
         {upcoming.length > 0 && (
           <section aria-label={COPY.nextRun}>
             <header className="work-overview-group-heading">

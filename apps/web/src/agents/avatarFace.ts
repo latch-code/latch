@@ -60,8 +60,8 @@ export type AvatarState = 'idle' | 'running' | 'waiting' | 'failed' | 'resting'
 export type AvatarTier = 'full' | 'blink' | 'still'
 export const avatarTier = (size: number): AvatarTier => (size >= 32 ? 'full' : size >= 20 ? 'blink' : 'still')
 
-/** 通用: the same face in a neutral grey. */
-export const GENERAL_AVATAR = { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'neutral' } as const
+/** An Agent this device cannot name (deleted, or not yet known): the same face in a neutral grey. */
+export const UNKNOWN_AVATAR = { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'neutral' } as const
 
 export const BRACKET_NAMES = defineCopy<Record<AgentBracket, string>>(
   { round: '圆括号', curly: '花括号', square: '方括号', angle: '尖括号' },

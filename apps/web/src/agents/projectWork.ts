@@ -1,5 +1,4 @@
 import {
-  GENERAL_AGENT_ID,
   PROJECT_SESSIONS_LIMIT,
   escapeSecurityText,
   looksSecret,
@@ -263,10 +262,9 @@ export function projectQueryAvailable(
   agent?: CustomAgentSummary,
 ): boolean {
   if (snapshot.device.dataScope !== 'all' || snapshot.catalog?.features?.projectSessionLookup !== true) return false
-  const general = owner === GENERAL_AGENT_ID
   const chat = personalChat(snapshot, owner)
-  if (!chat || chat.state === 'starting' || (!general && (!agent || agent.workComputer))) return false
-  const harnessId = general ? (snapshot.generalAgent?.harnessId ?? 'standard') : agent?.harnessId
+  if (!chat || chat.state === 'starting' || !agent || agent.workComputer) return false
+  const harnessId = agent.harnessId
   if (chat.state === 'ready') {
     return (
       current?.id === chat.sessionId
@@ -277,7 +275,7 @@ export function projectQueryAvailable(
       && !current.imported
     )
   }
-  return harnessId === 'standard' && agent?.mode !== 'chat'
+  return harnessId === 'standard' && agent.mode !== 'chat'
 }
 
 export function projectQuestion(

@@ -525,7 +525,7 @@ Standard 的单次组队将发起设备和请求体摘要与开始会话或接�
 一次写入是否「结果未知」按 Host 的错误码判断，不只看状态（`@latch-code/protocol` 的 `refusedBeforeAccepting`）：
 
 - **结果未知：** 网络错误、超时、408、追加回执未确认（409 `steer-unknown`）与下列明确拒绝以外的 5xx。
-- **确定的拒绝：** 4xx（408 与 `steer-unknown` 除外），以及错误码在 `NOT_ACCEPTED_5XX` 里的 5xx：`audit-unavailable`、`presence-unavailable`、`agent-busy`、`agent-start-failed`、`agent-refused`、`agent-paused`、`agent-handshake-timeout`、`model-gateway-unavailable`。4xx 的例子：409 `harness-unavailable`、`harness-version-unsupported`。
+- **确定的拒绝：** 4xx（408 与 `steer-unknown` 除外），以及错误码在 `NOT_ACCEPTED_5XX` 里的 5xx：`audit-unavailable`、`presence-unavailable`、`agent-busy`、`agent-start-failed`、`agent-refused`、`agent-paused`、`agent-handshake-timeout`、`model-gateway-unavailable`、`agent-migration-pending`。4xx 的例子：409 `harness-unavailable`、`harness-version-unsupported`。
 
 规则：
 

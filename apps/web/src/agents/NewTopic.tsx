@@ -8,7 +8,7 @@ import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { FolderControl } from '../composer/FolderControl.tsx'
 import { Menu, type MenuSection } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { startBlock, worktreeProject, type ComposerChoice } from '../composerChoice.ts'
+import { worktreeProject, type ComposerChoice } from '../composerChoice.ts'
 import { useMounted } from '../hooks/useMounted.ts'
 import { useAttachments } from '../hooks/useAttachments.ts'
 import { projectFolders, projectName } from '../projects.tsx'
@@ -18,8 +18,8 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AutoTeamEntry, type AutoTeamSelection } from '../teams/AutoTeamEntry.tsx'
 import { canHostAutoTeam, supportsAutoTeam, supportsAutoTeamEdits, teamSpecialists } from '../teams/model.ts'
-import { generalSubmission, newTopicShowing, personalChat } from './chat.ts'
-import { agentHarnesses, agentSessions, delegationChoice, delegationSubmission, generalChoice } from './model.ts'
+import { newTopicShowing, personalChat } from './chat.ts'
+import { agentHarnesses, agentSessions, delegationChoice, delegationSubmission } from './model.ts'
 import { CarryResults } from './CarryResults.tsx'
 import { carriedText } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -36,9 +36,7 @@ const COPY = defineCopy(
     cannotRun: '这台设备不能开始会话',
     confirming: '正在确认聊天',
     continue: '打开聊天继续',
-    modelNeeded: '先在这台 Mac 的 设置 › 模型服务 接上一个',
     cannotStart: '现在不能开始',
-    harnessNeeded: '先在这台 Mac 的 设置 › Harness 里准备一个',
     openWithDraft: '带上草稿打开聊天',
     open: '打开聊天',
     attachmentsBeforeOpen: '打开聊天前请先在此移除附件，再到聊天中添加。',
@@ -62,9 +60,7 @@ const COPY = defineCopy(
     cannotRun: 'This device can’t start sessions',
     confirming: 'Confirming chat',
     continue: 'Open the chat to continue',
-    modelNeeded: 'Add a model service under Settings › Models on this Mac',
     cannotStart: 'Can’t start right now',
-    harnessNeeded: 'Set up a Harness under Settings › Harness on this Mac',
     openWithDraft: 'Open chat with draft',
     open: 'Open chat',
     attachmentsBeforeOpen: 'Remove attachments here before opening the chat, then add them there.',
@@ -79,9 +75,13 @@ const COPY = defineCopy(
 )
 
 /**
- * A helper's ＋: 带入上次成果 from its earlier topics, and 在项目里做 for this one topic (a helper of yours only; 通用 has
- * no project). The Harness, the model, thinking and permission are not here: they are the helper's, in its 设置.
+ * A helper's ＋: 带入上次成果 from its earlier topics, and 在项目里做 for this one topic (not for a kept 通用, whose chat
+ * the Host keeps out of projects). The Harness, the model, thinking and permission are not here: they are the helper's,
+ * in its 设置.
  */
+/** No picks: the Agent is not known here, so nothing can start. */
+const NO_CHOICE: ComposerChoice = { mode: 'agent', workspaceId: 'default' }
+
 function topicSections({
   catalog,
   harness,
@@ -181,18 +181,17 @@ export function NewTopic({
   /** What stands over the input: the 总览's chip of who is addressed. */
   lead?: ReactNode
   owner: string
-  /** Absent for 通用. */
+  /** Absent while the Host withholds it, or once it is gone. */
   agent: CustomAgentSummary | undefined
   name: string
   offline: boolean
 }) {
   const { snapshot, delegation, access, preferences, coarse, catalog } = shell
+  // A kept 通用's chat stays out of projects: the Host refuses a project or a worktree for it.
   const general = owner === GENERAL_AGENT_ID
   const ownDraft = useState('')
   const [draft, setDraft] = draftState ?? ownDraft
-  const [choice, setChoice] = useState<ComposerChoice>(() =>
-    agent ? delegationChoice(agent) : generalChoice(catalog ?? undefined, snapshot.generalAgent),
-  )
+  const [choice, setChoice] = useState<ComposerChoice>(() => (agent ? delegationChoice(agent) : NO_CHOICE))
   // The start point picked in 新工作树 (HEAD or another one), sent as picked.
   const [worktree, setWorktree] = useState<WorktreeStart | undefined>(undefined)
   const [carrying, setCarrying] = useState(false)
@@ -205,18 +204,10 @@ export function NewTopic({
   })
   // A new definition from the Host starts the picks again from its defaults.
   useEffect(() => {
-    if (agent) setChoice(delegationChoice(agent))
-    else setChoice(generalChoice(catalog ?? undefined, snapshot.generalAgent))
-  }, [
-    agent?.id,
-    agent?.revision,
-    general,
-    snapshot.generalAgent?.harnessId,
-    snapshot.generalAgent?.model?.providerId,
-    snapshot.generalAgent?.model?.model,
-  ])
-  // The helper's own Harness (Standard for new 通用 topics), never one picked here.
-  const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === (agent ? agent.harnessId : choice.harnessId))
+    setChoice(agent ? delegationChoice(agent) : NO_CHOICE)
+  }, [agent?.id, agent?.revision])
+  // The helper's own Harness, never one picked here.
+  const harness = agent && agentHarnesses(catalog ?? undefined).find(item => item.id === agent.harnessId)
   const pending = delegation.pending
   const mine = pending?.customAgentId === owner
   const chat = personalChat(snapshot, owner)
@@ -250,8 +241,7 @@ export function NewTopic({
   const project = general ? undefined : worktreeProject(catalog, choice, false)
   const place = general ? undefined : catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
   const sessions = agentSessions(snapshot.tasks, owner)
-  const generalBlock = general ? startBlock(snapshot, generalChoice(catalog, snapshot.generalAgent)) : null
-  const available = agent ? agent.available : generalBlock === null
+  const available = agent?.available === true
   const canStart = chat?.state === 'empty' && !offline && available && harness !== undefined && access.scopes.has('run')
   const blockReason = offline
     ? CONNECTION_COPY.offline
@@ -264,13 +254,9 @@ export function NewTopic({
           : chat.state === 'ready'
             ? COPY.continue
             : !available
-              ? (agent?.unavailableReason
-                ?? (generalBlock?.kind === 'model-required' ? COPY.modelNeeded : generalBlock?.message)
-                ?? COPY.cannotStart)
+              ? (agent?.unavailableReason ?? COPY.cannotStart)
               : !harness
-                ? general
-                  ? COPY.harnessNeeded
-                  : COPY.cannotStart
+                ? COPY.cannotStart
                 : undefined
   const opened = (sessionId: string | undefined) => {
     if (!sessionId || !mounted.current) return
@@ -283,7 +269,7 @@ export function NewTopic({
     supportsAutoTeam(catalog, harness)
     && snapshot.device.dataScope === 'all'
     && access.scopes.has('run')
-    && !!(general ? snapshot.generalAgent?.canDispatchCode : agent?.canDispatchCode)
+    && !!agent?.canDispatchCode
     && choice.mode === 'agent'
     && !shell.agentMentions.targetId
     && !shell.agentMentions.attempt
@@ -298,9 +284,8 @@ export function NewTopic({
     )
       return false
     const prompt = draft.trim()
-    const submission = agent
-      ? delegationSubmission({ agent, harness, choice, prompt, worktree, inProject: project !== undefined })
-      : generalSubmission({ harness, model: choice.model ?? catalog.defaults.model, prompt })
+    if (!agent) return false
+    const submission = delegationSubmission({ agent, harness, choice, prompt, worktree, inProject: project !== undefined })
     const ids = await attachments.wait()
     if (!ids || !mounted.current) return false
     const sessionId = await delegation.start({

@@ -23,7 +23,7 @@ export const WORK_PROPOSAL_LIMITS = {
 /** A card's note: one line the person (or an accepted proposal) put on it; shown only as text, never sent to any agent. */
 export const CARD_NOTE_CHARS = WORK_PROPOSAL_LIMITS.noteChars
 
-/** Where a proposal came from: the session that made it, and its Agent (`general` for 通用) when it is one of 我的 Agent. */
+/** Where a proposal came from: the session that made it, and its Agent (`general` for a kept 通用) when it is one of 我的 Agent. */
 export interface WorkProposalFrom {
   sessionId: string
   customAgentId?: string

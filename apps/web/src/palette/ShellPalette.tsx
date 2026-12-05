@@ -228,7 +228,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
         label: task.title || COPY.untitled,
         ...(sub ? { sub } : {}),
         ...(keywords ? { keywords } : {}),
-        icon: task.agent ? <AgentAvatar avatar={owner?.avatar ?? 'general'} size={16} /> : <SessionRowGlyph status={status} mark={mark} />,
+        icon: task.agent ? <AgentAvatar avatar={owner?.avatar ?? 'unknown'} size={16} /> : <SessionRowGlyph status={status} mark={mark} />,
         trail: (
           <SessionStatus
             status={status}

@@ -38,7 +38,7 @@ describe('the bracket face', () => {
     expect(render({ avatar: face({ bracket: 'curly', eyes: 'arc', hue: 'plum' }), size: 32, decorative: false })).toContain(
       'aria-label="花括号、弯眼、李"',
     )
-    expect(render({ avatar: 'general', size: 40 })).toContain('data-hue="neutral"')
+    expect(render({ avatar: 'unknown', size: 40 })).toContain('data-hue="neutral"')
   })
 
   it('wears a prop for its state only from 32px; smaller faces leave the state to the word beside them', () => {

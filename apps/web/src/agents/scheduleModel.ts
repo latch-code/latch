@@ -127,12 +127,12 @@ export function scheduleProblem(draft: ScheduleDraft): string | undefined {
 
 const projectOf = (location: string | undefined) => (location && location !== 'default' ? location : undefined)
 
-/** The new automation as the Host takes it, for one of 我的 Agent or, without an ID, for 通用. */
-export function scheduleCreate(draft: ScheduleDraft, customAgentId: string | undefined): AutomationConfig {
+/** The new automation as the Host takes it: every schedule names its Agent (400 `automation-agent-required` otherwise). */
+export function scheduleCreate(draft: ScheduleDraft, customAgentId: string): AutomationConfig {
   const projectId = projectOf(draft.location)
   return {
     name: draft.name.trim(),
-    ...(customAgentId ? { customAgentId } : {}),
+    customAgentId,
     ...(projectId ? { projectId } : {}),
     prompt: draft.prompt.trim(),
     schedule: scheduleOf(draft),

@@ -13,6 +13,7 @@ import {
 import { Button, CloseGlyph, Icon, IconButton, LaptopGlyph, SendGlyph, StatusWord, Suggest, Tooltip } from '@latch-code/ui'
 import { AtSign } from 'lucide-react'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
+import { findAgent } from '../agents/model.ts'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { MessageContent } from '../MessageContent.tsx'
@@ -698,8 +699,8 @@ function ThreadPostContent({ text, target, at, now }: { text: string; target?: R
 function TargetMedia({ target, shell }: { target: ThreadRecipient; shell: ShellState }) {
   if ('workComputer' in target) return <Icon icon={LaptopGlyph} size={16} />
   if ('customAgentId' in target) {
-    const agent = shell.snapshot.customAgents?.find(entry => entry.id === target.customAgentId)
-    return <AgentAvatar avatar={agent ? agent.avatar : 'general'} size={16} still />
+    const agent = findAgent(shell.snapshot, target.customAgentId)
+    return <AgentAvatar avatar={agent ? agent.avatar : 'unknown'} size={16} still />
   }
   const task = shell.snapshot.tasks.find(entry => entry.id === target.sessionId)
   const harness = shell.catalog?.harnesses.find(entry => entry.id === task?.harnessId)

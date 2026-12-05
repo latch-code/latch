@@ -51,7 +51,7 @@ export interface AppTarget {
 /** The profile's section a link opens at (`agents/:id/memory` …); `delegate`, the old 委托 tab, opens the conversation. */
 export type MyAgentTab = 'delegate' | 'memory' | 'schedules' | 'settings'
 export interface MyAgentTarget {
-  /** An Agent's ID, `general` for 通用, or `new` for the form that creates one. */
+  /** An Agent's ID (`general` for a kept 通用), or `new` for the form that creates one. */
   id: string
   tab?: MyAgentTab
   /** A new topic: the next message starts a new session of the Agent instead of continuing the current one. */

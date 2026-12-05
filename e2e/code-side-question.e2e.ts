@@ -225,6 +225,8 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
         },
       })
     const target = await createAgent(TARGET)
+    // A second Agent, so whom to ask is a real choice: the only Agent, once chosen, is plain text.
+    await createAgent('文档助手')
     const start = async (prompt: string, customAgentId?: string) => {
       const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
         method: 'POST',

@@ -226,16 +226,16 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await place(page, '我的 Agent').click()
     await page.getByRole('list', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').waitFor()
     const overview = page.locator('.agents-home')
-    await overview.getByRole('button', { name: '和通用聊聊' }).waitFor()
+    await overview.getByRole('button', { name: '开始聊天' }).waitFor()
     expect(await overview.getByRole('textbox').count()).toBe(0)
     expect(await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).count()).toBe(1)
     await page.screenshot({ path: `${OUT}/list-empty-1440.png` })
-    await overview.getByRole('button', { name: '和通用聊聊' }).click()
+    await overview.getByRole('button', { name: '开始聊天' }).click()
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('给通用发消息')
     expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(item => item.generalChat)).toBe(false)
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
 
-    // The first use shows what 通用 is for through at most three starters; one fills its draft and opens the chat, and
+    // The first use shows what the Agent it addresses is for through at most three starters; one fills its draft and opens the chat, and
     // nothing is sent until the person sends it.
     const starters = overview.getByRole('group', { name: '可以这样开始', exact: true }).getByRole('button')
     expect(await starters.count()).toBeGreaterThan(0)
@@ -282,7 +282,8 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
       name: '资料助手',
       harnessId: 'fake-agent',
       defaultProjectId: project.id,
-      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' },
+      // The kept 通用 already wears the first colour, so a new Agent takes the next one.
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'slate' },
     })
 
     // The face opens the profile; its big face opens the picker, and a choice is the Host's at once.
@@ -290,7 +291,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const profile = page.getByRole('region', { name: '资料助手 的资料', exact: true })
     await profile.getByText('查资料，写成一页摘要').waitFor()
     await profile.getByRole('button', { name: '资料助手 的头像', exact: true }).click()
-    expect(await pickAvatar(page, owner, agent.id, '括号', '花括号')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'ink' })
+    expect(await pickAvatar(page, owner, agent.id, '括号', '花括号')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'slate' })
     expect(await pickAvatar(page, owner, agent.id, '颜色', '藤')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'wisteria' })
     // The keyboard: arrows move focus from the focused face (twice in a row), Space picks it, Tab goes to the next row.
     const focusedLabel = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))
@@ -944,7 +945,8 @@ it('opens the Agent row actions by keyboard and retries a lost deletion response
     await page.keyboard.press('Enter')
     const general = page.getByRole('menu', { name: '通用 的操作' })
     await general.getByRole('menuitem', { name: '设置' }).waitFor()
-    expect(await general.getByRole('menuitem', { name: '删除 Agent' }).count()).toBe(0)
+    // A kept 通用 is deleted like any other Agent.
+    expect(await general.getByRole('menuitem', { name: '删除 Agent' }).count()).toBe(1)
     await page.keyboard.press('Escape')
 
     const writes: string[] = []
@@ -1086,6 +1088,58 @@ it('keeps the second device’s first-message draft and explicitly opens the sha
     proceed()
     await desktop.close()
     await phone.close()
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet and a desktop, light and dark', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const shots = async (page: Page, width: number) => {
+      const empty = page.locator('[data-empty="agents"]').filter({ visible: true })
+      await empty.waitFor()
+      expect(await empty.getByRole('button').allTextContents()).toEqual(['新建 Agent'])
+      expect(await page.locator('[data-agent-id]').count()).toBe(0)
+      expect(await page.getByText('通用', { exact: true }).count()).toBe(0)
+      await settled(page)
+      await noHorizontalOverflow(page)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await page.screenshot({ path: `${OUT}/no-agents-${width}-${colorScheme}.png`, animations: 'disabled' })
+      }
+      return empty
+    }
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await fullScopeBrowser(page, host, owner, '我的 Agent 空')
+    await place(page, '我的 Agent').click()
+    await shots(page, 1440)
+    await page.setViewportSize({ width: 768, height: 1024 })
+    await page.locator('.app-shell[data-viewport="tablet"]').waitFor()
+    await settleShell(page)
+    const empty = await shots(page, 768)
+    await empty.getByRole('button', { name: '新建 Agent', exact: true }).click()
+    await page.getByRole('form', { name: '新建 Agent' }).waitFor()
+    await context.close()
+
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+    await stillMotion(phone)
+    const narrow = await phone.newPage()
+    narrow.setDefaultTimeout(15_000)
+    await fullScopeBrowser(narrow, host, owner, '我的 Agent 空 390')
+    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await (await shots(narrow, 390)).getByRole('button', { name: '新建 Agent', exact: true }).click()
+    await narrow.getByRole('form', { name: '新建 Agent' }).waitFor()
+    await phone.close()
+    expect((await owner.json<CustomAgentList>('custom-agents')).agents).toEqual([])
+  } finally {
     await browser.close()
     await host.close()
   }

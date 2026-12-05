@@ -5,7 +5,6 @@ import { requestLeave } from '../preview/editDrafts.ts'
 import { codeSession } from '../board/items.ts'
 import { requestBoard } from '../board/requests.ts'
 import {
-  GENERAL_AGENT_ID,
   escapeSecurityText,
   readsProjectFiles,
   type AgentMention,
@@ -85,7 +84,7 @@ import { useAgentMentions } from '../agents/AgentMentions.tsx'
 import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
 import type { SchedulePrefill } from '../agents/activity.ts'
 import { askDelegateFocus } from '../agents/delegateFocus.ts'
-import { hasGeneral, readsAgents } from '../agents/model.ts'
+import { findAgent, listedAgents, readsAgents } from '../agents/model.ts'
 import { defaultAddressee, rosterRows, rosterTopics } from '../agents/roster.ts'
 import { fillDraft } from '../agents/opening.ts'
 import {
@@ -1239,8 +1238,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    * archived ones.
    */
   const steppedRows = () => {
-    if (entries.includes('agents') && space === 'agents' && agentsFilter !== 'archived')
-      return rosterTopics(rosterRows(snapshot, { general: hasGeneral(snapshot) }))
+    if (entries.includes('agents') && space === 'agents' && agentsFilter !== 'archived') return rosterTopics(rosterRows(snapshot))
     return listedSessions(snapshot.tasks, catalog?.workspaces, {
       filter,
       search: phone ? search : '',
@@ -1251,12 +1249,17 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     })
   }
   /**
-   * The key of 新会话 in 我的 Agent: the chat of the Agent last spoken with (else 通用), its input ready. Its chat opens as
-   * any opening of it does, a new one or the one the Host keeps.
+   * The key of 新会话 in 我的 Agent: the chat of the Agent last spoken with, its input ready. Its chat opens as any opening
+   * of it does, a new one or the one the Host keeps. With no Agent yet it opens the creation page.
    */
   const delegate = () => {
+    const id = defaultAddressee(rosterRows(snapshot))
+    if (!id) {
+      openMyAgent({ id: 'new' })
+      return
+    }
     askDelegateFocus()
-    openMyAgent({ id: defaultAddressee(rosterRows(snapshot, { general: hasGeneral(snapshot) })) })
+    openMyAgent({ id })
   }
   /**
    * 我的 Agent opens its Host-selected chat. The first-message page also holds this device's unconfirmed receipt.
@@ -1283,12 +1286,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (id && isPersonalChat(snapshot, task)) chats.set(id, task)
     }
     const recipients: { id: string; name: string }[] = []
-    for (const agent of snapshot.customAgents ?? []) {
+    for (const agent of listedAgents(snapshot) ?? []) {
       if (agent.available && projectQueryAvailable(snapshot, agent.id, chats.get(agent.id), agent))
         recipients.push({ id: agent.id, name: agent.name })
     }
-    if (snapshot.generalAgent?.available !== false && projectQueryAvailable(snapshot, GENERAL_AGENT_ID, chats.get(GENERAL_AGENT_ID)))
-      recipients.push({ id: GENERAL_AGENT_ID, name: ownerName(snapshot.customAgents, GENERAL_AGENT_ID) })
     return recipients.toSorted((a, b) => (chats.get(b.id)?.updatedAt ?? '').localeCompare(chats.get(a.id)?.updatedAt ?? ''))
   }, [projectBrowserVisible, projectWorkAllowed, access, connection, snapshot, catalog])
   /**
@@ -1319,7 +1320,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       const project = projectWorkIndex.projects.get(projectId)
       const chat = personalChat(snapshot, owner)
       if (!project || !chat || chat.state === 'starting') return
-      const agent = snapshot.customAgents?.find(row => row.id === owner)
+      const agent = findAgent(snapshot, owner)
       const target = chat.state === 'ready' ? snapshot.tasks.find(task => task.id === chat.sessionId) : undefined
       if (!projectQueryAvailable(snapshot, owner, target, agent)) return
       fillAgentDraft(owner, projectQuestion(project, projectWorkIndex, hostNow(), scope))
@@ -1344,14 +1345,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       || submission.sending
     )
       return false
-    const agent = snapshot.customAgents?.find(item => item.id === owner)
-    const general = owner === GENERAL_AGENT_ID
-    if (general ? snapshot.generalAgent?.available === false : !agent?.available || agent.workComputer) return false
+    const agent = findAgent(snapshot, owner)
+    if (!agent?.available || agent.workComputer) return false
     const slot = personalChat(snapshot, owner)
-    if (slot?.state === 'empty') {
-      const harnessId = general ? (snapshot.generalAgent?.harnessId ?? 'standard') : agent?.harnessId
-      return harnessId === 'standard' && !delegation.sending && !delegation.pending
-    }
+    if (slot?.state === 'empty') return agent.harnessId === 'standard' && !delegation.sending && !delegation.pending
     if (slot?.state !== 'ready') return false
     const target = snapshot.tasks.find(task => task.id === slot.sessionId)
     return (
@@ -2355,8 +2352,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     && readsAgents(snapshot)
     && access.scopes.has('view')
     && catalog?.features?.agentMentions === true
-    && (mentionVisit.source === GENERAL_AGENT_ID
-      || snapshot.customAgents?.some(agent => agent.id === mentionVisit.source && !agent.workComputer))
+    && listedAgents(snapshot)?.some(agent => agent.id === mentionVisit.source && !agent.workComputer) === true
     && !!sourceSlot
     && (mentionVisit.sourceSession === null || (sourceSlot.state === 'ready' && sourceSlot.sessionId === mentionVisit.sourceSession))
   const atMentionTarget =
@@ -3041,7 +3037,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     agentMentions,
     openMentionTarget,
     mentionReturnLabel: atMentionTarget
-      ? COPY.backToAgent(escapeSecurityText(ownerName(snapshot.customAgents, mentionVisit.source)))
+      ? COPY.backToAgent(escapeSecurityText(ownerName(listedAgents(snapshot), mentionVisit.source)))
       : undefined,
     returnToMention,
     editingProject,

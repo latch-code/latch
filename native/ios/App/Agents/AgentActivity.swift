@@ -232,7 +232,7 @@ struct ScheduleProposalForm: View {
     @State private var saving = false
     @State private var state: PhoneAgentWrite?
     private var catalog: NativeJSON { model.snapshot["catalog"] }
-    private var agent: NativeJSON { owner == PhoneAgents.generalId ? .null : model.snapshot["customAgents"].array.first { $0["id"].string == owner } ?? .null }
+    private var agent: NativeJSON { PhoneAgents.record(model.snapshot, id: owner) }
     private var held: NativePendingWrite? { PhoneScheduleProposals.held(model.pending, proposalId: proposal.id) }
     private var places: [PhoneScheduleLocation] { PhoneScheduleProposals.locations(catalog, harness: PhoneScheduleProposals.harness(catalog, agent: agent)) }
     private var enabled: Bool { agent == .null || agent["canAutomate"].bool }

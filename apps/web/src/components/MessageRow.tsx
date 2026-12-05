@@ -198,7 +198,7 @@ export function ThinkingBody({
 /** Who answers in a conversation of 我的 Agent: the helper's face and name, which stand in for the Harness and the model. */
 export interface Speaker {
   name: string
-  avatar: AgentAvatarValue | 'general'
+  avatar: AgentAvatarValue | 'unknown'
 }
 
 /** A helper's turn opens with its face and name, and nothing of the Harness or the model that ran it. */

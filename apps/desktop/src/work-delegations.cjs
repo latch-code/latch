@@ -29,6 +29,7 @@ const copy = defineCopy(
     expired: '已超过七天的安全重试期限，请在目标电脑核对原消息。',
     missing: '目标电脑尚无可打开的这次委托记录。',
     removed: '工作电脑已移除这条委托的记录，请到目标电脑核对。',
+    noSource: '工作电脑上没有「通用」，不能从待办转交。请在那台电脑上直接发给 Agent。',
   },
   {
     forbidden: 'Use the work item on this computer.',
@@ -40,11 +41,16 @@ const copy = defineCopy(
     expired: 'The seven-day retry window has passed. Check the original message on the work computer.',
     missing: 'The work computer has no conversation to open for this delegation yet.',
     removed: 'The work computer removed this delegation’s receipt. Check the conversation there.',
+    noSource: 'The work computer has no General Agent to hand this over from. Message the Agent on that computer instead.',
   },
 )
 const fail = (error, message) => ({ ok: false, error, message })
 
-/** @param {object} [body] */
+/**
+ * A delegation is sent and read back through the work computer's 通用, which exists there only if it was kept: without it
+ * the work computer answers 404 `agent-not-found` and nothing is sent.
+ * @param {object} [body]
+ */
 async function mentionRequest(proxy, hostId, method, suffix, body, timeoutMs = 30_000) {
   const url = 'latch://h-' + hostId + '/link/api/custom-agents/general/mentions' + suffix
   const response = await proxy.handle(
@@ -205,6 +211,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       }
       const lookup = await readMention()
       if (!sameDevice()) return unavailable()
+      if (lookup.status === 404 && lookup.json?.error === 'agent-not-found') return fail('source-agent-missing', copy.noSource)
       let mayRetryUnknown = false
       if (lookup.status === 200) {
         if (!evidence(receipt, lookup.json)) return changed()

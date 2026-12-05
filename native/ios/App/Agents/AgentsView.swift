@@ -50,13 +50,6 @@ struct HintButton: View {
     }
 }
 
-struct BuiltInMark: View {
-    var body: some View {
-        Text("内置").font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
-            .padding(.horizontal, 6).padding(.vertical, 2).overlay(Capsule().stroke(PhoneTheme.lineStrong))
-    }
-}
-
 /** A smaller data scope: what is locked, with the fine print behind ⓘ. Never an empty list. */
 struct LockedAgents: View {
     var body: some View {
@@ -129,34 +122,22 @@ private struct AgentList: View {
                         Text("等你处理").font(.headline).foregroundStyle(PhoneTheme.ink).textCase(nil)
                     }.listSectionSeparator(.hidden)
                 }
-                if let general = entries.first(where: \.general) {
-                    AgentRow(entry: general, selected: general.id == selection)
-                        .padding(16)
-                        .background(selection == general.id ? PhoneTheme.selectedRow : PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
-                        .tag(general.id)
-                        .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 20, trailing: 20))
-                        .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                if entries.isEmpty {
+                    // Only the Agents the Host lists: none is built in, so an empty list offers the one way to make one.
+                    VStack(spacing: 14) {
+                        AgentFace(avatar: .unknown, size: 46, face: .idle).accessibilityHidden(true)
+                        Text("还没有 Agent").font(.headline).foregroundStyle(PhoneTheme.ink)
+                        if model.canRun {
+                            Button("新建 Agent", systemImage: "plus") { creating = true }.buttonStyle(PhoneActionStyle(.primary))
+                        }
+                    }.frame(maxWidth: .infinity).padding(.top, 48).plainAgentRow()
                 }
-                let personal = entries.filter { !$0.general }
-                Section {
-                    ForEach(personal) { entry in
-                        AgentRow(entry: entry, selected: entry.id == selection).tag(entry.id)
-                            .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
-                            .listRowBackground(entry.id == selection ? PhoneTheme.selectedRow : Color.clear)
-                            .listRowSeparatorTint(PhoneTheme.line)
-                    }
-                    if personal.isEmpty && model.canRun {
-                        Button { creating = true } label: {
-                            Label("创建第一个 Agent", systemImage: "plus.circle").font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                        }.foregroundStyle(PhoneTheme.ink).plainAgentRow()
-                    }
-                } header: {
-                    HStack(spacing: 8) {
-                        Text("个人 Agent").font(.headline).foregroundStyle(PhoneTheme.ink)
-                        if !personal.isEmpty { Text("\(personal.count)").font(.subheadline.monospacedDigit()).foregroundStyle(PhoneTheme.muted) }
-                    }.textCase(nil).accessibilityElement(children: .combine)
-                }.listSectionSeparator(.hidden)
+                ForEach(entries) { entry in
+                    AgentRow(entry: entry, selected: entry.id == selection).tag(entry.id)
+                        .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
+                        .listRowBackground(entry.id == selection ? PhoneTheme.selectedRow : Color.clear)
+                        .listRowSeparatorTint(PhoneTheme.line)
+                }
             }
         }
         .listStyle(.plain)
@@ -220,12 +201,11 @@ private struct AgentRow: View {
     let selected: Bool
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            AgentFace(avatar: entry.avatar, size: entry.general ? 52 : 46, face: entry.face)
+            AgentFace(avatar: entry.avatar, size: 46, face: entry.face)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 7) {
-                    Text(PhoneConversation.visible(entry.name)).font(entry.general ? .title3.weight(.semibold) : .headline.weight(selected ? .bold : .semibold))
+                    Text(PhoneConversation.visible(entry.name)).font(.headline.weight(selected ? .bold : .semibold))
                         .foregroundStyle(PhoneTheme.ink).lineLimit(2)
-                    if entry.general { BuiltInMark() }
                 }
                 if !entry.duty.isEmpty {
                     Text(PhoneConversation.visible(entry.duty)).font(.subheadline).foregroundStyle(PhoneTheme.ink2).lineLimit(2)
@@ -519,7 +499,7 @@ struct AgentSettingsSection: View {
     let general: Bool
     private var catalog: NativeJSON { model.snapshot["catalog"] }
     var body: some View {
-        let agent = general ? detail["general"] : detail["agent"]
+        let agent = detail["agent"]
         VStack(alignment: .leading, spacing: 14) {
             if !general {
                 field("名称") { Text(agent["name"].string ?? "") }
@@ -533,7 +513,7 @@ struct AgentSettingsSection: View {
             }
             field("技能") { Text(PhoneAgents.skillWords(catalog, skills: agent["skills"])) }
             if !general { field("可以使用") { Text(PhoneAgents.toolWords(agent["tools"])) } }
-            NotYet(text: general ? "修改通用指令" : "修改名字、职责与指令")
+            NotYet(text: general ? "修改指令" : "修改名字、职责与指令")
         }
     }
     private func field<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {

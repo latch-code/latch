@@ -12,7 +12,7 @@ import {
 } from '../core/api.ts'
 import { AgentCreation, type AgentCreationToken } from '../core/agentCreation.ts'
 import { abandonSubmission, unconfirmedReason } from '../core/sendingMessage.ts'
-import { writeOutcome, type WriteOutcome } from './model.ts'
+import { refusalChangesList, writeOutcome, type WriteOutcome } from './model.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -342,7 +342,7 @@ export function useDelegation(
           message: outcome.message,
           ...(outcome.kind === 'refused' && outcome.code ? { code: outcome.code } : {}),
         })
-        if (outcome.kind === 'refused' && (outcome.code === 'agent-chat-exists' || outcome.code === 'agent-chat-starting')) void refresh()
+        if (outcome.kind === 'refused' && refusalChangesList(outcome.code)) void refresh()
       }
       return undefined
     } finally {

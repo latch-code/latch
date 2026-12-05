@@ -2,7 +2,6 @@ import { appendCodeQuestion } from '../core/draftHandoff.ts'
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 
 import { promptInputOf } from '../composer/PromptEditor.tsx'
-import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { Button, EmptyState, IconButton, ChevronLeftGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
@@ -16,7 +15,7 @@ import { fillDraft, openingActions, type OpeningAction } from './opening.ts'
 import { ProfileSlot } from './AgentProfile.tsx'
 import { takeDelegateFocus } from './delegateFocus.ts'
 import { NewTopic } from './NewTopic.tsx'
-import { agentHarnesses, readsAgents } from './model.ts'
+import { agentHarnesses, findAgent, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { ProjectQuestion } from './ProjectWork.tsx'
 import { projectQueryAvailable, recentProjectQuestion } from './projectWork.ts'
@@ -46,19 +45,16 @@ const COPY = defineCopy(
 /** The three things `owner` offers before its first message, from what it can really do here. */
 export function agentOpening(shell: Pick<ShellState, 'snapshot' | 'catalog'>, owner: string): OpeningAction[] {
   const { snapshot, catalog } = shell
-  const general = owner === GENERAL_AGENT_ID
-  const agent = general ? undefined : snapshot.customAgents?.find(item => item.id === owner)
-  const harnessId = general ? (snapshot.generalAgent?.harnessId ?? 'standard') : (agent?.harnessId ?? 'standard')
-  const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === harnessId)
-  const schedules = snapshot.automations?.filter(item => (general ? !item.customAgentId : item.customAgentId === owner)) ?? []
+  const agent = findAgent(snapshot, owner)
+  const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === (agent?.harnessId ?? 'standard'))
+  const schedules = snapshot.automations?.filter(item => item.customAgentId === owner) ?? []
   const project = agent?.defaultProjectId ? catalog?.workspaces.find(item => item.id === agent.defaultProjectId)?.name : undefined
   return openingActions({
-    general,
     description: agent?.description,
     abilities: harness ? helperAbilities(catalog ?? undefined, harness) : [],
     mode: agent?.mode ?? 'agent',
     schedules,
-    canAutomate: catalog?.features?.automations === true && (general || agent?.canAutomate === true),
+    canAutomate: catalog?.features?.automations === true && agent?.canAutomate === true,
     project,
     projectProgress: recentProjectQuestion(snapshot, owner, agent, hostNow()),
   })
@@ -81,13 +77,12 @@ function Opening({
   disabled: boolean
   onFill: (text: string) => void
 }) {
-  const general = owner === GENERAL_AGENT_ID
-  const agent = general ? undefined : shell.snapshot.customAgents?.find(item => item.id === owner)
+  const agent = findAgent(shell.snapshot, owner)
   const actions = agentOpening(shell, owner)
   return (
     <section className="agent-opening" aria-label={COPY.opening(name)}>
       {/* The header right above says who it is and what it is for; here it only turns to the person. */}
-      <AgentAvatar avatar={agent?.avatar ?? 'general'} size={40} />
+      <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={40} />
       <div className="agent-opening-actions" role="group" aria-label={COPY.suggestions}>
         {actions.map(action => (
           <Button
@@ -113,11 +108,10 @@ function Opening({
 export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: string; onBack: () => void }) {
   const { snapshot, phone, connection } = shell
   const offline = connection === 'offline'
-  const general = owner === GENERAL_AGENT_ID
-  const agent = general ? undefined : snapshot.customAgents?.find(item => item.id === owner)
-  const confirming = !general && snapshot.customAgents === undefined
-  const missing = !general && !confirming && agent === undefined
-  const name = general ? AGENT_SPACE_COPY.general : (agent?.name ?? '')
+  const agent = findAgent(snapshot, owner)
+  const confirming = snapshot.customAgents === undefined
+  const missing = !confirming && agent === undefined
+  const name = agent?.name ?? ''
   const locked = !readsAgents(snapshot)
   // Results of its schedules while it has no topic: they stay here, and the next topic keeps them.
   const { read: waitingRead } = useWaitingResults(snapshot, locked ? null : owner)

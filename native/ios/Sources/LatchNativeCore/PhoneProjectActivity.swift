@@ -145,14 +145,10 @@ public enum PhoneProjectActivity {
         }
 
         var recipients: [QuestionRecipient] = []
-        // 通用 is offered only where this Host still has that Agent.
-        if snapshot["generalAgent"] != .null, snapshot["generalAgent"]["available"] != .bool(false), acceptsQuestion(PhoneAgents.generalId, whenEmpty: {
-            PhoneAgentChat.generalBlocker(catalog, choice: PhoneAgentChat.generalChoice(catalog), connected: true, canRun: true) == nil
-        }) {
-            recipients.append(.init(id: PhoneAgents.generalId, name: PhoneAgents.generalName))
-        }
-        for agent in snapshot["customAgents"].array {
-            guard let id = agent["id"].string, PhoneAgents.validId(id), id != PhoneAgents.generalId,
+        // Only Agents this Host lists: a kept 通用 first, as the list shows it, then the others.
+        let general = PhoneAgents.record(snapshot, id: PhoneAgents.generalId)
+        for agent in (general == .null ? [] : [general]) + snapshot["customAgents"].array.filter({ $0["id"].string != PhoneAgents.generalId }) {
+            guard let id = agent["id"].string, PhoneAgents.validId(id),
                   let name = agent["name"].string, agent["available"].bool, PhoneAgentDestination(agent) == .local,
                   acceptsQuestion(id, whenEmpty: {
                       guard agent["harnessId"].string == "standard", agent["mode"].string != "chat" else { return false }

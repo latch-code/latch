@@ -53,7 +53,7 @@ struct AgentConsultations: View {
                 }
                 let label = row.chatAction(in: model.snapshot, entry: recipient)
                 if let reply = row.reply, !reply.isEmpty {
-                    ConsultationReply(name: recipientName, avatar: recipient?.avatar ?? .general, text: reply)
+                    ConsultationReply(name: recipientName, avatar: recipient?.avatar ?? .unknown, text: reply)
                 }
                 if row.status != "completed" {
                     ConsultationStatus(label: row.words, detail: row.failure, failed: row.status == "failed")

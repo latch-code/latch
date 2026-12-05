@@ -252,7 +252,7 @@ public enum PhoneAgentWrites {
         guard PhonePending.kind(write) == .scheduleCreate else { return nil }
         return (try? NativeJSON.decode(write.body))?["proposalId"].string.flatMap { PhoneProposals.validId($0) ? $0 : nil }
     }
-    /** Whose proposals a schedule save is checked against: its Agent, or 通用. */
+    /** Whose proposals a schedule save is checked against: the Agent it names (通用 for a save written before each named one). */
     public static func owner(_ write: NativePendingWrite) -> String? {
         guard PhonePending.kind(write) == .scheduleCreate else { return nil }
         return (try? NativeJSON.decode(write.body))?["customAgentId"].string ?? PhoneAgents.generalId

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  GENERAL_AGENT_ID,
   containsSecret,
   type AppSnapshot,
   type TaskSummary,
@@ -8,7 +7,7 @@ import {
   type WorkProposalEntryEdit,
   type WorkProposalSummary,
 } from '@latch-code/protocol'
-import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'
+import { findAgent } from '../agents/model.ts'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -58,12 +57,11 @@ export interface ProposalOrigin {
 /** A person's Agent by name, or a Code proposal's visible Harness and project. The session is for details and navigation. */
 export function proposerName(
   proposal: ProposalOrigin,
-  snapshot: Pick<AppSnapshot, 'catalog' | 'customAgents' | 'tasks'>,
-): { name: string; agent?: NonNullable<AppSnapshot['customAgents']>[number] | 'general'; session?: TaskSummary } {
+  snapshot: Pick<AppSnapshot, 'catalog' | 'customAgents' | 'generalAgent' | 'tasks'>,
+): { name: string; agent?: NonNullable<AppSnapshot['customAgents']>[number]; session?: TaskSummary } {
   const session = snapshot.tasks.find(task => task.id === proposal.from.sessionId)
   const id = proposal.from.customAgentId
-  if (id === GENERAL_AGENT_ID) return { name: AGENT_SPACE_COPY.general, agent: 'general', ...(session ? { session } : {}) }
-  const agent = id ? snapshot.customAgents?.find(item => item.id === id) : undefined
+  const agent = id ? findAgent(snapshot, id) : undefined
   if (agent) return { name: agent.name, agent, ...(session ? { session } : {}) }
   if (id || proposal.from.sessionId === undefined) return { name: 'Agent', ...(session ? { session } : {}) }
   const harness = session && snapshot.catalog?.harnesses.find(harness => harness.id === session.harnessId)

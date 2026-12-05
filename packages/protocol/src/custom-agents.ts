@@ -32,8 +32,8 @@ export const AGENT_AVATAR_IMAGE = { bytes: 2 * 1024 * 1024, maxSide: 1024, minSi
 
 export const GENERAL_AGENT_ID = 'general'
 /**
- * What every Agent's turn may carry of 通用's confirmed memories (「认识你」): whole entries only, the newest first, at
- * most this many and this many UTF-8 bytes together.
+ * What every Agent's turn may carry of a kept 通用's confirmed memories (「认识你」; none without one): whole entries
+ * only, the newest first, at most this many and this many UTF-8 bytes together.
  */
 export const GENERAL_FACT_LIMITS = { count: 24, bytes: 6 * 1024 } as const
 
@@ -608,9 +608,9 @@ export interface AgentSkillBody {
 
 /** Host-to-driver context; never accepted as authority from an HTTP client or included in public messages. */
 export interface AgentExecutionContext {
-  /** The session belongs to this agent. Absent on a 通用 session, which has no agent but is just as private. */
+  /** The session belongs to this agent. Absent on a kept 通用's session, which names no agent but is just as private. */
   agent?: SessionAgentRef
-  /** The explicit 通用 chat in Standard; persistent alongside the accepted first message. */
+  /** A chat with a kept 通用; persistent alongside the accepted first message. */
   generalChat?: true
   /** Profile model for a canonical Standard chat's next turn, overridden by an explicit request model. */
   defaultModel?: ModelRef
@@ -633,7 +633,7 @@ export interface AgentExecutionContext {
   /** `pluginId:skillId`. Absent: the skills of `pluginIds`. */
   skillIds?: string[]
   /**
-   * A session of one of 我的 Agent or a conversation with 通用: its agent may propose memories (`propose_memory`), which
+   * A session of one of 我的 Agent, a kept 通用 included: its agent may propose memories (`propose_memory`), which
    * the Host keeps pending until the person saves one. Set by the Host only.
    */
   proposals?: true

@@ -24,14 +24,14 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentHome } from './AgentHome.tsx'
 import { AgentExport } from './AgentTransfer.tsx'
-import { AgentForm, GeneralForm, WriteNotice } from './AgentForm.tsx'
+import { AgentForm, WriteNotice } from './AgentForm.tsx'
 import { CurrentAgentOptions } from './AgentDefaults.tsx'
 import { AvatarPicker } from './AvatarPicker.tsx'
 import type { ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
 import { MemoryTab } from './Memory.tsx'
-import { agentActivity, agentDelegatedHandoffs, dutyLine, scheduleWords, worksIn } from './model.ts'
+import { agentActivity, agentDelegatedHandoffs, dutyLine, findAgent, scheduleWords, worksIn } from './model.ts'
 import { Availability, LockedAgents } from './parts.tsx'
 import { SchedulesTab } from './Schedules.tsx'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
@@ -60,7 +60,6 @@ const COPY = defineCopy(
     readFailed: '读取失败',
     retry: '重试',
     confirmingDetail: '结果确认前不能读取或修改 Agent，Mac 会自己重试。',
-    builtin: '内置',
     profileTabs: '资料页签',
     activity: '动态',
     library: '资料库',
@@ -104,7 +103,6 @@ const COPY = defineCopy(
     readFailed: 'Couldn’t load the Agent',
     retry: 'Retry',
     confirmingDetail: 'You can read or edit the Agent once your Mac confirms the result. Your Mac will retry automatically.',
-    builtin: 'Built-in',
     profileTabs: 'Profile tabs',
     activity: 'Activity',
     library: 'Library',
@@ -225,6 +223,8 @@ export function AgentProfile({
 }) {
   const { snapshot, catalog, connection, access } = shell
   const offline = connection === 'offline'
+  // A kept 通用 is an ordinary Agent, except where the Host still sets it apart: no project, no export, MCP scopes name
+  // only `agt_` IDs, and its memories are what 「认识你」 shares with the others.
   const general = owner === GENERAL_AGENT_ID
   const { read: listRead, reload: reloadList } = useAgentList(snapshot)
   const detail = useAgentDetail(snapshot, owner)
@@ -264,27 +264,19 @@ export function AgentProfile({
   }, [owner, writes.clear])
   const locked = detail.read.state === 'locked'
   const value = detail.value
-  const summary = general
-    ? undefined
-    : value?.kind === 'custom'
-      ? value.detail.agent
-      : snapshot.customAgents?.find(agent => agent.id === owner)
-  const name = general ? AGENT_SPACE_COPY.general : (summary?.name ?? '')
-  const duty = general ? AGENT_SPACE_COPY.generalDuty : dutyLine(value?.kind === 'custom' ? value.detail.agent : (summary ?? {}))
+  const summary = value ? value.detail.agent : findAgent(snapshot, owner)
+  const name = summary?.name ?? ''
+  const duty = dutyLine(summary ?? {})
   const activity = summary ? agentActivity(snapshot, summary) : 'idle'
   const held = offline || writes.held
   const schedulesOn = catalog?.features?.automations === true
-  // 通用's schedules are the ones that name no Agent.
-  // Every schedule names its Agent, 通用's among them.
   const automations = snapshot.automations?.filter(item => item.customAgentId === owner)
   const delegatedHandoffs = agentDelegatedHandoffs(snapshot, owner)
   const canRun = access.scopes.has('run')
-  const generalHarnessId =
-    value?.kind === 'general' ? (value.detail.general.harnessId ?? 'standard') : (snapshot.generalAgent?.harnessId ?? 'standard')
-  const harness = catalog?.harnesses.find(item => item.id === (general ? generalHarnessId : summary?.harnessId))
+  const harness = catalog?.harnesses.find(item => item.id === summary?.harnessId)
   const plugins = 'value' in listRead && listRead.value ? listRead.value.plugins : NO_PLUGINS
-  const skills = value?.kind === 'custom' ? value.detail.agent.skills : value?.kind === 'general' ? value.detail.general.skills : undefined
-  const tools = value?.kind === 'custom' ? value.detail.agent.tools : undefined
+  const skills = value?.detail.agent.skills
+  const tools = value?.detail.agent.tools
   const back = (
     <Button
       variant="ghost"
@@ -335,13 +327,10 @@ export function AgentProfile({
               {summary && canRun ? (
                 <AvatarPicker agent={summary} state={activity} writes={writes} disabled={held} onReload={settle} />
               ) : (
-                <AgentAvatar avatar={summary?.avatar ?? 'general'} size={56} state={activity} />
+                <AgentAvatar avatar={summary?.avatar ?? 'unknown'} size={56} state={activity} />
               )}
               <div className="agent-head-text">
-                <h3>
-                  {name}
-                  {general && <span className="agent-builtin">{COPY.builtin}</span>}
-                </h3>
+                <h3>{name}</h3>
                 {duty && <p>{duty}</p>}
                 {summary && ((!summary.available && !summary.workComputer) || offline) && (
                   <Availability available={summary.available} reason={summary.unavailableReason} offline={offline} />
@@ -500,13 +489,14 @@ export function AgentProfile({
                           ? proposalRead.value.proposals.filter(item => item.kind !== 'schedule')
                           : []
                       }
-                      effect={general ? undefined : effectWords(harness)}
+                      effect={effectWords(harness)}
                       writes={writes}
                       disabled={held}
                       onReload={settle}
                       topicTitle={id => snapshot.tasks.find(task => task.id === id)?.title}
                       onOpenTopic={shell.choose}
-                      knowsYou={summary && !general ? { agent: summary, canRun } : undefined}
+                      // 「认识你」 shares what the person confirmed in a kept 通用: with none, there is nothing to share.
+                      knowsYou={summary && !general && snapshot.generalAgent ? { agent: summary, canRun } : undefined}
                     />
                   ) : (
                     <Loading label={COPY.loading} />
@@ -551,7 +541,7 @@ export function AgentProfile({
                   scheduleWrites={scheduleWrites}
                 />
                 {summary && <NotificationSection agent={summary} canRun={canRun} disabled={held} writes={writes} />}
-                {(summary || general) && catalog?.features?.mcp === true && (
+                {summary && catalog?.features?.mcp === true && (
                   <McpSection
                     agentId={owner}
                     assignable={!general}
@@ -579,7 +569,7 @@ export function AgentProfile({
                               ) || COPY.noSkills}
                         </span>
                       </dd>
-                      {!general && harness?.agentContext === 'private' && (
+                      {harness?.agentContext === 'private' && (
                         <>
                           <dt>{COPY.tools}</dt>
                           <dd>
@@ -605,11 +595,12 @@ export function AgentProfile({
         {!locked && view === 'settings' && summary?.workComputer && <InlineNotice>{COPY.sourceSettings}</InlineNotice>}
         {!locked && view === 'settings' && value && <AgentHome key={owner} home={home.value} local={access.local} admin={access.admin} />}
         {!locked && view === 'settings' && <CurrentAgentOptions shell={shell} owner={owner} />}
-        {!locked && view === 'settings' && value?.kind === 'custom' && catalog && (
+        {!locked && view === 'settings' && value && catalog && (
           <AgentForm
             catalog={catalog}
             access={access}
             agent={value.detail.agent}
+            projectless={general}
             plugins={plugins}
             writes={writes}
             disabled={held}
@@ -627,23 +618,7 @@ export function AgentProfile({
             {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
           />
         )}
-        {!locked && view === 'settings' && value?.kind === 'custom' && <AgentExport agent={value.detail.agent} offline={offline} />}
-        {!locked && view === 'settings' && value?.kind === 'general' && catalog && (
-          <GeneralForm
-            catalog={catalog}
-            access={access}
-            detail={value.detail}
-            writes={writes}
-            disabled={held}
-            onSaved={settle}
-            onOptionsRead={settle}
-            onReload={() => {
-              writes.clear()
-              settle()
-            }}
-            {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
-          />
-        )}
+        {!locked && view === 'settings' && value && !general && <AgentExport agent={value.detail.agent} offline={offline} />}
         {!locked && view === 'schedules' && schedulesOn && (
           <SchedulesTab
             catalog={catalog ?? undefined}
@@ -714,11 +689,7 @@ export function ProfileLayer({ shell }: { shell: ShellState }) {
     if (target instanceof HTMLElement && target.isConnected && !target.closest('[inert]') && target.checkVisibility())
       target.focus({ preventScroll: true })
   })
-  const name = !shown
-    ? ''
-    : shown.owner === GENERAL_AGENT_ID
-      ? AGENT_SPACE_COPY.general
-      : (shell.snapshot.customAgents?.find(agent => agent.id === shown.owner)?.name ?? 'Agent')
+  const name = !shown ? '' : (findAgent(shell.snapshot, shown.owner)?.name ?? 'Agent')
   return (
     <>
       <Sheet

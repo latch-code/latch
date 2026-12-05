@@ -266,7 +266,7 @@ private struct NewTopicView: View {
     }
     private var general: Bool { frame.owner == PhoneAgents.generalId }
     private var catalog: NativeJSON { model.snapshot["catalog"] }
-    private var agent: NativeJSON { model.snapshot["customAgents"].array.first { $0["id"].string == frame.owner } ?? .null }
+    private var agent: NativeJSON { PhoneAgents.record(model.snapshot, id: frame.owner) }
     private var harness: NativeJSON { PhoneStart.harness(catalog, choice.harnessId) }
     private var slashContext: PhoneSlashContext {
         var value = PhoneSlashContext(bodyOpen: model.agentAccess == .ready && model.connected && model.verifiedUntil.map { $0 > Date() } == true, canRun: model.canRun, harness: harness)
@@ -296,7 +296,6 @@ private struct NewTopicView: View {
         let chat = PhoneAgentChat.slot(model.snapshot, owner: frame.owner)
         if chat["state"].string != "empty" { return readyChat == nil ? "正在确认聊天" : nil }
         if PhoneSlash.actionOf(prompt) == nil, let issue = PhoneConversation.promptLengthIssue(prompt) { return issue }
-        if general { return PhoneAgentChat.generalBlocker(catalog, choice: choice, connected: model.connected, canRun: model.canRun) }
         return PhoneAgents.blocker(catalog, agent: agent, choice: choice, connected: model.connected, canRun: model.canRun)
     }
     private var canSend: Bool {
@@ -331,7 +330,7 @@ private struct NewTopicView: View {
                PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("想让\(frame.entry.name)先帮你做什么？").font(.title3.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
-                    if !general, !frame.entry.duty.isEmpty { Text(frame.entry.duty).font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
+                    if !frame.entry.duty.isEmpty { Text(frame.entry.duty).font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
                 }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 28).frame(maxWidth: .infinity)
             } else if !waiting.isEmpty {
                 ResultStack(results: waiting, openActivity: frame.openProfile, openRun: frame.openTopic,
@@ -348,7 +347,7 @@ private struct NewTopicView: View {
         .toolbar { AgentFrameItems(frame: frame, topic: .null) }
         .conversationDock { dock.frame(maxWidth: 760).frame(maxWidth: .infinity) }
         .task(id: frame.owner + "\(agent["revision"].integer ?? 0)") {
-            choice = general ? PhoneAgentChat.generalChoice(catalog) : PhoneAgents.choice(catalog, agent: agent)
+            choice = PhoneAgents.choice(catalog, agent: agent)
         }
         .modifier(AttachSupport(key: attachKey, selection: attachSelection, harness: harness, source: $attachSource))
         .sheet(isPresented: $modelPicker) {
@@ -428,7 +427,7 @@ private struct NewTopicView: View {
             }
         }.padding(.bottom, 8).padding(.top, 4)
     }
-    /** This topic's project (not for General) and model; the Harness remains the owner's. */
+    /** This topic's project (not for a kept 通用, which works in none) and model; the Harness remains the owner's. */
     @ViewBuilder
     private var picks: some View {
         Section {
@@ -441,7 +440,7 @@ private struct NewTopicView: View {
                 }
                 if PhoneStart.usesServices(harness) {
                     Menu("这次用的模型") {
-                        if !general { Button { choice.model = nil } label: { check("默认模型", on: choice.model == nil) } }
+                        Button { choice.model = nil } label: { check("默认模型", on: choice.model == nil) }
                         ForEach(PhoneStart.models(catalog)) { item in Button { choice.model = item } label: { check(item.model + " · " + item.providerName, on: item == choice.model) } }
                     }
                 }

@@ -169,7 +169,7 @@ export function WorkbenchDecision({
    * A topic of 我的 Agent: the card is the helper's. Its title carries the name (「小满想改 …」), the source line is the face
    * and the name, and no project, Harness or model is said.
    */
-  person?: { name: string; avatar: AgentAvatarValue | 'general' } | undefined
+  person?: { name: string; avatar: AgentAvatarValue | 'unknown' } | undefined
   emphasis?: boolean
   expanded?: boolean
   onExpand?: () => void

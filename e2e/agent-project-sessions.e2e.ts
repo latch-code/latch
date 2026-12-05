@@ -189,7 +189,7 @@ it('goes from the project overview or a personal chat to the exact Code session 
     await mark.waitFor()
     await capture(page, 'reading-mark')
     // Choosing whom to ask is a keyboard path: the picker opens with the keys in its menu, Escape closes it back onto
-    // the picker, ↓ reopens it, and Enter chooses and returns focus to the picker.
+    // the picker, ↓ reopens it, and Enter chooses. The only Agent, once chosen, is plain text, so 问 takes the keys.
     await region.getByRole('button', { name: '问助手', exact: true }).click()
     const recipient = pickerOf(region, '提问对象')
     expect(await recipient.getAttribute('aria-label')).toBe('提问对象：请选择')
@@ -205,9 +205,9 @@ it('goes from the project overview or a personal chat to the exact Code session 
       await page.keyboard.press('ArrowDown')
     }
     await page.keyboard.press('Enter')
-    await expect.poll(() => recipient.evaluate(el => document.activeElement === el)).toBe(true)
-    expect(await recipient.getAttribute('aria-label')).toBe('提问对象：' + firstName)
-    await region.getByRole('button', { name: '问' + firstName, exact: true }).waitFor()
+    const askChosen = region.getByRole('button', { name: '问' + firstName, exact: true })
+    await expect.poll(() => askChosen.evaluate(el => document.activeElement === el)).toBe(true)
+    expect(await region.locator('.project-work-recipient').textContent()).toBe('提问对象：' + firstName)
     // A second device renames the chosen assistant. The project retains its ID and displays the current name.
     await owner.json('custom-agents/' + agent.id, {
       method: 'PATCH',

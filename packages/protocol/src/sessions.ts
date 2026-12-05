@@ -213,15 +213,15 @@ export interface DriverTaskSummary {
   pluginIds?: string[]
   /** A session of an assistant or of a group chat, which Latch no longer runs: private, and it only opens to be read. */
   personal?: { assistantId: string; groupId?: string }
-  /** One of 我的 Agent; absent: 通用. The session's agent is fixed once it starts. */
+  /** One of 我的 Agent; absent on a Code session and on a chat with a kept 通用 (`generalChat`). Fixed once it starts. */
   agent?: SessionAgentRef
-  /** It received private context with no agent named, such as 通用, an automation's run or a fork of a private session: reading it takes the same scope as an agent. */
+  /** It received private context with no agent named, such as a kept 通用's chat, an automation's run or a fork of a private session: reading it takes the same scope as an agent. */
   agentPrivate?: true
   /** The automation this session is a run of. */
   automationId?: string
   /**
-   * A conversation with 通用 in 我的 Agent (started with `customAgentId: 'general'`): it names no Agent, so 通用 applies as
-   * to any session, but it belongs to 我的 Agent rather than Code. Host metadata; a driver's claim is dropped.
+   * A conversation with a kept 通用 in 我的 Agent (started with `customAgentId: 'general'`): it names no `agent`, but it
+   * belongs to 我的 Agent rather than Code. Host metadata; a driver's claim is dropped.
    */
   generalChat?: true
   /** The plugin page that started this session (Host metadata; a driver's claim is dropped). */

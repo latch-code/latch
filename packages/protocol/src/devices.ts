@@ -386,6 +386,7 @@ export const NOT_ACCEPTED_5XX: ReadonlySet<string> = new Set([
   'agent-paused',
   'agent-handshake-timeout',
   'model-gateway-unavailable',
+  'agent-migration-pending',
 ])
 
 /** A definite refusal excludes timeouts and unconfirmed steers; an explicit pre-acceptance 5xx is definite too. */

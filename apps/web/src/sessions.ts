@@ -84,7 +84,7 @@ export type SessionFilter = 'all' | 'archived'
 
 /**
  * The two places of a wide window's navigation: Code (the sessions you start) and 我的 Agent (the sessions delegated to
- * one of your Agents, and conversations with 通用). A session's place is fixed when it starts: only `TaskSummary.agent` and
+ * one of your Agents, a kept 通用's chat among them). A session's place is fixed when it starts: only `TaskSummary.agent` and
  * `TaskSummary.generalChat` say it is 我的 Agent's.
  */
 export type Space = 'code' | 'agents'

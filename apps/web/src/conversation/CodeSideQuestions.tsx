@@ -13,7 +13,6 @@ import {
   type RefObject,
 } from 'react'
 import {
-  GENERAL_AGENT_ID,
   SIDE_QUESTION_CHARS,
   codeContextQuote,
   escapeSecurityText,
@@ -39,7 +38,6 @@ import {
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { AgentReplyContent } from '../agents/AgentReplyContent.tsx'
 import { askAgentLabel } from '../agents/chat.ts'
-import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'
 import { ApiError, api, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { currentLocale, defineCopy, useLocale } from '../core/i18n.ts'
 import { quoteHeading, quotedExcerpt } from '../composer/quotedExcerpt.ts'
@@ -251,11 +249,8 @@ export function CodeSideQuestions({
     onInsert(quotedExcerpt('agent', answer))
     return true
   })
-  const generalName = AGENT_SPACE_COPY.general
-  const targets = useMemo(
-    () => data?.targets.map(target => (target.id === GENERAL_AGENT_ID ? { ...target, name: generalName } : target)),
-    [data?.targets, generalName],
-  )
+  // The Host names each Agent as its record does, a kept 通用 included.
+  const targets = data?.targets
   const findTarget = useCallback((id: string) => targets?.find(target => target.id === id), [targets])
   const selectedTarget = findTarget(selectedTargetId)
   const orderedQuestions = useMemo(() => data?.questions.toReversed(), [data?.questions])
@@ -556,8 +551,7 @@ export function CodeSideQuestions({
   }
   const draftTarget = draft && findTarget(draft.targetAgentId)
   const recordedTargetName = draft?.receipt?.targetName ?? draft?.followUp?.targetName
-  const draftTargetName =
-    draftTarget?.name ?? (recordedTargetName && draft?.targetAgentId === GENERAL_AGENT_ID ? generalName : recordedTargetName)
+  const draftTargetName = draftTarget?.name ?? recordedTargetName
   const label = askAgentLabel(draftTargetName)
   const editor =
     draft && !draft.minimized && canAsk && controls
@@ -998,7 +992,7 @@ function Answer({ item, sourceChanged = false }: { item: Question; sourceChanged
   const [isEditing, setEditing] = useState(false)
   const [inserted, setInserted] = useState(false)
   const [chatFailed, setChatFailed] = useState(false)
-  const avatar = item.target.id === GENERAL_AGENT_ID ? 'general' : agents?.find(agent => agent.id === item.target.id)?.avatar
+  const avatar = agents?.find(agent => agent.id === item.target.id)?.avatar
   const answer = item.status === 'completed' && item.answer ? item.answer : undefined
   const target = controls?.followUpTarget(item.target.id)
   const followUp = item.status !== 'running' && !sourceChanged && target !== undefined

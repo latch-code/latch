@@ -1,20 +1,21 @@
 import { testHarness } from '@latch-code/testkit'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CustomAgentDetail, CustomAgentSummary, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import type { CustomAgentDetail, CustomAgentSummary, GeneralAgentSummary, HostCatalog, TaskSummary } from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError, readPending, submissionRequest, writePending } from '../src/core/api.ts'
 import {
-  agentEntries,
   agentHarnesses,
   agentSessions,
   delegationMode,
   delegationChoice,
   delegationSubmission,
   draftOf,
-  generalChoice,
   dutyLine,
+  findAgent,
+  listedAgents,
   normalizedDraft,
   patchOf,
   rebaseDraft,
+  refusalChangesList,
   saveWaits,
   scheduleWords,
   sessionAgent,
@@ -73,14 +74,18 @@ const task = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary =>
   ({ id, title: id, status: 'idle', updatedAt: '2026-11-10T00:00:00.000Z', harnessId: 'standard', ...extra }) as TaskSummary
 
 describe('我的 Agent model', () => {
-  it('lists 通用 first, then the Host’s order', () => {
-    const entries = agentEntries({
-      general: { memoryCount: 2 },
-      agents: [summary({ id: 'agt_b', name: 'B' }), summary({ id: 'agt_a', name: 'A' })],
-    })
-    expect(entries.map(entry => entry.name)).toEqual(['通用', 'B', 'A'])
-    expect(entries[0]).toMatchObject({ kind: 'general', memoryCount: 2 })
-    expect(agentEntries(undefined)).toEqual([])
+  it('lists only the Agents the Host sent: none built in, a kept 通用 as one of them', () => {
+    const agents = [summary({ id: 'agt_b', name: 'B' }), summary({ id: 'agt_a', name: 'A' })]
+    const general = summary({ id: 'general', name: '通用' }) as GeneralAgentSummary
+    expect(listedAgents({ customAgents: [] })).toEqual([])
+    expect(listedAgents({ customAgents: undefined, generalAgent: general })).toBeUndefined()
+    expect(listedAgents({ customAgents: agents })?.map(agent => agent.name)).toEqual(['B', 'A'])
+    expect(listedAgents({ customAgents: agents, generalAgent: general })?.map(agent => agent.id)).toEqual(['agt_b', 'agt_a', 'general'])
+    expect(findAgent({ customAgents: agents }, 'general')).toBeUndefined()
+    expect(findAgent({ customAgents: agents, generalAgent: general }, 'general')).toBe(general)
+    // Withheld with the list it travels beside.
+    expect(findAgent({ customAgents: undefined, generalAgent: general }, 'general')).toBeUndefined()
+    expect(findAgent({ customAgents: agents }, 'agt_a')?.name).toBe('A')
   })
 
   it('offers only ready Harnesses that can receive an Agent', () => {
@@ -91,19 +96,17 @@ describe('我的 Agent model', () => {
     expect(agentHarnesses(offered)).toEqual([])
   })
 
-  it('keeps 通用 on Standard Agent even when another Harness is the Code default', () => {
-    expect(generalChoice(catalog({ defaults: { harnessId: 'codex', mode: 'chat', workspaceId: 'notes' } }))).toMatchObject({
-      harnessId: 'standard',
+  it('starts a kept 通用 from its own record, on its own Harness and in no project', () => {
+    const general = summary({ id: 'general', name: '通用', harnessId: 'codex' })
+    const harness = catalog().harnesses[1]!
+    const choice = delegationChoice(general)
+    expect(choice).toMatchObject({ harnessId: 'codex', workspaceId: 'default' })
+    expect(delegationSubmission({ agent: general, harness, choice, prompt: '你好', worktree: undefined, inProject: false })).toEqual({
+      customAgentId: 'general',
+      prompt: '你好',
       mode: 'agent',
-      workspaceId: 'default',
-    })
-    expect(generalChoice(catalog({ harnesses: [testHarness('codex', { kind: 'agent' })] }))).toMatchObject({ harnessId: 'standard' })
-    // When 通用 explicitly selects an external Harness or default permission mode, generalChoice reflects it.
-    expect(generalChoice(catalog(), { harnessId: 'codex', engineOptions: { mode: 'on-request' } })).toMatchObject({
       harnessId: 'codex',
-      mode: 'agent',
       workspaceId: 'default',
-      config: { mode: 'on-request' },
     })
   })
 
@@ -418,6 +421,12 @@ describe('a delegation start', () => {
     })
     expect(delegationSubmission({ ...base, worktree: branch, inProject: false })).not.toHaveProperty('worktree')
     expect(delegationSubmission({ ...base, worktree: undefined, inProject: true })).not.toHaveProperty('worktree')
+  })
+
+  it('reads the list again when a start is refused because the Agent was deleted or its chat is elsewhere', () => {
+    for (const code of ['agent-not-found', 'agent-deleted', 'agent-chat-exists', 'agent-chat-starting'])
+      expect(refusalChangesList(code)).toBe(true)
+    for (const code of ['agent-start-failed', 'side-question-target-unavailable', undefined]) expect(refusalChangesList(code)).toBe(false)
   })
 })
 

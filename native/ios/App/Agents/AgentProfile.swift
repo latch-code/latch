@@ -17,7 +17,7 @@ struct AgentProfileSheet: View {
     @StateObject private var files = SessionFilePreview()
     @State private var detent = PresentationDetent.medium
     private var general: Bool { id == PhoneAgents.generalId }
-    private var summary: NativeJSON { model.snapshot["customAgents"].array.first { $0["id"].string == id } ?? .null }
+    private var summary: NativeJSON { PhoneAgents.record(model.snapshot, id: id) }
     private var entry: PhoneAgentEntry? { PhoneAgents.entry(model.snapshot, id: id, windowOpen: model.verifiedUntil != nil) }
     var body: some View {
         NavigationStack {
@@ -102,7 +102,7 @@ struct AgentProfileSheet: View {
         if entry.destination != .local { section("工作电脑") { AgentWorkComputer(entry: entry) } }
         if entry.destination == .local, model.snapshot["catalog"]["features"]["agentMentions"].bool {
             detailed { value in
-                let agent = general ? value["general"] : value["agent"]
+                let agent = value["agent"]
                 let engine = model.engineInfo(entry.harnessId)
                 let supported = general || (agent["mode"].string == "agent" && (entry.harnessId == "standard" || engine["skills"].string == "server"))
                 ConsultationPermission(owner: id, agent: agent, supported: supported,
@@ -143,8 +143,8 @@ struct AgentProfileSheet: View {
                         }.buttonStyle(.plain)
                     }
                     if general {
-                        let general = value["general"]
-                        let harnessId = general["harnessId"].string ?? "standard"
+                        let general = value["agent"]
+                        let harnessId = general["harnessId"].string ?? ""
                         let harness = model.engineInfo(harnessId)
                         section("Harness · 模型") {
                             Text(model.engineName(harnessId) + (PhoneStart.usesServices(harness) ? " · "
@@ -174,7 +174,6 @@ struct AgentProfileSheet: View {
             }
             HStack(spacing: 6) {
                 Text(entry.name).font(.system(size: 22, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
-                if entry.general { BuiltInMark() }
                 if let words = entry.face.words { FaceWord(face: entry.face, words: words) }
             }
             if !entry.duty.isEmpty { Text(entry.duty).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink2) }
@@ -453,7 +452,7 @@ private struct UpcomingSection: View {
     private func row(_ item: NativeJSON) -> some View {
         let automationId = item.id
         let held = PhoneScheduleWrite.held(model.pending, automationId: automationId)
-        let block = PhoneScheduleWrite.blocker(agent: id == PhoneAgents.generalId ? .null : agent, connected: model.connected, canRun: model.canRun)
+        let block = PhoneScheduleWrite.blocker(agent: agent, connected: model.connected, canRun: model.canRun)
         let on = item["enabled"].bool
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {

@@ -85,6 +85,7 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
   // Choosing whom to ask opens the picker at once, with the keys in its menu. It asks once the picker is drawn: a
   // picker mounted with a request already made has nothing to open for.
   const [recipientRequest, setRecipientRequest] = useState(0)
+  const askButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (choosingRecipient) setRecipientRequest(value => value + 1)
   }, [choosingRecipient])
@@ -155,7 +156,11 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
       placeholder={COPY.chooseRecipient}
       options={options.map(agent => ({ value: agent.id, label: escapeSecurityText(agent.name) }))}
       openRequest={recipientRequest}
-      onValueChange={recipientId => shell.setProjectWorkSelection({ ...selection, recipientId })}
+      onValueChange={recipientId => {
+        shell.setProjectWorkSelection({ ...selection, recipientId })
+        // The only Agent, once chosen, is plain text and can hold no focus: 问 is what comes next.
+        if (options.length === 1) requestAnimationFrame(() => askButton.current?.focus())
+      }}
     />
   )
   return (
@@ -317,6 +322,7 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
               {canAsk && (choosingRecipient || (addressee && options.length > 1)) && recipientPicker}
               {canAsk && (
                 <Button
+                  ref={askButton}
                   size="sm"
                   variant="secondary"
                   icon={MessageGlyph}

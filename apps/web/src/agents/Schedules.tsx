@@ -617,7 +617,7 @@ function ScheduleCard({
 }
 
 /**
- * 定时: this Agent's automations (通用's: those that name no Agent). New and edit, 立即运行, 暂停 / 继续 and 删除, each
+ * 定时: this Agent's automations. New and edit, 立即运行, 暂停 / 继续 and 删除, each
  * with a requestId and a kept request when its result is unknown; a device or Agent that cannot is told why.
  */
 export function SchedulesTab({
@@ -635,8 +635,8 @@ export function SchedulesTab({
 }: {
   catalog: HostCatalog | undefined
   access: DeviceAccess
-  /** Absent for 通用. */
-  agentId: string | undefined
+  agentId: string
+  /** Absent while the Host withholds it, or once it is gone. */
   agent: CustomAgentSummary | undefined
   /** Absent while the Host is confirming a write and leaves them out of the snapshot. */
   automations: AutomationSummary[] | undefined

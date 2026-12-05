@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 
-import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
+import type { AutomationSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   Count,
@@ -20,7 +20,6 @@ import {
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { startBlock } from '../composerChoice.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
@@ -29,7 +28,7 @@ import { WriteNotice } from './AgentForm.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'
 import { ownerName, topicOwner } from './chat.ts'
-import { agentDelegatedHandoffs, generalChoice, hasGeneral, readsAgents } from './model.ts'
+import { agentDelegatedHandoffs, listedAgents, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
@@ -70,11 +69,9 @@ const COPY = defineCopy(
   },
 )
 
-/** The roster as the shell's snapshot gives it: your Agents, 通用 where this device reads Agents, and deleted ones with topics. */
-export function shellRoster(shell: Pick<ShellState, 'snapshot' | 'catalog'>): RosterRow[] {
-  const general = hasGeneral(shell.snapshot)
-  const blocked = general ? startBlock(shell.snapshot, generalChoice(shell.catalog ?? undefined, shell.snapshot.generalAgent)) : null
-  return rosterRows(shell.snapshot, { general, generalBlocked: blocked?.message })
+/** The roster as the shell's snapshot gives it: the Host's Agents, and deleted ones with topics. */
+export function shellRoster(shell: Pick<ShellState, 'snapshot'>): RosterRow[] {
+  return rosterRows(shell.snapshot)
 }
 
 /** The Agent in view: the open topic's, or the one whose new topic is open. */
@@ -284,7 +281,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const [removal, setRemoving] = useState<Pick<RosterRow, 'id' | 'name'> | null>(null)
   const writes = shell.agentRemovals
   const canDelete = canRun && shell.access.scopes.has('view')
-  const removing = removal && snapshot.customAgents?.every(agent => agent.id !== removal.id) !== true ? removal : null
+  const removing = removal && listedAgents(snapshot)?.every(agent => agent.id !== removal.id) !== true ? removal : null
   const menu: AgentRowMenu = row => {
     if (row.gone || row.confirming) return null
     return (
@@ -302,7 +299,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                 leading: <Icon icon={SettingsGlyph} size={14} />,
                 onSelect: () => shell.openMyAgent({ id: row.id, tab: 'settings' }),
               },
-              ...(row.id !== GENERAL_AGENT_ID && canDelete
+              ...(canDelete
                 ? [
                     {
                       id: 'delete',
@@ -379,7 +376,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   )
 }
 
-/** A conversation's Agent by name: 通用, or one of yours; one deleted since keeps its sessions, under 「已删除的 Agent」. */
+/** A conversation's Agent by name; one deleted since keeps its sessions, under 「已删除的 Agent」. `agents`: `listedAgents`. */
 export function delegationAgent(
   agents: readonly CustomAgentSummary[] | undefined,
   task: Pick<TaskSummary, 'agent' | 'generalChat'>,

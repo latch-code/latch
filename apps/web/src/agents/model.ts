@@ -7,7 +7,6 @@ import {
   type CustomAgentDetail,
   type CustomAgentPatch,
   type CustomAgentSummary,
-  type GeneralAgentSummary,
   type HandoffSummary,
   type HarnessInfo,
   type HostCatalog,
@@ -25,11 +24,6 @@ import type { AvatarState } from './avatarFace.ts'
 import { agentTopics, topicOwner } from './chat.ts'
 import { personActivity, WAITS_ON_YOU } from './personWords.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-
-/** One entry of 我的 Agent's list: 通用 first, then the Host's own order. */
-export type AgentEntry =
-  | { kind: 'general'; id: typeof GENERAL_AGENT_ID; name: string; memoryCount: number }
-  | { kind: 'custom'; id: string; name: string; summary: CustomAgentSummary }
 
 const COPY = defineCopy(
   {
@@ -60,46 +54,24 @@ const COPY = defineCopy(
   },
 )
 
-export function agentEntries(list: { general?: { memoryCount: number }; agents: readonly CustomAgentSummary[] } | undefined): AgentEntry[] {
-  if (!list) return []
-  const general = list.general
-  return [
-    // 通用 is not built in: it is listed only where this Host still has that Agent.
-    ...(general
-      ? [{ kind: 'general', id: GENERAL_AGENT_ID, name: AGENT_SPACE_COPY.general, memoryCount: general.memoryCount } satisfies AgentEntry]
-      : []),
-    ...list.agents.map(summary => ({ kind: 'custom' as const, id: summary.id, name: summary.name, summary })),
-  ]
+/**
+ * The Host's Agents as one list: yours, then a 通用 an earlier version left, which the Host sends apart
+ * (`generalAgent`) but which is an ordinary Agent in every other way. Absent while the Host withholds the list.
+ */
+export function listedAgents(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>): readonly CustomAgentSummary[] | undefined {
+  if (snapshot.customAgents === undefined || !snapshot.generalAgent) return snapshot.customAgents
+  return [...snapshot.customAgents, snapshot.generalAgent]
+}
+
+/** One of the Host's Agents by ID, a kept 通用 included; undefined once it is gone or while the list is withheld. */
+export function findAgent(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>, id: string): CustomAgentSummary | undefined {
+  if (id === GENERAL_AGENT_ID) return snapshot.customAgents === undefined ? undefined : snapshot.generalAgent
+  return snapshot.customAgents?.find(agent => agent.id === id)
 }
 
 /** The Harnesses an Agent can run on now: ready, saved, and able to receive an Agent's instructions. */
 export function agentHarnesses(catalog: HostCatalog | undefined): HarnessInfo[] {
   return (catalog?.harnesses ?? []).filter(harness => harness.status === 'ready' && harness.agentContext !== undefined && !harness.offer)
-}
-
-/**
- * New 通用 topics use 通用's own Harness (Standard Agent by default) in its fixed home, independently of Code's default.
- */
-export function generalChoice(
-  catalog: HostCatalog | undefined,
-  general?: Pick<GeneralAgentSummary, 'harnessId' | 'model' | 'engineOptions'>,
-): ComposerChoice {
-  const harnessId = general?.harnessId ?? 'standard'
-  const harness = catalog?.harnesses.find(item => item.id === harnessId)
-  const model = general?.model ?? catalog?.defaults.model
-  const hostModels = !harness || usesHostModels(harness)
-  const config = hostModels
-    ? general?.engineOptions && Object.keys(general.engineOptions).length
-      ? { ...general.engineOptions }
-      : undefined
-    : withServicePick(general?.engineOptions, general?.model, harness?.catalogue?.options.find(option => option.category === 'model')?.id)
-  return {
-    mode: 'agent',
-    workspaceId: 'default',
-    harnessId,
-    ...(hostModels && model ? { model } : {}),
-    ...(config ? { config } : {}),
-  }
 }
 
 /** Whether the Harness runs on Latch's model services, so an Agent's model applies to it. */
@@ -129,20 +101,19 @@ export function worksIn(catalog: HostCatalog | undefined, projectId: string | un
   return project ? projectName(project) : COPY.removedProject
 }
 
-/** This Agent's topics that are not archived, newest first; 通用's are the conversations marked as its. */
+/** This Agent's topics that are not archived, newest first. */
 export function agentSessions(tasks: readonly TaskSummary[], id: string): TaskSummary[] {
   return agentTopics(tasks, id).open
 }
 
-/** The Agent a session belongs to in 我的 Agent, by its summary: one of yours, or 通用 for a conversation with it. */
+/** The Agent a session belongs to in 我的 Agent, by its summary: one of yours, a kept 通用 included. */
 export function sessionAgent(
-  snapshot: Pick<AppSnapshot, 'customAgents'>,
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
   task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined,
 ): { id: string; name: string; avatar?: AgentAvatar } | undefined {
   const id = topicOwner(task)
   if (!id) return undefined
-  if (id === GENERAL_AGENT_ID) return { id, name: AGENT_SPACE_COPY.general }
-  const found = snapshot.customAgents?.find(agent => agent.id === id)
+  const found = findAgent(snapshot, id)
   return {
     id,
     name: found?.name ?? (snapshot.customAgents ? AGENT_SPACE_COPY.deletedAgent : 'Agent'),
@@ -151,23 +122,19 @@ export function sessionAgent(
 }
 
 /**
- * Who answers in a session of 我的 Agent: the helper's face and name (通用's own; a deleted one's neutral face). Code's
- * sessions have none, so their author line keeps the Harness and the model.
+ * Who answers in a session of 我的 Agent: the helper's face and name (a deleted one's neutral face). Code's sessions have
+ * none, so their author line keeps the Harness and the model.
  */
 export function speakerOf(
-  snapshot: Pick<AppSnapshot, 'customAgents'>,
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
   task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined,
-): { name: string; avatar: AgentAvatar | 'general' } | undefined {
+): { name: string; avatar: AgentAvatar | 'unknown' } | undefined {
   const named = sessionAgent(snapshot, task)
-  return named ? { name: named.name, avatar: named.avatar ?? 'general' } : undefined
+  return named ? { name: named.name, avatar: named.avatar ?? 'unknown' } : undefined
 }
 
 /** Whether this device may read Agents at all: their contents are private to a device with the full data scope. */
 export const readsAgents = (snapshot: Pick<AppSnapshot, 'device'>) => snapshot.device.dataScope === 'all'
-
-/** Whether 通用 is one of this Host's Agents: nothing creates one, and it is gone once deleted. */
-export const hasGeneral = (snapshot: Pick<AppSnapshot, 'device' | 'generalAgent'>) =>
-  readsAgents(snapshot) && snapshot.generalAgent !== undefined
 
 /** Whether this device can delegate: the Host has 我的 Agent, and the device runs sessions and reads Agents. */
 export const canDelegate = (snapshot: Pick<AppSnapshot, 'device' | 'catalog'>, access: { scopes: ReadonlySet<string> }) =>
@@ -229,7 +196,7 @@ export function agentLiveWord(
 export type ConsultationScope = ReturnType<typeof consultationScope>
 
 /** The current settings screen grants local peers. Older, narrower scopes survive unrelated edits. */
-export function consultationPatch(scope: ConsultationScope) {
+function consultationPatch(scope: ConsultationScope) {
   if (scope === 'off') return { canConsultAgents: false }
   if (scope === 'local') return { canConsultAgents: true, canConsultLocalAgents: true }
   return { canConsultAgents: true, canConsultLocalAgents: false, canConsultDeepSeek: scope === 'legacy-dsh' }
@@ -415,6 +382,13 @@ export function writeOutcome(error: unknown): WriteOutcome {
   if (error instanceof ClientError) return { kind: 'refused', message: error.message }
   return { kind: 'refused', message: COPY.refused }
 }
+
+/**
+ * A refused start that says the list this device holds is behind: the chat exists or is starting elsewhere, or the
+ * Agent was deleted, so the list is read again and the person picks from what the Host now has.
+ */
+export const refusalChangesList = (code: string | undefined) =>
+  code === 'agent-chat-exists' || code === 'agent-chat-starting' || code === 'agent-not-found' || code === 'agent-deleted'
 
 /** A read that a smaller data scope cannot make, as opposed to one that failed. */
 export const lockedRead = (error: unknown) => error instanceof ApiError && error.code === 'agent-scope-required'

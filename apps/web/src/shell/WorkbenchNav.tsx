@@ -85,7 +85,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
       )}
       <IconButton label={COPY.search} icon={SearchGlyph} onClick={shell.openSearch} />
       {shell.catalog?.features?.automations && (
-        <IconButton label={COPY.scheduled} icon={ScheduleGlyph} onClick={() => shell.openMyAgent({ id: 'general', tab: 'schedules' })} />
+        <IconButton label={COPY.scheduled} icon={ScheduleGlyph} onClick={shell.openAgentSchedules} />
       )}
       {shell.canBrowseMarketplace && (
         <IconButton

@@ -32,7 +32,7 @@ public struct PhoneWorkPostChoice: Equatable, Identifiable, Sendable {
         }
         // 通用 is a target only where this Host still has that Agent.
         if snapshot["generalAgent"] != .null {
-            rows.append(agent(PhoneAgents.generalId, name: snapshot["generalAgent"]["name"].string ?? PhoneAgents.generalName))
+            rows.append(agent(PhoneAgents.generalId, name: snapshot["generalAgent"]["name"].string ?? "Agent"))
         }
         for entry in agents {
             guard let id = entry["id"].string, PhoneAgents.validId(id), id != PhoneAgents.generalId, let name = entry["name"].string else { continue }

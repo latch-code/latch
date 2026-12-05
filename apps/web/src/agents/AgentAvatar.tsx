@@ -8,7 +8,7 @@ import {
   BRACKET_STROKE,
   EYE_X,
   eyeShape,
-  GENERAL_AVATAR,
+  UNKNOWN_AVATAR,
   PROP_ALERT,
   PROP_ASK,
   PROP_CURSOR,
@@ -72,7 +72,7 @@ function useAvatarMotion(ref: RefObject<SVGSVGElement | null>, size: number, sta
 }
 
 /**
- * An Agent's face: a pair of brackets around two eyes on a soft plate, in the Agent's hue (`general` is 通用, in grey).
+ * An Agent's face: a pair of brackets around two eyes on a soft plate, in the Agent's hue (`unknown`, for one this device cannot name, in grey).
  * From 32px it blinks, glances and now and then squints, and wears a small prop for its state: a cursor while running,
  * an amber ? while it waits for you, a red ! after a failure, a drifting z while it cannot start. The state word stays
  * beside it; the face only goes along. Beside a name it is decorative.
@@ -88,7 +88,7 @@ export function AgentAvatar({
   still = false,
   className,
 }: {
-  avatar: Avatar | 'general'
+  avatar: Avatar | 'unknown'
   size: number
   state?: AvatarState
   /** False only where the face stands for itself, such as a choice in the picker. */
@@ -99,8 +99,8 @@ export function AgentAvatar({
 }) {
   const ref = useRef<SVGSVGElement>(null)
   useAvatarMotion(ref, size, state, still)
-  const face = avatar === 'general' ? GENERAL_AVATAR : avatar
-  const picture = useAvatarImage(avatar !== 'general' && avatar.kind === 'image' ? avatar.image : undefined)
+  const face = avatar === 'unknown' ? UNKNOWN_AVATAR : avatar
+  const picture = useAvatarImage(avatar !== 'unknown' && avatar.kind === 'image' ? avatar.image : undefined)
   const clip = useId()
   const tier = avatarTier(size)
   const props = tier === 'full'
@@ -117,7 +117,7 @@ export function AgentAvatar({
       data-tier={tier}
       data-picture={picture ? '' : undefined}
       focusable="false"
-      {...(decorative || avatar === 'general' ? { 'aria-hidden': true } : { role: 'img', 'aria-label': avatarName(avatar) })}>
+      {...(decorative || avatar === 'unknown' ? { 'aria-hidden': true } : { role: 'img', 'aria-label': avatarName(avatar) })}>
       <rect className="agent-avatar-plate" width="40" height="40" rx="13" />
       {picture && (
         <>

@@ -230,7 +230,7 @@ export function MemoryTab({
   /** A topic's title while it is listed on this device; undefined otherwise. */
   topicTitle?: (sessionId: string) => string | undefined
   onOpenTopic?: ((sessionId: string) => void) | undefined
-  /** One of 我的 Agent (not 通用): its 「认识你」 switch. */
+  /** One of 我的 Agent (not 通用 itself), on a Host that still has a 通用: its 「认识你」 switch. */
   knowsYou?: { agent: CustomAgentSummary; canRun: boolean } | undefined
 }) {
   const [adding, setAdding] = useState(false)

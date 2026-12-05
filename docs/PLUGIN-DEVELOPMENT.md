@@ -766,7 +766,7 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 
 签名以 [bridge.ts](../packages/sdk/src/bridge.ts) 为准，可选方法旧 Driver 可以不实现。
 
-**拒绝与「结果未知」。** 客户端把 5xx 当作结果未知并保留原 `requestId` 重试。例外是 `NOT_ACCEPTED_5XX`（`@latch-code/protocol`）里的码：`agent-start-failed`、`agent-refused`、`agent-paused`、`agent-handshake-timeout`、`model-gateway-unavailable`、`agent-busy`、`audit-unavailable`、`presence-unavailable`。它们表示什么都没有记下：客户端丢弃 `requestId` 让人重发，Host 放下为这个请求保留的附件。
+**拒绝与「结果未知」。** 客户端把 5xx 当作结果未知并保留原 `requestId` 重试。例外是 `NOT_ACCEPTED_5XX`（`@latch-code/protocol`）里的码：`agent-start-failed`、`agent-refused`、`agent-paused`、`agent-handshake-timeout`、`model-gateway-unavailable`、`agent-busy`、`audit-unavailable`、`presence-unavailable`、`agent-migration-pending`。它们表示什么都没有记下：客户端丢弃 `requestId` 让人重发，Host 放下为这个请求保留的附件。
 
 - `createTask`、`prompt` 只能在这一轮还没有任何记录（没有用户消息、回执、可能之后发出的排队项）时抛这些码。
 - 记下任何东西之后失败，用不在清单里的 5xx（如 `storage-unavailable`），让客户端用同一 `requestId` 重试。

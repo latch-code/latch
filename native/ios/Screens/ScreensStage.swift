@@ -1285,7 +1285,8 @@ import UIKit
      "memories":[],"sessions":[]}
     """ }
     private static let general = """
-    {"general":{"id":"general","instructions":"回答用中文，先给结论。","revision":2},
+    {"agent":{"id":"general","name":"通用","harnessId":"standard","mode":"agent","available":true,"canAutomate":true,"instructions":"回答用中文，先给结论。","skills":[],"revision":2},
+     "general":{"id":"general","instructions":"回答用中文，先给结论。","revision":2},
      "memories":[{"id":"mem_3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f","content":"我在东京时区工作。","revision":1,"createdAt":"{{-900000}}","updatedAt":"{{-900000}}"}]}
     """
     private static let proposalsText = """

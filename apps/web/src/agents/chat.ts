@@ -1,13 +1,4 @@
-import {
-  GENERAL_AGENT_ID,
-  type AppSnapshot,
-  type CustomAgentSummary,
-  type HarnessInfo,
-  type ModelRef,
-  type TaskMode,
-  type TaskSummary,
-} from '@latch-code/protocol'
-import type { PendingSubmission } from '../core/api.ts'
+import { GENERAL_AGENT_ID, type AppSnapshot, type CustomAgentSummary, type ModelRef, type TaskSummary } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { rowStatus } from '../sessions.ts'
 import { personActivity, WAITS_ON_YOU } from './personWords.ts'
@@ -20,10 +11,9 @@ const COPY = defineCopy(
 )
 
 /**
- * 通用's explicit chat belongs here too. Other sessions with its private context do not acquire that ownership.
+ * The Agent a session belongs to in 我的 Agent: one of yours, or none (Code). A kept 通用's chat carries no `agent`, only
+ * its own mark (`generalChat`), so it is named by that Agent's ID here.
  */
-
-/** The Agent a session belongs to in 我的 Agent: one of yours, 通用 for a conversation with it, or none (Code). */
 export function topicOwner(task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined): string | undefined {
   return task?.agent?.customAgentId ?? (task?.generalChat ? GENERAL_AGENT_ID : undefined)
 }
@@ -48,12 +38,8 @@ export function isPersonalChat(snapshot: Pick<AppSnapshot, 'agentChats' | 'catal
 
 export function personalChatModel(snapshot: AppSnapshot, task: TaskSummary | undefined): ModelRef | undefined {
   if (!task || task.harnessId !== 'standard' || !isPersonalChat(snapshot, task)) return undefined
-  if (task.generalChat) {
-    const general = snapshot.generalAgent
-    return (general?.harnessId ?? 'standard') === task.harnessId ? general?.model : undefined
-  }
-  if (!task.agent) return undefined
-  const agent = snapshot.customAgents?.find(item => item.id === task.agent?.customAgentId)
+  const owner = topicOwner(task)
+  const agent = owner === GENERAL_AGENT_ID ? snapshot.generalAgent : snapshot.customAgents?.find(item => item.id === owner)
   return agent?.harnessId === task.harnessId ? agent.model : undefined
 }
 
@@ -82,32 +68,11 @@ export function openAgent(target: MyAgentTarget | undefined, snapshot: Pick<AppS
   return { kind: 'page', target: { id: target.id }, ...(section ? { section } : {}) }
 }
 
-/** The mode of a new 通用 topic; existing topics retain their recorded mode. */
-export function generalMode(): TaskMode {
-  return 'agent'
-}
-
-/** A new 通用 topic: its configured Harness (Standard Agent by default), with the Host choosing its private home. */
-export function generalSubmission(input: {
-  harness?: Pick<HarnessInfo, 'id' | 'capabilities'>
-  model: ModelRef | undefined
-  prompt: string
-}): Omit<PendingSubmission, 'requestId'> & { customAgentId: string } {
-  const harnessId = input.harness?.id ?? 'standard'
-  const hostModels = !input.harness || input.harness.capabilities.models.owner === 'latch'
-  return {
-    customAgentId: GENERAL_AGENT_ID,
-    prompt: input.prompt,
-    mode: generalMode(),
-    harnessId,
-    workspaceId: 'default',
-    ...(hostModels && input.model ? { model: input.model } : {}),
-  }
-}
-
-/** The name the frame and the lists show for an owner: 通用, the Agent's own, or 已删除的 Agent once it is gone. */
+/**
+ * The name the frame and the lists show for an owner: the Agent's own, or 已删除的 Agent once it is gone. `agents` is the
+ * Host's whole list (`listedAgents`), a kept 通用 included.
+ */
 export function ownerName(agents: readonly Pick<CustomAgentSummary, 'id' | 'name'>[] | undefined, owner: string): string {
-  if (owner === GENERAL_AGENT_ID) return AGENT_SPACE_COPY.general
   if (agents === undefined) return 'Agent'
   return agents.find(agent => agent.id === owner)?.name ?? AGENT_SPACE_COPY.deleted
 }

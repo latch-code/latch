@@ -170,6 +170,13 @@ describe('foreground work delegation on a pinned computer', () => {
     expect(await x.call('open')).toMatchObject({ ok: false })
     expect(x.openSession).not.toHaveBeenCalled()
   })
+  it('refuses clearly and sends nothing when the work computer kept no 通用 to send from', async () => {
+    const x = setup()
+    x.handle.mockImplementation(async () => Response.json({ error: 'agent-not-found' }, { status: 404 }))
+    for (const action of ['delegate', 'retry']) expect(await x.call(action)).toMatchObject({ ok: false, error: 'source-agent-missing' })
+    expect(x.handle.mock.calls.every(([req]) => req.method === 'GET')).toBe(true)
+    expect(x.post.remote.status).toBe('prepared')
+  })
   it('reports an explicitly retired target receipt without claiming its old delivery failed', async () => {
     const x = setup()
     x.handle.mockImplementation(async req =>

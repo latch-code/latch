@@ -53,7 +53,7 @@ export function canHostAutoTeam(catalog: HostCatalog, workspaceId: string | unde
   return !!workspace && !workspace.unavailable && workspace.branch !== undefined && (workspace.folders?.length ?? 1) === 1
 }
 
-export function teamSpecialists(agents: readonly CustomAgentSummary[] | undefined, owner: string): CustomAgentSummary[] {
+export function teamSpecialists(agents: readonly CustomAgentSummary[] | undefined, owner?: string): CustomAgentSummary[] {
   return agents?.filter(agent => agent.available && !agent.workComputer && agent.id !== owner) ?? []
 }
 

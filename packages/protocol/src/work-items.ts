@@ -151,7 +151,7 @@ export const WORK_THREAD_LIMITS = {
   quotedChars: 8000,
 } as const
 
-/** Who a post is for: one session of the 待办, or one of 我的 Agent (`general` for 通用) in its one chat. */
+/** Who a post is for: one session of the 待办, or one of 我的 Agent (`general` for a kept 通用) in its one chat. */
 export type WorkPostTarget = { sessionId: string } | { customAgentId: string }
 
 /**

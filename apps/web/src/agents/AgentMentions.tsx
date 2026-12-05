@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   containsSecret,
-  GENERAL_AGENT_ID,
   type AgentAvatar as PersonalAvatar,
   type AgentMention,
   type AgentMentionCreate,
@@ -20,8 +19,7 @@ import { rebuiltFrom } from '../history/model.ts'
 import { splitStreamBlocks } from '../markdown/streamBlocks.ts'
 import { AgentReplyContent } from './AgentReplyContent.tsx'
 import { isPersonalChat, ownerName, personalChat, topicOwner } from './chat.ts'
-import { readsAgents } from './model.ts'
-import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { listedAgents, readsAgents } from './model.ts'
 
 export const MENTION_COPY = defineCopy(
   {
@@ -166,10 +164,7 @@ function saveRequests(device: string, scope: MentionScope) {
 export function useAgentMentions(snapshot: AppSnapshot, candidate: string | undefined, online: boolean, canRun: boolean) {
   const allowed =
     snapshot.catalog?.features?.agentMentions === true && readsAgents(snapshot) && snapshot.device.scopes?.includes('view') === true
-  const source =
-    allowed && (candidate === GENERAL_AGENT_ID || snapshot.customAgents?.some(a => a.id === candidate && !a.workComputer))
-      ? candidate
-      : undefined
+  const source = allowed && listedAgents(snapshot)?.some(a => a.id === candidate && !a.workComputer) ? candidate : undefined
   const device = snapshot.device.id
   // Navigation keeps recipients and unanswered writes. A new device or a loss of private access drops both.
   const scope = useMemo(() => restoreRequests(device, allowed && canRun), [device, allowed, canRun])
@@ -260,36 +255,24 @@ export function useAgentMentions(snapshot: AppSnapshot, candidate: string | unde
     }
   }, [scope, source, online, active, atWork, targetStates, revision, device])
 
-  const agents = snapshot.customAgents ?? []
+  const agents = listedAgents(snapshot) ?? []
   const targets =
     source && canRun
-      ? [
-          ...agents
-            .filter(agent => agent.id !== source && !agent.workComputer)
-            .map(agent => ({
-              id: agent.id,
-              name: agent.name,
-              description: agent.description,
-              avatar: agent.avatar,
-              disabled: agent.available ? undefined : (agent.unavailableReason ?? MENTION_COPY.unavailable),
-            })),
-          ...(source === GENERAL_AGENT_ID
-            ? []
-            : [
-                {
-                  id: GENERAL_AGENT_ID,
-                  name: AGENT_SPACE_COPY.general,
-                  description: AGENT_SPACE_COPY.generalDuty,
-                  avatar: 'general' as const,
-                  disabled: undefined,
-                },
-              ]),
-        ].map(target => {
-          const chat = personalChat(snapshot, target.id)
-          const session = chat?.state === 'ready' ? snapshot.tasks.find(item => item.id === chat.sessionId) : undefined
-          const busy = chat?.state === 'starting' || session?.status === 'running' || session?.status === 'waiting-approval'
-          return { ...target, disabled: busy ? MENTION_COPY.busy : target.disabled }
-        })
+      ? agents
+          .filter(agent => agent.id !== source && !agent.workComputer)
+          .map(agent => ({
+            id: agent.id,
+            name: agent.name,
+            description: agent.description,
+            avatar: agent.avatar,
+            disabled: agent.available ? undefined : (agent.unavailableReason ?? MENTION_COPY.unavailable),
+          }))
+          .map(target => {
+            const chat = personalChat(snapshot, target.id)
+            const session = chat?.state === 'ready' ? snapshot.tasks.find(item => item.id === chat.sessionId) : undefined
+            const busy = chat?.state === 'starting' || session?.status === 'running' || session?.status === 'waiting-approval'
+            return { ...target, disabled: busy ? MENTION_COPY.busy : target.disabled }
+          })
       : []
   const targetId = source ? scope.recipients.get(source) : undefined
   const target = targets.find(t => t.id === targetId)
@@ -445,7 +428,7 @@ function MentionReply({
 }: {
   text: string
   name: string
-  avatar: PersonalAvatar | 'general'
+  avatar: PersonalAvatar | 'unknown'
   expanded: boolean
   toggle: () => void
 }) {
@@ -485,7 +468,7 @@ export function AgentMentionHistory({
     AgentMentions,
     'source' | 'rows' | 'readError' | 'reload' | 'attempt' | 'canRun' | 'online' | 'expanded' | 'toggleReply' | 'retry'
   >
-  snapshot: Pick<AppSnapshot, 'agentChats' | 'catalog' | 'customAgents' | 'tasks' | 'approvals'>
+  snapshot: Pick<AppSnapshot, 'agentChats' | 'catalog' | 'customAgents' | 'generalAgent' | 'tasks' | 'approvals'>
   open: (item: AgentMention) => void
   items?: AgentMention[]
   reportError?: boolean
@@ -495,7 +478,7 @@ export function AgentMentionHistory({
   return (
     <section className="agent-mention-history" aria-label={MENTION_COPY.history}>
       {items.map(item => {
-        const agents = snapshot.customAgents
+        const agents = listedAgents(snapshot)
         const target = agents?.find(agent => agent.id === item.targetAgentId)
         const name = ownerName(agents, item.targetAgentId)
         const source = agents?.find(agent => agent.id === item.sourceAgentId)
@@ -546,7 +529,7 @@ export function AgentMentionHistory({
             data-message-id={`agent-mention:${item.id}`}>
             <div className={`message agent-exchange-prompt ${byAgent ? 'message-assistant' : 'message-user'}`}>
               <div className="agent-exchange-byline">
-                {byAgent && <SpeakerLine speaker={{ name: sender, avatar: source?.avatar ?? 'general' }} />}
+                {byAgent && <SpeakerLine speaker={{ name: sender, avatar: source?.avatar ?? 'unknown' }} />}
                 <span className="agent-exchange-note">
                   <VisibleText text={MENTION_COPY.recipient(name)} />
                 </span>
@@ -567,7 +550,7 @@ export function AgentMentionHistory({
                 <MentionReply
                   text={reply}
                   name={name}
-                  avatar={target?.avatar ?? 'general'}
+                  avatar={target?.avatar ?? 'unknown'}
                   expanded={mentions.expanded.has(item.id)}
                   toggle={() => mentions.toggleReply(item.id)}
                 />

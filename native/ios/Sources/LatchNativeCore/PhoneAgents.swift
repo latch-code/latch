@@ -105,24 +105,24 @@ public enum PhoneAgentAccess: String, Equatable, Sendable {
 }
 
 /**
- * The bracket face the Host gave an Agent: brackets around two eyes in one muted hue. 通用 is the same face in grey. An
- * Agent with a picture (`kind: "image"`) keeps its face beside it, and this App draws that face until it shows pictures.
+ * The bracket face the Host gave an Agent: brackets around two eyes in one muted hue, grey where it is unknown. An Agent
+ * with a picture (`kind: "image"`) keeps its face beside it, and this App draws that face until it shows pictures.
  */
 public struct PhoneAgentAvatar: Equatable, Sendable {
     public static let brackets = ["round", "curly", "square", "angle"]
     public static let eyeKinds = ["dot", "arc", "oval", "sleepy"]
     public static let hues = ["ink", "slate", "pine", "plum", "wisteria", "cocoa", "sand", "moss", "mist"]
-    public static let general = PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "neutral")
+    public static let unknown = PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "neutral")
     public let bracket: String
     public let eyes: String
     public let hue: String
     /**
      * A face of known parts, alone or kept under a picture; the picture's own fields are not read. Anything else (a kind
-     * or value from a later Host) draws as 通用's grey face: an Agent is never left out for its avatar.
+     * or value from a later Host) draws as the grey face: an Agent is never left out for its avatar.
      */
     public static func parse(_ value: NativeJSON) -> PhoneAgentAvatar {
         guard let kind = value["kind"].string, kind == "face" || kind == "image", let bracket = value["bracket"].string, brackets.contains(bracket),
-              let eyes = value["eyes"].string, eyeKinds.contains(eyes), let hue = value["hue"].string, hues.contains(hue) else { return general }
+              let eyes = value["eyes"].string, eyeKinds.contains(eyes), let hue = value["hue"].string, hues.contains(hue) else { return unknown }
         return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue)
     }
 }
@@ -202,8 +202,6 @@ public enum PhoneAgents {
         }
     }
     public static let generalId = "general"
-    public static let generalName = "通用"
-    public static let generalDuty = "未指定 Agent 时使用"
     public static func access(_ snapshot: NativeJSON, windowOpen: Bool = true, privateConfirmed: Bool = true, reading: Bool = false) -> PhoneAgentAccess {
         if snapshot == .null && reading { return .loading }
         guard snapshot["catalog"]["features"]["customAgents"].bool else { return .hidden }
@@ -219,7 +217,16 @@ public enum PhoneAgents {
         return PhoneWorkItems.withoutBody(PhoneSessions.withoutTeams(.object(value)))
     }
     public static func validId(_ id: String) -> Bool { id == generalId || LinkBytes.matches(id, "agt_[a-f0-9-]{36}") }
-    /** 通用 first, then the Host's order. */
+    /**
+     * An Agent's summary as the Host sent it: one of `customAgents`, or a kept 通用 (`generalAgent`), which the Host sends
+     * only beside that list. Null when this Host has no such Agent or leaves the list out.
+     */
+    public static func record(_ snapshot: NativeJSON, id: String) -> NativeJSON {
+        guard snapshot["customAgents"] != .null else { return .null }
+        if id == generalId { return snapshot["generalAgent"] }
+        return snapshot["customAgents"].array.first { $0["id"].string == id } ?? .null
+    }
+    /** A kept 通用 first, then the Host's order. */
     public static func entries(_ snapshot: NativeJSON, windowOpen: Bool = true) -> [PhoneAgentEntry] {
         guard access(snapshot, windowOpen: windowOpen) == .ready else { return [] }
         let catalog = snapshot["catalog"]
@@ -228,7 +235,7 @@ public enum PhoneAgents {
         let generalAvailable = record["available"].bool
         let general = record == .null
             ? []
-            : [PhoneAgentEntry(id: generalId, name: record["name"].string ?? generalName, general: true, avatar: PhoneAgentAvatar.parse(record["avatar"]),
+            : [PhoneAgentEntry(id: generalId, name: record["name"].string ?? "Agent", general: true, avatar: PhoneAgentAvatar.parse(record["avatar"]),
                 face: face(snapshot, id: generalId, available: generalAvailable), duty: duty(record), runs: runsWith(catalog, agent: record),
                 harnessId: record["harnessId"].string, place: nil, available: generalAvailable,
                 unavailableReason: generalAvailable ? nil : record["unavailableReason"].string)]
@@ -322,14 +329,15 @@ public enum PhoneAgents {
      */
     public static func fields(_ catalog: NativeJSON, agent: NativeJSON, choice: PhoneStartChoice, prompt: String) throws -> [String: NativeJSON] {
         guard PhoneAgentDestination(agent) == .local else { throw NativeFailure.forbidden }
-        guard let id = agent["id"].string, validId(id), id != generalId, let harnessId = agent["harnessId"].string, choice.harnessId != nil else {
+        guard let id = agent["id"].string, validId(id), let harnessId = agent["harnessId"].string, choice.harnessId != nil else {
             throw NativeFailure.invalidRecord
         }
         var result: [String: NativeJSON] = ["prompt": .string(prompt), "customAgentId": .string(id), "harnessId": .string(harnessId),
             "mode": .string(mode(catalog, harnessId: harnessId, agentMode: agent["mode"].string))]
         // The folder as picked, as the web sends it: the Agent's project, another one, or the start folder ('default'), which
-        // the Host takes for one session over the Agent's own project.
-        if let workspaceId = choice.workspaceId { result["workspaceId"] = .string(workspaceId) }
+        // the Host takes for one session over the Agent's own project. A kept 通用 works in no project.
+        if id == generalId { result["workspaceId"] = .string("default") }
+        else if let workspaceId = choice.workspaceId { result["workspaceId"] = .string(workspaceId) }
         let harness = catalog["harnesses"].array.first { $0["id"].string == harnessId } ?? .null
         if PhoneStart.usesServices(harness), let model = choice.model {
             result["model"] = .object(["providerId": .string(model.providerId), "model": .string(model.model)])
@@ -337,22 +345,19 @@ public enum PhoneAgents {
         return result
     }
     /**
-     * The name of the Agent a topic belongs to (通用 for a conversation with it, 已删除的 Agent once it is gone), plain
-     * 「我的 Agent」 outside a window; nil on a session of Code.
+     * The name of the Agent a topic belongs to as the Host names it (已删除的 Agent once it is gone), plain 「我的 Agent」
+     * outside a window; nil on a session of Code.
      */
     public static func ownerName(_ snapshot: NativeJSON, task: NativeJSON, windowOpen: Bool = true) -> String? {
         guard let id = PhoneAgentChat.owner(task) else { return nil }
         guard windowOpen else { return "我的 Agent" }
-        if id == generalId { return generalName }
         guard snapshot["customAgents"] != .null else { return "Agent" }
-        return snapshot["customAgents"].array.first { $0["id"].string == id }?["name"].string ?? "已删除的 Agent"
+        return record(snapshot, id: id)["name"].string ?? "已删除的 Agent"
     }
-    /** This Agent's schedules (通用's name no Agent); nil while the Host leaves them out. */
+    /** This Agent's schedules, each naming its Agent; nil while the Host leaves them out. */
     public static func automations(_ snapshot: NativeJSON, id: String, windowOpen: Bool = true) -> [NativeJSON]? {
         guard windowOpen, snapshot["automations"] != .null else { return nil }
-        return snapshot["automations"].array.filter { item in
-            id == generalId ? item["customAgentId"] == .null : item["customAgentId"].string == id
-        }
+        return snapshot["automations"].array.filter { $0["customAgentId"].string == id }
     }
     private static let days = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
     /** 每天 09:00, 工作日 09:00, 每周一 09:00, 每 4 小时（09:00 起）. */

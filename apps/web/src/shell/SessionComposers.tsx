@@ -5,7 +5,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
 import {
-  GENERAL_AGENT_ID,
   NOT_ACCEPTED_5XX,
   codeContextStart,
   type ModelRef,
@@ -1314,7 +1313,7 @@ export function SessionComposer({
                 skills,
                 templates,
               }}
-              specialists={teamSpecialists(shell.snapshot.customAgents, current.summary.agent?.customAgentId ?? GENERAL_AGENT_ID)}
+              specialists={teamSpecialists(shell.snapshot.customAgents, current.summary.agent?.customAgentId)}
               onSend={({ acceptance, ...options }) => sendSplitDraft(acceptance, { autoTeam: true, ...options })}
             />
           ) : !seedService
@@ -1341,7 +1340,7 @@ export function SessionComposer({
               computer={computer}
               specialists={
                 current.summary.agentPrivate && shell.snapshot.device.dataScope === 'all'
-                  ? teamSpecialists(shell.snapshot.customAgents, GENERAL_AGENT_ID)
+                  ? teamSpecialists(shell.snapshot.customAgents)
                   : undefined
               }
               prepare={{

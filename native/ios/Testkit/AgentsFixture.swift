@@ -5,6 +5,7 @@ import LatchNativeCore
 func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     let snapshot = value["snapshot"], catalog = snapshot["catalog"]
+    let general = PhoneAgents.record(snapshot, id: PhoneAgents.generalId)
     if value["delegatedProbe"].bool {
         let source = value["sourceId"].string
         let stopping = Set(value["stopping"].array.compactMap(\.string))
@@ -138,19 +139,27 @@ func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
         },
         "topicWords": snapshot["tasks"].array.map { PhoneAgentChat.topicWords($0, frozen: false) ?? "" },
         "placeholder": PhoneAgentChat.placeholder("代码审阅"),
-        "generalChoice": { let choice = PhoneAgentChat.generalChoice(catalog); return [choice.harnessId ?? "", choice.workspaceId ?? "", choice.model?.model ?? ""] }(),
+        "generalChoice": { let choice = PhoneAgents.choice(catalog, agent: general); return [choice.harnessId ?? "", choice.workspaceId ?? "", choice.model?.model ?? ""] }(),
         "generalDefaults": value["generalCatalogs"].array.map { alternate -> [String: Any] in
-            let choice = PhoneAgentChat.generalChoice(alternate)
-            return ["harness": choice.harnessId ?? "", "block": PhoneAgentChat.generalBlocker(alternate, choice: choice, connected: true, canRun: true) ?? "",
-                "fields": (try? fieldValue(.object(PhoneAgentChat.generalFields(alternate, choice: choice, prompt: "你好")))) ?? NSNull()]
+            let choice = PhoneAgents.choice(alternate, agent: general)
+            return ["harness": choice.harnessId ?? "", "block": PhoneAgents.blocker(alternate, agent: general, choice: choice, connected: true, canRun: true) ?? "",
+                "fields": (try? fieldValue(.object(PhoneAgents.fields(alternate, agent: general, choice: choice, prompt: "你好")))) ?? NSNull()]
         },
         "generalFields": PhoneAgents.harnesses(catalog).map { harness -> Any in
             let choice = PhoneStartChoice(harnessId: harness.id, workspaceId: "latch", model: PhoneStart.models(catalog).first)
-            return (try? fieldValue(.object(PhoneAgentChat.generalFields(catalog, choice: choice, prompt: "你好")))) ?? NSNull()
+            return (try? fieldValue(.object(PhoneAgents.fields(catalog, agent: general, choice: choice, prompt: "你好")))) ?? NSNull()
         },
-        "generalBlockers": [PhoneAgentChat.generalBlocker(catalog, choice: PhoneAgentChat.generalChoice(catalog), connected: true, canRun: true) ?? "",
-            PhoneAgentChat.generalBlocker(catalog, choice: PhoneStartChoice(harnessId: "gone"), connected: true, canRun: true) ?? "",
-            PhoneAgentChat.generalBlocker(catalog, choice: PhoneAgentChat.generalChoice(catalog), connected: false, canRun: true) ?? ""],
+        "generalBlockers": [PhoneAgents.blocker(catalog, agent: general, choice: PhoneAgents.choice(catalog, agent: general), connected: true, canRun: true) ?? "",
+            PhoneAgents.blocker(catalog, agent: general, choice: PhoneStartChoice(harnessId: "gone"), connected: true, canRun: true) ?? "",
+            PhoneAgents.blocker(catalog, agent: general, choice: PhoneAgents.choice(catalog, agent: general), connected: false, canRun: true) ?? ""],
+        // Without a kept 通用 there is no record to start one from, and no row or name made up for it.
+        "withoutGeneral": { () -> [String: Any] in
+            let none = value["withoutGeneral"]
+            let record = PhoneAgents.record(none, id: PhoneAgents.generalId)
+            return ["record": record == .null, "entries": PhoneAgents.entries(none).map(\.id),
+                "fields": (try? PhoneAgents.fields(none["catalog"], agent: record, choice: PhoneAgents.choice(none["catalog"], agent: record), prompt: "你好")) == nil,
+                "owner": PhoneAgents.ownerName(none, task: .object(["id": .string("g"), "generalChat": .bool(true)])) ?? ""]
+        }(),
         "kits": agents.map { PhoneAgentChat.kitWords(catalog, agent: $0) },
         "owners": snapshot["tasks"].array.map { PhoneAgents.ownerName(snapshot, task: $0) ?? "" },
         "closedWindow": [PhoneAgents.entries(snapshot, windowOpen: false).count, PhoneAgents.automations(snapshot, id: PhoneAgents.generalId, windowOpen: false) == nil ? 0 : 1,
@@ -390,7 +399,8 @@ private func deliveredCases() throws -> [Bool] {
         guard staleSwitch, try await workspace.snapshot()["automations"].array.first(where: { $0["id"].string == automationId })?["enabled"].bool == false else { throw NativeFailure.invalidRecord }
         // 通用: its first message starts a conversation without a project, marked as 通用's.
         let generalStart = try NativePendingWrite(method: .post, path: "/link/api/tasks",
-            fields: PhoneAgentChat.generalFields(catalog, choice: PhoneAgentChat.generalChoice(catalog), prompt: "你好"))
+            fields: PhoneAgents.fields(catalog, agent: PhoneAgents.record(before, id: PhoneAgents.generalId),
+                choice: PhoneAgents.choice(catalog, agent: PhoneAgents.record(before, id: PhoneAgents.generalId)), prompt: "你好"))
         guard PhonePending.kind(generalStart) == .topic(owner: PhoneAgents.generalId),
               let generalSession = try await workspace.submit(generalStart)["sessionId"].string else { throw NativeFailure.invalidRecord }
         _ = try await settle(generalSession)

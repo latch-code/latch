@@ -884,7 +884,7 @@ export function Composer({
   const peerAction = peerMenu?.items.length ? mentions.openPeople : undefined
   const recipientChip = addressed && (
     <span className="agent-mention-chip composer-peer-chip">
-      <AgentAvatar avatar={recipient?.avatar ?? 'general'} size={20} still />
+      <AgentAvatar avatar={recipient?.avatar ?? 'unknown'} size={20} still />
       <VisibleText text={peerLabel} />
       <IconButton
         icon={CloseGlyph}

@@ -1,5 +1,4 @@
 import {
-  GENERAL_AGENT_ID,
   type AgentWorkComputer,
   type AppSnapshot,
   type ComputerSummary,
@@ -8,7 +7,7 @@ import {
   type WorkPost,
   type WorkPostTarget,
 } from '@latch-code/protocol'
-import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'
+import { listedAgents } from '../agents/model.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { WorkItemSessionTarget } from './itemPage.ts'
 
@@ -48,11 +47,11 @@ export type ThreadTarget =
 export type ThreadRecipient = WorkPostTarget | { customAgentId: string; workComputer: AgentWorkComputer }
 
 /**
- * Who a post may name, as this device was given them: the 待办's sessions it lists (Code sessions), then 通用 and 我的
- * Agent when it may read them. Local Agents use an existing chat. Bound Agents require a paired work computer.
+ * Who a post may name, as this device was given them: the 待办's sessions it lists (Code sessions), then 我的 Agent when
+ * it may read them (a kept 通用 among them). Local Agents use an existing chat. Bound Agents require a paired work computer.
  */
 export function threadTargets(
-  snapshot: Pick<AppSnapshot, 'tasks' | 'customAgents' | 'agentChats'>,
+  snapshot: Pick<AppSnapshot, 'tasks' | 'customAgents' | 'generalAgent' | 'agentChats'>,
   item: Pick<WorkItemSummary, 'sessionIds'>,
   computers?: readonly ComputerSummary[],
 ): ThreadTarget[] {
@@ -69,12 +68,12 @@ export function threadTargets(
         ]
       : []
   })
-  if (!snapshot.customAgents) return sessions
+  const agents = listedAgents(snapshot)
+  if (!agents) return sessions
   const ready = (id: string) => snapshot.agentChats?.[id]?.state === 'ready'
   return [
     ...sessions,
-    { kind: 'agent', id: GENERAL_AGENT_ID, label: AGENT_SPACE_COPY.general, ready: ready(GENERAL_AGENT_ID) },
-    ...snapshot.customAgents.flatMap<ThreadTarget>(agent => {
+    ...agents.flatMap<ThreadTarget>(agent => {
       if (!agent.workComputer) return [{ kind: 'agent', id: agent.id, label: agent.name, ready: ready(agent.id) }]
       const computer = computers?.find(row => !row.local && row.hostId === agent.workComputer?.hostId)
       return computer ? [{ kind: 'remote', id: agent.id, label: agent.name, workComputer: agent.workComputer, computer }] : []
@@ -147,7 +146,7 @@ export function targetLabel(target: ThreadRecipient, targets: readonly ThreadTar
   if (found?.kind === 'remote') return `${found.label} · ${found.computer.name}`
   if ('workComputer' in target) return `${target.workComputer.agentId} · ${target.workComputer.hostId}`
   if (found) return found.label
-  return 'customAgentId' in target ? (target.customAgentId === GENERAL_AGENT_ID ? AGENT_SPACE_COPY.general : 'Agent') : THREAD_COPY.unlisted
+  return 'customAgentId' in target ? 'Agent' : THREAD_COPY.unlisted
 }
 
 /** A delivered post's state in words: the same words as a message sent from the input. */

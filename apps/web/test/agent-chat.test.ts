@@ -1,12 +1,10 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { AgentMention, AppSnapshot, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import type { AgentMention, AppSnapshot, GeneralAgentSummary, HostCatalog, TaskSummary } from '@latch-code/protocol'
 import { AgentMentionHistory } from '../src/agents/AgentMentions.tsx'
 import {
   agentTopics,
-  generalMode,
-  generalSubmission,
   newTopicShowing,
   openAgent,
   isPersonalChat,
@@ -62,6 +60,13 @@ describe('Agent exchanges in the chat', () => {
     approvals: [],
     catalog: catalogue,
     agentChats: { general: { state: 'ready', sessionId: target.id } },
+    // 通用 is named only where the Host kept it and sent it beside the list.
+    customAgents: [],
+    generalAgent: {
+      id: 'general',
+      name: '通用',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' },
+    } as GeneralAgentSummary,
   }
   const render = (item: AgentMention, expanded = false, snapshot = snapshotWithChat, { canRun = true, online = true } = {}) => {
     const history = createElement(AgentMentionHistory, {
@@ -215,11 +220,13 @@ describe('topics', () => {
     expect(topicWords(mine('r', 0, { status: 'running' }), true)).toBeUndefined()
   })
 
-  it('gives a face its state from its own topics, 通用 included', () => {
+  it('gives a face its state from its own topics, a kept 通用 included, and names 通用 only where the Host kept it', () => {
     const snapshot = { tasks: [general('g', 1, { status: 'running' })], approvals: [] }
     expect(agentActivity(snapshot, { id: 'general', available: true })).toBe('running')
     expect(agentActivity(snapshot, { id: 'agt_a', available: true })).toBe('idle')
-    expect(sessionAgent({ customAgents: [] }, general('g', 1))).toEqual({ id: 'general', name: '通用' })
+    const kept = { id: 'general', name: '通用' } as GeneralAgentSummary
+    expect(sessionAgent({ customAgents: [], generalAgent: kept }, general('g', 1))).toEqual({ id: 'general', name: '通用' })
+    expect(sessionAgent({ customAgents: [] }, general('g', 1))?.name).toBe('已删除的 Agent')
     expect(sessionAgent({ customAgents: [] }, mine('a', 1))?.name).toBe('已删除的 Agent')
     expect(sessionAgent({ customAgents: undefined }, mine('a', 1))?.name).toBe('Agent')
     expect(ownerName([{ id: 'agt_a', name: '资料助手' }], 'agt_a')).toBe('资料助手')
@@ -266,32 +273,6 @@ describe('links into 我的 Agent', () => {
     expect(openAgent({ id: 'agt_a', tab: 'delegate' }, snapshot)).toEqual({ kind: 'topic', sessionId: 'a1', owner: 'agt_a' })
     expect(profileSection('delegate')).toBeUndefined()
     expect(profileSection(undefined)).toBeUndefined()
-  })
-})
-
-describe('a new topic with 通用', () => {
-  it('starts a new 通用 topic in Standard Agent mode, independently of other Harness choices', () => {
-    const submission = generalSubmission({
-      model: { providerId: 'p', model: 'm' },
-      prompt: '你好',
-    })
-    expect(submission).toEqual({
-      customAgentId: 'general',
-      prompt: '你好',
-      mode: 'agent',
-      harnessId: 'standard',
-      workspaceId: 'default',
-      model: { providerId: 'p', model: 'm' },
-    })
-    expect(submissionRequest({ ...submission, requestId: 'r1' }).body).toMatchObject({ customAgentId: 'general', mode: 'agent' })
-    expect(generalSubmission({ model: undefined, prompt: 'x' })).toEqual({
-      customAgentId: 'general',
-      prompt: 'x',
-      mode: 'agent',
-      harnessId: 'standard',
-      workspaceId: 'default',
-    })
-    expect(generalMode()).toBe('agent')
   })
 })
 

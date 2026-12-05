@@ -8,6 +8,7 @@ import type {
   ScheduleResultOutcome,
 } from '@latch-code/protocol'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { topicOwner } from './chat.ts'
 import { RUN_WORDS, scheduleWords } from './model.ts'
 import { NEW_SCHEDULE, type ScheduleDraft } from './scheduleModel.ts'
 
@@ -218,9 +219,8 @@ export function activityVersion(
   const topics = snapshot.tasks
     .filter(
       task =>
-        (task.agent?.customAgentId ?? (task.generalChat ? 'general' : undefined)) === owner
-        || (task.automationId
-          && snapshot.automations?.some(item => item.id === task.automationId && (item.customAgentId ?? 'general') === owner)),
+        topicOwner(task) === owner
+        || (task.automationId && snapshot.automations?.some(item => item.id === task.automationId && item.customAgentId === owner)),
     )
     // A topic that is streaming changes all the time: read again when it settles, not on every token.
     .map(task => `${task.id}:${task.status === 'running' || task.status === 'waiting-approval' ? 'live' : task.updatedAt}`)

@@ -184,8 +184,14 @@ describe('a conversation of 我的 Agent reads as the helper', () => {
     const snapshot = { customAgents: agents as never }
     expect(speakerOf(snapshot, {})).toBeUndefined()
     expect(speakerOf(snapshot, { agent: { customAgentId: 'agt_1' } })).toEqual({ name: '资料助手', avatar: agents[0]!.avatar })
-    expect(speakerOf(snapshot, { generalChat: true })).toEqual({ name: '通用', avatar: 'general' })
-    expect(speakerOf({ customAgents: [] }, { agent: { customAgentId: 'agt_gone' } })).toEqual({ name: '已删除的 Agent', avatar: 'general' })
+    // A 通用 chat is named only where the Host kept that Agent; otherwise it reads as a deleted one's.
+    expect(speakerOf(snapshot, { generalChat: true })).toEqual({ name: '已删除的 Agent', avatar: 'unknown' })
+    const general = { id: 'general', name: '通用', avatar: agents[0]!.avatar }
+    expect(speakerOf({ ...snapshot, generalAgent: general as never }, { generalChat: true })).toEqual({
+      name: '通用',
+      avatar: general.avatar,
+    })
+    expect(speakerOf({ customAgents: [] }, { agent: { customAgentId: 'agt_gone' } })).toEqual({ name: '已删除的 Agent', avatar: 'unknown' })
   })
 })
 

@@ -70,7 +70,7 @@ export function ComputerSection({
   read: AgentRead<AgentComputer>
   reachable: boolean
   sleeping: boolean
-  /** Absent for 通用, which has no keep-awake switch of its own. */
+  /** Absent while the Host withholds it or once it is gone: no keep-awake switch to show. */
   agent: CustomAgentSummary | undefined
   schedulesOn: boolean
   canRun: boolean

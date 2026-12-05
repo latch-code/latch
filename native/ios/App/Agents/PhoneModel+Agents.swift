@@ -198,7 +198,7 @@ extension PhoneModel {
         return await readAgentPart(path)
     }
     /**
-     * A new topic: the first message to an Agent (or 通用) starts its session through the same start as 新会话, with the same
+     * A new topic: the first message to an Agent starts its session through the same start as 新会话, with the same
      * request kept while its result is unknown. Only while the new topic is still what is shown does the answer open it.
      */
     func startTopic(owner: String, agent: NativeJSON, choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
@@ -229,9 +229,7 @@ extension PhoneModel {
         } catch { report(error); return false }
     }
     func topicFields(owner: String, agent: NativeJSON, choice: PhoneStartChoice, prompt: String) throws -> [String: NativeJSON] {
-        let catalog = snapshot["catalog"]
-        return owner == PhoneAgents.generalId ? try PhoneAgentChat.generalFields(catalog, choice: choice, prompt: prompt)
-            : try PhoneAgents.fields(catalog, agent: agent, choice: choice, prompt: prompt)
+        try PhoneAgents.fields(snapshot["catalog"], agent: agent, choice: choice, prompt: prompt)
     }
     /** The first try, or a retry of the very same request; true once the Host answered with the new topic, now open. */
     func finishTopic(_ write: NativePendingWrite) async -> Bool {

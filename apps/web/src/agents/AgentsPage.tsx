@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Store } from 'lucide-react'
 
-import { GENERAL_AGENT_ID, type AgentWorkComputer } from '@latch-code/protocol'
+import type { AgentWorkComputer } from '@latch-code/protocol'
 import { Button, ICON_STROKE, IconButton, InlineNotice, ChevronLeftGlyph, HistoryGlyph, PlusGlyph, OfflineGlyph } from '@latch-code/ui'
 import { useBackLayer } from '../hooks/backStack.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -18,7 +18,7 @@ import { AgentChat } from './AgentChat.tsx'
 import { AgentsHome } from './AgentsHome.tsx'
 import { AgentTopics, hasAgentTopics } from './AgentTopics.tsx'
 import { AgentSchedules } from './AgentSchedules.tsx'
-import { readsAgents } from './model.ts'
+import { findAgent, listedAgents, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
@@ -195,9 +195,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
           className={chat ? 'settings-panel agent-chat-panel' : 'settings-panel'}
           aria-label={
             chat
-              ? id === GENERAL_AGENT_ID
-                ? COPY.general
-                : (snapshot.customAgents?.find(agent => agent.id === id)?.name ?? 'Agent')
+              ? (findAgent(snapshot, id)?.name ?? 'Agent')
               : topics
                 ? COPY.allTopics
                 : schedules
@@ -269,7 +267,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                         key={snapshot.device.id}
                         catalog={snapshot.catalog}
                         access={shell.access}
-                        agents={snapshot.customAgents ?? []}
+                        agents={listedAgents(snapshot) ?? []}
                         plugins={creationList.state === 'ready' ? creationList.value.plugins : undefined}
                         writes={writes}
                         disabled={offline || locked || pickingComputer}

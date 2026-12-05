@@ -1,7 +1,7 @@
-import { GENERAL_AGENT_ID, type AgentAvatar, type AppSnapshot, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
+import type { AgentAvatar, AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { rowStatus, spaceOf, waitsOnYou } from '../sessions.ts'
 import { topicOwner } from './chat.ts'
-import { dutyLine } from './model.ts'
+import { dutyLine, listedAgents } from './model.ts'
 import { personActivity, WAITS_ON_YOU, type PersonWord } from './personWords.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
@@ -14,10 +14,10 @@ import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 export type RosterState = 'waiting' | 'running' | 'failed' | 'idle'
 
 export interface RosterRow {
-  /** The Agent's ID, or `general` for 通用. */
+  /** The Agent's ID (`general` for a 通用 an earlier version left). */
   id: string
   name: string
-  avatar: AgentAvatar | 'general'
+  avatar: AgentAvatar | 'unknown'
   /** Its role in one line; empty when it has none. */
   duty: string
   state: RosterState
@@ -78,14 +78,10 @@ function rowOf(
 }
 
 /**
- * The roster in the Host's order: your Agents, then 通用 (built in, on a device that may read Agents), then one row for
- * each deleted Agent that still has a topic running or waiting for you. `generalBlocked` is why 通用
- * cannot start a topic now.
+ * The roster in the Host's order: your Agents (a kept 通用 among them, like any other), then one row for each deleted
+ * Agent that still has a topic running or waiting for you. A Host with no Agents has no rows.
  */
-export function rosterRows(
-  snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'customAgents'>,
-  { general = true, generalBlocked }: { general?: boolean; generalBlocked?: string | undefined } = {},
-): RosterRow[] {
+export function rosterRows(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'customAgents' | 'generalAgent'>): RosterRow[] {
   const asking = askingOf(snapshot)
   const byOwner = new Map<string, TaskSummary[]>()
   for (const task of snapshot.tasks) {
@@ -96,8 +92,8 @@ export function rosterRows(
     else byOwner.set(owner, [task])
   }
   const topicsOf = (id: string) => (byOwner.get(id) ?? []).toSorted(newestFirst)
-  const agents: readonly CustomAgentSummary[] = snapshot.customAgents ?? []
-  const known = new Set<string>([GENERAL_AGENT_ID, ...agents.map(agent => agent.id)])
+  const agents = listedAgents(snapshot) ?? []
+  const known = new Set<string>(agents.map(agent => agent.id))
   const rows = agents.map(agent =>
     rowOf(
       {
@@ -113,21 +109,13 @@ export function rosterRows(
       asking,
     ),
   )
-  if (general)
-    rows.push(
-      rowOf(
-        { id: GENERAL_AGENT_ID, name: AGENT_SPACE_COPY.general, avatar: 'general', duty: '', gone: false, unavailable: generalBlocked },
-        topicsOf(GENERAL_AGENT_ID),
-        asking,
-      ),
-    )
   // While the Host withholds the list nobody is known to be deleted: the topics keep a neutral row each, so one that
   // waits for you is still drawn and still reachable.
   const listed = snapshot.customAgents !== undefined
   for (const [owner, topics] of byOwner) {
     if (known.has(owner)) continue
     const row = rowOf(
-      { id: owner, name: listed ? AGENT_SPACE_COPY.deletedAgent : 'Agent', avatar: 'general', duty: '', gone: listed },
+      { id: owner, name: listed ? AGENT_SPACE_COPY.deletedAgent : 'Agent', avatar: 'unknown', duty: '', gone: listed },
       topics.toSorted(newestFirst),
       asking,
     )
@@ -171,13 +159,13 @@ export function agentsOverview(
 }
 
 /**
- * Who the 总览's input addresses before the person picks: the Agent last spoken with that still exists, else 通用 (or
- * the first of yours on a device that 通用 is not offered to).
+ * Who the 总览's input addresses before the person picks: the Agent last spoken with that still exists, else the first
+ * that can be addressed; none on a Host with no Agents.
  */
-export function defaultAddressee(rows: readonly RosterRow[]): string {
+export function defaultAddressee(rows: readonly RosterRow[]): string | undefined {
   const open = rows.filter(addressable)
   const last = open.filter(row => row.updatedAt).toSorted((a, b) => b.updatedAt!.localeCompare(a.updatedAt!))[0]
-  return (last ?? open.find(row => row.id === GENERAL_AGENT_ID) ?? open[0])?.id ?? GENERAL_AGENT_ID
+  return (last ?? open[0])?.id
 }
 
 /** A row a new topic can be addressed to: an Agent that exists and is known. */
@@ -185,12 +173,12 @@ export const addressable = (row: RosterRow) => !row.gone && !row.confirming
 
 /**
  * Who the 总览's input addresses: the one picked (the default is picked once, when the 总览 opens), for as long as it can
- * be addressed. Activity elsewhere never moves it; only when the picked Agent is gone does it fall back to 通用, or the
- * first that can be addressed.
+ * be addressed. Activity elsewhere never moves it; only when the picked Agent is gone does it fall back to the first that
+ * can be addressed.
  */
 export function addressee(rows: readonly RosterRow[], picked: string): RosterRow | undefined {
   const open = rows.filter(addressable)
-  return open.find(row => row.id === picked) ?? open.find(row => row.id === GENERAL_AGENT_ID) ?? open[0]
+  return open.find(row => row.id === picked) ?? open[0]
 }
 
 /**

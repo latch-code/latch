@@ -55,15 +55,10 @@ public enum PhoneSideQuestions {
             return .ready(session)
         case "empty":
             let catalog = snapshot["catalog"]
-            if entry.general {
-                guard PhoneAgentChat.generalBlocker(catalog, choice: PhoneAgentChat.generalChoice(catalog), connected: true, canRun: true) == nil
-                else { return nil }
-            } else {
-                guard let agent = snapshot["customAgents"].array.first(where: { $0["id"].string == owner }),
-                      agent["harnessId"].string == "standard",
-                      PhoneAgents.blocker(catalog, agent: agent, choice: PhoneAgents.choice(catalog, agent: agent),
-                          connected: true, canRun: true) == nil else { return nil }
-            }
+            let agent = PhoneAgents.record(snapshot, id: owner)
+            guard agent["harnessId"].string == "standard",
+                  PhoneAgents.blocker(catalog, agent: agent, choice: PhoneAgents.choice(catalog, agent: agent),
+                      connected: true, canRun: true) == nil else { return nil }
             return .firstMessage
         default: return nil
         }

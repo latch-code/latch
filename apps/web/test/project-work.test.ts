@@ -4,6 +4,7 @@ import {
   PROJECT_SESSIONS_RESULT_SOURCE,
   PROJECT_SESSIONS_TOOL_NAME,
   type AppSnapshot,
+  type CustomAgentSummary,
   type Message,
   type TaskSummary,
   type WorkspaceInfo,
@@ -220,8 +221,9 @@ describe('the overview’s project starter', () => {
       ...values,
     }) as unknown as AppSnapshot
 
-  it('asks 通用 about the saved project that changed last, only where its chat can look sessions up', () => {
-    const asked = recentProjectQuestion(snapshot(), 'general', undefined, now)
+  it('asks a kept 通用 about the saved project that changed last, only where its chat can look sessions up', () => {
+    const general = { id: 'general', name: '通用', harnessId: 'standard', mode: 'agent', available: true } as CustomAgentSummary
+    const asked = recentProjectQuestion(snapshot(), 'general', general, now)
     expect(asked?.project).toBe('Build')
     expect(asked?.text).toBe(
       projectQuestion(other, projectWorkIndex(snapshot().tasks, snapshot().catalog!.workspaces), now, {
@@ -231,20 +233,20 @@ describe('the overview’s project starter', () => {
     )
     // A project last changed days ago is asked about over all time, not an empty last day.
     const stale = snapshot({ tasks: [tasks('docs', { updatedAt: new Date(now - 3 * PROJECT_DAY).toISOString() })] })
-    expect(recentProjectQuestion(stale, 'general', undefined, now)?.text).toMatch(/全部时间/u)
+    expect(recentProjectQuestion(stale, 'general', general, now)?.text).toMatch(/全部时间/u)
+    // Nobody to ask on a Host that kept no 通用; none built in stands in for it.
+    expect(recentProjectQuestion(snapshot(), 'general', undefined, now)).toBeUndefined()
     // No lookup on this device or Host, on another Harness, or without a session in a saved project.
-    expect(recentProjectQuestion(snapshot({}, 'own'), 'general', undefined, now)).toBeUndefined()
+    expect(recentProjectQuestion(snapshot({}, 'own'), 'general', general, now)).toBeUndefined()
     expect(
       recentProjectQuestion(
         snapshot({ catalog: { features: { singleAgentChat: true }, workspaces: [project] } } as never),
         'general',
-        undefined,
+        general,
         now,
       ),
     ).toBeUndefined()
-    expect(recentProjectQuestion(snapshot({ generalAgent: { harnessId: 'claude' } } as never), 'general', undefined, now)).toBeUndefined()
-    expect(
-      recentProjectQuestion(snapshot({ tasks: [tasks('home', { workspaceId: 'default' })] }), 'general', undefined, now),
-    ).toBeUndefined()
+    expect(recentProjectQuestion(snapshot(), 'general', { ...general, harnessId: 'claude' }, now)).toBeUndefined()
+    expect(recentProjectQuestion(snapshot({ tasks: [tasks('home', { workspaceId: 'default' })] }), 'general', general, now)).toBeUndefined()
   })
 })

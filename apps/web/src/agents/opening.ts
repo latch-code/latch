@@ -51,7 +51,6 @@ export interface OpeningAction {
 }
 
 export interface OpeningInput {
-  general: boolean
   description: string | undefined
   /** The abilities its Harness really has here (`helperCandidates`): files, commands, memory, schedule… */
   abilities: readonly HelperAbility[]
@@ -86,22 +85,18 @@ export function openingActions(input: OpeningInput): OpeningAction[] {
   }
   if (input.projectProgress)
     actions.push({ id: 'progress', label: COPY.progress(clip(input.projectProgress.project, 12)), text: input.projectProgress.text })
-  const duty = input.general
-    ? undefined
-    : input.description
-        ?.replace(/\s+/gu, ' ')
-        .trim()
-        .replace(/[。.！!？?]+$/u, '')
+  const duty = input.description
+    ?.replace(/\s+/gu, ' ')
+    .trim()
+    .replace(/[。.！!？?]+$/u, '')
   if (duty) actions.push({ id: 'duty', label: clip(duty, 24), text: COPY.dutyPrompt(duty) })
-  else if (!input.general) actions.push({ id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt })
+  else actions.push({ id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt })
   if (input.mode !== 'chat' && can('files') && input.project)
     actions.push({ id: 'folder', label: COPY.project(clip(input.project, 12)), text: COPY.projectPrompt(input.project) })
   if (!latest && can('schedule') && input.canAutomate)
     actions.push({ id: 'schedule-new', label: COPY.scheduleNew, text: COPY.newSchedulePrompt })
   actions.push({ id: 'remember', label: COPY.remember, text: COPY.rememberPrompt })
   actions.push({ id: 'steps', label: COPY.steps, text: COPY.stepsPrompt })
-  // 通用 leads with what it does across the person's work; material to summarize only fills the last place.
-  if (input.general) actions.push({ id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt })
   return actions.slice(0, 3)
 }
 

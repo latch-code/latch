@@ -41,6 +41,7 @@ import type { AgentsPage as AgentsView } from '../agents/AgentsPage.tsx'
 import { ProfileLayer } from '../agents/AgentProfile.tsx'
 import { AppsPage } from '../plugin-pages/AppsPage.tsx'
 import { AgentsSpaceList } from '../agents/AgentsSpaceList.tsx'
+import { listedAgents } from '../agents/model.ts'
 import { ShellNewAgent, shellOverview, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
@@ -874,7 +875,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
         ])}
         connected={connection === 'connected'}
         canAsk={canAskQuestion}
-        agents={snapshot.customAgents}
+        agents={listedAgents(snapshot)}
         sendKey={shell.preferences.sendKey}
         focusCode={() => shell.composerRef.current?.focus({ preventScroll: true })}
         canContinue={shell.canContinueCodeQuestion}

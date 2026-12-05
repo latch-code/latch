@@ -13,7 +13,7 @@ export function itemOfSession(snapshot: Pick<AppSnapshot, 'items'>, sessionId: s
   return snapshot.items?.find(item => item.sessionIds.includes(sessionId))
 }
 
-/** A session the Host lets join a 待办: a Code session (not 我的 Agent, 通用, an assistant's or a schedule's). */
+/** A session the Host lets join a 待办: a Code session (not 我的 Agent's, an assistant's or a schedule's). */
 export const codeSession = (task: TaskSummary): boolean => !task.agent && !task.generalChat && !task.personal && !task.automationId
 
 /** Sessions this device may add to a 待办: listed, Code, not archived, in no 待办. Newest first. */

@@ -141,7 +141,7 @@ export function AgentTopics({ shell, onBack }: { shell: ShellState; onBack: () =
       {orphans.length > 0 && (
         <section className="workbench-session-group" aria-label={AGENT_SPACE_COPY.deleted}>
           <header className="workbench-session-group-head">
-            <AgentAvatar avatar="general" size={22} />
+            <AgentAvatar avatar="unknown" size={22} />
             <h2>{AGENT_SPACE_COPY.deleted}</h2>
             <span className="workbench-session-count">{formatNumber(orphans.length)}</span>
           </header>

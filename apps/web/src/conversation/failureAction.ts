@@ -63,7 +63,7 @@ const CONTINUE = new Set(['harness-session-lost', 'permission-drift', 'project-c
  */
 const RESEED = new Set(['native-session-rejected'])
 /** Already offered elsewhere: the project recovery panel, or nothing can be sent here. */
-const NONE = new Set(['workspace-changed', 'session-read-only'])
+const NONE = new Set(['workspace-changed', 'session-read-only', 'agent-deleted'])
 
 export function failureAction(code: string | undefined): FailureAction {
   if (code === undefined) return 'retry'

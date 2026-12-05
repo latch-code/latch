@@ -1,4 +1,4 @@
-import { GENERAL_AGENT_ID, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
+import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { sourceCrumb } from './handoffs/model.ts'
 import { defineCopy } from './core/i18n.ts'
 
@@ -42,7 +42,7 @@ export function sessionSource(
     }
   }
   const schedule = task.automationId ? snapshot.automations?.find(item => item.id === task.automationId) : undefined
-  if (schedule)
-    return { kind: 'schedule', automationId: schedule.id, title: schedule.name, owner: schedule.customAgentId ?? GENERAL_AGENT_ID }
+  // Every schedule names its Agent; one from before that rule was rebased onto its Agent by the Host.
+  if (schedule?.customAgentId) return { kind: 'schedule', automationId: schedule.id, title: schedule.name, owner: schedule.customAgentId }
   return undefined
 }

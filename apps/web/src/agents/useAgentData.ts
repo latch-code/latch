@@ -5,14 +5,13 @@ import type {
   AppSnapshot,
   CustomAgentDetail,
   CustomAgentList,
-  GeneralAgentDetail,
   MemoryProposalList,
   ScheduleResultList,
 } from '@latch-code/protocol'
 import { resultsVersion } from './activity.ts'
-import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { api, ApiError, errorMessage } from '../core/api.ts'
-import { lockedRead, readsAgents } from './model.ts'
+import { topicOwner } from './chat.ts'
+import { findAgent, listedAgents, lockedRead, readsAgents } from './model.ts'
 
 /** A read of the Agent routes: loading, what the Host returned, locked to this device, refused for now, or failed. */
 export type AgentRead<T> =
@@ -71,8 +70,11 @@ function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | n
 }
 
 /** What the snapshot says of the Agents, so the list is read again when any of them changes. */
-export function agentsVersion(snapshot: Pick<AppSnapshot, 'customAgents' | 'tasks' | 'agentProposals'>): string {
-  const agents = snapshot.customAgents?.map(agent => `${agent.id}:${agent.revision}:${agent.memoryCount}:${agent.available}`).join() ?? '-'
+export function agentsVersion(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'tasks' | 'agentProposals'>): string {
+  const agents =
+    listedAgents(snapshot)
+      ?.map(agent => `${agent.id}:${agent.revision}:${agent.memoryCount}:${agent.available}`)
+      .join() ?? '-'
   const proposals = Object.entries(snapshot.agentProposals ?? {})
     .map(([owner, state]) => `${owner}:${state.pending}:${state.at}`)
     .join()
@@ -102,7 +104,7 @@ export function useWaitingResults(snapshot: Pick<AppSnapshot, 'device' | 'custom
 export function computerVersion(snapshot: Pick<AppSnapshot, 'computer' | 'automations' | 'customAgents'>, owner: string): string {
   const schedules =
     snapshot.automations
-      ?.filter(item => (item.customAgentId ?? GENERAL_AGENT_ID) === owner)
+      ?.filter(item => item.customAgentId === owner)
       .map(item => `${item.id}:${item.revision}:${item.lastRun?.at ?? ''}:${item.lastRun?.state ?? ''}`)
       .join() ?? '-'
   return `${JSON.stringify(snapshot.computer ?? null)}|${schedules}|${snapshot.customAgents === undefined ? 'absent' : 'present'}`
@@ -119,13 +121,16 @@ export function useAgentComputer(
   )
 }
 
-export function useAgentList(snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'tasks' | 'agentProposals'>, enabled = true) {
+export function useAgentList(
+  snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks' | 'agentProposals'>,
+  enabled = true,
+) {
   return useAgentRead<CustomAgentList>(snapshot, enabled ? 'custom-agents' : null, enabled ? agentsVersion(snapshot) : '')
 }
 
-export function useAgentHome(snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'tasks'>, owner: string) {
-  const assigned = snapshot.customAgents?.find(agent => agent.id === owner)?.home
-  const topics = snapshot.tasks.filter(task => (task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)) === owner)
+export function useAgentHome(snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks'>, owner: string) {
+  const assigned = findAgent(snapshot, owner)?.home
+  const topics = snapshot.tasks.filter(task => topicOwner(task) === owner)
   const result = useAgentRead<AgentHome>(
     snapshot,
     `custom-agents/${encodeURIComponent(owner)}/home`,
@@ -135,17 +140,16 @@ export function useAgentHome(snapshot: Pick<AppSnapshot, 'device' | 'customAgent
   return { ...result, value: value?.owner === owner ? value : undefined }
 }
 
-export type AgentDetailValue = { kind: 'custom'; detail: CustomAgentDetail } | { kind: 'general'; detail: GeneralAgentDetail }
+/** An Agent's detail. A kept 通用's answer carries the same `agent` record as any other (and `general` for older pages). */
+export type AgentDetailValue = { kind: 'custom'; detail: CustomAgentDetail }
 
-export function useAgentDetail(snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'tasks' | 'agentProposals'>, id: string | null) {
+export function useAgentDetail(
+  snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks' | 'agentProposals'>,
+  id: string | null,
+) {
   const path = id === null || id === 'new' ? null : `custom-agents/${encodeURIComponent(id)}`
-  const { read, reload } = useAgentRead<CustomAgentDetail | GeneralAgentDetail>(snapshot, path, agentsVersion(snapshot))
-  const value = 'value' in read && read.value ? wrap(read.value) : undefined
+  const { read, reload } = useAgentRead<CustomAgentDetail>(snapshot, path, agentsVersion(snapshot))
+  const value: AgentDetailValue | undefined = 'value' in read && read.value ? { kind: 'custom', detail: read.value } : undefined
   // A detail read for another Agent than the one shown now is not shown.
-  const current = value && value.kind === 'custom' ? value.detail.agent.id === id : id === GENERAL_AGENT_ID
-  return { read, value: current ? value : undefined, reload }
-}
-
-function wrap(value: CustomAgentDetail | GeneralAgentDetail): AgentDetailValue {
-  return 'general' in value ? { kind: 'general', detail: value } : { kind: 'custom', detail: value }
+  return { read, value: value?.detail.agent.id === id ? value : undefined, reload }
 }

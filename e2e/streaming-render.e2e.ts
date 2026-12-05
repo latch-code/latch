@@ -539,7 +539,7 @@ describe('streaming render', () => {
     await first.hover()
     await fork.click()
     expect(await page.evaluate(() => window.transcriptActions)).toEqual(['new:reply-0'])
-    await page.evaluate(() => window.showTranscriptOptions({ harnessName: '更新的执行端', speaker: { name: '小雨', avatar: 'general' } }))
+    await page.evaluate(() => window.showTranscriptOptions({ harnessName: '更新的执行端', speaker: { name: '小雨', avatar: 'unknown' } }))
     await expect.poll(() => first.locator('.assistant-meta').textContent()).toBe('小雨')
     expect(await fork.count()).toBe(0)
     expect(await first.locator('.assistant-meta-model').count()).toBe(0)

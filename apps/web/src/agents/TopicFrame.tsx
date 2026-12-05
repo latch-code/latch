@@ -9,12 +9,12 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentFrame } from './AgentFrame.tsx'
 import { personalChat } from './chat.ts'
 import { draftPermission, permissionView } from '../composer/permission.ts'
-import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, generalChoice, readsAgents, scheduleWords, sessionAgent } from './model.ts'
+import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, findAgent, readsAgents, scheduleWords, sessionAgent } from './model.ts'
 import { ActivityWord, IsolationNote, PermissionNote, Unavailable } from './parts.tsx'
 import { helperPermissionBlocked, permissionNote } from './personWords.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
-import { draftConfig, startBlock, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
+import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
 const COPY = defineCopy(
@@ -57,7 +57,8 @@ export function TopicFrame({
   // Opening one of your Agents' chat warms its process, so the first words come sooner. The Host decides whether anything
   // starts (scope, limits, its own chat slot); a refusal or failure changes nothing here.
   const chatSession = personalChat(snapshot, owner)
-  const found = snapshot.customAgents?.find(agent => agent.id === owner)
+  const found = findAgent(snapshot, owner)
+  // The Host warms no kept 通用's chat: its chat carries no Agent of the shape a warm-up binds.
   const warmable =
     owner !== GENERAL_AGENT_ID
     && !found?.workComputer
@@ -71,13 +72,11 @@ export function TopicFrame({
     if (!warmable) return
     void api(`custom-agents/${encodeURIComponent(owner)}/warm`, { method: 'POST', body: {} }).catch(() => undefined)
   }, [warmable, owner, current])
-  const general = owner === GENERAL_AGENT_ID
-  const named = sessionAgent(snapshot, general ? { generalChat: true } : { agent: { customAgentId: owner } })
+  const named = sessionAgent(snapshot, owner === GENERAL_AGENT_ID ? { generalChat: true } : { agent: { customAgentId: owner } })
   const name = named?.name ?? 'Agent'
-  const generalBlock = general ? startBlock(snapshot, generalChoice(shell.catalog ?? undefined, snapshot.generalAgent)) : null
-  const state = agentActivity(snapshot, found ?? { id: owner, available: generalBlock === null })
-  const gone = !general && snapshot.customAgents !== undefined && !found
-  const schedules = snapshot.automations?.filter(item => (general ? !item.customAgentId : item.customAgentId === owner)) ?? []
+  const state = agentActivity(snapshot, found ?? { id: owner, available: false })
+  const gone = snapshot.customAgents !== undefined && !found
+  const schedules = snapshot.automations?.filter(item => item.customAgentId === owner) ?? []
   // The permission chip is not in a helper's input, so what it would warn of (and 1-click mode switching on an open chat)
   // lives here: the open topic's own mode as its session reports it, or on a new topic what the helper's Harness declares.
   const detail = shell.current
@@ -86,11 +85,9 @@ export function TopicFrame({
     current !== null && detail?.summary.id === current
       ? shell.catalog?.harnesses.find(item => item.id === detail.summary.harnessId)
       : undefined
-  const fresh: ComposerChoice | undefined = general
-    ? generalChoice(shell.catalog ?? undefined, snapshot.generalAgent)
-    : found
-      ? { harnessId: found.harnessId, mode: found.mode, config: found.engineOptions }
-      : undefined
+  const fresh: ComposerChoice | undefined = found
+    ? { harnessId: found.harnessId, mode: found.mode, config: found.engineOptions }
+    : undefined
   const freshHarness = fresh && shell.catalog?.harnesses.find(item => item.id === fresh.harnessId)
   const topicBusy = current !== null ? (shell.configBusy?.get(current) ?? null) : null
   const topicLocked = !access.scopes.has('run')
@@ -154,8 +151,8 @@ export function TopicFrame({
   return (
     <AgentFrame
       name={name}
-      duty={found ? dutyLine(found) : general ? AGENT_SPACE_COPY.generalDuty : undefined}
-      avatar={found?.avatar ?? 'general'}
+      duty={found ? dutyLine(found) : undefined}
+      avatar={found?.avatar ?? 'unknown'}
       state={frozen !== null && (state === 'running' || state === 'waiting') ? 'idle' : state}
       word={word}
       unavailable={unavailable}

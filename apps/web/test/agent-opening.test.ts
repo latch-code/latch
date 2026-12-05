@@ -4,7 +4,6 @@ import { helperLine } from '../src/agents/AgentsSpaceList.tsx'
 import { currentLocale, setLocale } from '../src/core/i18n.ts'
 
 const base: OpeningInput = {
-  general: false,
   description: '查资料，写成一页摘要',
   abilities: [],
   mode: 'agent',
@@ -61,17 +60,14 @@ describe('an Agent speaks first', () => {
     }
   })
 
-  it('lets 通用 lead with the work it looks after: a project’s progress, a schedule, a memory', () => {
-    const general = { ...base, general: true, description: undefined, abilities: ['files', 'memory', 'schedule'] as const }
+  it('leads with a project’s progress where its chat can look one up, a kept 通用 no differently', () => {
+    const agent = { ...base, description: undefined, abilities: ['files', 'memory', 'schedule'] as const }
     const progress = { project: 'latch', text: '请回顾项目「latch」…' }
-    expect(openingActions({ ...general, canAutomate: true, projectProgress: progress })).toEqual([
+    expect(openingActions({ ...agent, canAutomate: true, projectProgress: progress })).toEqual([
       { id: 'progress', label: '看看「latch」的进展', text: progress.text },
+      expect.objectContaining({ id: 'summarize' }),
       expect.objectContaining({ id: 'schedule-new' }),
-      expect.objectContaining({ id: 'remember' }),
     ])
-    // Without a project it can look up, nothing about projects is offered; material to summarize comes last.
-    expect(openingActions({ ...general, canAutomate: true }).map(action => action.id)).toEqual(['schedule-new', 'remember', 'steps'])
-    expect(openingActions({ ...general, canAutomate: false }).map(action => action.id)).toEqual(['remember', 'steps', 'summarize'])
   })
 
   it('fills the input without replacing what is written, and sends nothing', () => {

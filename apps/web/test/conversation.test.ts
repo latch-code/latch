@@ -1431,7 +1431,7 @@ describe('a settled turn', () => {
           approvals: [],
           harnessName: 'Latch',
           active: status === 'running',
-          ...(speaker ? { speaker: { name: '晨报', avatar: 'general' as const } } : {}),
+          ...(speaker ? { speaker: { name: '晨报', avatar: 'unknown' as const } } : {}),
         }),
       )
     const waiting = turn('running', '')
@@ -1475,7 +1475,7 @@ describe('a settled turn', () => {
           approvals: [],
           harnessName: 'Example',
           active: true,
-          ...(speaker ? { speaker: { name: '晨报', avatar: 'general' as const } } : {}),
+          ...(speaker ? { speaker: { name: '晨报', avatar: 'unknown' as const } } : {}),
         }),
       )
     const line = (html: string) => /<div class="thinking-line"[^>]*>(.*?)<\/div>/su.exec(html)?.[1]

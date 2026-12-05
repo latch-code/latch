@@ -474,7 +474,7 @@ struct CodeSideQuestionTurns: View {
                 let row = pair.1
                 let target = row["target"]
                 let name = target["name"].string ?? "我的 Agent"
-                let avatar = entries.first { $0.id == target["id"].string }?.avatar ?? .general
+                let avatar = entries.first { $0.id == target["id"].string }?.avatar ?? .unknown
                 let status = row["status"].string
                 VStack(alignment: .leading, spacing: 10) {
                     ConsultationQuestion(title: "你问 \(name)", text: row["question"].string ?? "", isPerson: true,

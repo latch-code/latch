@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AgentFolderExport, AgentFolderResult, AgentFolderView, AgentHome } from '@latch-code/protocol'
+import {
+  GENERAL_AGENT_ID,
+  type AgentFolderExport,
+  type AgentFolderResult,
+  type AgentFolderView,
+  type AgentHome,
+} from '@latch-code/protocol'
 import { Button, Dialog, Hint, InlineNotice, Spinner } from '@latch-code/ui'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { shellFolders, type AgentFolderStart } from '../core/shell.ts'
@@ -228,10 +234,13 @@ export function AgentDeleteDialog({
     void api<AgentHome>(`custom-agents/${id}/home`)
       .then(value => live && setHome(value))
       .catch(() => {})
-    void api<AgentFolderView>(`custom-agents/${id}/folders`)
-      .then(value => live && setFolders(value))
-      // Unknown: ask as if it held files, and show (so send) no home: none is removed on this answer.
-      .catch(() => live && setFolders({ contents: 'files', homes: [] }))
+    // A kept 通用's home is not one the Host lists or removes here: it stays where it is, and the deletion says so.
+    if (agent.id === GENERAL_AGENT_ID) setFolders({ contents: 'none', homes: [] })
+    else
+      void api<AgentFolderView>(`custom-agents/${id}/folders`)
+        .then(value => live && setFolders(value))
+        // Unknown: ask as if it held files, and show (so send) no home: none is removed on this answer.
+        .catch(() => live && setFolders({ contents: 'files', homes: [] }))
     return () => {
       live = false
     }
