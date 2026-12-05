@@ -548,7 +548,7 @@ it('does not restore a revoked creation or clear a newer request when its old re
     await fullScopeBrowser(page, host, owner, name)
     const device = host.host.security.devices.list().find(item => item.name === name)!
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
-    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     const choose = () => page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
     await choose()
     const form = page.getByRole('form', { name: '新建 Agent' })
@@ -858,7 +858,7 @@ it('keeps one topic and the same attachments when the first send reaches the Hos
       .toBeTruthy()
     await fullScopeBrowser(page, host, owner, '助手附件')
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
-    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字').fill('资料员')
