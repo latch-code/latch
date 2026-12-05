@@ -53,12 +53,25 @@ describe('an Agent speaks first', () => {
     const previous = currentLocale()
     try {
       setLocale('en')
-      const [summary] = openingActions({ ...base, general: true })
+      const [summary] = openingActions({ ...base, description: undefined })
       expect(summary?.label).toBe('Summarize my notes')
       expect(summary?.text).toMatch(/^Turn the material below into a one-page summary/u)
     } finally {
       setLocale(previous)
     }
+  })
+
+  it('lets 通用 lead with the work it looks after: a project’s progress, a schedule, a memory', () => {
+    const general = { ...base, general: true, description: undefined, abilities: ['files', 'memory', 'schedule'] as const }
+    const progress = { project: 'latch', text: '请回顾项目「latch」…' }
+    expect(openingActions({ ...general, canAutomate: true, projectProgress: progress })).toEqual([
+      { id: 'progress', label: '看看「latch」的进展', text: progress.text },
+      expect.objectContaining({ id: 'schedule-new' }),
+      expect.objectContaining({ id: 'remember' }),
+    ])
+    // Without a project it can look up, nothing about projects is offered; material to summarize comes last.
+    expect(openingActions({ ...general, canAutomate: true }).map(action => action.id)).toEqual(['schedule-new', 'remember', 'steps'])
+    expect(openingActions({ ...general, canAutomate: false }).map(action => action.id)).toEqual(['remember', 'steps', 'summarize'])
   })
 
   it('fills the input without replacing what is written, and sends nothing', () => {

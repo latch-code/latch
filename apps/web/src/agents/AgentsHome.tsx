@@ -5,6 +5,7 @@ import {
   Button,
   Count,
   ChevronRightGlyph,
+  Hint,
   Icon,
   MessageGlyph,
   OverviewGlyph,
@@ -22,6 +23,7 @@ import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
+import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
 import { generalChoice, readsAgents, RUN_WORDS } from './model.ts'
 import { isPersonalChat, personalChat } from './chat.ts'
@@ -110,6 +112,10 @@ export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapsho
   return { attention, delegated, running, results, upcoming, recent }
 }
 
+/**
+ * The space before anything has happened: 通用 and what it can be handed here. A starter fills 通用's draft and opens the
+ * chat; nothing is sent until the person sends it.
+ */
 function FirstTask({ shell }: { shell: ShellState }) {
   const { snapshot, access, connection, catalog } = shell
   const chat = personalChat(snapshot, GENERAL_AGENT_ID)
@@ -121,19 +127,45 @@ function FirstTask({ shell }: { shell: ShellState }) {
   const pending = shell.delegation.pending?.customAgentId === GENERAL_AGENT_ID
   const canAddress = chat?.state === 'ready' || pending || (online && canRun && chat?.state === 'empty' && !block)
   const blocked = !pending && chat?.state === 'empty' && block
-  let detail = COPY.firstTaskDetail
-  if (!canRun) detail = COPY.viewOnly
-  else if (blocked) detail = setup ? blocked.message : model ? COPY.needsModel : COPY.needsHarness
-  else if (catalog && !catalog.features?.singleAgentChat) detail = COPY.updateChat
-  else if (!chat || chat.state === 'starting') detail = COPY.confirming
+  const starters = canAddress && canRun && online && chat?.state !== 'starting' && !pending ? agentOpening(shell, GENERAL_AGENT_ID) : []
+  let state: ReactNode = null
+  if (!canRun) state = COPY.viewOnly
+  else if (blocked)
+    state =
+      setup && online ? (
+        <Hint label={model ? COPY.noModel : COPY.noHarness}>{blocked.message}</Hint>
+      ) : model ? (
+        COPY.needsModel
+      ) : (
+        COPY.needsHarness
+      )
+  else if (catalog && !catalog.features?.singleAgentChat) state = COPY.updateChat
+  else if (!chat || chat.state === 'starting') state = COPY.confirming
   return (
     <section className="agents-first-task" aria-labelledby="agents-first-title">
       <AgentAvatar avatar="general" size={40} />
       <h2 id="agents-first-title">{canAddress && canRun ? COPY.firstTask : COPY.general}</h2>
-      <p>{detail}</p>
+      {state && <div className="agents-first-state">{state}</div>}
+      {starters.length > 0 && (
+        <div className="agents-first-starters" role="group" aria-label={COPY.starters}>
+          {starters.map(action => (
+            <Button
+              key={action.id}
+              size="sm"
+              className="agent-opening-action"
+              data-starter={action.id}
+              disabled={shell.delegation.sending}
+              onClick={() => {
+                shell.fillAgentDraft(GENERAL_AGENT_ID, action.text)
+              }}>
+              {action.label}
+            </Button>
+          ))}
+        </div>
+      )}
       {canAddress && (
         <Button
-          variant="primary"
+          variant={starters.length ? 'ghost' : 'primary'}
           icon={MessageGlyph}
           onClick={() => {
             if (chat?.state === 'empty' && !pending) askDelegateFocus()

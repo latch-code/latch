@@ -308,6 +308,32 @@ export function projectQuestion(
   return PROJECT_WORK_COPY.askRecent(label, projectTimeStamp(Math.floor(now / 60_000) * 60_000 - PROJECT_DAY))
 }
 
+/**
+ * The saved project whose Code sessions changed last, asked about in `owner`'s chat: the label's project name and the
+ * question. Absent when that chat cannot look up project sessions, or no saved project has any.
+ */
+export function recentProjectQuestion(
+  snapshot: AppSnapshot,
+  owner: string,
+  agent: CustomAgentSummary | undefined,
+  now: number,
+): { project: string; text: string } | undefined {
+  const chat = personalChat(snapshot, owner)
+  const current = chat?.state === 'ready' ? snapshot.tasks.find(task => task.id === chat.sessionId) : undefined
+  if (!projectQueryAvailable(snapshot, owner, current, agent)) return undefined
+  const index = projectWorkIndex(snapshot.tasks, snapshot.catalog?.workspaces ?? [])
+  let latest: TaskSummary | undefined
+  for (const task of index.sessions.values())
+    if (index.projects.has(task.workspaceId ?? 'default') && (!latest || task.updatedAt > latest.updatedAt)) latest = task
+  const project = latest && index.projects.get(latest.workspaceId ?? 'default')
+  if (!latest || !project) return undefined
+  const day = Date.parse(latest.updatedAt) >= Math.floor(now / 60_000) * 60_000 - PROJECT_DAY
+  return {
+    project: looksSecret(project.name) ? project.id : escapeSecurityText(project.name),
+    text: projectQuestion(project, index, now, { filter: 'recent', recentRange: day ? 'day' : 'all' }),
+  }
+}
+
 export function projectTimeStamp(at: number, precise = false): string {
   return new Intl.DateTimeFormat(currentLocale(), {
     year: 'numeric',

@@ -3,6 +3,7 @@ import {
   PROJECT_SESSIONS_LIMIT,
   PROJECT_SESSIONS_RESULT_SOURCE,
   PROJECT_SESSIONS_TOOL_NAME,
+  type AppSnapshot,
   type Message,
   type TaskSummary,
   type WorkspaceInfo,
@@ -14,6 +15,7 @@ import {
   projectQuestion,
   projectSourceTask,
   projectWorkIndex,
+  recentProjectQuestion,
 } from '../src/agents/projectWork.ts'
 import { projectSessionResults } from '../src/conversation/ProjectSessionSources.tsx'
 import { storageDeviceKey } from '../src/core/deviceStorageScope.ts'
@@ -198,5 +200,51 @@ describe('project work', () => {
     ])
     expect(results).toHaveLength(1)
     expect(results[0].sessionIds).toEqual(ids.slice(0, PROJECT_SESSIONS_LIMIT))
+  })
+})
+
+describe('the overview’s project starter', () => {
+  const snapshot = (values: Partial<AppSnapshot> = {}, scope = 'all') =>
+    ({
+      device: { id: 'd1', dataScope: scope },
+      catalog: {
+        features: { projectSessionLookup: true, singleAgentChat: true },
+        workspaces: [{ id: 'default', name: 'Home', path: '/home' }, project, other],
+      },
+      agentChats: { general: { state: 'empty' } },
+      tasks: [
+        tasks('docs', { updatedAt: new Date(now - 3 * PROJECT_DAY).toISOString() }),
+        tasks('build', { workspaceId: other.id, updatedAt: new Date(now - 60_000).toISOString() }),
+        tasks('home', { workspaceId: 'default', updatedAt: new Date(now).toISOString() }),
+      ],
+      ...values,
+    }) as unknown as AppSnapshot
+
+  it('asks 通用 about the saved project that changed last, only where its chat can look sessions up', () => {
+    const asked = recentProjectQuestion(snapshot(), 'general', undefined, now)
+    expect(asked?.project).toBe('Build')
+    expect(asked?.text).toBe(
+      projectQuestion(other, projectWorkIndex(snapshot().tasks, snapshot().catalog!.workspaces), now, {
+        filter: 'recent',
+        recentRange: 'day',
+      }),
+    )
+    // A project last changed days ago is asked about over all time, not an empty last day.
+    const stale = snapshot({ tasks: [tasks('docs', { updatedAt: new Date(now - 3 * PROJECT_DAY).toISOString() })] })
+    expect(recentProjectQuestion(stale, 'general', undefined, now)?.text).toMatch(/全部时间/u)
+    // No lookup on this device or Host, on another Harness, or without a session in a saved project.
+    expect(recentProjectQuestion(snapshot({}, 'own'), 'general', undefined, now)).toBeUndefined()
+    expect(
+      recentProjectQuestion(
+        snapshot({ catalog: { features: { singleAgentChat: true }, workspaces: [project] } } as never),
+        'general',
+        undefined,
+        now,
+      ),
+    ).toBeUndefined()
+    expect(recentProjectQuestion(snapshot({ generalAgent: { harnessId: 'claude' } } as never), 'general', undefined, now)).toBeUndefined()
+    expect(
+      recentProjectQuestion(snapshot({ tasks: [tasks('home', { workspaceId: 'default' })] }), 'general', undefined, now),
+    ).toBeUndefined()
   })
 })

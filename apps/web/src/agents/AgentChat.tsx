@@ -5,20 +5,21 @@ import { promptInputOf } from '../composer/PromptEditor.tsx'
 import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { Button, EmptyState, IconButton, ChevronLeftGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
+import { hostNow } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentWorkDestination } from './AgentWorkComputer.tsx'
 import { AgentMentionHistory } from './AgentMentions.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { personalChat } from './chat.ts'
 import { helperAbilities } from './helpers.ts'
-import { fillDraft, openingActions } from './opening.ts'
+import { fillDraft, openingActions, type OpeningAction } from './opening.ts'
 import { ProfileSlot } from './AgentProfile.tsx'
 import { takeDelegateFocus } from './delegateFocus.ts'
 import { NewTopic } from './NewTopic.tsx'
 import { agentHarnesses, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { ProjectQuestion } from './ProjectWork.tsx'
-import { projectQueryAvailable } from './projectWork.ts'
+import { projectQueryAvailable, recentProjectQuestion } from './projectWork.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { TopicFrame } from './TopicFrame.tsx'
 import { ResultStack } from './TopicResults.tsx'
@@ -42,6 +43,27 @@ const COPY = defineCopy(
   },
 )
 
+/** The three things `owner` offers before its first message, from what it can really do here. */
+export function agentOpening(shell: Pick<ShellState, 'snapshot' | 'catalog'>, owner: string): OpeningAction[] {
+  const { snapshot, catalog } = shell
+  const general = owner === GENERAL_AGENT_ID
+  const agent = general ? undefined : snapshot.customAgents?.find(item => item.id === owner)
+  const harnessId = general ? (snapshot.generalAgent?.harnessId ?? 'standard') : (agent?.harnessId ?? 'standard')
+  const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === harnessId)
+  const schedules = snapshot.automations?.filter(item => (general ? !item.customAgentId : item.customAgentId === owner)) ?? []
+  const project = agent?.defaultProjectId ? catalog?.workspaces.find(item => item.id === agent.defaultProjectId)?.name : undefined
+  return openingActions({
+    general,
+    description: agent?.description,
+    abilities: harness ? helperAbilities(catalog ?? undefined, harness) : [],
+    mode: agent?.mode ?? 'agent',
+    schedules,
+    canAutomate: catalog?.features?.automations === true && (general || agent?.canAutomate === true),
+    project,
+    projectProgress: recentProjectQuestion(snapshot, owner, agent, hostNow()),
+  })
+}
+
 /**
  * The Agent speaks first: its face, turned to the person, and three things to ask that it can really do here (its name
  * and line are in the header above). Fixed, no model call; a click fills the input and sends nothing.
@@ -59,22 +81,9 @@ function Opening({
   disabled: boolean
   onFill: (text: string) => void
 }) {
-  const { snapshot, catalog } = shell
   const general = owner === GENERAL_AGENT_ID
-  const agent = general ? undefined : snapshot.customAgents?.find(item => item.id === owner)
-  const harnessId = agent?.harnessId ?? 'standard'
-  const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === harnessId)
-  const schedules = snapshot.automations?.filter(item => (general ? !item.customAgentId : item.customAgentId === owner)) ?? []
-  const project = agent?.defaultProjectId ? catalog?.workspaces.find(item => item.id === agent.defaultProjectId)?.name : undefined
-  const actions = openingActions({
-    general,
-    description: agent?.description,
-    abilities: harness ? helperAbilities(catalog ?? undefined, harness) : [],
-    mode: agent?.mode ?? 'agent',
-    schedules,
-    canAutomate: catalog?.features?.automations === true && (general || agent?.canAutomate === true),
-    project,
-  })
+  const agent = general ? undefined : shell.snapshot.customAgents?.find(item => item.id === owner)
+  const actions = agentOpening(shell, owner)
   return (
     <section className="agent-opening" aria-label={COPY.opening(name)}>
       {/* The header right above says who it is and what it is for; here it only turns to the person. */}

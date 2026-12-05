@@ -370,7 +370,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   <Sidebar
                     projectTree
                     overview={shellOverview(shell)}
-                    onSchedules={catalog?.features?.automations ? () => shell.openMyAgent({ id: 'general', tab: 'schedules' }) : undefined}
+                    onSchedules={catalog?.features?.automations ? shell.openAgentSchedules : undefined}
                     onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
                     marketplaceActive={shell.marketplace}
                     computerAtFoot={viewport !== 'tablet' && access.scopes.has('view')}

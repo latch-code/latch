@@ -69,6 +69,27 @@ function TopicRow({ shell, task, frozen, asking }: { shell: ShellState; task: Ta
   )
 }
 
+/** The rows 全部聊天 lists: each Agent's topics (or archived ones), and archived topics of Agents since deleted. */
+function topicGroups(shell: Pick<ShellState, 'snapshot' | 'catalog'>, archived: boolean) {
+  const { snapshot } = shell
+  const groups: Array<{ row: RosterRow; topics: TaskSummary[] }> = shellRoster(shell)
+    .map(row => ({ row, topics: archived ? agentTopics(snapshot.tasks, row.id).archived : row.topics }))
+    .filter(group => group.topics.length > 0)
+  // An Agent deleted after its last open topic was archived has no roster row: its archived topics are still listed.
+  const listed = new Set(groups.flatMap(group => group.topics.map(task => task.id)))
+  const orphans = archived ? snapshot.tasks.filter(task => task.archived && (task.agent || task.generalChat) && !listed.has(task.id)) : []
+  return { groups, orphans }
+}
+
+/** Whether 全部聊天 has anything to list, open or archived. */
+export function hasAgentTopics(shell: Pick<ShellState, 'snapshot' | 'catalog'>): boolean {
+  if (!readsAgents(shell.snapshot)) return false
+  return [false, true].some(archived => {
+    const { groups, orphans } = topicGroups(shell, archived)
+    return groups.length > 0 || orphans.length > 0
+  })
+}
+
 /**
  * 全部聊天: every topic of 我的 Agent grouped under its Agent (the queue's rows hold only people), newest first, with the
  * archived ones behind 已归档. A deleted Agent's topics stay, under 「已删除的 Agent」.
@@ -84,12 +105,7 @@ export function AgentTopics({ shell, onBack }: { shell: ShellState; onBack: () =
       </section>
     )
   const asking = new Set(snapshot.approvals.map(approval => approval.sessionId))
-  const groups: Array<{ row: RosterRow; topics: TaskSummary[] }> = shellRoster(shell)
-    .map(row => ({ row, topics: archived ? agentTopics(snapshot.tasks, row.id).archived : row.topics }))
-    .filter(group => group.topics.length > 0)
-  // An Agent deleted after its last open topic was archived has no roster row: its archived topics are still listed.
-  const listed = new Set(groups.flatMap(group => group.topics.map(task => task.id)))
-  const orphans = archived ? snapshot.tasks.filter(task => task.archived && (task.agent || task.generalChat) && !listed.has(task.id)) : []
+  const { groups, orphans } = topicGroups(shell, archived)
   return (
     <section className="workbench-sessions agent-topics" aria-label={AGENT_SPACE_COPY.allTopics}>
       <header className="workbench-sessions-head">

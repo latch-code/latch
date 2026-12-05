@@ -42,18 +42,22 @@ import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 const COPY = defineCopy(
   {
     consult: '允许主动联系其他 Agent',
+    consultBrief: '你发消息时，每轮一位',
     consultDetail: '你直接发消息时，它每轮可联系同一台电脑上的一位 Agent。对方使用自己的模型和接单设置。',
     consultLegacy: '当前沿用之前授权的联系范围。扩大后，它也可以联系同一台电脑上按自身权限接单的 Agent。',
     consultUpgrade: '允许联系同一台电脑上的其他 Agent',
     consultUnavailable: '当前运行方式不支持主动联系其他 Agent。',
     receive: '允许按自身权限接单',
+    receiveBrief: '默认只回复文字',
     receiveDetail: '默认只回复文字。开启后，这位 Agent 接到委托时可以使用自己聊天中的工具和权限。',
     receiveTextExternal: '这个 Harness 以你的电脑账户运行。默认只回复文字，开启后可使用聊天中允许的工具。',
     receiveExternal: '这个 Harness 无法保证只回复文字。开启后，它可以接收委托，以你的电脑账户运行并使用聊天中允许的工具。',
     dispatchCode: '允许派出代码任务',
+    dispatchCodeBrief: '每轮最多 3 个',
     dispatchCodeDetail: '你直接发消息时，它可以在已保存的项目中开启独立工作树代码任务，并在聊天和资料页附上入口。每轮最多派出 3 个。',
     dispatchCodeUnavailable: '当前运行方式不支持派出代码任务。',
     webSearch: '允许使用 Latch 联网搜索与读取网页',
+    webSearchBrief: '搜索词发往搜索服务',
     webSearchDetail: 'Agent 可以把搜索词发给「设置 › 模型」中配置的搜索服务，也可以读取公开网页的正文。结果会标记为外部资料。',
     webSearchExternal: 'Agent 可以把搜索词发给 Latch 配置的搜索服务，也可以读取公开网页的正文。Harness 自带的联网工具由它自己管理。',
     openSearchSettings: '打开搜索服务设置…',
@@ -100,6 +104,7 @@ const COPY = defineCopy(
   },
   {
     consult: 'Allow this Agent to contact other Agents',
+    consultBrief: 'One per turn, on your messages',
     consultDetail:
       'When you message this Agent directly, it can contact one Agent on this computer per turn. The recipient uses its own model and consultation settings.',
     consultLegacy:
@@ -107,6 +112,7 @@ const COPY = defineCopy(
     consultUpgrade: 'Allow contacting other local Agents',
     consultUnavailable: 'The current mode or Harness does not support contacting other Agents.',
     receive: 'Accept requests with this Agent’s own permissions',
+    receiveBrief: 'Text-only by default',
     receiveDetail:
       'Replies are text-only by default. Turn this on to let this Agent use the tools and permissions available in its chat when another Agent asks.',
     receiveTextExternal:
@@ -114,10 +120,12 @@ const COPY = defineCopy(
     receiveExternal:
       'This Harness cannot enforce a text-only reply. Turn this on to let it accept requests, run under your computer account, and use the tools allowed in its chat.',
     dispatchCode: 'Allow dispatching code tasks',
+    dispatchCodeBrief: 'Up to 3 per turn',
     dispatchCodeDetail:
       'When you message this Agent directly, it can start isolated worktree Code sessions in saved projects and link them in the chat and profile (up to 3 per turn).',
     dispatchCodeUnavailable: 'The current mode or Harness does not support dispatching code tasks.',
     webSearch: 'Allow Latch web search and page reading',
+    webSearchBrief: 'Terms go to the search service',
     webSearchDetail:
       'The Agent can send search terms to the service in Settings › Models and read public web pages. Results are marked as external material.',
     webSearchExternal:
@@ -198,14 +206,25 @@ function ConsultationSetting({
   onManageSearch?: () => void
 }) {
   const legacy = scope === 'builtin' || scope === 'legacy-dsh'
-  const receiveDetail = external ? COPY.receiveTextExternal : COPY.receiveDetail
+  // The external Harness's lines say it runs under the person's account: they stay in view. The rest is behind the hint.
+  const receiveDetail = external ? COPY.receiveTextExternal : <Hint label={COPY.receiveBrief}>{COPY.receiveDetail}</Hint>
   return (
     <>
       {(supported || scope !== 'off') && (
         <div>
           <SwitchRow
             title={COPY.consult}
-            description={supported ? (legacy ? COPY.consultLegacy : COPY.consultDetail) : COPY.consultUnavailable}
+            description={
+              supported ? (
+                legacy ? (
+                  COPY.consultLegacy
+                ) : (
+                  <Hint label={COPY.consultBrief}>{COPY.consultDetail}</Hint>
+                )
+              ) : (
+                COPY.consultUnavailable
+              )
+            }
             checked={scope !== 'off'}
             disabled={disabled}
             onCheckedChange={on => onChange(on ? 'local' : 'off')}
@@ -227,7 +246,7 @@ function ConsultationSetting({
       {(supported || canDispatchCode) && (
         <SwitchRow
           title={COPY.dispatchCode}
-          description={supported ? COPY.dispatchCodeDetail : COPY.dispatchCodeUnavailable}
+          description={supported ? <Hint label={COPY.dispatchCodeBrief}>{COPY.dispatchCodeDetail}</Hint> : COPY.dispatchCodeUnavailable}
           checked={canDispatchCode}
           disabled={disabled}
           onCheckedChange={onCodeDispatchChange}
@@ -237,7 +256,7 @@ function ConsultationSetting({
         <div>
           <SwitchRow
             title={COPY.webSearch}
-            description={external ? COPY.webSearchExternal : COPY.webSearchDetail}
+            description={<Hint label={COPY.webSearchBrief}>{external ? COPY.webSearchExternal : COPY.webSearchDetail}</Hint>}
             checked={canSearchWeb}
             disabled={disabled}
             onCheckedChange={onSearchWebChange}

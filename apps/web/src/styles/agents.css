@@ -331,6 +331,9 @@
   display: grid;
   gap: var(--sp-12);
 }
+.agent-schedule-group > .agent-schedules {
+  margin-top: var(--sp-8);
+}
 .agent-memory-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1756,11 +1759,16 @@ button.helper-card:focus-visible {
   font-weight: 600;
   line-height: var(--lh-work-wide-title);
 }
-.agents-first-task p {
-  margin: 0;
+.agents-first-state {
   color: var(--ink-2);
 }
-.agents-first-task .ui-button {
+.agents-first-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+  max-width: 100%;
+}
+.agents-first-task > .ui-button {
   margin-top: var(--sp-4);
 }
 .agent-work-computer-label {
@@ -1888,7 +1896,8 @@ button.helper-card:focus-visible {
   display: inline-flex;
   overflow: visible;
 }
-.agent-topics .workbench-session-group-head > .agent-avatar {
+.agent-topics .workbench-session-group-head > .agent-avatar,
+.agent-all-schedules .workbench-session-group-head > .agent-avatar {
   flex-shrink: 0;
 }
 /* The header's switcher names the open topic; a long title gives way before the name does. */
@@ -2299,20 +2308,8 @@ button.helper-card:focus-visible {
 .project-work-picker {
   max-width: min(55%, 17rem);
 }
-.project-work-select {
+.project-work-picker .ui-value-picker {
   max-width: 100%;
-  min-width: 0;
-  min-height: var(--touch);
-  padding-inline: var(--sp-8);
-  border: 1px solid var(--line);
-  border-radius: var(--r-8);
-  color: var(--ink);
-  background: var(--canvas);
-  font: inherit;
-}
-.project-work-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 .project-work-toolbar {
   margin-block-start: var(--sp-12);
@@ -2336,13 +2333,6 @@ button.helper-card:focus-visible {
 }
 .project-work-recipient {
   max-width: min(100%, 13rem);
-}
-.project-work-recipient-field {
-  display: grid;
-  gap: var(--sp-8);
-}
-.project-work-recipient-field .project-work-select {
-  max-width: 100%;
 }
 .project-work-note,
 .project-work-period {
@@ -2368,7 +2358,7 @@ button.helper-card:focus-visible {
   text-align: start;
   white-space: normal;
 }
-.project-work-actions > label {
+.project-work-actions > .ui-value-picker {
   min-width: 0;
   max-width: 100%;
 }
@@ -2430,7 +2420,7 @@ button.helper-card:focus-visible {
 .project-question-controls {
   padding: var(--sp-6);
 }
-.project-question-controls .project-work-select {
+.project-question-controls .ui-value-picker {
   max-width: min(100%, 17rem);
 }
 .project-work-sources {
@@ -2452,7 +2442,8 @@ button.helper-card:focus-visible {
   font-size: inherit;
 }
 @media (max-width: 767px) {
-  .project-work-select,
+  .project-work .ui-value-picker,
+  .project-question .ui-value-picker,
   .project-work-filters .ui-button,
   .project-work-time .ui-button,
   .project-work-actions .ui-button,
@@ -2460,8 +2451,5 @@ button.helper-card:focus-visible {
   .project-question .ui-button,
   .project-session-row.ui-button {
     min-height: max(44px, var(--touch));
-  }
-  .project-work-select {
-    font-size: var(--fs-input);
   }
 }

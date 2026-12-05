@@ -588,7 +588,7 @@
   gap: var(--sp-16);
 }
 
-.code-side-form :is(select, textarea) {
+.code-side-form textarea {
   width: 100%;
   min-width: 0;
   padding: var(--sp-8) var(--sp-10);
@@ -599,9 +599,6 @@
   font-family: inherit;
   font-size: var(--fs-input);
   line-height: var(--lh-input);
-}
-
-.code-side-form textarea {
   resize: vertical;
 }
 
@@ -649,9 +646,9 @@
 }
 
 .code-side-compose-head .code-side-recipient {
-  width: fit-content;
+  display: flex;
+  min-width: 0;
   max-width: 75%;
-  padding: var(--sp-4) var(--sp-8);
 }
 
 .code-side-compose .code-side-hint {
@@ -688,7 +685,7 @@
 }
 
 @media (pointer: coarse) {
-  .code-side-compose-head .code-side-recipient {
+  .code-side-compose-head .code-side-recipient .ui-value-picker {
     min-height: var(--touch);
   }
 }

@@ -367,7 +367,7 @@ export function shellOverview(
   const { route } = shell
   if (!shell.entries.includes('agents') || shell.space !== 'agents' || route.start) return undefined
   return {
-    active: route.entry === 'agents' && route.myAgent === undefined && !route.topics,
+    active: route.entry === 'agents' && route.myAgent === undefined && !route.topics && !route.schedules,
     open: () => {
       shell.openMyAgent()
     },

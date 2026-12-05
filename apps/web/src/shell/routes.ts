@@ -37,6 +37,8 @@ export interface ShellRoute {
   myAgent?: MyAgentTarget
   /** 我的 Agent: 全部聊天, every topic grouped by its Agent, in the place of the 总览. */
   topics?: boolean
+  /** 我的 Agent: 定时任务, every Agent's schedules grouped by Agent, in the place of the 总览. */
+  schedules?: boolean
   /** 应用: the plugin page that is open (`apps/<pluginId>/<appId>`); absent, the list. */
   app?: AppTarget
 }

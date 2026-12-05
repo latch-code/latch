@@ -228,6 +228,20 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(item => item.generalChat)).toBe(false)
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
 
+    // The first use shows what 通用 is for through at most three starters; one fills its draft and opens the chat, and
+    // nothing is sent until the person sends it.
+    const starters = overview.getByRole('group', { name: '可以这样开始', exact: true }).getByRole('button')
+    expect(await starters.count()).toBeGreaterThan(0)
+    expect(await starters.count()).toBeLessThanOrEqual(3)
+    expect(await overview.locator('.agents-first-task p').count()).toBe(0)
+    await overview.locator('[data-starter="remember"]').click()
+    const firstInput = page.getByRole('textbox', { name: '给通用发消息', exact: true })
+    await expect.poll(() => promptValue(firstInput)).toBe('记住：')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('给通用发消息')
+    expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(item => item.generalChat)).toBe(false)
+    await firstInput.fill('')
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+
     // Create one on the fake ACP Harness, working in the project, from the sidebar's own 新建 Agent: first who, then
     // its name and duty, with the project under 更多.
     await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
@@ -456,17 +470,16 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const generalMessage = page.locator('.transcript-shell').getByText('今天先做什么？', { exact: true })
     await generalMessage.waitFor()
     await page.screenshot({ path: `${OUT}/general-1440.png` })
-    // The Code schedule shortcut opens General's existing chat and its own profile without collapsing the page.
+    // Code's 定时任务 opens every Agent's schedules, grouped by Agent, and leaves General's chat as it was.
     await place(page, 'Code').click()
     await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).first().click()
-    const generalProfile = page.getByRole('region', { name: '通用 的资料', exact: true })
-    await generalProfile.getByText('没有定时任务', { exact: true }).waitFor()
-    await expect.poll(async () => (await generalProfile.boundingBox())?.width ?? 0).toBeGreaterThan(0)
-    await generalMessage.waitFor()
+    const schedulePage = page.locator('.agent-all-schedules')
+    await schedulePage.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()
+    await expect.poll(async () => (await schedulePage.boundingBox())?.width ?? 0).toBeGreaterThan(0)
     expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual({ state: 'ready', sessionId: talk!.id })
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/general-from-code-schedule-1440.png` })
-    await generalProfile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
 
     const fresh = async (name: string) =>
       owner.json<CustomAgent>('custom-agents', {

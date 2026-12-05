@@ -273,9 +273,19 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     async function fillQuestion(page: Page, question: string, selected?: string) {
       if (question === LOG_QUESTION) {
         const picker = page.getByRole('form', { name: '问助手', exact: true })
-        expect(await picker.getByRole('combobox').inputValue()).toBe('')
+        const trigger = picker.getByRole('button', { name: /^回答的 Agent：/u })
+        expect(await trigger.getAttribute('aria-label')).toBe('回答的 Agent：选择 Agent')
         expect(await picker.getByRole('button', { name: '提问', exact: true }).isDisabled()).toBe(true)
-        await picker.getByRole('combobox').selectOption({ label: TARGET })
+        // The picker takes the keys when the form opens: ↓ opens it, the arrows reach the Agent, Enter chooses it and
+        // the question field takes the keys next.
+        await expect.poll(() => trigger.evaluate(node => node === document.activeElement)).toBe(true)
+        await page.keyboard.press('ArrowDown')
+        await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('menuitemradio')
+        for (let step = 0; step < 6; step++) {
+          if ((await page.evaluate(() => document.activeElement?.textContent ?? '')).includes(TARGET)) break
+          await page.keyboard.press('ArrowDown')
+        }
+        await page.keyboard.press('Enter')
       }
       const form = page.getByRole('form', { name: askLabel, exact: true })
       await form.waitFor()
@@ -284,7 +294,7 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
       await expect.poll(() => field.evaluate(node => node === document.activeElement)).toBe(true)
       if (selected) {
         await form.getByText(selected, { exact: false }).waitFor()
-        expect(await form.getByRole('combobox').inputValue()).toBe(target.id)
+        expect(await form.getByRole('button', { name: /^回答的 Agent：/u }).getAttribute('aria-label')).toBe('回答的 Agent：' + TARGET)
       } else {
         expect(await form.getAttribute('class')).toContain('composer')
       }
@@ -333,9 +343,10 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     await askButton(row).click()
     const sourcePicker = row.getByRole('form', { name: '问助手', exact: true })
     await sourcePicker.waitFor()
-    await reachable(sourcePicker.getByRole('combobox'))
+    const sourceTarget = sourcePicker.getByRole('button', { name: /^回答的 Agent：/u })
+    await reachable(sourceTarget)
     await capture(page, 'source-question')
-    await sourcePicker.getByRole('combobox').press('Escape')
+    await sourceTarget.press('Escape')
     await sourcePicker.waitFor({ state: 'detached' })
     await expect.poll(() => askButton(row).evaluate(node => node === document.activeElement)).toBe(true)
     expect(await promptValue(input)).toBe(DRAFT)
@@ -665,7 +676,8 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
     await selectText(changes.locator('.diff-add', { hasText: newSelection }).locator('.diff-text'), newSelection)
     await changes.locator('.code-side-action > button').click()
     const sourceEditor = changes.locator('form.code-side-compose')
-    await sourceEditor.getByRole('combobox').selectOption({ label: TARGET })
+    await sourceEditor.getByRole('button', { name: /^回答的 Agent：/u }).click()
+    await page.getByRole('menuitemradio', { name: TARGET, exact: true }).filter({ visible: true }).click()
     await sourceEditor.getByRole('textbox', { name: '问题', exact: true }).fill(CHAT_SOURCE_QUESTION)
     await sourceEditor.getByRole('button', { name: continueLabel, exact: true }).click()
     await page.locator('.message-user').getByText(PRIVATE_CHAT, { exact: true }).waitFor()

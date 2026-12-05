@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { promptTitle, type Automation, type AutomationRun } from '@latch-code/protocol'
 import { ApiError } from '../src/core/api.ts'
 import { writeOutcome } from '../src/agents/model.ts'
+import { scheduleGroups } from '../src/agents/AgentSchedules.tsx'
+import type { RosterRow } from '../src/agents/roster.ts'
 import {
   automationsVersion,
   carriedText,
@@ -227,5 +229,25 @@ describe('带入上次成果', () => {
     expect(promptTitle(carried)).toBe('汇率接口')
     expect(promptTitle('> 只是引用\n> 第二行')).toBe('只是引用 第二行')
     expect(promptTitle('  比较  三家\n接口 ')).toBe('比较 三家 接口')
+  })
+})
+
+describe('定时任务 of the whole space', () => {
+  const row = (id: string, name: string) => ({ id, name, avatar: id === 'general' ? 'general' : { kind: 'face' } }) as unknown as RosterRow
+  const rows = [row('agt_1', '小满'), row('agt_2', '老周'), row('general', '通用')]
+
+  it('groups every Agent’s schedules in the roster’s order and keeps 通用 as a place to add one', () => {
+    const mine = automation({ id: 'a1' })
+    const general = automation({ id: 'a2', customAgentId: undefined })
+    const orphan = automation({ id: 'a3', customAgentId: 'agt_gone' })
+    const groups = scheduleGroups(rows, [], [general, orphan, mine])
+    expect(groups.map(group => [group.id, group.automations.map(item => item.id)])).toEqual([
+      ['agt_1', ['a1']],
+      ['general', ['a2']],
+      ['deleted', ['a3']],
+    ])
+    // A deleted Agent's schedules have no row, so the page shows them without the actions of a live Agent.
+    expect(groups[2]?.row).toBeUndefined()
+    expect(scheduleGroups(rows, [], []).map(group => group.id)).toEqual(['general'])
   })
 })

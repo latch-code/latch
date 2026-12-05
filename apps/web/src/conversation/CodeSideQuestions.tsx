@@ -24,7 +24,18 @@ import {
   type SideQuestionList,
   type SideQuestionTarget,
 } from '@latch-code/protocol'
-import { Button, CodeGlyph, ICON_STROKE, InlineNotice, MessageGlyph, SendGlyph, StatusWord, TerminalGlyph, Tooltip } from '@latch-code/ui'
+import {
+  Button,
+  CodeGlyph,
+  ICON_STROKE,
+  InlineNotice,
+  MessageGlyph,
+  SendGlyph,
+  StatusWord,
+  TerminalGlyph,
+  Tooltip,
+  ValuePicker,
+} from '@latch-code/ui'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { AgentReplyContent } from '../agents/AgentReplyContent.tsx'
 import { askAgentLabel } from '../agents/chat.ts'
@@ -682,7 +693,7 @@ function QuestionEditor({
   onDiscard: (() => void) | undefined
   onContinue: (() => boolean) | undefined
 }) {
-  const recipient = useRef<HTMLSelectElement>(null)
+  const recipient = useRef<HTMLSpanElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const retry = useRef<HTMLButtonElement>(null)
   const [chatFailed, setChatFailed] = useState(false)
@@ -699,7 +710,7 @@ function QuestionEditor({
   const sendAllowed = canSend && !!targetName && !!draft.question.trim() && !draft.sourceStale && draft.receipt?.phase !== 'sending'
   useLayoutEffect(() => {
     if (unknown) retry.current?.focus({ preventScroll: true })
-    else if (choose) recipient.current?.focus()
+    else if (choose) recipient.current?.querySelector('button')?.focus()
     else input.current?.focus()
   }, [unknown, choose])
   return (
@@ -733,25 +744,20 @@ function QuestionEditor({
           <VisibleText text={label} />
         </strong>
         {showRecipientPicker && (
-          <select
-            className="code-side-recipient"
-            aria-label={SIDE_QUESTION_COPY.target}
-            ref={recipient}
-            value={draft.targetAgentId}
-            onChange={event => {
-              onTarget(event.currentTarget.value)
-              setChatFailed(false)
-              input.current?.focus()
-            }}>
-            <option value="" disabled>
-              {SIDE_QUESTION_COPY.chooseTarget}
-            </option>
-            {targets.map(target => (
-              <option key={target.id} value={target.id}>
-                {escapeSecurityText(target.name)}
-              </option>
-            ))}
-          </select>
+          <span ref={recipient} className="code-side-recipient">
+            <ValuePicker<string>
+              label={SIDE_QUESTION_COPY.target}
+              value={targets.some(target => target.id === draft.targetAgentId) ? draft.targetAgentId : undefined}
+              placeholder={SIDE_QUESTION_COPY.chooseTarget}
+              options={targets.map(target => ({ value: target.id, label: escapeSecurityText(target.name) }))}
+              onValueChange={next => {
+                onTarget(next)
+                setChatFailed(false)
+                // After the picker hands focus back to itself: the question is what comes next.
+                requestAnimationFrame(() => input.current?.focus())
+              }}
+            />
+          </span>
         )}
         <Button size="sm" variant="ghost" onClick={onClose}>
           {composer ? SIDE_QUESTION_COPY.returnToCode : SIDE_QUESTION_COPY.cancel}

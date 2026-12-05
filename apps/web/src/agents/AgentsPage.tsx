@@ -16,7 +16,8 @@ import { HelperCreate } from './HelperCreate.tsx'
 import { AgentImport } from './AgentTransfer.tsx'
 import { AgentChat } from './AgentChat.tsx'
 import { AgentsHome } from './AgentsHome.tsx'
-import { AgentTopics } from './AgentTopics.tsx'
+import { AgentTopics, hasAgentTopics } from './AgentTopics.tsx'
+import { AgentSchedules } from './AgentSchedules.tsx'
 import { readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
@@ -37,9 +38,7 @@ function AgentsNav({ shell }: { shell: ShellState }) {
         overview={shellOverview(shell)}
         primary={<ShellNewAgent shell={shell} />}
         onSearch={shell.openSearch}
-        {...(shell.catalog?.features?.automations
-          ? { onSchedules: () => shell.openMyAgent({ id: GENERAL_AGENT_ID, tab: 'schedules' }) }
-          : {})}
+        {...(shell.catalog?.features?.automations ? { onSchedules: shell.openAgentSchedules } : {})}
         onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
         drawer={false}
         computerAtFoot
@@ -80,7 +79,8 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
   }, [id])
   const creating = importing ? COPY.importAgent : COPY.newAgent
   const topics = id === undefined && route.topics === true
-  const home = id === undefined && !topics
+  const schedules = id === undefined && !topics && route.schedules === true
+  const home = id === undefined && !topics && !schedules
   const locked = !readsAgents(snapshot)
   const refreshShell = shell.refresh
   const writes = useAgentWrites(
@@ -109,7 +109,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
       aria-label={COPY.myAgents}
       className="settings-page agents-page"
       data-entry="agents"
-      data-view={home ? 'home' : topics ? 'topics' : chat ? 'chat' : 'new'}
+      data-view={home ? 'home' : topics ? 'topics' : schedules ? 'schedules' : chat ? 'chat' : 'new'}
       data-chat={chat ? '' : undefined}
       onKeyDown={escape}>
       {!locked && id !== 'new' && writes.held && writes.state?.write.key === 'agent:new' && (
@@ -173,7 +173,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
               <div className="settings-scroll">
                 <div className="settings-content agents-root">
                   {home && !locked ? <AgentsHome shell={shell} compact /> : <AgentsSpaceList shell={shell} page />}
-                  {!locked && (
+                  {!locked && hasAgentTopics(shell) && (
                     <Button
                       variant="ghost"
                       className="agents-root-topics"
@@ -200,9 +200,11 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                 : (snapshot.customAgents?.find(agent => agent.id === id)?.name ?? 'Agent')
               : topics
                 ? COPY.allTopics
-                : home
-                  ? COPY.overview
-                  : creating
+                : schedules
+                  ? SHELL_COPY.schedules
+                  : home
+                    ? COPY.overview
+                    : creating
           }
           aria-hidden={(phone && !pushed) || undefined}
           inert={(phone && !pushed) || undefined}>
@@ -212,6 +214,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
           {/* A phone's root page is the roster; the 总览 is a wide window's. */}
           {home && !phone && <AgentsHome shell={shell} />}
           {topics && <AgentTopics shell={shell} onBack={back} />}
+          {schedules && <AgentSchedules shell={shell} onBack={back} />}
           {id === 'new' && (
             <>
               {phone && (

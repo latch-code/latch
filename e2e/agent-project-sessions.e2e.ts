@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { chromium, type Page } from '@playwright/test'
+import { chromium, type Locator, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
@@ -40,6 +40,16 @@ async function project(host: TestHost, owner: TestDevice, name: string) {
   await mkdir(folder)
   expect((await owner.addFolders({ paths: [folder], name })).ok).toBe(true)
   return (await owner.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(row => row.name === name)!.id
+}
+
+/** A workbench value picker: its trigger is named 「label：value」. */
+const pickerOf = (scope: Locator | Page, label: string) =>
+  scope.getByRole('button', { name: new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&') + '：', 'u') })
+
+/** Opens the picker and chooses `value` with the pointer. */
+async function choose(page: Page, picker: Locator, value: string) {
+  await picker.click()
+  await page.getByRole('menuitemradio', { name: value, exact: true }).filter({ visible: true }).click()
 }
 
 async function capture(page: Page, name: string) {
@@ -139,8 +149,8 @@ it('goes from the project overview or a personal chat to the exact Code session 
     await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
     const region = page.getByRole('region', { name: '项目会话', exact: true })
-    const picker = region.getByRole('combobox', { name: '项目', exact: true })
-    await picker.selectOption(projectId)
+    const picker = pickerOf(region, '项目')
+    await choose(page, picker, projectName)
     const row = region.getByRole('button', { name: new RegExp(waitingTitle, 'u') })
     await row.waitFor()
     expect(await region.getByText(otherTitle, { exact: true }).count()).toBe(0)
@@ -169,20 +179,34 @@ it('goes from the project overview or a personal chat to the exact Code session 
       .first()
       .waitFor()
     await page.getByRole('button', { name: '返回项目会话', exact: true }).click()
-    expect(await picker.inputValue()).toBe(projectId)
+    expect(await picker.getAttribute('aria-label')).toBe('项目：' + projectName)
     await expect.poll(() => row.evaluate(el => document.activeElement === el)).toBe(true)
 
     await region.getByRole('button', { name: '最近', exact: true }).click()
     await region.getByRole('button', { name: '标记已查看', exact: true }).click()
-    await region.getByRole('combobox', { name: '时间范围' }).selectOption('marked')
+    await choose(page, pickerOf(region, '时间范围'), '上次标记后')
     const mark = region.locator('time[datetime]').filter({ hasText: '已标记至' })
     await mark.waitFor()
     await capture(page, 'reading-mark')
+    // Choosing whom to ask is a keyboard path: the picker opens with the keys in its menu, Escape closes it back onto
+    // the picker, ↓ reopens it, and Enter chooses and returns focus to the picker.
     await region.getByRole('button', { name: '问助手', exact: true }).click()
-    const recipient = region.getByRole('combobox', { name: '提问对象', exact: true })
-    expect(await recipient.inputValue()).toBe('')
+    const recipient = pickerOf(region, '提问对象')
+    expect(await recipient.getAttribute('aria-label')).toBe('提问对象：请选择')
     expect(await region.getByRole('button', { name: '问助手', exact: true }).isDisabled()).toBe(true)
-    await recipient.selectOption(agent.id)
+    const focusedRole = () => page.evaluate(() => document.activeElement?.getAttribute('role'))
+    await expect.poll(focusedRole).toBe('menuitemradio')
+    await page.keyboard.press('Escape')
+    await expect.poll(() => recipient.evaluate(el => document.activeElement === el)).toBe(true)
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(focusedRole).toBe('menuitemradio')
+    for (let step = 0; step < 4; step++) {
+      if ((await page.evaluate(() => document.activeElement?.textContent ?? '')).includes(firstName)) break
+      await page.keyboard.press('ArrowDown')
+    }
+    await page.keyboard.press('Enter')
+    await expect.poll(() => recipient.evaluate(el => document.activeElement === el)).toBe(true)
+    expect(await recipient.getAttribute('aria-label')).toBe('提问对象：' + firstName)
     await region.getByRole('button', { name: '问' + firstName, exact: true }).waitFor()
     // A second device renames the chosen assistant. The project retains its ID and displays the current name.
     await owner.json('custom-agents/' + agent.id, {
@@ -203,7 +227,7 @@ it('goes from the project overview or a personal chat to the exact Code session 
     expect(toolResults).toEqual([])
     await input.fill('保留我的草稿。')
     await page.getByRole('button', { name: askRecipient, exact: true }).click()
-    await page.getByRole('combobox', { name: '要问哪个项目？', exact: true }).selectOption(projectId)
+    await choose(page, pickerOf(page, '要问哪个项目？'), projectName)
     await page.getByRole('button', { name: '填入项目问题', exact: true }).click()
     const combined = await promptValue(input)
     expect(combined).toMatch(/^保留我的草稿。/u)
@@ -274,8 +298,8 @@ it('keeps project filtering local and the project list bounded with a thousand C
     await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
     const section = page.getByRole('region', { name: '项目会话', exact: true })
-    const picker = section.getByRole('combobox', { name: '项目', exact: true })
-    await picker.selectOption(a)
+    const picker = pickerOf(section, '项目')
+    await choose(page, picker, '结算台')
     await section.getByRole('button', { name: '最近', exact: true }).click()
     const rows = section.locator('[data-project-session-link]')
     await rows.first().waitFor()
@@ -287,14 +311,15 @@ it('keeps project filtering local and the project list bounded with a thousand C
     const timings: number[] = []
     for (let i = 0; i < 18; i++) {
       const name = i % 2 ? '结算' : '工单'
-      // Start on the browser change event and stop on the frame after the new project's entries render.
-      const elapsed = await picker.evaluate(
-        async (element, { projectId, name }) => {
-          const select = element as HTMLSelectElement
-          const parent = select.closest('[role="region"],section')!
+      await picker.click()
+      const option = page.getByRole('menuitemradio', { name: i % 2 ? '结算台' : '工单台', exact: true }).filter({ visible: true })
+      await option.waitFor()
+      // Start on the choice and stop on the frame after the new project's entries render.
+      const elapsed = await option.evaluate(
+        async (element, { name }) => {
+          const parent = element.closest('section.project-work')!
           const start = performance.now()
-          select.value = projectId
-          select.dispatchEvent(new Event('change', { bubbles: true }))
+          ;(element as HTMLElement).click()
           return new Promise<number>((resolve, reject) => {
             const rendered = () => {
               if (parent.querySelector('[data-project-session-link]')?.textContent?.includes(name)) {
@@ -306,7 +331,7 @@ it('keeps project filtering local and the project list bounded with a thousand C
             requestAnimationFrame(rendered)
           })
         },
-        { projectId: i % 2 ? a : b, name },
+        { name },
       )
       if (i >= 2) timings.push(elapsed)
       expect(await rows.count()).toBeLessThanOrEqual(5)
@@ -322,24 +347,27 @@ it('keeps project filtering local and the project list bounded with a thousand C
     await search.fill('工单 871')
     await expect.poll(() => rows.count()).toBe(0)
     await search.fill('')
-    const range = section.getByRole('combobox', { name: '时间范围' })
+    const range = pickerOf(section, '时间范围')
     const mark = section.getByRole('button', { name: '标记已查看' })
     await mark.click()
-    await range.selectOption('marked')
+    await choose(page, range, '上次标记后')
     await expect.poll(() => rows.count()).toBe(1)
     expect(await rows.first().innerText()).toContain('结算 872')
     expect(await section.locator('time').filter({ hasText: '已标记至' }).getAttribute('datetime')).toBe(asOf)
-    await picker.selectOption(b)
-    expect(await range.locator('option[value="marked"]').count()).toBe(0)
+    await choose(page, picker, '工单台')
+    await range.click()
+    await page.getByRole('menuitemradio', { name: '全部时间', exact: true }).filter({ visible: true }).waitFor()
+    expect(await page.getByRole('menuitemradio', { name: '上次标记后', exact: true }).filter({ visible: true }).count()).toBe(0)
+    await page.keyboard.press('Escape')
     expect([...details]).toEqual([])
     complete = false
     await page.reload()
     await connected(page)
     await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
-    await picker.selectOption(a)
+    await choose(page, picker, '结算台')
     await section.getByRole('button', { name: '最近', exact: true }).click()
-    await range.selectOption('marked')
+    await choose(page, range, '上次标记后')
     expect(await mark.isDisabled()).toBe(true)
     expect(await section.locator('time').filter({ hasText: '已标记至' }).getAttribute('datetime')).toBe(asOf)
     await mkdir(output, { recursive: true })

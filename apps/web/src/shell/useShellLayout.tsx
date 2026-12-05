@@ -1277,6 +1277,28 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       recipients.push({ id: GENERAL_AGENT_ID, name: ownerName(snapshot.customAgents, GENERAL_AGENT_ID) })
     return recipients.toSorted((a, b) => (chats.get(b.id)?.updatedAt ?? '').localeCompare(chats.get(a.id)?.updatedAt ?? ''))
   }, [projectBrowserVisible, projectWorkAllowed, access, connection, snapshot, catalog])
+  /**
+   * Puts `text` in the draft of `owner`'s fixed chat and opens it, never sending: the first message's draft while the chat
+   * is empty, after what the open chat's input holds otherwise.
+   */
+  const fillAgentDraft = useStableCallback((owner: string, text: string) => {
+    if (connection !== 'connected' || !access.scopes.has('run')) return
+    const chat = personalChat(snapshot, owner)
+    if (!chat || chat.state === 'starting') return
+    if (chat.state === 'empty') {
+      if (delegation.pending || delegation.sending) return
+      if (!newTopicShowing(routeRef.current, owner)) openMyAgent({ id: owner })
+      if (newTopicShowing(routeRef.current, owner)) setAgentDraftSeed({ owner, text, scope: firstChatDrafts })
+      return
+    }
+    if (chat.state !== 'ready' || submission.pending || submission.sending) return
+    if (selectedId === chat.sessionId && conversationVisible) {
+      submission.setDraft(previous => fillDraft(previous, text))
+      focusNextFrame(composerRef)
+    } else {
+      choose(chat.sessionId, () => focusNextFrame(composerRef), { appendDraft: text })
+    }
+  })
   const askAgentAboutProject = useStableCallback(
     (owner: string, projectId: string, scope: ProjectQueryScope = { filter: 'recent', recentRange: 'day' }) => {
       if (connection !== 'connected' || !projectWorkAllowed || !access.scopes.has('run') || !projectWorkIndex) return
@@ -1286,24 +1308,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       const agent = snapshot.customAgents?.find(row => row.id === owner)
       const target = chat.state === 'ready' ? snapshot.tasks.find(task => task.id === chat.sessionId) : undefined
       if (!projectQueryAvailable(snapshot, owner, target, agent)) return
-      const text = projectQuestion(project, projectWorkIndex, hostNow(), scope)
-      if (chat.state === 'empty') {
-        if (delegation.pending || delegation.sending) return
-        if (newTopicShowing(routeRef.current, owner)) {
-          setAgentDraftSeed({ owner, text, scope: firstChatDrafts })
-          return
-        }
-        openMyAgent({ id: owner })
-        if (newTopicShowing(routeRef.current, owner)) setAgentDraftSeed({ owner, text, scope: firstChatDrafts })
-        return
-      }
-      if (chat.state !== 'ready' || submission.pending || submission.sending) return
-      if (selectedId === chat.sessionId && conversationVisible) {
-        submission.setDraft(previous => fillDraft(previous, text))
-        focusNextFrame(composerRef)
-      } else {
-        choose(chat.sessionId, () => focusNextFrame(composerRef), { appendDraft: text })
-      }
+      fillAgentDraft(owner, projectQuestion(project, projectWorkIndex, hostNow(), scope))
     },
   )
   const canContinueCodeQuestion = useStableCallback((owner: string): boolean => {
@@ -1434,7 +1439,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         const scroller = section?.closest<HTMLElement>('.ui-dialog-body')
         if (scroller) scroller.scrollTop = origin.scrollTop
         const trigger = section?.querySelector<HTMLButtonElement>(selector)
-        const input = trigger && !trigger.disabled ? trigger : section?.querySelector<HTMLElement>('[data-project-work-focus]')
+        const input = trigger && !trigger.disabled ? trigger : section?.querySelector<HTMLElement>('.project-work-project')
         input?.focus({ preventScroll: true })
       } else {
         const card = reading.contentRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(origin.anchor)}"]`)
@@ -1491,6 +1496,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     drawer.setOpen(false)
     setAgentsFilter(archived ? 'archived' : 'all')
     setRoute({ entry: 'agents', topics: true })
+  }
+  /** 定时任务: every Agent's schedules grouped by its Agent. */
+  const openAgentSchedules = () => {
+    drawer.setOpen(false)
+    setRoute({ entry: 'agents', schedules: true })
   }
   /** 应用, at a page or at the list. */
   const openApp = (target?: AppTarget) => {
@@ -2982,6 +2992,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     openAgentPage,
     openMyAgent,
     openAgentTopics,
+    openAgentSchedules,
     projectWorkIndex,
     projectWorkSelection,
     setProjectWorkSelection,
@@ -2995,6 +3006,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     agentDraftSeed: agentDraftSeed?.scope === firstChatDrafts ? agentDraftSeed : undefined,
     consumeAgentDraftSeed,
     askAgentAboutProject,
+    fillAgentDraft,
     canContinueCodeQuestion,
     continueCodeQuestion,
     openProjectSession,

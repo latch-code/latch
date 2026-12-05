@@ -76,6 +76,7 @@ const COPY = defineCopy(
     instructionsMore: '多说几句',
     instructions: '指令',
     cloudEntry: '添加工作电脑上的 Agent',
+    entryBrief: '用工作电脑上的配置',
     entryIdentity: '名字和职责显示在这台电脑的名单里。新委托使用工作电脑上所选 Agent 的配置。',
     localStandby: '选回这台 Mac 后，新委托会使用 Latch 内置和这里的模型设置。',
     capabilities: '技能与工具',
@@ -118,6 +119,7 @@ const COPY = defineCopy(
     instructionsMore: 'Add more detail',
     instructions: 'Instructions',
     cloudEntry: 'Add an Agent from the work computer',
+    entryBrief: 'Uses the work computer’s setup',
     entryIdentity: 'The name and role appear in this computer’s list. New requests use the target Agent’s settings.',
     localStandby: 'Switching back uses the built-in Harness and this computer’s model settings.',
     capabilities: 'Skills and tools',
@@ -439,9 +441,16 @@ export function HelperCreate({
           void createEntry()
         }}>
         <h1 className="settings-title">{COPY.cloudEntry}</h1>
-        <p className="agent-profile-quiet">{COPY.entryIdentity}</p>
+        <Hint label={COPY.entryBrief} className="agent-profile-quiet">
+          {COPY.entryIdentity}
+          {!chosen && (
+            <>
+              <br />
+              {COPY.localStandby}
+            </>
+          )}
+        </Hint>
         {identity}
-        {!chosen && <p className="agent-profile-quiet">{COPY.localStandby}</p>}
         <WriteNotice state={state} onRetry={() => void writes.retry<CustomAgent>().then(saved => saved && onCreated(saved))} />
         <div className="agent-form-actions">
           <span className="agent-form-spacer" />

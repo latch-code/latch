@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { escapeSecurityText, PROJECT_SESSIONS_LIMIT, type TaskSummary, type WorkspaceInfo } from '@latch-code/protocol'
-import { Button, ChevronRightGlyph, FolderGlyph, Icon, MessageGlyph, SearchField, StatusWord } from '@latch-code/ui'
+import {
+  Button,
+  ChevronRightGlyph,
+  FolderGlyph,
+  Icon,
+  MessageGlyph,
+  SearchField,
+  StatusWord,
+  ValuePicker,
+  type PickerOption,
+} from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { formatNumber, useLocale } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
@@ -23,12 +33,8 @@ import {
 const INITIAL_ROWS = 5
 const LOCAL_MARK_CHANGED = 'latch-project-reading-mark-changed'
 
-function ProjectOptions({ projects }: { projects: ReadonlyMap<string, WorkspaceInfo> }) {
-  return Array.from(projects.values(), project => (
-    <option key={project.id} value={project.id}>
-      {escapeSecurityText(project.name)}
-    </option>
-  ))
+function projectOptions(projects: ReadonlyMap<string, WorkspaceInfo>): Array<PickerOption<string>> {
+  return Array.from(projects.values(), project => ({ value: project.id, label: escapeSecurityText(project.name) }))
 }
 
 export function ProjectSessionRow({
@@ -75,13 +81,12 @@ const emptyWords = (filter: ProjectFilter) => {
 /** A short queue built only from the summaries already in this view's authorized snapshot. */
 export function ProjectWork({ shell }: { shell: ShellState }) {
   useLocale()
-  const projectId = useId()
-  const rangeId = useId()
-  const recipientId = useId()
   const [choosingRecipient, setChoosingRecipient] = useState(false)
-  const recipientSelect = useRef<HTMLSelectElement>(null)
+  // Choosing whom to ask opens the picker at once, with the keys in its menu. It asks once the picker is drawn: a
+  // picker mounted with a request already made has nothing to open for.
+  const [recipientRequest, setRecipientRequest] = useState(0)
   useEffect(() => {
-    if (choosingRecipient) recipientSelect.current?.focus()
+    if (choosingRecipient) setRecipientRequest(value => value + 1)
   }, [choosingRecipient])
   const searchRef = useRef<HTMLInputElement>(null)
   const { projectWorkIndex: index, projectWorkSelection: selection, projectWorkDecisions: decisions } = shell
@@ -143,49 +148,44 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
     shell.askAgentAboutProject(addressee.id, project.id, { ...selection, recentRange: range, markedAt })
   }
   const recipientPicker = (
-    <label className={choosingRecipient ? 'project-work-recipient-field' : undefined} htmlFor={recipientId}>
-      <span className={choosingRecipient ? undefined : 'sr-only'}>{COPY.recipient}</span>
-      <select
-        id={recipientId}
-        className="project-work-select project-work-recipient"
-        value={addressee?.id ?? ''}
-        ref={recipientSelect}
-        onChange={event => shell.setProjectWorkSelection({ ...selection, recipientId: event.currentTarget.value })}>
-        <option value="" disabled>
-          {COPY.chooseRecipient}
-        </option>
-        {options.map(agent => (
-          <option key={agent.id} value={agent.id}>
-            {escapeSecurityText(agent.name)}
-          </option>
-        ))}
-      </select>
-    </label>
+    <ValuePicker<string>
+      label={COPY.recipient}
+      className="project-work-recipient"
+      value={addressee?.id}
+      placeholder={COPY.chooseRecipient}
+      options={options.map(agent => ({ value: agent.id, label: escapeSecurityText(agent.name) }))}
+      openRequest={recipientRequest}
+      onValueChange={recipientId => shell.setProjectWorkSelection({ ...selection, recipientId })}
+    />
   )
   return (
     <section className="project-work" aria-label={COPY.title}>
       <header className="project-work-heading">
-        <label htmlFor={projectId}>{COPY.project}</label>
+        <span className="project-work-label" aria-hidden={index.projects.size > 0 || undefined}>
+          {COPY.project}
+        </span>
         {index.projects.size > 0 && (
           <div className="project-work-picker">
-            <select
-              id={projectId}
-              className="project-work-select"
-              data-project-work-focus=""
+            <ValuePicker<string>
+              label={COPY.project}
+              className="project-work-project"
+              align="end"
               value={selection.projectId}
-              onChange={event =>
+              options={[
+                { value: '', label: COPY.allProjects },
+                ...(removed ? [{ value: selection.projectId, label: COPY.projectUnavailable }] : []),
+                ...projectOptions(index.projects),
+              ]}
+              onValueChange={projectId =>
                 shell.setProjectWorkSelection({
                   ...selection,
-                  projectId: event.currentTarget.value,
+                  projectId,
                   expanded: false,
                   recentRange: recentRange === 'marked' ? 'day' : recentRange,
                   titleQuery: undefined,
                 })
-              }>
-              <option value="">{COPY.allProjects}</option>
-              {removed && <option value={selection.projectId}>{COPY.projectUnavailable}</option>}
-              <ProjectOptions projects={index.projects} />
-            </select>
+              }
+            />
           </div>
         )}
       </header>
@@ -224,26 +224,24 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
             </div>
             {selection.filter === 'recent' && (
               <div className="project-work-time">
-                <label className="sr-only" htmlFor={rangeId}>
-                  {COPY.timeRange}
-                </label>
-                <select
-                  id={rangeId}
-                  className="project-work-select project-work-range"
+                <ValuePicker<'day' | 'all' | 'marked'>
+                  label={COPY.timeRange}
+                  className="project-work-range"
                   value={range}
-                  onChange={event => {
-                    const value = event.currentTarget.value
+                  options={[
+                    { value: 'day', label: COPY.pastDay },
+                    { value: 'all', label: COPY.allTime },
+                    ...(markedAt !== undefined ? [{ value: 'marked' as const, label: COPY.sinceMark }] : []),
+                  ]}
+                  onValueChange={value => {
                     shell.setProjectWorkSelection({
                       ...selection,
                       recentRange: value === 'all' || (value === 'marked' && markedAt !== undefined) ? value : 'day',
                       expanded: false,
                       titleQuery: undefined,
                     })
-                  }}>
-                  <option value="day">{COPY.pastDay}</option>
-                  <option value="all">{COPY.allTime}</option>
-                  {markedAt !== undefined && <option value="marked">{COPY.sinceMark}</option>}
-                </select>
+                  }}
+                />
                 {markKey && (snapshot.tasksAsOf !== undefined || !snapshot.tasksComplete) && (
                   <Button
                     variant="ghost"
@@ -370,7 +368,6 @@ export function ProjectQuestion({
   onAsk: (projectId: string) => void
 }) {
   useLocale()
-  const id = useId()
   const controlsId = useId()
   const [open, setOpen] = useState(false)
   const [selection, setSelection] = useState(picked ?? '')
@@ -390,19 +387,13 @@ export function ProjectQuestion({
       </Button>
       {open && (
         <div id={controlsId} className="project-question-controls">
-          <label className="sr-only" htmlFor={id}>
-            {COPY.questionProject}
-          </label>
-          <select
-            id={id}
-            className="project-work-select"
-            value={projects.has(selection) ? selection : ''}
-            onChange={event => setSelection(event.currentTarget.value)}>
-            <option value="" disabled>
-              {COPY.chooseProject}
-            </option>
-            <ProjectOptions projects={projects} />
-          </select>
+          <ValuePicker<string>
+            label={COPY.questionProject}
+            value={projects.has(selection) ? selection : undefined}
+            placeholder={COPY.chooseProject}
+            options={projectOptions(projects)}
+            onValueChange={setSelection}
+          />
           <span className="project-work-period">{COPY.pastDay}</span>
           <Button
             variant="secondary"

@@ -130,6 +130,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
     route.entry === 'agents'
     && route.myAgent === undefined
     && !route.topics
+    && !route.schedules
     && snapshot.customAgents !== undefined
     && approvalToast !== null
     && (!shell.phone || homeDelegated?.has(approvalToast.sessionId))

@@ -17,6 +17,7 @@ const COPY = defineCopy(
     steps: '拆解下一步',
     stepsPrompt: '帮我把这件事拆成三个可以开始的步骤：',
     project: (name: string) => `梳理「${name}」的材料`,
+    progress: (name: string) => `看看「${name}」的进展`,
     remember: '记住一件事',
   },
   {
@@ -34,6 +35,7 @@ const COPY = defineCopy(
     steps: 'Plan my next steps',
     stepsPrompt: 'Break this task down into three steps I can start today: ',
     project: (name: string) => `Summarize “${name}”`,
+    progress: (name: string) => `Progress in “${name}”`,
     remember: 'Remember something',
   },
 )
@@ -60,6 +62,8 @@ export interface OpeningInput {
   canAutomate: boolean
   /** The name of its default project, when it has one; else it works in its own folder. */
   project: string | undefined
+  /** A question about the saved project that changed last, when its chat can look up project sessions. */
+  projectProgress?: { project: string; text: string } | undefined
 }
 
 const clip = (text: string, limit: number) => {
@@ -80,6 +84,8 @@ export function openingActions(input: OpeningInput): OpeningAction[] {
         : { id: 'schedule-next', label: COPY.scheduleNext(name), text: COPY.scheduleNextPrompt(latest.name) },
     )
   }
+  if (input.projectProgress)
+    actions.push({ id: 'progress', label: COPY.progress(clip(input.projectProgress.project, 12)), text: input.projectProgress.text })
   const duty = input.general
     ? undefined
     : input.description
@@ -87,13 +93,15 @@ export function openingActions(input: OpeningInput): OpeningAction[] {
         .trim()
         .replace(/[。.！!？?]+$/u, '')
   if (duty) actions.push({ id: 'duty', label: clip(duty, 24), text: COPY.dutyPrompt(duty) })
-  else actions.push({ id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt })
+  else if (!input.general) actions.push({ id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt })
   if (input.mode !== 'chat' && can('files') && input.project)
     actions.push({ id: 'folder', label: COPY.project(clip(input.project, 12)), text: COPY.projectPrompt(input.project) })
   if (!latest && can('schedule') && input.canAutomate)
     actions.push({ id: 'schedule-new', label: COPY.scheduleNew, text: COPY.newSchedulePrompt })
   actions.push({ id: 'remember', label: COPY.remember, text: COPY.rememberPrompt })
   actions.push({ id: 'steps', label: COPY.steps, text: COPY.stepsPrompt })
+  // 通用 leads with what it does across the person's work; material to summarize only fills the last place.
+  if (input.general) actions.push({ id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt })
   return actions.slice(0, 3)
 }
 

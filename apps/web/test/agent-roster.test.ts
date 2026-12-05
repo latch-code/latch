@@ -13,6 +13,7 @@ import {
 import { AgentsSpaceList, currentAgent, faceState, RosterMark } from '../src/agents/AgentsSpaceList.tsx'
 import { delegatedAttention } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData } from '../src/agents/AgentsHome.tsx'
+import { hasAgentTopics } from '../src/agents/AgentTopics.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
 import { shellOverview } from '../src/shell/SpaceNav.tsx'
@@ -537,6 +538,8 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
     expect(home([], [])).toContain('这台设备可以查看已有的聊天。')
     expect(home([], [])).not.toContain('和通用聊聊')
     expect(home([], [])).not.toContain('agents-home-loading')
+    // A device that cannot write gets no starters to fill a draft it could not send.
+    expect(home([], [])).not.toContain('data-starter')
   })
 })
 
@@ -562,4 +565,19 @@ it('resumes only the latest chat selected by the Host, ignoring newer retired, a
   } as unknown as Pick<ShellState, 'snapshot' | 'stopping'>
   expect(agentsHomeData(state).recent?.id).toBe('gen')
   expect(agentsHomeData({ ...state, snapshot: { ...state.snapshot, agentChats: {} } }).recent).toBeUndefined()
+})
+
+describe('the phone root’s 全部聊天', () => {
+  const shell = (tasks: TaskSummary[], agents: CustomAgentSummary[] = [agent('man', '小满')]) =>
+    ({ snapshot: { ...snapshot(tasks, agents), device: { id: 'd1', dataScope: 'all' } }, catalog: undefined }) as unknown as ShellState
+
+  it('is offered only when there is a chat to list, open or archived', () => {
+    expect(hasAgentTopics(shell([]))).toBe(false)
+    // A Code session is not a chat.
+    expect(hasAgentTopics(shell([{ ...topic('code', 'man', 1), agent: undefined }]))).toBe(false)
+    expect(hasAgentTopics(shell([topic('m1', 'man', 1)]))).toBe(true)
+    expect(hasAgentTopics(shell([topic('g1', 'general', 1, { archived: true })]))).toBe(true)
+    // The archived chat of an Agent since deleted is still listed.
+    expect(hasAgentTopics(shell([topic('gone', 'agt_gone', 1, { archived: true })], []))).toBe(true)
+  })
 })
