@@ -156,6 +156,8 @@ Mac 桌面端的本机工作区和 iPhone、iPad 使用 Apple 的本机识别和
 
 ### 正式签名与公证
 
+`pnpm package:desktop -- --out /绝对路径/Latch.app --artifacts /绝对路径/新目录` 生成 ad-hoc 签名的应用，并在新目录写出 `Latch-<架构>.dmg`、`Latch-<架构>.zip` 与 `SHA256SUMS`。首次打包会从 nodejs.org 下载固定版本的 Node.js 并核对 SHA-256。推送 `v<package.json 的版本>` 标签后，`release` 工作流构建同样的文件并建立一份 GitHub Release 草稿，由你检查后发布；手动运行只上传构建产物，不建草稿。
+
 `pnpm package:desktop -- --release --presence-team <Team ID> --out /绝对路径/Latch.app` 用你的 Developer ID 签名 Latch.app 与包内每个原生组件（加固运行时、安全时间戳，由内向外），再经 `notarytool` 公证并装订票据。命令只读两个名字，证书与公证密码都留在你的钥匙串里；缺任一个就在复制任何文件之前退出。
 
 1. 在 Apple Developer 网站创建「Developer ID Application」证书，装进登录钥匙串。`security find-identity -v -p codesigning` 列出它的全名。
@@ -326,7 +328,7 @@ pnpm stop -- --reason restart           # 告诉手机与浏览器原因：resta
 
 - **Linux**：没有本机确认。桌面端第一次连接不需要确认，之后用离线连接码；浏览器与手机无法连接，需要本机确认的操作都不可用。
 - **Windows**：Host 依赖的每用户运行目录（`host.sock`）尚未实现，Host 无法启动。
-- **安装包与自动更新**：可生成供本机验收的 ad-hoc 签名应用；`--release` 用你的 Developer ID 签名并公证，尚未实际运行过。公证下载包与已签名的更新源尚未提供。
+- **安装包与自动更新**：可生成未经 Apple 公证的 ad-hoc 签名安装包（Apple 芯片、macOS 15 或更新版本，自带 Node.js），首次打开要在「系统设置 › 隐私与安全性」点「仍要打开」，新版本需要重新下载并替换；`--release` 用你的 Developer ID 签名并公证，尚未实际运行过。已签名的更新源与应用内更新尚未提供，原因是 macOS 只允许已签名的应用自行安装更新。
 - **中继**：没有官方中继，用[自己的中继](RELAY.md)（Linux 服务器或自己的 Cloudflare 账户）。
 - **插件**：市场可以搜索四个官方插件。添加第三方插件时需要提供 npm 包名、可匿名读取的 HTTPS Git 仓库地址或本机路径（见「插件市场」）。
 - **iPhone 与 iPad**：从源码签名安装。为 Host 配置 APNs 后，可在已配对设备上开启待处理提醒。签名真机的投递、锁屏与灵动岛交互待验收。[配置和验收步骤](IOS-NOTIFICATIONS.md)
