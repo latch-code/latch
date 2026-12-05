@@ -23,8 +23,27 @@ struct PhoneNotice: Identifiable, Equatable {
     @Published private(set) var undo: PhoneNotice?
     /** Where each card is drawn, in its window's coordinates: touches land there and pass through everywhere else. */
     var areas: [UUID: CGRect] = [:]
+    /** How far below the top safe area the cards start: under the navigation bar on screen, so it stays reachable. */
+    @Published private(set) var below: CGFloat = 0
+    /** Measures the app's navigation bar; set by `PhoneNoticeWindow`. */
+    var measure: (() -> CGFloat)?
+    private var following: Task<Void, Never>?
     func show(_ notice: PhoneNotice) {
+        below = measure?() ?? 0
         if notice.kind == .undo { undo.map { areas[$0.id] = nil }; undo = notice } else { failure.map { areas[$0.id] = nil }; failure = notice }
+        follow()
+    }
+    /** A sheet or a push while a card is up changes the bar it must clear, so it is measured again until none is left. */
+    private func follow() {
+        guard following == nil else { return }
+        following = Task { @MainActor [weak self] in
+            while let self, self.undo != nil || self.failure != nil {
+                let next = self.measure?() ?? 0
+                if abs(next - self.below) > 0.5 { self.below = next }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
+            }
+            self?.following = nil
+        }
     }
     /** A card leaving keeps moving after it is dismissed; only one still shown takes touches. */
     func place(_ id: UUID, _ area: CGRect) { if undo?.id == id || failure?.id == id { areas[id] = area } }
@@ -38,7 +57,8 @@ struct PhoneNotice: Identifiable, Equatable {
 
 /**
  * Notices in a window of their own above the app's, so one raised inside a sheet or a cover is seen too; every touch
- * outside a notice passes through to the app.
+ * outside a notice passes through to the app. They sit under the navigation bar, so Back and the bar's buttons stay
+ * reachable; a screen without one has them at the top.
  */
 struct PhoneNoticeWindow: UIViewRepresentable {
     let notices: PhoneNotices
@@ -55,6 +75,7 @@ struct PhoneNoticeWindow: UIViewRepresentable {
             guard overlay?.windowScene !== window?.windowScene else { return }
             overlay?.isHidden = true; overlay = nil
             guard let scene = window?.windowScene else { return }
+            notices.measure = { [weak self] in self?.barBottom() ?? 0 }
             let next = PassThroughWindow(windowScene: scene, notices: notices)
             let host = UIHostingController(rootView: PhoneNoticeStack(notices: notices))
             host.view.backgroundColor = .clear
@@ -63,6 +84,31 @@ struct PhoneNoticeWindow: UIViewRepresentable {
             next.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
             next.isHidden = false
             overlay = next
+        }
+        /** The lowest edge of a navigation bar drawn near the top of the app's window, below its top safe area; 0 with none. */
+        private func barBottom() -> CGFloat {
+            guard let window else { return 0 }
+            var bottom: CGFloat = 0
+            // A half-height sheet's bar sits mid-screen; the card stays at the top instead of covering that sheet.
+            let top = window.bounds.height / 3
+            func visit(_ view: UIView) {
+                if let bar = view as? UINavigationBar {
+                    let frame = bar.convert(bar.bounds, to: window)
+                    if Self.drawn(bar), frame.height > 0, frame.minY < top, frame.intersects(window.bounds) { bottom = max(bottom, frame.maxY) }
+                    return
+                }
+                view.subviews.forEach(visit)
+            }
+            visit(window)
+            return max(0, bottom - window.safeAreaInsets.top)
+        }
+        private static func drawn(_ view: UIView) -> Bool {
+            var current: UIView? = view
+            while let next = current {
+                if next.isHidden || next.alpha < 0.01 { return false }
+                current = next.superview
+            }
+            return true
         }
     }
 
@@ -87,10 +133,11 @@ private struct PhoneNoticeStack: View {
             if let failure = notices.failure { PhoneNoticeCard(notice: failure, notices: notices) }
             Spacer(minLength: 0)
         }
-        .padding(.top, 4)
+        .padding(.top, 4 + notices.below)
         .frame(maxWidth: .infinity)
         .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: notices.undo?.id)
         .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: notices.failure?.id)
+        .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: notices.below)
     }
 }
 
