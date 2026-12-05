@@ -10,7 +10,8 @@ export type AgentConsultationMode = 'text-only' | 'own-permissions'
 export interface AgentMention {
   id: string
   requestId: string
-  sourceAgentId: string
+  /** Absent on a person's delivery from a device (`/agent-deliveries`), which no Agent's chat lists. */
+  sourceAgentId?: string
   sourceSessionId?: string
   targetAgentId: string
   targetSessionId?: string

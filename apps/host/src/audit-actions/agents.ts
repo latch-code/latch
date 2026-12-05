@@ -55,7 +55,8 @@ export const AGENT_ACTIONS = {
     executionId: hex64,
   }),
   'agent.mentioned': z.strictObject({
-    sourceAgentId: opaqueId,
+    /** Absent on a person's delivery from a device, sent from no Agent's chat. */
+    sourceAgentId: opaqueId.optional(),
     targetAgentId: opaqueId,
     initiator: z.enum(['agent', 'person']),
     consultationMode: z.enum(['text-only', 'own-permissions']).optional(),

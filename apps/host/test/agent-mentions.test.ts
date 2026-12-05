@@ -17,7 +17,9 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
-async function fixture(emptyChats = false) {
+async function fixture(emptyChats = false, agents: string[] = [source, target]) {
+  const live = new Set(agents)
+  const events: string[] = []
   const directory = await mkdtemp(join(tmpdir(), 'latch-mentions-'))
   cleanup.push(() => rm(directory, { recursive: true, force: true }))
   const delivered = new Set<string>()
@@ -31,15 +33,20 @@ async function fixture(emptyChats = false) {
   const open = async () => {
     const service = await AgentMentions.open(directory, {
       access() {},
-      owner() {},
-      owners: () => new Set([source, target]),
+      owner(id) {
+        events.push(`owner:${id}`)
+        if (!live.has(id)) throw new AppError(404, 'agent-not-found', 'missing')
+      },
+      owners: () => new Set(live),
       slot: async () => (emptyChats ? { state: 'empty' } : { state: 'ready', sessionId: 'target' }),
       detail,
       async audit() {
         audited++
+        events.push('audit')
       },
       async deliver(_, mention, authorize) {
         authorize()
+        events.push('deliver')
         labels.push(mention.sourceLabel)
         if (!delivered.has(mention.dispatchId)) {
           delivered.add(mention.dispatchId)
@@ -72,6 +79,8 @@ async function fixture(emptyChats = false) {
       loseAnswer = true
     },
     audits: () => audited,
+    live,
+    events,
   }
 }
 
@@ -391,4 +400,90 @@ test('reserves space for deleting a live exchange when the seven-day receipt bud
   await expect(service.send(caller, source, input)).rejects.toMatchObject({ code: 'agent-mention-expired' })
   await expect(service.send(caller, source, body())).rejects.toMatchObject({ code: 'agent-mention-receipts-full' })
   expect(f.delivered.size).toBe(1)
+})
+
+test('a person delivers to an Agent with no source Agent on the Host, once, and reads it back by request', async () => {
+  const f = await fixture(false, [target])
+  const service = await f.open()
+  const input = body()
+  const sent = await service.send(caller, undefined, input)
+  expect(sent).toMatchObject({ initiator: 'person', targetAgentId: target, status: 'completed', reply: { text: 'only this reply' } })
+  expect(sent).not.toHaveProperty('sourceAgentId')
+  expect(sent.sourceSessionId).toBeUndefined()
+  expect(f.events.indexOf('audit')).toBeLessThan(f.events.indexOf('deliver'))
+  expect(f.events.filter(event => event.startsWith('owner:'))).toEqual(expect.arrayContaining([`owner:${target}`]))
+  expect(f.events.every(event => !event.startsWith('owner:') || event === `owner:${target}`)).toBe(true)
+  await expect(service.send(caller, undefined, input)).resolves.toMatchObject({ id: sent.id, status: 'completed' })
+  await expect(service.send(caller, undefined, { ...input, text: 'changed' })).rejects.toMatchObject({ code: 'request-conflict' })
+  await expect(service.send({ device: { id: 'another' } } as DeviceCaller, undefined, input)).rejects.toMatchObject({
+    code: 'request-conflict',
+  })
+  expect(f.audits()).toBe(1)
+  expect(f.delivered.size).toBe(1)
+  await expect(service.deliveryByRequest(caller, input.requestId)).resolves.toMatchObject({ id: sent.id, status: 'completed' })
+  await expect(service.deliveryByRequest({ device: { id: 'another' } } as DeviceCaller, input.requestId)).rejects.toMatchObject({
+    code: 'agent-mention-missing',
+  })
+  await expect(service.deliveryByRequest(caller, randomUUID())).rejects.toMatchObject({ code: 'agent-mention-missing' })
+  // No Agent's chat lists it, and a per-Agent lookup cannot reach it.
+  f.live.add(source)
+  expect(await service.list(caller, source)).toEqual([])
+  await expect(service.byRequest(caller, source, input.requestId)).rejects.toMatchObject({ code: 'agent-mention-missing' })
+  f.live.delete(source)
+  await service.close()
+  const reopened = await f.open()
+  await expect(reopened.deliveryByRequest(caller, input.requestId)).resolves.toMatchObject({ id: sent.id, status: 'completed' })
+})
+
+test('a delivery refuses conversation references and credentials before auditing', async () => {
+  const f = await fixture(false, [target])
+  const service = await f.open()
+  await expect(service.send(caller, undefined, { ...body(), text: `[conversation-ref:${randomUUID()}]` })).rejects.toMatchObject({
+    code: 'agent-mention-reference',
+  })
+  await expect(service.send(caller, undefined, { ...body(), text: 'lmg1.' + 'a'.repeat(43) })).rejects.toMatchObject({
+    code: 'agent-mention-secret',
+  })
+  expect(f.audits()).toBe(0)
+  expect(f.delivered.size).toBe(0)
+})
+
+test('the delivery lookup finds an earlier delegation sent through 通用 without checking that 通用 exists', async () => {
+  const f = await fixture()
+  const service = await f.open()
+  const input = body()
+  f.lost()
+  await expect(service.send(caller, source, input)).rejects.toMatchObject({ code: 'agent-mention-unknown' })
+  f.events.length = 0
+  await expect(service.deliveryByRequest(caller, input.requestId)).resolves.toMatchObject({ sourceAgentId: source, targetAgentId: target })
+  expect(f.events).not.toContain(`owner:${source}`)
+  // Retrying it through the delivery route is the same request: it is read, not delivered again.
+  await expect(service.send(caller, undefined, input)).resolves.toMatchObject({ sourceAgentId: source, status: 'completed' })
+  expect(f.delivered.size).toBe(1)
+  expect(f.audits()).toBe(1)
+  // A retry that would dispatch again still answers to the Agent it was sent from.
+  const unconfirmed = body()
+  f.lost()
+  await expect(service.send(caller, source, unconfirmed)).rejects.toMatchObject({ code: 'agent-mention-unknown' })
+  f.live.delete(source)
+  f.events.length = 0
+  await expect(service.send(caller, undefined, unconfirmed)).rejects.toMatchObject({ code: 'agent-mention-unknown' })
+  expect(f.events).toContain(`owner:${source}`)
+  expect(f.events).not.toContain('deliver')
+})
+
+test('deleting the target disposes of a delivery, and a restart drops one whose target is gone', async () => {
+  const f = await fixture(false, [target])
+  const service = await f.open()
+  const first = body()
+  await service.send(caller, undefined, first)
+  await service.forget('agent', target)
+  await expect(service.deliveryByRequest(caller, first.requestId)).rejects.toMatchObject({ code: 'agent-mention-missing' })
+  await expect(service.send(caller, undefined, first)).rejects.toMatchObject({ code: 'agent-mention-expired' })
+  const second = body()
+  await service.send(caller, undefined, second)
+  await service.close()
+  f.live.delete(target)
+  const reopened = await f.open()
+  await expect(reopened.deliveryByRequest(caller, second.requestId)).rejects.toMatchObject({ code: 'agent-mention-missing' })
 })

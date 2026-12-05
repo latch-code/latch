@@ -22,7 +22,6 @@ const mention = {
   id: mentionId,
   requestId: dispatchId,
   initiator: 'person',
-  sourceAgentId: 'general',
   targetAgentId: agentId,
   text: input.text,
   status: 'completed',
@@ -35,7 +34,7 @@ function setup() {
   const snapshot = {
     host: { hostId },
     device: { id: deviceId, dataScope: 'all', scopes: ['view', 'run'] },
-    catalog: { features: { agentWorkComputer: true, agentMentionLookup: true } },
+    catalog: { features: { agentWorkComputer: true, agentMentionLookup: true, agentDelivery: true } },
     customAgents: [{ id: agentId, name: 'Work assistant', available: true }],
   }
   const post = {
@@ -65,10 +64,10 @@ function setup() {
     const path = new URL(req.url)
     expect(path.hostname).toBe('h-' + hostId)
     if (req.method === 'GET') {
-      expect(path.pathname).toBe('/link/api/custom-agents/general/mentions/by-request/' + dispatchId)
+      expect(path.pathname).toBe('/link/api/agent-deliveries/by-request/' + dispatchId)
       return state.accepted ? Response.json(mention) : Response.json({ error: 'agent-mention-missing' }, { status: 404 })
     }
-    expect(path.pathname + path.search).toBe('/link/api/custom-agents/general/mentions?receipt=reference')
+    expect(path.pathname + path.search).toBe('/link/api/agent-deliveries?receipt=reference')
     expect(await req.json()).toEqual({ requestId: dispatchId, target: { kind: 'agent', customAgentId: agentId }, text: input.text })
     expect(post.remote).toMatchObject({ deviceId, status: 'unknown' })
     state.accepted = true
@@ -170,12 +169,17 @@ describe('foreground work delegation on a pinned computer', () => {
     expect(await x.call('open')).toMatchObject({ ok: false })
     expect(x.openSession).not.toHaveBeenCalled()
   })
-  it('refuses clearly and sends nothing when the work computer kept no 通用 to send from', async () => {
+  it("still reads a delegation sent through the work computer's 通用 before deliveries, but no other source Agent", async () => {
     const x = setup()
-    x.handle.mockImplementation(async () => Response.json({ error: 'agent-not-found' }, { status: 404 }))
-    for (const action of ['delegate', 'retry']) expect(await x.call(action)).toMatchObject({ ok: false, error: 'source-agent-missing' })
+    x.state.accepted = true
+    x.handle.mockImplementationOnce(async () =>
+      Response.json({ ...mention, sourceAgentId: `agt_${'0'.repeat(8)}-0000-4000-8000-000000000009` }),
+    )
+    expect(await x.call('retry')).toMatchObject({ ok: false, error: 'source-changed' })
+    x.handle.mockImplementationOnce(async () => Response.json({ ...mention, sourceAgentId: 'general' }))
+    expect(await x.call('retry')).toEqual({ ok: true })
+    expect(x.post.remote).toMatchObject({ deviceId, mentionId, status: 'completed' })
     expect(x.handle.mock.calls.every(([req]) => req.method === 'GET')).toBe(true)
-    expect(x.post.remote.status).toBe('prepared')
   })
   it('reports an explicitly retired target receipt without claiming its old delivery failed', async () => {
     const x = setup()
@@ -199,9 +203,9 @@ describe('foreground work delegation on a pinned computer', () => {
     const x = setup()
     x.post.at = new Date(when - 7 * 86400000).toISOString()
     expect(await x.call('retry')).toMatchObject({ error: 'retry-expired' })
-    x.snapshot.catalog.features.agentMentionLookup = false
+    x.snapshot.catalog.features.agentDelivery = false
     expect(await x.call('retry')).toMatchObject({ ok: false })
-    x.snapshot.catalog.features.agentMentionLookup = true
+    x.snapshot.catalog.features.agentDelivery = true
     x.snapshot.device.scopes = ['view']
     expect(await x.call('retry')).toMatchObject({ ok: false })
     x.snapshot.device.scopes = ['view', 'run']

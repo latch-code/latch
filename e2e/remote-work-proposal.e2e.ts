@@ -13,7 +13,6 @@ import type {
   WorkThreadAnswer,
 } from '@latch-code/protocol'
 import type { HarnessPlugin, ToolCall } from '@latch-code/sdk'
-import { seedLegacyAgents } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const LIST_AGENTS = 'list_personal_agents'
@@ -79,9 +78,6 @@ it('keeps a model’s proposal local until a person sends it and recovers the or
   let executions = 0
   const target = await startTestHost({
     tls: true,
-    // A 待办 delegated from another computer still arrives as a mention whose source is 通用 (`work-delegations.cjs`),
-    // so the work computer here is one an earlier version left a 通用 on.
-    seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
     plugins: [
       {
         id: 'verification-fixture',
@@ -257,8 +253,10 @@ it('keeps a model’s proposal local until a person sends it and recovers the or
     expect(openSession).toHaveBeenCalledExactlyOnceWith(target.host.hostId, receipt.sessionId, receipt.messageId)
     const targetDetail = await operator.json<TaskDetail>('tasks/' + receipt.sessionId)
     expect(targetDetail.messages).toContainEqual(expect.objectContaining({ id: receipt.messageId, text: privateAnswer, role: 'assistant' }))
-    const targetReceipt = (await remote.json<{ mentions: AgentMention[] }>('custom-agents/general/mentions')).mentions
-    expect(targetReceipt).toMatchObject([{ id: receipt.mentionId, initiator: 'person', targetAgentId: recipient.id, text: prompt }])
+    const { dispatchId } = await owner.json<{ dispatchId: string }>(`work/items/${item.id}/posts/${post!.id}/remote`)
+    const targetReceipt = await remote.json<AgentMention>('agent-deliveries/by-request/' + dispatchId)
+    expect(targetReceipt).toMatchObject({ id: receipt.mentionId, initiator: 'person', targetAgentId: recipient.id, text: prompt })
+    expect(targetReceipt).not.toHaveProperty('sourceAgentId')
     expect(targetDetail.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual([prompt])
     expect(sends).toBe(1)
     expect(executions).toBe(1)

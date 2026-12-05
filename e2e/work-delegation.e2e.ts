@@ -179,8 +179,8 @@ it.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON_E2E')
             fixture.waitingForRead = true
             await fixture.readGate
           }
-          if (path.includes('/mentions/by-request/') && fixture.dropReceipt) return new Response(null, { status: 503 })
-          const send = request.method === 'POST' && path.endsWith('/mentions') ? ++fixture.sends : 0
+          if (path.startsWith('/link/api/agent-deliveries/by-request/') && fixture.dropReceipt) return new Response(null, { status: 503 })
+          const send = request.method === 'POST' && path === '/link/api/agent-deliveries' ? ++fixture.sends : 0
           const result = await original(request, signal)
           if (result.ok && send === 1) {
             fixture.dropReceipt = true

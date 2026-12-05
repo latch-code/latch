@@ -6217,7 +6217,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           actor: actorOf(caller),
           target: item.id,
           detail: {
-            sourceAgentId: item.sourceAgentId,
+            ...(item.sourceAgentId !== undefined ? { sourceAgentId: item.sourceAgentId } : {}),
             targetAgentId: item.targetAgentId,
             initiator: item.initiator,
             ...(item.consultationMode ? { consultationMode: item.consultationMode } : {}),

@@ -29,7 +29,6 @@ const copy = defineCopy(
     expired: '已超过七天的安全重试期限，请在目标电脑核对原消息。',
     missing: '目标电脑尚无可打开的这次委托记录。',
     removed: '工作电脑已移除这条委托的记录，请到目标电脑核对。',
-    noSource: '工作电脑上没有「通用」，不能从待办转交。请在那台电脑上直接发给 Agent。',
   },
   {
     forbidden: 'Use the work item on this computer.',
@@ -41,18 +40,16 @@ const copy = defineCopy(
     expired: 'The seven-day retry window has passed. Check the original message on the work computer.',
     missing: 'The work computer has no conversation to open for this delegation yet.',
     removed: 'The work computer removed this delegation’s receipt. Check the conversation there.',
-    noSource: 'The work computer has no General Agent to hand this over from. Message the Agent on that computer instead.',
   },
 )
 const fail = (error, message) => ({ ok: false, error, message })
 
 /**
- * A delegation is sent and read back through the work computer's 通用, which exists there only if it was kept: without it
- * the work computer answers 404 `agent-not-found` and nothing is sent.
+ * A delegation is a person's delivery on the work computer: it names no source Agent there.
  * @param {object} [body]
  */
-async function mentionRequest(proxy, hostId, method, suffix, body, timeoutMs = 30_000) {
-  const url = 'latch://h-' + hostId + '/link/api/custom-agents/general/mentions' + suffix
+async function deliveryRequest(proxy, hostId, method, suffix, body, timeoutMs = 30_000) {
+  const url = 'latch://h-' + hostId + '/link/api/agent-deliveries' + suffix
   const response = await proxy.handle(
     new Request(url, {
       method,
@@ -73,7 +70,8 @@ function evidence(receipt, mention) {
   if (
     mention?.requestId !== receipt.dispatchId
     || mention.initiator !== 'person'
-    || mention.sourceAgentId !== 'general'
+    // One sent before deliveries existed went through the work computer's 通用.
+    || (mention.sourceAgentId !== undefined && mention.sourceAgentId !== 'general')
     || mention.text !== receipt.post.text
     || mention.targetAgentId !== remote.agentId
     || !matches(UUID, mention.id)
@@ -135,7 +133,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       const snapshot = probe?.state === 'online' ? probe.snapshot : undefined
       const agents = workAgents(snapshot, hostId)
       const destination = agents?.find(entry => entry.id === agentId)
-      const online = !!agents && matches(DEVICE, snapshot.device.id) && snapshot.catalog.features.agentMentionLookup === true
+      const online = !!agents && matches(DEVICE, snapshot.device.id) && snapshot.catalog.features.agentDelivery === true
       if (writing) {
         if (!(await confirm({ hostId, agentId, agentName: destination?.name, text }))) return fail('cancelled', '')
         if (!current() || proxyFor(hostId) !== proxy) return changed()
@@ -198,7 +196,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
         if (!writing) return fail('no-receipt', copy.missing)
         if (!destination || !(await reload(true)) || !sameDevice() || !(await patch({ status: 'prepared', deviceId }))) return changed()
       }
-      const readMention = () => mentionRequest(proxy, hostId, 'GET', '/by-request/' + dispatchId)
+      const readMention = () => deliveryRequest(proxy, hostId, 'GET', '/by-request/' + dispatchId)
       const present = async mention => {
         const values = evidence(receipt, mention)
         if (!values || !sameDevice() || !(await patch(values))) return changed()
@@ -211,7 +209,6 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       }
       const lookup = await readMention()
       if (!sameDevice()) return unavailable()
-      if (lookup.status === 404 && lookup.json?.error === 'agent-not-found') return fail('source-agent-missing', copy.noSource)
       let mayRetryUnknown = false
       if (lookup.status === 200) {
         if (!evidence(receipt, lookup.json)) return changed()
@@ -233,7 +230,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
         !live
         || !sameDevice()
         || live.device?.id !== deviceId
-        || live.catalog?.features?.agentMentionLookup !== true
+        || live.catalog?.features?.agentDelivery !== true
         || !workAgents(live, hostId)?.some(entry => entry.id === agentId && entry.name === destination.name)
       )
         return unavailable()
@@ -244,7 +241,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       // The second probe and source recheck can span the deadline. Bound the HTTPS handshake and credential renewal too.
       const timeoutMs = Math.min(30_000, timeLeft())
       if (timeoutMs <= 0) return fail('retry-expired', copy.expired)
-      const sent = await mentionRequest(
+      const sent = await deliveryRequest(
         proxy,
         hostId,
         'POST',

@@ -2368,14 +2368,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
 
   const openMentionTarget = useStableCallback((item: AgentMention) => {
     const target = snapshot.tasks.find(task => task.id === item.targetSessionId)
-    if (agentMentions.source !== item.sourceAgentId || !target || topicOwner(target) !== item.targetAgentId) return
+    const source = item.sourceAgentId
+    if (!source || agentMentions.source !== source || !target || topicOwner(target) !== item.targetAgentId) return
     const sourceSession = route.entry === 'sessions' ? selectedId : null
     const body = sourceSession ? reading.containerRef.current : appShell.current?.querySelector('.agent-chat-body')
     const card = body?.querySelector(`[data-agent-mention-id="${CSS.escape(item.id)}"]`)
     const offset = card && body ? card.getBoundingClientRect().top - body.getBoundingClientRect().top : undefined
     choose(target.id, () => {
       setMentionVisit({
-        source: item.sourceAgentId,
+        source,
         sourceSession,
         targetSession: target.id,
         messageId: item.reply?.messageId ?? item.targetMessageId,

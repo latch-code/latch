@@ -127,6 +127,9 @@ function mentionReference(mention: AgentMention) {
   }
 }
 const MENTIONS = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions$/u
+/** A person's message to one Agent from a device, sent from no Agent's chat: a 待办 handed to another computer. */
+const DELIVERIES = '/link/api/agent-deliveries'
+const DELIVERY_RECEIPT = /^\/link\/api\/agent-deliveries\/by-request\/([A-Za-z0-9_-]{8,128})$/u
 const EXPORT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36})\/export(\/preview)?$/u
 const IMPORT = /^\/link\/api\/custom-agents\/import(\/preview)?$/u
 /** Short enough that each schedule's own request, derived from it, still fits a request ID. */
@@ -178,10 +181,43 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
     context.log(`启动时没有清除不再使用的 Agent 头像：${String(error)}`),
   )
   return {
-    features: () => ({ customAgents: true, agentWorkComputer: true, agentMentions: true, agentMentionLookup: true }) satisfies HostFeatures,
+    features: () =>
+      ({
+        customAgents: true,
+        agentWorkComputer: true,
+        agentMentions: true,
+        agentMentionLookup: true,
+        agentDelivery: true,
+      }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
-      if (path !== '/link/api/custom-agents' && !path.startsWith('/link/api/custom-agents/')) return false
+      const delivery = path === DELIVERIES || path.startsWith(DELIVERIES + '/')
+      if (!delivery && path !== '/link/api/custom-agents' && !path.startsWith('/link/api/custom-agents/')) return false
       const actor = deps.access(caller, method !== 'GET')
+      /** `?receipt=reference` answers only the delivery evidence, and any failure as one code a paired computer can act on. */
+      const send = async (device: DeviceCaller, source: string | undefined) => {
+        const body = await jsonBody(req, CONFIG_BODY_LIMIT)
+        const reference = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('receipt') === 'reference'
+        const reader = reference ? deps.access(device, false) : undefined
+        try {
+          const mention = await deps.mentions().send(device, source, body, undefined, res)
+          reader?.authorize()
+          json(res, reference ? mentionReference(mention) : mention)
+        } catch (cause) {
+          if (!reference) throw cause
+          const status = cause instanceof AppError ? cause.status : cause instanceof z.ZodError ? 400 : 500
+          const expired = cause instanceof AppError && cause.code === 'agent-mention-expired'
+          throw new AppError(status, expired ? 'agent-mention-expired' : 'agent-mention-unavailable', '工作电脑未返回可用回执。')
+        }
+      }
+      if (delivery) {
+        context.requireDevice(caller)
+        res.setHeader('cache-control', 'no-store')
+        const receipt = method === 'GET' && DELIVERY_RECEIPT.exec(path)
+        if (receipt) json(res, mentionReference(await deps.mentions().deliveryByRequest(caller, receipt[1]!)))
+        else if (path === DELIVERIES && method === 'POST') await send(caller, undefined)
+        else throw new AppError(404, 'not-found', '接口不存在。')
+        return true
+      }
       const receipt = method === 'GET' && MENTION_RECEIPT.exec(path)
       if (receipt) {
         context.requireDevice(caller)
@@ -194,21 +230,8 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         context.requireDevice(caller)
         res.setHeader('cache-control', 'no-store')
         if (method === 'GET') json(res, { mentions: await deps.mentions().list(caller, mentions[1]!) })
-        else if (method === 'POST') {
-          const body = await jsonBody(req, CONFIG_BODY_LIMIT)
-          const reference = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('receipt') === 'reference'
-          const reader = reference ? deps.access(caller, false) : undefined
-          try {
-            const mention = await deps.mentions().send(caller, mentions[1]!, body, undefined, res)
-            reader?.authorize()
-            json(res, reference ? mentionReference(mention) : mention)
-          } catch (cause) {
-            if (!reference) throw cause
-            const status = cause instanceof AppError ? cause.status : cause instanceof z.ZodError ? 400 : 500
-            const expired = cause instanceof AppError && cause.code === 'agent-mention-expired'
-            throw new AppError(status, expired ? 'agent-mention-expired' : 'agent-mention-unavailable', '工作电脑未返回可用回执。')
-          }
-        } else throw new AppError(404, 'not-found', '接口不存在。')
+        else if (method === 'POST') await send(caller, mentions[1]!)
+        else throw new AppError(404, 'not-found', '接口不存在。')
         return true
       }
       const checkWorkComputer = (body: unknown) => {

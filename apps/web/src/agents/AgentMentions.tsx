@@ -474,16 +474,19 @@ export function AgentMentionHistory({
   reportError?: boolean
 }) {
   useLocale()
-  if (!mentions.source || (!items.length && !(reportError && mentions.readError))) return null
+  const chat = mentions.source
+  if (!chat || (!items.length && !(reportError && mentions.readError))) return null
   return (
     <section className="agent-mention-history" aria-label={MENTION_COPY.history}>
       {items.map(item => {
         const agents = listedAgents(snapshot)
         const target = agents?.find(agent => agent.id === item.targetAgentId)
         const name = ownerName(agents, item.targetAgentId)
-        const source = agents?.find(agent => agent.id === item.sourceAgentId)
+        // A chat lists only rows sent from it.
+        const sourceId = item.sourceAgentId ?? chat
+        const source = agents?.find(agent => agent.id === sourceId)
         const byAgent = item.initiator === 'agent'
-        const sender = ownerName(agents, item.sourceAgentId)
+        const sender = ownerName(agents, sourceId)
         const route = byAgent ? MENTION_COPY.from(sender, name) : MENTION_COPY.byPerson(name)
         const session = snapshot.tasks.find(task => task.id === item.targetSessionId)
         const targetAvailable = !!session && topicOwner(session) === item.targetAgentId

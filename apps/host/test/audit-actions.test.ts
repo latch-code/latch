@@ -404,6 +404,8 @@ describe('audit actions', () => {
     const grant = AUDIT_DETAIL['task.conversation-reference.created']
     expect(grant.safeParse({ source: sessionId, target: 'target', history: 'all-settled' }).success).toBe(true)
     expect(grant.safeParse({ source: sessionId, target: 'target', history: 'free text' }).success).toBe(false)
+    // A person's delivery from a device names no source Agent.
+    expect(AUDIT_DETAIL['agent.mentioned'].safeParse({ targetAgentId: 'agt_1', initiator: 'person', textHash: hex }).success).toBe(true)
   })
 
   it('writes each action through the log and refuses unknown actions and extra fields', async () => {

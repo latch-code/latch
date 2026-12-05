@@ -147,6 +147,62 @@ test('mentions start only the addressed Agent, replay once, and show only the ad
   expect((await list()).mentions).toEqual([])
 })
 
+test('a person delivers to an Agent from a device on a Host with no 通用 and reads it back by request', async () => {
+  const { host, owner, seen } = await fixture()
+  expect((await owner.json<AppSnapshot>('snapshot')).catalog?.features?.agentDelivery).toBe(true)
+  expect((await owner.request('custom-agents/general')).status).toBe(404)
+  const target = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ name: '架构师' }) })
+  const input = { requestId: randomUUID(), target: { kind: 'agent', customAgentId: target.id }, text: 'Review just this' }
+  const path = 'agent-deliveries?receipt=reference'
+  const lookup = 'agent-deliveries/by-request/' + input.requestId
+  const reader = await host.enroll({ listener: 'unix', scopes: ['view'], dataScope: 'all' })
+  const narrow = await host.enroll({ listener: 'loopback-tcp' })
+  await owner.json(`devices/${narrow.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
+  for (const device of [reader, narrow]) expect((await device.request(path, { method: 'POST', body: input })).status).toBe(403)
+  expect(seen).toHaveLength(0)
+  const sent = await owner.json<Record<string, unknown>>(path, { method: 'POST', body: input })
+  expect(sent).toMatchObject({ requestId: input.requestId, targetAgentId: target.id, initiator: 'person', text: input.text })
+  expect(sent).not.toHaveProperty('sourceAgentId')
+  await settled(owner, sent.targetSessionId as string)
+  const reference = await owner.json<Record<string, unknown>>(lookup)
+  expect(reference).toMatchObject({ id: sent.id, status: 'completed', targetSessionId: sent.targetSessionId })
+  expect(reference).not.toHaveProperty('failure')
+  expect(Object.keys(reference.reply as object)).toEqual(['messageId'])
+  expect(await owner.json(path, { method: 'POST', body: input })).toEqual(reference)
+  expect(seen).toHaveLength(1)
+  const conflict = await owner.request(path, { method: 'POST', body: { ...input, text: 'Changed' } })
+  expect(conflict.status).toBe(409)
+  expect(await conflict.json()).toMatchObject({ error: 'agent-mention-unavailable' })
+  for (const device of [reader, narrow]) expect((await device.request(lookup)).status).toBe(403)
+  expect((await (await host.enroll({ listener: 'unix' })).request(lookup)).status).toBe(404)
+  expect((await owner.request('agent-deliveries')).status).toBe(404)
+  const records = (await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8'))
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line) as { action: string; target?: string; detail: Record<string, unknown> })
+  const audit = records.find(record => record.action === 'agent.mentioned' && record.target === sent.id)
+  expect(audit?.detail).toEqual({ targetAgentId: target.id, initiator: 'person', textHash: sha256Hex(input.text) })
+  await owner.json(`custom-agents/${target.id}`, { method: 'DELETE', body: { requestId: randomUUID() } })
+  expect((await owner.request(lookup)).status).toBe(404)
+})
+
+test('the delivery lookup still finds a delegation sent through a kept 通用 before deliveries existed', async () => {
+  const { owner } = await fixture(withGeneral())
+  const target = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ name: '架构师' }) })
+  const input = { requestId: randomUUID(), target: { kind: 'agent', customAgentId: target.id }, text: 'Review just this' }
+  const sent = await owner.json<AgentMention>('custom-agents/general/mentions?receipt=reference', { method: 'POST', body: input })
+  await settled(owner, sent.targetSessionId!)
+  expect(await owner.json('agent-deliveries/by-request/' + input.requestId)).toMatchObject({
+    id: sent.id,
+    sourceAgentId: 'general',
+    status: 'completed',
+  })
+  expect(await owner.json('agent-deliveries?receipt=reference', { method: 'POST', body: input })).toMatchObject({
+    id: sent.id,
+    sourceAgentId: 'general',
+  })
+})
+
 test('a work computer belongs to one assistant, prevents local dispatch and can be detached without losing its conversation', async () => {
   const { host, owner, seen } = await fixture()
   const remote = await host.enroll({ listener: 'loopback-tcp' })
