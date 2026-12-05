@@ -22,6 +22,14 @@ import UserNotifications
     private var updating = false
     private var opening = false
     private var retryAfter: Date = .distantPast
+    /** By route: the SHA-256 of its preview key, never the key. Saves a Keychain read each time the Mac is heard. */
+    private var previewSignatures: [String: String] = [:]
+    /** The shortest spacing of the checks made because the Mac was heard. */
+    static let heartbeat: TimeInterval = 5
+    /** The Host's flags that decide what is registered; a change is checked at once. */
+    static func offered(_ snapshot: NativeJSON) -> [Bool] {
+        [snapshot["host"]["native"]["attentionPush"].bool, snapshot["host"]["native"]["attentionPreview"].bool]
+    }
     private static let preferences = "LatchBackgroundAttentionRoutes"
     static let completionsKey = "LatchBackgroundAttentionCompletions"
     @Published private(set) var completions: Bool = (UserDefaults.standard.object(forKey: PhonePush.completionsKey) as? Bool) ?? true
@@ -96,6 +104,7 @@ import UserNotifications
                 acknowledged.removeValue(forKey: host.id)
                 remember(nil, for: host)
                 if let previous {
+                    previewSignatures.removeValue(forKey: previous)
                     ApprovalSessionPreview.remove(route: previous)
                     for activity in Live.activities where activity.attributes.route == previous { await activity.end(nil, dismissalPolicy: .immediate) }
                 }
@@ -104,6 +113,7 @@ import UserNotifications
     }
     func forget(_ host: RegisteredHost) {
         guard let old = route(host) else { return }
+        previewSignatures.removeValue(forKey: old)
         ApprovalSessionPreview.remove(route: old)
         remember(nil, for: host)
         acknowledged.removeValue(forKey: host.id)
@@ -144,12 +154,24 @@ import UserNotifications
               model.snapshot["host"]["native"]["attentionPush"].bool else { return }
         updating = true; defer { updating = false }
         let device = LinkBytes.hex(token), liveStart = ActivityAuthorizationInfo().areActivitiesEnabled ? start.map(LinkBytes.hex) : nil
-        let previewKey = liveStart != nil && model.snapshot["host"]["native"]["attentionPreview"].bool
-            ? ApprovalSessionPreview.key(route: route, create: true) : nil
-        let previewSignature = previewKey.map { LinkBytes.hex(Data(SHA256.hash(data: $0))) } ?? ""
+        let wantsPreview = liveStart != nil && model.snapshot["host"]["native"]["attentionPreview"].bool
+        // Only a key that was read is remembered: one not readable yet is tried again, and registers once it is.
+        var previewKey: Data?
+        if wantsPreview, previewSignatures[route] == nil {
+            previewKey = ApprovalSessionPreview.key(route: route, create: true)
+            if let previewKey { previewSignatures[route] = LinkBytes.hex(Data(SHA256.hash(data: previewKey))) }
+        }
+        let previewSignature = wantsPreview ? previewSignatures[route] ?? "" : ""
         let signature = device + "-" + (liveStart ?? "") + "-" + previewSignature + "-" + (completions ? "1" : "0")
         do {
             if acknowledged[host.id] != signature {
+                if wantsPreview, previewKey == nil, !previewSignature.isEmpty {
+                    // The signature came from memory; the registration itself carries the key.
+                    previewKey = ApprovalSessionPreview.key(route: route, create: true)
+                    guard let previewKey, LinkBytes.hex(Data(SHA256.hash(data: previewKey))) == previewSignature else {
+                        previewSignatures.removeValue(forKey: route); return
+                    }
+                }
                 var value: [String: NativeJSON] = [
                     "route": .string(route),
                     "token": .string(device),

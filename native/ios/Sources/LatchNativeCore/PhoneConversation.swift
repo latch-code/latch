@@ -65,6 +65,29 @@ public enum PhoneWorkItem: Equatable, Sendable {
 public enum PhoneTurnBlock: Equatable, Sendable {
     case work(key: String, items: [PhoneWorkItem])
     case prose(NativeJSON), note(NativeJSON)
+    /** What the block shows, not where: a settling turn joins reads, and a row's own state stays with its message. */
+    public var key: String {
+        switch self {
+        case let .work(key, _): key
+        case let .prose(message): "prose:" + (message["id"].string ?? "")
+        case let .note(message): "note:" + (message["id"].string ?? "")
+        }
+    }
+}
+extension PhoneWorkItem {
+    /** A run of reads is keyed by its first read, so a read keeps its row when the turn settles and joins it with others. */
+    public var key: String {
+        switch self {
+        case let .tool(message): "tool:" + (message["id"].string ?? "")
+        case let .thinking(message): "thinking:" + (message["id"].string ?? "")
+        case let .reads(messages): "tool:" + (messages.first?["id"].string ?? "")
+        }
+    }
+}
+/** A row with the identity it is drawn by. */
+public struct PhoneKeyed<Element>: Identifiable {
+    public let id: String
+    public let element: Element
 }
 public struct PhoneToolLabel: Equatable, Sendable {
     public let verb: String?
@@ -244,6 +267,21 @@ public enum PhoneConversation {
         }
         flush()
         return blocks
+    }
+    /**
+     * Rows identified by what they show. A missing or repeated key falls back to its place, so every id stays unique:
+     * SwiftUI would otherwise drop rows or move one row's state onto another.
+     */
+    public static func keyed<Element>(_ elements: [Element], key: (Element) -> String) -> [PhoneKeyed<Element>] {
+        var seen = Set<String>()
+        return elements.enumerated().map { offset, element in
+            var id = key(element)
+            if id.isEmpty || id.hasSuffix(":") || !seen.insert(id).inserted {
+                id += "#\(offset)"
+                seen.insert(id)
+            }
+            return PhoneKeyed(id: id, element: element)
+        }
     }
     public static func turnText(_ turn: PhoneTurn) -> String {
         turn.replies.filter { $0["role"].string == "assistant" && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

@@ -25,6 +25,12 @@ public struct PhoneSubagentRow: Equatable, Sendable, Identifiable {
 public enum PhoneSubagentBlockItem: Equatable, Sendable {
     case work(PhoneWorkItem)
     case group([NativeJSON])
+    public var key: String {
+        switch self {
+        case let .work(item): item.key
+        case let .group(messages): "group:" + (messages.first?["id"].string ?? "")
+        }
+    }
 }
 
 public enum PhoneSubagents {

@@ -891,14 +891,17 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       { snapshot, detail, cached: true },
       { snapshot: { ...snapshot, tasks: [snapshot.tasks[1]] }, detail },
       { snapshot, detail: { ...detail, sync: { instanceId: 'host-b', revision: 99 } } },
+      // A publication that repeats the row the list already has leaves the snapshot alone, so nothing redraws from it.
+      { snapshot: { ...snapshot, tasks: [detail.summary, snapshot.tasks[1]] }, detail },
     ].map(value => ({ ...value, sessionId: 'selected' }))
     expect(await invoke({ operation: 'phoneProjection', projectedSummaryCases: cases })).toEqual({
       projected: [
-        { revision: 20, tasks: ['ended', 'other'], face: 'idle' },
-        { revision: 22, tasks: ['old-running', 'other'], face: 'running' },
-        { revision: 20, tasks: ['old-running', 'other'], face: 'running' },
-        { revision: 20, tasks: ['other'], face: 'idle' },
-        { revision: 20, tasks: ['old-running', 'other'], face: 'running' },
+        { revision: 20, tasks: ['ended', 'other'], face: 'idle', changed: true },
+        { revision: 22, tasks: ['old-running', 'other'], face: 'running', changed: false },
+        { revision: 20, tasks: ['old-running', 'other'], face: 'running', changed: false },
+        { revision: 20, tasks: ['other'], face: 'idle', changed: false },
+        { revision: 20, tasks: ['old-running', 'other'], face: 'running', changed: false },
+        { revision: 20, tasks: ['ended', 'other'], face: 'idle', changed: false },
       ],
     })
   })
@@ -3469,6 +3472,22 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       },
     ])
     // The second turn began a new context; a refused first message after a clear leaves the next one on a new context too.
+    // Rows are drawn by what they show: every id is unique, and settling keeps each block's and each row's identity,
+    // so a row's own state (an expanded tool) stays on its message when reads join.
+    type Keyed = { id: string; rows?: string[] }
+    const keys = result.keys as Array<{ live: Keyed[]; settled: Keyed[] }>
+    for (const side of keys.flatMap(turn => [turn.live, turn.settled])) {
+      expect(new Set(side.map(block => block.id)).size).toBe(side.length)
+      for (const block of side) expect(new Set(block.rows ?? []).size).toBe(block.rows?.length ?? 0)
+    }
+    expect(keys.map(turn => turn.settled.map(block => block.id))).toEqual([
+      ['work:t1', 'prose:a1'],
+      ['work:t5', 'note:s1', 'work:sub', 'prose:live:c'],
+    ])
+    expect(keys.map(turn => turn.live.map(block => block.id))).toEqual(keys.map(turn => turn.settled.map(block => block.id)))
+    expect(keys[0].settled[0].rows).toEqual(['tool:t1', 'tool:t3', 'tool:t4', 'tool:r1', 'tool:r2', 'tool:b1', 'tool:b2', 'tool:b3'])
+    expect(keys[0].live[0].rows).toEqual(expect.arrayContaining(keys[0].settled[0].rows ?? []))
+    expect(result.fallbackKeys).toEqual(['tool:a', 'tool:#1', 'tool:a#2', '#3', 'prose:b'])
     expect(result.dividers).toEqual(['', '清空了上下文'])
     expect(result.switches).toEqual({
       '2': '思考 低 → 高',

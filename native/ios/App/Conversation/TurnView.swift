@@ -6,6 +6,7 @@ import UIKit
 struct TurnView: View, Equatable {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.codeSideQuestions) private var side
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: String
     let turn: PhoneTurn
     let latest: Bool
@@ -57,13 +58,13 @@ struct TurnView: View, Equatable {
             if !turn.replies.isEmpty || running {
                 let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
                 if !latest && !actions.isEmpty {
-                    Button { withAnimation(.easeOut(duration: 0.15)) { tapped.toggle() } } label: {
+                    Button { withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) { tapped.toggle() } } label: {
                         author.frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityHint(tapped ? "收起回复操作" : "显示回复操作")
                 } else { author }
             }
             if folds {
-                Button { withAnimation(.easeOut(duration: 0.2)) { unfolded.toggle() } } label: {
+                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() } } label: {
                     HStack(spacing: 4) {
                         Text(PhoneConversation.foldWords(turn))
                         Image(systemName: unfolded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
@@ -71,14 +72,15 @@ struct TurnView: View, Equatable {
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
+            // By what each block shows, so a settling turn's rows keep their own state (`WorkRow.expanded`).
+            ForEach(PhoneConversation.keyed(blocks, key: \.key)) { entry in
+                switch entry.element {
                 case let .work(_, items):
                     if !folds || unfolded {
                         let gathered = PhoneSubagents.gather(items)
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(Array(gathered.enumerated()), id: \.offset) { _, entry in
-                                switch entry {
+                            ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
+                                switch row.element {
                                 case let .group(messages):
                                     SubagentGroupView(messages: messages, frozen: frozen)
                                 case let .work(item):
@@ -167,6 +169,7 @@ extension NativeJSON { var path: String { self["path"].string ?? "" } }
 
 struct UserBubble: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var original: PhoneReplyQuote?
     let message: NativeJSON
     let delivery: String?
@@ -185,7 +188,7 @@ struct UserBubble: View {
             if !text.isEmpty || fold != nil || !chips.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if let fold {
-                        Button { withAnimation(.easeOut(duration: 0.2)) { unfolded.toggle() } } label: {
+                        Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() } } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "clock.arrow.circlepath").font(.system(size: 12))
                                 Text(PhoneConversation.visible(fold.summary))
@@ -337,6 +340,7 @@ private struct AuthorLine: View {
 
 private struct WorkRow: View {
     @Environment(\.codeSideQuestions) private var side
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let item: PhoneWorkItem
     let frozen: Bool
     let person: Bool
@@ -413,7 +417,7 @@ private struct WorkRow: View {
         }
         return VStack(alignment: .leading, spacing: 6) {
             if expandable {
-                Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
+                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
                     heading.frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
             } else { heading }
@@ -580,10 +584,11 @@ private struct ChangedFilesCard: View {
     let summary: PhoneTurnSummary
     let partial: Bool
     let open: (String, String?) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() } } label: {
+            Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
                 HStack(spacing: 8) {
                     Text("改动了 \(summary.files.count) 个文件").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
                     DiffStatText(add: summary.add, del: summary.del)

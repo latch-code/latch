@@ -37,6 +37,20 @@ import UIKit
 
 enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFailure) }
 
+/** How a person's own action ended, to be felt: never for streaming or anything the Host did by itself. */
+struct PhoneActionFeedback: Equatable {
+    enum Kind { case success, warning, error }
+    let kind: Kind
+    let id = UUID()
+    var sensory: SensoryFeedback {
+        switch kind {
+        case .success: .success
+        case .warning: .warning
+        case .error: .error
+        }
+    }
+}
+
 @MainActor final class PhoneModel: ObservableObject {
     @Published var hosts: [RegisteredHost] = []
     var forgettingComputers: Set<String> = []
@@ -118,6 +132,19 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @Published var lastConfirmed: Date?
     /** The paths of stops and rejections this phone has sent and the Host has not answered yet. */
     @Published var controlsInFlight: Set<String> = []
+    /** Set when the Host's receipt for a decision arrives, or when an action a person took fails. */
+    @Published private(set) var actionFeedback: PhoneActionFeedback?
+    /** Writes refused or failed; a tap compares the count before and after. A result still unknown is not a failure. */
+    private(set) var writeFailures = 0
+    /** Writes the Host answered with a receipt. `submit` returns true for a result still unknown too, so a decision's haptic waits on this. */
+    private(set) var writeReceipts = 0
+    func noteWriteReceipt() { writeReceipts += 1 }
+    func feel(_ kind: PhoneActionFeedback.Kind) { actionFeedback = PhoneActionFeedback(kind: kind) }
+    func noteWriteFailure(_ failure: Error? = nil) {
+        if failure is CancellationError { return }
+        if let known = failure as? NativeFailure, known == .resultUnknown || known == .expired { return }
+        writeFailures += 1
+    }
     /** The core keeps one unconfirmed control at a time, so they go out in the order they were asked for. */
     var controlTail: Task<Void, Never>?
     /** The root place on screen; Code when the one chosen is not offered. */
@@ -780,7 +807,10 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             if let detail = value.detail {
                 guard self.transcriptPage == nil else { return false }
                 self.detail = detail
-                self.snapshot = PhoneSessions.projectingCurrentSummary(snapshot: self.snapshot, detail: detail, sessionId: context.session, cached: false)
+                // A publication that leaves the row as it was keeps the list's shelves and does not redraw it.
+                if let projected = PhoneSessions.projectedCurrentSummary(snapshot: self.snapshot, detail: detail, sessionId: context.session, cached: false) {
+                    self.snapshot = projected
+                }
                 self.updateQuestionAttention()
                 if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { self.hostClockOffset = time.timeIntervalSinceNow }
                 self.lastConfirmed = Date()

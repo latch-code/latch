@@ -100,7 +100,7 @@ struct ConversationReader<Content: View>: View {
         let token = movement.beginJumpToLatest()
         away = false
         if animated && !reduceMotion {
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(PhoneMotion.animation(.panel)) {
                 reader.scrollTo(ConversationAnchor.latest, anchor: .bottom)
             }
         } else {
@@ -205,7 +205,7 @@ private struct ModernConversationReader<Content: View>: View {
         let token = movement.beginJumpToLatest()
         away = false
         if animated && !reduceMotion {
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(PhoneMotion.animation(.panel)) {
                 scrollPosition.scrollTo(edge: .bottom)
             }
         } else {
@@ -262,10 +262,11 @@ private struct ReadingControlsOverlay: View {
                     .padding(.top, -12)
                     .allowsHitTesting(false).accessibilityHidden(true)
                 }
-                .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                // Fades both ways: a jump back to the latest takes the pill with it rather than cutting it out.
+                .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(PhoneMotion.exit(.enter))))
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: away)
+        .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: away)
     }
 }
 

@@ -5,6 +5,7 @@ import UIKit
 struct ConversationView: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.codeSideQuestions) private var side
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let id: String
     /** Set where the navigation has no back of its own. */
     var back: (() -> Void)? = nil
@@ -365,7 +366,7 @@ struct ConversationView: View {
                     } else if let record = focus.target.record(in: model.detail) {
                         if focus.target.approval {
                             if focus.reject { Text("核对请求后，可在下方拒绝这次操作。").font(PhoneTheme.caption) }
-                            ApprovalDrawer(approval: record, total: 1).id(focus.target.id)
+                            ApprovalDrawer(approval: record, total: 1).id(focus.target.id).transition(.identity)
                         } else {
                             QuestionDrawer(question: record, sessionId: id, total: 1, asker: engine).id(focus.target.id)
                         }
@@ -374,13 +375,16 @@ struct ConversationView: View {
                     }
                     Button("查看会话中的其他事项") { model.decisionFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
                 } else if PhoneSessions.presentsApprovalFirst(summary, detail: model.detail), let approval = model.detail["approvals"].array.first {
-                    ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count)
+                    // A security surface appears and leaves where it stands: no slide, no fade (DESIGN.md).
+                    ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count).transition(.identity)
                 } else if let question = model.detail["questions"].array.first {
                     QuestionDrawer(question: question, sessionId: id, total: model.detail["questions"].array.count, asker: engine)
+                        .transition(PhoneMotion.rise(reduce: reduceMotion))
                 }
                 if model.hasContentWindow, !model.detail["queue"].array.isEmpty {
                     QueueChips(items: model.detail["queue"].array, sessionId: id, canSend: inputReason == nil && !model.lostSessions.contains(id)
                         && PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id) == nil)
+                        .transition(PhoneMotion.rise(reduce: reduceMotion))
                 }
                 if frame != nil {
                     let delegated = model.delegatedAttention(sourceId: id)
@@ -406,7 +410,7 @@ struct ConversationView: View {
                     Spacer(minLength: 4)
                     Button("打开「\(rebuiltInto["title"].string ?? "未命名会话")」") { Task { await model.openSession(target) } }
                         .lineLimit(1).buttonStyle(PhoneActionStyle(.secondary))
-                }.padding(.horizontal, 16)
+                }.padding(.horizontal, 16).transition(PhoneMotion.rise(reduce: reduceMotion))
             } else if hasContent, PhoneHistory.seedWaiting(model.detail["summary"], messages: model.detail["messages"].array) {
                 Label(PhoneHistory.seedWords(service: model.seedService(model.detail["summary"])), systemImage: "clock.arrow.circlepath")
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
@@ -435,7 +439,20 @@ struct ConversationView: View {
                     engine: engine, person: frame != nil, agent: frame,
                     openChanges: openChanges)
             }
-        }.frame(maxWidth: 760).frame(maxWidth: .infinity)
+        }
+        // Only what the Host put there moves, and only while no approval card is up: that card never shifts.
+        .animation(dockMotion.approval ? nil : PhoneMotion.fading(.sheet, reduce: reduceMotion), value: dockMotion)
+        .frame(maxWidth: 760).frame(maxWidth: .infinity)
+    }
+    /** What the bottom area shows, by Host identity: a question, the queue, the row naming a rebuilt session. */
+    private var dockMotion: DockMotion {
+        let focus = model.decisionFocus.flatMap { $0.target.session == id ? $0 : nil }
+        let approval = hasContent && (focus?.target.approval == true
+            || focus == nil && PhoneSessions.presentsApprovalFirst(summary, detail: model.detail) && !model.detail["approvals"].array.isEmpty)
+        let question = hasContent && focus == nil && !approval ? model.detail["questions"].array.first?["id"].string : nil
+        return DockMotion(approval: approval, question: question,
+            queue: hasContent && model.hasContentWindow && !model.detail["queue"].array.isEmpty,
+            rebuilt: PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id)?["id"].string)
     }
     /** A team this session started, after the turn its latest round came from. */
     private func teamGraph(_ card: PhoneTeamGraph.Card) -> some View {
@@ -792,4 +809,11 @@ private struct QuotaLimitLine: View {
         }
         .sheet(isPresented: $showing) { UsageSheet().environmentObject(model) }
     }
+}
+
+private struct DockMotion: Equatable {
+    let approval: Bool
+    let question: String?
+    let queue: Bool
+    let rebuilt: String?
 }

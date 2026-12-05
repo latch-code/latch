@@ -29,17 +29,22 @@ struct MarkdownView: View {
     @State private var parsed: MarkdownCache.Parse?
     var body: some View {
         // The previous streamed prefix can stay on screen; an edited path with different UTF-8 bytes cannot.
-        let cached = cacheParsedText ? MarkdownCache.lookup(text) : nil
+        let cached = cacheParsedText ? MarkdownCache.lookup(text, streaming: streaming) : nil
         let result = cached ?? parsed.flatMap { prior in
             (streaming ? text.utf8.starts(with: prior.text.utf8) : text.utf8.elementsEqual(prior.text.utf8)) ? prior : nil
         }
         content(result)
-            .task(id: text as NSString) {
+            // Keyed on streaming too: a long reply that ends without new words is stored once it has settled.
+            .task(id: MarkdownCache.Key(text: text as NSString, streaming: streaming)) {
                 guard cached == nil else { return }
+                if !streaming, let parsed, parsed.text.utf8.elementsEqual(text.utf8) {
+                    if cacheParsedText { MarkdownCache.store(parsed) }
+                    return
+                }
                 // While a long reply arrives, one parse per pause rather than per word.
                 if streaming && parsed != nil { try? await Task.sleep(for: .milliseconds(150)) }
                 guard !Task.isCancelled else { return }
-                let next = await MarkdownCache.parse(text, storeResult: cacheParsedText)
+                let next = await MarkdownCache.parse(text, storeResult: cacheParsedText && !streaming)
                 guard !Task.isCancelled else { return }
                 parsed = next
             }
@@ -48,8 +53,8 @@ struct MarkdownView: View {
         if let parse, let blocks = parse.blocks {
             let pieces = MarkdownPiece.group(blocks)
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(pieces.enumerated()), id: \.offset) { index, piece in
-                    quoted(piece.quote) { view(piece, last: index == pieces.count - 1) }
+                ForEach(pieces) { piece in
+                    quoted(piece.quote) { view(piece, last: piece.id == pieces.last?.id) }
                         .padding(.leading, CGFloat(piece.depth) * MarkdownStyle.indent(scaled))
                 }
             }
@@ -103,34 +108,45 @@ struct MarkdownView: View {
     }
 }
 
-/** Parsing is cached by text: a long transcript redraws often, and a streaming reply changes only its last message. */
+/**
+ * Parsing is cached by text: a long transcript redraws often, and a streaming reply changes only its last message.
+ * Settled text only: a streamed reply passes through a prefix per tick, and those would evict the replies above it.
+ */
 @MainActor enum MarkdownCache {
     private final class Entry { let blocks: [PhoneRichBlock]?; init(_ blocks: [PhoneRichBlock]?) { self.blocks = blocks } }
-    /** By count and by text: a streaming reply leaves a parse of each length it passed through. */
     private static let cache: NSCache<NSString, Entry> = {
         let cache = NSCache<NSString, Entry>(); cache.countLimit = 96; cache.totalCostLimit = 4_000_000; return cache
     }()
+    /** The streamed prefix last parsed here, kept alone so a redraw of the same words does not parse them again. */
+    private static var live: Parse?
     struct Parse { let text: String; let blocks: [PhoneRichBlock]? }
+    struct Key: Equatable { let text: NSString; let streaming: Bool }
     /** Text this short is parsed where it is drawn; longer text only by `parse`, off the main thread. */
     private static let inline = 12_000
     /** A parse to draw now: cached, or made here for short text; nil sends a long one to `parse`. */
-    static func lookup(_ text: String) -> Parse? {
+    static func lookup(_ text: String, streaming: Bool = false) -> Parse? {
         let key = text as NSString
         if let hit = cache.object(forKey: key) { return Parse(text: text, blocks: hit.blocks) }
+        if streaming, let live, live.text.utf8.elementsEqual(text.utf8) { return live }
         guard text.utf8.count <= inline else { return nil }
-        let blocks = PhoneRichText.blocks(text)
-        cache.setObject(Entry(blocks), forKey: key, cost: key.length)
-        return Parse(text: text, blocks: blocks)
+        let parse = Parse(text: text, blocks: PhoneRichText.blocks(text))
+        if streaming { live = parse } else { store(parse) }
+        return parse
+    }
+    static func store(_ parse: Parse) {
+        let key = parse.text as NSString
+        cache.setObject(Entry(parse.blocks), forKey: key, cost: key.length)
     }
     static func parse(_ text: String, storeResult: Bool = true) async -> Parse {
         let blocks = await Task.detached(priority: .userInitiated) { PhoneRichText.blocks(text) }.value
-        if storeResult { cache.setObject(Entry(blocks), forKey: text as NSString, cost: (text as NSString).length) }
-        return Parse(text: text, blocks: blocks)
+        let parse = Parse(text: text, blocks: blocks)
+        if storeResult { store(parse) }
+        return parse
     }
 }
 
 /** Blocks as drawn: runs of prose in one quote share a text view; everything else stands alone. */
-struct MarkdownPiece {
+struct MarkdownPiece: Identifiable {
     enum Kind {
         case prose([PhoneRichLine])
         case code(language: String?, text: String, open: Bool)
@@ -141,7 +157,30 @@ struct MarkdownPiece {
     var kind: Kind
     var quote: Int
     var depth: Int
+    /**
+     * Its kind and how many of that kind came before it. A streamed reply changes its last piece every tick and can turn
+     * prose into a table, so neither its words nor its place would keep a code card's fold with that card.
+     */
+    var id = ""
+    private var tag: String {
+        switch kind {
+        case .prose: "prose"
+        case .code: "code"
+        case .table: "table"
+        case .rule: "rule"
+        case .image: "image"
+        }
+    }
     static func group(_ blocks: [PhoneRichBlock]) -> [MarkdownPiece] {
+        var pieces = grouped(blocks), counts: [String: Int] = [:]
+        for index in pieces.indices {
+            let tag = pieces[index].tag, ordinal = counts[tag, default: 0]
+            counts[tag] = ordinal + 1
+            pieces[index].id = tag + ":" + String(ordinal)
+        }
+        return pieces
+    }
+    private static func grouped(_ blocks: [PhoneRichBlock]) -> [MarkdownPiece] {
         var pieces: [MarkdownPiece] = []
         for block in blocks {
             switch block {
@@ -420,6 +459,7 @@ struct MarkdownCode: View {
     @State private var expanded = false
     @State private var copied = false
     @Environment(\.sizeCategory) private var sizeCategory
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let fold = 18
     var body: some View {
         let lines = code.isEmpty ? 0 : code.components(separatedBy: "\n").count
@@ -438,12 +478,13 @@ struct MarkdownCode: View {
                 if hidden { Text("含不可见字符").font(.system(size: 12)).foregroundStyle(PhoneTheme.amber).lineLimit(1) }
                 Button {
                     LocalClipboard.copy(code)
-                    withAnimation(.easeOut(duration: 0.15)) { copied = true }
-                    Task { try? await Task.sleep(for: .seconds(2.5)); withAnimation(.easeOut(duration: 0.15)) { copied = false } }
+                    withAnimation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { copied = true }
+                    Task { try? await Task.sleep(for: .seconds(2.5)); withAnimation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { copied = false } }
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 13)).foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
+                    .sensoryFeedback(.success, trigger: copied) { _, now in now }
             }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 44)
             if tail { Text("前 \(lines - Self.fold + 1) 行已收起").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).padding(.horizontal, 12).padding(.bottom, 2) }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -451,7 +492,7 @@ struct MarkdownCode: View {
                     .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 12)
             }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).mask(EdgeFade())
             if long && !arriving {
-                Button { withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() } } label: {
+                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
                     HStack(spacing: 6) {
                         Text(expanded ? "收起代码" : "展开全部 \(lines) 行")
                         Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))

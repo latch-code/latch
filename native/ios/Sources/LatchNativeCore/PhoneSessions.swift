@@ -193,10 +193,14 @@ public enum PhoneSessions {
     }
     /** A displayed body may update its existing list row without inventing a metadata revision or adding hidden rows. */
     public static func projectingCurrentSummary(snapshot: NativeJSON, detail: NativeJSON, sessionId: String?, cached: Bool) -> NativeJSON {
+        projectedCurrentSummary(snapshot: snapshot, detail: detail, sessionId: sessionId, cached: cached) ?? snapshot
+    }
+    /** The projection only when it changes the list; nil leaves the snapshot, and what is drawn from it, as it is. */
+    public static func projectedCurrentSummary(snapshot: NativeJSON, detail: NativeJSON, sessionId: String?, cached: Bool) -> NativeJSON? {
         let summary = currentSummary(snapshot: snapshot, detail: detail, sessionId: sessionId, cached: cached)
         guard let id = summary["id"].string,
               let index = snapshot["tasks"].array.firstIndex(where: { $0["id"].string?.utf8.elementsEqual(id.utf8) == true }),
-              snapshot["tasks"].array[index] != summary else { return snapshot }
+              snapshot["tasks"].array[index] != summary else { return nil }
         var fields = snapshot.object, tasks = snapshot["tasks"].array
         tasks[index] = summary; fields["tasks"] = .array(tasks)
         return .object(fields)
