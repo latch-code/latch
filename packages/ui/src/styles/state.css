@@ -137,6 +137,16 @@
     transform 150ms var(--e-micro),
     opacity var(--m-micro) var(--e-micro) 150ms;
 }
+:where(:root[data-motion='reduce']) .ui-progress-fill,
+:where(:root[data-motion='reduce']) .ui-progress[data-state='done'] > .ui-progress-fill {
+  transform: none;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+@starting-style {
+  :where(:root[data-motion='reduce']) .ui-progress-fill {
+    transform: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-progress-fill,
   .ui-progress[data-state='done'] > .ui-progress-fill {

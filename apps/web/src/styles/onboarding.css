@@ -345,6 +345,9 @@ button.onboarding-row:focus-visible {
     display: block;
   }
 }
+:where(:root[data-motion='reduce']) .onboarding-step {
+  animation: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .onboarding-step {
     animation: none;

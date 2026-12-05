@@ -642,6 +642,15 @@
 }
 
 /* Reduced motion: a layer only fades in and out. */
+:where(:root[data-motion='reduce']) .ui-popover,
+:where(:root[data-motion='reduce']) .ui-popover:popover-open {
+  transform: none;
+}
+@starting-style {
+  :where(:root[data-motion='reduce']) .ui-popover:popover-open {
+    transform: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-popover,
   .ui-popover:popover-open {

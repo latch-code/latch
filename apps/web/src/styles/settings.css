@@ -264,6 +264,9 @@
     transform: translateY(4px);
   }
 }
+:where(:root[data-motion='reduce']) .settings-enter {
+  animation-name: fade-in;
+}
 @media (prefers-reduced-motion: reduce) {
   .settings-enter {
     animation-name: fade-in;
@@ -449,6 +452,40 @@
   }
 }
 /* Reduced motion: levels cross-fade (120ms) instead of sliding. */
+@media (max-width: 767.98px) {
+  :where(:root[data-motion='reduce']) .settings-nav-pane,
+  :where(:root[data-motion='reduce']) .settings-panel,
+  :where(:root[data-motion='reduce']) .settings-level {
+    transition:
+      opacity var(--m-micro) var(--e-micro),
+      visibility 0s linear var(--m-micro);
+  }
+  :where(:root[data-motion='reduce']) .settings-panel,
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='section'] > .settings-nav-pane,
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='page'] > .settings-nav-pane,
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='page'] > .settings-panel,
+  :where(:root[data-motion='reduce']) .settings-level[data-state='under'],
+  :where(:root[data-motion='reduce']) .settings-level[data-state='leaving'] {
+    transform: none;
+    opacity: 0;
+  }
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='section'] > .settings-panel,
+  :where(:root[data-motion='reduce']) .settings-layout[data-level='root'] > .settings-nav-pane,
+  :where(:root[data-motion='reduce']) .settings-level {
+    opacity: 1;
+  }
+  :where(:root[data-motion='reduce']) .settings-level[data-state='under'],
+  :where(:root[data-motion='reduce']) .settings-level[data-state='leaving'] {
+    opacity: 0;
+    transition-delay: 0s, var(--m-micro);
+  }
+  @starting-style {
+    :where(:root[data-motion='reduce']) .settings-level {
+      transform: none;
+      opacity: 0;
+    }
+  }
+}
 @media (max-width: 767.98px) and (prefers-reduced-motion: reduce) {
   .settings-nav-pane,
   .settings-panel,
@@ -869,6 +906,9 @@
   inset-inline: var(--row-rule-inset, 0);
   height: 1px;
   background: var(--line);
+}
+:where(:root[data-motion='reduce']) .settings-fold {
+  transition-property: opacity;
 }
 @media (prefers-reduced-motion: reduce) {
   .settings-fold {

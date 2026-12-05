@@ -155,6 +155,15 @@
     display: none;
   }
 }
+:where(:root[data-motion='reduce']) .ui-suggest {
+  transform: none;
+  transition-property: opacity, display, overlay;
+}
+@starting-style {
+  :where(:root[data-motion='reduce']) .ui-suggest:popover-open {
+    transform: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-suggest {
     transform: none;

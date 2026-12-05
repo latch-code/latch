@@ -75,7 +75,7 @@ import {
   sidebarAfterDrag,
   sidebarMax,
 } from './panelLayout.ts'
-import { backRoute, initialRoute, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
+import { backRoute, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
@@ -1062,19 +1062,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
   })
   const goSpace = (target: 'code' | 'agents') => {
-    const before = document.activeElement
-    const fromSwitch = before instanceof HTMLElement && before.closest('.space-switch, .space-buttons, .phone-tabs')
+    const refocus = keepSwitchFocus(document.activeElement)
     moveSpace(target)
-    if (!fromSwitch) return
-    requestAnimationFrame(() => {
-      if (document.activeElement !== before && document.activeElement !== document.body) return
-      const control = [
-        ...document.querySelectorAll<HTMLElement>(
-          '.space-switch [aria-checked="true"], .space-buttons [aria-pressed="true"], .phone-tabs [aria-current="page"]',
-        ),
-      ].find(element => element.checkVisibility({ visibilityProperty: true }) && !element.closest('[inert]'))
-      control?.focus({ preventScroll: true })
-    })
+    if (refocus) requestAnimationFrame(refocus)
   }
   // Moving between Code and 我的 Agent fades the arriving page in; 对话 ⇄ 看板 cross-fades the whole window
   // (`switchWorkView`) and unmounts nothing of 对话.

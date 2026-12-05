@@ -36,11 +36,13 @@
   bottom: var(--workbench-connection-height);
 }
 
-.app-shell[data-connection-strip][data-inspector='sheet'] :is(.inspector-column, .inspector-resize) {
+.app-shell[data-connection-strip][data-inspector='sheet'] :is(.inspector-column, .inspector-resize),
+.app-shell[data-connection-strip] .inspector-column[data-leaving] {
   bottom: calc(var(--sp-8) + var(--workbench-connection-height));
 }
 
-.app-shell[data-connection-strip][data-inspector='sheet'][data-terminal-dock] :is(.inspector-column, .inspector-resize) {
+.app-shell[data-connection-strip][data-inspector='sheet'][data-terminal-dock] :is(.inspector-column, .inspector-resize),
+.app-shell[data-connection-strip][data-terminal-dock] .inspector-column[data-leaving] {
   bottom: calc(var(--sp-8) + var(--dock-height) + var(--workbench-connection-height));
 }
 
@@ -126,17 +128,17 @@
  * A sheet still floats under the head (--panel-top). On the desktop app the strip's empty space moves the window.
  */
 @media (min-width: 1280px) {
-  .app-shell:not([data-inspector='sheet']) .inspector-column {
+  .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) {
     padding-top: 0;
   }
-  .app-shell:not([data-inspector='sheet']) .inspector-column-inner {
+  .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .inspector-column-inner {
     border-block-start: 0;
   }
-  .app-shell:not([data-inspector='sheet']) .inspector-column .session-panel-strip {
+  .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .session-panel-strip {
     height: var(--title-row);
     padding-inline-end: calc(var(--window-controls) + var(--sp-8));
   }
-  .app-shell:not([data-inspector='sheet']) .inspector-column .session-panel-strip :is(button, [tabindex]),
+  .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .session-panel-strip :is(button, [tabindex]),
   .app-shell:not([data-inspector='sheet']) .inspector-resize {
     -webkit-app-region: no-drag;
   }

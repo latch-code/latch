@@ -37,7 +37,8 @@
 .app-shell[data-terminal-dock] :is(.sidebar, .workbench-tablet-rail, .inspector-column) {
   grid-row-end: 4;
 }
-.app-shell[data-inspector='sheet'][data-terminal-dock] :is(.inspector-column, .inspector-resize) {
+.app-shell[data-inspector='sheet'][data-terminal-dock] :is(.inspector-column, .inspector-resize),
+.app-shell[data-terminal-dock] .inspector-column[data-leaving] {
   bottom: calc(var(--sp-8) + var(--dock-height));
 }
 .app-shell {

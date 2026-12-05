@@ -118,6 +118,30 @@ describe('notices and toasts', () => {
     await close.click()
     expect(dismissed).toHaveBeenCalledTimes(1)
   })
+
+  it('fades a leaving toast out over the shorter exit, out of reach, with its time stopped', async () => {
+    const dismissed = vi.fn()
+    const screen = await render(
+      <Toast duration={50} leaving onDismiss={dismissed}>
+        已由「我的手机」处理
+      </Toast>,
+    )
+    const toast = document.querySelector<HTMLElement>('.ui-toast')!
+    expect(toast.hasAttribute('data-leaving')).toBe(true)
+    expect(toast.inert).toBe(true)
+    const style = getComputedStyle(toast)
+    expect(style.animationName).toBe('ui-fade-out')
+    expect(style.animationDuration).toBe('0.112s')
+    expect(style.pointerEvents).toBe('none')
+    await new Promise(done => setTimeout(done, 200))
+    expect(dismissed).not.toHaveBeenCalled()
+    // Reduced motion keeps the fade, on the shortened time.
+    await emulateMedia({ 'prefers-reduced-motion': 'reduce' }, () => {
+      expect(getComputedStyle(toast).animationName).toBe('ui-fade-out')
+      expect(getComputedStyle(toast).animationDuration).toBe('0.084s')
+    })
+    await screen.unmount()
+  })
 })
 
 describe('badges, counts and marks', () => {

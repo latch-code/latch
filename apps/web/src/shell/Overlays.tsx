@@ -1,13 +1,13 @@
 import { SHELL_COPY } from './copy.ts'
 import { agentsOverview, OVERVIEW_ROWS } from '../agents/roster.ts'
-import { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { readsProjectFiles } from '@latch-code/protocol'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { ShellPalette } from '../palette/ShellPalette.tsx'
 import { PromptDialog } from '../components/overlays.tsx'
 import { toolRowId } from '../conversation.ts'
 import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
-import { Button, Toast } from '@latch-code/ui'
+import { Button, MOTION, Toast, usePresence } from '@latch-code/ui'
 import { settingsSections } from '../settings/SettingsPage.tsx'
 import { ShortcutsOverlay } from './ShortcutsOverlay.tsx'
 import { UsageSurface } from '../usage/UsageSurface.tsx'
@@ -24,12 +24,26 @@ import { spaceOf } from '../sessions.ts'
 import { canDelegate } from '../agents/model.ts'
 
 /**
+ * Whether changes to the document can change what covers the composer. Those inside a conversation's transcript (a
+ * reply streaming in, a row unfolding) cannot: reading the layout for them would cost a layout every frame of a reply.
+ */
+export function changesClearance(records: Iterable<Pick<MutationRecord, 'target'>>): boolean {
+  for (const { target } of records) {
+    // The document itself has no `closest`.
+    const element = target as Partial<Pick<Element, 'closest'>>
+    if (!element.closest?.('.transcript')) return true
+  }
+  return false
+}
+
+/**
  * Lifts the window's toast 12 above the composer while one is on screen and not covered, centred on it, so it never lies
  * over the model control or the send button; without one, 12 above a phone's tab bar while it shows. The toast itself is ignored when asking what covers the composer: a tall one
  * standing at its resting place would otherwise read as covering it and stay there. It tracks the composer's height, which
  * drawers and typing change while a toast shows, and a composer that appears only after the toast does.
  */
-function ToastClearance() {
+function ToastClearance({ route }: { route: ShellState['route'] }) {
+  const remeasure = useRef<() => void>(() => {})
   useLayoutEffect(() => {
     const root = document.documentElement
     const composerInView = (composers: readonly HTMLElement[]) =>
@@ -68,25 +82,35 @@ function ToastClearance() {
     }
     measure()
     let frame = 0
-    // Pages and dialogs that open or close change what is in view without resizing anything.
-    const changed = new MutationObserver(() => {
+    const later = () => {
       if (frame === 0)
         frame = requestAnimationFrame(() => {
           frame = 0
           measure()
         })
+    }
+    remeasure.current = later
+    // Pages, dialogs and popovers that open or close change what is in view without resizing anything.
+    const changed = new MutationObserver(records => {
+      if (changesClearance(records)) later()
     })
-    changed.observe(document.body, { childList: true, subtree: true })
+    changed.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] })
+    document.addEventListener('toggle', later, true)
     window.addEventListener('resize', measure)
     return () => {
       cancelAnimationFrame(frame)
+      remeasure.current = () => {}
       changed.disconnect()
       resized.disconnect()
+      document.removeEventListener('toggle', later, true)
       window.removeEventListener('resize', measure)
       root.style.removeProperty('--toast-clearance')
       root.style.removeProperty('--toast-center')
     }
   }, [])
+  useLayoutEffect(() => {
+    remeasure.current()
+  }, [route])
   return null
 }
 
@@ -103,6 +127,17 @@ function useShownToast<T extends object>(toast: T | null): [{ message: T; key: n
     if (toast) setShown(previous => ({ message: toast, key: (previous?.key ?? 0) + 1 }))
   }
   return [shown, () => setShown(null)]
+}
+
+/**
+ * A toast on its way out: the last one shown stays `leaving` for the shorter exit after it goes, also while another
+ * takes its place, so it fades instead of vanishing. Without motion it goes at once.
+ */
+function useLeavingToast<T extends object>(toast: T | null): { toast: T | null; leaving: boolean } {
+  const [last, setLast] = useState(toast)
+  if (toast !== null && toast !== last) setLast(toast)
+  const { present, leaving } = usePresence(toast !== null, MOTION.enterExit)
+  return { toast: present ? (toast ?? last) : null, leaving }
 }
 
 export function Overlays({ shell }: { shell: ShellState }) {
@@ -159,16 +194,21 @@ export function Overlays({ shell }: { shell: ShellState }) {
     approvalToast && !shell.board && !(onAgentsHome && toastSpace === 'agents') && !onAppsNonDecision && !maskedByActionToast
       ? approvalToast
       : null
+  // Each keeps its words while it fades out, an ordinary one also while a decision takes its place.
+  const approval = useLeavingToast(shownApprovalToast)
+  const ordinary = useLeavingToast(!shownApprovalToast && toast ? toast : null)
+  const approvalTask = approval.toast ? snapshot.tasks.find(task => task.id === approval.toast?.sessionId) : undefined
+  const approvalSpace = approvalTask ? spaceOf(approvalTask) : undefined
   const toastWords =
-    shownApprovalToast?.category === 'ready'
-      ? toastSpace === 'agents'
+    approval.toast?.category === 'ready'
+      ? approvalSpace === 'agents'
         ? SHELL_COPY.otherTopicReady
         : SHELL_COPY.otherSessionReady
-      : shownApprovalToast?.category === 'problem'
-        ? toastSpace === 'agents'
+      : approval.toast?.category === 'problem'
+        ? approvalSpace === 'agents'
           ? SHELL_COPY.otherTopicFailed
           : SHELL_COPY.otherSessionFailed
-        : toastSpace === 'agents'
+        : approvalSpace === 'agents'
           ? SHELL_COPY.otherTopic
           : SHELL_COPY.otherSession
   const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
@@ -305,32 +345,32 @@ export function Overlays({ shell }: { shell: ShellState }) {
           }}
         />
       )}
-      {(shownApprovalToast || toast) && <ToastClearance />}
-      {shownApprovalToast && (
-        <Toast className="toast" duration={null}>
+      {(approval.toast || ordinary.toast) && <ToastClearance route={route} />}
+      {ordinary.toast && (
+        <Toast
+          key={ordinary.toast.key}
+          className="toast"
+          tone={ordinary.toast.message.tone === 'error' ? 'error' : 'neutral'}
+          {...(ordinary.toast.message.tone === 'error' ? {} : { duration: 3500 })}
+          leaving={ordinary.leaving}
+          onDismiss={dropToast}>
+          {ordinary.toast.message.text}
+        </Toast>
+      )}
+      {approval.toast && (
+        <Toast className="toast" duration={null} leaving={approval.leaving}>
           <span>{toastWords}</span>
           <Button
             variant="ghost"
             onClick={() => {
-              choose(shownApprovalToast.sessionId)
-              const target = shownApprovalToast.approvalId
-                ? snapshot.approvals.find(item => item.id === shownApprovalToast.approvalId)
-                : undefined
+              if (!approval.toast) return
+              choose(approval.toast.sessionId)
+              const target = approval.toast.approvalId ? snapshot.approvals.find(item => item.id === approval.toast?.approvalId) : undefined
               if (target) reading.show(target.sessionId, toolRowId(target))
               setApprovalToast(null)
             }}>
             {SHELL_COPY.view}
           </Button>
-        </Toast>
-      )}
-      {!shownApprovalToast && toast && (
-        <Toast
-          key={toast.key}
-          className="toast"
-          tone={toast.message.tone === 'error' ? 'error' : 'neutral'}
-          {...(toast.message.tone === 'error' ? {} : { duration: 3500 })}
-          onDismiss={dropToast}>
-          {toast.message.text}
         </Toast>
       )}
     </>

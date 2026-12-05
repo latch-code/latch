@@ -16,7 +16,16 @@ import {
   waitingCount,
   writeSpace,
 } from '../src/sessions.ts'
-import { backRoute, currentSpace, initialRoute, otherSpace, placeWaits, spaceMove, waitsElsewhere } from '../src/shell/spaces.ts'
+import {
+  backRoute,
+  currentSpace,
+  initialRoute,
+  keepSwitchFocus,
+  otherSpace,
+  placeWaits,
+  spaceMove,
+  waitsElsewhere,
+} from '../src/shell/spaces.ts'
 import { delegationAgent } from '../src/agents/AgentsSpaceList.tsx'
 import { shellSpaces } from '../src/shell/SpaceNav.tsx'
 
@@ -270,6 +279,50 @@ describe('going between the places', () => {
       code: false,
       agents: false,
     })
+  })
+})
+
+describe('the move between the places', () => {
+  it('gives focus that stood on the place switch to the checked segment of the switch in sight, and leaves other focus be', () => {
+    class Fake {
+      constructor(
+        readonly inSwitch: boolean,
+        readonly visible = true,
+      ) {}
+      focused = false
+      closest(selector: string) {
+        return this.inSwitch && selector.includes('.space-switch') ? this : null
+      }
+      checkVisibility() {
+        return this.visible
+      }
+      focus() {
+        this.focused = true
+        document.activeElement = this
+      }
+    }
+    const body = new Fake(false)
+    const hidden = new Fake(true, false)
+    const shown = new Fake(true)
+    const document = { activeElement: body as Fake, body, querySelectorAll: () => [hidden, shown] }
+    vi.stubGlobal('HTMLElement', Fake)
+    vi.stubGlobal('document', document)
+    const segment = new Fake(true)
+    const element = (fake: Fake) => fake as unknown as Element
+    expect(keepSwitchFocus(element(new Fake(false)))).toBeUndefined()
+    expect(keepSwitchFocus(null)).toBeUndefined()
+    const refocus = keepSwitchFocus(element(segment))
+    // The segment left with its place: focus fell to the page.
+    document.activeElement = body
+    refocus?.()
+    expect(shown.focused).toBe(true)
+    expect(hidden.focused).toBe(false)
+    // Focus that has moved on since stays where it went.
+    const elsewhere = new Fake(false)
+    document.activeElement = elsewhere
+    shown.focused = false
+    keepSwitchFocus(element(segment))?.()
+    expect(shown.focused).toBe(false)
   })
 })
 

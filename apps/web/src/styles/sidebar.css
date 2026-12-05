@@ -1085,6 +1085,9 @@ button.update-check-item-main:focus-visible {
   font-weight: 400;
 }
 /* Reduced motion: a leaving row fades without folding. */
+:where(:root[data-motion='reduce']) .session-entry {
+  transition: opacity var(--m-micro) var(--e-micro);
+}
 @media (prefers-reduced-motion: reduce) {
   .session-entry {
     transition: opacity var(--m-micro) var(--e-micro);

@@ -134,7 +134,8 @@ const TOAST_MS = { neutral: 2200, error: 6000 } as const
  * 「iPhone」处理」) or failed; a local action that succeeded shows its result in place instead. It goes after 2.2 seconds
  * (a failure after 6) unless `duration` is null; the time stops while a mouse is over it or focus is inside, and starts
  * again in full when both have left. A failure with `onDismiss` also has 关闭. `placement="bottom"` puts it at the bottom
- * centre of the window; otherwise the caller does.
+ * centre of the window; otherwise the caller does. The caller keeps it `leaving` for `MOTION.enterExit` after it goes
+ * (or while another takes its place): it fades out, out of reach, and its time no longer runs.
  */
 export function Toast({
   tone = 'neutral',
@@ -142,6 +143,7 @@ export function Toast({
   onDismiss,
   duration = TOAST_MS[tone],
   placement,
+  leaving = false,
   className,
 }: {
   tone?: ToastTone
@@ -149,6 +151,7 @@ export function Toast({
   onDismiss?: () => void
   duration?: number | null
   placement?: 'bottom'
+  leaving?: boolean
   className?: string
 }) {
   useUiLocale()
@@ -160,17 +163,19 @@ export function Toast({
   const [focused, setFocused] = useState(false)
   const held = hovered || focused
   useEffect(() => {
-    if (duration === null || held) return undefined
+    if (duration === null || held || leaving) return undefined
     const timer = setTimeout(() => dismiss.current?.(), duration)
     return () => {
       clearTimeout(timer)
     }
-  }, [duration, held])
+  }, [duration, held, leaving])
   return (
     <div
       className={cx('ui-toast', className)}
       data-tone={tone}
       data-placement={placement}
+      data-leaving={leaving ? '' : undefined}
+      inert={leaving || undefined}
       role={tone === 'error' ? 'alert' : 'status'}
       // A touch has no leave to end a hold, so only a mouse holds it.
       onPointerEnter={event => {

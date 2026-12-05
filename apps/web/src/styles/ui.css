@@ -261,6 +261,9 @@
 }
 
 /* Reduced motion: progress steps without sliding. */
+:where(:root[data-motion='reduce']) .progress > i {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .progress > i {
     transition: none;

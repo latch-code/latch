@@ -78,6 +78,11 @@
   line-height: var(--lh-ui);
   animation: ui-rise var(--m-enter) var(--e-enter);
 }
+/* Going (or giving way to another), it fades out over the shorter exit, out of reach. */
+.ui-toast[data-leaving] {
+  pointer-events: none;
+  animation: ui-fade-out calc(var(--m-enter) * 0.7) var(--e-exit) both;
+}
 /* Placed by the primitive: bottom centre of the window, and 12 above a composer through --toast-bottom. */
 .ui-toast[data-placement='bottom'] {
   position: fixed;
@@ -179,6 +184,9 @@
 }
 
 /* Reduced motion: a tooltip that follows a neighbour appears in its place instead of gliding there. */
+:where(:root[data-motion='reduce']) .ui-tooltip[data-glide] {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-tooltip[data-glide] {
     transition: none;

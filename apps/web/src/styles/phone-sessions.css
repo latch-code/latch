@@ -290,6 +290,9 @@ button.phone-list-host:focus-visible {
 }
 
 /* Reduced motion: a row that leaves fades without folding. */
+:where(:root[data-motion='reduce']) .phone-entry {
+  transition: opacity var(--m-micro) var(--e-micro);
+}
 @media (prefers-reduced-motion: reduce) {
   .phone-entry {
     transition: opacity var(--m-micro) var(--e-micro);

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { scrollMovesAnchor, type MenuSection } from '../src/components/overlays.tsx'
 import { SessionHeader } from '../src/shell/ConversationHeader.tsx'
+import { changesClearance } from '../src/shell/Overlays.tsx'
 import { placeName } from '../src/shell/SessionComposers.tsx'
 import { reservedLabel } from '../src/settings/devices/ReservedAttachments.tsx'
 import { ComputerChip } from '../src/components/Computers.tsx'
@@ -176,6 +177,17 @@ describe('popover anchoring', () => {
     expect(scrollMovesAnchor(transcript as unknown as EventTarget, trigger as unknown as Node)).toBe(false)
     expect(scrollMovesAnchor(popover as unknown as EventTarget, trigger as unknown as Node)).toBe(false)
     expect(scrollMovesAnchor(topBar as unknown as EventTarget, null)).toBe(false)
+  })
+})
+
+describe('the toast above the composer', () => {
+  const at = (inTranscript: boolean) =>
+    ({ target: { closest: (selector: string) => (inTranscript && selector === '.transcript' ? {} : null) } }) as unknown as MutationRecord
+  it('measures again for changes outside the transcript, never for a reply streaming inside it', () => {
+    expect(changesClearance([at(true), at(true), at(true)])).toBe(false)
+    expect(changesClearance([at(true), at(false)])).toBe(true)
+    expect(changesClearance([{ target: {} } as unknown as MutationRecord])).toBe(true)
+    expect(changesClearance([])).toBe(false)
   })
 })
 

@@ -549,6 +549,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   <aside
                     className="inspector-column"
                     aria-label={SHELL_COPY.sidePanel}
+                    // A floating panel that closes keeps its place while it fades out.
+                    data-leaving={column.leaving && placement.kind === 'sheet' && !shell.marketplace ? '' : undefined}
                     inert={!columnOpen || route.entry !== 'sessions' || board || (start && !shell.homeInspectorOpen) || undefined}
                     onKeyDown={event => {
                       // Esc inside the panel shuts it, after what is inside had its turn; it never reaches a run or a request.
