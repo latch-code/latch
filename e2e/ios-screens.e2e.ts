@@ -412,6 +412,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               ...(quoteProbe ? ['-LatchReplyQuoteProbe', quoteProbe] : []),
               ...(inboxProbe ? ['-LatchInboxProbe', inboxProbe] : []),
               ...(renderProbe ? ['-LatchRenderProbe', renderProbe] : []),
+              // The same build without pacing, for a before-and-after of how evenly the reply appears.
+              ...(renderProbe && process.env.LATCH_IOS_REVEAL_OFF === '1' ? ['-LatchRevealOff', '1'] : []),
               ...(windowProbe ? ['-LatchWindowProbe', windowProbe] : []),
             )
             const shot = join(output, `${scene}--${theme}--${device.name}.png`)

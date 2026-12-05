@@ -379,7 +379,7 @@ Live 模式只在 `LatchScreens`（仅模拟器）中编译，用进程内存里
 | `LATCH_STREAM_BENCH=1` | `e2e/stream-performance.e2e.ts` | `LATCH_STREAM_LABEL`（结果名）、`LATCH_STREAM_TRANSPORT=full`（去掉增量协商作对照）、`LATCH_STREAM_PROFILE=1`、`LATCH_STREAM_QUIET=1`、`LATCH_STREAM_MOTION=1`、`LATCH_STREAM_ENFORCE_BUDGET=1`（每帧脚本不超过 8ms 且没有 50ms 长任务）；`LATCH_E2E_UI_DIR` 可对照旧构建 |
 | `LATCH_BACKDROP_BENCH=1` | `e2e/backdrop-performance.e2e.ts` | 起始页背景在 1440×900 与 2560×1440（2 倍像素）下的帧间隔、绘制节拍、每帧脚本、长任务、渲染与 GPU 主线程每秒耗时、每帧画布调用，以及打字时按键到下一帧；`LATCH_BACKDROP_LABEL`、`LATCH_BACKDROP_SECONDS`、`LATCH_BACKDROP_THROTTLE=4`（CPU 降速）、`LATCH_BACKDROP_ONLY`；`LATCH_E2E_UI_DIR` 可对照旧构建。`LATCH_BACKDROP_SHOTS=<仓库外目录>` 改为截两种样式在三宽、深浅下的起始页，桌面另截会话与外观设置 |
 | `LATCH_NATIVE_CADENCE=1` | `apps/host/test/native-swift.test.ts -t "large-history publication cadence"` | 不含 SwiftUI 渲染 |
-| `LATCH_IOS_SCREENS=1 LATCH_IOS_SCENES=stream-bench` | `e2e/ios-screens.e2e.ts` | SwiftUI 渲染：48 轮已结束的对话下，最后一轮以每秒 10 次增量流式回复（`native/ios/Screens/StreamBench.swift`），8 秒内逐视图计数 `body` 求值、记录 Markdown 解析的字节与耗时，再计数回复结束时的重绘；`-side` 开旁问，`-long` 从 1.5 KB 长回复开始。读数写在截图旁的 `*-renders.json`。这些场景只在 `LATCH_IOS_SCENES` 点名时运行 |
+| `LATCH_IOS_SCREENS=1 LATCH_IOS_SCENES=stream-bench` | `e2e/ios-screens.e2e.ts` | SwiftUI 渲染：48 轮已结束的对话下，最后一轮以每秒 10 次增量流式回复（`native/ios/Screens/StreamBench.swift`），8 秒内逐视图计数 `body` 求值、记录 Markdown 解析的字节与耗时，再计数回复结束时的重绘；`-side` 开旁问，`-long` 从 1.5 KB 长回复开始。`reveal` 记录文字露出的均匀程度（每秒更新次数、每次字数的均值、标准差与最大值、更新间隔），`LATCH_IOS_REVEAL_OFF=1` 用同一构建关掉匀速露出作对照。读数写在截图旁的 `*-renders.json`。这些场景只在 `LATCH_IOS_SCENES` 点名时运行 |
 
 流式性能报告在浏览器自然 GC 下采样堆内存。判断泄漏还需核对对象保留路径。
 

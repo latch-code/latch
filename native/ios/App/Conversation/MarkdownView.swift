@@ -22,6 +22,8 @@ struct MarkdownView: View {
     var knownFiles: Set<Data> = []
     var cacheParsedText = true
     var allowsFile: ((String) -> Bool)? = nil
+    /** A streamed reply's new words come in at an even pace rather than in the Host's 100 ms lumps (`RevealedMarkdown`). */
+    var paced = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.sizeCategory) private var sizeCategory
@@ -58,16 +60,9 @@ struct MarkdownView: View {
     }
     @ViewBuilder private func content(_ parse: MarkdownCache.Parse?) -> some View {
         if let parse, let blocks = parse.blocks {
-            let pieces = MarkdownPiece.group(blocks)
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(pieces) { piece in
-                    quoted(piece.quote) {
-                        MarkdownPieceView(piece: piece, last: piece.id == pieces.last?.id, streaming: streaming, size: scaled, style: inlineStyle,
-                            ink: ink, inert: inert, open: open, allowsFile: allowsFile, follow: follow).equatable()
-                    }
-                        .padding(.leading, CGFloat(piece.depth) * MarkdownStyle.indent(scaled))
-                }
-            }
+            // The same view settled or streaming, so a reply that ends keeps its pieces (and a code card its fold).
+            RevealedMarkdown(text: parse.text, blocks: blocks, pacing: paced && streaming, streaming: streaming, size: scaled, style: inlineStyle,
+                ink: ink, inert: inert, open: open, allowsFile: allowsFile, follow: follow)
         } else if parse != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if text.utf8.count <= PhoneRichText.limit { Text("结构过深，按纯文本显示").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
@@ -89,6 +84,62 @@ struct MarkdownView: View {
         default: break
         }
     }
+}
+
+/**
+ * A parse's pieces. While a reply streams with `pacing`, only the first drawn characters that `RevealClock` has reached
+ * are shown, cut from the parse so no Markdown syntax shows; this view alone redraws as the words come in. Nothing waits
+ * under Reduce Motion or VoiceOver, or while the app is not on screen, and a reply that settles shows all of it at once.
+ */
+private struct RevealedMarkdown: View {
+    let text: String
+    let blocks: [PhoneRichBlock]
+    let pacing: Bool
+    let streaming: Bool
+    let size: CGFloat
+    let style: MarkdownStyle.Links
+    let ink: UIColor
+    let inert: Bool
+    let open: ((String, String?) -> Void)?
+    let allowsFile: ((String) -> Bool)?
+    let follow: (PhoneRichText.LinkTarget) -> Void
+    @State private var clock = RevealClock()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.scenePhase) private var phase
+
+    private var still: Bool {
+        #if LATCH_SCREENS
+        if RenderProbe.revealOff { return true }
+        #endif
+        return !pacing || reduceMotion || voiceOver || phase != .active
+    }
+
+    var body: some View {
+        #if LATCH_SCREENS
+        let _ = pacing ? RenderProbe.note("reveal") : ()
+        let probeStart = RenderProbe.now
+        #endif
+        let shown = pacing && clock.started ? PhoneRichReveal.prefix(blocks, units: clock.shown) : blocks
+        let pieces = MarkdownPiece.group(shown)
+        #if LATCH_SCREENS
+        let _ = pacing ? RenderProbe.spent("reveal", since: probeStart) : ()
+        #endif
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(pieces) { piece in
+                quoted(piece.quote) {
+                    MarkdownPieceView(piece: piece, last: piece.id == pieces.last?.id, streaming: streaming, size: size, style: style,
+                        ink: ink, inert: inert, open: open, allowsFile: allowsFile, follow: follow).equatable()
+                }
+                    .padding(.leading, CGFloat(piece.depth) * MarkdownStyle.indent(size))
+            }
+        }
+        .onChange(of: pacing ? text : "", initial: true) { _, _ in
+            if pacing { clock.receive(text: text, blocks: blocks, still: still) }
+        }
+        .onChange(of: still) { _, now in if now { clock.settle() } }
+    }
+
     @ViewBuilder private func quoted<Content: View>(_ depth: Int, @ViewBuilder _ content: () -> Content) -> some View {
         if depth > 0 {
             HStack(alignment: .top, spacing: 12) {
@@ -96,6 +147,64 @@ struct MarkdownView: View {
                 content().foregroundStyle(PhoneTheme.ink2)
             }.padding(.leading, CGFloat(depth - 1) * 15).fixedSize(horizontal: false, vertical: true)
         } else { content() }
+    }
+}
+
+/**
+ * Display frames for `PhoneRevealPacer`, at most 30 steps a second and only while it is behind; it counts the parse's
+ * drawn characters once per arrival, never per frame.
+ */
+@MainActor @Observable private final class RevealClock {
+    private(set) var shown = 0
+    private(set) var started = false
+    @ObservationIgnored private var pacer = PhoneRevealPacer()
+    @ObservationIgnored private var text = ""
+    @ObservationIgnored private var link: CADisplayLink?
+
+    func receive(text: String, blocks: [PhoneRichBlock], still: Bool) {
+        let continuing = started && text.utf8.starts(with: self.text.utf8)
+        self.text = text
+        pacer.receive(PhoneRichReveal.units(blocks), continuing: continuing, at: CACurrentMediaTime())
+        if still { pacer.settle() }
+        publish()
+        if !started { started = true }
+        if pacer.caughtUp { stop() } else { start() }
+    }
+
+    func settle() { pacer.settle(); publish(); stop() }
+
+    private func publish() {
+        guard shown != pacer.shown else { return }
+        #if LATCH_SCREENS
+        RenderProbe.revealed(pacer.shown - shown)
+        #endif
+        shown = pacer.shown
+    }
+
+    private func start() {
+        guard link == nil else { return }
+        let next = CADisplayLink(target: RevealTicker(self), selector: #selector(RevealTicker.step(_:)))
+        next.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+        next.add(to: .main, forMode: .common)
+        link = next
+    }
+
+    fileprivate func step(_ now: CFTimeInterval) {
+        pacer.advance(to: now)
+        publish()
+        if pacer.caughtUp { stop() }
+    }
+
+    private func stop() { link?.invalidate(); link = nil }
+}
+
+/** The display link's target: it holds the clock weakly, so a reply that leaves the screen ends its link. */
+@MainActor private final class RevealTicker: NSObject {
+    weak var clock: RevealClock?
+    init(_ clock: RevealClock) { self.clock = clock }
+    @objc func step(_ link: CADisplayLink) {
+        guard let clock else { link.invalidate(); return }
+        clock.step(link.targetTimestamp)
     }
 }
 

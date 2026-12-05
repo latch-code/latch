@@ -33,7 +33,7 @@ struct ReplyMarkdown: View {
         let _ = RenderProbe.note(streaming ? "reply.live" : "reply.settled")
         #endif
         let key = Self.lookup(scope, session: session, text: text, streaming: streaming)
-        MarkdownView(text: text, streaming: streaming, open: open, knownFiles: resolved?.lookup == key ? resolved?.names ?? [] : [])
+        MarkdownView(text: text, streaming: streaming, open: open, knownFiles: resolved?.lookup == key ? resolved?.names ?? [] : [], paced: true)
             .task(id: key) {
                 #if LATCH_SCREENS
                 WindowProbe.reply(looking: key != nil)

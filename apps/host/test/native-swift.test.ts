@@ -5673,6 +5673,89 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(ticks).toBeGreaterThan(1000)
     expect(reused).toBeGreaterThan(0)
   })
+  it('reveals a streamed reply at an even pace, within its lag, and never shrinks or passes what arrived', async () => {
+    type Sample = [number, number, number]
+    type Arrival = [number, number] | [number, number, boolean]
+    const steady = Array.from({ length: 30 }, (_, index): Arrival => [index * 100, (index + 1) * 24])
+    const scenarios: Array<{ arrivals: Arrival[]; settles?: number[]; untilMs: number }> = [
+      { arrivals: steady, untilMs: 3600 },
+      // Bursts and pauses: a large delta after a quiet second, then deltas closer than the window.
+      {
+        arrivals: [
+          [0, 10],
+          [1000, 1010],
+          [1030, 1040],
+          [1060, 1100],
+          [1500, 1120],
+        ],
+        untilMs: 2200,
+      },
+      // The run ends or is cancelled part-way: whatever arrived shows at once.
+      { arrivals: steady.slice(0, 8), settles: [760], untilMs: 1200 },
+      // Markdown closing (`**word**`) draws fewer characters than arrived before it.
+      {
+        arrivals: [
+          [0, 40],
+          [100, 80],
+          [200, 76],
+          [300, 120],
+        ],
+        untilMs: 1000,
+      },
+      // A reply that does not continue the last one is shown whole, as is the first one seen.
+      {
+        arrivals: [
+          [0, 500],
+          [100, 520],
+          [200, 30, false],
+          [300, 60],
+        ],
+        untilMs: 1000,
+      },
+    ]
+    const reveal = [
+      '第一段，**粗体** 与 `code`，还有 [链接](https://a.example/x)。\n\n## 二级标题\n\n- 一\n- 二 ~~删去~~\n\n后文。',
+      '家人 👨‍👩‍👧‍👦 与旗 🇯🇵🇨🇳，带变音的 é 和 é，表情 👍🏽。',
+      '前文\n\n```swift\nlet a = 1\nlet b = 2\n```\n\n| 列 | 值 |\n|---|---|\n| a | 1 |\n| b | 2 |\n\n---\n\n收尾 _斜体_',
+      '图：\n\n```mermaid\ngraph TD\nA-->B\n```\n\n正文',
+    ]
+    const result = await invoke({ operation: 'phoneReveal', scenarios, reveal })
+    expect(result.mismatches).toEqual([])
+    expect(result.units).toHaveLength(reveal.length)
+    const runs = (result.scenarios as Array<{ samples: Sample[] }>).map(item => item.samples)
+    const frame = 1000 / 60
+    for (const [index, samples] of runs.entries()) {
+      for (const [at, shown, target] of samples) expect(shown, `scenario ${index} at ${at}`).toBeLessThanOrEqual(target)
+      const arrivals = scenarios[index]!.arrivals
+      // Each arrival is fully shown within 250 ms, unless a later total already took it back.
+      for (const [time, total] of arrivals) {
+        if (arrivals.some(([later, value], position) => later > time && position > 0 && value < total)) continue
+        const shown = samples.find(([at, value]) => at >= time && value >= total)
+        expect(shown, `scenario ${index} arrival at ${time}`).toBeDefined()
+        expect(shown![0] - time, `scenario ${index} arrival at ${time}`).toBeLessThanOrEqual(250 + frame)
+      }
+    }
+    const [even, burst, cancelled, closing, replaced] = runs as [Sample[], Sample[], Sample[], Sample[], Sample[]]
+    // Growing text never shows less than the frame before.
+    for (const samples of [even, burst, cancelled])
+      for (let index = 1; index < samples.length; index++) expect(samples[index]![1]).toBeGreaterThanOrEqual(samples[index - 1]![1])
+    // The first arrival shows whole; later ones arrive spread over frames rather than in 24-character lumps.
+    expect(even[0]![1]).toBe(24)
+    const steps = even.slice(1, 180).map((sample, index) => sample[1] - even[index]![1])
+    const moving = steps.filter(step => step > 0)
+    expect(moving.length).toBeGreaterThan(29 * 4)
+    expect(Math.max(...moving)).toBeLessThanOrEqual(8)
+    // A burst of a thousand characters is spread too, but still shown within its lag.
+    expect(burst.filter(([at, shown]) => at > 1000 && at < 1250 && shown > 10 && shown < 1010).length).toBeGreaterThan(5)
+    // Settling shows what arrived at once.
+    expect(cancelled.find(([at]) => at >= 760)?.[1]).toBe(192)
+    // Fewer drawn characters never show more than there are, and the reveal goes on from there.
+    expect(closing.find(([at]) => at >= 200)?.[1]).toBeLessThanOrEqual(76)
+    expect(closing.at(-1)?.[1]).toBe(120)
+    // Text that does not continue the last is shown whole at once; the first total too.
+    expect(replaced[0]![1]).toBe(500)
+    expect(replaced.find(([at]) => at >= 200)?.[1]).toBe(30)
+  })
   it('keeps settled turns while a reply streams and rebuilds them when the messages change', async () => {
     const user = (id: string, text: string) => ({ id, role: 'user', text })
     const reply = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'assistant', text, ...extra })
