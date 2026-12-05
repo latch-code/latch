@@ -361,65 +361,68 @@ const SessionItem = memo(function SessionItem({
             </button>
           </Tooltip>
         )}
-        {memberCount !== undefined && onFoldMembers && (
-          <TeamFold
-            count={memberCount}
-            folded={membersFolded}
-            hidden={membersHidden}
-            onToggle={() => {
-              onFoldMembers(task.id)
-            }}
-          />
-        )}
-        <span className="session-actions">
-          {onPin && !task.archived && (
-            <IconButton
-              className="session-item-pin"
-              size="xs"
-              label={task.pinned ? COPY.unpinSession(title) : COPY.pinSession(title)}
-              tooltip={task.pinned ? COPY.unpin : COPY.pin}
-              icon={task.pinned ? UnpinGlyph : PinGlyph}
-              onClick={() => onPin(task)}
-            />
-          )}
-          {onArchive && !task.archived && (
-            <IconButton
-              className="session-item-archive"
-              size="xs"
-              label={COPY.archiveSession(title)}
-              tooltip={COPY.archive}
-              icon={ArchiveGlyph}
-              onClick={event => {
-                // From the keyboard, focus goes on to the next row before this one leaves and takes it away.
-                const next = event.detail === 0 ? neighbourRow(event.currentTarget) : null
-                onArchive(task)
-                next?.focus()
+        {/* The row's end: the members' fold in flow, and the actions laid over the title just before it. */}
+        <span className="session-tail">
+          {memberCount !== undefined && onFoldMembers && (
+            <TeamFold
+              count={memberCount}
+              folded={membersFolded}
+              hidden={membersHidden}
+              onToggle={() => {
+                onFoldMembers(task.id)
               }}
             />
           )}
-          <Menu
-            label={COPY.actionsFor(title)}
-            placement="bottom-end"
-            context={rowOf('.session-item')}
-            sections={() =>
-              onRename
-                ? renameInPlace(menu(task, clearing), () => {
-                    setEditing(true)
-                  })
-                : menu(task, clearing)
-            }
-            frosted
-            trigger={props => (
+          <span className="session-actions">
+            {onPin && !task.archived && (
               <IconButton
-                {...props}
-                className="session-item-more"
+                className="session-item-pin"
                 size="xs"
-                label={COPY.moreFor(title)}
-                tooltip={COPY.more}
-                icon={MoreGlyph}
+                label={task.pinned ? COPY.unpinSession(title) : COPY.pinSession(title)}
+                tooltip={task.pinned ? COPY.unpin : COPY.pin}
+                icon={task.pinned ? UnpinGlyph : PinGlyph}
+                onClick={() => onPin(task)}
               />
             )}
-          />
+            {onArchive && !task.archived && (
+              <IconButton
+                className="session-item-archive"
+                size="xs"
+                label={COPY.archiveSession(title)}
+                tooltip={COPY.archive}
+                icon={ArchiveGlyph}
+                onClick={event => {
+                  // From the keyboard, focus goes on to the next row before this one leaves and takes it away.
+                  const next = event.detail === 0 ? neighbourRow(event.currentTarget) : null
+                  onArchive(task)
+                  next?.focus()
+                }}
+              />
+            )}
+            <Menu
+              label={COPY.actionsFor(title)}
+              placement="bottom-end"
+              context={rowOf('.session-item')}
+              sections={() =>
+                onRename
+                  ? renameInPlace(menu(task, clearing), () => {
+                      setEditing(true)
+                    })
+                  : menu(task, clearing)
+              }
+              frosted
+              trigger={props => (
+                <IconButton
+                  {...props}
+                  className="session-item-more"
+                  size="xs"
+                  label={COPY.moreFor(title)}
+                  tooltip={COPY.more}
+                  icon={MoreGlyph}
+                />
+              )}
+            />
+          </span>
         </span>
       </div>
     </li>

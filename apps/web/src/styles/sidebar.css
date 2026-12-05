@@ -475,9 +475,9 @@
 }
 
 /*
- * A session row, always two lines (52): the title in ink-2 with the time or what the run is doing, then the Harness's
- * 12px mark and the model in mono, in muted. The selected row is the neutral selection; hover swaps the status for 置顶,
- * 归档 and ⋯ in a reserved row-end area, dropping ⋯ where the row is too narrow for all three (the context menu stays).
+ * A session row. In the sidebar it is one line, the Harness's mark and the title (workbench-v8.css); other computers'
+ * rows add a second line for where they come from. The selected row is the neutral selection; hover lays 置顶, 归档 and
+ * ⋯ over the title's end, dropping ⋯ where the row is too narrow for all three (the context menu stays).
  */
 .session-item {
   container: session-row / inline-size;
@@ -577,7 +577,7 @@
 .session-item[data-renaming] :is(.session-actions, .team-fold) {
   display: none;
 }
-.session-item:has(> .session-actions) .session-title {
+.session-item:has(.session-actions) .session-title {
   text-overflow: ellipsis;
   -webkit-mask-image: none;
   mask-image: none;
@@ -649,14 +649,46 @@
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
 }
-.session-actions {
+/* The row's end: the members' fold in flow, and the actions anchored just before it (or the row's edge). */
+.session-tail {
+  position: relative;
   display: flex;
   flex: none;
   align-self: center;
+  align-items: center;
+}
+.session-tail:has(> .team-fold) {
+  margin-inline-end: var(--sp-4);
+}
+/*
+ * 置顶, 归档 and ⋯ lie over the title's end rather than keep a place of their own, so an idle title uses the whole row
+ * and showing them moves nothing. Their ground is the row's own (the tint over the base over the sidebar, as the state
+ * disc paints it), faded in at its leading edge so the title runs out under it.
+ */
+.session-actions {
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  display: flex;
   gap: var(--sp-2);
   margin-inline-end: var(--sp-6);
+  isolation: isolate;
   opacity: 0;
+  translate: 0 -50%;
   transition: opacity var(--m-micro) var(--e-micro);
+}
+.session-actions::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 calc(-1 * var(--sp-16));
+  z-index: -1;
+  background: linear-gradient(var(--row-tint, transparent) 0 0), linear-gradient(var(--row-base, transparent) 0 0), var(--sidebar);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--sp-16));
+  mask-image: linear-gradient(to right, transparent, #000 var(--sp-16));
+}
+/* Clear of the title button's focus ring, which ends where the fold begins. */
+.session-tail:has(> .team-fold) > .session-actions {
+  margin-inline-end: var(--sp-2);
 }
 .session-actions .ui-icon-button {
   min-width: 0;
@@ -705,7 +737,7 @@
     }
   }
   @container session-row (max-width: 245.98px) {
-    .session-item:has(> .team-fold) .session-item-pin ~ .session-item-archive ~ .session-item-more:not([aria-expanded='true']) {
+    .session-item:has(.team-fold) .session-item-pin ~ .session-item-archive ~ .session-item-more:not([aria-expanded='true']) {
       display: none;
     }
   }
@@ -726,10 +758,19 @@
   .session-item-main {
     padding-right: 0;
   }
-  /* On touch screens the status stays, and ⋯ is the way to the rest. */
+  /* On touch screens the status stays, and ⋯ is the way to the rest: always shown, in its own place after the title. */
   .session-actions {
+    position: static;
     margin-inline-end: 0;
     opacity: 1;
+    translate: none;
+  }
+  .session-actions::before {
+    content: none;
+  }
+  .session-tail:has(> .team-fold),
+  .session-tail:has(> .team-fold) > .session-actions {
+    margin-inline-end: 0;
   }
   .session-item-pin,
   .session-item-archive {

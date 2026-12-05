@@ -63,6 +63,7 @@ import {
   rightPanelMax,
   DOCK_DEFAULT,
   DOCK_MIN,
+  SIDEBAR_DEFAULT,
   SIDEBAR_SNAP_MS,
   changesPanelWidth,
   clampDockHeight,
@@ -755,7 +756,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setOutputsTarget(undefined)
     setChangesTotals(undefined)
   }, [contextKey, fileAuthority])
-  const storedSidebar = preferences.sidebar.width ?? 264
+  const storedSidebar = preferences.sidebar.width ?? SIDEBAR_DEFAULT
   const sidebarWidth = clampSidebar(storedSidebar, windowWidth)
   const sidebarCollapsed = sidebarShut
   // What stands left of the conversation: the open sidebar, or a tablet's rail.

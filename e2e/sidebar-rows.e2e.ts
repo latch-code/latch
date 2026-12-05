@@ -1,4 +1,4 @@
-import { chromium, type Browser, type Page } from '@playwright/test'
+import { chromium, type Browser, type Locator, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -56,6 +56,9 @@ describe('sidebar rows', () => {
     { ...base, id: 'returning', title: '等待交回的会话', status: 'idle' },
     { ...base, id: 'unreported', title: '还没报告模型的会话', harnessId: 'qwen', status: 'idle' },
     { ...base, id: 'long', title: '模型名很长的会话，包含完整的服务与实验分支名称', status: 'idle', model: LONG_MODEL },
+    { ...base, id: 'lead', title: '带成员的会话，标题同样很长需要在行尾截断', status: 'idle' },
+    { ...base, id: 'member-a', title: '成员甲', status: 'idle', teamOf: { teamId: 'tem_rows', leadSessionId: 'lead' } },
+    { ...base, id: 'member-b', title: '成员乙', status: 'idle', teamOf: { teamId: 'tem_rows', leadSessionId: 'lead' } },
   ]
 
   beforeAll(async () => {
@@ -118,6 +121,33 @@ describe('sidebar rows', () => {
   }
 
   const row = (page: Page, id: string) => page.locator(`.session-item:has([data-task-id="${id}"])`)
+  /** Where a row, its line and its title stand, whole pixels, and whether the title is cut short. */
+  const geometry = (item: Locator) =>
+    item.evaluate(element => {
+      const box = (selector: string) => {
+        const { left, right, top, bottom } = element.querySelector(selector)!.getBoundingClientRect()
+        return { left: Math.round(left), right: Math.round(right), top: Math.round(top), bottom: Math.round(bottom) }
+      }
+      const title = element.querySelector('.session-title')!
+      const { left, right, top, bottom } = element.getBoundingClientRect()
+      return {
+        row: { left: Math.round(left), right: Math.round(right), top: Math.round(top), bottom: Math.round(bottom) },
+        line: box('.session-line'),
+        title: box('.session-title'),
+        clipped: title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === 'ellipsis',
+      }
+    })
+  /** The row's visible end buttons that the pointer reaches at their centres, by class. */
+  const reachable = (item: Locator) =>
+    item.evaluate(element =>
+      [...element.querySelectorAll<HTMLElement>('.session-actions button, .team-fold')]
+        .filter(button => button.getClientRects().length > 0)
+        .filter(button => {
+          const { left, top, width, height } = button.getBoundingClientRect()
+          return button.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+        })
+        .map(button => [...button.classList].find(name => name.startsWith('session-item-') || name === 'team-fold')!),
+    )
 
   it('keeps a slim thumb and lets a drag start in its transparent edge', async () => {
     const page = await open(1280, 420, 'dark')
@@ -274,28 +304,19 @@ describe('sidebar rows', () => {
         new RegExp(`^模型名很长的会话，包含完整的服务与实验分支名称 · [^·]+ · Latch 内置 · ${LONG_MODEL}$`, 'u'),
       )
       const actions = long.locator('.session-actions')
-      const measure = () =>
-        long.evaluate(item => {
-          const title = item.querySelector('.session-title')!
-          const titleRect = title.getBoundingClientRect()
-          const actionRect = item.querySelector('.session-actions')!.getBoundingClientRect()
-          return {
-            width: titleRect.width,
-            titleRight: titleRect.right,
-            actionLeft: actionRect.left,
-            clipped: title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === 'ellipsis',
-          }
-        })
-      const before = await measure()
+      const before = await geometry(long)
       expect(before.clipped).toBe(true)
-      expect(before.titleRight).toBeLessThanOrEqual(before.actionLeft)
+      // Idle, the title runs to the end of the row's line: the actions keep no place of their own.
+      expect(before.title.right).toBe(before.line.right)
       await long.hover()
       await expect.poll(() => actions.evaluate(item => getComputedStyle(item).opacity)).toBe('1')
       // Narrow row: only 置顶 and 归档 stay visible; ⋯ gives way while right-click still opens the same menu.
       expect(await long.locator('.session-item-pin').isVisible()).toBe(true)
       expect(await long.locator('.session-item-archive').isVisible()).toBe(true)
       expect(await long.locator('.session-item-more').isVisible()).toBe(false)
-      expect(await measure()).toEqual(before)
+      // Shown, they lie over the title's end and move nothing; each takes the pointer at its own centre.
+      expect(await geometry(long)).toEqual(before)
+      expect(await reachable(long)).toEqual(['session-item-pin', 'session-item-archive'])
       await long.click({ button: 'right' })
       const contextMenu = page.getByRole('menu', { name: /^会话操作：模型名很长的会话/u })
       await contextMenu.waitFor()
@@ -306,7 +327,7 @@ describe('sidebar rows', () => {
       await page.keyboard.press('Tab')
       expect(await actions.evaluate(item => item.contains(document.activeElement))).toBe(true)
       await expect.poll(() => actions.evaluate(item => getComputedStyle(item).opacity)).toBe('1')
-      expect(await measure()).toEqual(before)
+      expect(await geometry(long)).toEqual(before)
       const [right, list] = await Promise.all([
         row(page, 'long').evaluate(item => item.getBoundingClientRect().right),
         page.locator('nav.session-list').evaluate(item => item.getBoundingClientRect().right),
@@ -314,6 +335,30 @@ describe('sidebar rows', () => {
       expect(right).toBeLessThanOrEqual(list)
       expect(await page.locator('nav.session-list').evaluate(item => item.scrollWidth <= item.clientWidth)).toBe(true)
       await page.locator('#session-navigation').screenshot({ path: `${OUT}/narrow--1440--light.png`, animations: 'disabled' })
+    } finally {
+      await page.context().close()
+    }
+  })
+
+  it("lays the actions over the title before a lead session's fold, without moving the row", async () => {
+    const page = await open(1440, 900, 'light')
+    try {
+      const lead = row(page, 'lead')
+      const fold = lead.locator('.team-fold')
+      await fold.waitFor()
+      const before = await geometry(lead)
+      // Idle, the title runs to the fold: the actions keep no place of their own.
+      expect(before.title.right).toBe(before.line.right)
+      await lead.locator('.session-title').hover({ position: { x: 8, y: 8 } })
+      await expect.poll(() => lead.locator('.session-actions').evaluate(item => getComputedStyle(item).opacity)).toBe('1')
+      expect(await geometry(lead)).toEqual(before)
+      // The actions end where the title's button ends; the fold stays in view and in reach.
+      const [actionsRight, foldLeft] = await Promise.all([
+        lead.locator('.session-actions').evaluate(item => item.getBoundingClientRect().right),
+        fold.evaluate(item => item.getBoundingClientRect().left),
+      ])
+      expect(actionsRight).toBeLessThanOrEqual(foldLeft)
+      expect(await reachable(lead)).toEqual(['team-fold', 'session-item-pin', 'session-item-archive'])
     } finally {
       await page.context().close()
     }
