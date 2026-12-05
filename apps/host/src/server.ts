@@ -10597,6 +10597,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ...(modelUnavailable ? { modelUnavailable: true as const } : {}),
         ...gateway,
         ...(pinned ? { pinned: true as const } : {}),
+        ...(saved.pinned === true && !pinned ? { pinnedUnavailable: saved.harnessId ?? STANDARD } : {}),
       }
     }
 

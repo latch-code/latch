@@ -31,7 +31,7 @@ const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
     general:
       '布局 侧栏 顶栏 按项目 按状态 发送消息 发送键 回车 听写 麦克风 运行中 排队 立即发送 工作过程 新文档 自动打开 语言 界面语言 引导',
     providers: '服务 密钥 key 添加服务 添加模型服务 单价 预算',
-    engines: '已安装 可以安装 怎么装 自定义启动方式 启动方式 环境变量 命令 agent',
+    engines: '新会话默认 默认 上次所用 已安装 可以安装 怎么装 开源 专有 自定义启动方式 启动方式 环境变量 命令 agent',
     mcp: 'mcp 服务器 工具 连接器 npx 命令',
     extensions: '技能 命令 插件 mcp 安装 卸载 更新 harness 自带 latch 提供',
     workspaces: '文件夹 添加项目 新建项目 快照',
@@ -47,7 +47,8 @@ const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
     general:
       'layout sidebar title bar project status send enter dictation microphone queue steer work details documents auto open language guide',
     providers: 'service key add model service price spend budget',
-    engines: 'installed install how to install startup command environment variables Agent',
+    engines:
+      'default new sessions last used installed install how to install open source proprietary startup command environment variables Agent',
     mcp: 'mcp server tools connector npx command',
     extensions: 'skills commands plugins mcp install uninstall update harness built-in latch',
     workspaces: 'folder add project create snapshot',

@@ -150,6 +150,8 @@ describe('settings pages', () => {
         await openSection(settings, 'Harness')
         await settings.getByRole('heading', { name: '已安装', exact: true }).waitFor()
         await settings.getByRole('heading', { name: '可以安装', exact: true }).waitFor()
+        // The not-installed list is folded after five rows; Antigravity sits behind the fold.
+        await settings.getByRole('button', { name: '全部', exact: true }).click()
         const how = settings.getByRole('button', { name: '怎么装 Antigravity', exact: true })
         await how.click()
         const install = 'curl -fsSL https://antigravity.google/cli/install.sh | bash'

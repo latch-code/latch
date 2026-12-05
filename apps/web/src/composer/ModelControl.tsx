@@ -44,6 +44,7 @@ import {
   harnessMenuEntries,
   harnessName,
   isPinnedChoice,
+  pinDefaults,
   presetsToAdd,
   serviceModels,
   type ComposerChoice,
@@ -220,10 +221,7 @@ function PinChoiceRow({
     setBusy(true)
     setError('')
     try {
-      const defaults = pinned
-        ? { pinned: false }
-        : { harnessId: harness.id, ...(harness.capabilities.models.owner === 'latch' && model ? { model } : {}), pinned: true }
-      await api('preferences', { method: 'PUT', body: { defaults } })
+      await api('preferences', { method: 'PUT', body: { defaults: pinDefaults(pinned ? null : { harness, model }) } })
       await onChanged?.()
     } catch (cause) {
       setError(errorMessage(cause))

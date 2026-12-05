@@ -69,3 +69,14 @@ export function harnessPresetCopy(preset: AgentPreset) {
     direct: text(preset.fallback?.direct, official?.fallback?.direct, words?.direct),
   }
 }
+
+/** Open-source licences by their SPDX identifier, as a preset records the licence of its own command. */
+const OPEN_SOURCE = new Set(['MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'MPL-2.0'])
+
+/**
+ * 开源 or 专有, for the mark beside a preset: open source only when the recorded licence is exactly one such identifier.
+ * Anything else, such as release terms over open-source code, is the vendor's own terms.
+ */
+export function licenseKind(license: string): 'open' | 'proprietary' {
+  return OPEN_SOURCE.has(license.trim()) ? 'open' : 'proprietary'
+}

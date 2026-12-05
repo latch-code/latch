@@ -12,7 +12,17 @@ import {
   type HarnessInfo,
 } from '@latch-code/protocol'
 import { AboutSettings } from '../src/settings/AboutSettings.tsx'
-import { AccountGroupRow, AgentPage, AgentRow, engineGroups, missingText, settingsEngines } from '../src/settings/AgentsSettings.tsx'
+import {
+  AccountGroupRow,
+  AgentPage,
+  AgentRow,
+  INSTALLABLE_SHOWN,
+  engineGroups,
+  installableShown,
+  missingText,
+  settingsEngines,
+} from '../src/settings/AgentsSettings.tsx'
+import { licenseKind } from '../src/core/harnessPresetCopy.ts'
 import { PresetGrid, protocolChoices, ProviderAddForm } from '../src/settings/ProvidersSettings.tsx'
 import { ProviderSetupPanel } from '../src/components/SetupPanels.tsx'
 import { SERVICE_FORM } from '../src/core/providerSetup.ts'
@@ -101,6 +111,22 @@ describe('engine rows', () => {
     expect(elsewhere).not.toContain('确认新程序')
     // Any other reason it cannot start keeps its own word.
     expect(row(moved, { harness: { ...harness, statusReason: undefined }, local: true })).toContain('需要处理')
+  })
+
+  it('folds a long 可以安装 to a few rows behind 全部, and never folds away a single row', () => {
+    const list = (count: number) => Array.from({ length: count }, (_, index) => index)
+    expect(installableShown(list(INSTALLABLE_SHOWN + 1), false)).toEqual({ shown: list(INSTALLABLE_SHOWN + 1), hidden: 0 })
+    expect(installableShown(list(10), false)).toEqual({ shown: list(INSTALLABLE_SHOWN), hidden: 10 - INSTALLABLE_SHOWN })
+    expect(installableShown(list(10), true)).toEqual({ shown: list(10), hidden: 0 })
+  })
+
+  it('calls a preset open source only when its licence is exactly an open-source identifier', () => {
+    const kinds = Object.fromEntries(AGENT_PRESETS.map(preset => [preset.id, licenseKind(preset.license)]))
+    expect(kinds).toMatchObject({ codex: 'open', pi: 'open', qwen: 'open', goose: 'open', cursor: 'proprietary' })
+    expect(kinds['claude-agent']).toBe('proprietary')
+    // Release terms over open-source code are the vendor's terms, though the words name an open-source licence.
+    expect(kinds.grok).toBe('proprietary')
+    expect(licenseKind('Apache-2.0 适配器；Claude Code 专有')).toBe('proprietary')
   })
 
   it('keeps a definition whose program is missing out of 已安装', () => {

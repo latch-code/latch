@@ -33,6 +33,9 @@ import {
   isPinnedChoice,
   pickedOwnDefault,
   pinnedChoice,
+  pinDefaults,
+  defaultHarnessChoice,
+  LAST_USED,
   projectDefault,
   loginHarness,
   servicePick,
@@ -381,6 +384,52 @@ describe('composer choice', () => {
     expect(pinnedChoice(catalog(), local)).toBeUndefined()
     expect(isPinnedChoice(pinned, testHarness('codex'), undefined)).toBe(true)
     expect(isPinnedChoice(pinned, testHarness('standard', { kind: 'builtin' }), undefined)).toBe(false)
+  })
+
+  it('writes the same pin from the model menu and from 设置 › Harness, the model only on Latch 内置', () => {
+    const model = { providerId: 'deepseek', model: 'deepseek-chat' }
+    expect(pinDefaults({ harness: testHarness('codex'), model })).toEqual({ harnessId: 'codex', pinned: true })
+    expect(pinDefaults({ harness: testHarness('standard', { kind: 'builtin' }), model })).toEqual({
+      harnessId: 'standard',
+      model,
+      pinned: true,
+    })
+    // Taking the pin back leaves the Host's fallback Harness as it is.
+    expect(pinDefaults(null)).toEqual({ pinned: false })
+  })
+
+  it('reads 新会话默认 as the pin, names a pinned Harness that cannot start and what starts instead', () => {
+    const local = { legacy: false, local: true }
+    const remote = { legacy: false, local: false }
+    const offered = testHarness('qwen', { kind: 'agent', label: 'Qwen Code', presetId: 'qwen' })
+    offered.offer = { presetId: 'qwen' }
+    const harnesses = [...catalog().harnesses, offered]
+    const base = { mode: 'agent' as const, workspaceId: 'default', model: { providerId: 'deepseek', model: 'deepseek-chat' } }
+    // Nothing pinned: 上次所用, and only saved Harnesses that can start are offered.
+    const plain = defaultHarnessChoice(catalog({ harnesses }), { harnessId: 'standard' }, local)
+    expect(plain).toMatchObject({ value: LAST_USED, now: 'Latch 内置', fallback: 'Latch 内置' })
+    expect(plain.options.map(entry => entry.harness.id)).toEqual(['codex', 'standard'])
+    expect(plain).not.toHaveProperty('unavailable')
+    // Pinned and ready: what new sessions start on here, and what schedules fall back to.
+    const pinned = catalog({ harnesses, defaults: { ...base, harnessId: 'codex', pinned: true } })
+    expect(defaultHarnessChoice(pinned, { harnessId: 'standard' }, local)).toMatchObject({
+      value: 'codex',
+      now: 'Codex',
+      fallback: 'Codex',
+    })
+    // On another device the pin does not apply: its own last choice starts.
+    expect(defaultHarnessChoice(pinned, { harnessId: 'standard' }, remote)).toMatchObject({ value: 'codex', now: 'Latch 内置' })
+    // Pinned but unable to start: the Host keeps the pin, falls back to Latch 内置, and this device's memory starts.
+    const held = catalog({ harnesses, defaults: { ...base, harnessId: 'standard', pinnedUnavailable: 'pi' } })
+    expect(defaultHarnessChoice(held, { harnessId: 'codex' }, local)).toMatchObject({
+      value: 'pi',
+      unavailable: { id: 'pi', label: 'pi' },
+      now: 'Codex',
+      fallback: 'Latch 内置',
+    })
+    // A pin the catalog no longer lists is named by its ID.
+    const gone = catalog({ harnesses, defaults: { ...base, harnessId: 'standard', pinnedUnavailable: 'removed' } })
+    expect(defaultHarnessChoice(gone, null, local).unavailable).toEqual({ id: 'removed', label: 'removed' })
   })
 
   it('says a named engine is gone', () => {

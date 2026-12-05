@@ -1225,7 +1225,7 @@
   inset-inline-start: var(--account-row-indent);
 }
 .settings-card > :is(.settings-row, .agent-account-group) + .agent-account-group > .settings-row::before,
-.settings-card > .agent-account-group + .settings-row::before {
+.settings-card > :is(.agent-account-group, .agent-install) + .settings-row::before {
   content: '';
   position: absolute;
   top: 0;
@@ -1869,8 +1869,12 @@
 .service-status[data-tone='err'] {
   color: var(--red);
 }
-.service-status[data-tone='warn'] {
+.service-status[data-tone='warn'],
+.agent-default-note[data-tone='warn'] {
   color: var(--amber);
+}
+.agent-default-note[data-tone='err'] {
+  color: var(--red);
 }
 /* How the Host's real requests to a service fare: a dot with its word, the latest failure behind the tooltip. */
 .service-health {
