@@ -295,6 +295,28 @@ export const AGENT_PRESETS: AgentPreset[] = [
       source: 'https://docs.x.ai/build；本机 CLI 的读写与命令已核对，记事与定时未核对',
     },
   },
+  {
+    id: 'copilot',
+    name: 'GitHub Copilot',
+    command: 'copilot',
+    // A standalone install applies a version it downloaded in the background at its next launch; this flag keeps the
+    // version Latch read the one that runs (`copilot help config`, `autoUpdate`).
+    args: ['--no-auto-update', '--acp', '--stdio'],
+    license: '专有（GitHub Copilot CLI License）',
+    homepage: 'https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server',
+    description: '使用本机 GitHub Copilot CLI 的模型与登录。',
+    install: 'npm install -g @github/copilot',
+    installNote: '需要 Node.js 22 或更高版本；1.0.120 或更高版本',
+    login: { command: 'copilot', args: ['login'] },
+    brandMark: false,
+    helperCard: {
+      face: { bracket: 'round', eyes: 'oval' },
+      line: '读写文件，运行命令。',
+      abilities: ['files', 'commands'],
+      source:
+        'https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server；1.0.120 只核对了握手，读写与命令按官方文档，MCP、记事与定时未核对',
+    },
+  },
 ]
 
 /**
@@ -321,6 +343,8 @@ export const GLOBAL_RESERVED_ENV: readonly string[] = [
   'INITIAL_AGENT_MODE',
   'GOOSE_MODE',
   'DSH_PERMISSION_MODE',
+  // Approves every tool Copilot runs.
+  'COPILOT_ALLOW_ALL',
   'OPENCODE_CONFIG_CONTENT',
   'OPENCODE_CONFIG',
   'OPENCODE_CONFIG_DIR',

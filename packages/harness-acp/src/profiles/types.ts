@@ -620,6 +620,12 @@ export interface HarnessProfile {
   readonly reactiveSubagentWakeup?: true
   readonly extensions?: HarnessExtensions
   /**
+   * Its own session options Latch never reads, offers or sets, on every session and in every read of its lists: one that
+   * turns its approvals off outside any mode Latch can read back (Copilot's `allow_all`). Exact option IDs. A routed
+   * session's `gateway.hiddenConfig` is applied as well.
+   */
+  readonly hiddenConfig?: readonly string[]
+  /**
    * Its own commands that change its permission mode without reporting the change over ACP (Grok's
    * `/always-approve`): left out of the commands a session lists, and a prompt that starts with one is refused, so the
    * mode Latch records cannot silently stop being the one the harness runs in.

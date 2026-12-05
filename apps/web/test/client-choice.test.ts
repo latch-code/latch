@@ -547,6 +547,7 @@ describe('composer choice', () => {
       'cursor',
       'antigravity',
       'grok',
+      'copilot',
     ])
   })
 
@@ -883,6 +884,7 @@ describe('harness entries', () => {
       'cursor',
       'antigravity',
       'grok',
+      'copilot',
     ])
     expect(presetsToAdd(undefined)).toHaveLength(AGENT_PRESETS.length)
   })

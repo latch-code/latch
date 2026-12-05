@@ -50,6 +50,7 @@ Latch 不下载、不安装 Agent，也不代为登录。在运行 Host 的电�
 | [Cursor](https://cursor.com/docs/cli/acp) | 见链接 | `cursor-agent acp`；定义在这台 Mac 上带 `CURSOR_API_KEY` 时改用官方 SDK `@cursor/sdk`，不逐次询问 | 专有（Cursor 服务条款） |
 | [Antigravity](https://antigravity.google/download) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy acp …` | 专有（Google Antigravity 条款） |
 | [Grok Build](https://docs.x.ai/build) | `npm i -g @xai-official/grok` | `grok … agent stdio` | Grok Build 发布版条款；开源源码 Apache-2.0 |
+| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli) | `npm install -g @github/copilot` | `copilot … --acp --stdio`（ACP 是公开预览） | 专有（GitHub Copilot CLI License） |
 
 - 每个预设的最低版本、登录命令、权限模式与已知限制见 [HARNESSES.md](HARNESSES.md)。预设定义在 `packages/protocol/src/agent-presets.ts`。
 - 若用 pi 官方安装器安装，运行 `pi update --self` 更新这份安装，然后在「设置 › Harness › pi」按「重新检测」。[Pi 命令行文档](https://docs.pi.dev/latest/cli#update-pi-or-packages)

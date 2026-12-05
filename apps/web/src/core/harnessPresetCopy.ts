@@ -49,6 +49,11 @@ const ENGLISH: Readonly<
     license: 'Grok Build release terms. Open-source code is Apache-2.0.',
     installNote: 'Version 1.0.77 or later',
   },
+  copilot: {
+    description: 'Uses the models and login of the GitHub Copilot CLI on this computer.',
+    license: 'Proprietary (GitHub Copilot CLI License)',
+    installNote: 'Node.js 22 or later; version 1.0.120 or later',
+  },
 }
 
 /** These are Latch’s preset descriptions. A Host may return the adapter as its effective route. */

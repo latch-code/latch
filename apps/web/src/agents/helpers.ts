@@ -59,6 +59,7 @@ const ENGLISH_CARD_LINES: Readonly<Record<string, string>> = {
   cursor: 'Cursor’s official command-line Agent.',
   antigravity: 'Uses your existing Antigravity login.',
   grok: 'Reads and writes files and runs commands.',
+  copilot: 'Reads and writes files and runs commands.',
 }
 
 /** Translate the known preset card at display time, preserving the protocol card and its defaults. */

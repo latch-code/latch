@@ -11,6 +11,8 @@ import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, phoneStartScreen } from './helpers/layout.ts'
 
+const UNMARKED = new Set(AGENT_PRESETS.filter(preset => preset.brandMark === false).map(preset => preset.id))
+
 const output = 'test-results/brands'
 const cases = [320, 820, 1440].flatMap(width => (['light', 'dark'] as const).map(theme => ({ width, theme })))
 const statusFixture: HarnessPlugin = {
@@ -85,7 +87,8 @@ it.each(cases)('renders every official mark at small sizes on $width $theme', as
     for (const mark of ['latch', ...AGENT_PRESETS.map(preset => preset.id)]) {
       const row = page.locator(`[data-mark="${mark}"]`)
       expect(await row.locator('[data-mark-size]').count()).toBe(4)
-      expect(await row.locator('[data-glyph]').count()).toBe(0)
+      // A preset with no verified brand asset draws the neutral glyph at every size.
+      expect(await row.locator('[data-glyph]').count(), mark).toBe(UNMARKED.has(mark) ? 4 : 0)
       for (const image of await row.locator('img').all())
         expect(await image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
       const mask = row.locator('.ui-tile-mark').first()
@@ -167,7 +170,7 @@ it.each(cases)('keeps official marks in the normal Harness menu at $width $theme
     for (const preset of AGENT_PRESETS) {
       const choice = choices.filter({ hasText: preset.name }).first()
       expect(await choice.locator('.ui-tile').count()).toBe(1)
-      expect(await choice.locator('[data-glyph]').count()).toBe(0)
+      expect(await choice.locator('[data-glyph]').count(), preset.id).toBe(UNMARKED.has(preset.id) ? 1 : 0)
       await choice.scrollIntoViewIfNeeded()
     }
     await noHorizontalOverflow(page)

@@ -1980,6 +1980,11 @@ export class AgentRuntime implements Bridge {
     return this.selection.profile?.wire === 'codex'
   }
 
+  /** Options of the harness's own that Latch never reads, offers or sets (`HarnessProfile.hiddenConfig`). */
+  private hiddenConfig(): readonly string[] {
+    return this.selection.profile?.hiddenConfig ?? []
+  }
+
   /** Whether this harness reports its own MCP servers over its protocol or a read-only CLI list (`ownMcpCommand`). */
   private reportsOwnMcp(): boolean {
     // Codex's app-server, Claude's SDK (`mcpServerStatus`), and CLI-listed servers (`agy mcp list`).
@@ -2651,7 +2656,7 @@ export class AgentRuntime implements Bridge {
         live.capture = undefined
       }
       const state = sessionState.safeParse(result)
-      const folded = state.success ? foldConfig(state.data, this.latchMarks()) : undefined
+      const folded = state.success ? foldConfig(state.data, this.latchMarks(), this.hiddenConfig()) : undefined
       const model = modelName(folded?.options)
       const load: ExternalSessionLoad = {
         loadId,
@@ -2984,7 +2989,7 @@ export class AgentRuntime implements Bridge {
           ? { skills: openingSkills.skills, ...(openingSkills.skillsTruncated ? { skillsTruncated: true as const } : {}) }
           : {}),
       }
-      const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks()) : undefined
+      const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
       if (!folded?.options.length) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 没有报告可选的模型和设置。`)
       this.state.catalogue = this.withWirePerModel(
         startCatalogue(this.state.catalogue, {
@@ -3021,7 +3026,7 @@ export class AgentRuntime implements Bridge {
     model: string,
   ): Promise<SessionConfigOption[] | undefined> {
     const parsed = sessionState.safeParse(created)
-    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks()) : undefined
+    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
     const option = folded?.source === 'legacy' ? undefined : folded?.options.find(item => item.category === 'model')
     if (!sessionId || !option) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 不能在开始前换模型。`)
     if (option.currentValue === model) return folded!.options
@@ -3037,7 +3042,7 @@ export class AgentRuntime implements Bridge {
       this.lifetime.signal,
     )
     const options = configUpdate.safeParse(answer)
-    const now = options.success ? configFromOptions(options.data.configOptions, this.latchMarks()) : undefined
+    const now = options.success ? configFromOptions(options.data.configOptions, this.latchMarks(), this.hiddenConfig()) : undefined
     return now?.find(item => item.category === 'model')?.currentValue === model ? now : undefined
   }
 
@@ -6466,7 +6471,7 @@ export class AgentRuntime implements Bridge {
   private reportConfig(task: AcpTask, items: unknown[]): void {
     this.configReported(task.summary.id)
     const prior = this.modeOption(task)
-    task.config = this.offered(task, configFromOptions(items, this.latchMarks()))
+    task.config = this.offered(task, configFromOptions(items, this.latchMarks(), this.hiddenConfig()))
     task.acp.configSource = 'options'
     this.noteModelOptions(task, task.config)
     // An agent that opened on another model reports the route's once the start switches to it.
@@ -8621,7 +8626,7 @@ export class AgentRuntime implements Bridge {
         said.map(note => clip(this.redact(note), 600)),
       )
     else this.settingsNotes.delete(taskId)
-    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks()) : undefined
+    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
     if (folded || live.processModes?.has(acpSessionId)) {
       this.configReported(taskId)
       const earlier = current && this.selection.profile?.resumeResetsOptions ? target.config : undefined
@@ -10975,7 +10980,7 @@ export class AgentRuntime implements Bridge {
       case 'config_option_update': {
         const parsed = configUpdate.safeParse(update)
         const mode = parsed.success
-          ? configFromOptions(parsed.data.configOptions, this.latchMarks()).find(option => option.category === 'mode')
+          ? configFromOptions(parsed.data.configOptions, this.latchMarks(), this.hiddenConfig()).find(option => option.category === 'mode')
           : undefined
         if (mode) this.childMode(task, child, mode.currentValue)
         return
