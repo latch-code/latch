@@ -226,7 +226,7 @@ public enum PhoneAgents {
         if id == generalId { return snapshot["generalAgent"] }
         return snapshot["customAgents"].array.first { $0["id"].string == id } ?? .null
     }
-    /** A kept 通用 first, then the Host's order. */
+    /** The Host's order, then a kept 通用, as the web lists them. */
     public static func entries(_ snapshot: NativeJSON, windowOpen: Bool = true) -> [PhoneAgentEntry] {
         guard access(snapshot, windowOpen: windowOpen) == .ready else { return [] }
         let catalog = snapshot["catalog"]
@@ -239,7 +239,7 @@ public enum PhoneAgents {
                 face: face(snapshot, id: generalId, available: generalAvailable), duty: duty(record), runs: runsWith(catalog, agent: record),
                 harnessId: record["harnessId"].string, place: nil, available: generalAvailable,
                 unavailableReason: generalAvailable ? nil : record["unavailableReason"].string)]
-        return general + snapshot["customAgents"].array.compactMap { agent in
+        return snapshot["customAgents"].array.compactMap { agent in
             guard let id = agent["id"].string, validId(id), id != generalId else { return nil }
             let available = agent["available"].bool
             return PhoneAgentEntry(id: id, name: agent["name"].string ?? "Agent", general: false, avatar: PhoneAgentAvatar.parse(agent["avatar"]),
@@ -247,7 +247,7 @@ public enum PhoneAgents {
                 duty: duty(agent), runs: runsWith(catalog, agent: agent), harnessId: agent["harnessId"].string,
                 place: worksIn(catalog, projectId: agent["defaultProjectId"].string), available: available,
                 unavailableReason: available ? nil : agent["unavailableReason"].string, destination: PhoneAgentDestination(agent))
-        }
+        } + general
     }
     /**
      * The face's state from the Host's own data, as the web derives it: this Agent's sessions, 等你处理 before 运行中, then

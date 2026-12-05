@@ -2590,7 +2590,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         },
       }),
     ).toEqual({
-      choices: ['general', target],
+      choices: [target, 'general'],
       query: [target],
       token: '架',
       quoted: false,
@@ -9616,19 +9616,6 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
     expect(result.matchedAgents).toEqual([daily, '', ''])
     expect(result.entries).toEqual([
-      // 通用 as the Host kept it: an ordinary Agent with no description of its own, on Latch with no model chosen.
-      {
-        id: 'general',
-        name: '通用',
-        general: true,
-        duty: '',
-        runs: 'Latch · 默认模型',
-        place: null,
-        available: true,
-        reason: null,
-        avatar: ['round', 'dot', 'ink'],
-        face: 'idle',
-      },
       {
         id: review,
         name: '代码审阅',
@@ -9664,6 +9651,20 @@ S4 -->|是\n继续| End["保留\\n"]`
         reason: '没有安装。',
         avatar: ['round', 'dot', 'neutral'],
         face: 'resting',
+      },
+      // 通用 as the Host kept it, last as the web lists it: an ordinary Agent with no description of its own, on Latch with
+      // no model chosen.
+      {
+        id: 'general',
+        name: '通用',
+        general: true,
+        duty: '',
+        runs: 'Latch · 默认模型',
+        place: null,
+        available: true,
+        reason: null,
+        avatar: ['round', 'dot', 'ink'],
+        face: 'idle',
       },
     ])
     // The face from the Agent's own sessions: 等你处理, 运行中, 休息, then a failure of its latest unarchived session.

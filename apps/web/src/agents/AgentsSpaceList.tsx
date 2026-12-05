@@ -282,6 +282,8 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const writes = shell.agentRemovals
   const canDelete = canRun && shell.access.scopes.has('view')
   const removing = removal && listedAgents(snapshot)?.every(agent => agent.id !== removal.id) !== true ? removal : null
+  // The sidebar draws no heading over nothing: 新建 Agent stands right above it.
+  const empty = !page && !locked && !rows.length && snapshot.customAgents !== undefined
   const menu: AgentRowMenu = row => {
     if (row.gone || row.confirming) return null
     return (
@@ -325,25 +327,27 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   }
   return (
     <nav className="space-list" aria-label={AGENT_SPACE_COPY.myAgents} data-people="roster" data-page={page ? '' : undefined}>
-      <section className="space-group" aria-label="Agent">
-        {!page && (
-          <h2 className="space-head">
-            <span>{AGENT_SPACE_COPY.myAgents}</span>
-          </h2>
-        )}
-        {locked ? (
-          <LockedAgents />
-        ) : (
-          <>
-            <Roster shell={shell} rows={rows} frozen={frozen} menu={menu} page={page} resume={resume} />
-            {snapshot.customAgents === undefined && (
-              <p className="space-quiet" role="status">
-                {AGENT_SPACE_COPY.confirming}
-              </p>
-            )}
-          </>
-        )}
-      </section>
+      {!empty && (
+        <section className="space-group" aria-label="Agent">
+          {!page && (
+            <h2 className="space-head">
+              <span>{AGENT_SPACE_COPY.myAgents}</span>
+            </h2>
+          )}
+          {locked ? (
+            <LockedAgents />
+          ) : (
+            <>
+              <Roster shell={shell} rows={rows} frozen={frozen} menu={menu} page={page} resume={resume} />
+              {snapshot.customAgents === undefined && (
+                <p className="space-quiet" role="status">
+                  {AGENT_SPACE_COPY.confirming}
+                </p>
+              )}
+            </>
+          )}
+        </section>
+      )}
       {!locked && archived > 0 && (
         <button
           type="button"

@@ -306,7 +306,7 @@ private func deliveredCases() throws -> [Bool] {
         guard windowRequired else { throw NativeFailure.identityMismatch }
         _ = try await workspace.verify()
         let snapshot = try await workspace.snapshot(), catalog = snapshot["catalog"]
-        guard PhoneAgents.access(snapshot) == .ready, PhoneAgents.entries(snapshot).map(\.id) == [PhoneAgents.generalId, agentId] else { throw NativeFailure.invalidRecord }
+        guard PhoneAgents.access(snapshot) == .ready, PhoneAgents.entries(snapshot).map(\.id) == [agentId, PhoneAgents.generalId] else { throw NativeFailure.invalidRecord }
         guard let agent = snapshot["customAgents"].array.first(where: { $0["id"].string == agentId }) else { throw NativeFailure.invalidRecord }
         let choice = PhoneAgents.choice(catalog, agent: agent)
         guard PhoneAgents.blocker(catalog, agent: agent, choice: choice, connected: true, canRun: true) == nil else { throw NativeFailure.invalidRecord }
