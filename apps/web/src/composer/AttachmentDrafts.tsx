@@ -24,7 +24,8 @@ import { MessageAttachment } from '../components/MessageAttachments.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { PictureGroup, usePictureViewer } from '../components/PictureViewer.tsx'
 import { Menu, type MenuSection } from '../components/overlays.tsx'
-import { DocumentPreview } from '../preview/DocumentPreview.tsx'
+import type { DocumentPreview as DocumentPreviewBody } from '../preview/DocumentPreview.tsx'
+import { deferredComponent } from '../components/DeferredContent.tsx'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { FileSandbox } from '../preview/FileSandbox.tsx'
 import { HighlightedCode } from '../preview/HighlightedCode.tsx'
@@ -65,6 +66,7 @@ const COPY = defineCopy(
     readFailed: '无法读取这个附件的内容。',
     truncatedText: '文件较大，仅显示前 256 KB。',
     close: '关闭',
+    document: '文档预览',
   },
   {
     folderSettings: 'Add folders in Settings › Projects.',
@@ -97,7 +99,14 @@ const COPY = defineCopy(
     readFailed: 'Could not read this attachment.',
     truncatedText: 'Large file · Showing the first 256 KB.',
     close: 'Close',
+    document: 'document preview',
   },
+)
+
+/** Documents and sheets load on first use; the shell warms them when idle. */
+export const DocumentPreview = deferredComponent<Parameters<typeof DocumentPreviewBody>[0]>(
+  () => import('../preview/DocumentPreview.tsx').then(module => ({ default: module.DocumentPreview })),
+  () => COPY.document,
 )
 
 const uploadBytes = (value: number) =>

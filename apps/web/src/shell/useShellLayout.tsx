@@ -2832,6 +2832,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     column,
     page,
     closeInfoPage,
+    liveDetail: harness.liveDetail,
   }
 }
 

@@ -83,6 +83,7 @@ import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useLiveDetail, type LiveDetail } from '../core/liveDetail.ts'
 import {
   Button,
   Collapse,
@@ -930,6 +931,8 @@ const TurnView = memo(function TurnView({
  */
 interface TranscriptProps {
   detail: TaskDetail
+  /** The open conversation's newest text, drawn here ahead of `detail` while a reply streams (`useHarness`). */
+  live?: LiveDetail | undefined
   projection?: TranscriptProjection
   /** The known nearest scrollport for ordinary reply Markdown. */
   replyViewport?: RefObject<Element | null>
@@ -1003,7 +1006,6 @@ export function Transcript(props: TranscriptProps) {
   const locale = useLocale()
   const {
     login,
-    detail,
     replyViewport,
     approvals,
     harnessName,
@@ -1035,6 +1037,7 @@ export function Transcript(props: TranscriptProps) {
     onFailureStep,
     checkUnknown,
   } = props
+  const detail = useLiveDetail(props.detail, props.live)
   const ownProjection = useTranscriptProjection(props.projection ? null : detail)
   const projection = props.projection ?? ownProjection
   const tail = liveTurn(projection, detail)

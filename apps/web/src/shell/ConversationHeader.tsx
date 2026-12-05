@@ -1,9 +1,9 @@
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { useRef, type ReactNode, type RefObject } from 'react'
+import { useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { appRef, listedApps, originTitle } from '../plugin-pages/model.ts'
 import { FolderGit2, GitCompare, ListTodo } from 'lucide-react'
-import { escapeSecurityText, type ChangeTotals, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
+import { escapeSecurityText, type ChangeTotals, type HarnessInfo, type Message, type TaskSummary } from '@latch-code/protocol'
 import { harnessName, usesDemoModel } from '../composerChoice.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import type { SendingMessage } from '../core/sendingMessage.ts'
@@ -678,6 +678,16 @@ export function SessionHeader({
   )
 }
 
+/** The newest turn's id and whether any of its messages produced files. */
+export function newestTurnOf(messages: readonly Message[] | undefined): { turnId: string | undefined; outputs: boolean } | undefined {
+  if (!messages) return undefined
+  const start = messages.findLastIndex(message => message.role === 'user' && !message.steered)
+  if (start < 0) return undefined
+  let outputs = false
+  for (let index = start; index < messages.length && !outputs; index++) outputs = !!messages[index]!.outputs?.length
+  return { turnId: messages[start]!.turnId, outputs }
+}
+
 /** Below this the head's actions would wrap onto a third line beside an open panel. */
 const HEAD_FOLD_WIDTH = 600
 
@@ -759,16 +769,13 @@ export function ConversationHeader({
       : undefined
   // A dot while the newest turn changed files nobody has opened here yet.
   const seen = useRef<Map<string, string>>(new Map())
-  const turnStart = current?.messages.findLastIndex(message => message.role === 'user' && !message.steered) ?? -1
-  const latest = current?.messages[turnStart]?.turnId
+  // A text-only frame keeps the same message list, so the scans run once per settled change, not once per frame.
+  const messages = current?.messages
+  const newestTurn = useMemo(() => newestTurnOf(messages), [messages])
+  const latest = newestTurn?.turnId
   const showing = shell.panelVisible && shell.panelSelected === 'changes'
   if (showing && summary && latest) seen.current.set(summary.id, latest)
-  const unread =
-    !showing
-    && latest !== undefined
-    && !!summary
-    && seen.current.get(summary.id) !== latest
-    && !!current?.messages.slice(turnStart).some(message => message.outputs?.length)
+  const unread = !showing && latest !== undefined && !!summary && seen.current.get(summary.id) !== latest && newestTurn?.outputs === true
   if (starting) {
     const { harnessId, workspaceId, model } = starting.submission
     const harness = snapshot.catalog?.harnesses.find(item => item.id === harnessId)

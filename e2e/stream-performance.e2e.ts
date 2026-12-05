@@ -21,6 +21,11 @@ const output = join('test-results', 'stream-performance', /^[a-z0-9-]{1,48}$/u.t
 const uiDir = resolve(process.env.LATCH_E2E_UI_DIR ?? 'dist/web')
 // With motion the page paces the reply's newest text every animation frame; the default keeps the earlier runs comparable.
 const motion = process.env.LATCH_STREAM_MOTION === '1'
+// The phone width keeps the earlier runs comparable; desktop draws the sidebar, title row and panels beside the reply.
+const viewport = process.env.LATCH_STREAM_VIEWPORT === 'desktop' ? { width: 1440, height: 900 } : { width: 390, height: 844 }
+// Counts React commits and which components rendered in each, through the DevTools hook. It walks the committed tree, so
+// its run's script times are not comparable with a run without it.
+const countRenders = process.env.LATCH_STREAM_RENDERS === '1'
 const paragraph = '这是一段固定的中文分析，说明实现、验证和结果。内容需要完整保留，消息身份不随流式更新改变。'
 const section = `### 可重复的工作记录\n\n${paragraph.repeat(8)}\n\n- 检查输入与上下文\n- 保留原始内容\n- 验证实际结果\n\n| 项目 | 结果 |\n| --- | --- |\n| 身份 | 稳定 |\n| 状态 | 已核对 |\n\n\`\`\`ts\nconst value = 1\nconst twice = value * 2\nconsole.log(twice)\n\`\`\`\n\n${paragraph.repeat(4)}\n\n`
 const liveText = Array.from({ length: Math.ceil(20_000 / section.length) }, () => section)
@@ -37,6 +42,8 @@ interface Probe {
   frames: number[]
   parses: Array<{ at: number; ms: number; chars: number; live: number; type: 'task-state' | 'task-delta' }>
   longTasks: Array<{ at: number; ms: number }>
+  /** Commits while active, and per component (named by its first element's first class) the commits it rendered in. */
+  react?: { commits: number; fibers: number; components: Record<string, number>; withoutShell: Record<string, number> }
 }
 declare global {
   interface Window {
@@ -74,7 +81,78 @@ function distribution(values: number[]) {
   }
 }
 
+/**
+ * A minimal DevTools hook: React hands it every committed root. A component rendered in a commit when it was mounted or
+ * performed work; a subtree whose child list was reused untouched is skipped, as React itself skipped it. Production
+ * builds rename components, so each is named by the first class of the first element it draws.
+ */
+function countReactRenders() {
+  type Fiber = {
+    tag: number
+    flags: number
+    child: Fiber | null
+    sibling: Fiber | null
+    alternate: Fiber | null
+    stateNode: unknown
+  }
+  const probe = () => window.latchStreamProbe
+  const nameOf = (fiber: Fiber) => {
+    let node: Fiber | null = fiber.child
+    while (node && node.tag !== 5) node = node.child
+    const element = node?.stateNode
+    if (!(element instanceof Element)) return '(none)'
+    const className = element.getAttribute('class')?.trim().split(/\s+/u)[0]
+    return className ? `${element.localName}.${className}` : element.localName
+  }
+  const walk = (root: Fiber, seen: Set<string>, count: { fibers: number }) => {
+    const stack: Fiber[] = [root]
+    while (stack.length > 0) {
+      const fiber = stack.pop()!
+      // Function, forwardRef, memo and simple memo components.
+      if (fiber.tag === 0 || fiber.tag === 11 || fiber.tag === 14 || fiber.tag === 15) {
+        if (fiber.alternate === null || (fiber.flags & 1) === 1) {
+          count.fibers++
+          seen.add(nameOf(fiber))
+        }
+      }
+      if (fiber.sibling) stack.push(fiber.sibling)
+      if (fiber.child && (fiber.alternate === null || fiber.child !== fiber.alternate.child)) stack.push(fiber.child)
+    }
+  }
+  let next = 1
+  Object.defineProperty(window, '__REACT_DEVTOOLS_GLOBAL_HOOK__', {
+    configurable: true,
+    value: {
+      supportsFiber: true,
+      isDisabled: false,
+      renderers: new Map(),
+      inject() {
+        return next++
+      },
+      checkDCE() {},
+      onScheduleFiberRoot() {},
+      onCommitFiberUnmount() {},
+      onPostCommitFiberRoot() {},
+      onCommitFiberRoot(_id: number, root: { current: Fiber }) {
+        const current = probe()
+        if (!current?.active) return
+        current.react ??= { commits: 0, fibers: 0, components: {}, withoutShell: {} }
+        const seen = new Set<string>()
+        const count = { fibers: 0 }
+        walk(root.current, seen, count)
+        current.react.commits++
+        current.react.fibers += count.fibers
+        for (const name of seen) current.react.components[name] = (current.react.components[name] ?? 0) + 1
+        // Commits the shell took no part in: what else draws on its own while a reply streams.
+        if (!seen.has('div.app-shell'))
+          for (const name of seen) current.react.withoutShell[name] = (current.react.withoutShell[name] ?? 0) + 1
+      },
+    },
+  })
+}
+
 async function instrument(page: Page) {
+  if (countRenders) await page.addInitScript(countReactRenders)
   await page.addInitScript(transport => {
     const fetch = window.fetch.bind(window)
     window.fetch = (input, init) => {
@@ -249,7 +327,7 @@ describe.runIf(enabled)('stream performance baseline', () => {
       const host = await startTestHost({ demo: false, plugins: [plugin], hostName: '性能基线', uiDir })
       const browser = await chromium.launch(browserLaunchOptions())
       const context = await browser.newContext({
-        viewport: { width: 390, height: 844 },
+        viewport,
         locale: 'zh-CN',
         reducedMotion: motion ? 'no-preference' : 'reduce',
       })
@@ -427,7 +505,7 @@ describe.runIf(enabled)('stream performance baseline', () => {
           platform: platform(),
           arch: arch(),
           cpu: cpus()[0]?.model,
-          viewport: { width: 390, height: 844 },
+          viewport,
           cpuSlowdown: 4,
           reducedMotion: !motion,
           concurrentLoad: { coordinatedQuietWindow: process.env.LATCH_STREAM_QUIET === '1', loadBefore, loadAfter: loadavg() },
@@ -472,6 +550,26 @@ describe.runIf(enabled)('stream performance baseline', () => {
           scriptFrameSamples: scripts,
           animationFrameMs: distribution(probe.frames.slice(1).map((at, i) => at - probe.frames[i]!)),
           longTasks: probe.longTasks,
+          react: probe.react
+            ? {
+                commits: probe.react.commits,
+                commitsPerSecond: (probe.react.commits / durationMs) * 1000,
+                componentRendersPerCommit: probe.react.fibers / Math.max(1, probe.react.commits),
+                // Commits per second in which a component drawing this element rendered, busiest first.
+                perSecond: Object.fromEntries(
+                  Object.entries(probe.react.components)
+                    .sort((a, b) => b[1] - a[1])
+                    .slice(0, 60)
+                    .map(([name, count]) => [name, Math.round((count / durationMs) * 10_000) / 10]),
+                ),
+                withoutShellPerSecond: Object.fromEntries(
+                  Object.entries(probe.react.withoutShell)
+                    .sort((a, b) => b[1] - a[1])
+                    .slice(0, 30)
+                    .map(([name, count]) => [name, Math.round((count / durationMs) * 10_000) / 10]),
+                ),
+              }
+            : null,
           before,
           after,
           scroll: {

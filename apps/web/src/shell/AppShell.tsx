@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
-import { useLayoutEffect, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { dropAttachments } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
@@ -34,9 +34,9 @@ import { PhoneReview } from '../phone-review/PhoneReview.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import { RIGHT_PANEL_MIN } from './panelLayout.ts'
 import { SettingsPage } from '../settings/SettingsPage.tsx'
-import { deferredComponent } from '../components/DeferredContent.tsx'
+import { deferredComponent, preloadWhenIdle } from '../components/DeferredContent.tsx'
 import type { PluginMarketplace as MarketplaceView } from '../plugin-marketplace/PluginMarketplace.tsx'
-import { AgentsPage } from '../agents/AgentsPage.tsx'
+import type { AgentsPage as AgentsView } from '../agents/AgentsPage.tsx'
 import { ProfileLayer } from '../agents/AgentProfile.tsx'
 import { AppsPage } from '../plugin-pages/AppsPage.tsx'
 import { AgentsSpaceList } from '../agents/AgentsSpaceList.tsx'
@@ -59,7 +59,9 @@ import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import { StartCounts } from './StartCounts.tsx'
-import { BoardSurface } from '../board/BoardSurface.tsx'
+import type { BoardSurface as BoardView } from '../board/BoardSurface.tsx'
+import { FilePreview } from '../components/SessionPanels.tsx'
+import { DocumentPreview } from '../composer/AttachmentDrafts.tsx'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
 import { backdropLevel } from '../preferences.ts'
@@ -73,11 +75,27 @@ const PluginMarketplace = deferredComponent<Parameters<typeof MarketplaceView>[0
   (_props, body) => <div className="marketplace-workspace-status">{body}</div>,
 )
 
+// 看板 and 我的 Agent can be what a reload opens on, so they start loading with the page itself, beside the first read.
+const AgentsPage = deferredComponent<Parameters<typeof AgentsView>[0]>(
+  () => import('../agents/AgentsPage.tsx').then(module => ({ default: module.AgentsPage })),
+  () => SHELL_COPY.agents,
+  (_props, body) => <section className="settings-page agents-page">{body}</section>,
+)
+const BoardSurface = deferredComponent<Parameters<typeof BoardView>[0]>(
+  () => import('../board/BoardSurface.tsx').then(module => ({ default: module.BoardSurface })),
+  () => SHELL_COPY.board,
+  (_props, body) => <section className="board-surface work-board">{body}</section>,
+)
+AgentsPage.preload()
+BoardSurface.preload()
+
 type Harness = ReturnType<typeof useHarness>
 
 /** The signed-in shell. Mounted once per device identity, so per-device state starts fresh. */
 export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
   const shell = useShellLayout({ harness, snapshot })
+  // Opening a file or an attachment for the first time draws at once.
+  useEffect(() => preloadWhenIdle(FilePreview, DocumentPreview), [])
   const {
     phoneSession: selectedPhoneSession,
     phoneReview,

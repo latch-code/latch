@@ -1,0 +1,277 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
+import type { AppSnapshot, TaskDeltaEvent, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
+import { api } from '../src/core/api.ts'
+import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
+import { bodyOnlyChange, LiveDetail, useLiveDetail } from '../src/core/liveDetail.ts'
+import { TaskStreamProjection } from '../src/core/taskStream.ts'
+import { useHarness } from '../src/core/useHarness.ts'
+import { newestTurnOf } from '../src/shell/ConversationHeader.tsx'
+
+vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/eventStream.ts', async original => ({
+  ...(await original<typeof import('../src/core/eventStream.ts')>()),
+  connectEventStream: vi.fn(),
+}))
+
+const time = '2026-12-05T00:00:00.000Z'
+const summary: TaskDetail['summary'] = {
+  harnessId: 'standard',
+  id: 'session',
+  title: 'Session',
+  status: 'running',
+  runId: 'run',
+  updatedAt: time,
+  live: { runId: 'run', activity: 'model', since: time, lastEventAt: time, lastOutputAt: time },
+}
+const history: TaskDetail['messages'] = [
+  { id: 'ask', role: 'user', text: 'Question', turnId: 'run' },
+  { id: 'old', role: 'assistant', text: 'Earlier' },
+]
+function full(revision: number, stateSeq: number, liveText: string, messages = history): TaskStateEvent {
+  return {
+    type: 'task-state',
+    instanceId: 'host',
+    sessionId: 'session',
+    revision,
+    hostTime: time,
+    stream: { protocol: 'delta-v1', subscriptionId: 'subscription', stateSeq },
+    detail: {
+      summary,
+      messages,
+      approvals: [],
+      liveText,
+      liveMessageId: 'live',
+      cursor: revision,
+      lastOutputAt: time,
+      sync: { instanceId: 'host', revision },
+    },
+  }
+}
+function delta(revision: number, baseSeq: number, offset: number, append: string): TaskDeltaEvent {
+  return {
+    type: 'task-delta',
+    instanceId: 'host',
+    sessionId: 'session',
+    revision,
+    hostTime: time,
+    stream: { protocol: 'delta-v1', subscriptionId: 'subscription', stateSeq: baseSeq + 1 },
+    baseSeq,
+    runId: 'run',
+    liveMessageId: 'live',
+    text: { offset, append },
+    reasoning: null,
+    cursor: revision,
+    updatedAt: time,
+    lastOutputAt: time,
+    live: { lastEventAt: time, lastOutputAt: time },
+  }
+}
+const message = (value: TaskStateEvent | TaskDeltaEvent) => ({ event: value.type, data: JSON.stringify(value) })
+function received(stream: TaskStreamProjection, value: TaskStateEvent | TaskDeltaEvent): TaskDetail {
+  const result = stream.receive(message(value))
+  if (result.kind !== 'detail') throw new Error(`Unexpected ${result.kind}`)
+  return result.detail
+}
+
+describe('text-only frames', () => {
+  it('count as a body change only while the reply grows', () => {
+    const stream = new TaskStreamProjection('host', 'session')
+    const first = received(stream, full(1, 1, 'a'))
+    const second = received(stream, delta(2, 1, 1, 'b'))
+    const third = received(stream, delta(3, 2, 2, 'c'))
+    expect(bodyOnlyChange(first, second)).toBe(true)
+    expect(bodyOnlyChange(first, third)).toBe(true)
+    // What the header scans by identity stays the same object through every frame.
+    expect(third.messages).toBe(first.messages)
+    expect(bodyOnlyChange({ ...first, liveText: '' }, second)).toBe(false)
+    expect(bodyOnlyChange(first, { ...second, messages: [...second.messages] })).toBe(false)
+    expect(bodyOnlyChange(first, { ...second, approvals: [] })).toBe(false)
+    expect(bodyOnlyChange(first, { ...second, liveReasoning: 'thinking' })).toBe(false)
+    expect(bodyOnlyChange(first, { ...second, summary: { ...second.summary, status: 'idle' } })).toBe(false)
+    expect(bodyOnlyChange(first, { ...second, summary: { ...second.summary, id: 'other' } })).toBe(false)
+    expect(bodyOnlyChange(first, { ...second, summary: { ...second.summary, live: { ...second.summary.live!, activity: 'tool' } } })).toBe(
+      false,
+    )
+  })
+
+  it('draw only the newest text of the same conversation, and only when asked to', () => {
+    const stream = new TaskStreamProjection('host', 'session')
+    const first = received(stream, full(1, 1, 'a'))
+    const second = received(stream, delta(2, 1, 1, 'b'))
+    const live = new LiveDetail()
+    const listener = vi.fn()
+    live.subscribe(listener)
+    live.set(first, false)
+    expect(listener).not.toHaveBeenCalled()
+    live.set(second, true)
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(live.freshest(first)).toBe(second)
+    const settled = { ...second, messages: [...second.messages, { id: 'live', role: 'assistant' as const, text: 'ab' }], liveText: '' }
+    expect(live.freshest(settled)).toBe(settled)
+  })
+
+  it('finds the newest turn and whether it wrote files', () => {
+    expect(newestTurnOf(undefined)).toBeUndefined()
+    expect(newestTurnOf([{ id: 'a', role: 'assistant', text: '' }])).toBeUndefined()
+    expect(
+      newestTurnOf([
+        { id: 'u1', role: 'user', text: '', turnId: 't1' },
+        { id: 'a1', role: 'assistant', text: '', outputs: [{ path: 'x', kind: 'created' }] as never },
+        { id: 'u2', role: 'user', text: '', turnId: 't2' },
+        { id: 's', role: 'user', text: '', steered: true } as never,
+        { id: 'a2', role: 'assistant', text: '' },
+      ]),
+    ).toEqual({ turnId: 't2', outputs: false })
+  })
+})
+
+it('never draws older text than it already drew while the root is still catching up', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const stream = new TaskStreamProjection('host', 'session')
+  const first = received(stream, full(1, 1, 'a'))
+  received(stream, delta(2, 1, 1, 'b'))
+  const newest = received(stream, delta(3, 2, 2, 'c'))
+  const settled: TaskDetail = {
+    ...newest,
+    messages: [...newest.messages, { id: 'live', role: 'assistant', text: 'abc' }],
+    liveText: '',
+  }
+  const live = new LiveDetail()
+  live.set(first, false)
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  let shown = ''
+  function View({ detail }: { detail: TaskDetail }) {
+    const current = useLiveDetail(detail, live)
+    shown = current.liveText || (current.messages.at(-1)?.text ?? '')
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(View, { detail: first })))
+    expect(shown).toBe('a')
+    await act(async () => live.set(newest, true))
+    expect(shown).toBe('abc')
+    // A settled turn is set quietly; a render for another reason before the root's own still shows the newest text.
+    live.set(settled, false)
+    await act(async () => root.render(createElement(View, { detail: first })))
+    expect(shown).toBe('abc')
+    await act(async () => root.render(createElement(View, { detail: settled })))
+    expect(shown).toBe('abc')
+    // Once the root has caught up within the same reply, its copy wins over an older drawn one.
+    const caught = new LiveDetail()
+    caught.set(newest, false)
+    let text = ''
+    function Caught({ detail }: { detail: TaskDetail }) {
+      text = useLiveDetail(detail, caught).liveText
+      return null
+    }
+    await act(async () => root.render(createElement(Caught, { detail: first })))
+    expect(text).toBe('abc')
+    await act(async () => root.render(createElement(Caught, { detail: newest })))
+    expect(text).toBe('abc')
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
+it('keeps the root detail and snapshot, which the shell and sidebar read, still while only the reply grows', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const frames: Array<() => void> = []
+  vi.stubGlobal('requestAnimationFrame', (run: () => void) => frames.push(run))
+  const drawFrame = async () => {
+    await act(async () => {
+      for (const run of frames.splice(0)) run()
+    })
+  }
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const snapshot = (): AppSnapshot => ({
+    instanceId: 'host',
+    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName: 'test',
+    revision: 1,
+    tasks: [summary],
+    tasksComplete: true,
+    approvals: [],
+    device: {
+      id: 'reader',
+      name: 'Reader',
+      current: true,
+      listener: 'loopback-tcp',
+      scopes: ['view'],
+      status: 'active',
+      dataScope: 'all',
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+  })
+  vi.mocked(api).mockImplementation(async path => (path === 'snapshot' ? snapshot() : full(1, 0, '').detail))
+  let handlers!: EventStreamHandlers
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  let renders = 0
+  function App() {
+    harness = useHarness(true)
+    renders++
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => handlers.onOpen())
+    await act(async () => harness.select('session'))
+    await act(async () => handlers.onOpen())
+    expect(harness.detail?.summary.id).toBe('session')
+    await act(async () => handlers.onEvent(message(full(2, 1, 'a'))))
+    expect(harness.detail?.liveText).toBe('a')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    // The first text frame after a quiet second draws the whole page once.
+    await act(async () => handlers.onEvent(message(delta(3, 1, 1, 'b'))))
+    await drawFrame()
+    expect(harness.detail?.liveText).toBe('ab')
+    const shown = harness.detail
+    const listed = harness.snapshot
+    const before = renders
+    const drawn = vi.fn()
+    harness.liveDetail.subscribe(drawn)
+    let text = 'ab'
+    for (let seq = 2; seq < 6; seq++) {
+      const append = String.fromCharCode(97 + seq)
+      await act(async () => handlers.onEvent(message(delta(seq + 2, seq, text.length, append))))
+      text += append
+      await drawFrame()
+      expect(harness.liveDetail.get()?.liveText).toBe(text)
+    }
+    expect(drawn).toHaveBeenCalledTimes(4)
+    expect(renders).toBe(before)
+    expect(harness.detail).toBe(shown)
+    expect(harness.snapshot).toBe(listed)
+    // A second later the page takes the newest state, and never an older one.
+    await act(async () => vi.advanceTimersByTime(1000))
+    expect(harness.detail?.liveText).toBe(text)
+    expect(harness.detail).toBe(harness.liveDetail.get())
+    // A settled reply is not text-only: the root takes it at once, with the same message ID.
+    const settled = [...history, { id: 'live', role: 'assistant' as const, text }]
+    await act(async () => handlers.onEvent(message(full(9, 7, '', settled))))
+    expect(harness.detail?.messages.at(-1)).toMatchObject({ id: 'live', text })
+    expect(harness.liveDetail.get()).toBe(harness.detail)
+  } finally {
+    vi.useRealTimers()
+    act(() => root.unmount())
+    container.remove()
+    vi.resetAllMocks()
+    vi.unstubAllGlobals()
+  }
+})

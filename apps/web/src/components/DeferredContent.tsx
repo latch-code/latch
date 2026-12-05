@@ -58,6 +58,22 @@ function DeferredFailure({ label, importFailed, retry }: { label: string; import
 /** A deferred body that can be fetched before it is shown: `preload` starts the download and never throws. */
 export type DeferredComponent<P extends object> = FunctionComponent<P> & { preload: () => void }
 
+/**
+ * Fetches deferred bodies once the page is idle, so the first time one is opened it draws at once. Returns the cleanup for
+ * an effect.
+ */
+export function preloadWhenIdle(...bodies: Array<{ preload: () => void }>): () => void {
+  const warm = () => {
+    for (const body of bodies) body.preload()
+  }
+  if (typeof window.requestIdleCallback !== 'function') {
+    const timer = window.setTimeout(warm, 200)
+    return () => window.clearTimeout(timer)
+  }
+  const handle = window.requestIdleCallback(warm, { timeout: 2000 })
+  return () => window.cancelIdleCallback(handle)
+}
+
 /** Keep the already-open shell and its focus; only an optional body waits or fails. */
 export function deferredComponent<P extends object>(
   load: () => Promise<{ default: FunctionComponent<P> }>,

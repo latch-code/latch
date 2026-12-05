@@ -17,7 +17,7 @@ interface Chunk {
 }
 
 describe('production entry loading graph', () => {
-  it('keeps optional settings, QR encoders and document engines out of the initial static JavaScript graph', async () => {
+  it('keeps optional settings, QR encoders, document engines, file previews, 看板 and 我的 Agent out of the initial static JavaScript graph', async () => {
     const chunks: Chunk[] = []
     vi.stubEnv('NODE_ENV', 'production')
     await build({
@@ -93,6 +93,13 @@ describe('production entry loading graph', () => {
       '/pdfjs-dist/',
       '/katex/',
       '/mermaid/',
+      'preview/FilePreview.tsx',
+      'preview/FileEditor.tsx',
+      'preview/DocumentPreview.tsx',
+      'preview/SheetGrid.tsx',
+      '/@tanstack/react-virtual/',
+      'agents/AgentsPage.tsx',
+      'board/BoardSurface.tsx',
     ])
       expect(
         ids.filter(id => id.includes(optional)),

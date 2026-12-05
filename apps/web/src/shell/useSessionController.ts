@@ -1580,7 +1580,10 @@ export function useSessionController({
   })
   const exportTask = useStableCallback(async (task: TaskSummary) => {
     try {
-      const data = task.id === current?.summary.id ? current : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
+      const data =
+        task.id === current?.summary.id
+          ? harness.liveDetail.freshest(current)
+          : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await saveText(
         exportFileName(data.summary.title),
         transcriptMarkdown(data, { harness: runningHarness(catalog, data.summary)?.capabilities.display.label }),
@@ -1607,7 +1610,10 @@ export function useSessionController({
   )
   const copyTask = useStableCallback(async (task: TaskSummary) => {
     try {
-      const data = task.id === current?.summary.id ? current : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
+      const data =
+        task.id === current?.summary.id
+          ? harness.liveDetail.freshest(current)
+          : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await writeClipboard(transcriptMarkdown(data))
       setToast({
         get text() {

@@ -567,6 +567,7 @@ export function ConversationView({
                                 <SentCatalogue.Provider value={sentCatalogue}>
                                   <Transcript
                                     detail={current}
+                                    live={shell.liveDetail}
                                     observeStream={showTranscript && frozenAt === undefined}
                                     projection={projection}
                                     replyViewport={reading.containerRef}
