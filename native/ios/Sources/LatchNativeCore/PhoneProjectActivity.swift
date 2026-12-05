@@ -145,7 +145,8 @@ public enum PhoneProjectActivity {
         }
 
         var recipients: [QuestionRecipient] = []
-        if snapshot["generalAgent"]["available"] != .bool(false), acceptsQuestion(PhoneAgents.generalId, whenEmpty: {
+        // 通用 is offered only where this Host still has that Agent.
+        if snapshot["generalAgent"] != .null, snapshot["generalAgent"]["available"] != .bool(false), acceptsQuestion(PhoneAgents.generalId, whenEmpty: {
             PhoneAgentChat.generalBlocker(catalog, choice: PhoneAgentChat.generalChoice(catalog), connected: true, canRun: true) == nil
         }) {
             recipients.append(.init(id: PhoneAgents.generalId, name: PhoneAgents.generalName))

@@ -8,6 +8,8 @@ export interface TestHostOptions extends Omit<Partial<ServerOptions>, 'tls'> {
   presenceMode?: TestPresence['mode']
   /** `true`: a self-signed `latch-test.localhost` certificate on 127.0.0.1 with local peers allowed. */
   tls?: boolean | TlsListenerOptions
+  /** Writes into the data directory before the Host starts, as `legacyAgentsFile` does for an older `custom.json`. */
+  seed?: (setup: { dataDir: string; workspaceRoot: string }) => Promise<void>
 }
 
 export type TestHost = HostFixture<StartedHost>
@@ -18,7 +20,7 @@ export type TestHost = HostFixture<StartedHost>
  * `ServerOptions` pass through; `presence` is always the fixture's test backend.
  */
 export function startTestHost(options: TestHostOptions = {}): Promise<TestHost> {
-  const { presenceMode, tls, presence: _presence, ...rest } = options
+  const { presenceMode, tls, seed, presence: _presence, ...rest } = options
   return startHostFixture(
     setup =>
       startServer({
@@ -38,6 +40,6 @@ export function startTestHost(options: TestHostOptions = {}): Promise<TestHost> 
         presence: setup.presence,
         ...(setup.tls ? { tls: setup.tls } : {}),
       }),
-    { presenceMode, tls, dataDir: rest.dataDir, workspaceRoot: rest.workspaceRoot },
+    { presenceMode, tls, dataDir: rest.dataDir, workspaceRoot: rest.workspaceRoot, ...(seed ? { seed } : {}) },
   )
 }

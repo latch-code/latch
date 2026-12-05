@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { CustomAgents, MAX_AGENT_PENDING, MAX_PROPOSALS, looksSecret, rememberRequest, type AgentActor } from '../src/custom-agents.ts'
 import { AGENT_ACTIONS as AUDIT_ACTIONS } from '../src/audit-actions/agents.ts'
 
@@ -65,14 +64,14 @@ describe('memory proposals', () => {
   })
 
   test('opens a file written before proposals existed', async () => {
-    const { store, dataDir, open } = await fixture()
+    const { store, dataDir, open, agent } = await fixture()
     await store.close()
     const path = join(dataDir, 'agents/custom.json')
     const { proposals: _p, changes: _c, ...older } = JSON.parse(await readFile(path, 'utf8'))
     await writeFile(path, JSON.stringify(older), { mode: 0o600 })
     const again = await open()
     stores.push(again)
-    expect(again.proposals(GENERAL_AGENT_ID)).toEqual([])
+    expect(again.proposals(agent.id)).toEqual([])
   })
 
   test('refuse what looks like a secret or is too long, storing nothing', async () => {

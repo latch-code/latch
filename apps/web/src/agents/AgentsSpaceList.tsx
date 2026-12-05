@@ -29,7 +29,7 @@ import { WriteNotice } from './AgentForm.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'
 import { ownerName, topicOwner } from './chat.ts'
-import { agentDelegatedHandoffs, generalChoice, readsAgents } from './model.ts'
+import { agentDelegatedHandoffs, generalChoice, hasGeneral, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
@@ -72,7 +72,7 @@ const COPY = defineCopy(
 
 /** The roster as the shell's snapshot gives it: your Agents, 通用 where this device reads Agents, and deleted ones with topics. */
 export function shellRoster(shell: Pick<ShellState, 'snapshot' | 'catalog'>): RosterRow[] {
-  const general = readsAgents(shell.snapshot)
+  const general = hasGeneral(shell.snapshot)
   const blocked = general ? startBlock(shell.snapshot, generalChoice(shell.catalog ?? undefined, shell.snapshot.generalAgent)) : null
   return rosterRows(shell.snapshot, { general, generalBlocked: blocked?.message })
 }
@@ -162,7 +162,7 @@ export function helperLine(row: Pick<RosterRow, 'state' | 'word' | 'unavailable'
 /** The next time one of this helper's schedules that is on will run, when any will. */
 function nextRun(automations: readonly AutomationSummary[] | undefined, owner: string): string | undefined {
   return (automations ?? [])
-    .filter(item => item.enabled && item.nextRunAt && (owner === GENERAL_AGENT_ID ? !item.customAgentId : item.customAgentId === owner))
+    .filter(item => item.enabled && item.nextRunAt && item.customAgentId === owner)
     .map(item => item.nextRunAt!)
     .toSorted()[0]
 }

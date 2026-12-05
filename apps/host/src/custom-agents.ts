@@ -391,7 +391,11 @@ const recallSchema = z.strictObject({
   at: stamp,
   count: z.number().int().min(1).max(1000),
 })
-const generalSchema = z.strictObject({
+/**
+ * 通用 as `agents/custom.json` v3 kept it: frozen here for the upgrade only. A new data directory has no 通用; one that
+ * had content is kept as an ordinary Agent with this ID (`generalRecordSchema`).
+ */
+const v3GeneralSchema = z.strictObject({
   ...storedConsultationSettings,
   id: z.literal(GENERAL_AGENT_ID),
   home: z
@@ -406,6 +410,9 @@ const generalSchema = z.strictObject({
   revision,
   updatedAt: stamp.optional(),
 })
+type V3General = z.infer<typeof v3GeneralSchema>
+/** The 通用 a data directory already had, kept as an ordinary Agent under its old ID (other records and older phones name it). */
+const generalRecordSchema = agentSchema.extend({ id: z.literal(GENERAL_AGENT_ID) })
 const selection = z.strictObject({
   harnessId,
   mode: z.enum(['chat', 'agent']),
@@ -433,40 +440,62 @@ const chatSlotSchema = z.discriminatedUnion('state', [
 const legacyScheduleMode = z.enum(['ask', 'plan']).optional()
 const legacyScheduleModeSchema = z.strictObject({ [MODE_CONFIG_ID]: legacyScheduleMode, [LADDER_MODE]: legacyScheduleMode })
 
+const ownerRecords = {
+  memories: z.record(memoryOwner, z.array(memorySchema).max(MAX_MEMORIES)),
+  proposals: z.record(memoryOwner, z.array(proposalSchema).max(MAX_PROPOSALS)).default({}),
+  changes: z.record(memoryOwner, z.array(changeSchema).max(MAX_CHANGES)).default({}),
+  recalls: z.record(memoryOwner, z.array(recallSchema).max(MAX_RECALLS)).default({}),
+  starts: z.record(hash, startSchema),
+  chats: z.record(memoryOwner, chatSlotSchema).default({}),
+  legacyScheduleModes: z.record(memoryOwner, legacyScheduleModeSchema).optional(),
+  receipts: z.record(hash, z.strictObject({ hash, target: z.string().max(128), audited: z.boolean() })),
+}
+type OwnerRecords = Omit<{ [K in keyof typeof ownerRecords]: z.infer<(typeof ownerRecords)[K]> }, 'legacyScheduleModes'> & {
+  legacyScheduleModes?: Record<string, z.infer<typeof legacyScheduleModeSchema>>
+}
+type Record_ = { id: string; home?: string | undefined }
+/** 通用 kept from an earlier version counts against neither the number of Agents nor their room: a full store still opens. */
+function checkRecords(state: OwnerRecords & { agents: Record_[]; general?: Record_ }, ctx: z.RefinementCtx): void {
+  const records = state.general ? [...state.agents, state.general] : state.agents
+  if (Buffer.byteLength(JSON.stringify(state.agents)) > 2 * 1024 * 1024) ctx.addIssue({ code: 'custom', message: 'Definition capacity' })
+  if (new Set(records.map(agent => agent.id)).size !== records.length) ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
+  if (records.some(agent => agent.home !== undefined && !homeBelongsTo(agent.home, agent.id)))
+    ctx.addIssue({ code: 'custom', message: 'Home owner mismatch' })
+  for (const rows of Object.values(state.memories)) {
+    if (rows.reduce((size, row) => size + Buffer.byteLength(row.content), 0) > 256 * 1024)
+      ctx.addIssue({ code: 'custom', message: 'Memory capacity' })
+    if (new Set(rows.map(row => row.id)).size !== rows.length) ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
+  }
+  for (const rows of Object.values(state.proposals)) {
+    if (Buffer.byteLength(JSON.stringify(rows)) > OWNER_BYTES) ctx.addIssue({ code: 'custom', message: 'Proposal capacity' })
+    if (new Set(rows.map(row => row.id)).size !== rows.length || new Set(rows.map(row => row.key)).size !== rows.length)
+      ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
+  }
+  for (const rows of Object.values(state.changes)) {
+    if (Buffer.byteLength(JSON.stringify(rows)) > OWNER_BYTES) ctx.addIssue({ code: 'custom', message: 'Change capacity' })
+    if (new Set(rows.map(row => row.memoryId)).size !== rows.length) ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
+  }
+}
+/** Version 3, frozen for the upgrade: 通用 always present, in its own shape. */
+const v3StateSchema = z
+  .strictObject({ version: z.literal(3), general: v3GeneralSchema, agents: z.array(agentSchema).max(MAX_AGENTS), ...ownerRecords })
+  .superRefine(checkRecords)
+type V3State = z.infer<typeof v3StateSchema>
 const stateSchema = z
   .strictObject({
-    version: z.literal(3),
-    general: generalSchema,
+    version: z.literal(4),
+    /** 通用 kept from an earlier version: an ordinary Agent with ID `general`, outside `agents` and its cap. */
+    general: generalRecordSchema.optional(),
+    /** A version 3 通用 until `settleGeneral` keeps it as `general` or, blank in every record, drops it. */
+    pendingGeneral: v3GeneralSchema.optional(),
+    /** 通用's definition hash as version 3 had it, until its schedules name it (`finishGeneralSchedules`). */
+    pendingGeneralSchedules: z.strictObject({ definition: hash }).optional(),
     agents: z.array(agentSchema).max(MAX_AGENTS),
-    memories: z.record(memoryOwner, z.array(memorySchema).max(MAX_MEMORIES)),
-    proposals: z.record(memoryOwner, z.array(proposalSchema).max(MAX_PROPOSALS)).default({}),
-    changes: z.record(memoryOwner, z.array(changeSchema).max(MAX_CHANGES)).default({}),
-    recalls: z.record(memoryOwner, z.array(recallSchema).max(MAX_RECALLS)).default({}),
-    starts: z.record(hash, startSchema),
-    chats: z.record(memoryOwner, chatSlotSchema).default({}),
-    legacyScheduleModes: z.record(memoryOwner, legacyScheduleModeSchema).optional(),
-    receipts: z.record(hash, z.strictObject({ hash, target: z.string().max(128), audited: z.boolean() })),
+    ...ownerRecords,
   })
   .superRefine((state, ctx) => {
-    if (Buffer.byteLength(JSON.stringify(state.agents)) > 2 * 1024 * 1024) ctx.addIssue({ code: 'custom', message: 'Definition capacity' })
-    if (new Set(state.agents.map(agent => agent.id)).size !== state.agents.length)
-      ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
-    if (state.agents.some(agent => agent.home !== undefined && !homeBelongsTo(agent.home, agent.id)))
-      ctx.addIssue({ code: 'custom', message: 'Home owner mismatch' })
-    for (const rows of Object.values(state.memories)) {
-      if (rows.reduce((size, row) => size + Buffer.byteLength(row.content), 0) > 256 * 1024)
-        ctx.addIssue({ code: 'custom', message: 'Memory capacity' })
-      if (new Set(rows.map(row => row.id)).size !== rows.length) ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
-    }
-    for (const rows of Object.values(state.proposals)) {
-      if (Buffer.byteLength(JSON.stringify(rows)) > OWNER_BYTES) ctx.addIssue({ code: 'custom', message: 'Proposal capacity' })
-      if (new Set(rows.map(row => row.id)).size !== rows.length || new Set(rows.map(row => row.key)).size !== rows.length)
-        ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
-    }
-    for (const rows of Object.values(state.changes)) {
-      if (Buffer.byteLength(JSON.stringify(rows)) > OWNER_BYTES) ctx.addIssue({ code: 'custom', message: 'Change capacity' })
-      if (new Set(rows.map(row => row.memoryId)).size !== rows.length) ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
-    }
+    checkRecords(state, ctx)
+    if (state.general && state.pendingGeneral) ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
   })
 type State = z.infer<typeof stateSchema>
 
@@ -512,6 +541,69 @@ interface Options {
 }
 
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
+function memoryBasis(state: Readonly<OwnerRecords>, owner: string): unknown {
+  const held = state.memories[owner] ?? []
+  // Which of them go as material changes what a run receives; absent while none does, so older bases stay as they were.
+  const material = held.flatMap((memory, index) => (outsideMemory(memory) ? [index] : []))
+  return material.length ? { texts: held.map(memory => memory.content), material } : held.map(memory => memory.content)
+}
+/** An Agent's definition hash (`definitionHash`): 通用 kept as an ordinary Agent hashes as one. */
+function definitionHashOf(state: Readonly<OwnerRecords>, agent: State['agents'][number]): string {
+  const {
+    id,
+    instructions: text,
+    skills: chosen,
+    tools: allowed,
+    harnessId: harness,
+    mode,
+    model: selected,
+    engineOptions,
+    workComputer: destination,
+    canSearchWeb,
+  } = agent
+  const options = scheduledEngineOptions(harness, mode, engineOptions, state.legacyScheduleModes?.[id])
+  return digest({
+    id,
+    instructions: text,
+    skills: chosen,
+    tools: allowed ?? null,
+    harness,
+    mode,
+    model: selected ?? null,
+    ...(destination ? { workComputer: destination } : {}),
+    ...(options ? { engineOptions: options } : {}),
+    ...(canSearchWeb ? { canSearchWeb: true } : {}),
+    memories: memoryBasis(state, id),
+  })
+}
+/** 通用's definition hash as version 3 made it: only to recognise a schedule grant made under it (`settleGeneral`). */
+function v3GeneralHash(state: Readonly<OwnerRecords>, general: V3General): string {
+  const {
+    instructions: text,
+    skills: chosen,
+    harnessId: chosenHarness,
+    model: chosenModel,
+    engineOptions: chosenOptions,
+    canSearchWeb,
+  } = general
+  const options = scheduledEngineOptions(chosenHarness ?? 'standard', 'agent', chosenOptions, state.legacyScheduleModes?.[GENERAL_AGENT_ID])
+  return digest({
+    instructions: text,
+    skills: chosen ?? null,
+    memories: memoryBasis(state, GENERAL_AGENT_ID),
+    ...(chosenHarness && chosenHarness !== 'standard' ? { harnessId: chosenHarness } : {}),
+    ...(chosenModel ? { model: chosenModel } : {}),
+    ...(options && Object.keys(options).length ? { engineOptions: options } : {}),
+    ...(canSearchWeb ? { canSearchWeb: true } : {}),
+  })
+}
+/** The Agent with this ID: 通用 only while it exists. */
+function recordOf(state: Readonly<State>, id: string): State['agents'][number] | undefined {
+  return id === GENERAL_AGENT_ID ? state.general : state.agents.find(agent => agent.id === id)
+}
+function ownerExists(state: Readonly<State>, owner: string): boolean {
+  return recordOf(state, owner) !== undefined
+}
 function missing(): AppError {
   return new AppError(404, 'agent-not-found', '找不到这个 Agent。')
 }
@@ -543,8 +635,7 @@ export class CustomAgents {
       'custom.json',
       stateSchema,
       {
-        version: 3,
-        general: { id: GENERAL_AGENT_ID, instructions: '', revision: 1 },
+        version: 4,
         agents: [],
         memories: {},
         proposals: {},
@@ -602,8 +693,19 @@ export class CustomAgents {
     if (!found) throw missing()
     return found as CustomAgent
   }
-  general(): GeneralAgent {
-    return this.journal.read().general as GeneralAgent
+  /** 通用 kept from an earlier version as an ordinary Agent; absent in a new data directory and once deleted. */
+  general(): CustomAgent | undefined {
+    return this.journal.read().general as CustomAgent | undefined
+  }
+  /** One of 我的 Agent by ID, 通用 included while it exists. */
+  find(id: string): CustomAgent | undefined {
+    return this.journal.read(state => recordOf(state, id)) as CustomAgent | undefined
+  }
+  /** As `find`, refused with 404 `agent-not-found`. */
+  record(id: string): CustomAgent {
+    const found = this.find(id)
+    if (!found) throw missing()
+    return found
   }
   /**
    * Only the Host's allocator calls this, after verifying the directory and the caller's current authority. The home is
@@ -618,7 +720,7 @@ export class CustomAgents {
       digest(['home', owner]),
       digest(home),
       async state => {
-        const target = owner === GENERAL_AGENT_ID ? state.general : state.agents.find(agent => agent.id === owner)
+        const target = recordOf(state, owner)
         if (!target) throw missing()
         if (target.home === home) return { value: null, changed: false }
         if (!audited)
@@ -636,7 +738,7 @@ export class CustomAgents {
   }
   memories(owner: string): AgentMemory[] {
     const state = this.journal.read()
-    if (owner !== GENERAL_AGENT_ID && !state.agents.some(agent => agent.id === owner)) throw missing()
+    if (!ownerExists(state, owner)) throw missing()
     return state.memories[owner] ?? []
   }
   /**
@@ -781,7 +883,7 @@ export class CustomAgents {
   /** The turns whose agent searched this owner's memories, oldest first. */
   recalls(owner: string): Array<z.infer<typeof recallSchema>> {
     const state = this.journal.read()
-    if (owner !== GENERAL_AGENT_ID && !state.agents.some(agent => agent.id === owner)) throw missing()
+    if (!ownerExists(state, owner)) throw missing()
     return state.recalls[owner] ?? []
   }
   /** Counts one search in the owner's activity, under its turn. */
@@ -811,59 +913,9 @@ export class CustomAgents {
   /** Changes with anything a run would receive; names and timestamps stay out. */
   definitionHash(owner: string): string {
     const state = this.journal.read()
-    const held = state.memories[owner] ?? []
-    const legacy = state.legacyScheduleModes?.[owner]
-    // Which of them go as material changes what a run receives; absent while none does, so older bases stay as they were.
-    const material = held.flatMap((memory, index) => (outsideMemory(memory) ? [index] : []))
-    const memories = material.length ? { texts: held.map(memory => memory.content), material } : held.map(memory => memory.content)
-    if (owner === GENERAL_AGENT_ID) {
-      const {
-        instructions: text,
-        skills: chosen,
-        harnessId: chosenHarness,
-        model: chosenModel,
-        engineOptions: chosenOptions,
-        canSearchWeb,
-      } = state.general
-      const options = scheduledEngineOptions(chosenHarness ?? 'standard', 'agent', chosenOptions, legacy)
-      return digest({
-        instructions: text,
-        skills: chosen ?? null,
-        memories,
-        ...(chosenHarness && chosenHarness !== 'standard' ? { harnessId: chosenHarness } : {}),
-        ...(chosenModel ? { model: chosenModel } : {}),
-        ...(options && Object.keys(options).length ? { engineOptions: options } : {}),
-        ...(canSearchWeb ? { canSearchWeb: true } : {}),
-      })
-    }
-    const agent = state.agents.find(agent => agent.id === owner)
+    const agent = recordOf(state, owner)
     if (!agent) throw missing()
-    const {
-      id,
-      instructions: text,
-      skills: chosen,
-      tools: allowed,
-      harnessId: harness,
-      mode,
-      model: selected,
-      engineOptions,
-      workComputer: destination,
-      canSearchWeb,
-    } = agent
-    const options = scheduledEngineOptions(harness, mode, engineOptions, legacy)
-    return digest({
-      id,
-      instructions: text,
-      skills: chosen,
-      tools: allowed ?? null,
-      harness,
-      mode,
-      model: selected ?? null,
-      ...(destination ? { workComputer: destination } : {}),
-      ...(options ? { engineOptions: options } : {}),
-      ...(canSearchWeb ? { canSearchWeb: true } : {}),
-      memories,
-    })
+    return definitionHashOf(state, agent)
   }
   hasPending(): boolean {
     return this.journal.hasPending()
@@ -871,6 +923,112 @@ export class CustomAgents {
   /** Finishes a write whose result was left unknown, so a read does not stay refused until that request is retried. */
   recover(): Promise<void> {
     return this.journal.recover()
+  }
+
+  /** Whether the 通用 of an earlier version still waits to be kept or dropped, or its schedules to name it. */
+  needsGeneralMigration(): boolean {
+    return this.journal.read(state => state.pendingGeneral !== undefined || state.pendingGeneralSchedules !== undefined)
+  }
+
+  /**
+   * Latch does not have a built-in Agent any more. A 通用 an earlier version wrote is kept as an ordinary Agent under
+   * the same ID `general` (other records and older phones name it) once anything is in it: its instructions, memories,
+   * proposals, a chat, a home, a schedule or a plugin thread. A 通用 nothing is in leaves no record at all.
+   *
+   * `referenced`: another store names `general`, has a schedule of 通用's or holds a conversation with it, so this is
+   * not blank whatever `custom.json` holds. `skills`: the skills enabled now, which the kept record takes where 通用 chose none (version 3
+   * meant 「all of them」 by that); unknown ones are dropped, so the Agent is not left unavailable. Audited first, and
+   * safe to repeat after a failed attempt. `finishGeneralSchedules` comes next, with the hash answered here.
+   */
+  async settleGeneral(input: {
+    name: string
+    skills: readonly string[]
+    referenced: boolean
+    actor: AuditActor
+  }): Promise<{ kept: boolean } | undefined> {
+    if (!this.journal.read(state => state.pendingGeneral !== undefined)) return undefined
+    const named = name.catch('通用').parse(input.name)
+    const known = new Set(input.skills.filter(id => skillId.safeParse(id).success))
+    const enabled = [...known].slice(0, 64)
+    return this.journal.change(digest(['general-migration']), digest(['general-migration']), async state => {
+      const general = state.pendingGeneral
+      if (!general) return { value: undefined, changed: false }
+      const owned = (rows: readonly unknown[] | undefined) => (rows?.length ?? 0) > 0
+      const blank =
+        !input.referenced
+        && !general.instructions.trim()
+        && !general.home
+        && !owned(state.memories[GENERAL_AGENT_ID])
+        && !owned(state.proposals[GENERAL_AGENT_ID])
+        && !owned(state.changes[GENERAL_AGENT_ID])
+        && !owned(state.recalls[GENERAL_AGENT_ID])
+        && !state.legacyScheduleModes?.[GENERAL_AGENT_ID]
+        // A slot the Host has yet to work out counts as empty; a conversation it would find is `referenced` instead.
+        && (state.chats[GENERAL_AGENT_ID]?.state ?? 'empty') === 'empty'
+        && !Object.values(state.starts).some(start => start.customAgentId === GENERAL_AGENT_ID)
+      const before = digest([state.general ?? null, state.agents, state.memories, state.proposals])
+      const at = this.at()
+      const kept: State['general'] | undefined = blank
+        ? undefined
+        : {
+            id: GENERAL_AGENT_ID,
+            name: named,
+            description: '',
+            harnessId: general.harnessId ?? 'standard',
+            mode: 'agent',
+            ...(general.model ? { model: general.model } : {}),
+            ...(general.engineOptions ? { engineOptions: general.engineOptions } : {}),
+            instructions: general.instructions,
+            // Version 3 left this out to mean every enabled skill; an ordinary Agent names the ones it takes.
+            skills: (general.skills ?? enabled).filter(id => known.has(id)),
+            ...(general.home ? { home: general.home } : {}),
+            avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' },
+            ...(general.canConsultAgents ? { canConsultAgents: true as const } : {}),
+            ...(general.canConsultDeepSeek ? { canConsultDeepSeek: true as const } : {}),
+            ...(general.canConsultLocalAgents ? { canConsultLocalAgents: true as const } : {}),
+            ...(general.useOwnPermissionsForConsultations ? { useOwnPermissionsForConsultations: true as const } : {}),
+            ...(general.canDispatchCode ? { canDispatchCode: true as const } : {}),
+            ...(general.canSearchWeb ? { canSearchWeb: true as const } : {}),
+            revision: general.revision + 1,
+            createdAt: at,
+            updatedAt: at,
+          }
+      delete state.pendingGeneral
+      if (kept) {
+        state.general = kept
+        // Its schedules are written down as its own next, against the hash they were turned on under.
+        state.pendingGeneralSchedules = { definition: v3GeneralHash(state, general) }
+      }
+      await this.options.audit.append({
+        action: 'agent.changed',
+        actor: input.actor,
+        target: GENERAL_AGENT_ID,
+        detail: {
+          kind: 'general',
+          operation: kept ? 'update' : 'delete',
+          before,
+          after: digest([state.general ?? null, state.agents, state.memories, state.proposals]),
+          ...(kept ? { customAgentId: GENERAL_AGENT_ID } : {}),
+        },
+      })
+      return { value: { kept: kept !== undefined } }
+    })
+  }
+
+  /**
+   * The second half of that migration: every schedule 通用 owned names it now, and a grant still bound to what 通用 was
+   * turned on under moves to the same definition under its new shape (`adopt`). Run at every start until it goes
+   * through; a schedule whose plan cannot be worked out then keeps its old basis and pauses, as any changed one does.
+   */
+  async finishGeneralSchedules(adopt: (hashes: { before: string; after: string }) => Promise<void>): Promise<void> {
+    const pending = this.journal.read(state => state.pendingGeneralSchedules)
+    if (!pending) return
+    await adopt({ before: pending.definition, after: this.definitionHash(GENERAL_AGENT_ID) })
+    await this.journal.change(digest(['general-schedules-done']), digest([pending.definition]), state => {
+      if (!state.pendingGeneralSchedules) return { value: undefined, changed: false }
+      delete state.pendingGeneralSchedules
+      return { value: undefined }
+    })
   }
 
   create(input: CustomAgentCreate, actor: AgentActor): Promise<AgentMutation<CustomAgent>> {
@@ -887,8 +1045,14 @@ export class CustomAgents {
   }
 
   patch(id: string, input: CustomAgentPatch, actor: AgentActor, pauseSchedules?: () => Promise<void>): Promise<AgentMutation<CustomAgent>> {
-    agentId.parse(id)
+    memoryOwner.parse(id)
     const parsed = patchSchema.parse(input)
+    // 通用's chat stays in its own home on this Mac, in no project.
+    if (
+      id === GENERAL_AGENT_ID
+      && ((parsed.workComputer ?? null) !== null || (parsed.defaultProjectId ?? null) !== null || parsed.mode === 'chat')
+    )
+      throw new AppError(400, 'general-chat-project', '通用的聊天不带项目，也不换到别的电脑。')
     return this.mutate(
       'update',
       'agent',
@@ -896,7 +1060,7 @@ export class CustomAgents {
       parsed,
       actor,
       state => {
-        const found = state.agents.find(agent => agent.id === id)
+        const found = recordOf(state, id)
         if (!found) throw missing()
         if (found.revision !== parsed.baseRevision) throw changed()
         // A helper is who it is: another Harness is another helper, so the Agent's own is the only one it takes.
@@ -952,7 +1116,7 @@ export class CustomAgents {
         }
       },
       removesConsultationOnly(parsed),
-    ).then(result => ({ ...result, value: this.get(id) }))
+    ).then(result => ({ ...result, value: this.record(id) }))
   }
 
   /**
@@ -994,11 +1158,16 @@ export class CustomAgents {
   }
   /** The pictures Agents show now: the only ones the Host keeps and serves. */
   avatarImages(): Set<string> {
-    return new Set(this.journal.read().agents.flatMap(agent => (agent.avatar.kind === 'image' ? [agent.avatar.image] : [])))
+    const state = this.journal.read()
+    return new Set(
+      [...state.agents, ...(state.general ? [state.general] : [])].flatMap(agent =>
+        agent.avatar.kind === 'image' ? [agent.avatar.image] : [],
+      ),
+    )
   }
 
   remove(id: string, rid: string, actor: AgentActor): Promise<AgentMutation<{ id: string }>> {
-    agentId.parse(id)
+    memoryOwner.parse(id)
     return this.mutate(
       'delete',
       'agent',
@@ -1008,6 +1177,7 @@ export class CustomAgents {
       state => {
         if (state.chats[id]?.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这个 Agent 的聊天还在确认是否开始。')
         state.agents = state.agents.filter(agent => agent.id !== id)
+        if (id === GENERAL_AGENT_ID) delete state.general
         delete state.chats[id]
         delete state.memories[id]
         delete state.proposals[id]
@@ -1018,43 +1188,6 @@ export class CustomAgents {
       },
       true,
     ).then(result => ({ ...result, value: { id } }))
-  }
-
-  patchGeneral(input: GeneralAgentPatch, actor: AgentActor): Promise<AgentMutation<GeneralAgent>> {
-    const parsed = generalPatchSchema.parse(input)
-    if (parsed.harnessId && looksSecret(parsed.harnessId))
-      throw new AppError(422, 'agent-memory-secret', '内容里有像密钥或凭据的文字，没有保存。')
-    return this.mutate(
-      'update',
-      'general',
-      GENERAL_AGENT_ID,
-      parsed,
-      actor,
-      state => {
-        if (state.general.revision !== parsed.baseRevision) throw changed()
-        if (parsed.instructions !== undefined) state.general.instructions = parsed.instructions
-        if (parsed.harnessId !== undefined) {
-          const normalized = !parsed.harnessId || parsed.harnessId === 'standard' ? null : parsed.harnessId
-          if ((state.general.harnessId ?? 'standard') !== (normalized ?? 'standard')) delete state.general.engineOptions
-          assign(state.general, 'harnessId', normalized)
-        }
-        if (parsed.model !== undefined) assign(state.general, 'model', parsed.model)
-        if (parsed.engineOptions !== undefined) {
-          const normalized = parsed.engineOptions && Object.keys(parsed.engineOptions).length ? parsed.engineOptions : null
-          assign(state.general, 'engineOptions', normalized)
-        }
-        const consultation = applyConsultationPatch(state.general, parsed)
-        assign(state.general, 'skills', parsed.skills)
-        state.general.revision++
-        state.general.updatedAt = this.at()
-        return {
-          target: GENERAL_AGENT_ID,
-          permission: standardAgentMode(state.general.harnessId ?? 'standard', parsed.engineOptions),
-          consultationChange: consultation,
-        }
-      },
-      removesConsultationOnly(parsed),
-    ).then(result => ({ ...result, value: this.general() }))
   }
 
   createMemory(owner: string, input: AgentMemoryCreate, actor: AgentActor): Promise<AgentMutation<AgentMemory>> {
@@ -1138,7 +1271,7 @@ export class CustomAgents {
   /** Each memory's last edit or delete that can still be undone, newest first. */
   memoryChanges(owner: string): AgentMemoryChange[] {
     const state = this.journal.read()
-    if (owner !== GENERAL_AGENT_ID && !state.agents.some(agent => agent.id === owner)) throw missing()
+    if (!ownerExists(state, owner)) throw missing()
     // A delete past the undo window is not shown, even before the next write purges it.
     const cutoff = (this.options.now ?? Date.now)() - UNDO_MS
     return (state.changes[owner] ?? []).filter(row => row.operation !== 'delete' || Date.parse(row.at) > cutoff).toReversed()
@@ -1147,7 +1280,7 @@ export class CustomAgents {
   /** An owner's proposals, oldest first. */
   proposals(owner: string): MemoryProposal[] {
     const state = this.journal.read()
-    if (owner !== GENERAL_AGENT_ID && !state.agents.some(agent => agent.id === owner)) throw missing()
+    if (!ownerExists(state, owner)) throw missing()
     // A purged row is kept for its ids only; its text is gone and it is not shown.
     return (state.proposals[owner] ?? []).filter(row => !row.purged).map(({ key: _, purged: __, ...proposal }) => proposal)
   }
@@ -1467,8 +1600,8 @@ export class CustomAgents {
   }
 
   needsChatMigration(): boolean {
-    const { agents, chats } = this.journal.read()
-    return !chats[GENERAL_AGENT_ID] || agents.some(agent => !chats[agent.id])
+    const { agents, general, chats } = this.journal.read()
+    return [...agents, ...(general ? [general] : [])].some(agent => !chats[agent.id])
   }
 
   knowsChatStart(owner: string, deviceId: string, id: string): boolean {
@@ -1492,7 +1625,7 @@ export class CustomAgents {
       digest([...latest.entries()].map(([owner, task]) => [owner, task.id]).sort()),
       state => {
         let changed = false
-        for (const owner of [GENERAL_AGENT_ID, ...state.agents.map(agent => agent.id)]) {
+        for (const owner of [...(state.general ? [GENERAL_AGENT_ID] : []), ...state.agents.map(agent => agent.id)]) {
           if (state.chats[owner]) continue
           const task = latest.get(owner)
           state.chats[owner] = task ? { state: 'ready', sessionId: task.id } : { state: 'empty' }
@@ -1706,7 +1839,7 @@ export class CustomAgents {
     return found
   }
   private assertOwner(state: State, owner: string): void {
-    if (owner !== GENERAL_AGENT_ID && !state.agents.some(agent => agent.id === owner)) throw missing()
+    if (!ownerExists(state, owner)) throw missing()
   }
   private at(): string {
     return new Date((this.options.now ?? Date.now)()).toISOString()
@@ -1746,9 +1879,9 @@ export class CustomAgents {
           return { value: prior, changed: false }
         }
         this.prune(state)
-        const before = digest([state.general, state.agents, state.memories, state.proposals]),
+        const before = digest([state.general ?? null, state.agents, state.memories, state.proposals]),
           result = apply(state),
-          after = digest([state.general, state.agents, state.memories, state.proposals])
+          after = digest([state.general ?? null, state.agents, state.memories, state.proposals])
         permission = result.permission
         authorize()
         let audited = true
@@ -1872,8 +2005,18 @@ export function avatarOfGlyph(glyph: string): AgentAvatar | undefined {
 /** Previously Standard ignored its saved engine mode. A dormant value must not start answering approvals after an upgrade. */
 function upgradeState(raw: unknown): unknown {
   if (typeof raw !== 'object' || raw === null || !('version' in raw)) return raw
+  // Version 3 kept 通用 as a record of its own. Nothing creates one any more: the one a data directory has waits here
+  // until `settleGeneral` keeps it as an ordinary Agent or, blank everywhere, drops it.
+  if (raw.version === 3) {
+    const parsed = v3StateSchema.safeParse(raw)
+    if (!parsed.success) return raw
+    const { general, ...rest } = parsed.data
+    return { ...rest, version: 4, pendingGeneral: general }
+  }
   if (raw.version === 2) {
-    const next = stateSchema.parse({ ...raw, version: 3 })
+    const parsed = v3StateSchema.safeParse({ ...raw, version: 3 })
+    if (!parsed.success) return raw
+    const next = parsed.data
     for (const agent of [next.general, ...next.agents]) {
       if ((agent.harnessId ?? 'standard') !== 'standard' || !agent.engineOptions) continue
       const mode = standardAgentMode('standard', agent.engineOptions)
@@ -1895,7 +2038,7 @@ function upgradeState(raw: unknown): unknown {
       if (mode === 'ask' || mode === 'plan') agent.engineOptions[MODE_CONFIG_ID] = mode
       if (!Object.keys(agent.engineOptions).length) delete agent.engineOptions
     }
-    return next
+    return upgradeState(next)
   }
   if (raw.version !== 1) return raw
   const state = raw as { version: number; agents?: unknown }

@@ -8,6 +8,7 @@ import type {
   AgentImportResult,
   AgentMention,
   ChangedFile,
+  CustomAgent,
   CustomAgentDetail,
   CustomAgentList,
   GeneralAgentDetail,
@@ -134,6 +135,23 @@ const previewSchema = z.strictObject({ file: z.unknown() })
 /** The file, and room for the request around it. */
 const IMPORT_BODY_LIMIT = AGENT_FILE_BYTES + 64 * 1024
 
+/**
+ * The 通用 patch body of a page written before 通用 became an ordinary Agent: its Harness is dropped where it only
+ * repeats the Agent's own (and refused by `patch` where it differs), and `skills: null`, which meant 「every enabled
+ * skill」, is refused: an Agent names the skills it takes.
+ */
+function generalPatch(body: unknown, agent: CustomAgent): unknown {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return body
+  const { harnessId, skills, ...rest } = body as { harnessId?: unknown; skills?: unknown }
+  if (skills === null) throw new AppError(400, 'agent-skills-required', '请选择这个 Agent 可以使用的技能。')
+  const named = typeof harnessId === 'string' && harnessId ? harnessId : harnessId === null ? 'standard' : undefined
+  return {
+    ...rest,
+    ...(skills !== undefined ? { skills } : {}),
+    ...(named !== undefined && named !== agent.harnessId ? { harnessId: named } : {}),
+  }
+}
+
 /** 我的 Agent and 通用. `/link/api/agents` keeps meaning engine definitions. */
 export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): RouteModule {
   const { agents } = deps
@@ -208,10 +226,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
       }
       /** A change to what an agent's sessions and automations receive. */
       const edit = async <T>(owner: string, save: (pauseForMove: () => Promise<void>) => Promise<AgentMutation<T>>, code = 200) =>
-        reply(
-          await deps.automations().edit(owner === GENERAL_AGENT_ID ? undefined : owner, actor, save, () => agents.definitionHash(owner)),
-          code,
-        )
+        reply(await deps.automations().edit(owner, actor, save, () => agents.definitionHash(owner)), code)
       /** As `edit`, without the answer: the caller answers once the pictures on disk match. */
       const saveAvatar = <T>(owner: string, save: () => Promise<AgentMutation<T>>) =>
         deps.automations().edit(owner, actor, save, () => agents.definitionHash(owner))
@@ -220,8 +235,10 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         if (method === 'GET') {
           const tasks = await deps.sessions()
           actor.authorize()
+          const general = agents.general()
           const list: CustomAgentList = {
-            general: { ...agents.general(), memoryCount: agents.memories(GENERAL_AGENT_ID).length },
+            // Apart from the list and from its cap, so older pages keep reading it where it exists.
+            ...(general ? { general: { ...general, id: GENERAL_AGENT_ID, memoryCount: agents.memories(GENERAL_AGENT_ID).length } } : {}),
             agents: agents.list().map(agent => plans.summary(agent, tasks)),
             plugins: deps.plugins(),
           }
@@ -575,21 +592,14 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         return true
       }
       if (method === 'GET') {
-        if (general) {
-          const detail: GeneralAgentDetail = {
-            general: agents.general(),
-            memories: agents.memories(GENERAL_AGENT_ID),
-            memoryChanges: agents.memoryChanges(GENERAL_AGENT_ID),
-          }
-          json(res, detail)
-          return true
-        }
         const tasks = await deps.sessions()
         actor.authorize()
-        const agent = agents.get(id),
+        const agent = agents.record(id),
           { instructions, skills, tools, createdAt, updatedAt } = agent
-        const detail: CustomAgentDetail = {
+        const detail: CustomAgentDetail & Partial<GeneralAgentDetail> = {
           agent: { ...plans.summary(agent, tasks), instructions, skills, ...(tools ? { tools } : {}), createdAt, updatedAt },
+          // The same record where an older page reads it; its chat records no `agent`, so it has no sessions of its own there.
+          ...(general ? { general: { ...agent, id: GENERAL_AGENT_ID } } : {}),
           memories: agents.memories(id),
           memoryChanges: agents.memoryChanges(id),
           sessions: tasks.filter(task => task.agent?.customAgentId === id),
@@ -597,47 +607,14 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         json(res, detail)
       } else if (method === 'PATCH') {
         const body = await jsonBody(req, CONFIG_BODY_LIMIT)
-        if (general) {
-          const patch = body as Parameters<CustomAgents['patchGeneral']>[0]
-          const nextHarness =
-            patch && typeof patch === 'object' && 'harnessId' in patch
-              ? typeof patch.harnessId === 'string' && patch.harnessId
-                ? patch.harnessId
-                : 'standard'
-              : undefined
-          if (nextHarness && nextHarness !== 'standard' && !deps.plans().harnessFor(nextHarness).ready)
-            throw new AppError(400, 'agent-harness-unavailable', '这个 Harness 现在不能运行通用聊天。')
-          const currentSlot = nextHarness !== undefined ? agents.chats()[GENERAL_AGENT_ID] : undefined
-          let retireSessionId: string | undefined
-          if (currentSlot?.state === 'ready' && nextHarness !== undefined) {
-            const currentDetail = await deps.detail(currentSlot.sessionId).catch(() => undefined)
-            if (currentDetail && currentDetail.summary.harnessId !== nextHarness) {
-              if (
-                currentDetail.summary.status === 'running'
-                || currentDetail.summary.status === 'waiting-approval'
-                || (currentDetail.questions?.length ?? 0) > 0
-              )
-                throw new AppError(409, 'general-chat-busy', '通用当前有对话正在运行或等你处理，请等结束后再更换 Harness。')
-              retireSessionId = currentSlot.sessionId
-            }
-          }
-          const saved = await deps.automations().edit(
-            undefined,
-            actor,
-            () => agents.patchGeneral(patch, actor),
-            () => agents.definitionHash(GENERAL_AGENT_ID),
-          )
-          if (retireSessionId && typeof patch?.requestId === 'string') {
-            await agents.retireChat(GENERAL_AGENT_ID, retireSessionId, patch.requestId, 'harness-changed', actor)
-          }
-          reply(saved)
-        } else {
-          checkWorkComputer(body)
-          await edit(id, pauseForMove => agents.patch(id, body as Parameters<CustomAgents['patch']>[1], actor, pauseForMove))
-          // A face chosen in a picture's place leaves that picture unused.
-          sweepAvatars()
-        }
-      } else if (method === 'DELETE' && !general) {
+        checkWorkComputer(body)
+        // The 通用 patch an older page sends: its Harness may only repeat the Agent's own, and it no longer takes
+        // 「every enabled skill」 by leaving the skills out.
+        const patch = general ? generalPatch(body, agents.record(GENERAL_AGENT_ID)) : body
+        await edit(id, pauseForMove => agents.patch(id, patch as Parameters<CustomAgents['patch']>[1], actor, pauseForMove))
+        // A face chosen in a picture's place leaves that picture unused.
+        sweepAvatars()
+      } else if (method === 'DELETE') {
         const { requestId, folder, seen } = agentDeletion.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
         // A home being exported is not removed under that export: nothing happens, the Agent included.
         if (folder === 'delete') deps.folders.assertIdle(id)

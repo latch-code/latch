@@ -60,10 +60,14 @@ const COPY = defineCopy(
   },
 )
 
-export function agentEntries(list: { general: { memoryCount: number }; agents: readonly CustomAgentSummary[] } | undefined): AgentEntry[] {
+export function agentEntries(list: { general?: { memoryCount: number }; agents: readonly CustomAgentSummary[] } | undefined): AgentEntry[] {
   if (!list) return []
+  const general = list.general
   return [
-    { kind: 'general', id: GENERAL_AGENT_ID, name: AGENT_SPACE_COPY.general, memoryCount: list.general.memoryCount },
+    // 通用 is not built in: it is listed only where this Host still has that Agent.
+    ...(general
+      ? [{ kind: 'general', id: GENERAL_AGENT_ID, name: AGENT_SPACE_COPY.general, memoryCount: general.memoryCount } satisfies AgentEntry]
+      : []),
     ...list.agents.map(summary => ({ kind: 'custom' as const, id: summary.id, name: summary.name, summary })),
   ]
 }
@@ -160,6 +164,10 @@ export function speakerOf(
 
 /** Whether this device may read Agents at all: their contents are private to a device with the full data scope. */
 export const readsAgents = (snapshot: Pick<AppSnapshot, 'device'>) => snapshot.device.dataScope === 'all'
+
+/** Whether 通用 is one of this Host's Agents: nothing creates one, and it is gone once deleted. */
+export const hasGeneral = (snapshot: Pick<AppSnapshot, 'device' | 'generalAgent'>) =>
+  readsAgents(snapshot) && snapshot.generalAgent !== undefined
 
 /** Whether this device can delegate: the Host has 我的 Agent, and the device runs sessions and reads Agents. */
 export const canDelegate = (snapshot: Pick<AppSnapshot, 'device' | 'catalog'>, access: { scopes: ReadonlySet<string> }) =>

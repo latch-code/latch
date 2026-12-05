@@ -42,7 +42,7 @@ import {
   paddingBucket,
 } from '@latch-code/link-wire'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
-import { FAKE_ACP_AGENT, fakeConversation, swiftFixturePath, testHarness, writeFakeHistory } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, fakeConversation, seedLegacyAgents, swiftFixturePath, testHarness, writeFakeHistory } from '@latch-code/testkit'
 import {
   AGENT_PRESETS,
   BUILTIN_HELPER_CARD,
@@ -66,6 +66,10 @@ import { base32 } from '../src/crypto.ts'
 import { shapeContent, textShape } from '../src/files/edit.ts'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
+/** A data directory an earlier version left with a 通用 in it, which the Host keeps as an Agent: there is no built-in one. */
+const withGeneral = () => seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } })
+/** 通用 as a Host that kept one describes it in the snapshot; a Host without one sends nothing. */
+const generalSummary = { id: 'general', name: '通用', harnessId: 'standard', mode: 'agent', available: true }
 /** Every request the Hosts' native listeners received, by the device that sent it, as the Host saw it. */
 const nativeSeen = vi.hoisted(() => [] as Array<{ deviceId: string; method: string; path: string }>)
 /** `METHOD path` of requests the native listener answers 503 once without passing on: a write the Host never saw. */
@@ -799,6 +803,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         { ...assistant, id: other, name: '只聊天', mode: 'chat' },
         { ...assistant, id: remote, name: '另一台电脑', workComputer: { hostId: 'a'.repeat(52), agentId: ready } },
       ],
+      generalAgent: generalSummary,
     }
     const summaries = Array.from({ length: 1_000 }, (_, index) => ({ ...task, id: 'history-' + index }))
     const available = [
@@ -821,6 +826,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           },
           { ...snapshot, device: { ...snapshot.device, scopes: ['view'] } },
           { ...snapshot, device: { ...snapshot.device, dataScope: 'work' } },
+          // A Host that has no 通用 offers none.
+          { ...snapshot, generalAgent: undefined },
         ],
       }),
     ).toEqual({
@@ -832,6 +839,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         [[ready, '发布协调'], available[2]],
         [],
         [],
+        available.slice(1),
       ],
     })
   })
@@ -1094,6 +1102,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
       customAgents: [{ id: agentId, name: 'API 助手' }],
       agentChats: { general: { state: 'ready', sessionId: 'existing' } },
+      generalAgent: generalSummary,
     }
     const run = (scope: string) =>
       invoke({
@@ -1505,7 +1514,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
   })
 
   it('keeps native Standard defaults and the current personal chat permission separate', async () => {
-    const host = await startTestHost()
+    const host = await startTestHost({ seed: withGeneral() })
     try {
       const owner = await host.enroll({ listener: 'unix' })
       const limited = await host.enroll({ listener: 'unix', scopes: ['view', 'run', 'approve:standard'], dataScope: 'all' })
@@ -2577,6 +2586,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
             { id: target, name: '架构师' },
             { id: remote, name: '架构师', workComputer: { hostId: 'b'.repeat(52), agentId: target } },
           ],
+          generalAgent: generalSummary,
         },
       }),
     ).toEqual({
@@ -4071,7 +4081,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   })
   it('distinguishes a Host Agent write awaiting confirmation from failed native reads without dropping the transport', async () => {
-    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    // The fixture reads 通用's detail, which only a Host that kept one answers.
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, seed: withGeneral() })
     const path = 'GET /link/api/custom-agents/general'
     try {
       const owner = await host.enroll({ listener: 'unix' })
@@ -4128,7 +4139,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     })
   })
   it('reconnects the phone: late direct wins, relay upgrades to direct, the window is rechecked and nothing is resent', async () => {
-    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    // The held read is of 通用's detail, which only a Host that kept one answers.
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, seed: withGeneral() })
     // Refuses every dial at once, as a vanished LAN address does.
     const refused = createServer(socket => socket.destroy())
     // Forwards to the Host until the fixture writes the marker, then goes quiet without closing: a peer that stopped answering.
@@ -4242,6 +4254,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     const providerId = 'swift-side-question-model'
     const host = await startTestHost({
       native: { host: '127.0.0.1', port: 0 },
+      // The fixture asks 通用, which only a Host that kept one has.
+      seed: withGeneral(),
       demo: false,
       providerId,
       plugins: [
@@ -5292,7 +5306,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   }, 60_000)
   it('delegates to an Agent and writes its memories from the actual Swift workspace against a real Host', async () => {
-    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    // The fixture also talks to 通用, which only a Host that kept one has.
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, seed: withGeneral() })
     try {
       const owner = await host.enroll({ listener: 'unix' })
       const agent = await owner.json<{ id: string }>('custom-agents', {
@@ -9456,6 +9471,7 @@ S4 -->|是\n继续| End["保留\\n"]`
         { id: 'r', title: '定时的运行', status: 'idle', updatedAt: at(10), agent: { customAgentId: review }, automationId: schedule },
       ],
       agentProposals: { general: { pending: 2, at: at(3) } },
+      generalAgent: { ...generalSummary, description: '', avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' } },
     }
     const waiting = { ...snapshot, tasks: [{ id: 'w', status: 'waiting-approval', updatedAt: at(2) }] }
     const mine = (id: string, extra: Record<string, unknown>) => ({ id, updatedAt: at(5), agent: { customAgentId: review }, ...extra })
@@ -9604,16 +9620,17 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
     expect(result.matchedAgents).toEqual([daily, '', ''])
     expect(result.entries).toEqual([
+      // 通用 as the Host kept it: an ordinary Agent with no description of its own, on Latch with no model chosen.
       {
         id: 'general',
         name: '通用',
         general: true,
-        duty: '未指定 Agent 时使用',
-        runs: '内置 · 每个会话自己选 Harness',
+        duty: '',
+        runs: 'Latch · 默认模型',
         place: null,
         available: true,
         reason: null,
-        avatar: ['round', 'dot', 'neutral'],
+        avatar: ['round', 'dot', 'ink'],
         face: 'idle',
       },
       {
@@ -10109,7 +10126,8 @@ S4 -->|是\n继续| End["保留\\n"]`
         projectId: 'app',
       },
     })
-    expect((creates[1] as { body: Record<string, unknown> }).body).not.toHaveProperty('customAgentId')
+    // Every schedule names its Agent, 通用 included.
+    expect((creates[1] as { body: Record<string, unknown> }).body).toMatchObject({ customAgentId: 'general' })
     expect((creates[1] as { body: Record<string, unknown> }).body).not.toHaveProperty('projectId')
     expect(creates[2]).toBe('refused')
     expect(creates[3]).toMatchObject({ body: { enabled: false, customAgentId: owner } })

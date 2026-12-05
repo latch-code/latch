@@ -6,7 +6,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { AgentSettings, DeviceScope, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { homeInput, switchView } from './helpers/workbench.ts'
@@ -31,7 +31,8 @@ describe('the shell', () => {
   let browser: Browser
 
   beforeAll(async () => {
-    host = await startTestHost({ hostName: '验收电脑' })
+    // 通用 is not built in: this data directory is one an earlier version left it in, so the schedule page has its row.
+    host = await startTestHost({ hostName: '验收电脑', seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
     browser = await chromium.launch(browserLaunchOptions())
   })
   afterAll(async () => {

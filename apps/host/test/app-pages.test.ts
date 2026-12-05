@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AppCapabilities,
   AppDataDocument,
@@ -12,7 +12,6 @@ import type {
   AppLookup,
   AppMigrationLease,
   AppSnapshot,
-  CustomAgentList,
   PluginPackageBundle,
   PluginPackageDetail,
   TaskDetail,
@@ -25,6 +24,7 @@ import { startTestHost, type TestHost, type TestHostOptions } from './helpers/ho
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
@@ -111,12 +111,14 @@ async function settled(host: TestHost, sessionId: string) {
   await expect.poll(async () => (await host.host.bridge.detail(sessionId)).summary.status, { timeout: 10_000 }).toBe('idle')
 }
 
-async function generalRules(owner: TestDevice): Promise<void> {
-  const list = await owner.json<CustomAgentList>('custom-agents')
-  await owner.json('custom-agents/general', {
-    method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'GENERAL RULES' },
-  })
+/**
+ * A session private from now on. No route turns a started session private any more; one an earlier version marked
+ * so keeps that mark, which this stands in for. Every other session keeps the Host's own answer.
+ */
+function turnPrivate(host: TestHost, sessionId: string): void {
+  const bridge = host.host.bridge
+  const before = bridge.agentPrivate.bind(bridge)
+  vi.spyOn(bridge, 'agentPrivate').mockImplementation(id => id === sessionId || before(id))
 }
 
 async function defineFake(host: TestHost, owner: TestDevice, env: Record<string, string> = {}): Promise<void> {
@@ -386,10 +388,9 @@ describe('sessions a page starts', () => {
     expect(diagnostics).toMatchObject({ status: 409 })
   })
 
-  it('starts without private context, and refuses every page call on a session a person later made private', async () => {
+  it('starts without private context, and refuses every page call on a session that turned private later', async () => {
     const { host, owner } = await fixture()
     const { via } = await install(host, owner, appBundle())
-    await generalRules(owner)
     const requestId = randomUUID()
     const body = { via, requestId, prompt: '检查发布' }
     const { sessionId } = await owner.json<{ sessionId: string }>('tasks', { body })
@@ -398,9 +399,12 @@ describe('sessions a page starts', () => {
     expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary).not.toHaveProperty('agentPrivate')
     const page = `apps/${PLUGIN}/pages/main`
     expect((await owner.request(`${page}/sessions/${encodeURIComponent(sessionId)}/last-reply?revision=${via.revision}`)).status).toBe(200)
-    // A person's own turn brings private context in; from then on the page cannot touch the session from any device.
+    // A person's own turn names no Agent, so it brings no private context in either.
     await owner.json(`tasks/${encodeURIComponent(sessionId)}/prompt`, { body: { requestId: randomUUID(), prompt: '我的' } })
     await settled(host, sessionId)
+    expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary).not.toHaveProperty('agentPrivate')
+    // Once the session is private, the page cannot touch it from any device.
+    turnPrivate(host, sessionId)
     expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary).toMatchObject({ agentPrivate: true })
     const refusals = [
       await owner.request(`${page}/sessions/${encodeURIComponent(sessionId)}/last-reply?revision=${via.revision}`),
@@ -552,12 +556,10 @@ describe('plugin page storage', () => {
     await settled(host, sessionId)
     const sessionScope = `session:${sessionId}`
     expect((await put(owner, sessionScope, 'result', { pass: true }, 0)).status).toBe(200)
-    await generalRules(owner)
     const secret = await owner.json<{ sessionId: string }>('tasks', { body: { via, requestId: randomUUID(), prompt: '私有' } })
     await settled(host, secret.sessionId)
     expect((await put(owner, `session:${secret.sessionId}`, 'result', 1, 0)).status).toBe(200)
-    await owner.json(`tasks/${encodeURIComponent(secret.sessionId)}/prompt`, { body: { requestId: randomUUID(), prompt: '我的' } })
-    await settled(host, secret.sessionId)
+    turnPrivate(host, secret.sessionId)
     const work = await host.enroll({ scopes: ['view', 'run'] })
     await owner.json(`devices/${work.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
     for (const device of [work, owner])
@@ -672,9 +674,7 @@ describe('plugin page storage', () => {
     await write('project:default', 'project doc')
     await write(`session:${plain.sessionId}`, 'plain doc')
     await write(`session:${gone.sessionId}`, 'harness gone doc')
-    await generalRules(owner)
-    await owner.json(`tasks/${encodeURIComponent(plain.sessionId)}/prompt`, { body: { requestId: randomUUID(), prompt: '我的' } })
-    await settled(host, plain.sessionId)
+    turnPrivate(host, plain.sessionId)
     const v2 = await install(host, owner, pages(2, '2.0.0'))
     expect((await owner.request('plugins/agent-fake', { body: { enabled: false } })).status).toBe(200)
 

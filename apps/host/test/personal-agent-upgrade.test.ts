@@ -349,6 +349,14 @@ test('context.agents triggers dedicated unattended topic sessions with idempoten
     const targets = await capturedBridge!.list()
     expect(targets.find(item => item.id === agent.id)?.canTrigger).toBe(true)
 
+    // This data directory has no 通用, so a thread that names it is refused and reaches no other Agent.
+    expect(targets.find(item => item.id === 'general')).toBeUndefined()
+    const before = (await owner.json<AppSnapshot>('snapshot')).tasks.length
+    await expect(
+      capturedBridge!.trigger({ requestId: 'evt_delivery_0000', agentId: 'general', prompt: 'Nobody takes this one' }),
+    ).rejects.toMatchObject({ code: 'agent-not-found' })
+    expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(before)
+
     const fakeSecret = 'sk-' + 'A'.repeat(24)
     const first = await capturedBridge!.trigger({
       requestId: 'evt_delivery_0001',

@@ -6,6 +6,7 @@ import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { chromium, type Locator, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 
@@ -112,7 +113,8 @@ async function measureTyping(page: Page) {
 it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
   'measures switching between two open conversations and typing beside 60 Code sessions',
   async () => {
-    const host = await startTestHost()
+    // The sample conversation is 通用's, which only a data directory an earlier version left still has.
+    const host = await startTestHost({ seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
     const browser = await chromium.launch(browserLaunchOptions())
     try {
       const owner = await host.enroll({ listener: 'unix' })

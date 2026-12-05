@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { testHarness } from '@latch-code/testkit'
 import { describe, expect, it } from 'vitest'
 import {
+  GENERAL_AGENT_ID,
   waitKindOf,
   type AppSnapshot,
   type BoardPlace,
@@ -372,8 +373,10 @@ describe('what the rows draw', () => {
     expect(list({ route: { entry: 'agents' } } as never)).not.toContain('aria-current="page"')
   })
 
-  it('offers row settings for every visible Agent and leaves General and view-only menus without deletion', () => {
-    const html = list()
+  it('offers row settings for every visible Agent and leaves a kept 通用 and view-only menus without deletion', () => {
+    // 通用 is not built in: the roster draws it only where the Host still has that Agent.
+    const kept = { ...shell().snapshot, generalAgent: agent(GENERAL_AGENT_ID, '通用') }
+    const html = list({ snapshot: kept } as never)
     expect(html).toContain('aria-label="更多操作：通用"')
     const generalMenu = html.slice(html.indexOf('role="menu" aria-label="通用 的操作"'))
     expect(generalMenu).toContain('data-label="设置"')
@@ -399,11 +402,12 @@ describe('what the rows draw', () => {
     expect(html).toContain('等你点头')
   })
 
-  it('lists General alone on first use', () => {
+  it('lists nothing on first use, when this Host has no Agent at all', () => {
     const none = { ...snapshot([], []), device: { id: 'd1', dataScope: 'all' } }
     const html = list({ snapshot: none, selectedId: null } as never)
     expect(html).not.toContain('还没有自己的 Agent')
-    expect(html).toContain('通用')
+    expect(html).not.toContain('通用')
+    expect(html).not.toContain('agent-row')
   })
 
   it('finds the Agent in view from the open topic or the new topic, and none on the 总览 or under Code’s start screen', () => {

@@ -222,7 +222,7 @@ export interface PluginMethodContext {
   local: boolean
 }
 export interface PluginAgentTarget {
-  /** Custom Agent ID (`agt_...`) or `'general'`. */
+  /** Custom Agent ID (`agt_...`), or `'general'` while a 通用 an earlier version wrote is still one of them. */
   id: string
   name: string
   description: string
@@ -234,7 +234,10 @@ export interface PluginAgentTarget {
 export interface PluginAgentTriggerInput {
   /** Caller-chosen idempotency key (`^[A-Za-z0-9_.:-]{8,128}$`). */
   requestId: string
-  /** Target Agent ID (`agt_...`) or `'general'`. */
+  /**
+   * Target Agent ID (`agt_...`), or `'general'` only while that Agent exists: `list()` may be empty, and a trigger whose
+   * Agent is gone is refused (404 `agent-not-found`) and reaches no other one.
+   */
   agentId: string
   /** Optional external thread key (`^[A-Za-z0-9_.:/-]{1,128}$`); continues a dedicated topic session per `(pluginId, agentId, threadKey)`. */
   threadKey?: string

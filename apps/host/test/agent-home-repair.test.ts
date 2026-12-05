@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vite
 import type { AgentHome, AppSnapshot, Automation, AutomationDetail, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { buildHomeHelper } from '../scripts/build-home.ts'
 import { latchCodeRoot } from '../src/paths.ts'
 import type { LaunchTerminal, TerminalLaunch } from '../src/terminal/helper.ts'
@@ -92,6 +92,8 @@ async function boot(
     workspaceRoot: workspace.startsWith('/') ? workspace : join(root, workspace),
     plugins: [plugin],
     terminal: { launch, shell: { file: '/bin/sh', argv: ['sh'] } },
+    // 通用 is only ever a record an earlier version wrote; its home is what these tests are about, so it has none yet.
+    seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
     ...migration,
   }
   const host = await startTestHost(options)
@@ -673,7 +675,15 @@ test('a scheduled run sets a deleted home up again the way a message would, reco
   await rm(home, { recursive: true })
   const { id } = await owner.json<Automation>('automations', {
     method: 'POST',
-    body: { requestId: randomUUID(), name: 'Daily', model, prompt: 'Now', schedule: { kind: 'daily', time: '09:00' }, notify: false },
+    body: {
+      requestId: randomUUID(),
+      name: 'Daily',
+      customAgentId: 'general',
+      model,
+      prompt: 'Now',
+      schedule: { kind: 'daily', time: '09:00' },
+      notify: false,
+    },
   })
   await owner.json(`automations/${id}/run`, { method: 'POST', body: { requestId: randomUUID() } })
   await expect

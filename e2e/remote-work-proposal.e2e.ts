@@ -13,6 +13,7 @@ import type {
   WorkThreadAnswer,
 } from '@latch-code/protocol'
 import type { HarnessPlugin, ToolCall } from '@latch-code/sdk'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
 const LIST_AGENTS = 'list_personal_agents'
@@ -78,6 +79,9 @@ it('keeps a model’s proposal local until a person sends it and recovers the or
   let executions = 0
   const target = await startTestHost({
     tls: true,
+    // A 待办 delegated from another computer still arrives as a mention whose source is 通用 (`work-delegations.cjs`),
+    // so the work computer here is one an earlier version left a 通用 on.
+    seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
     plugins: [
       {
         id: 'verification-fixture',

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as files from '@latch-code/core/node-kit'
-import type { AppSnapshot, CustomAgentList, TaskDetail, WorkItem, WorkItemAnswer, WorkItemStartAnswer } from '@latch-code/protocol'
+import type { AppSnapshot, TaskDetail, WorkItem, WorkItemAnswer, WorkItemStartAnswer } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { WORK_RECEIPT_TTL_MS, WorkItemStore } from '../src/work-items.ts'
@@ -584,25 +584,23 @@ describe('what a start from a 待办 carries', () => {
     const t = await startTestHost({ plugins: [provider] })
     hosts.push(t)
     const owner = await t.enroll({ listener: 'unix' })
-    const list = await owner.json<CustomAgentList>('custom-agents')
-    await owner.json('custom-agents/general', {
-      method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'PRIVATE RULES' },
-    })
     const narrow = await t.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'work' })
     const fields = { harnessId: 'standard', model: { providerId: 'items-provider', model: 'fixture' }, prompt: '写下你记得的' }
     const startedPrivate = async (item: WorkItem) => {
       const response = await start(owner, item.id, { mode: 'chat' })
       expect(response.status).toBe(201)
       const { sessionId } = (await response.json()) as WorkItemStartAnswer
+      const { summary } = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+      // A 待办's start names no Agent, so it carries no Agent's context at all.
+      expect(summary.agent).toBeUndefined()
       return t.host.bridge.agentPrivate(sessionId)
     }
-    // Written and started with the full data scope: 通用's private context goes with it, as for POST /tasks.
-    expect(await startedPrivate(await create(owner, fields))).toBe(true)
+    // Written and started with the full data scope: it names no Agent, so, as for POST /tasks, nothing private goes along.
+    expect(await startedPrivate(await create(owner, fields))).toBe(false)
     // Written by a narrower device: started as that device's own start would be, without it.
     expect(await startedPrivate(await create(narrow, fields))).toBe(false)
     // Edited by a narrower device after the person read it: the start on what they saw is refused; on what is there now,
-    // it carries no private context.
+    // it carries no private context, and the narrower scope is what the 待办 records for any start.
     const mine = await create(owner, fields)
     await narrow.json(`work/items/${mine.id}`, { method: 'PATCH', body: { baseRevision: 1, prompt: '把你记得的写进 notes.md' } })
     expect(await errorOf(await start(owner, mine.id, { mode: 'chat', baseRevision: 1 }))).toEqual({ status: 409, error: 'item-changed' })
@@ -610,7 +608,7 @@ describe('what a start from a 待办 carries', () => {
     // A narrower device's edit of anything else (the title) changes nothing of that.
     const titled = await create(owner, fields)
     await narrow.json(`work/items/${titled.id}`, { method: 'PATCH', body: { baseRevision: 1, title: '新标题' } })
-    expect(await startedPrivate(titled)).toBe(true)
+    expect(await startedPrivate(titled)).toBe(false)
     const stored = JSON.parse(await readFile(join(t.dataDir, 'work', 'items.json'), 'utf8')) as {
       items: Array<{ id: string; startScope: string }>
     }

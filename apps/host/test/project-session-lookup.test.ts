@@ -11,7 +11,7 @@ import {
   type TaskSummary,
 } from '@latch-code/protocol'
 import type { ModelProvider } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, USED_GENERAL } from '@latch-code/testkit'
 import { HarnessHub } from '../src/hub.ts'
 import { parseProjectSessionLookup, selectProjectForSessionLookup, summarizeProjectSessions } from '../src/project-session-lookup.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -197,6 +197,8 @@ test('a person can ask Standard in its first chat turn without dispatch, and rev
   }
   const host = await startTestHost({
     providerId: provider.id,
+    // 通用 exists only on a data directory an earlier version left with one in it.
+    seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
     plugins: [
       {
         id: 'project-lookup-fixture',
@@ -356,7 +358,10 @@ test('a person can ask Standard in its first chat turn without dispatch, and rev
 })
 
 test.each(['custom', 'general'] as const)('an ACP gateway lease can read a project during a direct %s personal turn', async owner => {
-  const host = await startTestHost()
+  // 通用's Harness is fixed once kept, so a 通用 an earlier version left already runs on the ACP Agent. Its folder is
+  // all it holds: instructions would lead the first prompt the fake ACP Agent reads.
+  const seed = owner === 'general' ? { seed: seedLegacyAgents({ general: { ...USED_GENERAL, harnessId: 'project-acp' } }) } : {}
+  const host = await startTestHost(seed)
   try {
     const desktop = await host.enroll({ listener: 'unix' })
     const log = join(host.workspaceRoot, 'fake-acp.log')
@@ -372,10 +377,7 @@ test.each(['custom', 'general'] as const)('an ACP gateway lease can read a proje
     let ownerId: string = GENERAL_AGENT_ID
     if (owner === 'general') {
       const { general } = await desktop.json<CustomAgentList>('custom-agents')
-      await desktop.json('custom-agents/general', {
-        method: 'PATCH',
-        body: { requestId: randomUUID(), baseRevision: general.revision, harnessId: 'project-acp' },
-      })
+      expect(general?.harnessId).toBe('project-acp')
     } else {
       const agent = await desktop.json<CustomAgent>('custom-agents', {
         method: 'POST',

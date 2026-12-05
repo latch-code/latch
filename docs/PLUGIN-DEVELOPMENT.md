@@ -620,7 +620,7 @@ interface ModelServiceOffer {
 ### 连接本包托管服务与触发我的 Agent
 
 - **`context.service(id)`**：只返回**同一插件包当前已发布且启用代**的托管服务本机回环连接 `{ state, baseURL?, token? }`（未声明服务返回 `undefined`，未就绪时无 `baseURL`，未使用 `{tokenFile}` 时无 `token`）。供同一包的 Host 模块拉取本包服务队列或转发内部调用，不跨插件共享，也不把端口与 `lst1.` 令牌交给客户端页面。
-- **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 在会话空闲时续聊同一话题会话。调用须满足：插件当前代已发布且启用、这台 Mac 有仍在活跃窗口内且带 `run` 与 `all` 的本机登记设备、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`。
+- **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；新数据目录里一个都没有，列表可以是空的，`general` 只在旧版本留下的「通用」还在时有效（它被删掉后和别的已删 Agent 一样，触发答 404 `agent-not-found`，绝不改投别的 Agent）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 在会话空闲时续聊同一话题会话。调用须满足：插件当前代已发布且启用、这台 Mac 有仍在活跃窗口内且带 `run` 与 `all` 的本机登记设备、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`。
 
 ## 提供 Harness
 

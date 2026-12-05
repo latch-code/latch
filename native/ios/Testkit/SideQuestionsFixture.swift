@@ -17,7 +17,8 @@ func sideQuestionFixture(_ workspace: NativeWorkspace, session: String) async th
     let readyChat = try NativeJSON.decode(Data("""
     {"device":{"status":"active","dataScope":"all","scopes":["view","run"]},
      "catalog":{"features":{"sideQuestions":true,"singleAgentChat":true,"customAgents":true}},
-     "customAgents":[],"agentChats":{"general":{"state":"ready","sessionId":"sess_general"}},
+     "customAgents":[],"generalAgent":{"id":"general","name":"通用","harnessId":"standard","available":true},
+     "agentChats":{"general":{"state":"ready","sessionId":"sess_general"}},
      "tasks":[{"id":"sess_general","generalChat":true,"harnessId":"standard"}]}
     """.utf8))
     var revoked = readyChat.object, device = readyChat["device"].object

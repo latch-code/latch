@@ -3088,9 +3088,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!privateAgentView(caller)) return {}
       // Absent, as on a Host without them, while a write is being confirmed: the rest of the app has nothing to wait for.
       if (customAgents.hasPending() || automations.hasPending()) return {}
+      const generalSummary = agentPlans.generalSummary(tasks)
       return {
         customAgents: customAgents.list().map(agent => agentPlans.summary(agent, tasks)),
-        generalAgent: agentPlans.generalSummary(),
+        ...(generalSummary ? { generalAgent: generalSummary } : {}),
         automations: automations.list().map(automationSummary),
         agentProposals: customAgents.proposalStates(),
         agentResults: automations.resultStates(),
@@ -3683,8 +3684,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const owner = hub!.agentOf(id)?.customAgentId ?? (hub!.generalChatOf(id) ? GENERAL_AGENT_ID : undefined)
       if (!owner || hub!.automationOf(id)) return
       const chat = customAgents.chats()[owner]
-      if (!chat && (owner === GENERAL_AGENT_ID || customAgents.list().some(agent => agent.id === owner)))
-        throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
+      if (!chat && customAgents.find(owner)) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
       if (chat?.state === 'starting') throw new AppError(409, 'agent-chat-starting', '第一条消息仍在确认，请确认聊天后再管理历史。')
       if (chat?.state === 'ready' && chat.sessionId === id)
         throw new AppError(409, 'agent-chat-retained', '这个 Agent 的聊天不能归档或删除。')
@@ -3812,12 +3812,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }))
           const general = customAgents.general()
           return [
-            {
-              id: GENERAL_AGENT_ID,
-              name: '通用',
-              instructions: general.instructions,
-              memories: memoriesOf(GENERAL_AGENT_ID),
-            },
+            // 通用 is listed only where that Agent is still here, under the name it has now.
+            ...(general
+              ? [
+                  {
+                    id: GENERAL_AGENT_ID,
+                    name: general.name,
+                    description: general.description,
+                    instructions: general.instructions,
+                    harnessId: general.harnessId,
+                    memories: memoriesOf(GENERAL_AGENT_ID),
+                  },
+                ]
+              : []),
             ...customAgents.list().map(agent => ({
               id: agent.id,
               name: agent.name,
@@ -3873,14 +3880,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         harnessHub.ownerOf(summary.id) !== undefined && (seesAgents || (!privateSession(summary) && !harnessHub.agentPrivate(summary.id))),
       models: providerId => effectiveProvider(providerId)?.models,
       agentModels: agentId => {
-        // 通用 has no model of its own.
-        const model = customAgents.list().find(agent => agent.id === agentId)?.model
+        const model = customAgents.find(agentId)?.model
         const service = model && effectiveProvider(model.providerId)
         return service && model ? [{ providerId: model.providerId, model: model.model }, ...(service.fallbacks?.[model.model] ?? [])] : []
       },
       hasModel: (providerId, model) => effectiveProvider(providerId)?.models.includes(model) === true,
       hasService: providerId => effectiveProvider(providerId) !== undefined,
-      hasAgent: agentId => agentId === GENERAL_AGENT_ID || customAgents.list().some(agent => agent.id === agentId),
+      hasAgent: agentId => customAgents.find(agentId) !== undefined,
       changed: () => refresh(),
       actorOf,
       audited,
@@ -4394,8 +4400,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         agentIds: () => new Set(customAgents.list().map(agent => agent.id)),
         names: async () => {
           const titles = new Map((await harnessHub.listTasks()).map(task => [task.id, task.title || '未命名会话']))
+          const general = customAgents.general()
+          // A record of an Agent that is gone keeps the label it was written with; 通用 shows the name it has now.
           const agentNames = new Map<string, string>([
-            [GENERAL_AGENT_ID, '通用'],
+            [GENERAL_AGENT_ID, general?.name ?? '通用'],
             ...customAgents.list().map(agent => [agent.id, agent.name] as [string, string]),
           ])
           const projectNames = new Map(config.settings().workspaces.map(record => [record.id, record.name]))
@@ -4702,7 +4710,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         async agentChat(caller, customAgentId) {
           customAgents.assertWorksHere(customAgentId)
-          if (customAgentId !== GENERAL_AGENT_ID && !customAgents.list().some(agent => agent.id === customAgentId)) return undefined
+          if (!customAgents.find(customAgentId)) return undefined
           await migrateAgentChats(caller)
           customAgents.assertWorksHere(customAgentId)
           const chat = customAgents.chats()[customAgentId]
@@ -5094,8 +5102,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     function consultationGrant(owner: string) {
       if (customAgents.hasPending()) return undefined
-      const agent =
-        owner === GENERAL_AGENT_ID ? customAgents.general() : customAgents.list().find(item => item.id === owner && !item.workComputer)
+      const found = customAgents.find(owner)
+      const agent = found && !found.workComputer ? found : undefined
       if (!agent) return undefined
       const scope = consultationScope(agent)
       return scope === 'off' ? undefined : scope
@@ -5124,16 +5132,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     function codeDispatchGrant(owner: string): boolean {
       if (customAgents.hasPending()) return false
-      const agent =
-        owner === GENERAL_AGENT_ID ? customAgents.general() : customAgents.list().find(item => item.id === owner && !item.workComputer)
-      return !!agent?.canDispatchCode
+      const agent = customAgents.find(owner)
+      return !!agent && !agent.workComputer && !!agent.canDispatchCode
     }
 
     function webSearchGrant(owner: string): boolean {
       if (customAgents.hasPending()) return false
-      const agent =
-        owner === GENERAL_AGENT_ID ? customAgents.general() : customAgents.list().find(item => item.id === owner && !item.workComputer)
-      return !!agent?.canSearchWeb
+      const agent = customAgents.find(owner)
+      return !!agent && !agent.workComputer && !!agent.canSearchWeb
     }
 
     async function runWebTool(
@@ -5196,6 +5202,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         .list()
         .filter(plugin => plugin.enabled)
         .map(({ id, name, description, capabilities }) => ({ id, name, description, capabilities }))
+    }
+    /** Every Agent this Host has, 通用 among them while it is here. */
+    function agentOwnerIds(): string[] {
+      return [...(customAgents.general() ? [GENERAL_AGENT_ID] : []), ...customAgents.list().map(agent => agent.id)]
     }
     /** The Agent a session belongs to in 我的 Agent, from the Host's own records: one of yours, `general`, or none. */
     function sessionOwner(sessionId: string): string | undefined {
@@ -5755,7 +5765,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     ): void {
       const device = devices.get(deviceId),
         current = policy.get()
-      const harnessId = definition.customAgentId ? customAgents.get(definition.customAgentId).harnessId : 'standard'
+      const harnessId = definition.customAgentId ? customAgents.record(definition.customAgentId).harnessId : 'standard'
       const level = hub!.levelOf(harnessId)
       if (
         !device
@@ -5800,7 +5810,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const plan = () => {
         checkAuthority()
-        const execution = agentPlans.automation(definition)
+        // A plain session has no Agent: its unattended turn is planned without one.
+        const execution = agentPlans.plainRun(definition)
         const basis = sha256Hex(
           canonicalJson([
             execution.basis,
@@ -5865,8 +5876,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return () => {
             recheck(caller, 'run')
             if (!current() || basis !== latest.recheck().basis) throw new AppError(409, 'pr-follow-changed', '自动运行授权已改变。')
-            const expected = latest.execution.agentContext?.expectedRevisions
-            if (!latest.execution.model || !expected || Object.keys(expected).length === 0)
+            const expected = latest.execution.revisions
+            if (!latest.execution.model || Object.keys(expected).length === 0)
               throw new AppError(409, 'pr-follow-changed', '执行版本无法核对。')
             return {
               revisions: expected,
@@ -5892,9 +5903,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       dataDir,
       audit,
       now,
+      // Nothing runs until the Host has worked out whether 通用 stays as an ordinary Agent (`settleAgentMigration`).
+      hold: () => customAgents.needsGeneralMigration(),
       plan: (definition, trigger) => agentPlans.automation(definition, trigger),
       authorize: authorizeAutomation,
-      changed: () => refresh(),
+      // Until the listeners are up there is nobody to tell, and the parts an event reads are still being built.
+      changed: () => {
+        if (!starting) refresh()
+      },
       detail: id => hub!.detail(id),
       cancel: (id, runId) => hub!.cancel(id, runId ? { runId } : undefined),
       approvalTtlMs: harnessId =>
@@ -5976,7 +5992,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const folders = chosen?.folders.map(({ id, path }) => ({ id, path }))
         const own = !chosen
-          ? await prepareHelperHome(plan.agentContext?.agent?.customAgentId ?? GENERAL_AGENT_ID, {
+          ? await prepareHelperHome(plan.owner, {
               actor: { listener: 'host', via: 'startup' },
               authorize,
             })
@@ -6056,32 +6072,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       targets: () => {
         const maxLevel = policy.get().unattended.maxLevel
-        const generalModel = defaultModelRef()
-        const generalAvailable = Boolean(generalModel && modelAvailable(generalModel))
-        const standardLevel = hub!.levelOf(STANDARD)
-        const generalTarget = {
-          id: GENERAL_AGENT_ID,
-          name: '通用',
-          description: '',
-          harnessId: STANDARD,
-          available: generalAvailable,
-          canTrigger: generalAvailable && Boolean(standardLevel && levelAtMost(standardLevel, maxLevel)),
-        }
-        return [
-          generalTarget,
-          ...customAgents.list().map(agent => {
-            const unavailable = agentPlans.unavailable(agent)
-            const level = hub!.levelOf(agent.harnessId)
-            return {
-              id: agent.id,
-              name: redactKnownSecrets(agent.name),
-              description: redactKnownSecrets(agent.description),
-              harnessId: agent.harnessId,
-              available: unavailable === undefined,
-              canTrigger: unavailable === undefined && Boolean(level && levelAtMost(level, maxLevel)),
-            }
-          }),
-        ]
+        const general = customAgents.general()
+        // Only real Agents, 通用 among them while it is here: `list()` may be empty, and then nothing can be triggered.
+        return [...(general ? [general] : []), ...customAgents.list()].map(agent => {
+          const unavailable = agentPlans.unavailable(agent)
+          const level = hub!.levelOf(agent.harnessId)
+          return {
+            id: agent.id,
+            name: redactKnownSecrets(agent.name),
+            description: redactKnownSecrets(agent.description),
+            harnessId: agent.harnessId,
+            available: unavailable === undefined,
+            canTrigger: unavailable === undefined && Boolean(level && levelAtMost(level, maxLevel)),
+          }
+        })
       },
       authorize: (agentId, requestedProjectId) => {
         const current = policy.get()
@@ -6095,15 +6099,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               && now() - Date.parse(device.lastSeenAt) <= current.unattended.pauseAfterIdleDays * 86_400_000,
           )
         if (!standing) throw new AppError(403, 'plugin-trigger-owner', '没有处于活跃期且具备运行权限的设备，后台触发已暂停。')
-        const agent = agentId === GENERAL_AGENT_ID ? undefined : customAgents.get(agentId)
-        if (agent) {
-          customAgents.assertWorksHere(agent.id)
-          const reason = agentPlans.unavailable(agent)
-          if (reason) throw new AppError(409, 'agent-unavailable', reason)
-        }
-        const projectId = requestedProjectId === 'default' ? undefined : (requestedProjectId ?? agent?.defaultProjectId)
+        // A trigger whose Agent is gone (`general` included) reaches no other one: it is refused here.
+        const agent = customAgents.record(agentId)
+        customAgents.assertWorksHere(agent.id)
+        const reason = agentPlans.unavailable(agent)
+        if (reason) throw new AppError(409, 'agent-unavailable', reason)
+        const projectId = requestedProjectId === 'default' ? undefined : (requestedProjectId ?? agent.defaultProjectId)
         if (projectId && !savedProject(projectId)) throw new AppError(400, 'workspace-unavailable', '找不到所选项目。')
-        const harnessId = agent?.harnessId ?? customAgents.general().harnessId ?? STANDARD
+        const harnessId = agent.harnessId
         const level = hub!.levelOf(harnessId)
         if (!level || !levelAtMost(level, current.unattended.maxLevel))
           throw new AppError(
@@ -6136,13 +6139,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       startSession: async ({ requestId, agentId, title, prompt, projectId, authorize }) => {
         authorize()
         refuseWhileUpdating('session')
-        const plan = agentPlans.automation(
-          {
-            ...(agentId !== GENERAL_AGENT_ID ? { customAgentId: agentId } : {}),
-            ...(projectId ? { projectId } : {}),
-          },
-          'schedule',
-        )
+        const plan = agentPlans.automation({ customAgentId: agentId, ...(projectId ? { projectId } : {}) }, 'schedule')
         return tracked(startRequests, `plugin-trigger:${requestId}`, () =>
           unattendedAgentStart({
             requestId,
@@ -6165,13 +6162,46 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       changed: () => refresh(),
     })
     startupCleanup.push(() => pluginTriggers?.close())
+    /**
+     * Latch has no built-in Agent any more. A 通用 an earlier version wrote is kept here as an ordinary Agent with the
+     * same ID, or dropped where nothing was ever in it; its schedules are written down as its own in the same step
+     * (`adoptGeneralSchedules`). Until this settles, no schedule runs (`hold`). Left for the next start when it fails.
+     */
+    async function settleAgentMigration(): Promise<void> {
+      if (!customAgents.needsGeneralMigration()) return
+      try {
+        const referenced =
+          pluginTriggers?.namesAgent(GENERAL_AGENT_ID) === true
+          || automations.list().some(item => item.customAgentId === undefined || item.customAgentId === GENERAL_AGENT_ID)
+          || hub!.hasGeneralChat()
+          || (generalHomes !== undefined && (await generalHomes.helperState(GENERAL_AGENT_ID).catch(() => 'refused')) !== 'absent')
+        const result = await customAgents.settleGeneral({
+          name: '通用',
+          skills: registry.skills().map(skill => skill.id),
+          referenced,
+          actor: { listener: 'host', via: 'startup' },
+        })
+        if (result) log(result.kept ? '「通用」已作为一个普通 Agent 保留。' : '空白的「通用」没有保留记录。')
+        // Its schedules name it from here on, each one still bound to what it was turned on under.
+        await customAgents.finishGeneralSchedules(hashes =>
+          automations.adoptGeneralSchedules(
+            hashes,
+            (definition, definitionHash) => agentPlans.automation(definition, 'schedule', definitionHash),
+            { listener: 'host', via: 'startup' },
+          ),
+        )
+      } catch (error) {
+        log(`「通用」的迁移尚未完成，原记录已保留（${errorText(error)}）。`)
+      }
+    }
+    await settleAgentMigration()
     agentMentions = await AgentMentions.open(dataDir, {
-      owners: () => new Set([GENERAL_AGENT_ID, ...customAgents.list().map(agent => agent.id)]),
+      owners: () => new Set([...(customAgents.general() ? [GENERAL_AGENT_ID] : []), ...customAgents.list().map(agent => agent.id)]),
       access(caller, write) {
         agentAccess(caller, write)
       },
       owner(id, writing) {
-        if (id !== GENERAL_AGENT_ID) customAgents.get(id)
+        customAgents.record(id)
         if (writing) customAgents.assertWorksHere(id)
       },
       async slot(caller, id) {
@@ -6197,9 +6227,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       async deliver(caller, item, authorize, res) {
         authorize()
-        const agent = item.targetAgentId === GENERAL_AGENT_ID ? undefined : customAgents.get(item.targetAgentId)
+        const agent = customAgents.record(item.targetAgentId)
         const automated = item.initiator === 'agent'
-        const harnessId = agent?.harnessId ?? customAgents.general().harnessId ?? STANDARD
+        const harnessId = agent.harnessId
         const receiver = automated ? (item.consultationMode ?? 'text-only') : undefined
         const authorizeDelivery = () => {
           authorize()
@@ -6208,7 +6238,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             && (sessionOwner(item.destination) !== item.targetAgentId || (automated && hub!.ownerOf(item.destination) !== harnessId))
           )
             throw new AppError(409, 'agent-chat-changed', '目标聊天已改变，请重新选择 Agent。')
-          if (automated && item.targetAgentId !== GENERAL_AGENT_ID && customAgents.get(item.targetAgentId).harnessId !== harnessId)
+          if (automated && customAgents.record(item.targetAgentId).harnessId !== harnessId)
             throw new AppError(409, 'agent-chat-changed', '目标 Agent 的 Harness 已改变，请重新选择。')
         }
         authorizeDelivery()
@@ -6340,12 +6370,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       targets() {
         if (customAgents.hasPending()) return []
-        return [GENERAL_AGENT_ID, ...customAgents.list().map(agent => agent.id)].flatMap(id => {
+        // Empty while there is no Agent to ask: the client offers 「选一个 Agent / 新建」 instead of a target.
+        return agentOwnerIds().flatMap(id => {
           const target = sideQuestionTarget(id)
           return target ? [target.target] : []
         })
       },
-      ownerIds: () => (customAgents.hasPending() ? undefined : new Set([GENERAL_AGENT_ID, ...customAgents.list().map(agent => agent.id)])),
+      ownerIds: () => (customAgents.hasPending() ? undefined : new Set(agentOwnerIds())),
       target: sideQuestionTarget,
       acquire(target, id, authorize) {
         const lease = registry.acquire(target.model.providerId, { tools: false, skillIds: [] })
@@ -6389,12 +6420,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     function sideQuestionTarget(id: string): SideQuestionExecution | undefined {
       if (customAgents.hasPending()) return undefined
-      const agent = id === GENERAL_AGENT_ID ? undefined : customAgents.list().find(item => item.id === id)
-      const definition = agent ?? (id === GENERAL_AGENT_ID ? customAgents.general() : undefined)
-      if (!definition || agent?.workComputer || (definition.harnessId ?? STANDARD) !== STANDARD) return undefined
-      const model = definition.model ?? projectDefaultModel(agent?.defaultProjectId, STANDARD) ?? defaultModelRef()
+      const agent = customAgents.find(id)
+      if (!agent || agent.workComputer || agent.harnessId !== STANDARD) return undefined
+      const definition = agent
+      const model = definition.model ?? projectDefaultModel(agent.defaultProjectId, STANDARD) ?? defaultModelRef()
       if (!model || !modelAvailable(model)) return undefined
-      const target = { id, name: redactKnownSecrets(agent?.name ?? '通用') }
+      const target = { id, name: redactKnownSecrets(agent.name) }
       const instructions = redactKnownSecrets(definition.instructions)
       const service = effectiveProvider(model.providerId)
       const owner = registry.providerOwner(model.providerId)
@@ -6502,7 +6533,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (sessionId === undefined) return '新会话'
           const other = hub?.agentOf(sessionId)?.customAgentId
           if (other) return customAgents.list().find(agent => agent.id === other)?.name ?? '已删除的 Agent'
-          return hub?.generalChatOf(sessionId) ? '通用' : 'Code 会话'
+          return hub?.generalChatOf(sessionId) ? (customAgents.general()?.name ?? '通用') : 'Code 会话'
         },
       })
     }
@@ -9256,11 +9287,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw consultDenied()
       const localTargets = (only?: string) => {
         const grant = authorize()
-        const rawGeneral = customAgents.general()
-        const general = { ...rawGeneral, harnessId: rawGeneral.harnessId ?? STANDARD, name: '通用', description: '' }
-        return [general, ...customAgents.list()].flatMap(agent => {
+        const general = customAgents.general()
+        // Only the Agents this Host really has: there is nothing to consult while 我的 Agent is empty.
+        return [...(general ? [general] : []), ...customAgents.list()].flatMap(agent => {
           if (agent.id === owner || (only !== undefined && agent.id !== only)) return []
-          if ('mode' in agent && agentPlans.unavailable(agent)) return []
+          if (agentPlans.unavailable(agent)) return []
           const mode = consultationReceiver(agent, grant)
           return mode ? [{ id: agent.id, harnessId: agent.harnessId, name: agent.name, description: agent.description, mode }] : []
         })
@@ -9311,7 +9342,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const sent = await consultationTurns.prompt(undefined, () =>
         agentMentions.send(caller, owner, body, {
           sessionId,
-          name: owner === GENERAL_AGENT_ID ? '通用' : customAgents.get(owner).name,
+          name: customAgents.record(owner).name,
           mode,
           authorize: check,
         }),
@@ -12971,8 +13002,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function prepareHelperHome(owner: string, actor: { actor: AuditActor; authorize(): void }) {
       if (owner === GENERAL_AGENT_ID && generalMigrationBlocked) throw generalHomeUnavailable()
       // A deleted Agent's home is never made again, whoever asks: its record may be gone, which would read as a first one.
-      if (owner !== GENERAL_AGENT_ID && !customAgents.list().some(agent => agent.id === owner))
-        throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，可以查看旧聊天。')
+      if (!customAgents.find(owner)) throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，可以查看旧聊天。')
       let made = false
       const folder = await helperAllocator(owner).helperHome(
         owner,
@@ -13004,7 +13034,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** 工作位置 in an Agent's profile: where its home is or will be, reading only. */
     async function agentHomeView(owner: string): Promise<AgentHome> {
-      const record = owner === GENERAL_AGENT_ID ? customAgents.general() : customAgents.get(owner)
+      const record = customAgents.record(owner)
 
       // Where the allocator keeps it under this start directory: the plain name or this data directory's tagged one.
       const allocator = helperAllocator(owner)
@@ -13157,24 +13187,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw new AppError(400, 'invalid-prompt', '请输入任务内容或添加附件。')
       if (input.customAgentId) agentAccess(caller, true)
       assertGeneralStartCompatible(input, caller.device.id)
-      const agentHarness =
-        input.customAgentId === GENERAL_AGENT_ID
-          ? (customAgents.general().harnessId ?? 'standard')
-          : input.customAgentId
-            ? customAgents.list().find(agent => agent.id === input.customAgentId)?.harnessId
-            : undefined
+      const agentHarness = input.customAgentId ? customAgents.find(input.customAgentId)?.harnessId : undefined
       const recorded = input.customAgentId ? customAgents.recordedStart(input.customAgentId, caller.device.id, input.requestId) : undefined
       // An Agent's start on another Harness is refused before anything else: no confirmation is asked and nothing is
       // written for a Harness it will not run on. A retry of a start recorded before this rule keeps its receipt below.
-      if (
-        input.customAgentId
-        && input.customAgentId !== GENERAL_AGENT_ID
-        && agentHarness
-        && input.harnessId
-        && input.harnessId !== agentHarness
-        && !recorded
-      )
-        throw harnessFixed(400)
+      if (input.customAgentId && agentHarness && input.harnessId && input.harnessId !== agentHarness && !recorded) throw harnessFixed(400)
       const start = async (dispatched?: () => void) => {
         const quote = codeContextStart(input.prompt)
         if (quote !== undefined) checkCodeContext(input.prompt, quote)
@@ -13272,8 +13289,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!owner || pluginTriggers?.ownsSession(id)) return false
       await migrateAgentChats(caller)
       const chat = customAgents.chats()[owner]
-      if (!chat && (owner === GENERAL_AGENT_ID || customAgents.list().some(agent => agent.id === owner)))
-        throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
+      if (!chat && customAgents.find(owner)) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
       return chat?.state !== 'ready' || chat.sessionId !== id
     }
 
@@ -13289,8 +13305,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     ): Promise<{ sessionId: string } | undefined> {
       const listing = await hub!.listTasksProven()
       const harnessId =
-        customAgents.recordedStart(owner, actor.actor.deviceId, input.requestId)?.harnessId
-        ?? (owner === GENERAL_AGENT_ID ? (customAgents.general().harnessId ?? STANDARD) : customAgents.get(owner).harnessId)
+        customAgents.recordedStart(owner, actor.actor.deviceId, input.requestId)?.harnessId ?? customAgents.record(owner).harnessId
       if (!listing.listed.has(harnessId)) throw agentChatUnconfirmed()
       let found: string | undefined
       for (const task of listing.tasks) {
@@ -13445,11 +13460,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      */
     function precheckMovedStart(owner: string, input: z.infer<typeof createTaskSchema>): void {
       refuseWhileUpdating('session')
-      const harnessId = owner === GENERAL_AGENT_ID ? (customAgents.general().harnessId ?? STANDARD) : customAgents.get(owner).harnessId
-      if (owner !== GENERAL_AGENT_ID) {
-        const reason = agentPlans.unavailable(customAgents.get(owner))
-        if (reason) throw new AppError(409, 'agent-unavailable', reason)
-      }
+      const agent = customAgents.record(owner)
+      const harnessId = agent.harnessId
+      const reason = agentPlans.unavailable(agent)
+      if (reason) throw new AppError(409, 'agent-unavailable', reason)
       const harness = hub!.info(harnessId)
       if (!harness || !hub!.has(harnessId) || harness.status !== 'ready')
         throw new AppError(409, 'harness-unavailable', harness?.statusMessage ?? `Harness ${harnessId} 当前不可用`)
@@ -13485,7 +13499,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (input.fileRefs?.length) throw new AppError(409, 'file-reference-refused', '引用的文件不在这个 Agent 新的家里，请重新选择。')
       if (!retry) await assertChatMovable(id)
       const summary = await hub!.summary(id)
-      const generalHarness = customAgents.general().harnessId ?? STANDARD
+      const generalHarness = owner === GENERAL_AGENT_ID ? customAgents.find(owner)?.harnessId : undefined
       const model =
         input.model
         ?? (summary.providerId && summary.model && summary.harnessId === generalHarness
@@ -13504,7 +13518,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ...(input.autoTeamEdits ? { autoTeamEdits: input.autoTeamEdits } : {}),
             }
           : {}),
-        ...(owner === GENERAL_AGENT_ID ? { harnessId: generalHarness, mode: 'agent', workspaceId: 'default' } : {}),
+        ...(generalHarness ? { harnessId: generalHarness, mode: 'agent', workspaceId: 'default' } : {}),
         ...(model && owner === GENERAL_AGENT_ID ? { model } : {}),
       })
     }
@@ -13538,7 +13552,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const task = await sessionTask(id)
       if (!task?.cwd || task.personal || !helperSession(task) || (await homeMoved(task.cwd))) return
       const owner = await currentHomeOf(task)
-      if (!owner || (owner !== GENERAL_AGENT_ID && !customAgents.list().some(agent => agent.id === owner))) return
+      if (!owner || !customAgents.find(owner)) return
       if ((await helperAllocator(owner).helperState(owner)) !== 'absent') return
       await precheckTurn(id, input)
       await prepareHelperHome(owner, agentAccess(caller, true))
@@ -13549,7 +13563,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function assertGeneralStartCompatible(input: z.infer<typeof createTaskSchema>, deviceId?: string): void {
       if (input.customAgentId !== GENERAL_AGENT_ID) return
       const recorded = deviceId ? customAgents.recordedStart(GENERAL_AGENT_ID, deviceId, input.requestId) : undefined
-      const expectedHarness = recorded?.harnessId ?? customAgents.general().harnessId ?? 'standard'
+      const expectedHarness = recorded?.harnessId ?? customAgents.record(GENERAL_AGENT_ID).harnessId
       if ((input.harnessId !== undefined && input.harnessId !== expectedHarness) || input.mode === 'chat')
         throw new AppError(503, 'general-start-unconfirmed', '这次旧版通用启动尚未确认。请核对已有话题，或放弃这次提交后再开始。')
       if (
@@ -13651,36 +13665,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || (input.worktree && input.worktree !== true && input.worktree.from === 'pr'))
       )
         throw autoTeamDenied()
+      // 通用's own chat records no Agent of the shape a session holds, so it keeps its own mark (`generalChat`).
       const generalChat = input.customAgentId === GENERAL_AGENT_ID
-      const customAgentId = generalChat ? undefined : input.customAgentId
-      if (generalChat) {
-        const actor = agentAccess(caller, true)
-        assertGeneralStartCompatible(input, caller.device.id)
-        const { harnessId, model } = input
-        const chosen = await customAgents.reserveStart(
-          GENERAL_AGENT_ID,
-          input.requestId,
-          () =>
-            agentPlans.generalSelection({
-              ...(harnessId ? { harnessId } : {}),
-              ...(model ? { model } : {}),
-            }),
-          actor,
-        )
-        const { model: startModel, workspaceId: startWorkspace, ...choice } = chosen
-        input = {
-          ...input,
-          ...choice,
-          ...(startModel ? { model: startModel } : {}),
-          ...(startWorkspace ? { workspaceId: startWorkspace } : {}),
-        }
-      }
+      const customAgentId = input.customAgentId
+      if (generalChat) assertGeneralStartCompatible(input, caller.device.id)
       // A custom Agent's start fixes its project before it queues: the journal keeps one answer per request, so the
       // project's queue is known before entering it. The project itself is checked again inside.
       if (customAgentId) {
         if (input.config?.length) throw new AppError(400, 'config-unsupported', '请在这个 Agent 的设置里修改默认选项。')
         const actor = agentAccess(caller, true)
-        const saved = customAgents.get(customAgentId)
+        const saved = customAgents.record(customAgentId)
         const { harnessId, workspaceId, mode, model } = input
         const start = await customAgents.reserveStart(
           customAgentId,
@@ -13712,7 +13706,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...input,
           ...choice,
           ...(startModel ? { model: startModel } : {}),
-          ...(startWorkspace ? { workspaceId: startWorkspace } : {}),
+          ...(startWorkspace ? { workspaceId: startWorkspace } : generalChat ? { workspaceId: 'default' } : {}),
         }
       }
       const harnessId = input.harnessId ?? defaultHarnessId()
@@ -13794,23 +13788,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             })()
           : undefined
         const prompt = fork ? fork.text + (input.prompt || '请接着这个会话继续。') : input.prompt
+        const startScope = withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope
+        // A session that names no Agent carries no Agent's instructions or memories at all.
         const baseContext: AgentExecutionContext | undefined =
-          (customAgentId
-            ? agentPlans.agentContext(
-                customAgentId,
-                harnessId,
-                withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope,
-                agentConsultation === 'text-only',
-              )
-            : generalContextFor(withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope, harnessId))
+          (generalChat
+            ? agentPlans.generalChatContext(harnessId, startScope)
+            : customAgentId
+              ? agentPlans.agentContext(customAgentId, harnessId, startScope, agentConsultation === 'text-only')
+              : undefined)
           ?? (fork && privateSession(fork.source)
             ? { instructions: '', revision: sha256Hex(canonicalJson(['fork', fork.source.id])) }
             : undefined)
           ?? (edited && privateSession(edited) ? { instructions: '', revision: sha256Hex(canonicalJson(['edit', edited.id])) } : undefined)
           ?? (privateFrom ? { instructions: '', revision: sha256Hex(canonicalJson(['handoff', privateFrom])) } : undefined)
         await rereadOutdated(harnessId)
-        // A conversation with 通用 may propose memories, on a Harness that can.
-        const agentContext = generalChat ? agentPlans.generalChatContext(harnessId, baseContext) : baseContext
+        const agentContext = baseContext
         const harness = hub!.info(harnessId)
         if (!harness || !hub!.has(harnessId)) throw new AppError(409, 'harness-unavailable', `Harness ${harnessId} 未启用`)
         if (harness.status !== 'ready') {
@@ -13868,10 +13860,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? fork.source.cwd
             : undefined
         if (forkFolder && !(await ownFolders.verify(forkFolder))) throw workspaceChanged()
-        const helperHome =
-          !chosen && (customAgentId || generalChat)
-            ? await prepareHelperHome(customAgentId ?? GENERAL_AGENT_ID, agentAccess(caller, true))
-            : undefined
+        const helperHome = !chosen && customAgentId ? await prepareHelperHome(customAgentId, agentAccess(caller, true)) : undefined
         const ownFolder = makeOwnFolders && !chosen && mode === 'agent' && !forkFolder && !helperHome
         if (input.pluginCreation && !harness.pluginCreation) throw new AppError(409, 'mode-unsupported', '当前 Harness 不支持创造模式。')
         if (input.appDraft || input.pluginCreation) {
@@ -14224,6 +14213,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           && !agentContext
           && !customAgentId
           && !generalChat
+          // A lead that may dispatch work of its own takes explicit settings only.
+          && !input.autoTeam
           && !fork
           && !edited
           && !input.pluginCreation
@@ -14832,10 +14823,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })().catch(() => false)
       return true
     }
-    function generalContextFor(dataScope: DataScope | undefined, harnessId: string): AgentExecutionContext | undefined {
-      return dataScope === 'all' ? agentPlans.generalContext(harnessId) : undefined
-    }
-    /** A queued turn of an agent's session runs on the definition it was queued under; 通用 applies as it stands when sent. */
+    /** A queued turn of an agent's session runs on the definition it was queued under. */
     async function queuedAgentTurn(
       sessionId: string,
       dataScope: DataScope,
@@ -14872,12 +14860,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         && !(contextKind === 'first-turn' && freshContext && (owner || hub!.generalChatOf(sessionId)) && dataScope === 'all')
       )
         return undefined
+      // A Code session that named no Agent receives nothing; 通用's own chat receives 通用 while that Agent is here.
       if (!owner) {
-        const general = generalContextFor(dataScope, harnessId)
-        return dataScope === 'all' && hub!.generalChatOf(sessionId) ? agentPlans.generalChatContext(harnessId, general) : general
+        if (!hub!.generalChatOf(sessionId)) return undefined
+        // A migration that has yet to go through is not a deletion: it is answered as unavailable for now.
+        if (customAgents.needsGeneralMigration())
+          throw new AppError(503, 'agent-migration-pending', '「通用」的记录仍在整理，请稍后再继续这个聊天。')
+        if (!customAgents.general()) throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，请在新会话中继续。')
+        return agentPlans.generalChatContext(harnessId, dataScope)
       }
       // A deleted Agent's session on a first-turn engine continues without a note, as it did before notes existed.
-      if (noteOnly && !customAgents.list().some(agent => agent.id === owner.customAgentId)) return undefined
+      if (noteOnly && !customAgents.find(owner.customAgentId)) return undefined
       try {
         const context = agentPlans.agentContext(owner.customAgentId, harnessId, dataScope)
         if (noteOnly)

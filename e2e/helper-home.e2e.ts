@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
 import type { AppSnapshot, AutomationDetail, CustomAgent, CustomAgentList, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
@@ -130,7 +130,8 @@ async function shot(page: Page, name: string) {
 it.each(['native', 'chat'] as const)(
   'keeps a legacy %s General start unknown across retries and refresh until the person abandons it',
   async kind => {
-    const host = await startTestHost()
+    // A legacy start names 通用, which only a data directory an earlier version left still has.
+    const host = await startTestHost({ seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
     const browser = await chromium.launch(browserLaunchOptions())
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
     try {

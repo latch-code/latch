@@ -14,7 +14,7 @@ import type {
   WebSearchSettingsView,
 } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { createPublicWebFetch, fetchPublicWebPage, WebSearchStore } from '../src/web-search.ts'
 import { BrowserBroker } from '../src/browser-broker.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -369,7 +369,7 @@ describe('Host web search routes, external tainting, General Harness switching, 
     }
   })
 
-  it('allows 通用 to switch to an external Harness, retiring its idle Standard chat and starting the next chat on the new Harness', async () => {
+  it('keeps 通用 on the Harness it was made on: a switch is refused, and its chat stays the ready one', async () => {
     const simpleProvider: HarnessPlugin = {
       id: 'gen-provider',
       name: 'gen',
@@ -387,7 +387,11 @@ describe('Host web search routes, external tainting, General Harness switching, 
         })
       },
     }
-    const host = await startTestHost({ plugins: [simpleProvider] })
+    // A 通用 an earlier version left behind, kept as an ordinary Agent on the built-in Harness.
+    const host = await startTestHost({
+      plugins: [simpleProvider],
+      seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
+    })
     hosts.push(host)
     const owner = await host.enroll({ listener: 'unix' })
     const added = await owner.confirmed('agents', {
@@ -412,14 +416,18 @@ describe('Host web search routes, external tainting, General Harness switching, 
       },
     })
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${firstGeneral.sessionId}`)).summary.status).toBe('idle')
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual({
-      state: 'ready',
-      sessionId: firstGeneral.sessionId,
+    const ready = { state: 'ready', sessionId: firstGeneral.sessionId }
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual(ready)
+    expect((await owner.json<TaskDetail>(`tasks/${firstGeneral.sessionId}`)).summary).toMatchObject({
+      harnessId: 'standard',
+      generalChat: true,
+      agentPrivate: true,
+      cwd: join(host.workspaceRoot, 'helpers', 'general'),
     })
 
-    // Switch 通用 to fake-acp: retires the idle Standard chat slot, keeping the old chat readable in history.
+    // Like any Agent, 通用 keeps its Harness: a switch is refused and retires nothing.
     const initialGeneral = (await owner.json<{ general: GeneralAgent }>('custom-agents/general')).general
-    const switched = await owner.json<GeneralAgent>('custom-agents/general', {
+    const switched = await owner.request('custom-agents/general', {
       method: 'PATCH',
       body: {
         requestId: randomUUID(),
@@ -427,20 +435,26 @@ describe('Host web search routes, external tainting, General Harness switching, 
         harnessId: 'fake-acp',
       },
     })
-    expect(switched.harnessId).toBe('fake-acp')
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual({ state: 'empty' })
-    expect((await owner.json<AppSnapshot>('snapshot')).generalAgent).toMatchObject({ harnessId: 'fake-acp' })
-
-    // Old chat is now historical (read-only for new messages).
-    const oldPrompt = await owner.request(`tasks/${firstGeneral.sessionId}/prompt`, {
-      method: 'POST',
-      body: { prompt: '还在旧会话发', requestId: randomUUID() },
+    expect(switched.status).toBe(409)
+    expect(await switched.json()).toMatchObject({ error: 'agent-harness-fixed' })
+    expect((await owner.json<{ general: GeneralAgent }>('custom-agents/general')).general).toMatchObject({
+      harnessId: 'standard',
+      revision: initialGeneral.revision,
     })
-    expect(oldPrompt.status).toBe(409)
-    expect(await oldPrompt.json()).toMatchObject({ error: 'agent-chat-history-read-only' })
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual(ready)
 
-    // Starting a new 通用 chat runs on fake-acp in helpers/general!
-    const nextGeneral = await owner.json<{ sessionId: string }>('tasks', {
+    // The chat it had is still its chat, and takes the next message.
+    const next = await owner.request(`tasks/${firstGeneral.sessionId}/prompt`, {
+      method: 'POST',
+      body: { prompt: '还在这个会话发', requestId: randomUUID() },
+    })
+    expect(next.status).toBe(200)
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${firstGeneral.sessionId}`)).summary.status).toBe('idle')
+
+    // A start that names another Harness is refused too, and starts nothing: such a start can only come from a page
+    // written before 通用 became an Agent, whose outcome the Host cannot confirm.
+    const before = (await owner.json<AppSnapshot>('snapshot')).tasks.length
+    const elsewhere = await owner.request('tasks', {
       method: 'POST',
       body: {
         customAgentId: 'general',
@@ -450,14 +464,34 @@ describe('Host web search routes, external tainting, General Harness switching, 
         requestId: randomUUID(),
       },
     })
-    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${nextGeneral.sessionId}`)).summary.status).toBe('idle')
-    const detail = await owner.json<TaskDetail>(`tasks/${nextGeneral.sessionId}`)
+    expect(elsewhere.status).toBe(503)
+    expect(await elsewhere.json()).toMatchObject({ error: 'general-start-unconfirmed' })
+    expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(before)
+  })
+
+  it('runs a 通用 an earlier version made on an external Harness there, privately, in helpers/general', async () => {
+    const host = await startTestHost({
+      seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [], harnessId: 'fake-acp', home: 'helpers/general' } }),
+    })
+    hosts.push(host)
+    const owner = await host.enroll({ listener: 'unix' })
+    const added = await owner.confirmed('agents', {
+      method: 'POST',
+      body: { id: 'fake-acp', name: 'Fake ACP', command: process.execPath, args: [FAKE_ACP_AGENT] },
+    })
+    expect(added.status).toBe(201)
+    const started = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { customAgentId: 'general', mode: 'agent', prompt: 'echo from general acp', requestId: randomUUID() },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status).toBe('idle')
+    const detail = await owner.json<TaskDetail>(`tasks/${started.sessionId}`)
     expect(detail.summary).toMatchObject({
       harnessId: 'fake-acp',
-      generalChat: true,
       agentPrivate: true,
       cwd: join(host.workspaceRoot, 'helpers', 'general'),
     })
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual({ state: 'ready', sessionId: started.sessionId })
   })
 
   it('tracks per-session external origins in BrowserBroker, rejecting private LAN and supporting grant, revoke, and forgetSession', () => {
@@ -538,7 +572,11 @@ describe('Host web search routes, external tainting, General Harness switching, 
         })
       },
     }
-    const host = await startTestHost({ plugins: [simpleProvider] })
+    // A 通用 an earlier version left behind, kept as an Agent on the built-in Harness.
+    const host = await startTestHost({
+      plugins: [simpleProvider],
+      seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
+    })
     hosts.push(host)
     const owner = await host.enroll({ listener: 'unix' })
     const task = await owner.json<{ sessionId: string }>('tasks', {

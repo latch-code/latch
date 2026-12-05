@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
 import type { DataExportState, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { DataExports, type ExportSources } from '../src/data-export.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
@@ -76,7 +77,8 @@ const GATEWAY_TOKEN = `lmg1.${'A'.repeat(43)}`
 
 describe('导出全部', () => {
   test('writes only allow-listed kinds: every planted secret stays out, and the manifest says what was written', async () => {
-    const host = await startTestHost({ plugins: [echo] })
+    // A 通用 an earlier version left behind, kept as an Agent: its memories go out as memory/general.json.
+    const host = await startTestHost({ plugins: [echo], seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
     hosts.push(host)
     const owner = await host.enroll({ listener: 'unix' })
     // A secret in every store an export must never read.

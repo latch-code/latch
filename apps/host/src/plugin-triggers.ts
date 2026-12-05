@@ -125,6 +125,11 @@ export class PluginTriggers {
     return new PluginTriggers(options, journal)
   }
 
+  /** Whether any thread of a plugin still names this Agent, so a migration must keep its record. */
+  namesAgent(agentId: string): boolean {
+    return Object.values(this.journal.read().threads).some(item => item.agentId === agentId)
+  }
+
   /** Whether `sessionId` was created as a dedicated plugin-triggered topic thread (distinct from retired historical chats). */
   ownsSession(sessionId: string): boolean {
     const state = this.journal.read()

@@ -6,6 +6,7 @@ import { afterEach, expect, test } from 'vitest'
 import type { AgentActivityPage, AgentMemory, CustomAgent, MemoryProposalList, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { RECALL_LIMITS } from '@latch-code/core/node-kit'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { CustomAgents } from '../src/custom-agents.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
@@ -64,7 +65,11 @@ const recallRows = async (owner: Device, sessionId: string) =>
   )
 
 test('an Agent recalls only its own saved memories, as a visible row counted in its activity, and other devices keep their scope', async () => {
-  const host = await startTestHost({ plugins: [plugin] })
+  // A 通用 an earlier version left behind: kept as an Agent, whose memories are a third owner to keep apart.
+  const host = await startTestHost({
+    plugins: [plugin],
+    seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
+  })
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' })
   const mine = await create(owner, '资料')

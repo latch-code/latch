@@ -239,33 +239,17 @@ export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools'
   }
 
 /**
- * 通用: the built-in agent. What you add applies to every session that picks no other agent; its own explicit chat
- * defaults to `standard` unless you choose another ready Harness here.
+ * 通用 is not built in any more: a new data directory has no Agents at all. A 通用 an earlier version wrote is kept as
+ * an ordinary Agent under the same ID `general` (other records and older phones name it), and it is renamed, edited and
+ * deleted like any other. Absent once it is gone, or where there never was one.
  */
-export interface GeneralAgent extends AgentConsultationSettings {
-  id: typeof GENERAL_AGENT_ID
-  /** The Host's fixed home for new 通用 topics; existing topics keep their original directory. */
-  home?: string
-  /** Optional Harness for 通用's own chat; absent means `standard`. */
-  harnessId?: string
-  /** Optional Host model when 通用's chat runs on a Harness that uses Latch's model services. */
-  model?: ModelRef
-  /** Optional default options (model, thinking, permission mode) for 通用's own chat. */
-  engineOptions?: Record<string, string>
-  instructions: string
-  /** Absent until you choose: such sessions load every enabled skill. An array, empty included, is exactly those. */
-  skills?: string[]
-  revision: number
-  updatedAt?: string
-}
-export interface GeneralAgentSummary extends AgentConsultationSettings {
-  id: typeof GENERAL_AGENT_ID
-  harnessId: string
-  model?: ModelRef
-  engineOptions?: Record<string, string>
-  available: boolean
-  unavailableReason?: string
-}
+export type GeneralAgent = CustomAgent & { id: typeof GENERAL_AGENT_ID }
+export type GeneralAgentSummary = CustomAgentSummary & { id: typeof GENERAL_AGENT_ID }
+/**
+ * The 通用 patch older clients send (`PATCH /custom-agents/general`): as `CustomAgentPatch`, except that `harnessId`
+ * may only repeat the Agent's own (409 `agent-harness-fixed` otherwise) and `skills` must name the skills it takes
+ * (`null`, which once meant 「all of them」, is refused with 400 `agent-skills-required`).
+ */
 export interface GeneralAgentPatch extends AgentConsultationSettings {
   requestId: string
   baseRevision: number
@@ -479,7 +463,8 @@ export interface AgentMemoryPatch {
 }
 
 export interface CustomAgentList {
-  general: GeneralAgent & { memoryCount: number }
+  /** The 通用 kept from an earlier version, apart from the list; absent where there is none. */
+  general?: GeneralAgent & { memoryCount: number }
   agents: CustomAgentSummary[]
   /** Enabled plugins, for 「可以使用」: identity and capability names only, so no admin scope is needed to choose among them. */
   plugins: Array<Pick<PluginInfo, 'id' | 'name' | 'description' | 'capabilities'>>
@@ -491,6 +476,7 @@ export interface CustomAgentDetail {
   memoryChanges: AgentMemoryChange[]
   sessions: TaskSummary[]
 }
+/** `GET /custom-agents/general` while that Agent exists; 404 `agent-not-found` once it is gone. */
 export interface GeneralAgentDetail {
   general: GeneralAgent
   memories: AgentMemory[]

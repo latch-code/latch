@@ -1111,6 +1111,10 @@ export class HarnessHub implements Bridge {
   generalChatOf(sessionId: string): boolean {
     return this.generalChats.has(sessionId) || this.meta.get(sessionId)?.generalChat === true
   }
+  /** Whether any session here is such a conversation: evidence that a 通用 an earlier version wrote was used. */
+  hasGeneralChat(): boolean {
+    return this.generalChats.size > 0 || this.meta.hasGeneralChat()
+  }
   /** The session's agent, which makes its contents private; available even when the driver cannot list its tasks. */
   agentOf(sessionId: string): TaskSummary['agent'] {
     return this.agentOwners.get(sessionId) ?? this.meta.get(sessionId)?.agent

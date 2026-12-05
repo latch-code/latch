@@ -275,7 +275,8 @@ export function AgentProfile({
   const held = offline || writes.held
   const schedulesOn = catalog?.features?.automations === true
   // 通用's schedules are the ones that name no Agent.
-  const automations = snapshot.automations?.filter(item => (general ? item.customAgentId === undefined : item.customAgentId === owner))
+  // Every schedule names its Agent, 通用's among them.
+  const automations = snapshot.automations?.filter(item => item.customAgentId === owner)
   const delegatedHandoffs = agentDelegatedHandoffs(snapshot, owner)
   const canRun = access.scopes.has('run')
   const generalHarnessId =
@@ -647,7 +648,7 @@ export function AgentProfile({
           <SchedulesTab
             catalog={catalog ?? undefined}
             access={access}
-            agentId={general ? undefined : owner}
+            agentId={owner}
             agent={summary}
             automations={automations}
             writes={scheduleWrites}

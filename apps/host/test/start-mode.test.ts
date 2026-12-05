@@ -3,9 +3,11 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CreateTaskInput, HarnessPlugin } from '@latch-code/sdk'
-import { LADDER_MODE } from '@latch-code/protocol'
+import type { CustomAgentList } from '@latch-code/protocol'
+import { GENERAL_AGENT_ID, LADDER_MODE } from '@latch-code/protocol'
 import { createRuntime } from '@latch-code/core'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { legacyMemory, seedLegacyAgents } from '@latch-code/testkit'
+import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -61,8 +63,8 @@ async function records(t: TestHost) {
     .map(line => JSON.parse(line) as { action: string; detail: Record<string, unknown> })
 }
 
-async function fixture(plugin: HarnessPlugin) {
-  const t = await startTestHost({ plugins: [plugin] })
+async function fixture(plugin: HarnessPlugin, options: Pick<TestHostOptions, 'seed'> = {}) {
+  const t = await startTestHost({ plugins: [plugin], ...options })
   cleanups.push(() => t.close())
   return { t, desktop: await t.enroll({ listener: 'unix' }) }
 }
@@ -85,6 +87,36 @@ describe('the start mode a Harness’s own settings configure', () => {
     const widened = (await records(t)).filter(record => record.action === 'task.mode.widened')
     expect(widened).toHaveLength(1)
     expect(widened[0]!.detail).toMatchObject({ source: 'cli-default' })
+  })
+
+  it('reads the settings for a start that names no Agent, which carries none of 通用’s own context', async () => {
+    const starts: CreateTaskInput[] = []
+    // A 通用 an earlier version left behind, with instructions and a memory of its own.
+    const { t, desktop } = await fixture(harness({ mode: 'auto', wider: true }, starts), {
+      seed: seedLegacyAgents({
+        general: { instructions: '先说结论', skills: [] },
+        memories: { general: [legacyMemory('mem_00000000-0000-4000-8000-000000000001', '发布前先跑检查')] },
+      }),
+    })
+    // The upgrade kept it, so what follows is about a start that leaves a living Agent alone, not a missing one.
+    expect((await desktop.json<CustomAgentList>('custom-agents')).general).toMatchObject({
+      id: GENERAL_AGENT_ID,
+      instructions: '先说结论',
+    })
+    const created = await desktop.confirmed('tasks', start({ startMode: 'auto' }))
+    expect(created.status).toBe(201)
+    const { sessionId } = (await created.json()) as { sessionId: string }
+    expect(starts).toHaveLength(1)
+    expect(starts[0]!.cliStartMode).toBe('auto')
+    expect(starts[0]!.config).toEqual([{ configId: LADDER_MODE, value: 'auto' }])
+    // Nothing of 通用 reaches it, and it is nobody's private session.
+    expect(starts[0]!.agentContext).toBeUndefined()
+    const summary = (await t.host.bridge.detail(sessionId)).summary
+    expect(summary).not.toHaveProperty('agentPrivate')
+    expect(summary).not.toHaveProperty('agent')
+    expect(summary).not.toHaveProperty('generalChat')
+    const widened = (await records(t)).filter(record => record.action === 'task.mode.widened')
+    expect(widened).toHaveLength(1)
   })
 
   it('refuses a mode this Mac’s own settings do not name, and a Harness with nothing to read', async () => {
@@ -125,6 +157,19 @@ describe('the start mode a Harness’s own settings configure', () => {
     expect(starts).toHaveLength(1)
     expect(starts[0]!.cliStartMode).toBeUndefined()
     expect(starts[0]!.config).toBeUndefined()
+    expect((await records(t)).filter(record => record.action === 'task.mode.widened')).toEqual([])
+  })
+
+  it('starts nothing for a lead that may dispatch work of its own, so it takes no mode either', async () => {
+    const starts: CreateTaskInput[] = []
+    const { t, desktop } = await fixture(harness({ mode: 'auto', wider: true }, starts))
+    // 让它自己派活 runs on Latch 内置, which has no settings of its own to read; a Harness that has them cannot lead a
+    // team at all, so this refusal is what a client sees. `startSession` excludes `autoTeam` from a hand start as well,
+    // a clause nothing can reach today: no test fails without it.
+    const asked = await desktop.confirmed('tasks', start({ startMode: 'auto', autoTeam: true }))
+    expect(asked.status).toBe(409)
+    expect(await asked.json()).toMatchObject({ error: 'auto-team-unsupported' })
+    expect(starts).toEqual([])
     expect((await records(t)).filter(record => record.action === 'task.mode.widened')).toEqual([])
   })
 

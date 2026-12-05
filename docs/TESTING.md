@@ -408,6 +408,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 - 数据目录、工作区、运行目录的父目录与 TLS 材料都在一个新的临时目录中（前缀短，`host.sock` 路径不超过 macOS 的 104 字节上限）；`close()` 关闭 Host 并删除整个目录。
 - 默认 `port: 0`、`demo: true`、`uiDir: dist/web`、`rateLimits: 'relaxed'` 与测试确认后端（`presenceMode: 'approve'`）；其他 `ServerOptions` 原样传给 `startServer`。
 - 不传 `commandDirectories` 的测试 Host 按名字找不到任何命令；需要假 CLI 的用例用 `loginPrograms` 与 `commandDirectories` 只指向临时目录。
+- `seed({ dataDir, workspaceRoot })` 在启动之前写入数据目录：只用手写的旧版本文件，例如 testkit 的 `legacyAgentsFile`、`writeLegacyAgents` 与 `seedLegacyAgents`（`src/legacy-agents.ts`）写出 v2/v3 的 `agents/custom.json`，用来测旧「通用」的升级（从不复制真实数据）。
 - 不传 `cliStore` 的测试 Host 不读也不删任何 CLI 自己的存储（pi 的会话文件与项目信任）；`pi-store.test.ts` 与 `e2e/pi-history.e2e.ts` 只把它指向写了假会话文件的临时主目录。
 - 三种入口：
 

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { AppSnapshot, CustomAgent, CustomAgentDetail, CustomAgentList, Handoff, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
@@ -68,7 +68,13 @@ const choice = (page: Page, name: RegExp) => page.getByRole('menuitemradio', { n
 
 it('opens an Agent profile from the header with mouse, keyboard, and touch, including over Find on a tablet', async () => {
   await mkdir(OUT, { recursive: true })
-  const host = await startTestHost({ hostName: '工作 Mac', now: () => VISUAL_TIME, clock: () => VISUAL_TIME })
+  // Latch has no built-in 通用: this data directory is one an earlier version left one in.
+  const host = await startTestHost({
+    hostName: '工作 Mac',
+    now: () => VISUAL_TIME,
+    clock: () => VISUAL_TIME,
+    seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
+  })
   const browser = await chromium.launch(browserLaunchOptions())
   try {
     const owner = await host.enroll({ listener: 'unix' })
@@ -190,7 +196,8 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
 
 it('creates an Agent, continues its one chat, keeps its profile, talks with 通用, and says when a start is refused or unknown', async () => {
   await mkdir(OUT, { recursive: true })
-  const host = await startTestHost({ plugins: [fixture] })
+  // Latch has no built-in 通用: this data directory is one an earlier version left one in.
+  const host = await startTestHost({ plugins: [fixture], seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
   const browser = await chromium.launch(browserLaunchOptions())
   try {
     const owner = await host.enroll({ listener: 'unix' })
@@ -215,7 +222,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '我的 Agent 1440')
 
-    // 我的 Agent is the other place beside Code; its list starts with 通用, built in, and nothing of the person's own yet.
+    // 我的 Agent is the other place beside Code; its list holds the 通用 kept here and nothing of the person's own yet.
     await place(page, '我的 Agent').click()
     await page.getByRole('list', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').waitFor()
     const overview = page.locator('.agents-home')
@@ -904,7 +911,8 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
 
 it('opens the Agent row actions by keyboard and retries a lost deletion response after navigation and scope changes', async () => {
   await mkdir(OUT, { recursive: true })
-  const host = await startTestHost({ plugins: [fixture] })
+  // Latch has no built-in 通用: this data directory is one an earlier version left one in.
+  const host = await startTestHost({ plugins: [fixture], seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
   const browser = await chromium.launch(browserLaunchOptions())
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
   try {

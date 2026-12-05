@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { writeHostState } from '@latch-code/host/host-state'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 import { openSection, openSettings } from './helpers/layout.ts'
 
@@ -18,7 +19,12 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-electron-export-')))
     const parent = join(root, 'exports')
     await mkdir(parent)
-    const testHost = await startTestHost({ demo: true, uiDir: resolve('dist/web') })
+    // The memory the export reads belongs to a 通用 an earlier version left here; Latch creates none.
+    const testHost = await startTestHost({
+      demo: true,
+      uiDir: resolve('dist/web'),
+      seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
+    })
     const { host } = testHost
     let application: ElectronApplication | undefined
     try {

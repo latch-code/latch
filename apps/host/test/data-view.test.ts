@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
 import { CUSTOMIZATION_REVISION_LIMIT, DATA_KINDS, MEMORY_UNDO_DAYS, type AuditPage, type DataInventory } from '@latch-code/protocol'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { ATTACHMENT_TTL } from '../src/attachments.ts'
 import { AUDIT_DETAIL } from '../src/audit.ts'
 import { AUDIT_FIELDS } from '../src/audit-fields.ts'
@@ -89,7 +90,8 @@ describe('设置 › 数据', () => {
 describe('审计记录', () => {
   test('names every action, newest first, filtered and paged; ids and hashes short, code-derived hashes never', async () => {
     expect(Object.keys(AUDIT_LABELS).sort()).toEqual(Object.keys(AUDIT_DETAIL).sort())
-    const host = await startTestHost()
+    // A 通用 an earlier version left behind, kept as an Agent whose memory write is audited.
+    const host = await startTestHost({ seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
     hosts.push(host)
     const owner = await host.enroll({ listener: 'unix', name: '这台 Mac' })
     const phone = await host.enroll({ listener: 'loopback-tcp', name: '浏览器' })

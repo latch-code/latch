@@ -27,7 +27,7 @@ import {
   parsePairingPayload,
 } from '@latch-code/link-wire'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import type {
   AppSnapshot,
   GitPrState,
@@ -2240,7 +2240,9 @@ describe('native Host entry with existing authorization', () => {
   })
   it('guards private work items and checks the window again after reading an exact reply', async () => {
     let now = Date.now()
-    const host = await startTestHost({ demo: true, native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    // 通用 exists only on a data directory an earlier version left with one in it.
+    const seed = seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } })
+    const host = await startTestHost({ demo: true, native: { host: '127.0.0.1', port: 0 }, now: () => now, seed })
     cleanup.push(() => host.close())
     const owner = await desktopOf(host)
     const registered = await pair(host, owner)

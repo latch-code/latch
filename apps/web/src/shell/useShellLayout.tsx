@@ -85,7 +85,7 @@ import { useAgentMentions } from '../agents/AgentMentions.tsx'
 import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
 import type { SchedulePrefill } from '../agents/activity.ts'
 import { askDelegateFocus } from '../agents/delegateFocus.ts'
-import { readsAgents } from '../agents/model.ts'
+import { hasGeneral, readsAgents } from '../agents/model.ts'
 import { defaultAddressee, rosterRows, rosterTopics } from '../agents/roster.ts'
 import { fillDraft } from '../agents/opening.ts'
 import {
@@ -1240,7 +1240,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    */
   const steppedRows = () => {
     if (entries.includes('agents') && space === 'agents' && agentsFilter !== 'archived')
-      return rosterTopics(rosterRows(snapshot, { general: readsAgents(snapshot) }))
+      return rosterTopics(rosterRows(snapshot, { general: hasGeneral(snapshot) }))
     return listedSessions(snapshot.tasks, catalog?.workspaces, {
       filter,
       search: phone ? search : '',
@@ -1256,7 +1256,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    */
   const delegate = () => {
     askDelegateFocus()
-    openMyAgent({ id: defaultAddressee(rosterRows(snapshot, { general: snapshot.device.dataScope === 'all' })) })
+    openMyAgent({ id: defaultAddressee(rosterRows(snapshot, { general: hasGeneral(snapshot) })) })
   }
   /**
    * 我的 Agent opens its Host-selected chat. The first-message page also holds this device's unconfirmed receipt.

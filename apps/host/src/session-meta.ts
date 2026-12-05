@@ -517,6 +517,12 @@ export class SessionMetaStore implements SessionReceipts {
     return false
   }
 
+  /** Whether a session here is 通用's own chat, which the 通用 migration reads as that Agent having been used. */
+  hasGeneralChat(): boolean {
+    for (const meta of this.meta.values()) if (meta.generalChat) return true
+    return false
+  }
+
   /** The session a plugin page started with this request ID. */
   findOrigin(app: string, requestId: string, install: string): string | undefined {
     for (const [sessionId, meta] of this.meta)

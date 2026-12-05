@@ -215,7 +215,7 @@ public enum PhoneAgents {
     /** The snapshot with what only a content window may show taken out, for when a window closes. */
     public static func withoutPrivate(_ snapshot: NativeJSON) -> NativeJSON {
         guard case var .object(value) = snapshot else { return snapshot }
-        for key in ["customAgents", "agentChats", "automations", "agentProposals", "agentResults", "computer"] { value.removeValue(forKey: key) }
+        for key in ["customAgents", "generalAgent", "agentChats", "automations", "agentProposals", "agentResults", "computer"] { value.removeValue(forKey: key) }
         return PhoneWorkItems.withoutBody(PhoneSessions.withoutTeams(.object(value)))
     }
     public static func validId(_ id: String) -> Bool { id == generalId || LinkBytes.matches(id, "agt_[a-f0-9-]{36}") }
@@ -223,9 +223,16 @@ public enum PhoneAgents {
     public static func entries(_ snapshot: NativeJSON, windowOpen: Bool = true) -> [PhoneAgentEntry] {
         guard access(snapshot, windowOpen: windowOpen) == .ready else { return [] }
         let catalog = snapshot["catalog"]
-        let general = PhoneAgentEntry(id: generalId, name: generalName, general: true, avatar: .general, face: .idle, duty: generalDuty,
-            runs: "内置 · 每个会话自己选 Harness", harnessId: nil, place: nil, available: true, unavailableReason: nil)
-        return [general] + snapshot["customAgents"].array.compactMap { agent in
+        // 通用 is not built in: it is shown only where this Host still has that Agent, as the Host describes it.
+        let record = snapshot["generalAgent"]
+        let generalAvailable = record["available"].bool
+        let general = record == .null
+            ? []
+            : [PhoneAgentEntry(id: generalId, name: record["name"].string ?? generalName, general: true, avatar: PhoneAgentAvatar.parse(record["avatar"]),
+                face: face(snapshot, id: generalId, available: generalAvailable), duty: duty(record), runs: runsWith(catalog, agent: record),
+                harnessId: record["harnessId"].string, place: nil, available: generalAvailable,
+                unavailableReason: generalAvailable ? nil : record["unavailableReason"].string)]
+        return general + snapshot["customAgents"].array.compactMap { agent in
             guard let id = agent["id"].string, validId(id), id != generalId else { return nil }
             let available = agent["available"].bool
             return PhoneAgentEntry(id: id, name: agent["name"].string ?? "Agent", general: false, avatar: PhoneAgentAvatar.parse(agent["avatar"]),

@@ -15,6 +15,7 @@ import type {
 } from '@latch-code/protocol'
 import type { HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
 import { createRuntime } from '@latch-code/core'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
@@ -60,8 +61,10 @@ function deferred() {
   return { promise, resolve }
 }
 let held = deferred()
-async function fixture() {
-  const host = await startTestHost({ plugins: [plugin] })
+/** `withGeneral`: a data directory an earlier version left with a 通用 in it, which the Host keeps as an Agent. */
+async function fixture(withGeneral = false) {
+  const seed = withGeneral ? { seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) } : {}
+  const host = await startTestHost({ plugins: [plugin], ...seed })
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' })
   return { host, owner }
@@ -180,7 +183,7 @@ test('the agent and the person propose, nothing is saved until the person saves,
 })
 
 test('a conversation with 通用 takes proposals as its own, and a plain session gets no propose_memory', async () => {
-  const { owner } = await fixture()
+  const { owner } = await fixture(true)
   const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
     method: 'POST',
     body: { customAgentId: 'general', prompt: 'propose it', mode: 'agent', model, requestId: randomUUID() },

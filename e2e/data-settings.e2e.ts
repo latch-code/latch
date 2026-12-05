@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { latchEnv } from '@latch-code/host/env'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { openSection, openSettings } from './helpers/layout.ts'
@@ -15,7 +16,12 @@ describe('设置 › 数据 and 安全记录 in a browser', { timeout: 180_000 }
   let browser: Browser
 
   beforeAll(async () => {
-    host = await startTestHost({ demo: true, uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web') })
+    host = await startTestHost({
+      demo: true,
+      uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web'),
+      // 通用 is not built in: this data directory is one an earlier version left it in, so it has memories to read.
+      seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
+    })
     const desktop = await host.enroll({ listener: 'unix', name: '本机桌面端' })
     // Something to read: a memory written by the desktop app, and a device renamed.
     await desktop.json('custom-agents/general/memories', { method: 'POST', body: { requestId: randomUUID(), content: '喜欢简短的回答' } })

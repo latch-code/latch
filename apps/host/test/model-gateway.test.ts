@@ -1035,21 +1035,28 @@ describe('sessions of a harness with its own models on a saved service', () => {
 
   it('refuses a move as it refuses any change: a read-only device, a private session, a service whose address is not confirmed', async () => {
     const { t, fake, desktop, phone, chat } = await host({ FAKE_ACP_CAPS: 'resume' })
-    // 通用 has something private, so a session of a device that may read it is as private as an Agent's.
-    const list = await desktop.json<{ general: { revision: number } }>('custom-agents')
-    await desktop.json('custom-agents/general', {
-      method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'PRIVATE RULES' },
+    // A plain session carries no Agent context any more: the private session is an Agent's, with something private.
+    const agent = await desktop.json<{ id: string }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '私密',
+        description: '',
+        harnessId: 'opencode',
+        mode: 'agent',
+        instructions: 'PRIVATE RULES',
+        skills: [],
+      },
     })
     const started = await desktop.request('tasks', {
       method: 'POST',
-      body: { prompt: 'echo own', requestId: randomUUID(), mode: 'agent', harnessId: 'opencode', ownModel: true },
+      body: { prompt: 'echo own', requestId: randomUUID(), customAgentId: agent.id, ownModel: true },
     })
     expect(started.status).toBe(201)
     const sessionId = ((await started.json()) as { sessionId: string }).sessionId
     const detail = () => desktop.json<TaskDetail>(`tasks/${sessionId}`)
     await vi.waitFor(async () => expect((await detail()).summary.status).toBe('idle'), { timeout: 10_000 })
-    expect((await detail()).summary).toMatchObject({ agentPrivate: true })
+    expect((await detail()).summary).toMatchObject({ agent: { customAgentId: agent.id } })
     const modelId = (await detail()).config!.find(option => option.category === 'model')!.id
     const move = (device: TestDevice, value: string) =>
       device.request(`tasks/${sessionId}/config`, { method: 'POST', body: { configId: modelId, value, requestId: randomUUID() } })

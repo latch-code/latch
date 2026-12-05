@@ -31,8 +31,8 @@ function plans(saved: CustomAgent) {
   }
   return new AgentPlans({
     agents: {
-      get: () => saved,
-      general: () => ({ instructions: '', skills: undefined }),
+      record: () => saved,
+      general: () => undefined,
       memories: () => [],
       definitionHash: () => 'definition',
     } as never,

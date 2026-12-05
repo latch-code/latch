@@ -320,16 +320,39 @@ it('a personal first message borrows only selected instructions, and a follow-up
 })
 
 it('borrows instructions and allows a real project edit in a private Code session', async () => {
-  await owner.json('custom-agents/general/memories', {
+  // A Code session that names no Agent carries nothing of any Agent and is not private. A private Code session comes
+  // from a private source: this one is forked from an Agent's own chat, so it is private and belongs to no Agent.
+  const solo = await owner.json<CustomAgent>('custom-agents', {
     method: 'POST',
-    body: { requestId: randomUUID(), content: '发布说明用中文。' },
+    body: {
+      harnessId: 'standard',
+      mode: 'agent',
+      skills: [],
+      requestId: randomUUID(),
+      name: '私密来源',
+      description: '私有对话',
+    },
   })
+  const chat = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { requestId: randomUUID(), customAgentId: solo.id, prompt: '记录此会话的入口' },
+  })
+  await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${chat.sessionId}`)).summary.status).toBe('idle')
+  const source = await owner.json<TaskDetail>(`tasks/${chat.sessionId}`)
   const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
     method: 'POST',
-    body: { requestId: randomUUID(), harnessId: 'standard', mode: 'agent', prompt: '记录此会话的入口' },
+    body: {
+      requestId: randomUUID(),
+      harnessId: 'standard',
+      mode: 'agent',
+      workspaceId: 'default',
+      prompt: '记录此会话的入口',
+      forkOf: { taskId: chat.sessionId, upToMessageId: source.messages.at(-1)!.id },
+    },
   })
   const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
   await expect.poll(async () => (await detail()).summary).toMatchObject({ status: 'idle', agentPrivate: true })
+  expect((await detail()).summary.agent).toBeUndefined()
   await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).click()
   await openSession(page, sessionId)
   await page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true }).fill(PRIVATE_CODE)

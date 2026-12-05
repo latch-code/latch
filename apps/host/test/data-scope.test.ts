@@ -4,11 +4,11 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot, CustomAgentList, Device, Message, TaskDetail, TurnChanges } from '@latch-code/protocol'
+import type { AppSnapshot, Device, Message, TaskDetail, TurnChanges } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { insideRootsSync } from '../src/paths.ts'
 import { filesTaskContent } from '../src/task-content.ts'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
@@ -244,14 +244,14 @@ describe('private sessions for a `files` device', () => {
   }
 
   it('leaves them out of the detail, the snapshot and the event stream', async () => {
-    const t = await startTestHost({ plugins: [provider] })
+    // 通用 kept from an earlier version: its own chat is private without naming an Agent on the session.
+    const model = { providerId: 'scope-provider', model: 'fixture' }
+    const t = await startTestHost({
+      plugins: [provider],
+      seed: seedLegacyAgents({ general: { instructions: 'PRIVATE RULES', harnessId: 'standard', model } }),
+    })
     hosts.push(t)
     const owner = await t.enroll({ listener: 'unix' })
-    const list = await owner.json<CustomAgentList>('custom-agents')
-    await owner.json('custom-agents/general', {
-      method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'PRIVATE RULES' },
-    })
     const browser = await t.enroll({ scopes: ['view', 'run'] })
     expect(browser.device.dataScope).toBe('files')
     const controller = new AbortController()
@@ -268,7 +268,7 @@ describe('private sessions for a `files` device', () => {
     })().catch(() => {})
     const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
       method: 'POST',
-      body: { prompt: 'Private plan', requestId: randomUUID(), mode: 'chat', model: { providerId: 'scope-provider', model: 'fixture' } },
+      body: { prompt: 'Private plan', requestId: randomUUID(), customAgentId: 'general' },
     })
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, SLOW).toBe('idle')
     expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary).toMatchObject({ agentPrivate: true })

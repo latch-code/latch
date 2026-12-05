@@ -5,8 +5,8 @@ import type {
   AgentSkillBody,
   AutomationConfig,
   CustomAgent,
+  AgentMemory,
   CustomAgentSummary,
-  GeneralAgentSummary,
   HarnessInfo,
   ModelRef,
   PluginInfo,
@@ -26,6 +26,16 @@ import {
   type CustomAgents,
 } from './custom-agents.ts'
 import type { AutomationPlan } from './automations.ts'
+
+/** What an unattended turn of a session with no Agent runs on, and the revisions it was authorized against. */
+export interface PlainRunPlan {
+  basis: string
+  persistent: boolean
+  harnessId: string
+  mode: 'agent'
+  model: ModelRef
+  revisions: Record<string, string>
+}
 
 const WORK_COMPUTER = '这个助手在另一台电脑上工作。请打开它的工作电脑继续。'
 const STANDARD = 'standard'
@@ -49,7 +59,7 @@ function engineChoices(
 }
 
 interface Options {
-  agents: Pick<CustomAgents, 'get' | 'general' | 'memories' | 'definitionHash'>
+  agents: Pick<CustomAgents, 'record' | 'general' | 'memories' | 'definitionHash'>
   harness(id: string): HarnessInfo | undefined
   plugins(): PluginInfo[]
   skills(): SkillInfo[]
@@ -122,59 +132,19 @@ export class AgentPlans {
 
   /** 「认识你」 as the Agent's page shows it: how many of 通用's confirmed memories its turns carry now, of how many. */
   private factCounts(agent: CustomAgent): { sent: number; total: number } {
-    const { facts, total } = generalFacts(this.options.agents.memories(GENERAL_AGENT_ID))
+    const { facts, total } = generalFacts(this.generalMemories())
     return { sent: agent.generalFactsOff ? 0 : facts.length, total }
   }
 
-  /** Summary of 通用's own chat settings and whether a topic can start on it now. */
-  generalSummary(): GeneralAgentSummary {
-    const general = this.options.agents.general()
-    const harnessId = general.harnessId ?? STANDARD
-    const unavailableReason = this.unavailable({
-      id: GENERAL_AGENT_ID,
-      name: '通用',
-      description: '',
-      harnessId,
-      mode: 'agent',
-      ...(general.model ? { model: general.model } : {}),
-      ...(general.engineOptions ? { engineOptions: general.engineOptions } : {}),
-      instructions: general.instructions,
-      skills: this.generalSkills(general.skills) ?? [],
-      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' },
-      revision: general.revision,
-      createdAt: '',
-      updatedAt: general.updatedAt ?? '',
-    })
-    return {
-      id: GENERAL_AGENT_ID,
-      harnessId,
-      ...(general.model ? { model: general.model } : {}),
-      ...(general.engineOptions ? { engineOptions: general.engineOptions } : {}),
-      ...(general.canConsultAgents ? { canConsultAgents: true } : {}),
-      ...(general.canConsultDeepSeek ? { canConsultDeepSeek: true } : {}),
-      ...(general.canConsultLocalAgents ? { canConsultLocalAgents: true } : {}),
-      ...(general.useOwnPermissionsForConsultations ? { useOwnPermissionsForConsultations: true } : {}),
-      ...(general.canDispatchCode ? { canDispatchCode: true } : {}),
-      ...(general.canSearchWeb ? { canSearchWeb: true } : {}),
-      available: unavailableReason === undefined,
-      ...(unavailableReason ? { unavailableReason } : {}),
-    }
+  /** 通用's own memories while that Agent is here; none once it is gone. */
+  private generalMemories(): readonly AgentMemory[] {
+    return this.options.agents.general() ? this.options.agents.memories(GENERAL_AGENT_ID) : []
   }
 
-  /** Selection for a new explicit topic of 通用 in its fixed home. */
-  generalSelection(chosen: { harnessId?: string; model?: ModelRef }): AgentSessionSelection {
+  /** Summary of the 通用 kept from an earlier version, for clients that read it apart from the list; absent without it. */
+  generalSummary(tasks: readonly TaskSummary[]): (CustomAgentSummary & { id: typeof GENERAL_AGENT_ID }) | undefined {
     const general = this.options.agents.general()
-    const harnessId = general.harnessId ?? STANDARD
-    const harness = this.options.harness(harnessId)
-    const model = chosen.model ?? general.model
-    const config = engineChoices(harness, general.engineOptions, 'agent')
-    return {
-      harnessId,
-      mode: 'agent',
-      workspaceId: 'default',
-      ...(model ? { model } : {}),
-      ...(config.length ? { config } : {}),
-    }
+    return general ? { ...this.summary(general, tasks), id: GENERAL_AGENT_ID } : undefined
   }
 
   /** The request's choices on top of the agent's defaults: changing them affects only this session. */
@@ -205,44 +175,23 @@ export class AgentPlans {
    * does for a Code session.
    */
   agentContext(id: string, harnessId: string, scope: DataScope | undefined, consultation = false): AgentExecutionContext {
-    const agent = this.options.agents.get(id)
+    const agent = this.options.agents.record(id)
     assertAgentWorksHere(agent)
     return this.build(agent, harnessId, scope === 'all', consultation)
   }
 
-  /** What a session on this engine that picks no other agent receives; undefined while 通用 has nothing to add. */
-  generalContext(harnessId: string): AgentExecutionContext | undefined {
-    const delivery = this.options.harness(harnessId)?.agentContext
-    if (!delivery) return undefined
-    const { instructions, skills: chosen } = this.options.agents.general(),
-      memories = this.options.agents.memories(GENERAL_AGENT_ID),
-      skills = this.generalSkills(chosen)
-    if (!instructions.trim() && !memories.length && skills === undefined) return undefined
-    const harness = this.options.harness(harnessId)!
-    return agentContext({
-      delivery,
-      revision: this.options.agents.definitionHash(GENERAL_AGENT_ID),
-      ...this.skillDelivery(harness, skills),
-      brief: {
-        agentName: '通用',
-        engineName: harness.capabilities.display.label,
-        instructions,
-        memories,
-        skillNames: this.skillNames(harness, skills ?? []),
-      },
-    })
-  }
-
   /**
-   * A conversation with 通用: what any session on the Harness gets from 通用, and on a Harness that can call it,
-   * `propose_memory`. Such a conversation always has a context, so its turns stay private even while 通用 is empty.
+   * The explicit chat of the 通用 kept from an earlier version: its own context, and on a Harness that can call it,
+   * `propose_memory`. Such a conversation records no `agent` (`TaskSummary.generalChat`), so its turns stay private.
    */
-  generalChatContext(harnessId: string, base: AgentExecutionContext | undefined): AgentExecutionContext | undefined {
+  generalChatContext(harnessId: string, scope: DataScope | undefined): AgentExecutionContext | undefined {
+    const general = this.options.agents.general()
+    if (!general) return undefined
+    const context = this.build(general, harnessId, scope === 'all')
     const harness = this.options.harness(harnessId)
-    if (!harness || !canPropose(harness)) return base
     return {
-      ...(base ?? { instructions: '', revision: this.options.agents.definitionHash(GENERAL_AGENT_ID) }),
-      proposals: true,
+      ...context,
+      ...(harness && canPropose(harness) ? { proposals: true as const } : {}),
       ...(harnessId === STANDARD ? { generalChat: true as const } : {}),
     }
   }
@@ -251,11 +200,14 @@ export class AgentPlans {
   automation(
     config: AutomationConfig | Pick<AutomationConfig, 'customAgentId' | 'model' | 'projectId'>,
     trigger: 'schedule' | 'manual' = 'schedule',
+    /** The definition hash the schedule was turned on under, while a migration rewrites its basis. */
+    definitionOverride?: string,
   ): AutomationPlan {
-    const agent = config.customAgentId ? this.options.agents.get(config.customAgentId) : undefined
-    const general = agent ? undefined : this.options.agents.general()
+    // Nothing runs without an Agent: a schedule whose Agent is gone fails and stays on record as it did.
+    if (!config.customAgentId) throw new AppError(409, 'agent-not-found', '这个定时任务还没有选择 Agent。')
+    const agent = this.options.agents.record(config.customAgentId)
     const workspaceId = config.projectId
-    const harnessId = agent?.harnessId ?? general?.harnessId ?? STANDARD
+    const harnessId = agent.harnessId
     const harness = this.options.harness(harnessId)
     if (!harness || harness.status !== 'ready')
       throw new AppError(409, 'agent-unavailable', '这个 Harness 暂时不可用，请检查电脑上的配置。')
@@ -265,48 +217,49 @@ export class AgentPlans {
     // The run's own choice, the Agent's, the project's 默认模型, then the Host's default where the harness has none of its own.
     // An Agent on a Harness with its own models may have picked one of those among its options: that is the Agent's
     // choice too, so the project's default stays out of its way, as it does when a session sends start options.
-    const configuredOptions = agent ? agent.engineOptions : general?.engineOptions
+    const configuredOptions = agent.engineOptions
     const ownOptions = !hostModel && Object.keys(configuredOptions ?? {}).length > 0
     const model =
       config.model
-      ?? agent?.model
-      ?? general?.model
+      ?? agent.model
       ?? (ownOptions ? undefined : this.options.projectModel(workspaceId, harnessId))
       ?? (hostModel ? this.options.defaultModel() : undefined)
     if (hostModel && (!model || !this.options.modelAvailable(model))) throw new AppError(409, 'provider-unavailable', '请先配置模型服务。')
     const provider = model ? this.options.providerOwner(model.providerId) : undefined
     if (hostModel && !provider) throw new AppError(409, 'provider-unavailable', '模型服务不可用。')
-    if (agent) {
-      const reason = this.unavailable(agent)
-      if (reason) throw new AppError(409, 'agent-unavailable', reason)
-    }
-    const owner = agent?.id ?? GENERAL_AGENT_ID,
+    const reason = this.unavailable(agent)
+    if (reason) throw new AppError(409, 'agent-unavailable', reason)
+    const owner = agent.id,
       plugins = this.options.plugins()
     // A run's capabilities are every plugin that could give it tools or skills, so one turned on later changes what was
     // turned on. An engine or a model service alone gives it nothing, and most have no revision that survives a restart.
-    const skills = agent?.skills ?? this.generalSkills(this.options.agents.general().skills)
+    const skills = agent.skills
     const tools =
-      agent?.tools
+      agent.tools
       ?? plugins
         .filter(plugin => plugin.capabilities.some(item => item.startsWith('tool:') || item.startsWith('skill:')))
         .map(plugin => plugin.id)
-    const skillOwners = skills ? skills.map(id => id.slice(0, id.indexOf(':'))) : tools
+    const skillOwners = skills.map(id => id.slice(0, id.indexOf(':')))
     const owners = harnessId === STANDARD ? [STANDARD_PLUGIN, provider!, ...tools, ...skillOwners] : [...skillOwners]
     const snapshot = this.options.revisions([...new Set(owners)])
-    // A run's basis covers what it receives, so neither 「认识你」 nor 「它做过什么」 goes in: a fact confirmed in 通用 would
+    // A run's basis covers what it receives, so neither 「认识你」 nor 「它做过什么」 goes in: a fact confirmed elsewhere would
     // otherwise pause every schedule. The person's own later turns in that session carry them.
-    const context = agent ? this.build(agent, harnessId, false) : this.generalContext(harnessId)
-    const definition = this.options.agents.definitionHash(owner)
-    const mode = agent?.mode ?? 'agent'
+    // 通用's runs record no Agent of the shape a proposal is kept under, so they propose nothing, as before.
+    const built = this.build(agent, harnessId, false)
+    const { proposals: _proposals, ...withoutProposals } = built
+    const context = agent.id === GENERAL_AGENT_ID ? withoutProposals : built
+    const definition = definitionOverride ?? this.options.agents.definitionHash(owner)
+    const mode = agent.mode
     const choices = engineChoices(harness, configuredOptions, mode, true)
     return {
+      owner,
       basis: sha256Hex(
         canonicalJson({
           definition,
           harnessId,
           mode,
           ...(model ? { model } : {}),
-          tools: agent?.tools ?? null,
+          tools: agent.tools ?? null,
           revisions: snapshot.hashed,
           environment: this.options.environment(workspaceId),
           ...(this.options.harnessExecution && harnessId !== STANDARD
@@ -320,27 +273,65 @@ export class AgentPlans {
       ...(choices.length ? { config: choices } : {}),
       ...(model ? { model } : {}),
       agentContext: {
-        ...(context ?? { instructions: '', revision: definition }),
+        ...context,
         expectedRevisions: snapshot.revisions,
         ...(trigger === 'schedule' ? { unattended: true } : {}),
       },
     }
   }
 
-  /** Nobody chose 通用 for a session, so a skill whose plugin went away drops out rather than stopping ordinary work. */
-  private generalSkills(skills: string[] | undefined): string[] | undefined {
-    if (!skills) return undefined
-    const known = new Set(this.options.skills().map(skill => skill.id))
-    return skills.filter(id => known.has(id))
+  /**
+   * An unattended turn of a plain Code session, which has no Agent at all: 「按 PR 反馈自动运行」 continues one. Nothing of
+   * 我的 Agent goes into such a turn; the plan only says what it may run on and what it was authorized against, so a
+   * change of model service, project or plugin revisions refuses the next turn.
+   */
+  plainRun(config: Pick<AutomationConfig, 'model' | 'projectId'>): PlainRunPlan {
+    const harness = this.options.harness(STANDARD)
+    if (!harness || harness.status !== 'ready')
+      throw new AppError(409, 'harness-unavailable', '这个 Harness 暂时不可用，请检查电脑上的配置。')
+    const workspaceId = config.projectId
+    if (workspaceId && !this.options.projectUsable(workspaceId))
+      throw new AppError(409, 'workspace-unavailable', '找不到所选项目，或它暂不可用。')
+    const model = config.model ?? this.options.projectModel(workspaceId, STANDARD) ?? this.options.defaultModel()
+    if (!model || !this.options.modelAvailable(model)) throw new AppError(409, 'provider-unavailable', '请先配置模型服务。')
+    const provider = this.options.providerOwner(model.providerId)
+    if (!provider) throw new AppError(409, 'provider-unavailable', '模型服务不可用。')
+    // As a scheduled run: every plugin that could give the turn tools or skills is part of what was authorized.
+    const tools = this.options
+      .plugins()
+      .filter(plugin => plugin.capabilities.some(item => item.startsWith('tool:') || item.startsWith('skill:')))
+      .map(plugin => plugin.id)
+    const snapshot = this.options.revisions([...new Set([STANDARD_PLUGIN, provider, ...tools])])
+    return {
+      basis: sha256Hex(
+        canonicalJson({
+          definition: null,
+          harnessId: STANDARD,
+          mode: 'agent',
+          model,
+          tools: null,
+          revisions: snapshot.hashed,
+          environment: this.options.environment(workspaceId),
+        }),
+      ),
+      persistent: snapshot.persistent,
+      harnessId: STANDARD,
+      mode: 'agent',
+      model,
+      revisions: snapshot.revisions,
+    }
   }
 
   private build(agent: CustomAgent, harnessId: string, personal: boolean, consultation = false): AgentExecutionContext {
     const harness = this.options.harness(harnessId)
     if (!harness?.agentContext) throw new AppError(409, 'agent-unavailable', '这个 Harness 收不到 Agent 的指令。')
-    const facts = personal && !agent.generalFactsOff ? generalFacts(this.options.agents.memories(GENERAL_AGENT_ID)).facts : []
+    // 通用 kept its ID from before Agents had one of the shape sessions record, so its own sessions record none and
+    // stay private by their own mark (`TaskSummary.generalChat`, `agentPrivate`).
+    const ref = agent.id === GENERAL_AGENT_ID ? {} : { agent: { customAgentId: agent.id } }
+    const facts = personal && !agent.generalFactsOff && agent.id !== GENERAL_AGENT_ID ? generalFacts(this.generalMemories()).facts : []
     const digest = personal ? this.options.digest?.(agent.id) : undefined
     return agentContext({
-      agent: { customAgentId: agent.id },
+      ...ref,
       delivery: harness.agentContext,
       revision: this.options.agents.definitionHash(agent.id),
       ...(agent.tools ? { pluginIds: agent.tools } : {}),

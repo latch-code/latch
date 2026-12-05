@@ -213,7 +213,8 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 
 ### 我的 Agent 与定时
 
-- **权限。** `/custom-agents…` 与 `/automations…` 读要 `view`、写要 `run`，都要数据范围 `all`（403 `agent-scope-required`）。Agent 会话的内容只给 `all`；只有 `all` 设备发出的一轮带上「通用」与「认识你」的事实，`agentPrivate` 在模型收到这一轮之前设好，分叉与定时运行同样私有。快照的 `customAgents` 只有摘要（没有说明、技能与工具内容），`agentProposals`、`agentChats`、`agentResults` 与 `automations` 只给 `all`，不带正文与 `prompt`。原生连接不能导入或预览导入（403 `agent-import-device`）。
+- **Latch 不内置 Agent。** 新数据目录里没有任何 Agent，「我的 Agent」是空的，人自己创建第一个。旧版本留下的「通用」有内容（指令、记忆、提议、改动、聊天或家），或仍被别的记录引用（定时、插件话题）时，Host 启动时把它升级成 ID 为 `general` 的普通 Agent：保留名称（默认「通用」）、头像、创建时间与明确的 Harness，v3 省略 `skills` 按当时已启用的技能展开，此后与别的 Agent 一样改、一样删（先审计）。整个记录都空的「通用」不留痕迹。升级不回退到任何替身：没有这个 Agent 时，交互路由答 404 `agent-not-found`（合适处 409，如旁问的 `side-question-target-unavailable`），无人值守的路径照自己原来的方式失败并留记录，插件触发与旁问都到不了别的 Agent。没有指定 Agent 的会话不带任何 Agent 的指令与记忆，本身也不是私有会话（从某个 Agent 的聊天分叉出来的会话仍按来源私有，但不属于任何 Agent）。`agents/custom.json` v3 升到 v4：`MAX_AGENTS` 仍是 64，「通用」在 `agents` 之外、不占这个上限；没有 Agent 的旧定时在升级时记上 `customAgentId: 'general'` 并重算基准（不会因此暂停），新建定时必须指定 Agent（400 `automation-agent-required`）。升级幂等，文件读不出来时原样保留（500 `agent-journal-invalid`）。
+- **权限。** `/custom-agents…` 与 `/automations…` 读要 `view`、写要 `run`，都要数据范围 `all`（403 `agent-scope-required`）。Agent 会话的内容只给 `all`；只有 `all` 设备发出的一轮带上这个 Agent 与「认识你」的事实，`agentPrivate` 在模型收到这一轮之前设好，分叉与定时运行同样私有。快照的 `customAgents` 只有摘要（没有说明、技能与工具内容），`agentProposals`、`agentChats`、`agentResults` 与 `automations` 只给 `all`，不带正文与 `prompt`。原生连接不能导入或预览导入（403 `agent-import-device`）。
 - **审计。** Agent 的写入审计写不进就拒绝；删除 Agent、删除记忆、「不要」「清除」与定时提议的已保存标记照常完成。建家（`agent.home.assigned`）、导出、导入、预热与换下聊天（`agent.chat.retired`）都先审计；退回 `agent.chat.restored` 写不进也照常退回。**永久删除家先写 `agent.folder.removing`，写不进就留下它**：这是「删除从不因审计失败受阻」的唯一例外；导出家同样先写 `agent.folder.exporting`。
 - **密钥。** 像密钥的记忆、提议、导出与导入在审计之前拒绝（422 `agent-memory-secret`、`agent-export-secret`、`agent-import-secret`），什么都不存。
 - **外部内容。** ACP 的判断从宽：`fetch`、`search`、`execute`、`think`、`other`、没有 `kind` 的调用、子 Agent 与会话文件夹之外的读写（先解析 `..` 与链接）都算外部；技能服务的工具只按带前缀的精确名字豁免，ACP 也只把带这个前缀的 `propose_*` 认作 Latch 的。插件 Harness 说的 `external: false` 不采信；带 `automationId` 的会话一律外部；人自己的「记住…」从不标外部。导入的记忆与读过外部内容之后存的记忆不放在用户的记忆下，归为资料（不是用户的话，也不是指令）。近况摘要只用 Host 的记录，不抄模型的输出，每行标外部内容，名字经净化，不能伪造新的一行或字段。外部 Harness 不能自报 `generalChat`。
@@ -232,7 +233,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **查看项目会话。** 本机个人 Agent 或「通用」的固定聊天在本人直接发起的 Agent 模式回合可调用 `list_project_sessions`。指定已保存项目的 ID 或确切名称，未指定、找不到或有重名时返回候选项目供人选择。工具查询普通 Code 会话的标题、状态、看板分组和更新时间，返回可定位的会话 ID。私有或从私有来源派生的会话、导入、个人聊天、插件和定时会话不进入结果。查询支持等人处理、运行中、最近更新、全部，以及明确的起始时间和标题关键词。每次最多返回 12 项，并区分当前可见数量、更多匹配和列表覆盖不全。更新时刻只表示会话有过变化。
 - 查询只用 Harness 的摘要，不启动命令、不取目标会话正文或 Git 分支。Host 在交给模型前再次核对人、设备权限、来源聊天和执行回合。设备须有查看、运行及完整数据范围。定时、其他 Agent 代问和子任务不能借用这次授权。查询会标记本轮读过外部资料；审计不写入搜索词、标题或正文。网页及手机的会话入口按当前快照再次核对项目、会话和权限。
 - **派出代码任务。** 人为 Agent 或「通用」打开 `canDispatchCode` 后，与人唯一聊天的一轮（非无人值守、非外部提及）提供 `list_code_projects` 与 `start_code_session`，经 `Handoffs` 在选定项目上启动 `Code` 会话（Git 仓库默认建独立工作树，`worktree: false` 可关闭），每轮至多 3 次，继承 `privateFrom` 且不带模拟器输入授权；关闭开关立即停发。
-- **联网搜索与网页读取。** 「设置 › 模型」可配置联网搜索服务（预设 Tavily、Brave Search、Exa 或自建 SearXNG，密钥存 0600 `web-search.json` 并绑定源与路径，自建地址经 `provider.confirm-origin` 本机确认）。人为 Agent 或「通用」打开 `canSearchWeb` 后，提供 `web_search`（R0）与只读 `web_fetch`。人在个人聊天中直接发起的一轮按该授权读取公开网页（R0）；其他来源的 Standard 读取仍为 R2，外部 Harness 的工具网关拒绝代读。搜索词、网页地址与每跳重定向在出站前检查可识别的凭据；公网连接检查拒绝本机、内网与元数据地址，人机验证交由用户处理，返回内容标外部不可信并在当轮标记 `outsideContent`（使后续记忆提议归为资料）。关闭联网或变更 Agent 的工作电脑后，尚未交给 Agent 的旧联网结果作废。「通用」可在已就绪的 Agent Harness 间切换，空闲时更换 Harness 先写 `agent.chat.retired` 并保留旧会话只读。
+- **联网搜索与网页读取。** 「设置 › 模型」可配置联网搜索服务（预设 Tavily、Brave Search、Exa 或自建 SearXNG，密钥存 0600 `web-search.json` 并绑定源与路径，自建地址经 `provider.confirm-origin` 本机确认）。人为 Agent 或「通用」打开 `canSearchWeb` 后，提供 `web_search`（R0）与只读 `web_fetch`。人在个人聊天中直接发起的一轮按该授权读取公开网页（R0）；其他来源的 Standard 读取仍为 R2，外部 Harness 的工具网关拒绝代读。搜索词、网页地址与每跳重定向在出站前检查可识别的凭据；公网连接检查拒绝本机、内网与元数据地址，人机验证交由用户处理，返回内容标外部不可信并在当轮标记 `outsideContent`（使后续记忆提议归为资料）。关闭联网或变更 Agent 的工作电脑后，尚未交给 Agent 的旧联网结果作废。升级来的「通用」和别的 Agent 一样不改 Harness（409 `agent-harness-fixed`）；旧页面发来的改 Harness 请求因此被拒，旧聊天照旧是它的聊天。
 - **插件触发。** 已发布且启用的插件经 `context.agents` 把外部事件投递到指定 Agent 的独立话题会话（`agents/plugin-triggers.json` 保存请求幂等回执与 `(pluginId, ownerKey, agentId, threadKey)` 连续话题映射），绝不触碰唯一聊天；须有仍在有效期内、带 `run` 与 `all` 的本机登记设备，遵守 `unattended.maxLevel` 与每插件每分钟 12 次限速，正文经 `redactKnownSecrets` 并标明外部事件内容，执行前写 `plugin.agent.triggered`。
 - **结果卡**不是消息，Harness 收不到；运行的会话删除时，卡上取自它的内容随之抹去。
 
@@ -724,9 +725,9 @@ Host 启动时挂载所有已启用的 Harness：`standard` 总是挂载，每�
 
 `PATCH` 与 `DELETE` 的 `baseRevision` 不符 409 `item-changed`。每个写入都回答整条待办（`{ item }`），并与 Host 其他由人发起的写入一样占用每设备的 `classC` 限速（60 次突发，每秒补 1 次），重写整份文件的代价因此有界。快照的 `items` 是这台设备能读的待办，不带要求（`hasPrompt` 表示有），`catalog.features.workItems` 表示 Host 有这些路由。
 
-**开始走同一条路。** `server.ts` 的 `startPersonSession` 是 `POST /tasks` 不带 `customAgentId` 时的全部：用 `createTaskSchema` 解析、空要求 400 `invalid-prompt`、在这台 Mac 上绑定未确认的 Harness，然后 `startSession`（确认、L3 的启动审计、项目串行、工作树、附件与 Driver 回执）。待办的开始先核对 `baseRevision`，再做三件事：写 `work.item.started`（写不进就 503 `audit-unavailable`，什么都不开始）、记下待开始的回执、把请求标识换成由设备、待办与原 `requestId` 推出的 UUID（与这台设备的 `POST /tasks` 互不相撞，重试时不变，所以 Driver 自己的建立回执在重启后仍答出同一个会话）。会话开始后再写入成员关系，回执在同一次写入里记下会话；写失败时重试同一请求只会读回同一个会话再加入。回执的 `payloadHash` 覆盖开始实际用的全部输入（含取自待办的值与修订），重试只认同一请求。从开始前到会话加入，开始要用的值不能改（409 `item-starting`），待办也不能删除。开始前被拒绝的请求忘掉回执，与 `POST /tasks` 一样。`startScope` 不是 `all` 时，开始带 `withoutPrivateContext`，与这样的设备自己开始的会话一样不带「通用」等私有上下文：较窄的设备写下要求、由完整数据范围的设备按下开始，私有内容不会因此流到它能读回的地方。权限模式只来自请求，待办不保存，也不能放宽。
+**开始走同一条路。** `server.ts` 的 `startPersonSession` 是 `POST /tasks` 不带 `customAgentId` 时的全部：用 `createTaskSchema` 解析、空要求 400 `invalid-prompt`、在这台 Mac 上绑定未确认的 Harness，然后 `startSession`（确认、L3 的启动审计、项目串行、工作树、附件与 Driver 回执）。待办的开始先核对 `baseRevision`，再做三件事：写 `work.item.started`（写不进就 503 `audit-unavailable`，什么都不开始）、记下待开始的回执、把请求标识换成由设备、待办与原 `requestId` 推出的 UUID（与这台设备的 `POST /tasks` 互不相撞，重试时不变，所以 Driver 自己的建立回执在重启后仍答出同一个会话）。会话开始后再写入成员关系，回执在同一次写入里记下会话；写失败时重试同一请求只会读回同一个会话再加入。回执的 `payloadHash` 覆盖开始实际用的全部输入（含取自待办的值与修订），重试只认同一请求。从开始前到会话加入，开始要用的值不能改（409 `item-starting`），待办也不能删除。开始前被拒绝的请求忘掉回执，与 `POST /tasks` 一样。`startScope` 不是 `all` 时，开始带 `withoutPrivateContext`，与这样的设备自己开始的会话一样不带指定 Agent 的私有上下文（不指定 Agent 的会话本来就一条都不带）：较窄的设备写下要求、由完整数据范围的设备按下开始，私有内容不会因此流到它能读回的地方。权限模式只来自请求，待办不保存，也不能放宽。
 
-**私有。** 一条待办只要有一个成员此刻是私有的（`hub.agentPrivate`：例如有完整数据范围的设备带着「通用」的上下文开始或继续了它），就是私有：Host 在读到时（快照、会话摘要、路由）和删除这个成员之前写下 `private`，此后不再取消（移出私有会话也不变：标题与要求里可能已写进私有内容）。加入私有会话要求完整数据范围。数据范围不是 `all` 的设备：快照里没有私有待办，也不计数；每个路由对私有待办的回答与不存在的待办相同（404 `item-not-found`）；它能读的会话不带私有待办的 `itemId`。
+**私有。** 一条待办只要有一个成员此刻是私有的（`hub.agentPrivate`：例如有完整数据范围的设备指定某个 Agent 开始或继续了它），就是私有：Host 在读到时（快照、会话摘要、路由）和删除这个成员之前写下 `private`，此后不再取消（移出私有会话也不变：标题与要求里可能已写进私有内容）。加入私有会话要求完整数据范围。数据范围不是 `all` 的设备：快照里没有私有待办，也不计数；每个路由对私有待办的回答与不存在的待办相同（404 `item-not-found`）；它能读的会话不带私有待办的 `itemId`。
 
 **开始时的私有与外部内容。** 私有待办开始的会话以 `privateFrom` 开始，与它一样私有，不论带不带私有上下文：要求里可能有私有会话写下的东西。`from.external` 的待办开始的会话记 `outsideStart`，它之后提议的一律标外部。
 
@@ -752,7 +753,7 @@ Agent 可以提议待办，或为自己的卡提议更好的标题、标签与�
 
 **私有。** 提议的会话此刻私有（`hub.agentPrivate`：我的 Agent、「通用」、带私有上下文的 Code 会话、定时任务的运行）时，提议记 `private` 且不再取消，它接受成的待办也私有。数据范围不是 `all` 的设备：快照的 `workProposals` 里没有它，每个路由对它的回答与不存在的提议相同（404 `proposal-not-found`）。私有提议的变化只通知完整数据范围的连接（等着的卡此刻私有也算）。接受来的待办上，提议的会话此刻私有时，数据范围不是 `all` 的设备看到的 `from` 只有提议 ID 与 `external`，不带会话与 Agent。
 
-**接受的待办开始时不带私有上下文。** 它的要求是模型写的：无论哪台设备接受、之后谁改过，`startScope` 都是 `work`（只会变窄）。项目文件夹里的文件是数据范围较窄的设备也能写的，要求可能照着这样的文件写出；带着「通用」的私有内容开始，就可能把它写回较窄设备读得到的地方。开始框显示的就是这个修订的要求（`baseRevision`），私有待办开始的会话照样私有（`privateFrom`）。
+**接受的待办开始时不带私有上下文。** 它的要求是模型写的：无论哪台设备接受、之后谁改过，`startScope` 都是 `work`（只会变窄）。项目文件夹里的文件是数据范围较窄的设备也能写的，要求可能照着这样的文件写出；带着某个 Agent 的私有内容开始，就可能把它写回较窄设备读得到的地方。开始框显示的就是这个修订的要求（`baseRevision`），私有待办开始的会话照样私有（`privateFrom`）。
 
 看板提议的来源使用当前设备可读的 Agent 名称、Harness 和项目。审阅中的来源提示保留可读会话的原始标题，来源按钮打开该会话。
 

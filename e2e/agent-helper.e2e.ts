@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it } from 'vitest'
 import type { AppSnapshot, Automation, AutomationDetail, CustomAgent, TaskDetail } from '@latch-code/protocol'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { noHorizontalOverflow } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -39,6 +39,8 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
       dataDir: join(root, 'host'),
       workspaceRoot: join(root, 'workspace'),
       uiDir: resolve(process.env.LATCH_E2E_UI_DIR ?? 'dist/web'),
+      // Latch has no built-in 通用: the facts the person confirmed live in a 通用 an earlier version left here.
+      seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
     })
     cleanup.unshift(() => host.close())
     const owner = await host.enroll({ listener: 'unix' })

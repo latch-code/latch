@@ -4,7 +4,7 @@ import type { ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { CustomAgentList, Handoff, HandoffList, TaskDetail, TaskSummary, WorkspaceInfo } from '@latch-code/protocol'
+import type { CustomAgent, Handoff, HandoffList, TaskDetail, TaskSummary, WorkspaceInfo } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import { handoffPrompt, handoffTitle, Handoffs, type HandoffOptions } from '../src/handoffs.ts'
@@ -694,15 +694,29 @@ async function hostFixture() {
   const host = await startTestHost({ plugins: [plugin] })
   cleanups.push(() => host.close())
   const owner = await host.enroll({ listener: 'unix' })
-  const start = async (prompt: string) => {
+  // With an Agent named, the session is that Agent's and private; without one it carries nothing and is not.
+  const start = async (prompt: string, customAgentId?: string) => {
     const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
       method: 'POST',
-      body: { prompt, requestId: randomUUID(), mode: 'chat', model },
+      body: { prompt, requestId: randomUUID(), model, ...(customAgentId ? { customAgentId } : { mode: 'chat' }) },
     })
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
     return owner.json<TaskDetail>(`tasks/${sessionId}`)
   }
-  return { host, owner, start }
+  const agent = () =>
+    owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '私密',
+        description: '',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: 'PRIVATE RULES',
+        skills: [],
+      },
+    })
+  return { host, owner, start, agent }
 }
 
 const routeBody = (source: TaskDetail, overrides: Record<string, unknown> = {}) => {
@@ -749,7 +763,7 @@ describe('handoff routes', () => {
   })
 
   it('refuses a stale message version and a private source for a work-scope device', async () => {
-    const { host, owner, start } = await hostFixture()
+    const { host, owner, start, agent } = await hostFixture()
     const source = await start('Plan it')
     const stale = await owner.request('handoffs', {
       method: 'POST',
@@ -758,13 +772,9 @@ describe('handoff routes', () => {
     expect(stale.status).toBe(409)
     expect(await stale.json()).toMatchObject({ error: 'handoff-material-changed', materials: [0] })
 
-    const list = await owner.json<CustomAgentList>('custom-agents')
-    await owner.json('custom-agents/general', {
-      method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'PRIVATE RULES' },
-    })
-    const secret = await start('Private plan')
-    expect(secret.summary).toMatchObject({ agentPrivate: true })
+    const { id } = await agent()
+    const secret = await start('Private plan', id)
+    expect(secret.summary).toMatchObject({ agent: { customAgentId: id } })
     const work = await host.enroll({ listener: 'loopback-tcp' })
     await owner.json(`devices/${work.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
     const refused = await work.request('handoffs', { method: 'POST', body: routeBody(secret) })
@@ -855,19 +865,20 @@ describe('handoff routes', () => {
   })
 
   it('withholds a returned summary and evidence from a reader of the source who may not read the target', async () => {
-    const { host, owner, start } = await hostFixture()
+    const { host, owner, start, agent } = await hostFixture()
     const source = await start('Plan it')
-    // From here on the owner's new sessions carry 通用's private context.
-    const agents = await owner.json<CustomAgentList>('custom-agents')
-    await owner.json('custom-agents/general', {
-      method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: agents.general.revision, instructions: 'PRIVATE RULES' },
+    // A new target is only as private as its source, so the private target is an Agent's session the owner already has.
+    const { id } = await agent()
+    const secret = await start('Private plan', id)
+    expect(secret.summary).toMatchObject({ agent: { customAgentId: id } })
+    const handoff = await owner.json<Handoff>('handoffs', {
+      method: 'POST',
+      body: routeBody(source, { target: { kind: 'session', sessionId: secret.summary.id } }),
     })
-    const handoff = await owner.json<Handoff>('handoffs', { method: 'POST', body: routeBody(source) })
-    expect(handoff.status).toBe('started')
+    expect(handoff).toMatchObject({ status: 'started', targetSessionId: secret.summary.id })
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${secret.summary.id}`)).summary.status).toBe('idle')
     const target = await owner.json<TaskDetail>(`tasks/${handoff.targetSessionId}`)
-    expect(target.summary).toMatchObject({ agentPrivate: true })
-    const first = target.messages.find(message => message.role === 'user')!
+    const first = target.messages.findLast(message => message.role === 'user' && message.text.includes('## 要求'))!
     const returned = await owner.json<Handoff>(`handoffs/${handoff.id}/return`, {
       method: 'POST',
       body: {

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { GENERAL_AGENT_ID, type Automation, type AutomationCreate, type AutomationList, type HostFeatures } from '@latch-code/protocol'
+import type { Automation, AutomationCreate, AutomationList, HostFeatures } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import type { Automations } from '../automations.ts'
 import type { AgentActor } from '../custom-agents.ts'
@@ -31,7 +31,9 @@ export async function saveFromProposal(
   body: AutomationCreate & { proposalId: string },
   actor: AgentActor,
 ): Promise<{ value: Automation; audited: boolean }> {
-  const owner = body.customAgentId ?? GENERAL_AGENT_ID
+  // Every schedule names its Agent; a proposal of 通用's names it too.
+  if (!body.customAgentId) throw new AppError(400, 'automation-agent-required', '请先选择这个定时任务的 Agent。')
+  const owner = body.customAgentId
   deps.proposalCheck(owner, body.proposalId, typeof body.requestId === 'string' && service.answered(actor.actor.deviceId, body.requestId))
   let created: { value: Automation; audited: boolean }
   try {

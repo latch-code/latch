@@ -30,7 +30,10 @@ public struct PhoneWorkPostChoice: Equatable, Identifiable, Sendable {
             } else { disabled = PhoneAgentChat.slot(snapshot, owner: id)["state"].string == "starting" ? "聊天正在开始" : "还没有聊天" }
             return Self(id: .agent(id), label: name, harnessId: nil, disabled: disabled)
         }
-        rows.append(agent(PhoneAgents.generalId, name: PhoneAgents.generalName))
+        // 通用 is a target only where this Host still has that Agent.
+        if snapshot["generalAgent"] != .null {
+            rows.append(agent(PhoneAgents.generalId, name: snapshot["generalAgent"]["name"].string ?? PhoneAgents.generalName))
+        }
         for entry in agents {
             guard let id = entry["id"].string, PhoneAgents.validId(id), id != PhoneAgents.generalId, let name = entry["name"].string else { continue }
             rows.append(agent(id, name: name))

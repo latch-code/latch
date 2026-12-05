@@ -196,7 +196,8 @@ public enum PhoneScheduleProposals {
         guard !prompt.isEmpty, !name.isEmpty else { throw NativeFailure.invalidRecord }
         var fields: [String: NativeJSON] = ["name": .string(name), "prompt": .string(prompt), "schedule": schedule.plan, "notify": .bool(notify),
             "proposalId": .string(proposal.id)]
-        if owner != PhoneAgents.generalId { fields["customAgentId"] = .string(owner) }
+        // Every schedule names its Agent, 通用 included.
+        fields["customAgentId"] = .string(owner)
         if !enabled { fields["enabled"] = .bool(false) }
         if location != "default" {
             guard LinkBytes.matches(location, "[A-Za-z0-9_-]{1,160}") else { throw NativeFailure.invalidRecord }

@@ -19,11 +19,13 @@ import type {
 } from '@latch-code/protocol'
 import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, USED_GENERAL, type LegacyGeneral } from '@latch-code/testkit'
 import { queryHostInfo } from '../src/host-state.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
+// Latch has no built-in 通用 any more: a test of 通用 starts on a data directory an earlier version left one in.
+const withGeneral = (general: LegacyGeneral = USED_GENERAL) => ({ seed: seedLegacyAgents({ general }) })
 afterEach(async () => {
   for (const host of hosts.splice(0).reverse()) await host.close()
 })
@@ -303,7 +305,7 @@ test('rechecks a late work-computer change at dispatch and recognizes an already
 })
 
 test('saving a Standard foreground default requires the approvals it answers and leaves the open chat on its chosen mode', async () => {
-  const { host, owner } = await fixture()
+  const { host, owner } = await fixture(withGeneral())
   const limited = await host.enroll({ listener: 'unix', scopes: ['run', 'view', 'approve:standard'], dataScope: 'all' })
   const create = definition({ mode: 'agent', engineOptions: { '~mode': 'never' } })
   const refused = await limited.request('custom-agents', { method: 'POST', body: create })
@@ -322,9 +324,13 @@ test('saving a Standard foreground default requires the approvals it answers and
   await settled(owner, sessionId)
   const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
   expect((await detail()).permission?.expectedMode).toBe('never')
-  const patch = (mode: string) => ({ baseRevision: agent.revision, engineOptions: { mode }, requestId: randomUUID() })
-  for (const target of [agent.id, 'general']) {
-    const denied = await limited.request(`custom-agents/${target}`, { method: 'PATCH', body: patch('never') })
+  const patch = (mode: string, baseRevision = agent.revision) => ({ baseRevision, engineOptions: { mode }, requestId: randomUUID() })
+  const general = (await owner.json<CustomAgentList>('custom-agents')).general!
+  for (const [target, revision] of [
+    [agent.id, agent.revision],
+    ['general', general.revision],
+  ] as const) {
+    const denied = await limited.request(`custom-agents/${target}`, { method: 'PATCH', body: patch('never', revision) })
     expect(denied.status).toBe(403)
   }
   await limited.json(`custom-agents/${agent.id}`, { method: 'PATCH', body: patch('rule') })
@@ -355,7 +361,7 @@ test('General checks the active Standard mode for steers, queue admission, and l
   const gate = new Promise<void>(resolve => {
     release = resolve
   })
-  const { host, owner, seen } = await fixture({}, () => gate)
+  const { host, owner, seen } = await fixture(withGeneral(), () => gate)
   const limited = await host.enroll({ listener: 'unix', scopes: ['run', 'view', 'approve:standard'], dataScope: 'all' })
   const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
     method: 'POST',
@@ -409,7 +415,7 @@ test('General checks the active Standard mode for steers, queue admission, and l
 })
 
 test('accepts only one first Personal Agent chat across devices and preserves its original response', async () => {
-  const { host, owner } = await fixture()
+  const { host, owner } = await fixture(withGeneral())
   const other = await host.enroll({ listener: 'unix' })
   for (const id of ['general', (await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition() })).id]) {
     const inputs = ['first on this device', 'first on another device'].map(prompt => ({
@@ -531,7 +537,7 @@ test('recovers an accepted General chat after restarting before the Host binding
   const root = await mkdtemp(join(tmpdir(), 'latch-personal-chat-recover-'))
   let host: TestHost | undefined
   try {
-    const options = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace'), plugins: [plugin([])] }
+    const options = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace'), plugins: [plugin([])], ...withGeneral() }
     host = await startTestHost(options)
     const owner = await host.enroll({ listener: 'unix' })
     const input = { customAgentId: 'general', prompt: 'Accepted before restart', requestId: randomUUID(), model }
@@ -650,7 +656,8 @@ test('keeps the Agent home private and stable across topics and a Host restart, 
 })
 
 test('starts new 通用 topics on Standard Agent in its fixed home and refuses another Harness', async () => {
-  const { host, owner } = await fixture()
+  // Kept for its instructions, with no folder yet: the first start makes it.
+  const { host, owner } = await fixture(withGeneral({ instructions: '先说结论', skills: [] }))
   const body = { customAgentId: 'general', prompt: 'Hello', mode: 'agent', model, requestId: randomUUID() }
   const started = await owner.json<{ sessionId: string }>('tasks', { method: 'POST', body })
   await settled(owner, started.sessionId)
@@ -673,7 +680,7 @@ test('starts new 通用 topics on Standard Agent in its fixed home and refuses a
 })
 
 test('preserves an actual legacy Standard General chat receipt without upgrading it or allocating a home', async () => {
-  const { host, owner, seen } = await fixture()
+  const { host, owner, seen } = await fixture(withGeneral({ instructions: '先说结论', skills: [] }))
   const legacy = {
     requestId: randomUUID(),
     prompt: 'Legacy General chat',
@@ -730,7 +737,7 @@ test.each(['custom', 'general'])('writes only in the %s home after the original 
       })
     },
   }
-  const { host, owner } = await fixture({ plugins: [writes] })
+  const { host, owner } = await fixture({ plugins: [writes], ...(kind === 'general' ? withGeneral() : {}) })
   const model = { providerId: 'home-writer', model: 'fixture' }
   const agentId =
     kind === 'general'
@@ -1007,10 +1014,18 @@ test('uses the saved Standard model on the next chat turn unless that turn expli
 })
 
 test('adding an engine changes nothing a live 通用 automation receives', async () => {
-  const { owner } = await fixture()
+  const { owner } = await fixture(withGeneral())
   const { id } = await owner.json<Automation>('automations', {
     method: 'POST',
-    body: { requestId: randomUUID(), name: 'Keep', model, prompt: 'Now', schedule: { kind: 'daily', time: '09:00' }, notify: false },
+    body: {
+      requestId: randomUUID(),
+      customAgentId: 'general',
+      name: 'Keep',
+      model,
+      prompt: 'Now',
+      schedule: { kind: 'daily', time: '09:00' },
+      notify: false,
+    },
   })
   const defined = await owner.confirmed('agents', {
     method: 'POST',
@@ -1134,14 +1149,22 @@ test('saves a native task closed and permits only an explicit manual run, withou
 })
 
 test('editing 通用 over and over never pauses its automations, with the real check running', async () => {
-  const { owner } = await fixture()
+  const { owner } = await fixture(withGeneral())
   const ids: string[] = []
   for (const name of ['a', 'b', 'c'])
     ids.push(
       (
         await owner.json<Automation>('automations', {
           method: 'POST',
-          body: { requestId: randomUUID(), name, model, prompt: 'Now', schedule: { kind: 'daily', time: '09:00' }, notify: false },
+          body: {
+            requestId: randomUUID(),
+            customAgentId: 'general',
+            name,
+            model,
+            prompt: 'Now',
+            schedule: { kind: 'daily', time: '09:00' },
+            notify: false,
+          },
         })
       ).id,
     )
@@ -1155,10 +1178,18 @@ test('editing 通用 over and over never pauses its automations, with the real c
 })
 
 test('stopping the Host leaves a live automation as it was, with no check against the closing Host', async () => {
-  const { host, owner } = await fixture()
+  const { host, owner } = await fixture(withGeneral())
   const { id } = await owner.json<Automation>('automations', {
     method: 'POST',
-    body: { requestId: randomUUID(), name: 'Keep', model, prompt: 'Now', schedule: { kind: 'daily', time: '09:00' }, notify: false },
+    body: {
+      requestId: randomUUID(),
+      customAgentId: 'general',
+      name: 'Keep',
+      model,
+      prompt: 'Now',
+      schedule: { kind: 'daily', time: '09:00' },
+      notify: false,
+    },
   })
   await host.host.close()
   await new Promise(resolve => setTimeout(resolve, 1200))
@@ -1169,18 +1200,18 @@ test('stopping the Host leaves a live automation as it was, with no check agains
 })
 
 test('通用 reaches only a device that may read it, and any session it reached is as private as an agent', async () => {
-  const { host, owner, seen } = await fixture()
+  const { host, owner, seen } = await fixture(withGeneral())
   const list = await owner.json<CustomAgentList>('custom-agents')
   await owner.json('custom-agents/general', {
     method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'GENERAL RULES' },
+    body: { requestId: randomUUID(), baseRevision: list.general!.revision, instructions: 'GENERAL RULES' },
   })
   await owner.json('custom-agents/general/memories', { method: 'POST', body: { requestId: randomUUID(), content: 'MY PRIVATE MEMORY' } })
   const work = await host.enroll({ listener: 'loopback-tcp' })
   await owner.json(`devices/${work.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
   const start = { mode: 'chat', model }
 
-  // A device without the scope works as if 通用 were empty, and its session stays its own to read.
+  // A start that names no Agent carries nothing of 通用, whichever device sends its turns, and stays readable to the work device.
   const theirs = await work.json<{ sessionId: string }>('tasks', {
     method: 'POST',
     body: { ...start, prompt: 'Repeat', requestId: randomUUID() },
@@ -1188,37 +1219,53 @@ test('通用 reaches only a device that may read it, and any session it reached 
   await settled(work, theirs.sessionId)
   await work.json(`tasks/${theirs.sessionId}/prompt`, { method: 'POST', body: { prompt: 'Again', requestId: randomUUID() } })
   await settled(work, theirs.sessionId)
-  expect(JSON.stringify(seen)).not.toContain('MY PRIVATE MEMORY')
-  expect((await work.json<TaskDetail>(`tasks/${theirs.sessionId}`)).summary).not.toHaveProperty('agentPrivate')
-
-  // The first turn that carries it closes the session, for that turn's reply and everything after.
   await owner.json(`tasks/${theirs.sessionId}/prompt`, { method: 'POST', body: { prompt: 'Mine now', requestId: randomUUID() } })
   await settled(owner, theirs.sessionId)
+  const plain = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { ...start, prompt: 'Plain', requestId: randomUUID() },
+  })
+  await settled(owner, plain.sessionId)
+  expect(seen).toHaveLength(4)
+  expect(JSON.stringify(seen)).not.toContain('MY PRIVATE MEMORY')
+  expect(JSON.stringify(seen)).not.toContain('GENERAL RULES')
+  for (const id of [theirs.sessionId, plain.sessionId]) {
+    expect((await owner.json<TaskDetail>(`tasks/${id}`)).summary).not.toHaveProperty('agentPrivate')
+    expect((await work.request(`tasks/${id}`)).status).toBe(200)
+  }
+  expect(
+    await work.json(`tasks/${theirs.sessionId}/prompt`, { method: 'POST', body: { prompt: 'Back', requestId: randomUUID() } }),
+  ).toMatchObject({ accepted: true })
+  await settled(work, theirs.sessionId)
+  expect((await work.json<AppSnapshot>('snapshot')).tasks.map(task => task.id)).toEqual(
+    expect.arrayContaining([theirs.sessionId, plain.sessionId]),
+  )
+
+  // A session on 通用 carries it, and is closed to the work device, which cannot start one either.
+  const general = { customAgentId: 'general', mode: 'agent', model }
+  const denied = await work.request('tasks', {
+    method: 'POST',
+    body: { ...general, prompt: 'Mine', requestId: randomUUID() },
+  })
+  expect(denied.status).toBe(403)
+  expect(await denied.json()).toMatchObject({ error: 'agent-scope-required' })
+  const mine = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { ...general, prompt: 'On 通用', requestId: randomUUID() },
+  })
+  await settled(owner, mine.sessionId)
   expect(JSON.stringify(seen.at(-1))).toContain('MY PRIVATE MEMORY')
-  expect((await work.request(`tasks/${theirs.sessionId}`)).status).toBe(403)
-  const refused = await work.request(`tasks/${theirs.sessionId}/prompt`, {
+  expect(JSON.stringify(seen.at(-1))).toContain('GENERAL RULES')
+  expect((await owner.json<TaskDetail>(`tasks/${mine.sessionId}`)).summary).toMatchObject({ agentPrivate: true })
+  expect((await work.request(`tasks/${mine.sessionId}`)).status).toBe(403)
+  const refused = await work.request(`tasks/${mine.sessionId}/prompt`, {
     method: 'POST',
     body: { prompt: 'Back', requestId: randomUUID() },
   })
   expect(refused.status).toBe(403)
-
-  const mine = await owner.json<{ sessionId: string }>('tasks', {
-    method: 'POST',
-    body: { ...start, prompt: 'Plain', requestId: randomUUID() },
-  })
-  await settled(owner, mine.sessionId)
-  expect((await owner.json<TaskDetail>(`tasks/${mine.sessionId}`)).summary).toMatchObject({ agentPrivate: true })
-  expect((await work.request(`tasks/${mine.sessionId}`)).status).toBe(403)
   expect((await work.json<AppSnapshot>('snapshot')).tasks.map(task => task.id)).not.toContain(mine.sessionId)
 
-  // A fork carries the private session's replies, so it stays private when 通用 has nothing to add.
-  const emptied = await owner.json<CustomAgentList>('custom-agents')
-  const memory = (await owner.json<GeneralAgentDetail>('custom-agents/general')).memories[0]!
-  await owner.json(`custom-agents/general/memories/${memory.id}`, { method: 'DELETE', body: { requestId: randomUUID() } })
-  await owner.json('custom-agents/general', {
-    method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: emptied.general.revision, instructions: '' },
-  })
+  // A fork carries the private session's replies, so it stays private though it names no Agent.
   const source = await owner.json<TaskDetail>(`tasks/${mine.sessionId}`)
   const fork = await owner.json<{ sessionId: string }>('tasks', {
     method: 'POST',
@@ -1231,16 +1278,18 @@ test('通用 reaches only a device that may read it, and any session it reached 
   })
   await settled(owner, fork.sessionId)
   expect((await work.request(`tasks/${fork.sessionId}`)).status).toBe(403)
+  expect((await work.json<AppSnapshot>('snapshot')).tasks.map(task => task.id)).not.toContain(fork.sessionId)
 })
 
 test('a run of an automation on 通用 is private, since it shows the saved prompt', async () => {
-  const { host, owner } = await fixture()
+  const { host, owner } = await fixture(withGeneral())
   const work = await host.enroll({ listener: 'loopback-tcp' })
   await owner.json(`devices/${work.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
   const automation = await owner.json<Automation>('automations', {
     method: 'POST',
     body: {
       requestId: randomUUID(),
+      customAgentId: 'general',
       name: 'Run it',
       model,
       prompt: 'SAVED PROMPT',
@@ -1261,29 +1310,44 @@ test('a run of an automation on 通用 is private, since it shows the saved prom
   expect((await work.json<AppSnapshot>('snapshot')).tasks.map(task => task.id)).not.toContain(sessionId)
 })
 
-test('通用 reaches the sessions of a device that may read it, with no agent on them', async () => {
-  const { owner, seen } = await fixture()
+test('通用 reaches only the sessions started on it, with no agent on them', async () => {
+  const { owner, seen } = await fixture(withGeneral())
   const list = await owner.json<CustomAgentList>('custom-agents')
   expect(list.general).toMatchObject({ id: 'general', instructions: '', memoryCount: 0 })
   const general = await owner.json<GeneralAgent>('custom-agents/general', {
     method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'GENERAL RULES', skills: [] },
+    body: { requestId: randomUUID(), baseRevision: list.general!.revision, instructions: 'GENERAL RULES', skills: [] },
   })
-  expect(general.revision).toBe(list.general.revision + 1)
-  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+  expect(general.revision).toBe(list.general!.revision + 1)
+  // A start that names no Agent gets nothing of 通用, and is no more private than any other session.
+  const plain = await owner.json<{ sessionId: string }>('tasks', {
     method: 'POST',
     body: { prompt: 'Plain', requestId: randomUUID(), mode: 'chat', model },
   })
+  await settled(owner, plain.sessionId)
+  expect(seen).toHaveLength(1)
+  expect(JSON.stringify(seen)).not.toContain('GENERAL RULES')
+  expect((await owner.json<TaskDetail>(`tasks/${plain.sessionId}`)).summary).not.toHaveProperty('agentPrivate')
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { customAgentId: 'general', prompt: 'On 通用', requestId: randomUUID(), mode: 'agent', model },
+  })
   await settled(owner, sessionId)
-  expect(seen[0]?.[1]?.content).toBe('GENERAL RULES')
-  expect(seen[0]?.some(message => message.content.includes('CHECKLIST BODY'))).toBe(false)
+  expect(seen).toHaveLength(2)
+  expect(seen[1]?.[1]?.content).toBe('GENERAL RULES')
+  expect(seen[1]?.some(message => message.content.includes('CHECKLIST BODY'))).toBe(false)
   const summary = (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary
   expect(summary).not.toHaveProperty('agent')
-  expect((await owner.request('custom-agents/general', { method: 'DELETE', body: { requestId: randomUUID() } })).status).toBe(404)
+  expect(summary).toMatchObject({ agentPrivate: true })
+  // Kept as an ordinary Agent, it goes when deleted, like any other.
+  await owner.json('custom-agents/general', { method: 'DELETE', body: { requestId: randomUUID() } })
+  expect((await owner.request('custom-agents/general')).status).toBe(404)
+  expect((await owner.json<CustomAgentList>('custom-agents')).general).toBeUndefined()
 })
 
 test("a conversation with 通用 is 我的 Agent's and private even while 通用 is empty, and needs the full data scope", async () => {
-  const { host, owner } = await fixture()
+  // Empty: no instructions, memories or skills, only the folder an earlier Host made for it.
+  const { host, owner } = await fixture(withGeneral({ instructions: '', skills: [], home: 'helpers/general' }))
   const work = await host.enroll({ listener: 'loopback-tcp' })
   await owner.json(`devices/${work.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
   // What a device with the work scope hears, from before the conversation starts.
@@ -1317,6 +1381,7 @@ test("a conversation with 通用 is 我的 Agent's and private even while 通用
     })
     await settled(owner, plain.sessionId)
     expect((await owner.json<TaskDetail>(`tasks/${plain.sessionId}`)).summary).not.toHaveProperty('generalChat')
+    expect((await owner.json<TaskDetail>(`tasks/${plain.sessionId}`)).summary).not.toHaveProperty('agentPrivate')
 
     // The work device can neither read it, find it in its snapshot, hear of it nor send to it.
     expect((await work.request(`tasks/${sessionId}`)).status).toBe(403)
@@ -1348,7 +1413,7 @@ test("a conversation with 通用 is 我的 Agent's and private even while 通用
   }
 })
 
-test('a 通用 skill whose plugin went away drops out rather than stopping ordinary work', async () => {
+test('a 通用 skill whose plugin went away stops only 通用, as it would any Agent, never ordinary work', async () => {
   const seen: ModelMessage[][] = []
   const extra: HarnessPlugin = {
     id: 'extra-skills',
@@ -1359,30 +1424,45 @@ test('a 通用 skill whose plugin went away drops out rather than stopping ordin
       ctx.registerSkill({ id: 'gone', name: '会消失', description: '', content: 'GONE BODY' })
     },
   }
-  const host = await startTestHost({ plugins: [plugin(seen), extra] })
+  const host = await startTestHost({ plugins: [plugin(seen), extra], ...withGeneral() })
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' })
   await host.host.registry.enable('extra-skills')
   const list = await owner.json<CustomAgentList>('custom-agents')
   await owner.json('custom-agents/general', {
     method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: list.general.revision, skills: ['extra-skills:gone'] },
+    body: { requestId: randomUUID(), baseRevision: list.general!.revision, skills: ['extra-skills:gone'] },
   })
+  const ordinary = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { prompt: 'Zero', requestId: randomUUID(), mode: 'chat', model },
+  })
+  await settled(owner, ordinary.sessionId)
   const before = await owner.json<{ sessionId: string }>('tasks', {
     method: 'POST',
-    body: { prompt: 'One', requestId: randomUUID(), mode: 'chat', model },
+    body: { customAgentId: 'general', prompt: 'One', requestId: randomUUID(), mode: 'agent', model },
   })
   await settled(owner, before.sessionId)
+  expect(seen).toHaveLength(2)
   expect(JSON.stringify(seen.at(-1))).toContain('GONE BODY')
   await host.host.registry.disable('extra-skills')
-  await owner.json(`tasks/${before.sessionId}/prompt`, { method: 'POST', body: { prompt: 'Two', requestId: randomUUID() } })
-  await settled(owner, before.sessionId)
+  // 通用 is an ordinary Agent now: a skill it names that went away asks for the Agent to be updated, before any turn.
+  const stopped = await owner.request(`tasks/${before.sessionId}/prompt`, {
+    method: 'POST',
+    body: { prompt: 'Two', requestId: randomUUID() },
+  })
+  expect(stopped.status).toBe(409)
+  expect(await stopped.json()).toMatchObject({ error: 'agent-skill-unavailable' })
+  expect(seen).toHaveLength(2)
+  await owner.json(`tasks/${ordinary.sessionId}/prompt`, { method: 'POST', body: { prompt: 'Three', requestId: randomUUID() } })
+  await settled(owner, ordinary.sessionId)
   const after = await owner.json<{ sessionId: string }>('tasks', {
     method: 'POST',
-    body: { prompt: 'Three', requestId: randomUUID(), mode: 'chat', model },
+    body: { prompt: 'Four', requestId: randomUUID(), mode: 'chat', model },
   })
   await settled(owner, after.sessionId)
-  expect(JSON.stringify(seen.slice(1))).not.toContain('GONE BODY')
+  expect(seen).toHaveLength(4)
+  expect(JSON.stringify(seen.slice(2))).not.toContain('GONE BODY')
 })
 
 test('an agent with chosen skills loads exactly those', async () => {
@@ -1447,7 +1527,7 @@ test('an automation runs on the built-in engine from any allowed device, and its
 })
 
 test('keeps L3 manual starts on record, refuses unattended L3 and runs 通用 through the schedule route', async () => {
-  const { host, owner } = await fixture()
+  const { host, owner } = await fixture(withGeneral())
   const defined = await owner.confirmed('agents', {
     method: 'POST',
     body: {
@@ -1518,6 +1598,7 @@ test('keeps L3 manual starts on record, refuses unattended L3 and runs 通用 th
     method: 'POST',
     body: {
       requestId: randomUUID(),
+      customAgentId: 'general',
       name: 'Run it',
       model,
       prompt: 'Now',
@@ -1536,12 +1617,13 @@ test('keeps L3 manual starts on record, refuses unattended L3 and runs 通用 th
 })
 
 test('a device off this computer enables an automation only while its own scopes stand behind it', async () => {
-  const { host, owner } = await fixture()
+  const { host, owner } = await fixture(withGeneral())
   const remote = await host.enroll({ listener: 'loopback-tcp' })
   const widened = await owner.confirmed(`devices/${remote.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
   expect(widened.ok).toBe(true)
   const body = () => ({
     requestId: randomUUID(),
+    customAgentId: 'general',
     name: 'Remote',
     model,
     prompt: 'p',
@@ -1627,7 +1709,8 @@ test('an external engine gets the labelled first-turn block, and the confirmatio
 })
 
 test('通用 on an external engine is as private as an agent', async () => {
-  const host = await startTestHost()
+  // An earlier version let 通用 run on another engine; it keeps that engine as its fixed Harness.
+  const host = await startTestHost(withGeneral({ instructions: 'GENERAL SECRET', harnessId: 'fake-engine', skills: [] }))
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' })
   const defined = await owner.confirmed('agents', {
@@ -1635,6 +1718,7 @@ test('通用 on an external engine is as private as an agent', async () => {
     body: { id: 'fake-engine', name: 'Fake', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
   })
   expect(defined.ok).toBe(true)
+  expect((await owner.json<CustomAgentList>('custom-agents')).general).toMatchObject({ harnessId: 'fake-engine' })
   const agent = await owner.json<CustomAgent>('custom-agents', {
     method: 'POST',
     body: definition({ name: '一个名字特别特别特别特别长的 Agent', harnessId: 'fake-engine', mode: 'agent', model: undefined }),
@@ -1644,24 +1728,34 @@ test('通用 on an external engine is as private as an agent', async () => {
     body: { customAgentId: agent.id, prompt: 'echo one', requestId: randomUUID() },
   })
   expect(started.status).toBe(201)
+  await settled(owner, ((await started.json()) as { sessionId: string }).sessionId)
+  const limited = await host.enroll({ listener: 'loopback-tcp' })
 
-  const list = await owner.json<CustomAgentList>('custom-agents')
-  await owner.json('custom-agents/general', {
-    method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'GENERAL SECRET' },
-  })
+  // A start on that engine that names no Agent sends nothing of 通用, and stays readable to a device without the scope.
   const plain = await owner.confirmed('tasks', {
     method: 'POST',
     body: { harnessId: 'fake-engine', prompt: 'echo two', requestId: randomUUID() },
   })
   expect(plain.status).toBe(201)
-  const { sessionId } = (await plain.json()) as { sessionId: string }
+  const ordinary = ((await plain.json()) as { sessionId: string }).sessionId
+  await settled(owner, ordinary)
+  const open = await owner.json<TaskDetail>(`tasks/${ordinary}`)
+  expect(open.summary).not.toHaveProperty('agentPrivate')
+  expect(open.messages[0]?.agentBrief).toBeUndefined()
+  expect(JSON.stringify(open)).not.toContain('GENERAL SECRET')
+  expect((await limited.request(`tasks/${ordinary}`)).status).toBe(200)
+
+  const onGeneral = await owner.confirmed('tasks', {
+    method: 'POST',
+    body: { customAgentId: 'general', prompt: 'echo three', requestId: randomUUID() },
+  })
+  expect(onGeneral.status).toBe(201)
+  const { sessionId } = (await onGeneral.json()) as { sessionId: string }
   await settled(owner, sessionId)
   const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
-  expect(detail.summary).toMatchObject({ agentPrivate: true })
+  expect(detail.summary).toMatchObject({ agentPrivate: true, harnessId: 'fake-engine' })
   expect(detail.summary).not.toHaveProperty('agent')
   expect(JSON.stringify(detail.messages[0]?.agentBrief)).toContain('GENERAL SECRET')
-  const limited = await host.enroll({ listener: 'loopback-tcp' })
   const refused = await limited.request(`tasks/${sessionId}`)
   expect(refused.status).toBe(403)
   expect((await limited.json<AppSnapshot>('snapshot')).tasks.map(task => task.id)).not.toContain(sessionId)
@@ -1735,10 +1829,18 @@ test('a queued turn runs with its agent, and parks when the agent changed after 
 
 test('checking an automation does not count as its device being seen, so an idle device stops standing behind it', async () => {
   let clock = Date.parse('2026-11-02T08:00:00Z')
-  const { host, owner } = await fixture({ now: () => clock })
+  const { host, owner } = await fixture({ now: () => clock, ...withGeneral() })
   const created = await owner.json<Automation>('automations', {
     method: 'POST',
-    body: { requestId: randomUUID(), name: 'Idle', model, prompt: 'p', schedule: { kind: 'daily', time: '09:00' }, notify: false },
+    body: {
+      requestId: randomUUID(),
+      customAgentId: 'general',
+      name: 'Idle',
+      model,
+      prompt: 'p',
+      schedule: { kind: 'daily', time: '09:00' },
+      notify: false,
+    },
   })
   clock += 15 * 24 * 3600_000
   // Read from disk: a request from the device would itself count as seeing it.
@@ -1832,7 +1934,7 @@ test.each([{ sessionFolders: false }, { sessionFolders: true }])(
 
 test("an Agent's computer: missed times with their cause, its switches, the desktop report and the keep-awake times", async () => {
   let shift = 0
-  const { host, owner } = await fixture({ now: () => Date.now() + shift })
+  const { host, owner } = await fixture({ now: () => Date.now() + shift, ...withGeneral() })
   const agent = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition() })
   const at = new Date(Date.now() + 10 * 60_000)
   const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`

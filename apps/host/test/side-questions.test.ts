@@ -16,9 +16,10 @@ import type {
 } from '@latch-code/protocol'
 import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { AgentJournal } from '../src/agent-journal.ts'
 import { checkSideQuestionExcerpt } from '../src/side-questions.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
 const storage = vi.hoisted(() => ({ fail: '' }))
@@ -91,10 +92,11 @@ function fakeProvider(seen: Parameters<ModelProvider['stream']>[0][]): HarnessPl
   }
 }
 
-async function fixture(prompt = 'First Code turn') {
+/** `seed`: a data directory an earlier version left behind, e.g. with a 通用 the Host keeps as an Agent. */
+async function fixture(prompt = 'First Code turn', seed?: TestHostOptions['seed']) {
   const seen: Parameters<ModelProvider['stream']>[0][] = []
   const plugin = fakeProvider(seen)
-  const host = await startTestHost({ demo: false, providerId: PROVIDER, plugins: [plugin] })
+  const host = await startTestHost({ demo: false, providerId: PROVIDER, plugins: [plugin], ...(seed ? { seed } : {}) })
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' })
   const target = await owner.json<CustomAgent>('custom-agents', {
@@ -182,8 +184,21 @@ test('answers the exact selection while Code and the recipient chat are busy, pr
   expect(audit).not.toContain(ANSWER)
 })
 
-test('anchors an exact part of a diff and refuses a stale file revision even when that excerpt is unchanged', async () => {
+test('refuses a 旁问 that names 通用 where this data directory has none, reaching no other Agent', async () => {
   const f = await fixture()
+  const detail = await f.detail()
+  const source = detail.messages.find(message => message.role === 'assistant' && message.text.includes(EXCERPT))!
+  const offset = source.text.indexOf(EXCERPT)
+  const anchor = { kind: 'message', messageId: source.id, start: offset, end: offset + EXCERPT.length, text: EXCERPT } as const
+  const listed = await f.list()
+  expect(listed.targets.some(target => target.id === 'general')).toBe(false)
+  await refuses(f.owner, f.path, 409, 'side-question-target-unavailable', f.input(anchor, { targetAgentId: 'general' }))
+  expect((await f.list()).questions).toEqual([])
+  expect(f.seen).toEqual([])
+})
+
+test('anchors an exact part of a diff and refuses a stale file revision even when that excerpt is unchanged', async () => {
+  const f = await fixture(undefined, seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }))
   const git = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
       cwd: f.host.workspaceRoot,

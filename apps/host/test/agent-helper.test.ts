@@ -65,10 +65,12 @@ function plans(saved: CustomAgent, general: AgentMemory[], own: AgentMemory[] = 
     standard: { ...testHarness('standard', { kind: 'builtin', label: 'Latch 内置' }), agentContext: 'private' },
     fake: { ...testHarness('fake', { kind: 'agent', label: 'Fake Agent' }), agentContext: 'first-turn' },
   }
+  // 通用 kept from an earlier version is an ordinary Agent with its own ID.
+  const legacyGeneral = agent({ id: GENERAL_AGENT_ID, name: '通用', instructions: '通用的指令' })
   return new AgentPlans({
     agents: {
-      get: () => saved,
-      general: () => ({ id: GENERAL_AGENT_ID, instructions: '通用的指令', revision: 1 }),
+      record: (id: string) => (id === GENERAL_AGENT_ID ? legacyGeneral : saved),
+      general: () => legacyGeneral,
       memories: (owner: string) => (owner === GENERAL_AGENT_ID ? general : own),
       definitionHash: (owner: string) => `definition-${owner}`,
     },
@@ -182,7 +184,7 @@ describe('「认识你」: what the person confirmed in 通用', () => {
 
   it('never lands in the Agent’s own memories or in 通用’s own context twice', () => {
     const general = [memory('我叫小林')]
-    const generalContext = plans(agent(), general).generalContext('standard')
+    const generalContext = plans(agent(), general).generalChatContext('standard', 'all')
     expect(generalContext?.instructions.split('我叫小林')).toHaveLength(2)
     expect(generalContext?.instructions).not.toContain(GENERAL_FACTS)
   })
