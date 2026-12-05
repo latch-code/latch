@@ -57,12 +57,16 @@ struct MessagePictures: View {
 }
 
 struct AttachmentPicture: View {
-    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.phoneModel) private var phone
     let chip: PhoneAttachChip
     let size: CGSize
     let open: () -> Void
     @State private var image: UIImage?
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("picture")
+        #endif
         Button(action: open) {
             ZStack {
                 PhoneTheme.sunken
@@ -75,11 +79,20 @@ struct AttachmentPicture: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("图片：" + chip.name).accessibilityHint("预览")
-        .task(id: chip.id + (model.hasContentWindow ? "|open" : "|closed")) {
-            guard model.hasContentWindow else { image = nil; return }
+        .task(id: chip.id + (window.open ? "|open" : "|closed")) {
+            guard window.open, let model = phone.model, model.hasContentWindow else {
+                image = nil
+                #if LATCH_SCREENS
+                WindowProbe.picture(shown: false)
+                #endif
+                return
+            }
             let found = await model.picture(attachment: chip.id)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) { image = found }
+            #if LATCH_SCREENS
+            WindowProbe.picture(shown: found != nil)
+            #endif
         }
     }
 }

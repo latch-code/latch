@@ -1,7 +1,11 @@
 import LatchNativeCore
 import SwiftUI
 
-struct CodeSideQuestionContext: Sendable {
+/**
+ * Equal when everything shown and everything its actions captured are equal, the actions themselves aside: rows read it
+ * from the environment, and an unequal value would redraw every turn whenever the conversation changes.
+ */
+struct CodeSideQuestionContext: Sendable, Equatable {
     let session: String
     let targets: [NativeJSON]
     let rows: [NativeJSON]
@@ -13,6 +17,12 @@ struct CodeSideQuestionContext: Sendable {
     let ask: @MainActor @Sendable (NativeJSON, String?) -> Void
     let askAgain: @MainActor @Sendable (NativeJSON) -> Void
     let continueInChat: @MainActor @Sendable (NativeJSON) -> Void
+    fileprivate var stamp: SideWindow? = nil
+    fileprivate var selected: String? = nil
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.session == b.session && a.targets == b.targets && a.rows == b.rows && a.canWrite == b.canWrite && a.canAsk == b.canAsk
+            && a.askLabel == b.askLabel && a.editor == b.editor && a.availableChats == b.availableChats && a.stamp == b.stamp && a.selected == b.selected
+    }
 }
 
 private struct CodeSideQuestionKey: EnvironmentKey {
@@ -40,7 +50,7 @@ struct CodeSideQuestionRecipient {
     fileprivate let id: String
 }
 
-struct CodeSideQuestionForm: Identifiable, Sendable {
+struct CodeSideQuestionForm: Identifiable, Sendable, Equatable {
     let id = UUID()
     let anchor: NativeJSON
     let followUp: Bool
@@ -54,7 +64,8 @@ struct CodeSideQuestionForm: Identifiable, Sendable {
     var words: String { PhoneSideQuestions.followUpQuestion(question, quoting: citation) }
 }
 
-struct CodeSideQuestionEditorContext: Sendable {
+/** Equal by what it shows; its actions capture only the form and the targets, which the comparison includes. */
+struct CodeSideQuestionEditorContext: Sendable, Equatable {
     let form: CodeSideQuestionForm
     let targets: [NativeJSON]
     let canContinue: Bool
@@ -66,6 +77,9 @@ struct CodeSideQuestionEditorContext: Sendable {
     let handoff: @MainActor @Sendable () -> Void
     let close: @MainActor @Sendable () -> Void
     let submit: @MainActor @Sendable () -> Void
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.form == b.form && a.targets == b.targets && a.canContinue == b.canContinue && a.busy == b.busy && a.notice == b.notice
+    }
 }
 
 struct CodeSideQuestionsModifier: ViewModifier {
@@ -107,7 +121,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
             editor: form.flatMap { editor($0, targets: targets, stamp: stamp) }, availableChats: chats,
             ask: { anchor, target in open(anchor: anchor, target: target ?? selected, stamp: stamp) },
             askAgain: { row in openFromRow(row, stamp: stamp, continueInChat: false) },
-            continueInChat: { row in openFromRow(row, stamp: stamp, continueInChat: true) })
+            continueInChat: { row in openFromRow(row, stamp: stamp, continueInChat: true) }, stamp: stamp, selected: selected)
     }
 
     private func selectedTarget(_ stamp: SideWindow) -> String? {
@@ -313,6 +327,9 @@ struct CodeSideQuestionInline: View {
     let matches: (NativeJSON) -> Bool
 
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("side")
+        #endif
         if let editor = scope?.editor, matches(editor.form.anchor) {
             SideQuestionEditor(context: editor).id(editor.form.id)
         }
@@ -447,6 +464,9 @@ struct CodeSideQuestionTurns: View {
                 canRun: model.canRun, connected: model.connected) == nil
     }
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("side")
+        #endif
         if let scope = context, scope.session == session {
             let entries = PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
             let ordered = rows.sorted { ($0["createdAt"].string ?? "") < ($1["createdAt"].string ?? "") }

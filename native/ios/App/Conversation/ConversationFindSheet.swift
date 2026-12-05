@@ -34,7 +34,7 @@ struct ConversationFindSheet: View {
                 if available {
                     VStack(spacing: 0) {
                         searchField
-                        if term.isEmpty { questions(PhoneConversation.turns(PhoneConversation.rendered(model.detail))) }
+                        if term.isEmpty { questions(model.transcriptTurns.turns) }
                         else {
                             let term = self.term
                             matches(term).task(id: term) { await search(term) }
@@ -138,7 +138,7 @@ struct ConversationFindSheet: View {
         signal.yield(())
         for await _ in updates {
             guard !Task.isCancelled, available, term == self.term else { return }
-            let turns = PhoneConversation.turns(PhoneConversation.rendered(model.detail))
+            let turns = model.transcriptTurns.turns
             let hits = await worker.search(term, turns: turns)
             guard !Task.isCancelled, available, term == self.term else { return }
             result = (term, hits)

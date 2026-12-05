@@ -50,6 +50,24 @@ public enum PhoneRichBlock: Equatable, Sendable {
  * starts with `[ ]` or `[x]` is a task; `$$` blocks are shown as their source, labelled 公式. Text past `limit`, or that
  * nests deeper than the web draws, is nil and is shown plain.
  */
+/** A streamed reply's parse that a longer text continues (`PhoneRichText.stream`): the blocks before `cut` are final. */
+public struct PhoneRichStream: Sendable {
+    public let text: String
+    public let blocks: [PhoneRichBlock]?
+    /** Bytes of `text` known to hold no token that lets later text change earlier lines. */
+    let clean: Int
+    /** UTF-8 bytes of `text` that `head` covers; the next parse starts there. */
+    public let cut: Int
+    let head: [PhoneRichBlock]
+    let headNesting: Int
+    let headFence: PhoneRichText.FenceScan
+    init(text: String, blocks: [PhoneRichBlock]?, clean: Int = 0, cut: Int = 0, head: [PhoneRichBlock] = [], headNesting: Int = 0,
+         headFence: PhoneRichText.FenceScan = .init()) {
+        self.text = text; self.blocks = blocks; self.clean = clean; self.cut = cut
+        self.head = head; self.headNesting = headNesting; self.headFence = headFence
+    }
+}
+
 public enum PhoneRichText {
     public static let limit = 200_000
     /** The web's `MAX_TREE_DEPTH` counts nodes; this counts containers on a line, which a far shallower tree exceeds first. */
@@ -74,14 +92,102 @@ public enum PhoneRichText {
         let source = mathFences(text)
         let diagramLines = source.range(of: "mermaid", options: .caseInsensitive) == nil ? [] :
             source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard var parsed = parse(source, diagramLines: diagramLines, positions: !diagramLines.isEmpty, cutLines: nil) else { return nil }
+        markOpenFence(&parsed.blocks, open: fenceOpen(source))
+        return parsed.blocks.compactMap(images)
+    }
+
+    /**
+     * A streamed reply, parsed from where the previous, shorter parse stopped being able to change. A cut sits before a
+     * line that Foundation's parse starts a new outermost block on, after a blank line, in the first column, and whose
+     * first character can neither continue a list or quote above it nor open HTML: nothing after such a line reaches
+     * back. Text that holds a link reference definition, a `$$` formula or a carriage return is parsed whole, since
+     * each can change lines above it. The blocks are those `blocks(text)` gives.
+     */
+    public static func stream(_ text: String, after previous: PhoneRichStream?) -> PhoneRichStream {
+        let bytes = text.utf8
+        guard bytes.count <= limit else { return PhoneRichStream(text: text, blocks: nil) }
+        // Only text that grew from the previous one may reuse it: the line after its cut is what closed the blocks before.
+        let grown = previous.map { $0.clean > 0 && bytes.count >= $0.text.utf8.count && bytes.starts(with: $0.text.utf8) } ?? false
+        // Only the new bytes, and one before them for a token across the boundary, still need the guard scan.
+        var clean = grown ? previous?.clean ?? 0 : 0
+        guard tailSafe(bytes, from: max(0, clean - 1)) else { return PhoneRichStream(text: text, blocks: blocks(text)) }
+        clean = bytes.count
+        var start = 0, head: [PhoneRichBlock] = [], headNesting = 0, fence = FenceScan()
+        if grown, let previous, previous.cut > 0 {
+            start = previous.cut; head = previous.head; headNesting = previous.headNesting; fence = previous.headFence
+        }
+        let tail = String(text[bytes.index(bytes.startIndex, offsetBy: start)...])
+        guard max(headNesting, nesting(tail)) <= maxNesting else { return PhoneRichStream(text: text, blocks: nil, clean: clean) }
+        let lines = tail.split(separator: "\n", omittingEmptySubsequences: false)
+        let diagramLines = tail.range(of: "mermaid", options: .caseInsensitive) == nil ? [] :
+            tail.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard var parsed = parse(tail, diagramLines: diagramLines, positions: true, cutLines: lines) else {
+            return PhoneRichStream(text: text, blocks: blocks(text))
+        }
+        var tailFence = fence
+        for line in lines { tailFence.feed(line) }
+        var all = head + parsed.blocks
+        markOpenFence(&all, open: tailFence.open != nil)
+        all = all.map { images($0) ?? $0 }
+        guard let cut = parsed.cuts.last else {
+            return PhoneRichStream(text: text, blocks: all, clean: clean, cut: start, head: head, headNesting: headNesting, headFence: fence)
+        }
+        // Everything before the cut is final: its blocks, its deepest nesting and the fence scan at its end.
+        var offset = 0
+        for line in lines.prefix(cut.line - 1) { offset += line.utf8.count + 1 }
+        parsed.blocks.removeSubrange(cut.count...)
+        var nextFence = fence
+        for line in lines.prefix(cut.line - 1) { nextFence.feed(line) }
+        let headTail = lines.prefix(cut.line - 1).joined(separator: "\n")
+        return PhoneRichStream(text: text, blocks: all, clean: clean, cut: start + offset,
+            head: head + parsed.blocks.map { images($0) ?? $0 }, headNesting: max(headNesting, nesting(headTail)), headFence: nextFence)
+    }
+
+    /** No link reference definition, `$$` or carriage return from `from` on: the tokens that let later text change earlier lines. */
+    private static func tailSafe(_ bytes: String.UTF8View, from: Int) -> Bool {
+        var previous: UInt8 = 0
+        for byte in bytes.dropFirst(from) {
+            if byte == 13 || (previous == 36 && byte == 36) || (previous == 93 && byte == 58) { return false }
+            previous = byte
+        }
+        return true
+    }
+
+    /** A last code block whose fence never closed is still arriving; a Mermaid fence decides that from its own position. */
+    private static func markOpenFence(_ blocks: inout [PhoneRichBlock], open: Bool) {
+        if open, let last = blocks.indices.last, case let .code(language, code, _, depth, quote) = blocks[last], language?.lowercased() != "mermaid" {
+            blocks[last] = .code(language: language, text: code, open: true, depth: depth, quote: quote)
+        }
+    }
+
+    private struct Parsed {
+        var blocks: [PhoneRichBlock]
+        /** Lines (1-based) a cut may precede, with how many blocks came before each. */
+        var cuts: [(line: Int, count: Int)] = []
+    }
+
+    /** `cutLines`, the source split on line feeds, also collects where a stream may cut. */
+    private static func parse(_ source: String, diagramLines: [Substring], positions: Bool, cutLines: [Substring]?) -> Parsed? {
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full,
-            failurePolicy: .returnPartiallyParsedIfPossible, appliesSourcePositionAttributes: !diagramLines.isEmpty)
+            failurePolicy: .returnPartiallyParsedIfPossible, appliesSourcePositionAttributes: positions)
         guard let parsed = try? AttributedString(markdown: source, options: options) else { return nil }
-        var builder = Builder()
+        // Positions asked for only to find cuts leave the runs as a parse without them has them.
+        let strip = positions && diagramLines.isEmpty
+        var builder = Builder(), cuts: [(line: Int, count: Int)] = [], outermost: Int?
         for run in parsed.runs {
-            let slice = AttributedString(parsed[run.range])
+            var slice = AttributedString(parsed[run.range])
+            if strip { slice.markdownSourcePosition = nil }
             let inline = run.inlinePresentationIntent ?? []
             let components = run.presentationIntent?.components ?? []
+            if let cutLines, let outer = components.last?.identity, !inline.contains(.blockHTML), outer != outermost {
+                if outermost != nil, let position = run.markdownSourcePosition, position.startColumn == 1,
+                   cutBefore(position.startLine, in: cutLines) {
+                    builder.close()
+                    cuts.append((position.startLine, builder.blocks.count))
+                }
+                outermost = outer
+            }
             let quote = components.filter { $0.kind == .blockQuote }.count
             let depth = components.filter { if case .listItem = $0.kind { return true } else { return false } }.count
             if inline.contains(.blockHTML) {
@@ -113,11 +219,20 @@ public enum PhoneRichText {
                 builder.line(slice, inline: inline, kind: .paragraph, identity: leaf.identity, item: item.map { ($0.identity, marker ?? .bullet) }, depth: depth, quote: quote)
             }
         }
-        var blocks = builder.finish()
-        if let last = blocks.indices.last, case let .code(language, code, _, depth, quote) = blocks[last], language?.lowercased() != "mermaid", fenceOpen(source) {
-            blocks[last] = .code(language: language, text: code, open: true, depth: depth, quote: quote)
+        return Parsed(blocks: builder.finish(), cuts: cuts)
+    }
+
+    /**
+     * Line `number` (1-based) follows a blank line and starts in the first column with a character that cannot continue
+     * a list (`-`, `+`, `*`, a digit), a quote (`>`), a table (`|`) or HTML (`<`), and is not indented code.
+     */
+    private static func cutBefore(_ number: Int, in lines: [Substring]) -> Bool {
+        guard number >= 2, number <= lines.count, lines[number - 2].utf8.allSatisfy({ $0 == 32 || $0 == 9 }),
+              let first = lines[number - 1].utf8.first else { return false }
+        switch first {
+        case 32, 9, 45, 43, 42, 62, 124, 60, 48...57: return false
+        default: return true
         }
-        return blocks.compactMap(images)
     }
 
     /** Foundation also emits a code block when a quote/list ends without a closing fence. Only a real delimiter enables drawing. */
@@ -221,17 +336,22 @@ public enum PhoneRichText {
 
     /** Whether the reply ends inside a fence, so its last code block is still arriving. */
     static func fenceOpen(_ text: String) -> Bool {
-        var open: (Character, Int)?
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        var scan = FenceScan()
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) { scan.feed(raw) }
+        return scan.open != nil
+    }
+    /** `fenceOpen` a line at a time, so a stream can keep the state at its cut. */
+    struct FenceScan: Sendable {
+        var open: (marker: Character, length: Int)?
+        mutating func feed(_ raw: Substring) {
             let line = raw.drop { $0 == " " || $0 == ">" }
-            guard let first = line.first, first == "`" || first == "~" else { continue }
+            guard let first = line.first, first == "`" || first == "~" else { return }
             let run = line.prefix { $0 == first }.count
-            guard run >= 3 else { continue }
+            guard run >= 3 else { return }
             if let fence = open {
-                if fence.0 == first, run >= fence.1, line.dropFirst(run).allSatisfy(\.isWhitespace) { open = nil }
+                if fence.marker == first, run >= fence.length, line.dropFirst(run).allSatisfy(\.isWhitespace) { open = nil }
             } else if first == "~" || !line.dropFirst(run).contains("`") { open = (first, run) }
         }
-        return open != nil
     }
 
     /** `$$` on a line of its own, outside fences, opens and closes a formula: shown as a fenced block labelled math. */

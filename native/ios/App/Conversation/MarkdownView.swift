@@ -28,23 +28,30 @@ struct MarkdownView: View {
     /** A long reply's last parse, made off the main thread; while it streams, the one before stays shown. */
     @State private var parsed: MarkdownCache.Parse?
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note(streaming ? "markdown.live" : "markdown.settled")
+        #endif
         // The previous streamed prefix can stay on screen; an edited path with different UTF-8 bytes cannot.
         let cached = cacheParsedText ? MarkdownCache.lookup(text, streaming: streaming) : nil
         let result = cached ?? parsed.flatMap { prior in
             (streaming ? text.utf8.starts(with: prior.text.utf8) : text.utf8.elementsEqual(prior.text.utf8)) ? prior : nil
-        }
+        } ?? (cacheParsedText && !streaming ? MarkdownCache.streamed(text) : nil)
+        #if LATCH_SCREENS
+        let _ = result == nil ? RenderProbe.note(streaming ? "plain.live" : "plain.settled") : ()
+        #endif
         content(result)
             // Keyed on streaming too: a long reply that ends without new words is stored once it has settled.
             .task(id: MarkdownCache.Key(text: text as NSString, streaming: streaming)) {
                 guard cached == nil else { return }
-                if !streaming, let parsed, parsed.text.utf8.elementsEqual(text.utf8) {
+                // A parse made while streaming reused earlier blocks: the settled cache holds only full parses.
+                if !streaming, let parsed, !parsed.streamed, parsed.text.utf8.elementsEqual(text.utf8) {
                     if cacheParsedText { MarkdownCache.store(parsed) }
                     return
                 }
                 // While a long reply arrives, one parse per pause rather than per word.
                 if streaming && parsed != nil { try? await Task.sleep(for: .milliseconds(150)) }
                 guard !Task.isCancelled else { return }
-                let next = await MarkdownCache.parse(text, storeResult: cacheParsedText && !streaming)
+                let next = streaming && cacheParsedText ? await MarkdownCache.parseStreaming(text) : await MarkdownCache.parse(text, storeResult: cacheParsedText)
                 guard !Task.isCancelled else { return }
                 parsed = next
             }
@@ -54,7 +61,10 @@ struct MarkdownView: View {
             let pieces = MarkdownPiece.group(blocks)
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(pieces) { piece in
-                    quoted(piece.quote) { view(piece, last: piece.id == pieces.last?.id) }
+                    quoted(piece.quote) {
+                        MarkdownPieceView(piece: piece, last: piece.id == pieces.last?.id, streaming: streaming, size: scaled, style: inlineStyle,
+                            ink: ink, inert: inert, open: open, allowsFile: allowsFile, follow: follow).equatable()
+                    }
                         .padding(.leading, CGFloat(piece.depth) * MarkdownStyle.indent(scaled))
                 }
             }
@@ -66,25 +76,6 @@ struct MarkdownView: View {
         } else {
             // A long reply's first parse is still running: its words, until their layout is ready.
             ConversationText(text: text, size: size)
-        }
-    }
-    @ViewBuilder private func view(_ piece: MarkdownPiece, last: Bool) -> some View {
-        switch piece.kind {
-        case let .prose(lines):
-            let (rich, links) = MarkdownStyle.prose(lines, size: scaled, style: inlineStyle, ink: ink)
-            ConversationText(rich: rich, links: links, onLink: follow).frame(maxWidth: .infinity, alignment: .leading)
-        case let .code(language, code, open):
-            if language?.lowercased() == "mermaid", !open, !inert {
-                MermaidDiagramView(source: code)
-            } else {
-                MarkdownCode(code: code, language: language, arriving: open && streaming && last)
-            }
-        case let .table(table):
-            MarkdownTable(table: table, size: scaled, style: inlineStyle, onLink: follow)
-        case .rule:
-            Rectangle().fill(PhoneTheme.line).frame(height: 1).padding(.vertical, 6)
-        case let .image(source, alt):
-            MarkdownPicture(source: source, alt: alt, open: inert || allowsFile?(source) == false ? nil : open)
         }
     }
     private var inlineStyle: MarkdownStyle.Links {
@@ -109,29 +100,101 @@ struct MarkdownView: View {
 }
 
 /**
+ * One piece. While a reply streams it is drawn again only when what it shows changes, so the earlier pieces keep their
+ * text views instead of being styled and measured each tick; its actions are the reply's own for the whole stream. Settled
+ * text is always drawn again: a preview's actions capture the file they belong to, which the piece's words do not show.
+ */
+private struct MarkdownPieceView: View, Equatable {
+    let piece: MarkdownPiece
+    let last: Bool
+    let streaming: Bool
+    let size: CGFloat
+    let style: MarkdownStyle.Links
+    let ink: UIColor
+    let inert: Bool
+    let open: ((String, String?) -> Void)?
+    let allowsFile: ((String) -> Bool)?
+    let follow: (PhoneRichText.LinkTarget) -> Void
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.streaming && b.streaming && a.piece == b.piece && a.last == b.last && a.size == b.size && a.style == b.style
+            && a.ink.isEqual(b.ink) && a.inert == b.inert
+    }
+    var body: some View {
+        switch piece.kind {
+        case let .prose(lines):
+            #if LATCH_SCREENS
+            let probeStart = RenderProbe.now
+            #endif
+            let (rich, links) = MarkdownStyle.prose(lines, size: size, style: style, ink: ink)
+            #if LATCH_SCREENS
+            let _ = RenderProbe.spent(streaming ? "prose.live" : "prose.settled", since: probeStart)
+            #endif
+            ConversationText(rich: rich, links: links, onLink: follow).frame(maxWidth: .infinity, alignment: .leading)
+        case let .code(language, code, open):
+            if language?.lowercased() == "mermaid", !open, !inert {
+                MermaidDiagramView(source: code)
+            } else {
+                MarkdownCode(code: code, language: language, arriving: open && streaming && last)
+            }
+        case let .table(table):
+            MarkdownTable(table: table, size: size, style: style, onLink: follow)
+        case .rule:
+            Rectangle().fill(PhoneTheme.line).frame(height: 1).padding(.vertical, 6)
+        case let .image(source, alt):
+            MarkdownPicture(source: source, alt: alt, open: inert || allowsFile?(source) == false ? nil : open)
+        }
+    }
+}
+
+/**
  * Parsing is cached by text: a long transcript redraws often, and a streaming reply changes only its last message.
  * Settled text only: a streamed reply passes through a prefix per tick, and those would evict the replies above it.
+ * A streamed prefix is kept apart, with the blocks that can no longer change, so the next prefix parses only its tail.
  */
 @MainActor enum MarkdownCache {
     private final class Entry { let blocks: [PhoneRichBlock]?; init(_ blocks: [PhoneRichBlock]?) { self.blocks = blocks } }
     private static let cache: NSCache<NSString, Entry> = {
         let cache = NSCache<NSString, Entry>(); cache.countLimit = 96; cache.totalCostLimit = 4_000_000; return cache
     }()
-    /** The streamed prefix last parsed here, kept alone so a redraw of the same words does not parse them again. */
-    private static var live: Parse?
-    struct Parse { let text: String; let blocks: [PhoneRichBlock]? }
+    /** The streamed prefixes last parsed here, newest first: a reply, its thoughts and a member's reply can stream at once. */
+    private static var streams: [PhoneRichStream] = []
+    struct Parse { let text: String; let blocks: [PhoneRichBlock]?; var streamed = false }
     struct Key: Equatable { let text: NSString; let streaming: Bool }
     /** Text this short is parsed where it is drawn; longer text only by `parse`, off the main thread. */
     private static let inline = 12_000
-    /** A parse to draw now: cached, or made here for short text; nil sends a long one to `parse`. */
+    /** A parse to draw now: cached, or made here for short text or a streamed tail; nil sends a long one to `parse`. */
     static func lookup(_ text: String, streaming: Bool = false) -> Parse? {
         let key = text as NSString
         if let hit = cache.object(forKey: key) { return Parse(text: text, blocks: hit.blocks) }
-        if streaming, let live, live.text.utf8.elementsEqual(text.utf8) { return live }
-        guard text.utf8.count <= inline else { return nil }
+        let bytes = text.utf8.count
+        if streaming {
+            if let same = streams.first(where: { $0.text.utf8.count == bytes && $0.text.utf8.elementsEqual(text.utf8) }) {
+                return Parse(text: same.text, blocks: same.blocks, streamed: true)
+            }
+            let prior = prior(of: text)
+            guard bytes - (prior?.cut ?? 0) <= inline else { return nil }
+            #if LATCH_SCREENS
+            let begin = DispatchTime.now().uptimeNanoseconds
+            #endif
+            let next = PhoneRichText.stream(text, after: prior)
+            #if LATCH_SCREENS
+            RenderProbe.parsed(bytes: bytes - (prior?.cut ?? 0), nanoseconds: DispatchTime.now().uptimeNanoseconds - begin)
+            #endif
+            remember(next)
+            return Parse(text: text, blocks: next.blocks, streamed: true)
+        }
+        guard bytes <= inline else { return nil }
         let parse = Parse(text: text, blocks: PhoneRichText.blocks(text))
-        if streaming { live = parse } else { store(parse) }
+        store(parse)
         return parse
+    }
+    /**
+     * A reply that just settled, as its last streamed parse drew it: shown while the full parse runs, so a long reply does
+     * not fall back to plain words for a moment. Never stored as the settled parse.
+     */
+    static func streamed(_ text: String) -> Parse? {
+        let bytes = text.utf8.count
+        return streams.first { $0.text.utf8.count == bytes && $0.text.utf8.elementsEqual(text.utf8) }.map { Parse(text: $0.text, blocks: $0.blocks, streamed: true) }
     }
     static func store(_ parse: Parse) {
         let key = parse.text as NSString
@@ -143,11 +206,34 @@ struct MarkdownView: View {
         if storeResult { store(parse) }
         return parse
     }
+    /** A streamed prefix too long to parse here: its tail after the last settled block, off the main thread. */
+    static func parseStreaming(_ text: String) async -> Parse {
+        let prior = prior(of: text)
+        #if LATCH_SCREENS
+        let begin = DispatchTime.now().uptimeNanoseconds
+        #endif
+        let next = await Task.detached(priority: .userInitiated) { PhoneRichText.stream(text, after: prior) }.value
+        #if LATCH_SCREENS
+        RenderProbe.parsed(bytes: text.utf8.count - (prior?.cut ?? 0), nanoseconds: DispatchTime.now().uptimeNanoseconds - begin)
+        #endif
+        remember(next)
+        return Parse(text: text, blocks: next.blocks, streamed: true)
+    }
+    /** The parse this text grew from: the whole of its text is the start of this one. */
+    private static func prior(of text: String) -> PhoneRichStream? {
+        streams.first { $0.cut > 0 && $0.text.utf8.count <= text.utf8.count && text.utf8.starts(with: $0.text.utf8) }
+    }
+    private static func remember(_ stream: PhoneRichStream) {
+        // The prefix this one grew from is spent.
+        streams.removeAll { $0.text.utf8.count <= stream.text.utf8.count && stream.text.utf8.starts(with: $0.text.utf8) }
+        streams.insert(stream, at: 0)
+        if streams.count > 4 { streams.removeLast(streams.count - 4) }
+    }
 }
 
 /** Blocks as drawn: runs of prose in one quote share a text view; everything else stands alone. */
-struct MarkdownPiece: Identifiable {
-    enum Kind {
+struct MarkdownPiece: Identifiable, Equatable {
+    enum Kind: Equatable {
         case prose([PhoneRichLine])
         case code(language: String?, text: String, open: Bool)
         case table(PhoneRichTable)
@@ -202,12 +288,17 @@ struct MarkdownPiece: Identifiable {
 enum MarkdownStyle {
     /** One level of a list: 22 points at the body size, growing with the text so a marker always fits before its words. */
     static func indent(_ size: CGFloat) -> CGFloat { (size * 1.4).rounded() }
-    struct Links {
+    /** Equal by its values and by whether a file filter is set; the filter itself is the reply's own. */
+    struct Links: Equatable {
         let active: Bool
         let opensFiles: Bool
         let knownFiles: Set<Data>
         let dark: Bool
         var allowsFile: ((String) -> Bool)? = nil
+        static func == (a: Self, b: Self) -> Bool {
+            a.active == b.active && a.opensFiles == b.opensFiles && a.knownFiles == b.knownFiles && a.dark == b.dark
+                && (a.allowsFile == nil) == (b.allowsFile == nil)
+        }
     }
     @MainActor static func prose(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
         let result = NSMutableAttributedString()

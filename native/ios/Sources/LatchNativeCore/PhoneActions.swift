@@ -155,6 +155,8 @@ public struct PhoneSubagentStops: Equatable, Sendable {
     /** Answered: kept only while the Host has not yet said otherwise; failed or unknown: gone. */
     public mutating func answered(_ id: String, ok: Bool) { if !ok { requested.remove(id) } }
     public mutating func observe(_ detail: NativeJSON) {
+        // Called on every streamed delta: with no stop asked for there is nothing to keep or drop.
+        guard !requested.isEmpty else { return }
         func rows(_ messages: [NativeJSON]) -> [NativeJSON] {
             messages.flatMap { message -> [NativeJSON] in message["subagent"] == .null ? [] : [message] + rows(message["subagent"]["steps"].array) }
         }

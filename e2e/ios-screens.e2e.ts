@@ -131,6 +131,7 @@ const SCENES = [
   'markdown-dense',
   'markdown-diagram',
   'pictures',
+  'window-teardown',
   'conversation-limited',
   'conversation-reading',
   'conversation-transcript',
@@ -256,6 +257,8 @@ const SCENES = [
   'attach-topic',
   'attach-sent',
 ]
+/** Body-evaluation counts while a reply streams (`StreamBench.swift`); only when `LATCH_IOS_SCENES` names them. */
+const BENCH_SCENES = ['stream-bench', 'stream-bench-side', 'stream-bench-long']
 /** A narrow and a wide iPhone, and an iPad; the first device type of each list that this Xcode has. */
 const DEVICES = [
   { name: 'iphone-narrow', types: ['iPhone-16e', 'iPhone-17e', 'iPhone-16'] },
@@ -301,7 +304,9 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
     }
     const supported = new Set((runtime?.supportedDeviceTypes ?? []).map(type => type.identifier))
     const prefixes = (process.env.LATCH_IOS_SCENES ?? '').split(',').filter(Boolean)
-    const chosen = prefixes.length ? SCENES.filter(scene => prefixes.some(prefix => scene.startsWith(prefix))) : SCENES
+    const chosen = prefixes.length
+      ? [...SCENES, ...BENCH_SCENES].filter(scene => prefixes.some(prefix => scene.startsWith(prefix)))
+      : SCENES
     const types = JSON.parse((await simctl('list', 'devicetypes', '-j')).stdout) as { devicetypes: Array<{ identifier: string }> }
     const known = new Set(types.devicetypes.map(item => item.identifier))
     const output = resolve(process.env.LATCH_IOS_SCREENS_DIR ?? 'test-results/ios-screens')
@@ -393,6 +398,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
             const probe = scene === 'markdown-prose' || scene === 'markdown-dense' ? randomUUID() : undefined
             const quoteProbe = scene === 'reply-quote-draft' || scene === 'terminal-draft' ? randomUUID() : undefined
             const inboxProbe = scene === 'inbox-first-rows' ? randomUUID() : undefined
+            const renderProbe = scene.startsWith('stream-bench') ? randomUUID() : undefined
+            const windowProbe = scene === 'window-teardown' ? randomUUID() : undefined
             const started = performance.now()
             await simctl(
               'launch',
@@ -404,11 +411,35 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               ...(probe ? ['-LatchMarkdownProbe', probe] : []),
               ...(quoteProbe ? ['-LatchReplyQuoteProbe', quoteProbe] : []),
               ...(inboxProbe ? ['-LatchInboxProbe', inboxProbe] : []),
+              ...(renderProbe ? ['-LatchRenderProbe', renderProbe] : []),
+              ...(windowProbe ? ['-LatchWindowProbe', windowProbe] : []),
             )
             const shot = join(output, `${scene}--${theme}--${device.name}.png`)
             if (inboxProbe) {
               await captureFirstRows(udid, inboxProbe, shot, textReader, started)
               continue
+            }
+            if (renderProbe) {
+              const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
+              const counts = join(container, 'tmp', `render-${renderProbe}.json`)
+              await vi.waitFor(() => stat(counts), { timeout: 40_000, interval: 500 })
+              const result = JSON.parse(await readFile(counts, 'utf8')) as { perSecond: Record<string, number> }
+              await writeFile(shot.replace('.png', '-renders.json'), JSON.stringify(result, null, 2))
+              console.info(`${scene} ${theme} ${device.name} body evaluations per second`, result.perSecond)
+            }
+            if (windowProbe) {
+              // Rows read the content window from the environment, not the model: closing it must still reach them.
+              const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
+              const proof = join(container, 'tmp', `window-${windowProbe}.json`)
+              await vi.waitFor(() => stat(proof), { timeout: 20_000, interval: 500 })
+              expect(JSON.parse(await readFile(proof, 'utf8'))).toEqual({
+                pictureDrawn: true,
+                replyLooked: true,
+                pictureCleared: true,
+                replyStopped: true,
+                turnRedrawn: true,
+                conversationKept: true,
+              })
             }
             await pause(2500)
             if (quoteProbe) {

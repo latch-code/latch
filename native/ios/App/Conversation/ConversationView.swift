@@ -179,12 +179,17 @@ struct ConversationView: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private var transcript: some View {
-        let turns = PhoneConversation.turns(PhoneConversation.rendered(model.detail))
+        #if LATCH_SCREENS
+        RenderProbe.note("transcript")
+        let probeStart = RenderProbe.now
+        defer { RenderProbe.spent("transcript", since: probeStart) }
+        #endif
+        let turns = model.transcriptTurns.turns
         let historySources = frame != nil && model.hasContentWindow ? PhoneConversation.historySources(turns, session: id) : [:]
         let projectSources = frame != nil && model.connected && model.hasContentWindow && !model.detailCached
             && PhoneAgentChat.isCurrent(model.snapshot, task: model.detail["summary"])
             ? model.projectSources() : [:]
-        let switches = PhoneConversation.switches(turns)
+        let switches = model.transcriptTurns.switches
         let status = summary["status"].string ?? model.detail["summary"]["status"].string
         let running = status == "running" || status == "waiting-approval"
         let submission = PhoneSubmittingPrompt(requestId: model.submittingPromptId, pending: model.pending, session: id, detail: model.detail)
@@ -197,6 +202,9 @@ struct ConversationView: View {
             && endSummary["board"]["settle"] == summary["board"]["settle"]
         let canSend = model.transportReady && inputReason == nil
         let canFork = model.transportReady && model.canFork && summary["personal"] == .null
+        let canCite = model.canRun && !model.currentSummary["archived"].bool && model.currentSummary["personal"] == .null && !model.detailCached
+        let reseedBlocked = model.busy || !model.pending.isEmpty || !model.connected
+        let harnesses = model.snapshot["catalog"]["harnesses"].array
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
             offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
             submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil) {
@@ -231,14 +239,16 @@ struct ConversationView: View {
                 ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                     let live = turn.id == liveTurn?.id
                     let latest = index == turns.count - 1 && !sendingTurn && (!running || live)
+                    let reseedNote = PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: harnesses)
                     TurnView(session: id, turn: turn, latest: latest, status: latest ? status : nil, running: live, frozen: !model.connected,
                         delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
                         mark: model.engineMark(model.runningEngine(summary)), engine: engine, helper: frame?.entry, fileScope: PhoneFileScope(model.detail["summary"]),
                         teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
                         endSaid: latest && runEnd != nil,
                         actions: model.detailCached ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
-                            reseeds: canSend && PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) != nil),
-                        index: index, open: { openFile($0, $1) }).equatable().id(turn.id)
+                            reseeds: canSend && reseedNote != nil),
+                        index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
+                        open: { openFile($0, $1) }).equatable().id(turn.id)
                     if let sources = historySources[turn.id] { ChatHistorySources(session: id, sources: sources) }
                     if let sources = projectSources[turn.id] { ProjectSessionSources(chat: id, sources: sources) }
                     ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
@@ -247,9 +257,8 @@ struct ConversationView: View {
                     ForEach(proposals[turn.id] ?? []) { proposalRow($0) }
                 }
                 if let side, side.session == id {
-                    CodeSideQuestionTurns(rows: side.rows.filter {
-                        $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil
-                    }, session: id)
+                    let rows = side.rows.filter { $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil }
+                    if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: id) }
                 }
                 if let frame, PhoneAgentChat.isCurrent(model.snapshot, task: summary) { AgentConsultations(consultation: frame.mentions) }
                 if let submission, submission.awaitingEcho { submittingRow(submission) }
@@ -287,7 +296,7 @@ struct ConversationView: View {
         }
     }
     private func workTranscript(_ work: PhoneWorkDecisionContext) -> some View {
-        let turns = PhoneConversation.turns(PhoneConversation.rendered(model.detail))
+        let turns = model.transcriptTurns.turns
         let turn = work.source.locate(in: turns)
         let status = summary["status"].string
         let live = work.source.runId.map { run in
@@ -305,7 +314,11 @@ struct ConversationView: View {
                         delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: nil,
                         mark: model.engineMark(model.runningEngine(summary)), engine: engine, fileScope: PhoneFileScope(model.detail["summary"]),
                         teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: model.hasContentWindow && model.privateSnapshot.confirmed ? model.snapshot["teams"].array : []) },
-                        endSaid: false, open: { openFile($0, $1) }).equatable()
+                        endSaid: false,
+                        canCite: model.canRun && !model.currentSummary["archived"].bool && model.currentSummary["personal"] == .null && !model.detailCached,
+                        reseedNote: live || !model.canRun ? nil : PhoneSessionAccounts.reseedNote(turn, latest: live, detail: model.detail,
+                            harnesses: model.snapshot["catalog"]["harnesses"].array),
+                        reseedBlocked: model.busy || !model.pending.isEmpty || !model.connected, open: { openFile($0, $1) }).equatable()
                     if let run = work.source.runId, PhoneWorkItems.canReadFiles(model.snapshot), model.snapshot["catalog"]["features"]["changes"].bool {
                         WorkRouteLink(title: "本轮改动与反馈", icon: "list.bullet.rectangle", destination: .review(session: id, turn: run), subrow: true)
                             .disabled(!model.connected)

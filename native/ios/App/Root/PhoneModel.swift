@@ -70,6 +70,7 @@ struct PhoneActionFeedback: Equatable {
             detailCached = false
             if detail != .null { detailFailed = nil }
             subagentStops.observe(detail)
+            transcriptTurns.update(detail)
             if detail == .null { projectSourceCache = PhoneProjectActivity.SourceCache() }
             else if PhoneProjectActivity.offered(snapshot), PhoneAgentChat.owner(detail["summary"]) != nil {
                 projectSourceCache.observe(detail["messages"], replacing: oldValue["messages"])
@@ -77,6 +78,8 @@ struct PhoneActionFeedback: Equatable {
         }
     }
     private var projectSourceCache = PhoneProjectActivity.SourceCache()
+    /** The conversation's turns, kept with `detail`: a streaming delta changes only the live reply, not the settled turns. */
+    private(set) var transcriptTurns = PhoneTranscriptTurns()
     func projectSources() -> [String: PhoneProjectActivity.Sources] { projectSourceCache.sources(snapshot) }
     /** The conversation on screen is what this window read before the Mac went away. */
     @Published var detailCached = false
@@ -123,6 +126,7 @@ struct PhoneActionFeedback: Equatable {
     #if LATCH_SCREENS
     func stageTranscriptPage(_ page: NativeTranscriptPage) { transcriptPage = page }
     func stageReconnect() { _ = reconnectPresentation.begin() }
+    func stagePublishedDetail(_ detail: NativeJSON, session: String) { showPublishedDetail(detail, session: session) }
     #endif
     /** The store has answered, so an empty host list means this phone has none. */
     @Published var storeState: PhoneStoreState = .opening
@@ -806,19 +810,23 @@ struct PhoneActionFeedback: Equatable {
             }
             if let detail = value.detail {
                 guard self.transcriptPage == nil else { return false }
-                self.detail = detail
-                // A publication that leaves the row as it was keeps the list's shelves and does not redraw it.
-                if let projected = PhoneSessions.projectedCurrentSummary(snapshot: self.snapshot, detail: detail, sessionId: context.session, cached: false) {
-                    self.snapshot = projected
-                }
-                self.updateQuestionAttention()
-                if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { self.hostClockOffset = time.timeIntervalSinceNow }
-                self.lastConfirmed = Date()
+                self.showPublishedDetail(detail, session: context.session)
             }
             return true
         }) else { return false }
         try await context.workspace.applied(receipt)
         return bodyIsCurrent(context)
+    }
+    /** What an accepted body publication changes: the detail, the list row it projects, attention and the Host's clock. */
+    private func showPublishedDetail(_ detail: NativeJSON, session: String) {
+        self.detail = detail
+        // A publication that leaves the row as it was keeps the list's shelves and does not redraw it.
+        if let projected = PhoneSessions.projectedCurrentSummary(snapshot: snapshot, detail: detail, sessionId: session, cached: false) {
+            snapshot = projected
+        }
+        updateQuestionAttention()
+        if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClockOffset = time.timeIntervalSinceNow }
+        lastConfirmed = Date()
     }
     /** HTTP and stream candidates use one publication floor; a completed fetch is not consumption evidence. */
     @discardableResult func readSelectedBody(_ selected: String, workspace: NativeWorkspace) async throws -> Bool {

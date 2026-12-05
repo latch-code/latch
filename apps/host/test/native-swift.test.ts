@@ -1633,6 +1633,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       otherInstanceRejected: true,
       invalidUTF8Rejected: true,
       surrogateUTF8Rejected: true,
+      deltaKeepsTurns: true,
     })
   })
 
@@ -5640,6 +5641,64 @@ S4 -->|是\n继续| End["保留\\n"]`
       'text',
       'text',
     ])
+  })
+  it('parses a streaming reply’s tail after its last closed block to the same blocks as the whole reply', async () => {
+    const cases = [
+      '# 标题\n\n第一段，**粗体** 与 `code`。\n\n## 二级\n\n- 一\n- 二\n  - 嵌套\n\n1. 第一\n2. 第二\n\n3. 松散的第三\n\n后文。',
+      '前文\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\n中间\n\n~~~\n未关的波浪线\n\n还在代码里',
+      '> 引用开头\n>\n> ```\n> 引用里的代码\n>\n> ```\n\n> 第二段引用\n懒续行\n\n正文',
+      '- 列表项\n\n  ```py\n  x = 1\n\n  y = 2\n  ```\n\n- 第二项\n\n  续段\n\n结束',
+      '| 文件 | 结论 |\n|---|:---:|\n| `a.swift` | 通过 |\n\n| 新表 | 列 |\n|---|---|\n| 一 | 二 |\n\n段落\n\n---\n\n收尾',
+      '标题\n===\n\n副标题\n---\n\n段落\n\n    缩进代码\n\n    续\n\n正文',
+      '<details>\n<summary>摘要</summary>\n\n内容\n\n</details>\n\n<!-- 注释\n\n跨空行 -->\n\n后文',
+      '见 [文档][ref]。\n\n段落\n\n[ref]: https://a.example/doc\n\n后文 [ref]',
+      '公式：\n\n$$\nE=mc^2\n\n$$\n\n后文',
+      '图：\n\n```mermaid\ngraph TD\nA-->B\n```\n\n正文\n\n```mermaid\ngraph LR\n',
+      '1. 一\n\n2. 二\n\n10. 十\n\n* 星号\n\n+ 加号\n\n\t制表缩进\n\n中文段落，没有空格也能断开。第二句。\n\n最后',
+    ]
+    const { mismatches, ticks, reused } = await invoke(
+      {
+        operation: 'phoneRichStream',
+        cases: [...cases, cases.join('\n\n')],
+        steps: [1, 7, 40],
+        pairs: [
+          ['- a\n\n正文', '- a\n\n  b'],
+          ['> 引用\n\n正文', '> 引用\n\n> 续'],
+          ['标题\n\n正文\n\n后文', '标题\n\n正文\n===\n\n后文'],
+        ],
+      },
+      60_000,
+    )
+    expect(mismatches).toEqual([])
+    expect(ticks).toBeGreaterThan(1000)
+    expect(reused).toBeGreaterThan(0)
+  })
+  it('keeps settled turns while a reply streams and rebuilds them when the messages change', async () => {
+    const user = (id: string, text: string) => ({ id, role: 'user', text })
+    const reply = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'assistant', text, ...extra })
+    const messages = [user('u1', '一'), reply('a1', '答一', { model: 'm1' }), user('u2', '二')]
+    const live = (text: string, list = messages, id = 'live') => ({
+      summary: { id: 's' },
+      messages: list,
+      liveMessageId: id,
+      liveText: text,
+    })
+    const { matches, rebuilt } = await invoke({
+      operation: 'phoneTranscriptTurns',
+      details: [
+        live('开'),
+        { delta: '开始' },
+        { delta: '开始回答' },
+        live('开始回答', [...messages, reply('live', '开始回答')]),
+        { summary: { id: 's' }, messages: [...messages, reply('live', '完整的回答', { model: 'm2' })] },
+        { summary: { id: 's' }, messages: [] },
+        live('无人提问', [], 'x'),
+        { delta: '无人提问的回答' },
+        null,
+      ],
+    })
+    expect(matches).toEqual(Array(9).fill(true))
+    expect(rebuilt).toEqual([true, false, false, true, true, true, false, false, false])
   })
   it('draws a team’s returned results from its record: the round’s members, each reply in its own session', async () => {
     const member = (id: string, name: string, extra: Record<string, unknown> = {}) => ({

@@ -94,6 +94,15 @@ func taskStreamBoundaryFixture(_ input: [String: Any]) throws -> [String: Any] {
     bigger["text"] = ["offset": 7, "append": String(repeating: "x", count: 16_000)]
     let growth = shadow.receive(type: "task-delta", data: try bytes(bigger))
     let recovery = shadow.receive(type: "task-delta", data: try bytes(delta))
+    // A delta leaves the messages' storage alone, so the phone's turn cache keeps its settled turns and adds the live reply.
+    var turns = PhoneTranscriptTurns()
+    turns.update(first.detail)
+    let settled = turns.settledGeneration
+    var deltaKeepsTurns = false
+    if case let .candidate(next) = recovery {
+        turns.update(next.detail)
+        deltaKeepsTurns = turns.settledGeneration == settled && turns.turns == PhoneConversation.turns(PhoneConversation.rendered(next.detail))
+    }
     guard try first.detail.encoded() == retained else { throw NativeFailure.invalidRecord }
     body["padding"] = String(repeating: "a", count: 1_048_576); initial["detail"] = body
     let oversized = try bytes(initial)
@@ -134,5 +143,5 @@ func taskStreamBoundaryFixture(_ input: [String: Any]) throws -> [String: Any] {
         "objectWidthLimit": kind(objectLimit), "combinedSuffixLimit": kind(suffixLimit),
         "priorValueUnchanged": true, "staleConnectionRejected": stale, "staleHTTPRejectedBeforeDecode": staleHTTP, "connectionKeepsRevisionFloor": floor,
         "newerHTTPAccepted": ahead, "otherInstanceRejected": otherHost, "invalidUTF8Rejected": invalidUTF8,
-        "surrogateUTF8Rejected": surrogateUTF8]
+        "surrogateUTF8Rejected": surrogateUTF8, "deltaKeepsTurns": deltaKeepsTurns]
 }

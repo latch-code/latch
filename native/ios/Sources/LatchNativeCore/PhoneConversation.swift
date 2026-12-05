@@ -153,6 +153,42 @@ public struct PhoneApprovalGate: Equatable, Sendable {
     public var hidden = false
 }
 
+/**
+ * A detail's turns (`turns(rendered(detail))`) and model switches, rebuilt only when its committed messages change. A
+ * streaming delta shares the previous message array, so it only replaces the live reply at the end of the last turn and
+ * every settled turn keeps the same storage, which `TurnView`'s equality compares at once.
+ */
+public struct PhoneTranscriptTurns: Sendable {
+    public private(set) var turns: [PhoneTurn] = []
+    public private(set) var switches: [String: String] = [:]
+    /** Counts rebuilds of the settled turns; a streaming delta leaves it alone. */
+    public private(set) var settledGeneration = 0
+    private var messages: [NativeJSON] = []
+    private var settled: [PhoneTurn] = []
+    public init() {}
+    public mutating func update(_ detail: NativeJSON) {
+        let next = detail["messages"].array
+        if !Self.shared(next, messages) {
+            messages = next
+            settled = PhoneConversation.turns(next)
+            settledGeneration += 1
+            // The streamed reply has no model of its own, so it never moves a switch.
+            switches = PhoneConversation.switches(settled)
+        }
+        guard let live = PhoneConversation.liveMessage(detail, committed: messages) else { turns = settled; return }
+        var result = settled
+        if result.isEmpty { result.append(PhoneTurn(id: "lead:" + (live["id"].string ?? ""), user: nil, replies: [live])) }
+        else { result[result.count - 1].replies.append(live) }
+        turns = result
+    }
+    /** The same array storage: a delta that left the messages alone. Anything else is rebuilt, never compared deeply. */
+    private static func shared(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {
+        guard a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        return a.withUnsafeBufferPointer { first in b.withUnsafeBufferPointer { first.baseAddress == $0.baseAddress } }
+    }
+}
+
 public enum PhoneConversation {
     public static func isLive(_ detail: NativeJSON) -> Bool { !(detail["liveText"].string ?? "").isEmpty || !(detail["liveReasoning"].string ?? "").isEmpty }
     /** ACP may announce a new run before its prompt is recorded. Earlier and imported turns stay settled. */
@@ -164,13 +200,17 @@ public enum PhoneConversation {
     /** Committed messages plus the streaming reply under the ID it will keep once committed. */
     public static func rendered(_ detail: NativeJSON) -> [NativeJSON] {
         var messages = detail["messages"].array
-        guard isLive(detail) else { return messages }
+        if let live = liveMessage(detail, committed: messages) { messages.append(live) }
+        return messages
+    }
+    /** The streaming reply as a message, unless the committed messages already hold it. */
+    static func liveMessage(_ detail: NativeJSON, committed messages: [NativeJSON]) -> NativeJSON? {
+        guard isLive(detail) else { return nil }
         let id = detail["liveMessageId"].string ?? "live:" + (detail["summary"]["id"].string ?? "")
-        if messages.contains(where: { $0["id"].string == id }) { return messages }
+        if messages.contains(where: { $0["id"].string == id }) { return nil }
         var live: [String: NativeJSON] = ["id": .string(id), "role": .string("assistant"), "text": detail["liveText"]]
         if !(detail["liveReasoning"].string ?? "").isEmpty { live["reasoning"] = detail["liveReasoning"] }
-        messages.append(.object(live))
-        return messages
+        return .object(live)
     }
     public static func turns(_ messages: [NativeJSON]) -> [PhoneTurn] {
         var result: [PhoneTurn] = []

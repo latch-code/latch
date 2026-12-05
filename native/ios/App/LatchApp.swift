@@ -11,7 +11,7 @@ import UserNotifications
     @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var delegate
     var body: some Scene {
         WindowGroup {
-            PhoneRootView().environmentObject(model).tint(.blue)
+            PhoneRootView().modifier(PhoneContentScope()).environmentObject(model).tint(.blue)
                 .task { await model.open() }
                 .onChange(of: phase) { _, next in
                     if next == .background { model.enterBackground() }
