@@ -104,7 +104,13 @@ struct PhoneActionFeedback: Equatable {
     @Published var controlPending = NativeJSON.null
     @Published var draft: PairingDraft?
     /** The pairing flow on screen; nil when there is none. */
-    @Published var pairing: PhonePairingPhase?
+    @Published var pairing: PhonePairingPhase? {
+        didSet {
+            // Felt once as a pairing settles: success when the Mac took this device, error when it did not.
+            guard pairing != oldValue else { return }
+            if case .connected? = pairing { feel(.success) } else if case .failed? = pairing { feel(.error) }
+        }
+    }
     /** The Mac removed this phone. */
     @Published var removedByMac = false
     @Published var status = "选择一台电脑"
@@ -1699,6 +1705,14 @@ struct PhoneActionFeedback: Equatable {
                 await run()
             })
         }))
+    }
+    /** A change to the list just made, with 撤销 for five seconds; on another computer, or after a reconnect, it does nothing. */
+    func offerUndo(_ words: String, undo: @escaping @MainActor () async -> Void) {
+        let current = generation
+        notices.show(PhoneNotice(kind: .undo, words: words, action: ("撤销", { @MainActor [weak self] in
+            guard let self, self.generation == current else { return }
+            await undo()
+        })))
     }
     func withdrawWorkContent() {
         clearPrivateContent()

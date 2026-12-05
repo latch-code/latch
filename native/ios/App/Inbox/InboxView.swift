@@ -313,6 +313,20 @@ struct InboxView: View {
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.refreshInbox() }
         .sensoryFeedback(.selection, trigger: swiped)
+        .background {
+            // ⌘1…⌘9 open the list's first nine sessions as drawn, folded groups left out.
+            let ids = Array(visibleSessionIds(shelves).prefix(9))
+            ForEach(Array(ids.enumerated()), id: \.offset) { index, id in
+                PhoneKeyCommand(title: "打开第 \(index + 1) 个会话", key: KeyEquivalent(Character(String(index + 1)))) { selection.wrappedValue = id }
+            }
+        }
+    }
+
+    private func visibleSessionIds(_ shelves: [PhoneShelf]) -> [String] {
+        shelves.flatMap { shelf -> [String] in
+            guard !disclosure.isCollapsed(shelf.id, computer: computer, filtering: filtering) else { return [] }
+            return shelf.rows.filter { row in row.parentId.map { !teamCollapsed($0) } ?? true }.map(\.id)
+        }
     }
 
     private func teamCollapsed(_ lead: String) -> Bool {
@@ -400,27 +414,37 @@ struct InboxSearchField: View {
 
 private extension View {
     func plainRow() -> some View { tint(PhoneTheme.ink).listRowSeparator(.hidden).listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)) }
-    /** The session menu held down, and swiped: 已读 and 置顶 from the leading edge, 归档 and 删除 from the trailing one. */
-    /** `swiped`: 置顶 or 归档 was chosen from a swipe, to be felt as a selection. */
+    /**
+     * The session menu held down, and swiped: 已读 or 未读 and 置顶 from the leading edge, 归档 and 删除 from the trailing one.
+     * A full swipe takes the first: 已读 or 未读, and 归档, both with 撤销; 删除 always asks first. `swiped`: 置顶 or 归档 was
+     * chosen from a swipe, to be felt as a selection.
+     */
     @ViewBuilder func sessionActions(_ task: NativeJSON, model: PhoneModel, swiped: @escaping () -> Void) -> some View {
         if PhoneSessionMenu.sections(task, canRun: model.canRun).isEmpty { self }
         else {
             let busy = model.busy || !model.connected
-            contextMenu { SessionMenuButtons(task: task) }
+            let unread = model.unread(task)
+            contextMenu {
+                // This device keeps what it has seen, so read state changes without the Host.
+                if let id = task["id"].string {
+                    Button(unread ? "标为已读" : "标为未读", systemImage: unread ? "checkmark.circle" : "circle.badge") { model.toggleSeen(id) }
+                }
+                SessionMenuButtons(task: task)
+            }
                 .swipeActions(edge: .leading) {
-                    // A new answer can be marked read without opening it; this device keeps what it has seen.
-                    if model.unread(task), let id = task["id"].string {
-                        Button("标为已读", systemImage: "checkmark.circle") { model.markSeen(id) }.tint(PhoneTheme.accent)
+                    if let id = task["id"].string {
+                        Button(unread ? "标为已读" : "标为未读", systemImage: unread ? "checkmark.circle" : "circle.badge") { model.toggleSeen(id) }
+                            .tint(PhoneTheme.accent)
                     }
                     Button(task["pinned"].bool ? "取消置顶" : "置顶", systemImage: task["pinned"].bool ? "pin.slash" : "pin") { swiped(); Task { await model.choose(.pin, task: task) } }
                         .tint(PhoneTheme.muted).disabled(busy)
                 }
                 .swipeActions(edge: .trailing) {
+                    Button(task["archived"].bool ? "取消归档" : "归档", systemImage: "archivebox") { swiped(); Task { await model.choose(.archive, task: task) } }
+                        .tint(PhoneTheme.ink2).disabled(busy)
                     if !PhoneSessionMenu.active(task) {
                         Button("删除", systemImage: "trash", role: .destructive) { Task { await model.choose(.delete, task: task) } }.disabled(busy)
                     }
-                    Button(task["archived"].bool ? "取消归档" : "归档", systemImage: "archivebox") { swiped(); Task { await model.choose(.archive, task: task) } }
-                        .tint(PhoneTheme.ink2).disabled(busy)
                 }
         }
     }

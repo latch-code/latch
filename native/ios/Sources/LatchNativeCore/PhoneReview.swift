@@ -23,10 +23,23 @@ public struct PhoneSeen: Codable, Equatable, Sendable {
         guard LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}"), PhoneTime.parse(.string(updatedAt)) != nil else { return nil }
         if let previous = seen[id].flatMap({ PhoneTime.parse(.string($0)) }), let next = PhoneTime.parse(.string(updatedAt)), previous >= next { return nil }
         var next = self; next.seen[id] = updatedAt
-        if next.seen.count > Self.limit {
-            let oldest = next.seen.sorted { (PhoneTime.parse(.string($0.value)) ?? .distantPast) < (PhoneTime.parse(.string($1.value)) ?? .distantPast) }
-            for (key, _) in oldest.prefix(next.seen.count - Self.limit) { next.seen.removeValue(forKey: key) }
-        }
+        return next.limited()
+    }
+    /**
+     * 标为未读: seen just before the Host's last change, so the session reads as new again on this device only. Nil when
+     * it already does.
+     */
+    public func unmarking(_ id: String, updatedAt: String) -> PhoneSeen? {
+        guard LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}"), let updated = PhoneTime.parse(.string(updatedAt)),
+              let current = PhoneTime.parse(.string(seen[id] ?? baseline)), current >= updated else { return nil }
+        var next = self; next.seen[id] = PhoneTime.format(updated.addingTimeInterval(-0.001))
+        return next.limited()
+    }
+    private func limited() -> PhoneSeen {
+        guard seen.count > Self.limit else { return self }
+        var next = self
+        let oldest = next.seen.sorted { (PhoneTime.parse(.string($0.value)) ?? .distantPast) < (PhoneTime.parse(.string($1.value)) ?? .distantPast) }
+        for (key, _) in oldest.prefix(next.seen.count - Self.limit) { next.seen.removeValue(forKey: key) }
         return next
     }
     /** Forgets sessions the Host no longer lists. */

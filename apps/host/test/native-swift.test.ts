@@ -5777,6 +5777,61 @@ S4 -->|是\n继续| End["保留\\n"]`
     for (const name of transient) expect(shown[name], name).toEqual(['retry', 'notice'])
     for (const name of final) expect(shown[name], name).toEqual(['notice', 'notice'])
   })
+  it('marks a session read or unread on this device and back again, and speaks only a session waiting, finished or failed', async () => {
+    const result = await invoke({
+      operation: 'phoneListUndo',
+      baseline: '2026-11-01T10:00:00.000Z',
+      tasks: [
+        { id: 'ses_new', updatedAt: '2026-11-01T12:00:00.000Z' },
+        // Changed before this device began keeping its record: read, until marked unread.
+        { id: 'ses_old', updatedAt: '2026-11-01T09:00:00.000Z' },
+      ],
+      moves: [
+        ['none', 'running'],
+        ['running', 'running'],
+        ['running', 'waiting'],
+        ['waiting', 'running'],
+        ['running', 'read'],
+        ['silent', 'unknown'],
+        ['running', 'failed'],
+        ['stopping', 'read'],
+        ['running', 'ended'],
+        ['running', 'frozen'],
+        ['frozen', 'read'],
+        ['read', 'failed'],
+        ['read', 'waiting'],
+      ],
+    })
+    expect(result.seen).toEqual([
+      {
+        id: 'ses_new',
+        trace: [
+          true,
+          ['read', true, false],
+          ['unread', true, true],
+          ['unread', false, true],
+          ['read', true, false],
+          ['read', false, false],
+          ['unread', true, true],
+        ],
+        kept: true,
+      },
+      {
+        id: 'ses_old',
+        trace: [
+          false,
+          ['read', true, false],
+          ['unread', true, true],
+          ['unread', false, true],
+          ['read', true, false],
+          ['read', false, false],
+          ['unread', true, true],
+        ],
+        kept: true,
+      },
+    ])
+    expect(result.speech).toEqual([null, null, '等你处理', null, '已完成', '已完成', '运行失败', null, null, null, null, null, '等你处理'])
+  })
   it('keeps settled turns while a reply streams and rebuilds them when the messages change', async () => {
     const user = (id: string, text: string) => ({ id, role: 'user', text })
     const reply = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'assistant', text, ...extra })

@@ -427,6 +427,13 @@ import UIKit
                 try? await Task.sleep(for: .milliseconds(600))
                 model.notify(NativeFailure.unavailable.errorDescription ?? "", retry: {})
             }
+        case "notice-undo":
+            // 撤销 for five seconds after a change to the list.
+            model.tab = .code
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                model.offerUndo("已归档") {}
+            }
         case "conversation-offline":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
             stageDisconnected(model)

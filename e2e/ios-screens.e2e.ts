@@ -150,6 +150,7 @@ const SCENES = [
   'delete',
   'archived',
   'notice-failure',
+  'notice-undo',
   'conversation-offline',
   'state-error',
   'state-empty',

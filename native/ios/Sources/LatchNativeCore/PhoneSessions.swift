@@ -502,3 +502,22 @@ public enum PhoneSessions {
         return .object(value)
     }
 }
+
+/**
+ * What VoiceOver says when the open session's state moves on its own: it waits for the person, it finished, or it
+ * failed. Nothing for the first state seen, a state that stays, a stop the person asked for, or a connection that
+ * dropped or came back; each delta of a reply is never spoken.
+ */
+public enum PhoneStatusSpeech {
+    public static func words(from previous: PhoneRowStatus?, to next: PhoneRowStatus) -> String? {
+        guard let previous, previous != next, previous != .frozen else { return nil }
+        let live: Bool = switch previous { case .running, .silent, .waiting: true; default: false }
+        switch next {
+        case .waiting: return "等你处理"
+        case .failed where live: return "运行失败"
+        case .read where live, .unknown where live: return "已完成"
+        default: return nil
+        }
+    }
+}
+

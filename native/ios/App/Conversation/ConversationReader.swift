@@ -92,6 +92,9 @@ struct ConversationReader<Content: View>: View {
                         openIndex: openIndex,
                         toLatest: { jumpToLatest(reader, animated: true) })
                 }
+                .background {
+                    PhoneKeyCommand(title: "回到最新", key: .downArrow, modifiers: [.command, .shift]) { jumpToLatest(reader, animated: true) }
+                }
             }
         }
     }

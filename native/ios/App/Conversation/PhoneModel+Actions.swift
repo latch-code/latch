@@ -102,11 +102,19 @@ extension PhoneModel {
         case .rename: renaming = task
         case .pin:
             let pinning = !task["pinned"].bool
-            await sessionAction(setsValue: true) { try PhoneSessionWrite.pin(id, pinned: pinning) }
+            guard await sessionAction(setsValue: true, { try PhoneSessionWrite.pin(id, pinned: pinning) }) else { return }
+            offerUndo(pinning ? "已置顶" : "已取消置顶") { [weak self] in
+                _ = await self?.sessionAction(setsValue: true) { try PhoneSessionWrite.pin(id, pinned: !pinning) }
+            }
         case .clear: toggleClearing(id)
         case .archive:
             let archiving = !task["archived"].bool
-            if await sessionAction(setsValue: true, { try PhoneSessionWrite.archive(id, archived: archiving) }), archiving, sessionId == id { closeSession() }
+            guard await sessionAction(setsValue: true, { try PhoneSessionWrite.archive(id, archived: archiving) }) else { return }
+            if archiving, sessionId == id { closeSession() }
+            // The Host forgets a PR it was following when a session is archived; 撤销 brings back the session, not that.
+            offerUndo(archiving ? "已归档" : "已取消归档") { [weak self] in
+                _ = await self?.sessionAction(setsValue: true) { try PhoneSessionWrite.archive(id, archived: !archiving) }
+            }
         case .delete: deleting = task
         case .copy:
             guard detail["summary"]["id"].string == id else { return }

@@ -21,12 +21,19 @@ struct PhoneNotice: Identifiable, Equatable {
 @MainActor final class PhoneNotices: ObservableObject {
     @Published private(set) var failure: PhoneNotice?
     @Published private(set) var undo: PhoneNotice?
-    func show(_ notice: PhoneNotice) { if notice.kind == .undo { undo = notice } else { failure = notice } }
+    /** Where each card is drawn, in its window's coordinates: touches land there and pass through everywhere else. */
+    var areas: [UUID: CGRect] = [:]
+    func show(_ notice: PhoneNotice) {
+        if notice.kind == .undo { undo.map { areas[$0.id] = nil }; undo = notice } else { failure.map { areas[$0.id] = nil }; failure = notice }
+    }
+    /** A card leaving keeps moving after it is dismissed; only one still shown takes touches. */
+    func place(_ id: UUID, _ area: CGRect) { if undo?.id == id || failure?.id == id { areas[id] = area } }
     func dismiss(_ id: UUID) {
+        areas[id] = nil
         if undo?.id == id { undo = nil }
         if failure?.id == id { failure = nil }
     }
-    func clear() { failure = nil; undo = nil }
+    func clear() { failure = nil; undo = nil; areas = [:] }
 }
 
 /**
@@ -48,7 +55,7 @@ struct PhoneNoticeWindow: UIViewRepresentable {
             guard overlay?.windowScene !== window?.windowScene else { return }
             overlay?.isHidden = true; overlay = nil
             guard let scene = window?.windowScene else { return }
-            let next = PassThroughWindow(windowScene: scene)
+            let next = PassThroughWindow(windowScene: scene, notices: notices)
             let host = UIHostingController(rootView: PhoneNoticeStack(notices: notices))
             host.view.backgroundColor = .clear
             next.rootViewController = host
@@ -60,9 +67,13 @@ struct PhoneNoticeWindow: UIViewRepresentable {
     }
 
     private final class PassThroughWindow: UIWindow {
+        private let notices: PhoneNotices
+        init(windowScene: UIWindowScene, notices: PhoneNotices) { self.notices = notices; super.init(windowScene: windowScene) }
+        required init?(coder: NSCoder) { nil }
+        // SwiftUI answers a hit test with its hosting view wherever it draws, so the cards' own frames decide.
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-            let view = super.hitTest(point, with: event)
-            return view === rootViewController?.view ? nil : view
+            guard notices.areas.values.contains(where: { $0.contains(point) }) else { return nil }
+            return super.hitTest(point, with: event)
         }
     }
 }
@@ -113,6 +124,7 @@ private struct PhoneNoticeCard: View {
             RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.raised).shadow(color: .black.opacity(0.14), radius: 8, y: 2)
                 .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.5) }
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { notices.place(notice.id, $0) }
         .frame(maxWidth: 460).padding(.horizontal, 12)
         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         .gesture(DragGesture(minimumDistance: 12).onEnded { if $0.translation.height < -12 { notices.dismiss(notice.id) } })

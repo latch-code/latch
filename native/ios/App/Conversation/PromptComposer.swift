@@ -598,13 +598,26 @@ struct PromptComposer: View {
             }
         }
     }
+    /** The open session's last message from this person, as its text was sent; a team's returned results are not theirs. */
+    private var lastSent: String? {
+        guard model.sessionId == draftId, model.detail["summary"]["id"].string == draftId else { return nil }
+        let teams = model.snapshot["teams"].array
+        let text = model.detail["messages"].array.last {
+            $0["role"].string == "user" && !$0["steered"].bool && PhoneTeamReturn.card($0, teams: teams) == nil
+        }?["text"].string
+        return text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
     private func slashKeys(mentions: MentionComposer, menu: PhoneSlashMenu?) -> [String] {
         var keys = mentions.keys
         if canSend && !mentions.isOpen && menu == nil {
             keys.append("submit")
             if alternate != nil { keys.append("alternateSubmit") }
         }
-        guard let menu else { return keys }
+        guard let menu else {
+            // ↑ in an empty input brings back the last message sent, to send again or change.
+            if text.isEmpty, !mentions.isOpen, lastSent != nil { keys.append(UIKeyCommand.inputUpArrow) }
+            return keys
+        }
         keys.append(UIKeyCommand.inputEscape)
         if menu.options.contains(where: { $0.unavailable == nil }) { keys += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow] }
         if slash.active(menu, text: text) != nil { keys += ["\t", "\r"] }
@@ -618,7 +631,13 @@ struct PromptComposer: View {
             if key == "submit" { send() } else if let alternate { send(as: alternate) }
             return
         }
-        guard let menu = slashMenu else { return }
+        guard let menu = slashMenu else {
+            if key == UIKeyCommand.inputUpArrow, text.isEmpty, let lastSent {
+                text = lastSent
+                slash.selectionRequest = EditorSelectionRequest(text: text, range: NSRange(location: (text as NSString).length, length: 0))
+            }
+            return
+        }
         if key == UIKeyCommand.inputEscape { slash.dismiss(text); return }
         if key == UIKeyCommand.inputUpArrow || key == UIKeyCommand.inputDownArrow { slash.move(menu, text: text, down: key == UIKeyCommand.inputDownArrow); return }
         guard let selected = slash.active(menu, text: text), menu.options.indices.contains(selected) else { return }

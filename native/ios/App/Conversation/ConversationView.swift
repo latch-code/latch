@@ -65,6 +65,16 @@ struct ConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(back != nil)
         .toolbar { header }
+        // Inside 我的 Agent or a work item the way back is the caller's; without one there is nothing for ⌘[ to do.
+        .background {
+            PhoneKeyCommand(title: backLabel, key: "[", enabled: back != nil || (frame == nil && work == nil)) {
+                if let back { back() } else { model.closeSession() }
+            }
+        }
+        // VoiceOver hears the open session move on its own: waiting for the person, finished, failed.
+        .onChange(of: PhoneSessions.rowStatus(summary, frozen: !model.connected, listedApproval: PhoneSessions.listedApprovals(model.snapshot).contains(id))) { previous, next in
+            if let words = PhoneStatusSpeech.words(from: previous, to: next) { UIAccessibility.post(notification: .announcement, argument: words) }
+        }
         // Beside the list on an iPad the tabs stay; a pushed conversation on a phone needs the room.
         // Inside 我的 Agent (frame != nil), AgentChat owns tab bar visibility.
         .modifier(ConversationTabBar(owned: frame == nil, hidden: width == .compact))

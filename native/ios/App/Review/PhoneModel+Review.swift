@@ -223,11 +223,29 @@ extension PhoneModel {
             refreshReviewShortcuts()
         }
     }
-    func markSeen(_ id: String) {
-        guard let workspace, let updated = summary(of: id)["updatedAt"].string, let next = seenState?.marking(id, updatedAt: updated) else { return }
+    @discardableResult func markSeen(_ id: String) -> Bool {
+        guard let workspace, let updated = summary(of: id)["updatedAt"].string, let next = seenState?.marking(id, updatedAt: updated) else { return false }
         seenState = next
         Task { try? await workspace.storeSeen(next) }
         refreshReviewShortcuts()
+        return true
+    }
+    /** 标为未读: only this device's record moves; the Host keeps no read state. */
+    @discardableResult func markUnread(_ id: String) -> Bool {
+        guard let workspace, let updated = summary(of: id)["updatedAt"].string, let next = seenState?.unmarking(id, updatedAt: updated) else { return false }
+        seenState = next
+        Task { try? await workspace.storeSeen(next) }
+        refreshReviewShortcuts()
+        return true
+    }
+    /** 标为已读 or 标为未读 from the list, with 撤销 for five seconds. */
+    func toggleSeen(_ id: String) {
+        let task = summary(of: id)
+        if unread(task) {
+            if markSeen(id) { offerUndo("已标为已读") { [weak self] in _ = self?.markUnread(id) } }
+        } else if markUnread(id) {
+            offerUndo("已标为未读") { [weak self] in _ = self?.markSeen(id) }
+        }
     }
     func unread(_ task: NativeJSON) -> Bool { seenState?.unread(task) ?? false }
     /**
