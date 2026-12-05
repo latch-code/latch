@@ -227,6 +227,17 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     outcome: 'show',
   },
   'handoff.delivered': { handoffId: 'short', sessionId: 'short', via: 'show', promptHash: 'short' },
+  'handoff.pr-news': {
+    handoffId: 'short',
+    customAgentId: 'short',
+    sessionId: 'short',
+    targetSessionId: 'short',
+    via: 'show',
+    comments: 'show',
+    failures: 'show',
+    urlHash: 'short',
+    promptHash: 'short',
+  },
   'handoff.withdrawn': { handoffId: 'short', from: 'show' },
   'history.import': {
     harnessId: 'short',

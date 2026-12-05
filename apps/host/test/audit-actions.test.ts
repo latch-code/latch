@@ -368,6 +368,17 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'handoff.returned': { handoffId: 'hof_1', sourceSessionId: sessionId, targetSessionId: 'session-2', evidence: 1, summaryHash: hex },
   'handoff.withdrawn': { handoffId: 'hof_1', from: 'started' },
   'handoff.delivered': { handoffId: 'hof_1', sessionId, via: 'turn', promptHash: hex },
+  'handoff.pr-news': {
+    handoffId: 'hof_1',
+    customAgentId: 'agt_1',
+    sessionId,
+    targetSessionId: 'session-2',
+    via: 'person',
+    comments: 2,
+    failures: 1,
+    urlHash: hex,
+    promptHash: hex,
+  },
 }
 
 describe('audit actions', () => {

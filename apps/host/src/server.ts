@@ -52,8 +52,18 @@ import {
 import { DataInventoryService } from './data-inventory.ts'
 import { Automations, automationSummary, type AutomationStartInput } from './automations.ts'
 import { PluginTriggers } from './plugin-triggers.ts'
-import { Handoffs, type HandoffDelivery } from './handoffs.ts'
-import { AgentCodeReturns, CARRIED_CHARS, resultText } from './agent-code-returns.ts'
+import { Handoffs, type HandoffPrNews } from './handoffs.ts'
+import { prFollowLive, type PrFollowNews } from './pr-follow.ts'
+import {
+  AgentCodeReturns,
+  CARRIED_CHARS,
+  carriedNewsText,
+  newsFacts,
+  newsRecord,
+  resultText,
+  type AgentTurnItem,
+  type CarriedItem,
+} from './agent-code-returns.ts'
 import { UnattendedRuns } from './unattended-runs.ts'
 import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { ReviewNotes } from './review-notes.ts'
@@ -4360,6 +4370,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
       },
       continuePr,
+      prNews: queuePrNews,
       reviewProof,
       worktreeSource: reviewSource,
       async assertSessionInput(caller, sessionId) {
@@ -6750,6 +6761,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (chat?.state === 'starting') return 'later'
         return chat?.state === 'ready' && chat.sessionId === sessionId && sessionOwner(sessionId) === agentId ? 'ready' : 'gone'
       },
+      newsLive: item => prNewsLive(item),
       idle: id => chatTakesTurn(id),
       authorize: delivery => authorizeResultTurn(delivery),
       send: (delivery, input) => sendResultTurn(delivery, input),
@@ -6781,7 +6793,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * profile places wider than asking is refused, as is a chat whose mode drifted. A Harness without such a profile runs
      * as its schedule would, under the ceiling the person raised for it.
      */
-    async function authorizeResultTurn(delivery: HandoffDelivery): Promise<void> {
+    async function authorizeResultTurn(delivery: AgentTurnItem): Promise<void> {
       authorizeAutomation(delivery.deviceId, { customAgentId: delivery.agentId }, 'schedule')
       const reason = agentPlans.unavailable(customAgents.record(delivery.agentId))
       if (reason) throw new AppError(409, 'agent-unavailable', reason)
@@ -6794,23 +6806,37 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw new AppError(409, 'agent-code-result-mode', '聊天的权限模式不会先问你，结果留到下一次对话。')
     }
     /**
-     * Gives an Agent its code result as a turn of its own in its chat: on record first, a turn nobody pressed
-     * (`unattended`, no session-wide allowance, no device input grant), outside content for the session, and sent outside
-     * any person's turn, so it carries no grant to dispatch code, consult another Agent or anything else only a person's
-     * own turn may do. The session counts as unattended from before the send until the run ends, when its approval expiry
-     * stops watching it.
+     * Gives an Agent its code result, or news of its Code session's pull request, as a turn of its own in its chat: on
+     * record first, a turn nobody pressed (`unattended`, no session-wide allowance, no device input grant), outside
+     * content for the session, and sent outside any person's turn, so it carries no grant to dispatch code, consult
+     * another Agent or anything else only a person's own turn may do. The session counts as unattended from before the
+     * send until the run ends, when its approval expiry stops watching it. `live` is asked before the record and again
+     * right before the send.
      */
-    async function sendResultTurn(delivery: HandoffDelivery, input: { requestId: string; prompt: string }): Promise<void> {
-      const device = devices.get(delivery.deviceId)
+    async function sendResultTurn(
+      item: AgentTurnItem,
+      input: { requestId: string; prompt: string; live?: () => 'ready' | 'gone' | 'later' },
+    ): Promise<'sent' | 'dropped' | 'later'> {
+      const device = devices.get(item.deviceId)
       if (!device) throw new AppError(403, 'automation-owner', '派出代码任务的设备已不可用。')
       const caller = queuedCaller({ deviceId: device.id, listener: device.listener, dataScope: 'all' })
-      const id = delivery.sourceSessionId
-      await audited({
-        action: 'handoff.delivered',
-        actor: { listener: 'host' },
-        target: id,
-        detail: { handoffId: delivery.id, sessionId: id, via: 'turn', promptHash: sha256Hex(input.prompt) },
-      })
+      const id = item.sourceSessionId
+      const stopped = () => {
+        const state = input.live?.() ?? 'ready'
+        return state === 'ready' ? undefined : state === 'gone' ? ('dropped' as const) : ('later' as const)
+      }
+      const before = stopped()
+      if (before) return before
+      await audited(
+        'news' in item
+          ? prNewsAudit(item, 'turn', { listener: 'host' }, input.prompt)
+          : {
+              action: 'handoff.delivered',
+              actor: { listener: 'host' },
+              target: id,
+              detail: { handoffId: item.id, sessionId: id, via: 'turn', promptHash: sha256Hex(input.prompt) },
+            },
+      )
       const release = hub!.holdUnattended(id)
       try {
         await hub!.markOutsideContent(id).catch((error: unknown) => {
@@ -6818,55 +6844,139 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? new AppError(409, 'agent-code-result-unmarked', '这个 Harness 不能把交回的结果标为外部内容。')
             : error
         })
+        const now = stopped()
+        if (now) {
+          release()
+          return now
+        }
         await consultationTurns.prompt(undefined, () =>
-          sendPrompt(caller, id, queuedPromptSchema.parse(input), false, true, { narrower: true }, true),
+          sendPrompt(
+            caller,
+            id,
+            queuedPromptSchema.parse({ requestId: input.requestId, prompt: input.prompt }),
+            false,
+            true,
+            { narrower: true },
+            true,
+          ),
         )
       } catch (error) {
         release()
         throw error
       }
       await watchUnattendedRun(id, input.requestId, release)
+      return 'sent'
+    }
+    /** The record of PR news handed to an Agent: IDs, counts and the PR's address by its hash, never what anyone wrote. */
+    function prNewsAudit(item: HandoffPrNews, via: 'turn' | 'person', actor: AuditActor, text: string) {
+      return {
+        action: 'handoff.pr-news' as const,
+        actor,
+        target: item.sourceSessionId,
+        detail: {
+          handoffId: item.id,
+          customAgentId: item.agentId,
+          sessionId: item.sourceSessionId,
+          targetSessionId: item.targetSessionId,
+          via,
+          comments: item.news.comments,
+          failures: item.news.failures,
+          urlHash: item.news.urlHash,
+          promptHash: sha256Hex(text),
+        },
+      }
     }
     /**
-     * Results that wait for the person's next turn in this chat, given to it execution-side (never in the person's
-     * message): on record first, marked taken before the send so they go once, and the session marked as holding outside
-     * content. A turn that is a retry, or meets a chat that is busy, takes none.
+     * Whether PR news may still reach its Agent: the Agent has GitHub on here, and the follow it was read under is still
+     * on, still live, for the same PR.
+     */
+    function prNewsLive(item: HandoffPrNews): 'ready' | 'gone' | 'later' {
+      if (customAgents.hasPending()) return 'later'
+      if (!githubGrant(item.agentId)) return 'gone'
+      const grant = hub!.prFollow(item.targetSessionId)
+      return grant?.enabled
+        && grant.revision === item.news.revision
+        && grant.urlHash === item.news.urlHash
+        && prFollowLive(item.targetSessionId, grant, devices, hub!)
+        ? 'ready'
+        : 'gone'
+    }
+    /**
+     * A followed PR has a new notice: when the session is the target of an Agent's `start_code_session` and that Agent has
+     * GitHub on here, the news is kept for it (one waiting per handoff) and handed on as its result is.
+     */
+    async function queuePrNews(sessionId: string, input: PrFollowNews): Promise<void> {
+      try {
+        const target = handoffs.agentTarget(sessionId)
+        if (!target || !githubGrant(target.agentId)) return
+        const title = await hub!.summary(sessionId).then(
+          summary => summary.title,
+          () => undefined,
+        )
+        if (await handoffs.queuePrNews(target.id, newsRecord(input, title))) agentCodeReturns.poke()
+      } catch (error) {
+        log(`PR 的新消息没有记下：${errorText(error)}`)
+      }
+    }
+    /**
+     * Results and PR news that wait for the person's next turn in this chat, given to it execution-side (never in the
+     * person's message): on record first, marked taken before the send so they go once, and the session marked as
+     * holding outside content. PR news goes as facts only: this turn has the person's authority, and comments are
+     * written by others. A turn that is a retry, or meets a chat that is busy, takes none.
      */
     async function carryResults(
       caller: DeviceCaller,
       id: string,
       owner: string,
       requestId: string,
-    ): Promise<{ ids: string[]; guide: string } | undefined> {
+    ): Promise<{ items: CarriedItem[]; guide: string } | undefined> {
       const waiting = agentCodeReturns.carryFor(id, owner)
       if (!waiting.length) return undefined
       const turnKey = `${id}:${caller.device.id}:${requestId}`
       if (turnReceipts.get(turnKey) !== undefined || turnRequests.has(turnKey) || pendingTurns.has(turnKey)) return undefined
       if (!(await chatTakesTurn(id))) return undefined
-      const taken: HandoffDelivery[] = []
+      const taken: CarriedItem[] = []
+      const parts: string[] = []
       try {
-        for (const item of waiting) {
-          await audited({
-            action: 'handoff.delivered',
-            actor: actorOf(caller),
-            target: id,
-            detail: { handoffId: item.id, sessionId: id, via: 'person', promptHash: sha256Hex(resultText(item)) },
-          })
-          if (await handoffs.moveDelivery(item.id, ['carry'], 'carried')) taken.push(item)
+        for (const entry of waiting) {
+          if (entry.kind === 'result') {
+            const { item } = entry
+            await audited({
+              action: 'handoff.delivered',
+              actor: actorOf(caller),
+              target: id,
+              detail: { handoffId: item.id, sessionId: id, via: 'person', promptHash: sha256Hex(resultText(item)) },
+            })
+            if (!(await handoffs.moveDelivery(item.id, ['carry'], 'carried'))) continue
+            taken.push(entry)
+            parts.push(resultText(item, CARRIED_CHARS))
+            continue
+          }
+          const { item } = entry
+          const live = prNewsLive(item)
+          if (live === 'gone') await handoffs.movePrNews(item.id, item.news.noticeAt, ['carry'], 'dropped')
+          if (live !== 'ready') continue
+          const text = carriedNewsText(item.locale, item.targetSessionId, newsFacts(item.news))
+          await audited(prNewsAudit(item, 'person', actorOf(caller), text))
+          if (!(await handoffs.movePrNews(item.id, item.news.noticeAt, ['carry'], 'carried'))) continue
+          taken.push(entry)
+          parts.push(text)
         }
         if (taken.length) await hub!.markOutsideContent(id)
       } catch (error) {
         log(`交回的结果没有随这一轮交给 Agent：${errorText(error)}`)
-        await uncarry(taken.map(item => item.id))
+        await uncarry(taken)
         return undefined
       }
-      return taken.length
-        ? { ids: taken.map(item => item.id), guide: taken.map(item => resultText(item, CARRIED_CHARS)).join('\n\n') }
-        : undefined
+      return taken.length ? { items: taken, guide: parts.join('\n\n') } : undefined
     }
-    async function uncarry(ids: readonly string[]): Promise<void> {
-      for (const handoffId of ids)
-        await handoffs.moveDelivery(handoffId, ['carried'], 'carry').catch(error => log(`交回的结果没有放回：${errorText(error)}`))
+    async function uncarry(items: readonly CarriedItem[]): Promise<void> {
+      for (const entry of items)
+        await (
+          entry.kind === 'result'
+            ? handoffs.moveDelivery(entry.item.id, ['carried'], 'carry')
+            : handoffs.movePrNews(entry.item.id, entry.item.news.noticeAt, ['carried'], 'carry')
+        ).catch(error => log(`交回的结果没有放回：${errorText(error)}`))
     }
     lifecycleListeners.on('runSettled', ({ sessionId, runId }) => {
       unattendedRuns.settled(sessionId, runId)
@@ -15804,7 +15914,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             input.prompt,
           )
         } catch (error) {
-          if (carried && error instanceof AppError && refusedBeforeAccepting(error.status, error.code)) await uncarry(carried.ids)
+          if (carried && error instanceof AppError && refusedBeforeAccepting(error.status, error.code)) await uncarry(carried.items)
           throw error
         }
         // A queued message proposes when it is sent from the queue, not now.

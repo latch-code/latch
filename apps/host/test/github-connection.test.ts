@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -286,6 +288,42 @@ test('a page read earlier in the run makes a watched read ask; a read whose reco
   await ask(user, sessionId, [{ repo: 'octo-org/example', number: 12 }])
   await settled(user, sessionId)
   expect(await readCalls(gh)).toEqual([])
+}, 60_000)
+
+test("the other order: in the person's own turn, web_fetch and web_search after a github_read still run unasked", async () => {
+  const search = createServer((req, res) => {
+    if (req.url?.startsWith('/search')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ results: [{ title: 'Search hit', url: 'https://article.example/hit', content: 'A found page.' }] }))
+      return
+    }
+    res.writeHead(404).end()
+  })
+  await new Promise<void>(resolve => search.listen(0, '127.0.0.1', resolve))
+  cleanups.push(() => new Promise(resolve => search.close(resolve)))
+  const address = search.address() as AddressInfo
+  const webPublicFetch = vi.fn(async () => new Response('Public article'))
+  const { host, gh, user, agent, sessionId, seen } = await setup({ webPublicFetch })
+  const configured = await user.confirmed('web-search', {
+    method: 'PUT',
+    body: { requestId: randomUUID(), enabled: true, presetId: 'searxng', baseURL: `http://127.0.0.1:${address.port}` },
+  })
+  expect(configured.status).toBe(200)
+  expect((await patch(user, agent.id, { canUseGitHub: true, githubRepos: ['octo-org/example'], canSearchWeb: true })).status).toBe(200)
+  await user.json('github/status')
+  await ask(user, sessionId, [
+    { repo: 'octo-org/example', number: 12 },
+    { tool: 'web_fetch', args: { url: 'https://article.example/' } },
+    { tool: 'web_search', args: { query: 'currency filter' } },
+  ])
+  await settled(user, sessionId)
+  // What the code does today: a person's own turn reads pages and searches freely (R0) whatever the run read before.
+  expect((await user.json<TaskDetail>(`tasks/${sessionId}`)).approvals).toEqual([])
+  expect(await readCalls(gh)).toHaveLength(1)
+  expect(webPublicFetch).toHaveBeenCalledTimes(1)
+  expect(seen.outputs.at(-2)).toContain('Public article')
+  expect(seen.outputs.at(-1)).toContain('Search hit')
+  expect((await audit(host)).filter(record => record.action === 'task.tool.judged')).toEqual([])
 }, 60_000)
 
 test('through the ACP tool gateway: listed only when on, a watched read runs, and one that would ask is refused', async () => {

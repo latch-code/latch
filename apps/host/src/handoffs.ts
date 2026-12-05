@@ -99,6 +99,35 @@ const status = z.enum(['starting', 'started', 'start-unknown', 'start-failed', '
  */
 const deliveryState = z.enum(['pending', 'sending', 'sent', 'carry', 'carried', 'dropped'])
 export type HandoffDeliveryState = z.infer<typeof deliveryState>
+/** One line, no control characters: what sits outside a fence in a turn the Host writes. */
+const oneLine = (value: string) => !/[\u0000-\u001f\u007f\u2028\u2029]/u.test(value)
+/**
+ * News of the pull request of an Agent's dispatched Code session (`AgentCodeReturns`), as the Host keeps it until it is
+ * handed on: redacted and cut before it is written. `revision` and `urlHash` name the follow it was read under.
+ */
+const prNewsSchema = z.strictObject({
+  noticeAt: at,
+  revision: rid,
+  urlHash: hash,
+  number: z.number().int().positive(),
+  url: z.string().min(1).max(2048).refine(oneLine),
+  prState: z.enum(['open', 'closed', 'merged']),
+  title: z.string().min(1).max(200).refine(oneLine).optional(),
+  comments: z.number().int().nonnegative(),
+  failures: z.number().int().nonnegative(),
+  checks: z.array(z.string().min(1).max(200).refine(oneLine)).max(15),
+  bodies: z
+    .array(
+      z.strictObject({
+        author: z.string().min(1).max(100).refine(oneLine),
+        kind: z.enum(['review', 'comment', 'line']),
+        body: z.string().max(850).refine(plain),
+      }),
+    )
+    .max(8),
+  outcome: z.enum(['sent', 'busy', 'policy', 'changed', 'unknown']).optional(),
+})
+export type PrNews = z.infer<typeof prNewsSchema>
 /** Turns a chat was sent this way, for the hourly bound: kept an hour, at most this many. */
 const MAX_SENT_STAMPS = 1024
 const SENT_WINDOW_MS = 60 * 60_000
@@ -172,6 +201,11 @@ const record = z.strictObject({
    */
   agentId: z.string().min(1).max(128).optional(),
   delivery: z.strictObject({ state: deliveryState, at }).optional(),
+  /**
+   * PR news for `agentId`, in the same states as `delivery`: at most one not yet sent, a newer notice merged into it.
+   * `next`: a notice that came while this one was `sending`, merged in or sent after it once that settles.
+   */
+  prNews: z.strictObject({ state: deliveryState, at, news: prNewsSchema, next: prNewsSchema.optional() }).optional(),
   /** The first message exactly as sent, kept until the start has an answer, so a retry sends the same. */
   pending: z
     .strictObject({
@@ -231,6 +265,23 @@ export interface HandoffDelivery {
   /** When it entered this state. */
   since: string
 }
+/** PR news on its way to the Agent whose dispatched Code session it is about. */
+export interface HandoffPrNews extends Omit<HandoffDelivery, 'summary' | 'targetSessionId'> {
+  targetSessionId: string
+  news: PrNews
+}
+/** A newer notice of the same follow adds to an older one not yet sent; one of another follow or PR replaces it. */
+function mergedNews(older: PrNews, newer: PrNews): PrNews {
+  if (older.revision !== newer.revision || older.urlHash !== newer.urlHash) return newer
+  return {
+    ...newer,
+    ...(newer.title || older.title ? { title: (newer.title ?? older.title)! } : {}),
+    comments: older.comments + newer.comments,
+    failures: older.failures + newer.failures,
+    checks: [...new Set([...older.checks, ...newer.checks])].slice(0, 15),
+    bodies: [...older.bodies, ...newer.bodies].slice(-8),
+  }
+}
 /** An Agent handoff that expects a result: the Host returns it itself. */
 function returnsItself(item: Pick<HandoffRecord, 'agentId' | 'returnScope'>): boolean {
   return item.agentId !== undefined && item.returnScope !== 'none'
@@ -251,7 +302,13 @@ function carriesPrompt(text: string, item: Pick<HandoffRecord, 'promptHash' | 'p
 
 /** Nothing more can happen to it, so it may be pruned. A result still on its way to an Agent is not done. */
 function finished(item: HandoffRecord): boolean {
-  if (item.delivery?.state === 'pending' || item.delivery?.state === 'sending') return item.contentRemoved === true
+  if (
+    item.delivery?.state === 'pending'
+    || item.delivery?.state === 'sending'
+    || item.prNews?.state === 'pending'
+    || item.prNews?.state === 'sending'
+  )
+    return item.contentRemoved === true
   return (
     item.contentRemoved === true
     || item.status === 'returned'
@@ -919,6 +976,94 @@ export class Handoffs {
     })
   }
 
+  /**
+   * The Agent handoff whose target this session is, and that Agent: the newest one started or returned, with its content.
+   * Undefined for any other session.
+   */
+  agentTarget(session: string): { id: string; agentId: string } | undefined {
+    if (this.journal.hasPending()) return undefined
+    const item = this.journal
+      .read()
+      .handoffs.findLast(
+        entry =>
+          entry.targetSessionId === session
+          && entry.agentId !== undefined
+          && !entry.contentRemoved
+          && (entry.status === 'started' || entry.status === 'returned'),
+      )
+    return item && { id: item.id, agentId: item.agentId! }
+  }
+
+  /**
+   * Keeps PR news for the Agent a handoff belongs to: new when none waits, merged into one not yet sent, held as `next`
+   * behind one on its way. Whether anything changed.
+   */
+  async queuePrNews(id: string, input: PrNews): Promise<boolean> {
+    handoffId.parse(id)
+    const news = prNewsSchema.parse(input)
+    await this.journal.recover()
+    return this.journal.change(`pr-news:${id}:${news.noticeAt}`, digest(['pr-news', id, news]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      if (!item?.agentId || item.contentRemoved) return { value: false, changed: false }
+      const current = item.prNews
+      const seen = (value: PrNews | undefined) => value?.noticeAt === news.noticeAt
+      if (seen(current?.news) || seen(current?.next)) return { value: false, changed: false }
+      if (!current || current.state === 'sent' || current.state === 'carried' || current.state === 'dropped')
+        item.prNews = { state: 'pending', at: this.stamp(), news }
+      else if (current.state === 'sending') current.next = current.next ? mergedNews(current.next, news) : news
+      else current.news = mergedNews(current.news, news)
+      return { value: true }
+    })
+  }
+
+  /** PR news on its way to an Agent, oldest first. */
+  prNewsDeliveries(): HandoffPrNews[] {
+    if (this.journal.hasPending()) return []
+    return this.journal
+      .read()
+      .handoffs.filter(item => item.agentId && item.targetSessionId && item.prNews && !item.contentRemoved)
+      .filter(item => ['pending', 'sending', 'carry'].includes(item.prNews!.state))
+      .map(item => ({
+        id: item.id,
+        agentId: item.agentId!,
+        deviceId: item.deviceId,
+        sourceSessionId: item.sourceSessionId,
+        targetSessionId: item.targetSessionId!,
+        locale: item.locale,
+        news: item.prNews!.news,
+        state: item.prNews!.state,
+        since: item.prNews!.at,
+      }))
+      .toSorted((a, b) => a.since.localeCompare(b.since))
+  }
+
+  /**
+   * Moves the PR news of this notice from one of `from` to `to`; false when it is another notice's, or in another state.
+   * News held behind a send that settles is sent next (`sent`), dropped with it (`dropped`), or merged into it.
+   */
+  async movePrNews(id: string, noticeAt: string, from: readonly HandoffDeliveryState[], to: HandoffDeliveryState): Promise<boolean> {
+    handoffId.parse(id)
+    await this.journal.recover()
+    return this.journal.change(`pr-news-move:${id}`, digest(['pr-news-move', id, noticeAt, from, to]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      const current = item?.prNews
+      if (!item || !current || current.news.noticeAt !== noticeAt || !from.includes(current.state) || item.contentRemoved)
+        return { value: false, changed: false }
+      const stamp = this.stamp()
+      if (to === 'sent') {
+        const since = Date.parse(stamp) - SENT_WINDOW_MS
+        draft.sent = [...draft.sent.filter(entry => Date.parse(entry.at) > since), { sessionId: item.sourceSessionId, at: stamp }].slice(
+          -MAX_SENT_STAMPS,
+        )
+      }
+      const next = current.next
+      if (next && to === 'sent') item.prNews = { state: 'pending', at: stamp, news: next }
+      else if (next && to !== 'dropped') item.prNews = { state: to, at: stamp, news: mergedNews(current.news, next) }
+      else item.prNews = { state: to, at: stamp, news: current.news }
+      return { value: true }
+    })
+  }
+
   /** Results sent to this chat as a turn within the last hour. */
   sentWithinHour(session: string): number {
     if (this.journal.hasPending()) return Number.POSITIVE_INFINITY
@@ -964,6 +1109,7 @@ export class Handoffs {
           delete item.result
           delete item.pending
           delete item.failure
+          delete item.prNews
           item.contentRemoved = true
           item.updatedAt = this.stamp()
           changed = true

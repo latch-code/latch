@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { advancePrFollow, followPrompt, observedPr, publicFollow } from '../pr-follow.ts'
+import { advancePrFollow, followPrompt, freshFeedback, observedPr, prFollowLive, publicFollow } from '../pr-follow.ts'
 import type { StoredPrFollow } from '../session-meta.ts'
 import { WorkbenchDeliveryReader, workbenchReadFailure, type WorkbenchDeliveryTarget } from '../workbench-delivery.ts'
 import { readsProjectFiles, type GitDeliveryKind } from '@latch-code/protocol'
@@ -119,21 +119,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
   options.registerPoll?.(startPoll)
 
   function grantLive(id: string, grant: StoredPrFollow): boolean {
-    const device = devices.get(grant.deviceId)
-    const record = hub.sessionRecord(id)
-    return Boolean(
-      record
-      && !record.archived
-      && device
-      && devices.standsBehind(device.id)
-      && devices.prFollowEpoch(device.id) === grant.deviceEpoch
-      && device.scopes.includes('run')
-      && device.scopes.includes('view')
-      && readsProjectFiles(device.dataScope)
-      && (!record.private || device.dataScope === 'all')
-      && hub.prOf(id)
-      && sha256Hex(hub.prOf(id)!.url) === grant.urlHash,
-    )
+    return prFollowLive(id, grant, devices, hub)
   }
 
   function currentFollow(id: string) {
@@ -219,6 +205,29 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
               return next
             })
           }
+        }
+        const saved = hub.prFollow(id)
+        if (
+          newNotice
+          && !stopping
+          && saved?.enabled
+          && saved.revision === grant.revision
+          && saved.notice?.at === newNotice.at
+          && grantLive(id, saved)
+        ) {
+          // After the follow's own write (and its outcome), so the news carries what was decided; a crash between the two
+          // writes loses this notice's news, never repeats it.
+          const { checks, comments } = freshFeedback(state, grant)
+          await context
+            .prNews(id, {
+              revision: saved.revision,
+              urlHash: saved.urlHash,
+              notice: saved.notice,
+              pr: { number: state.pr.number, url: state.pr.url, state: state.pr.state },
+              checks: checks.map(check => check.name),
+              comments,
+            })
+            .catch(() => {})
         }
         if (!stopping && grantLive(id, grant)) {
           board.recordPr(id, state.pr.state)

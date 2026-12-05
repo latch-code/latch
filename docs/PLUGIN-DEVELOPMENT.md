@@ -495,6 +495,8 @@ R2 的情形与原因（`riskReason`）：
 | `code-root` | 所选文件夹与 Latch 程序目录重叠，或无法解析 |
 | `unparsable-arguments` | 调用的参数无法解析 |
 | `sensitive-field` | 浏览器工具往密码、一次性验证码、卡号或隐藏字段输入，或往从没读到过的元素输入 |
+| `web-fetch` | Host 的 `web_fetch` 不在人亲手发起的一轮里（无人值守、交回的结果或 PR 消息那一轮、别的 Agent 代问）；人自己这一轮读公开网页为 R0 |
+| `github-read` | Host 的 `github_read` 读不在 Agent 仓库列表里的仓库，或本轮已有外部内容；人这一轮亲手写的 issue 或 PR 链接为 R0 |
 
 - 第三方工具的 `requiresApproval: false` 被忽略。它只在没有分级器的场合（直接用 `createRuntime` 的测试）决定是否询问。
 - 分级器抛错或返回未知值按 R2。分级器返回等级，或 `{ risk, reason }`（`ToolRisk`）：R2 带 Host 的原因，供权限档位判断。

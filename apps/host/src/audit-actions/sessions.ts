@@ -54,6 +54,22 @@ export const SESSION_ACTIONS = {
     via: z.enum(['turn', 'person']),
     promptHash: hex64,
   }),
+  /**
+   * News of the followed pull request of an Agent's dispatched Code session (`targetSessionId`) handed to that Agent in
+   * its chat (`sessionId`), before it is sent: as a turn nobody pressed (`turn`) or with the person's next turn (`person`).
+   * Counts and the PR's address by its hash; never the comments, repository or anyone's login.
+   */
+  'handoff.pr-news': z.strictObject({
+    handoffId: opaqueId,
+    customAgentId: opaqueId,
+    sessionId: opaqueId,
+    targetSessionId: opaqueId,
+    via: z.enum(['turn', 'person']),
+    comments: count,
+    failures: count,
+    urlHash: hex64,
+    promptHash: hex64,
+  }),
   /** Withdrawn before a target existed, or closed once it had (`started`). */
   'handoff.withdrawn': z.strictObject({ handoffId: opaqueId, from: z.enum(['start-failed', 'start-unknown', 'started']) }),
   /**
