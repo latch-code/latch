@@ -34,12 +34,25 @@ export const SESSION_ACTIONS = {
     returnScope: z.enum(['none', 'summary', 'summary-and-evidence']),
     promptHash: hex64,
   }),
+  /** By a person, or (`by: 'host'`) by the Host when the target of an Agent's `start_code_session` settled. */
   'handoff.returned': z.strictObject({
     handoffId: opaqueId,
     sourceSessionId: opaqueId,
     targetSessionId: opaqueId,
     evidence: count,
     summaryHash: hex64,
+    by: z.literal('host').optional(),
+    outcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted']).optional(),
+  }),
+  /**
+   * A returned result handed to the Agent that dispatched it, before it is sent: as a turn of its own nobody pressed
+   * (`turn`), or with the person's next turn in that chat (`person`).
+   */
+  'handoff.delivered': z.strictObject({
+    handoffId: opaqueId,
+    sessionId: opaqueId,
+    via: z.enum(['turn', 'person']),
+    promptHash: hex64,
   }),
   /** Withdrawn before a target existed, or closed once it had (`started`). */
   'handoff.withdrawn': z.strictObject({ handoffId: opaqueId, from: z.enum(['start-failed', 'start-unknown', 'started']) }),

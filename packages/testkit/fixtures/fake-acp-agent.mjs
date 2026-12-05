@@ -1202,7 +1202,15 @@ async function prompt({ sessionId, prompt: blocks }) {
   const input = blocks.map(block => block.text ?? '').join('')
   // The Host may send the Agent's updated digest before the user's schedule command as a separate text block.
   const lastText = blocks.at(-1)?.text ?? ''
-  const commandInput = blocks.length > 1 && /^schedule\s/u.test(lastText.trim()) ? lastText : input
+  // FAKE_ACP_FENCED_COMMAND: a prompt that opens with a line of its own (a result the Host passes on) runs the command
+  // in the last paragraph of its first fence, as if that had been the prompt.
+  const fenced = env.FAKE_ACP_FENCED_COMMAND
+    ? /^(`{3,})\n([\s\S]*?)\n\1$/mu
+        .exec(input)?.[2]
+        ?.split(/\n\s*\n/u)
+        .at(-1)
+    : undefined
+  const commandInput = fenced ?? (blocks.length > 1 && /^schedule\s/u.test(lastText.trim()) ? lastText : input)
   const [keyword, argument] = commandInput.trim().split(/\s+/)
   log('prompt-mode', { sessionId, mode: session.mode, textOnly: !!modeTools.checkGuards({}) })
   cancelled.delete(sessionId)

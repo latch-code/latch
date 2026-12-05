@@ -286,6 +286,8 @@ export class HarnessHub implements Bridge {
     agentId: string | undefined
     automation: boolean
   }>()
+  /** Sessions with a turn nobody pressed on its way (`holdUnattended`), by how many holds are open. */
+  private readonly unattendedTurns = new Map<string, number>()
   private readonly personalOwners = new Map<string, NonNullable<TaskSummary['personal']>>()
   private readonly agentOwners = new Map<string, NonNullable<TaskSummary['agent']>>()
   private readonly briefSessions = new Set<string>()
@@ -1082,7 +1084,26 @@ export class HarnessHub implements Bridge {
    * while it is still being created, before its record is written.
    */
   unattended(sessionId: string): boolean {
-    return this.automationOf(sessionId) !== undefined || this.creatingTask.getStore()?.automation === true
+    return (
+      this.automationOf(sessionId) !== undefined
+      || this.creatingTask.getStore()?.automation === true
+      || (this.unattendedTurns.get(sessionId) ?? 0) > 0
+    )
+  }
+  /**
+   * A turn nobody pressed is on its way in a session that is not unattended itself (an Agent's chat given its code
+   * result): until the release, the session counts as unattended for every check that asks. Held from before the send.
+   */
+  holdUnattended(sessionId: string): () => void {
+    this.unattendedTurns.set(sessionId, (this.unattendedTurns.get(sessionId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const left = (this.unattendedTurns.get(sessionId) ?? 1) - 1
+      if (left > 0) this.unattendedTurns.set(sessionId, left)
+      else this.unattendedTurns.delete(sessionId)
+    }
   }
   /** Whether the session was started with `proposals` in its context. */
   proposalsOf(sessionId: string): boolean {

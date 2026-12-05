@@ -77,8 +77,10 @@ const COPY = defineCopy(
 
 /**
  * The target side, above the composer: once a handoff that expects a result has started here and the turn has ended,
- * 交回结果 opens a small card. The summary starts as the last reply; evidence is ticked from this session's files and
- * messages where the agreed scope keeps it. A return without an answer keeps its request for 重试同一请求.
+ * 交回结果 opens a small card. The Host returns an Agent's handoff itself when this session settles, so no status word
+ * asks the person to; the button stays for returning it first. The summary starts as the last reply; evidence is ticked
+ * from this session's files and messages where the agreed scope keeps it. A return without an answer keeps its request
+ * for 重试同一请求.
  */
 export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; handoffs: SessionHandoffs }) {
   const { current, snapshot, access, connection, catalog } = shell
@@ -188,7 +190,11 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
               {COPY.returnHeader}
               {scopeWords(incoming.returnScope)}
             </span>
-            {ready ? <StatusWord tone="waiting">{COPY.ready}</StatusWord> : <StatusWord tone="running">{COPY.afterTurn}</StatusWord>}
+            {incoming.autoReturn ? null : ready ? (
+              <StatusWord tone="waiting">{COPY.ready}</StatusWord>
+            ) : (
+              <StatusWord tone="running">{COPY.afterTurn}</StatusWord>
+            )}
             <span className="handoff-spacer" />
             <Button size="xs" variant="primary" icon={EnterGlyph} disabled={!ready || !canRun || offline} onClick={begin}>
               {COPY.returnResult}

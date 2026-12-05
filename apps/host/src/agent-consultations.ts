@@ -50,7 +50,7 @@ export const CODE_DISPATCH_TOOLS = [
   {
     name: START_CODE_SESSION,
     description:
-      'Start an isolated Code session (in its own Git worktree when supported) to investigate a bug, run tests, or write code changes, and link it in this chat so the person can open its editor, diff, terminal, browser, or PR review. Up to 3 code sessions may be started per user turn.',
+      "Start an isolated Code session (in its own Git worktree when supported) to investigate a bug, run tests, or write code changes, and link it in this chat so the person can open its editor, diff, terminal, browser, or PR review. Without harnessId it runs on the default Harness for new Code sessions on this computer, not this chat's. When it ends, its result comes back to this chat by itself. Up to 3 code sessions may be started per user turn.",
     parameters: {
       type: 'object',
       properties: {

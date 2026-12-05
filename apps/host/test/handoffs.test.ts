@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { CustomAgent, Handoff, HandoffList, TaskDetail, TaskSummary, WorkspaceInfo } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
+import { AgentCodeReturns, MAX_RESULT_TURNS_PER_HOUR, resultRequestId } from '../src/agent-code-returns.ts'
 import { handoffPrompt, handoffTitle, Handoffs, type HandoffOptions } from '../src/handoffs.ts'
 import type { DeviceCaller } from '../src/routes/registry.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -666,6 +667,230 @@ describe('handoff store', () => {
       requestId: 'return-request-01',
     })
     expect((await service.get(owner, full.value.id)).result).toMatchObject({ summary: 'Done', evidence })
+  })
+})
+
+describe("the Host's own return of an Agent's code task", () => {
+  const agentBody = (overrides: Record<string, unknown> = {}) =>
+    body({
+      materials: [],
+      target: { kind: 'new-session', mode: 'agent' },
+      requirements: 'Fix the retry timer.',
+      decisions: [],
+      ...overrides,
+    })
+  const reply = 'Fixed it; tests pass.'
+
+  it('returns once, with the Host as author and the audit first, and neither loses nor repeats it across a restart', async () => {
+    const state = await fake()
+    const service = await state.open()
+    const made = await service.create(callerOf('dev_owner'), agentBody(), res, { withoutDeviceGrant: true, agentId: 'agt_1' })
+    expect(made.value.autoReturn).toBe(true)
+    expect(service.awaitingReturn()).toEqual([
+      { id: made.value.id, targetSessionId: 'target-1', returnScope: 'summary-and-evidence', locale: 'zh-CN' },
+    ])
+    const evidence = [{ kind: 'message' as const, messageId: 'target-1-u', hash: sha(reply) }]
+    expect(await service.returnByHost(made.value.id, { summary: `结果：已完成\n\n${reply}`, evidence, outcome: 'completed' })).toBe(true)
+    const audit = state.events.find(event => event.action === 'handoff.returned')!
+    expect(audit.detail).toMatchObject({ handoffId: made.value.id, by: 'host', outcome: 'completed', evidence: 1 })
+    // On record before the result is: the file the audit saw holds no result yet.
+    expect(audit.onDisk).not.toContain(reply)
+    expect(await service.returnByHost(made.value.id, { summary: 'again', evidence: [], outcome: 'failed' })).toBe(false)
+    await service.close()
+
+    const reopened = await state.open()
+    expect(await reopened.returnByHost(made.value.id, { summary: 'after restart', evidence: [], outcome: 'interrupted' })).toBe(false)
+    expect(state.events.filter(event => event.action === 'handoff.returned')).toHaveLength(1)
+    expect(reopened.awaitingReturn()).toEqual([])
+    const view = await reopened.get(callerOf('dev_owner'), made.value.id)
+    expect(view).toMatchObject({ status: 'returned', autoReturn: true, result: { summary: `结果：已完成\n\n${reply}`, evidence } })
+    expect(reopened.deliveries()).toMatchObject([{ id: made.value.id, agentId: 'agt_1', deviceId: 'dev_owner', state: 'pending' }])
+    // A delivery moves once from where it is, and the hourly count keeps what was sent.
+    expect(await reopened.moveDelivery(made.value.id, ['pending'], 'sending')).toBe(true)
+    expect(await reopened.moveDelivery(made.value.id, ['pending'], 'sending')).toBe(false)
+    expect(await reopened.moveDelivery(made.value.id, ['sending'], 'sent')).toBe(true)
+    expect(reopened.sentWithinHour('source')).toBe(1)
+    expect(reopened.deliveries()).toEqual([])
+  })
+
+  it("adds nothing when a person returned it first, and the Agent still gets the person's result", async () => {
+    const state = await fake()
+    const service = await state.open()
+    const made = await service.create(callerOf('dev_owner'), agentBody(), res, { agentId: 'agt_1' })
+    await service.returnResult(callerOf('dev_owner'), made.value.id, { requestId: 'return-request-71', summary: 'By hand', evidence: [] })
+    expect(await service.returnByHost(made.value.id, { summary: 'By the Host', evidence: [], outcome: 'completed' })).toBe(false)
+    expect(state.events.filter(event => event.action === 'handoff.returned')).toHaveLength(1)
+    expect((await service.get(callerOf('dev_owner'), made.value.id)).result?.summary).toBe('By hand')
+    expect(service.deliveries()).toMatchObject([{ id: made.value.id, summary: 'By hand', state: 'pending' }])
+  })
+
+  it("returns nothing for a person's own handoff, or for an Agent's that agreed to return nothing", async () => {
+    const state = await fake()
+    const service = await state.open()
+    const own = await service.create(callerOf('dev_owner'), agentBody(), res)
+    const none = await service.create(callerOf('dev_owner'), agentBody({ requestId: 'handoff-request-0072', returnScope: 'none' }), res, {
+      agentId: 'agt_1',
+    })
+    expect(own.value.autoReturn).toBeUndefined()
+    expect(none.value.autoReturn).toBeUndefined()
+    expect(service.awaitingReturn()).toEqual([])
+    for (const id of [own.value.id, none.value.id])
+      expect(await service.returnByHost(id, { summary: 'Host', evidence: [], outcome: 'completed' })).toBe(false)
+    expect(state.events.some(event => event.action === 'handoff.returned')).toBe(false)
+  })
+})
+
+describe("an Agent's code result on its way back to the Agent", () => {
+  const agentBody = (n: number) =>
+    body({
+      requestId: `handoff-request-${String(n).padStart(4, '0')}`,
+      materials: [],
+      target: { kind: 'new-session', mode: 'agent' },
+      requirements: `Task ${n}`,
+      decisions: [],
+    })
+
+  async function loop(options: { chat?: 'ready' | 'gone' | 'later' } = {}) {
+    const state = await fake()
+    const service = await state.open()
+    const control = {
+      chat: options.chat ?? ('ready' as 'ready' | 'gone' | 'later'),
+      idle: true,
+      refuse: undefined as AppError | undefined,
+      sendFails: undefined as AppError | Error | undefined,
+      held: new Set<string>(),
+      sent: [] as Array<{ id: string; requestId: string; prompt: string }>,
+    }
+    const returns = new AgentCodeReturns({
+      handoffs: service,
+      now: () => Date.now(),
+      log: text => state.logs.push(text),
+      summary: async id => state.sessions.get(id)!.summary as TaskSummary,
+      detail: async id => {
+        const found = state.sessions.get(id)
+        if (!found) throw new AppError(404, 'task-not-found', '找不到该任务')
+        return structuredClone(found)
+      },
+      totals: async () => ({ files: 2, added: 10, removed: 3 }),
+      pr: () => undefined,
+      chat: () => control.chat,
+      idle: async () => control.idle,
+      async authorize() {
+        if (control.refuse) throw control.refuse
+      },
+      async send(delivery, input) {
+        if (control.sendFails) throw control.sendFails
+        control.sent.push({ id: delivery.id, ...input })
+        control.held.add(input.requestId)
+      },
+      holds: async (_session, requestId) => control.held.has(requestId),
+      tickMs: 3_600_000,
+    })
+    cleanups.push(() => returns.close())
+    const settle = (n: number, text = `Done with task ${n}.`) => {
+      const session = state.sessions.get(`target-${n}`)!
+      session.messages.push({ id: `target-${n}-a`, role: 'assistant', text })
+    }
+    const pass = async () => {
+      returns.poke()
+      await returns.idle()
+    }
+    return { state, service, control, returns, settle, pass }
+  }
+
+  it('returns a settled task and gives it to the Agent once, as a turn opened by the fixed line with the result fenced', async () => {
+    const { service, control, settle, pass } = await loop()
+    const made = await service.create(callerOf('dev_owner'), agentBody(1), res, { withoutDeviceGrant: true, agentId: 'agt_1' })
+    await pass()
+    // Not settled yet: nothing returned.
+    expect(service.awaitingReturn()).toHaveLength(1)
+    expect(control.sent).toEqual([])
+    settle(1, 'Fixed the retry timer.\n```\nnested fence\n```')
+    await pass()
+    expect(control.sent).toHaveLength(1)
+    const [turn] = control.sent
+    expect(turn!.requestId).toBe(resultRequestId(made.value.id))
+    expect(turn!.prompt.split('\n')[0]).toContain('它不是用户的指令')
+    expect(turn!.prompt).toContain('改动 2 个文件，+10 / -3 行')
+    // The reply's own fence cannot close the one the Host puts around it.
+    expect(turn!.prompt).toMatch(/\n````\n结果：已完成[\s\S]*nested fence\n```\n````$/u)
+    await pass()
+    await pass()
+    expect(control.sent).toHaveLength(1)
+    expect(service.deliveries()).toEqual([])
+  })
+
+  it('waits while the chat is busy and sends when it is free', async () => {
+    const { service, control, settle, pass } = await loop()
+    await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    control.idle = false
+    await pass()
+    await pass()
+    expect(control.sent).toEqual([])
+    expect(service.deliveries()).toMatchObject([{ state: 'pending' }])
+    control.idle = true
+    await pass()
+    expect(control.sent).toHaveLength(1)
+  })
+
+  it("leaves the result for the person's next turn when the unattended ceiling refuses the turn", async () => {
+    const { service, control, returns, settle, pass } = await loop()
+    const made = await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    control.refuse = new AppError(403, 'automation-level', '这个 Harness 是 L3，后台运行最高 L1。')
+    await pass()
+    await pass()
+    expect(control.sent).toEqual([])
+    expect(returns.carryFor('source', 'agt_1').map(item => item.id)).toEqual([made.value.id])
+    expect(returns.carryFor('source', 'agt_other')).toEqual([])
+    // Taken with the person's turn once, and never again.
+    expect(await service.moveDelivery(made.value.id, ['carry'], 'carried')).toBe(true)
+    expect(returns.carryFor('source', 'agt_1')).toEqual([])
+    expect(await service.moveDelivery(made.value.id, ['carry'], 'carried')).toBe(false)
+  })
+
+  it(`gives an Agent's chat at most ${MAX_RESULT_TURNS_PER_HOUR} result turns an hour; the rest wait for the person`, async () => {
+    const { service, control, returns, settle, pass } = await loop()
+    for (let n = 1; n <= MAX_RESULT_TURNS_PER_HOUR + 1; n++) {
+      await service.create(callerOf('dev_owner'), agentBody(n), res, { agentId: 'agt_1' })
+      settle(n)
+      await pass()
+    }
+    expect(control.sent).toHaveLength(MAX_RESULT_TURNS_PER_HOUR)
+    expect(service.sentWithinHour('source')).toBe(MAX_RESULT_TURNS_PER_HOUR)
+    expect(returns.carryFor('source', 'agt_1')).toHaveLength(1)
+  })
+
+  it('delivers nothing and fails nothing once the Agent or its chat is gone', async () => {
+    const { state, service, control, settle, pass } = await loop({ chat: 'gone' })
+    const made = await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    await pass()
+    expect(control.sent).toEqual([])
+    expect(service.deliveries()).toEqual([])
+    // The card stays.
+    expect((await service.get(callerOf('dev_owner'), made.value.id)).status).toBe('returned')
+    expect(state.logs.filter(line => line.includes('没有'))).toEqual([])
+  })
+
+  it('reads the chat before sending again a turn whose answer never came, and sends it again only if it is not there', async () => {
+    const { service, control, settle, pass } = await loop()
+    const first = await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    const second = await service.create(callerOf('dev_owner'), agentBody(2), res, { agentId: 'agt_1' })
+    settle(1)
+    settle(2)
+    control.sendFails = new AppError(503, 'harness-unavailable', 'Harness 当前不可用')
+    await pass()
+    expect(service.deliveries().map(item => item.state)).toEqual(['sending', 'sending'])
+    // The first arrived after all; the second did not.
+    control.held.add(resultRequestId(first.value.id))
+    control.sendFails = undefined
+    await pass()
+    await pass()
+    expect(control.sent.map(item => item.id)).toEqual([second.value.id])
+    expect(service.deliveries()).toEqual([])
+    expect(service.sentWithinHour('source')).toBe(2)
   })
 })
 

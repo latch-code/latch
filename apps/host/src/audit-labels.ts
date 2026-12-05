@@ -89,6 +89,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'task.conversation-reference.read': ['sessions', '读取会话引用'],
   'handoff.created': ['sessions', '交接'],
   'handoff.returned': ['sessions', '交接返回'],
+  'handoff.delivered': ['sessions', '把交回的结果交给 Agent'],
   'handoff.withdrawn': ['sessions', '撤回交接'],
   'work.item.changed': ['sessions', '修改待办'],
   'work.item.started': ['sessions', '从待办开始会话'],

@@ -439,11 +439,11 @@ export function awaitsReturn(
   return handoff.status === 'started' && handoff.returnScope !== 'none' && target !== undefined && !running(target)
 }
 
-/** Sessions where a return waits for the person, for the session list's marker. */
+/** Sessions where a return waits for the person, for the session list's marker. The Host returns an Agent's itself. */
 export function sessionsAwaitingReturn(snapshot: Pick<AppSnapshot, 'handoffs' | 'tasks'>): ReadonlySet<string> {
   const waiting = new Set<string>()
   for (const item of snapshot.handoffs ?? []) {
-    if (!item.targetSessionId) continue
+    if (!item.targetSessionId || item.autoReturn) continue
     const target = snapshot.tasks.find(task => task.id === item.targetSessionId)
     if (awaitsReturn(item, target)) waiting.add(item.targetSessionId)
   }

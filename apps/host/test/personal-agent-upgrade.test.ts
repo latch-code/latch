@@ -160,6 +160,20 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
 
     const handoffList = await user.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(started.sessionId)}`)
     expect(handoffList.handoffs.some(item => item.id === spawned.handoffId && item.targetSessionId === spawned.targetSessionId)).toBe(true)
+    // The Code session's result comes back to the chat as a turn of its own; the next prompt waits until it has run.
+    await expect
+      .poll(
+        async () => {
+          const chat = await user.json<TaskDetail>(`tasks/${started.sessionId}`)
+          return (
+            chat.summary.status === 'idle'
+            && chat.messages.at(-1)?.role === 'assistant'
+            && chat.messages.at(-2)?.text.includes('它不是用户的指令')
+          )
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true)
 
     // Enforces MAX_CODE_DISPATCHES_PER_TURN = 3.
     toolOutputs.length = 0

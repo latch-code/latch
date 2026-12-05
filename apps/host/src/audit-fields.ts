@@ -216,7 +216,16 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     returnScope: 'show',
     promptHash: 'short',
   },
-  'handoff.returned': { handoffId: 'short', sourceSessionId: 'short', targetSessionId: 'short', evidence: 'show', summaryHash: 'short' },
+  'handoff.returned': {
+    handoffId: 'short',
+    sourceSessionId: 'short',
+    targetSessionId: 'short',
+    evidence: 'show',
+    summaryHash: 'short',
+    by: 'show',
+    outcome: 'show',
+  },
+  'handoff.delivered': { handoffId: 'short', sessionId: 'short', via: 'show', promptHash: 'short' },
   'handoff.withdrawn': { handoffId: 'short', from: 'show' },
   'history.import': {
     harnessId: 'short',

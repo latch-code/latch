@@ -77,6 +77,11 @@ export interface Handoff {
   requirements?: string
   decisions?: string[]
   returnScope: HandoffReturnScope
+  /**
+   * An Agent started the target with `start_code_session`: when the target settles, the Host returns the result itself
+   * and the Agent gets it in the chat that dispatched it. A person may still return it first.
+   */
+  autoReturn?: true
   locale: HandoffLocale
   status: HandoffStatus
   /** One of the two sessions was deleted: only IDs and state are kept. */
@@ -124,5 +129,7 @@ export interface HandoffSummary {
   targetSessionId?: string
   status: HandoffStatus
   returnScope: HandoffReturnScope
+  /** As `Handoff.autoReturn`: nobody needs to return this one by hand. */
+  autoReturn?: true
   updatedAt: string
 }

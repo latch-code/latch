@@ -27,8 +27,9 @@ const COPY = defineCopy(
 
 /**
  * 交回的结果 in the source's timeline, built from the handoff record, never a message: the summary, each piece of evidence
- * as a link (or 无权查看 when this reader may not read it), and 带入输入框, which only puts the summary in the draft. The
- * Host never sends it to this session's Agent.
+ * as a link (or 无权查看 when this reader may not read it), and 带入输入框, which only puts the summary in the draft. A
+ * person's handoff stops here; the result of a Code session an Agent dispatched also reaches that Agent from the Host,
+ * as a turn in this chat or with the person's next message here, so nobody needs to carry it over.
  */
 export function ReturnedResult({
   handoff,

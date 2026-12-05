@@ -52,7 +52,9 @@ import {
 import { DataInventoryService } from './data-inventory.ts'
 import { Automations, automationSummary, type AutomationStartInput } from './automations.ts'
 import { PluginTriggers } from './plugin-triggers.ts'
-import { Handoffs } from './handoffs.ts'
+import { Handoffs, type HandoffDelivery } from './handoffs.ts'
+import { AgentCodeReturns, CARRIED_CHARS, resultText } from './agent-code-returns.ts'
+import { UnattendedRuns } from './unattended-runs.ts'
 import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { ReviewNotes } from './review-notes.ts'
 import { AgentPlans, canPropose } from './agent-plans.ts'
@@ -6538,6 +6540,165 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
     startupCleanup.push(() => handoffs.close())
+    /** Runs nobody pressed for outside a schedule: an approval one raises expires as a schedule's does. */
+    const unattendedRuns = new UnattendedRuns({
+      now,
+      log,
+      summary: id => hub!.summary(id),
+      cancel: (id, runId) => hub!.cancel(id, runId ? { runId } : undefined),
+      approvalTtlMs: harnessId =>
+        (harnessId !== STANDARD ? policy.get().unattended.approvalTtlHours.acp : policy.get().unattended.approvalTtlHours.standard)
+        * 3_600_000,
+    })
+    startupCleanup.push(() => unattendedRuns.close())
+    const agentCodeReturns = new AgentCodeReturns({
+      handoffs,
+      now,
+      log,
+      summary: id => hub!.summary(id),
+      detail: id => hub!.detail(id),
+      totals: id => changeRoutes.sessionTotals(id),
+      pr: id => hub!.prOf(id),
+      chat(agentId, sessionId) {
+        if (customAgents.hasPending() || customAgents.needsGeneralMigration()) return 'later'
+        const agent = customAgents.find(agentId)
+        // An Agent that works on another computer takes nothing here; its old chat stays as it is.
+        if (!agent || agent.workComputer) return 'gone'
+        const chat = customAgents.chats()[agentId]
+        if (chat?.state === 'starting') return 'later'
+        return chat?.state === 'ready' && chat.sessionId === sessionId && sessionOwner(sessionId) === agentId ? 'ready' : 'gone'
+      },
+      idle: id => chatTakesTurn(id),
+      authorize: delivery => authorizeResultTurn(delivery),
+      send: (delivery, input) => sendResultTurn(delivery, input),
+      async holds(id, requestId) {
+        const detail = await hub!.detail(id)
+        return detail.messages.some(message => message.role === 'user' && message.requestId === requestId)
+      },
+    })
+    startupCleanup.push(() => agentCodeReturns.close())
+    /** Nothing runs in the chat and nothing waits to: a turn nobody pressed would not cut in. */
+    async function chatTakesTurn(id: string): Promise<boolean> {
+      const summary = await hub!.summary(id).catch(() => undefined)
+      return (
+        summary !== undefined
+        && !summary.archived
+        && !ACTIVE_STATUSES.has(summary.status)
+        && !updateWindow.isOpen()
+        && !unattendedRuns.has(id)
+        && questions.view(id).length === 0
+        && promptQueues.view(id).length === 0
+        && !promptQueues.pendingIn(id)
+        && !turnRequests.someInFlight(key => key.startsWith(`${id}:`))
+      )
+    }
+    /**
+     * Whether an Agent's chat may run a turn nobody pressed now: the check a schedule runs before each run (its device
+     * stands behind it with `run` and `all`, the Harness is within `unattended.maxLevel`), and no mode known to be wider.
+     * Standard holds an unattended turn to 先问你 itself; another Harness runs in the chat's own mode, so one Latch's
+     * profile places wider than asking is refused, as is a chat whose mode drifted. A Harness without such a profile runs
+     * as its schedule would, under the ceiling the person raised for it.
+     */
+    async function authorizeResultTurn(delivery: HandoffDelivery): Promise<void> {
+      authorizeAutomation(delivery.deviceId, { customAgentId: delivery.agentId }, 'schedule')
+      const reason = agentPlans.unavailable(customAgents.record(delivery.agentId))
+      if (reason) throw new AppError(409, 'agent-unavailable', reason)
+      const detail = await hub!.detail(delivery.sourceSessionId)
+      const permission = detail.permission
+      if (permission?.drift) throw new AppError(409, 'agent-code-result-mode', '聊天的权限模式与 Latch 的记录不一致，结果留到下一次对话。')
+      if (detail.summary.harnessId === STANDARD || !permission?.expectedMode || !permission.modeTiers) return
+      const tier = permission.modeTiers[permission.expectedMode]?.tier
+      if (tier !== 'plan' && tier !== 'ask')
+        throw new AppError(409, 'agent-code-result-mode', '聊天的权限模式不会先问你，结果留到下一次对话。')
+    }
+    /**
+     * Gives an Agent its code result as a turn of its own in its chat: on record first, a turn nobody pressed
+     * (`unattended`, no session-wide allowance, no device input grant), outside content for the session, and sent outside
+     * any person's turn, so it carries no grant to dispatch code, consult another Agent or anything else only a person's
+     * own turn may do. The session counts as unattended from before the send until the run ends, when its approval expiry
+     * stops watching it.
+     */
+    async function sendResultTurn(delivery: HandoffDelivery, input: { requestId: string; prompt: string }): Promise<void> {
+      const device = devices.get(delivery.deviceId)
+      if (!device) throw new AppError(403, 'automation-owner', '派出代码任务的设备已不可用。')
+      const caller = queuedCaller({ deviceId: device.id, listener: device.listener, dataScope: 'all' })
+      const id = delivery.sourceSessionId
+      await audited({
+        action: 'handoff.delivered',
+        actor: { listener: 'host' },
+        target: id,
+        detail: { handoffId: delivery.id, sessionId: id, via: 'turn', promptHash: sha256Hex(input.prompt) },
+      })
+      const release = hub!.holdUnattended(id)
+      try {
+        await hub!.markOutsideContent(id).catch((error: unknown) => {
+          throw error instanceof AppError && error.status === 503
+            ? new AppError(409, 'agent-code-result-unmarked', '这个 Harness 不能把交回的结果标为外部内容。')
+            : error
+        })
+        await consultationTurns.prompt(undefined, () =>
+          sendPrompt(caller, id, queuedPromptSchema.parse(input), false, true, { narrower: true }, true),
+        )
+      } catch (error) {
+        release()
+        throw error
+      }
+      // The run this turn opened, so the watch never takes a later one for it; unknown, the watch learns it at its first look.
+      const turn = await hub!
+        .detail(id)
+        .then(
+          ({ summary, messages }) =>
+            (ACTIVE_STATUSES.has(summary.status) ? summary.runId : undefined)
+            ?? messages.find(message => message.role === 'user' && message.requestId === input.requestId)?.turnId,
+        )
+        .catch(() => undefined)
+      unattendedRuns.watch(id, release, turn)
+    }
+    /**
+     * Results that wait for the person's next turn in this chat, given to it execution-side (never in the person's
+     * message): on record first, marked taken before the send so they go once, and the session marked as holding outside
+     * content. A turn that is a retry, or meets a chat that is busy, takes none.
+     */
+    async function carryResults(
+      caller: DeviceCaller,
+      id: string,
+      owner: string,
+      requestId: string,
+    ): Promise<{ ids: string[]; guide: string } | undefined> {
+      const waiting = agentCodeReturns.carryFor(id, owner)
+      if (!waiting.length) return undefined
+      const turnKey = `${id}:${caller.device.id}:${requestId}`
+      if (turnReceipts.get(turnKey) !== undefined || turnRequests.has(turnKey) || pendingTurns.has(turnKey)) return undefined
+      if (!(await chatTakesTurn(id))) return undefined
+      const taken: HandoffDelivery[] = []
+      try {
+        for (const item of waiting) {
+          await audited({
+            action: 'handoff.delivered',
+            actor: actorOf(caller),
+            target: id,
+            detail: { handoffId: item.id, sessionId: id, via: 'person', promptHash: sha256Hex(resultText(item)) },
+          })
+          if (await handoffs.moveDelivery(item.id, ['carry'], 'carried')) taken.push(item)
+        }
+        if (taken.length) await hub!.markOutsideContent(id)
+      } catch (error) {
+        log(`交回的结果没有随这一轮交给 Agent：${errorText(error)}`)
+        await uncarry(taken.map(item => item.id))
+        return undefined
+      }
+      return taken.length
+        ? { ids: taken.map(item => item.id), guide: taken.map(item => resultText(item, CARRIED_CHARS)).join('\n\n') }
+        : undefined
+    }
+    async function uncarry(ids: readonly string[]): Promise<void> {
+      for (const handoffId of ids)
+        await handoffs.moveDelivery(handoffId, ['carried'], 'carry').catch(error => log(`交回的结果没有放回：${errorText(error)}`))
+    }
+    lifecycleListeners.on('runSettled', ({ sessionId, runId }) => {
+      unattendedRuns.settled(sessionId, runId)
+      agentCodeReturns.poke()
+    })
     const reviewNotes = await ReviewNotes.open({ dataDir, now, log })
     startupCleanup.push(() => reviewNotes.close())
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => handoffs.sessionDeleted(sessionId))
@@ -9404,7 +9565,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
         throw codeDispatchDenied()
       authorize()
-      const preferredHarness = hub!.info(detail.summary.harnessId)?.status === 'ready' ? detail.summary.harnessId : defaultHarnessId()
+      // A new Code session's default, as the composer starts one; the chat's own Harness may be one that cannot run commands.
+      const preferredHarness = defaultHarnessId()
       if (tool === LIST_CODE_PROJECTS) {
         const infos = await projectInfos()
         const projects: Array<{ id: string; name: string; branch?: string; worktreeSupported: boolean }> = []
@@ -9459,7 +9621,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             returnScope: parsed.returnScope ?? 'summary-and-evidence',
           },
           undefined,
-          { withoutDeviceGrant: true },
+          { withoutDeviceGrant: true, agentId: owner },
         ),
       )
       return JSON.stringify({
@@ -9469,7 +9631,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         projectId: parsed.projectId,
         harnessId: chosenHarnessId,
         worktree: useWorktree,
-        note: 'This delegated Code session is linked in the chat and in the Agent profile so the person can inspect its worktree, diff, terminal, or return its summary.',
+        note:
+          handoff.returnScope === 'none'
+            ? 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. With returnScope none, no result comes back here.'
+            : 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. When it ends, its result comes back to this chat by itself; do not ask the person to hand it back.',
       })
     }
 
@@ -15411,12 +15576,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           json(res, { accepted: true, ...(await startAgentChatRequest(req, res, caller, moved)) })
           return true
         }
-        const sent = await personChatTurn(
-          input.queue || input.steer || codeContextStart(input.prompt) !== undefined ? undefined : sessionOwner(id),
-          caller,
-          input.requestId,
-          () => sendPrompt(caller, id, input),
-        )
+        const owner = input.queue || input.steer || codeContextStart(input.prompt) !== undefined ? undefined : sessionOwner(id)
+        const carried = owner ? await carryResults(caller, id, owner, input.requestId) : undefined
+        let sent: PromptOutcome
+        try {
+          sent = await personChatTurn(owner, caller, input.requestId, () =>
+            sendPrompt(caller, id, input, false, false, carried ? { guide: carried.guide } : {}),
+          )
+        } catch (error) {
+          if (carried && error instanceof AppError && refusedBeforeAccepting(error.status, error.code)) await uncarry(carried.ids)
+          throw error
+        }
         // A queued message proposes when it is sent from the queue, not now.
         const refused =
           input.prompt && typeof sent !== 'object' && sent !== 'replayed' && sent !== 'replayed-steered'
@@ -18228,6 +18398,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await automations.close()
           await sideQuestions.close()
           await agentMentions.close()
+          await agentCodeReturns.close()
+          unattendedRuns.close()
           await handoffs.close()
           await reviewNotes.close()
           await sessionLifecycle.hostStopping()

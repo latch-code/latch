@@ -92,6 +92,16 @@ const evidenceItem = z.discriminatedUnion('kind', [
 ])
 const summary = z.string().min(1).max(HANDOFF_LIMITS.summaryChars).refine(plain, '摘要含有控制字符')
 const status = z.enum(['starting', 'started', 'start-unknown', 'start-failed', 'returned', 'withdrawn', 'closed'])
+/**
+ * Where handing an Agent its returned result stands. `pending`: to be sent to its chat as a turn; `sending`: on its way,
+ * on record first so a restart looks in the chat before sending again; `carry`: no turn may run, so the person's next
+ * turn in that chat takes it; `sent`, `carried`, `dropped` (the Agent or its chat is gone, or works elsewhere): done.
+ */
+const deliveryState = z.enum(['pending', 'sending', 'sent', 'carry', 'carried', 'dropped'])
+export type HandoffDeliveryState = z.infer<typeof deliveryState>
+/** Turns a chat was sent this way, for the hourly bound: kept an hour, at most this many. */
+const MAX_SENT_STAMPS = 1024
+const SENT_WINDOW_MS = 60 * 60_000
 
 const createSchema = z.strictObject({
   requestId: rid,
@@ -152,8 +162,16 @@ const record = z.strictObject({
       at,
       requestId: rid,
       deviceId: z.string().min(1).max(256),
+      /** Built and returned by the Host when the target settled, not by a person. */
+      byHost: z.literal(true).optional(),
     })
     .optional(),
+  /**
+   * The Agent whose `start_code_session` made this handoff (set by the Host only, never from a request body): the Host
+   * returns the result itself when the target settles, and hands it to this Agent's chat (`sourceSessionId`).
+   */
+  agentId: z.string().min(1).max(128).optional(),
+  delivery: z.strictObject({ state: deliveryState, at }).optional(),
   /** The first message exactly as sent, kept until the start has an answer, so a retry sends the same. */
   pending: z
     .strictObject({
@@ -184,6 +202,8 @@ const stateSchema = z
     receipts: z.record(hash, z.strictObject({ hash, id: handoffId })),
     /** Hashes of start request IDs given up on: a session carrying one is never bound to anything. */
     voidStarts: z.array(hash).max(MAX_VOID_STARTS),
+    /** Results sent to an Agent's chat as a turn, by chat, in the last hour. */
+    sent: z.array(z.strictObject({ sessionId, at })).max(MAX_SENT_STAMPS).default([]),
   })
   .superRefine((state, ctx) => {
     if (new Set(state.handoffs.map(item => item.id)).size !== state.handoffs.length)
@@ -195,6 +215,30 @@ type Material = z.infer<typeof material>
 type Target = z.infer<typeof target>
 
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
+/** How the target's run ended, as the Host's return records it. */
+export type HostReturnOutcome = 'completed' | 'failed' | 'cancelled' | 'interrupted'
+/** One returned result on its way to the Agent that dispatched it. */
+export interface HandoffDelivery {
+  id: string
+  agentId: string
+  /** The device whose turn dispatched it: the one an unattended turn runs as, as a schedule runs as its owner. */
+  deviceId: string
+  sourceSessionId: string
+  targetSessionId?: string
+  locale: HandoffLocale
+  summary: string
+  state: HandoffDeliveryState
+  /** When it entered this state. */
+  since: string
+}
+/** An Agent handoff that expects a result: the Host returns it itself. */
+function returnsItself(item: Pick<HandoffRecord, 'agentId' | 'returnScope'>): boolean {
+  return item.agentId !== undefined && item.returnScope !== 'none'
+}
+/** The Host's return has no request of a device: a fixed ID per handoff, in the format a device's would have. */
+function hostRequestId(id: string): string {
+  return `host-${sha256Hex(id).slice(0, 32)}`
+}
 /**
  * Whether a stored message is this handoff's first message: exactly it, or it after the note the Host puts ahead of an
  * input to a session with an undo pending (`${note}\n\n${prompt}`, hub.ts `withNote`).
@@ -205,8 +249,9 @@ function carriesPrompt(text: string, item: Pick<HandoffRecord, 'promptHash' | 'p
   return sha256Hex(text.slice(text.length - item.promptLength)) === item.promptHash
 }
 
-/** Nothing more can happen to it, so it may be pruned. */
+/** Nothing more can happen to it, so it may be pruned. A result still on its way to an Agent is not done. */
 function finished(item: HandoffRecord): boolean {
+  if (item.delivery?.state === 'pending' || item.delivery?.state === 'sending') return item.contentRemoved === true
   return (
     item.contentRemoved === true
     || item.status === 'returned'
@@ -263,7 +308,7 @@ const TEMPLATE: Record<
 }
 
 /** A fence longer than any run of backticks in the text, so material can never close it. */
-function fenced(text: string): string {
+export function fenced(text: string): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/gu)].map(match => match[0].length))
   const fence = '`'.repeat(Math.max(3, longest + 1))
   return `${fence}\n${text}\n${fence}`
@@ -422,7 +467,7 @@ export class Handoffs {
       options.dataDir,
       'handoffs.json',
       stateSchema,
-      { version: 1, handoffs: [], receipts: {}, voidStarts: [] },
+      { version: 1, handoffs: [], receipts: {}, voidStarts: [], sent: [] },
       { directory: 'handoffs', maximumBytes: 32 * 1024 * 1024, ...(options.atomicFs ? { atomicFs: options.atomicFs } : {}) },
     )
     const service = new Handoffs(options, journal)
@@ -457,6 +502,7 @@ export class Handoffs {
         ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
         status: item.status,
         returnScope: item.returnScope,
+        ...(returnsItself(item) ? { autoReturn: true as const } : {}),
         updatedAt: item.updatedAt,
       }))
   }
@@ -498,7 +544,7 @@ export class Handoffs {
     caller: DeviceCaller,
     body: unknown,
     res?: ServerResponse,
-    options?: { withoutDeviceGrant?: boolean },
+    options?: { withoutDeviceGrant?: boolean; agentId?: string },
   ): Promise<{ value: Handoff; created: boolean }> {
     const input = createSchema.parse(body)
     const authorize = () => this.options.recheck(caller, 'run')
@@ -596,6 +642,7 @@ export class Handoffs {
           requirements: input.requirements,
           decisions: input.decisions,
           returnScope: input.returnScope,
+          ...(options?.agentId ? { agentId: options.agentId } : {}),
           locale: language,
           status: 'starting',
           pending: {
@@ -686,6 +733,8 @@ export class Handoffs {
         const stamp = this.stamp()
         item.result = { summary: input.summary, evidence, at: stamp, requestId: input.requestId, deviceId: caller.device.id }
         item.status = 'returned'
+        // A person returned it before the target settled: the Agent that dispatched it gets it all the same.
+        if (item.agentId) item.delivery = { state: 'pending', at: stamp }
         item.targetPrivate ||= targetPrivate
         item.sourcePrivate ||= sourcePrivate
         item.updatedAt = stamp
@@ -766,6 +815,115 @@ export class Handoffs {
     )
     this.options.changed([current.sourceSessionId, ...(current.targetSessionId ? [current.targetSessionId] : [])])
     return { value: this.visibleView(caller, this.find(this.journal.read(), id), await this.live()), audited }
+  }
+
+  /** Agent handoffs whose target started and has no result yet: the Host returns each once its target settles. */
+  awaitingReturn(): Array<{ id: string; targetSessionId: string; returnScope: HandoffRecord['returnScope']; locale: HandoffLocale }> {
+    if (this.journal.hasPending()) return []
+    return this.journal
+      .read()
+      .handoffs.filter(item => returnsItself(item) && item.status === 'started' && !item.result && !item.contentRemoved)
+      .flatMap(item =>
+        item.targetSessionId
+          ? [{ id: item.id, targetSessionId: item.targetSessionId, returnScope: item.returnScope, locale: item.locale }]
+          : [],
+      )
+  }
+
+  /**
+   * The Host's own return of an Agent handoff whose target settled: the record a person's 交回结果 makes, with the Host
+   * as its author, on record once (the audit first, inside the same write). Nothing when a person returned it first, or
+   * it is no longer started. Whether this call made the record.
+   */
+  async returnByHost(
+    id: string,
+    input: { summary: string; evidence: Array<z.infer<typeof evidenceItem>>; outcome: HostReturnOutcome },
+  ): Promise<boolean> {
+    handoffId.parse(id)
+    const summaryText = summary.parse(input.summary)
+    await this.journal.recover()
+    const current = this.find(this.journal.read(), id)
+    if (!current.targetSessionId) return false
+    const targetPrivate = this.options.isPrivate(current.targetSessionId),
+      sourcePrivate = this.options.isPrivate(current.sourceSessionId)
+    const made = await this.journal.change(`host-return:${id}`, digest(['host-return', id]), async draft => {
+      const item = this.find(draft, id)
+      if (!returnsItself(item) || item.status !== 'started' || item.result || item.contentRemoved || !item.targetSessionId)
+        return { value: false, changed: false }
+      const evidence = item.returnScope === 'summary' ? [] : input.evidence.slice(0, HANDOFF_LIMITS.evidence)
+      this.prune(draft, false, id)
+      await this.options.audit.append({
+        action: 'handoff.returned',
+        actor: { listener: 'host' },
+        target: id,
+        detail: {
+          handoffId: id,
+          sourceSessionId: item.sourceSessionId,
+          targetSessionId: item.targetSessionId,
+          evidence: evidence.length,
+          summaryHash: sha256Hex(summaryText),
+          by: 'host',
+          outcome: input.outcome,
+        },
+      })
+      const stamp = this.stamp()
+      item.result = { summary: summaryText, evidence, at: stamp, requestId: hostRequestId(id), deviceId: 'host', byHost: true }
+      item.status = 'returned'
+      item.delivery = { state: 'pending', at: stamp }
+      item.targetPrivate ||= targetPrivate
+      item.sourcePrivate ||= sourcePrivate
+      item.updatedAt = stamp
+      return { value: true }
+    })
+    if (made) this.options.changed([current.sourceSessionId, current.targetSessionId])
+    return made
+  }
+
+  /** Returned results on their way to the Agent that dispatched them, oldest first. */
+  deliveries(): HandoffDelivery[] {
+    if (this.journal.hasPending()) return []
+    return this.journal
+      .read()
+      .handoffs.filter(item => item.agentId && item.result && item.delivery && !item.contentRemoved)
+      .filter(item => ['pending', 'sending', 'carry'].includes(item.delivery!.state))
+      .map(item => ({
+        id: item.id,
+        agentId: item.agentId!,
+        deviceId: item.deviceId,
+        sourceSessionId: item.sourceSessionId,
+        ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
+        locale: item.locale,
+        summary: item.result!.summary,
+        state: item.delivery!.state,
+        since: item.delivery!.at,
+      }))
+      .toSorted((a, b) => a.since.localeCompare(b.since))
+  }
+
+  /** Moves a delivery from one of `from` to `to`; false when it was not in one of them (another write got there first). */
+  async moveDelivery(id: string, from: readonly HandoffDeliveryState[], to: HandoffDeliveryState): Promise<boolean> {
+    handoffId.parse(id)
+    await this.journal.recover()
+    return this.journal.change(`delivery:${id}`, digest(['delivery', id, from, to]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      if (!item?.delivery || !from.includes(item.delivery.state) || item.contentRemoved) return { value: false, changed: false }
+      const stamp = this.stamp()
+      item.delivery = { state: to, at: stamp }
+      if (to === 'sent') {
+        const since = Date.parse(stamp) - SENT_WINDOW_MS
+        draft.sent = [...draft.sent.filter(entry => Date.parse(entry.at) > since), { sessionId: item.sourceSessionId, at: stamp }].slice(
+          -MAX_SENT_STAMPS,
+        )
+      }
+      return { value: true }
+    })
+  }
+
+  /** Results sent to this chat as a turn within the last hour. */
+  sentWithinHour(session: string): number {
+    if (this.journal.hasPending()) return Number.POSITIVE_INFINITY
+    const since = (this.options.now ?? Date.now)() - SENT_WINDOW_MS
+    return this.journal.read().sent.filter(entry => entry.sessionId === session && Date.parse(entry.at) > since).length
   }
 
   /**
@@ -1081,6 +1239,7 @@ export class Handoffs {
         ? { materials: item.materials as HandoffMaterial[], requirements: item.requirements, decisions: item.decisions }
         : {}),
       returnScope: item.returnScope,
+      ...(returnsItself(item) ? { autoReturn: true as const } : {}),
       locale: item.locale,
       status: item.status,
       ...(item.contentRemoved ? { contentRemoved: true as const } : {}),
