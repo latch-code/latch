@@ -19,7 +19,8 @@ struct MermaidDiagramView: View {
 
 private struct MermaidPreview: View {
     let source: String
-    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.phoneModel) private var phone
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
     @State private var showing = true
@@ -33,11 +34,16 @@ private struct MermaidPreview: View {
     @State private var choosingFolder = false
     @State private var selectedFolder: URL?
 
-    private var available: Bool { phase == .active && model.hasContentWindow }
+    private var available: Bool { phase == .active && window.open }
+    /** A save that finishes later checks the window as the model has it then. */
+    private func matches(_ request: MermaidImageSave) -> Bool { phone.model.map(request.matches) ?? false }
     private var requestedTheme: Bool? { showing && available && (inView || expanded) ? scheme == .dark : nil }
     private var current: MermaidDiagramImage? { showing && drawnDark == (scheme == .dark) ? drawing : nil }
 
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("mermaid")
+        #endif
         VStack(alignment: .leading, spacing: 4) {
             if available {
                 if let current {
@@ -53,7 +59,7 @@ private struct MermaidPreview: View {
                             Button("复制图像", systemImage: "photo.on.rectangle") { copyImage(current) }
                                 .accessibilityIdentifier("mermaid-copy-image")
                             Button("存储图像…", systemImage: "square.and.arrow.down") {
-                                guard available, saveRequest == nil else { return }
+                                guard available, saveRequest == nil, let model = phone.model else { return }
                                 saveRequest = MermaidImageSave(image: current.image, model: model)
                                 choosingFolder = true
                             }.disabled(saveRequest != nil).accessibilityIdentifier("mermaid-save-image")
@@ -89,7 +95,7 @@ private struct MermaidPreview: View {
             if let request = saveRequest {
                 Color.clear.fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
                     guard saveRequest?.id == request.id else { return }
-                    guard available, request.matches(model) else { clearSave(); return }
+                    guard available, matches(request) else { clearSave(); return }
                     if case .success(let urls) = result, let folder = urls.first {
                         selectedFolder = folder
                     } else {
@@ -104,12 +110,12 @@ private struct MermaidPreview: View {
         .task(id: selectedFolder) {
             guard let folder = selectedFolder, let request = saveRequest else { return }
             defer { if saveRequest?.id == request.id { clearSave() } }
-            guard available, request.matches(model) else { return }
+            guard available, matches(request) else { return }
             do {
                 let name = try await MermaidImageWriter.shared.save(request, in: folder)
-                if !Task.isCancelled, available, request.matches(model) { report("已存储为 " + name) }
+                if !Task.isCancelled, available, matches(request) { report("已存储为 " + name) }
             } catch {
-                if !Task.isCancelled, available, request.matches(model) { report("图像未能存储，请重选文件夹。") }
+                if !Task.isCancelled, available, matches(request) { report("图像未能存储，请重选文件夹。") }
             }
         }
         .onGeometryChange(for: Bool.self) { geometry in

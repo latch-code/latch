@@ -32,10 +32,12 @@ struct BoundedScroll<Content: View>: View {
 struct ApprovalDrawer: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let approval: NativeJSON
     let total: Int
     var context: PhoneDecisionContext? = nil
     @State private var details = false
+    @State private var stopTaps = 0
     /** Cache only for the diff projection currently in view. */
     @State private var counted: (diffs: NativeJSON, stat: PhoneDiffStat?)?
     var body: some View {
@@ -64,7 +66,7 @@ struct ApprovalDrawer: View {
                 if total > 1 { Text("1/\(total)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
                 if hasDetails {
-                    Button { withAnimation(.easeOut(duration: 0.2)) { details.toggle() } } label: {
+                    Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { details.toggle() } } label: {
                         Label(details ? "收起详情" : "查看详情", systemImage: details ? "chevron.up" : "chevron.down")
                             .labelStyle(.iconOnly).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -157,7 +159,7 @@ struct ApprovalDrawer: View {
                             ForEach(gate.more) { choice in
                                 Button(choice.label) { Task { await model.decide(id, option: choice.id, allows: choice.allows, context: context) } }
                             }
-                            Button("停止这一轮") { Task { if let stopContext { await model.stop(context: stopContext) } } }
+                            Button("停止这一轮") { if let stopContext { stopTaps += 1; Task { await model.stop(context: stopContext) } } }
                                 .disabled(stopContext == nil || stopping)
                         } label: {
                             Label("更多审批选项", systemImage: "ellipsis").labelStyle(.iconOnly)
@@ -174,12 +176,13 @@ struct ApprovalDrawer: View {
                             .disabled(stopping)
                     } else {
                         button(stopping ? "正在停止…" : "停止", prominent: false) {
-                            Task { if let stopContext { await model.stop(context: stopContext) } }
+                            if let stopContext { stopTaps += 1; Task { await model.stop(context: stopContext) } }
                         }.disabled(stopping || stopContext == nil)
                     }
                 }.disabled(model.busy)
             }
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: stopTaps)
         .task(id: diffValue) { counted = (diffValue, PhoneConversation.diffStat(tool, requireComplete: true)) }
         .task(id: id) { details = gate.hidden }
         .onChange(of: gate.hidden) { _, hidden in if hidden { details = true } }

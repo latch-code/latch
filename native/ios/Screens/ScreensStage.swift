@@ -294,8 +294,18 @@ import UIKit
                 })
                 object["catalog"] = .object(catalog)
             }
-        case "pictures":
-            model.tab = .code; model.sessionId = "ses_review"; model.detail = picturesConversation()
+        case "pictures", "window-teardown":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = picturesConversation(namesPath: name == "window-teardown")
+            if name == "window-teardown" { WindowProbe.stage(model) }
+        case "stream-bench", "stream-bench-long", "stream-bench-side":
+            if name == "stream-bench-side" {
+                model.snapshot = patched(value) { root in
+                    root["catalog"] = patched(value["catalog"]) { catalog in
+                        catalog["features"] = patched(value["catalog"]["features"]) { $0["sideQuestions"] = .bool(true) }
+                    }
+                }
+            }
+            StreamBench.stage(model, long: name == "stream-bench-long")
         case "markdown", "markdown-code", "markdown-prose", "markdown-dense", "markdown-diagram", "markdown-diagram-unsupported":
             if name == "markdown-prose" || name == "markdown-dense" { MarkdownLayoutFixture.recordIfRequested() }
             model.tab = .code; model.sessionId = "ses_review"; model.detail = markdownConversation(scene: name)
@@ -410,6 +420,28 @@ import UIKit
         case "delete":
             model.tab = .code; model.deleting = value["tasks"].array.first { $0["id"].string == "ses_site" }
         case "archived": model.tab = .code; model.showArchived = true
+        case "notice-failure":
+            // An ordinary failure passes at the top with 重试, over the conversation it happened in.
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                model.notify(NativeFailure.unavailable.errorDescription ?? "", retry: {})
+            }
+        case "notice-undo":
+            // 撤销 for five seconds after a change to the list.
+            model.tab = .code
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                model.offerUndo("已归档") {}
+            }
+        case "conversation-offline":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
+            stageDisconnected(model)
+        case "state-error":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = .null; model.detailFailed = "ses_review"
+        case "state-empty":
+            model.tab = .code
+            model.snapshot = patched(value) { $0["tasks"] = .array([]); $0["tasksComplete"] = .bool(true) }
         case "code-status":
             // Each state a row can be in: at work (with its activity and clock), silent, failed, stopped, and a new answer.
             model.tab = .code
@@ -638,6 +670,7 @@ import UIKit
            path == PhoneSideQuestions.path(scene.contains("-diff") ? "ses_actions" : "ses_side_question") {
             return .ready(sideQuestionListing)
         }
+        if scene == "stream-bench-side", path == PhoneSideQuestions.path(StreamBench.session) { return .ready(sideQuestionListing) }
         if path.contains("/activity") { return .ready(json(activityText)) }
         if path.contains("/library") { return .ready(json(libraryText)) }
         if path.hasSuffix("/results") { return .ready(json(#"{"results":[]}"#)) }
@@ -1001,7 +1034,7 @@ import UIKit
     """) }
 
     /** A sent screenshot and an agent's generated picture, drawn from bytes staged in memory. */
-    private static func picturesConversation() -> NativeJSON {
+    private static func picturesConversation(namesPath: Bool = false) -> NativeJSON {
         func ref(_ id: String, _ name: String, _ width: Int, _ height: Int, size: Int) -> NativeJSON {
             .object(["id": .string(id), "name": .string(name), "mime": .string("image/png"), "kind": .string("image"), "size": .number(Double(size)),
                      "sha256": .string(String(repeating: "a", count: 64)), "width": .number(Double(width)), "height": .number(Double(height))])
@@ -1015,7 +1048,7 @@ import UIKit
             root["messages"] = .array([
                 .object(["id": .string("m1"), "role": .string("user"), "text": .string("这些你没感知到嘛"), "createdAt": .string(stamp.string(from: Date().addingTimeInterval(-1000))),
                          "attachments": .array([ref(shot, "image.png", 390, 300, size: 51_200), .object(logRef)])]),
-                .object(["id": .string("m2"), "role": .string("assistant"), "text": .string("看到了。按你贴的截图，团队里出现过 **5 种** Agent。我画了一张分布图："),
+                .object(["id": .string("m2"), "role": .string("assistant"), "text": .string("看到了。按你贴的截图，团队里出现过 **5 种** Agent。" + (namesPath ? "数据在 `stats/agents.csv`。" : "") + "我画了一张分布图："),
                          "createdAt": .string(stamp.string(from: Date().addingTimeInterval(-940))), "attachments": .array([ref(chart, "chart.png", 640, 400, size: 88_000)])]),
             ])
         }
@@ -1339,6 +1372,7 @@ import UIKit
                     model.addToDraft(title, session: id)
                     return true
                 })
+                .modifier(PhoneContentScope())
                 .environmentObject(model).tint(.blue).preferredColorScheme(theme)
                 .task {
                     // Live mode (`-LatchLive 1`) opens the store and pairs like the product; otherwise a canned scene.

@@ -891,14 +891,17 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       { snapshot, detail, cached: true },
       { snapshot: { ...snapshot, tasks: [snapshot.tasks[1]] }, detail },
       { snapshot, detail: { ...detail, sync: { instanceId: 'host-b', revision: 99 } } },
+      // A publication that repeats the row the list already has leaves the snapshot alone, so nothing redraws from it.
+      { snapshot: { ...snapshot, tasks: [detail.summary, snapshot.tasks[1]] }, detail },
     ].map(value => ({ ...value, sessionId: 'selected' }))
     expect(await invoke({ operation: 'phoneProjection', projectedSummaryCases: cases })).toEqual({
       projected: [
-        { revision: 20, tasks: ['ended', 'other'], face: 'idle' },
-        { revision: 22, tasks: ['old-running', 'other'], face: 'running' },
-        { revision: 20, tasks: ['old-running', 'other'], face: 'running' },
-        { revision: 20, tasks: ['other'], face: 'idle' },
-        { revision: 20, tasks: ['old-running', 'other'], face: 'running' },
+        { revision: 20, tasks: ['ended', 'other'], face: 'idle', changed: true },
+        { revision: 22, tasks: ['old-running', 'other'], face: 'running', changed: false },
+        { revision: 20, tasks: ['old-running', 'other'], face: 'running', changed: false },
+        { revision: 20, tasks: ['other'], face: 'idle', changed: false },
+        { revision: 20, tasks: ['old-running', 'other'], face: 'running', changed: false },
+        { revision: 20, tasks: ['ended', 'other'], face: 'idle', changed: false },
       ],
     })
   })
@@ -1630,6 +1633,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       otherInstanceRejected: true,
       invalidUTF8Rejected: true,
       surrogateUTF8Rejected: true,
+      deltaKeepsTurns: true,
     })
   })
 
@@ -3469,6 +3473,22 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       },
     ])
     // The second turn began a new context; a refused first message after a clear leaves the next one on a new context too.
+    // Rows are drawn by what they show: every id is unique, and settling keeps each block's and each row's identity,
+    // so a row's own state (an expanded tool) stays on its message when reads join.
+    type Keyed = { id: string; rows?: string[] }
+    const keys = result.keys as Array<{ live: Keyed[]; settled: Keyed[] }>
+    for (const side of keys.flatMap(turn => [turn.live, turn.settled])) {
+      expect(new Set(side.map(block => block.id)).size).toBe(side.length)
+      for (const block of side) expect(new Set(block.rows ?? []).size).toBe(block.rows?.length ?? 0)
+    }
+    expect(keys.map(turn => turn.settled.map(block => block.id))).toEqual([
+      ['work:t1', 'prose:a1'],
+      ['work:t5', 'note:s1', 'work:sub', 'prose:live:c'],
+    ])
+    expect(keys.map(turn => turn.live.map(block => block.id))).toEqual(keys.map(turn => turn.settled.map(block => block.id)))
+    expect(keys[0].settled[0].rows).toEqual(['tool:t1', 'tool:t3', 'tool:t4', 'tool:r1', 'tool:r2', 'tool:b1', 'tool:b2', 'tool:b3'])
+    expect(keys[0].live[0].rows).toEqual(expect.arrayContaining(keys[0].settled[0].rows ?? []))
+    expect(result.fallbackKeys).toEqual(['tool:a', 'tool:#1', 'tool:a#2', '#3', 'prose:b'])
     expect(result.dividers).toEqual(['', '清空了上下文'])
     expect(result.switches).toEqual({
       '2': '思考 低 → 高',
@@ -5621,6 +5641,223 @@ S4 -->|是\n继续| End["保留\\n"]`
       'text',
       'text',
     ])
+  })
+  it('parses a streaming reply’s tail after its last closed block to the same blocks as the whole reply', async () => {
+    const cases = [
+      '# 标题\n\n第一段，**粗体** 与 `code`。\n\n## 二级\n\n- 一\n- 二\n  - 嵌套\n\n1. 第一\n2. 第二\n\n3. 松散的第三\n\n后文。',
+      '前文\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\n中间\n\n~~~\n未关的波浪线\n\n还在代码里',
+      '> 引用开头\n>\n> ```\n> 引用里的代码\n>\n> ```\n\n> 第二段引用\n懒续行\n\n正文',
+      '- 列表项\n\n  ```py\n  x = 1\n\n  y = 2\n  ```\n\n- 第二项\n\n  续段\n\n结束',
+      '| 文件 | 结论 |\n|---|:---:|\n| `a.swift` | 通过 |\n\n| 新表 | 列 |\n|---|---|\n| 一 | 二 |\n\n段落\n\n---\n\n收尾',
+      '标题\n===\n\n副标题\n---\n\n段落\n\n    缩进代码\n\n    续\n\n正文',
+      '<details>\n<summary>摘要</summary>\n\n内容\n\n</details>\n\n<!-- 注释\n\n跨空行 -->\n\n后文',
+      '见 [文档][ref]。\n\n段落\n\n[ref]: https://a.example/doc\n\n后文 [ref]',
+      '公式：\n\n$$\nE=mc^2\n\n$$\n\n后文',
+      '图：\n\n```mermaid\ngraph TD\nA-->B\n```\n\n正文\n\n```mermaid\ngraph LR\n',
+      '1. 一\n\n2. 二\n\n10. 十\n\n* 星号\n\n+ 加号\n\n\t制表缩进\n\n中文段落，没有空格也能断开。第二句。\n\n最后',
+    ]
+    const { mismatches, ticks, reused } = await invoke(
+      {
+        operation: 'phoneRichStream',
+        cases: [...cases, cases.join('\n\n')],
+        steps: [1, 7, 40],
+        pairs: [
+          ['- a\n\n正文', '- a\n\n  b'],
+          ['> 引用\n\n正文', '> 引用\n\n> 续'],
+          ['标题\n\n正文\n\n后文', '标题\n\n正文\n===\n\n后文'],
+        ],
+      },
+      60_000,
+    )
+    expect(mismatches).toEqual([])
+    expect(ticks).toBeGreaterThan(1000)
+    expect(reused).toBeGreaterThan(0)
+  })
+  it('reveals a streamed reply at an even pace, within its lag, and never shrinks or passes what arrived', async () => {
+    type Sample = [number, number, number]
+    type Arrival = [number, number] | [number, number, boolean]
+    const steady = Array.from({ length: 30 }, (_, index): Arrival => [index * 100, (index + 1) * 24])
+    const scenarios: Array<{ arrivals: Arrival[]; settles?: number[]; untilMs: number }> = [
+      { arrivals: steady, untilMs: 3600 },
+      // Bursts and pauses: a large delta after a quiet second, then deltas closer than the window.
+      {
+        arrivals: [
+          [0, 10],
+          [1000, 1010],
+          [1030, 1040],
+          [1060, 1100],
+          [1500, 1120],
+        ],
+        untilMs: 2200,
+      },
+      // The run ends or is cancelled part-way: whatever arrived shows at once.
+      { arrivals: steady.slice(0, 8), settles: [760], untilMs: 1200 },
+      // Markdown closing (`**word**`) draws fewer characters than arrived before it.
+      {
+        arrivals: [
+          [0, 40],
+          [100, 80],
+          [200, 76],
+          [300, 120],
+        ],
+        untilMs: 1000,
+      },
+      // A reply that does not continue the last one is shown whole, as is the first one seen.
+      {
+        arrivals: [
+          [0, 500],
+          [100, 520],
+          [200, 30, false],
+          [300, 60],
+        ],
+        untilMs: 1000,
+      },
+    ]
+    const reveal = [
+      '第一段，**粗体** 与 `code`，还有 [链接](https://a.example/x)。\n\n## 二级标题\n\n- 一\n- 二 ~~删去~~\n\n后文。',
+      '家人 👨‍👩‍👧‍👦 与旗 🇯🇵🇨🇳，带变音的 é 和 é，表情 👍🏽。',
+      '前文\n\n```swift\nlet a = 1\nlet b = 2\n```\n\n| 列 | 值 |\n|---|---|\n| a | 1 |\n| b | 2 |\n\n---\n\n收尾 _斜体_',
+      '图：\n\n```mermaid\ngraph TD\nA-->B\n```\n\n正文',
+    ]
+    const result = await invoke({ operation: 'phoneReveal', scenarios, reveal })
+    expect(result.mismatches).toEqual([])
+    expect(result.units).toHaveLength(reveal.length)
+    const runs = (result.scenarios as Array<{ samples: Sample[] }>).map(item => item.samples)
+    const frame = 1000 / 60
+    for (const [index, samples] of runs.entries()) {
+      for (const [at, shown, target] of samples) expect(shown, `scenario ${index} at ${at}`).toBeLessThanOrEqual(target)
+      const arrivals = scenarios[index]!.arrivals
+      // Each arrival is fully shown within 250 ms, unless a later total already took it back.
+      for (const [time, total] of arrivals) {
+        if (arrivals.some(([later, value], position) => later > time && position > 0 && value < total)) continue
+        const shown = samples.find(([at, value]) => at >= time && value >= total)
+        expect(shown, `scenario ${index} arrival at ${time}`).toBeDefined()
+        expect(shown![0] - time, `scenario ${index} arrival at ${time}`).toBeLessThanOrEqual(250 + frame)
+      }
+    }
+    const [even, burst, cancelled, closing, replaced] = runs as [Sample[], Sample[], Sample[], Sample[], Sample[]]
+    // Growing text never shows less than the frame before.
+    for (const samples of [even, burst, cancelled])
+      for (let index = 1; index < samples.length; index++) expect(samples[index]![1]).toBeGreaterThanOrEqual(samples[index - 1]![1])
+    // The first arrival shows whole; later ones arrive spread over frames rather than in 24-character lumps.
+    expect(even[0]![1]).toBe(24)
+    const steps = even.slice(1, 180).map((sample, index) => sample[1] - even[index]![1])
+    const moving = steps.filter(step => step > 0)
+    expect(moving.length).toBeGreaterThan(29 * 4)
+    expect(Math.max(...moving)).toBeLessThanOrEqual(8)
+    // A burst of a thousand characters is spread too, but still shown within its lag.
+    expect(burst.filter(([at, shown]) => at > 1000 && at < 1250 && shown > 10 && shown < 1010).length).toBeGreaterThan(5)
+    // Settling shows what arrived at once.
+    expect(cancelled.find(([at]) => at >= 760)?.[1]).toBe(192)
+    // Fewer drawn characters never show more than there are, and the reveal goes on from there.
+    expect(closing.find(([at]) => at >= 200)?.[1]).toBeLessThanOrEqual(76)
+    expect(closing.at(-1)?.[1]).toBe(120)
+    // Text that does not continue the last is shown whole at once; the first total too.
+    expect(replaced[0]![1]).toBe(500)
+    expect(replaced.find(([at]) => at >= 200)?.[1]).toBe(30)
+  })
+  it('stops the person only for trust, identity, storage and unknown results, and offers 重试 only for a transient failure of a repeatable call', async () => {
+    const alerts = [
+      'invalidRecord',
+      'identityMismatch',
+      'revoked',
+      'storageUnavailable',
+      'forbidden',
+      'contextChanged',
+      'notVerified',
+      'resultUnknown',
+      'sessionLost',
+      'terminalOpen',
+    ]
+    const transient = ['unavailable', 'busy', 'eventOverflow', 'other']
+    const final = ['unsupported', 'changedElsewhere', 'notStoppable', 'declined', 'expired']
+    const result = await invoke({ operation: 'phoneFailures', failures: [...alerts, ...transient, ...final] })
+    const shown = result.shown as Record<string, [string, string]>
+    for (const name of alerts) expect(shown[name], name).toEqual(['alert', 'alert'])
+    for (const name of transient) expect(shown[name], name).toEqual(['retry', 'notice'])
+    for (const name of final) expect(shown[name], name).toEqual(['notice', 'notice'])
+  })
+  it('marks a session read or unread on this device and back again, and speaks only a session waiting, finished or failed', async () => {
+    const result = await invoke({
+      operation: 'phoneListUndo',
+      baseline: '2026-11-01T10:00:00.000Z',
+      tasks: [
+        { id: 'ses_new', updatedAt: '2026-11-01T12:00:00.000Z' },
+        // Changed before this device began keeping its record: read, until marked unread.
+        { id: 'ses_old', updatedAt: '2026-11-01T09:00:00.000Z' },
+      ],
+      moves: [
+        ['none', 'running'],
+        ['running', 'running'],
+        ['running', 'waiting'],
+        ['waiting', 'running'],
+        ['running', 'read'],
+        ['silent', 'unknown'],
+        ['running', 'failed'],
+        ['stopping', 'read'],
+        ['running', 'ended'],
+        ['running', 'frozen'],
+        ['frozen', 'read'],
+        ['read', 'failed'],
+        ['read', 'waiting'],
+      ],
+    })
+    expect(result.seen).toEqual([
+      {
+        id: 'ses_new',
+        trace: [
+          true,
+          ['read', true, false],
+          ['unread', true, true],
+          ['unread', false, true],
+          ['read', true, false],
+          ['read', false, false],
+          ['unread', true, true],
+        ],
+        kept: true,
+      },
+      {
+        id: 'ses_old',
+        trace: [
+          false,
+          ['read', true, false],
+          ['unread', true, true],
+          ['unread', false, true],
+          ['read', true, false],
+          ['read', false, false],
+          ['unread', true, true],
+        ],
+        kept: true,
+      },
+    ])
+    expect(result.speech).toEqual([null, null, '等你处理', null, '已完成', '已完成', '运行失败', null, null, null, null, null, '等你处理'])
+  })
+  it('keeps settled turns while a reply streams and rebuilds them when the messages change', async () => {
+    const user = (id: string, text: string) => ({ id, role: 'user', text })
+    const reply = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'assistant', text, ...extra })
+    const messages = [user('u1', '一'), reply('a1', '答一', { model: 'm1' }), user('u2', '二')]
+    const live = (text: string, list = messages, id = 'live') => ({
+      summary: { id: 's' },
+      messages: list,
+      liveMessageId: id,
+      liveText: text,
+    })
+    const { matches, rebuilt } = await invoke({
+      operation: 'phoneTranscriptTurns',
+      details: [
+        live('开'),
+        { delta: '开始' },
+        { delta: '开始回答' },
+        live('开始回答', [...messages, reply('live', '开始回答')]),
+        { summary: { id: 's' }, messages: [...messages, reply('live', '完整的回答', { model: 'm2' })] },
+        { summary: { id: 's' }, messages: [] },
+        live('无人提问', [], 'x'),
+        { delta: '无人提问的回答' },
+        null,
+      ],
+    })
+    expect(matches).toEqual(Array(9).fill(true))
+    expect(rebuilt).toEqual([true, false, false, true, true, true, false, false, false])
   })
   it('draws a team’s returned results from its record: the round’s members, each reply in its own session', async () => {
     const member = (id: string, name: string, extra: Record<string, unknown> = {}) => ({

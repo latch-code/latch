@@ -36,7 +36,9 @@ extension PhoneModel {
                 guard stillInCode() else { return }
                 _ = await refresh()
             } catch {
-                if stillInCode(), !wentAway(error), (error as? NativeFailure) != .declined, !(error is CancellationError) { report(error) }
+                if stillInCode(), !wentAway(error), (error as? NativeFailure) != .declined, !(error is CancellationError) {
+                    report(error, retry: { @MainActor [weak self] in await self?.showProjectActivity() })
+                }
                 return
             }
         }

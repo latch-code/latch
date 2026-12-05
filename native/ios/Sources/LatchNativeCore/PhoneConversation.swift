@@ -65,6 +65,29 @@ public enum PhoneWorkItem: Equatable, Sendable {
 public enum PhoneTurnBlock: Equatable, Sendable {
     case work(key: String, items: [PhoneWorkItem])
     case prose(NativeJSON), note(NativeJSON)
+    /** What the block shows, not where: a settling turn joins reads, and a row's own state stays with its message. */
+    public var key: String {
+        switch self {
+        case let .work(key, _): key
+        case let .prose(message): "prose:" + (message["id"].string ?? "")
+        case let .note(message): "note:" + (message["id"].string ?? "")
+        }
+    }
+}
+extension PhoneWorkItem {
+    /** A run of reads is keyed by its first read, so a read keeps its row when the turn settles and joins it with others. */
+    public var key: String {
+        switch self {
+        case let .tool(message): "tool:" + (message["id"].string ?? "")
+        case let .thinking(message): "thinking:" + (message["id"].string ?? "")
+        case let .reads(messages): "tool:" + (messages.first?["id"].string ?? "")
+        }
+    }
+}
+/** A row with the identity it is drawn by. */
+public struct PhoneKeyed<Element>: Identifiable {
+    public let id: String
+    public let element: Element
 }
 public struct PhoneToolLabel: Equatable, Sendable {
     public let verb: String?
@@ -130,6 +153,42 @@ public struct PhoneApprovalGate: Equatable, Sendable {
     public var hidden = false
 }
 
+/**
+ * A detail's turns (`turns(rendered(detail))`) and model switches, rebuilt only when its committed messages change. A
+ * streaming delta shares the previous message array, so it only replaces the live reply at the end of the last turn and
+ * every settled turn keeps the same storage, which `TurnView`'s equality compares at once.
+ */
+public struct PhoneTranscriptTurns: Sendable {
+    public private(set) var turns: [PhoneTurn] = []
+    public private(set) var switches: [String: String] = [:]
+    /** Counts rebuilds of the settled turns; a streaming delta leaves it alone. */
+    public private(set) var settledGeneration = 0
+    private var messages: [NativeJSON] = []
+    private var settled: [PhoneTurn] = []
+    public init() {}
+    public mutating func update(_ detail: NativeJSON) {
+        let next = detail["messages"].array
+        if !Self.shared(next, messages) {
+            messages = next
+            settled = PhoneConversation.turns(next)
+            settledGeneration += 1
+            // The streamed reply has no model of its own, so it never moves a switch.
+            switches = PhoneConversation.switches(settled)
+        }
+        guard let live = PhoneConversation.liveMessage(detail, committed: messages) else { turns = settled; return }
+        var result = settled
+        if result.isEmpty { result.append(PhoneTurn(id: "lead:" + (live["id"].string ?? ""), user: nil, replies: [live])) }
+        else { result[result.count - 1].replies.append(live) }
+        turns = result
+    }
+    /** The same array storage: a delta that left the messages alone. Anything else is rebuilt, never compared deeply. */
+    private static func shared(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {
+        guard a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        return a.withUnsafeBufferPointer { first in b.withUnsafeBufferPointer { first.baseAddress == $0.baseAddress } }
+    }
+}
+
 public enum PhoneConversation {
     public static func isLive(_ detail: NativeJSON) -> Bool { !(detail["liveText"].string ?? "").isEmpty || !(detail["liveReasoning"].string ?? "").isEmpty }
     /** ACP may announce a new run before its prompt is recorded. Earlier and imported turns stay settled. */
@@ -141,13 +200,17 @@ public enum PhoneConversation {
     /** Committed messages plus the streaming reply under the ID it will keep once committed. */
     public static func rendered(_ detail: NativeJSON) -> [NativeJSON] {
         var messages = detail["messages"].array
-        guard isLive(detail) else { return messages }
+        if let live = liveMessage(detail, committed: messages) { messages.append(live) }
+        return messages
+    }
+    /** The streaming reply as a message, unless the committed messages already hold it. */
+    static func liveMessage(_ detail: NativeJSON, committed messages: [NativeJSON]) -> NativeJSON? {
+        guard isLive(detail) else { return nil }
         let id = detail["liveMessageId"].string ?? "live:" + (detail["summary"]["id"].string ?? "")
-        if messages.contains(where: { $0["id"].string == id }) { return messages }
+        if messages.contains(where: { $0["id"].string == id }) { return nil }
         var live: [String: NativeJSON] = ["id": .string(id), "role": .string("assistant"), "text": detail["liveText"]]
         if !(detail["liveReasoning"].string ?? "").isEmpty { live["reasoning"] = detail["liveReasoning"] }
-        messages.append(.object(live))
-        return messages
+        return .object(live)
     }
     public static func turns(_ messages: [NativeJSON]) -> [PhoneTurn] {
         var result: [PhoneTurn] = []
@@ -244,6 +307,21 @@ public enum PhoneConversation {
         }
         flush()
         return blocks
+    }
+    /**
+     * Rows identified by what they show. A missing or repeated key falls back to its place, so every id stays unique:
+     * SwiftUI would otherwise drop rows or move one row's state onto another.
+     */
+    public static func keyed<Element>(_ elements: [Element], key: (Element) -> String) -> [PhoneKeyed<Element>] {
+        var seen = Set<String>()
+        return elements.enumerated().map { offset, element in
+            var id = key(element)
+            if id.isEmpty || id.hasSuffix(":") || !seen.insert(id).inserted {
+                id += "#\(offset)"
+                seen.insert(id)
+            }
+            return PhoneKeyed(id: id, element: element)
+        }
     }
     public static func turnText(_ turn: PhoneTurn) -> String {
         turn.replies.filter { $0["role"].string == "assistant" && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

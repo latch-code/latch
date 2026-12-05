@@ -54,11 +54,8 @@ struct DeliveryView: View {
                 if denied { lockedBody }
                 else if let state { groups(state) }
                 else if let readFailure {
-                    VStack(spacing: 8) {
-                        Text(readFailure).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
-                        Button("重试") { Task { await load() } }.buttonStyle(PhoneActionStyle(.secondary))
-                    }.frame(maxWidth: .infinity).padding(.top, 48)
-                } else { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }.padding(.top, 24) }
+                    PhoneStateView(title: readFailure, action: ("重试", { Task { await load() } }), fill: false)
+                } else { PhoneStateView.loading("正在读取…", fill: false) }
             }.padding(16)
         }
         .background(PhoneTheme.canvas)
@@ -390,12 +387,16 @@ struct DeliveryView: View {
                     + " · " + String((value["sha"].string ?? "").prefix(7)) + (value["setUpstream"].bool ? " · 已设为上游" : "")
             }
             committed = true
+            model.feel(.success)
         case let .refused(value):
             refusal = (kind, value)
+            model.feel(.error)
             // The switch is for one commit: off after each answered one, kept for a retry of an unknown one.
             if kind == "commit" && value.code != "host-updating" { skipHooks = false }
-        case let .unknown(refused): unsettled = refused
-        case let .failed(error): refusal = (kind, NativeHostRefusal(status: 0, code: "request-failed", message: (error as? NativeFailure)?.errorDescription ?? "暂时无法完成，请稍后重试。", details: .null))
+        case let .unknown(refused): unsettled = refused; model.feel(.warning)
+        case let .failed(error):
+            model.feel(.error)
+            refusal = (kind, NativeHostRefusal(status: 0, code: "request-failed", message: (error as? NativeFailure)?.errorDescription ?? "暂时无法完成，请稍后重试。", details: .null))
         }
         await load()
     }

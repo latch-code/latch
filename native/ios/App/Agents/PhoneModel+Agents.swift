@@ -70,7 +70,7 @@ extension PhoneModel {
             _ = await refresh()
         } catch {
             guard host == generation, !Task.isCancelled, !(error is CancellationError), (error as? NativeFailure) != .declined else { return }
-            if !wentAway(error) { report(error) }
+            if !wentAway(error) { report(error, retry: { @MainActor [weak self] in await self?.openAgents() }) }
         }
     }
     var agentAccess: PhoneAgentAccess {

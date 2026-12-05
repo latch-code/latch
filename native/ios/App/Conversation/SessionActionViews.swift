@@ -18,12 +18,15 @@ import UniformTypeIdentifiers
 
 /** Several consecutive subagents gathered into one block, open while any runs or waits. */
 struct SubagentGroupView: View {
-    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.phoneSubagents) private var state
     let messages: [NativeJSON]
     let frozen: Bool
     @State private var choice: Bool?
     var body: some View {
-        let approvals = model.detail["approvals"].array
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("subagent")
+        #endif
+        let approvals = state.approvals
         let busy = !frozen && messages.contains { message in
             let id = message["id"].string
             let hasApproval = id != nil && approvals.contains { $0["subagentId"].string == id }
@@ -65,21 +68,25 @@ struct SubagentGroupView: View {
 
 /** A subagent on the turn's rail: its name, live ticker, 停止 where its Harness can stop it alone, and a sheet for full inspection. */
 struct SubagentRowView: View {
-    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.phoneSubagents) private var state
+    @Environment(\.phoneModel) private var phone
     let message: NativeJSON
     var inGroup = false
     @State private var inspecting = false
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("subagent")
+        #endif
         let rowID = message["id"].string
-        let approval = rowID.flatMap { id in model.detail["approvals"].array.first { $0["subagentId"].string == id } }
-        if let row = PhoneSubagents.row(message, requested: rowID.map { model.subagentStops.contains($0) } ?? false,
-            canStop: model.connected && model.hasScope("view") && model.verifiedUntil != nil, approval: approval) {
+        let approval = rowID.flatMap { id in state.approvals.first { $0["subagentId"].string == id } }
+        if let row = PhoneSubagents.row(message, requested: rowID.map { state.stops.contains($0) } ?? false,
+            canStop: state.canStop, approval: approval) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Button { inspecting = true } label: {
                         HStack(spacing: 8) {
                             Group {
-                                if row.stopping || (message["subagent"]["status"].string == "running" && model.connected) {
+                                if row.stopping || (message["subagent"]["status"].string == "running" && state.connected) {
                                     ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
                                 } else {
                                     Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
@@ -104,7 +111,7 @@ struct SubagentRowView: View {
                         }.frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                     if row.canStop {
-                        Button("停止") { Task { await model.stopSubagent(row.id) } }
+                        Button("停止") { Task { await phone.model?.stopSubagent(row.id) } }
                             .buttonStyle(PhoneActionStyle(.secondary))
                             .accessibilityLabel("停止子 Agent " + row.title)
                     }
@@ -282,6 +289,9 @@ struct TurnActionBar: View {
             && !PhoneHandoffs.materials(turn).isEmpty
     }
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("actions")
+        #endif
         HStack(spacing: 0) {
             if let text = actions.copy {
                 icon(copied ? "checkmark" : "doc.on.doc", label: copied ? "已复制回复" : "复制回复") {

@@ -37,6 +37,20 @@ import UIKit
 
 enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFailure) }
 
+/** How a person's own action ended, to be felt: never for streaming or anything the Host did by itself. */
+struct PhoneActionFeedback: Equatable {
+    enum Kind { case success, warning, error }
+    let kind: Kind
+    let id = UUID()
+    var sensory: SensoryFeedback {
+        switch kind {
+        case .success: .success
+        case .warning: .warning
+        case .error: .error
+        }
+    }
+}
+
 @MainActor final class PhoneModel: ObservableObject {
     @Published var hosts: [RegisteredHost] = []
     var forgettingComputers: Set<String> = []
@@ -56,6 +70,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             detailCached = false
             if detail != .null { detailFailed = nil }
             subagentStops.observe(detail)
+            transcriptTurns.update(detail)
             if detail == .null { projectSourceCache = PhoneProjectActivity.SourceCache() }
             else if PhoneProjectActivity.offered(snapshot), PhoneAgentChat.owner(detail["summary"]) != nil {
                 projectSourceCache.observe(detail["messages"], replacing: oldValue["messages"])
@@ -63,6 +78,8 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         }
     }
     private var projectSourceCache = PhoneProjectActivity.SourceCache()
+    /** The conversation's turns, kept with `detail`: a streaming delta changes only the live reply, not the settled turns. */
+    private(set) var transcriptTurns = PhoneTranscriptTurns()
     func projectSources() -> [String: PhoneProjectActivity.Sources] { projectSourceCache.sources(snapshot) }
     /** The conversation on screen is what this window read before the Mac went away. */
     @Published var detailCached = false
@@ -87,11 +104,20 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @Published var controlPending = NativeJSON.null
     @Published var draft: PairingDraft?
     /** The pairing flow on screen; nil when there is none. */
-    @Published var pairing: PhonePairingPhase?
+    @Published var pairing: PhonePairingPhase? {
+        didSet {
+            // Felt once as a pairing settles: success when the Mac took this device, error when it did not.
+            guard pairing != oldValue else { return }
+            if case .connected? = pairing { feel(.success) } else if case .failed? = pairing { feel(.error) }
+        }
+    }
     /** The Mac removed this phone. */
     @Published var removedByMac = false
     @Published var status = "选择一台电脑"
+    /** A failure that needs a decision or a step on the Mac, shown as an alert; ordinary ones go to `notices`. */
     @Published var error: String?
+    /** Passing notices (`PhoneNotices`): their own object, so showing one does not redraw what observes the model. */
+    let notices = PhoneNotices()
     @Published var connected = false {
         didSet {
             if connected { offline = false; hostNotice = nil; lastConfirmed = Date() }
@@ -109,6 +135,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     #if LATCH_SCREENS
     func stageTranscriptPage(_ page: NativeTranscriptPage) { transcriptPage = page }
     func stageReconnect() { _ = reconnectPresentation.begin() }
+    func stagePublishedDetail(_ detail: NativeJSON, session: String) { showPublishedDetail(detail, session: session) }
     #endif
     /** The store has answered, so an empty host list means this phone has none. */
     @Published var storeState: PhoneStoreState = .opening
@@ -118,6 +145,19 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
     @Published var lastConfirmed: Date?
     /** The paths of stops and rejections this phone has sent and the Host has not answered yet. */
     @Published var controlsInFlight: Set<String> = []
+    /** Set when the Host's receipt for a decision arrives, or when an action a person took fails. */
+    @Published private(set) var actionFeedback: PhoneActionFeedback?
+    /** Writes refused or failed; a tap compares the count before and after. A result still unknown is not a failure. */
+    private(set) var writeFailures = 0
+    /** Writes the Host answered with a receipt. `submit` returns true for a result still unknown too, so a decision's haptic waits on this. */
+    private(set) var writeReceipts = 0
+    func noteWriteReceipt() { writeReceipts += 1 }
+    func feel(_ kind: PhoneActionFeedback.Kind) { actionFeedback = PhoneActionFeedback(kind: kind) }
+    func noteWriteFailure(_ failure: Error? = nil) {
+        if failure is CancellationError { return }
+        if let known = failure as? NativeFailure, known == .resultUnknown || known == .expired { return }
+        writeFailures += 1
+    }
     /** The core keeps one unconfirmed control at a time, so they go out in the order they were asked for. */
     var controlTail: Task<Void, Never>?
     /** The root place on screen; Code when the one chosen is not offered. */
@@ -392,6 +432,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
      * revocation, a dead connection, a network change, a computer switch or the time running out tear everything down.
      */
     func enterBackground() {
+        notices.clear()
         // The default path may look identical after moving to another Wi-Fi while the process was suspended.
         networkGeneration = UUID(); directHints.removeAll()
         guard workspace != nil, transportReady, store != nil, pairing == nil, draft == nil, !protectedDataLocked,
@@ -560,7 +601,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             if let workspace, let proof = await workspace.verifiedRevocation() { await retire(host, proof: proof, retiredStore: store); return }
             guard generation == current, storageAvailable, !(connected && installedTransport?.valid == true) else { return }
             connected = false; offline = true; status = "不在线"
-            if !Self.outOfReach(error) { report(error) }
+            if !Self.outOfReach(error) { report(error, retry: { @MainActor [weak self] in self?.retryConnection() }) }
             startReconnect()
         }
     }
@@ -619,7 +660,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         guard let workspace else { return }
         let current = generation
         do { let value = try await workspace.pendingControl(); if generation == current { controlPending = value ?? .null } }
-        catch { if generation == current { report(error) } }
+        catch { if generation == current { report(error, retry: { @MainActor [weak self] in await self?.refreshControlPending() }) } }
     }
     func retryControl(path expectedPath: String? = nil, run expectedRun: String? = nil, whileCurrent: () -> Bool = { true }) async {
         guard let workspace, transportReady, !busy, whileCurrent() else { return }
@@ -779,16 +820,23 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             }
             if let detail = value.detail {
                 guard self.transcriptPage == nil else { return false }
-                self.detail = detail
-                self.snapshot = PhoneSessions.projectingCurrentSummary(snapshot: self.snapshot, detail: detail, sessionId: context.session, cached: false)
-                self.updateQuestionAttention()
-                if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { self.hostClockOffset = time.timeIntervalSinceNow }
-                self.lastConfirmed = Date()
+                self.showPublishedDetail(detail, session: context.session)
             }
             return true
         }) else { return false }
         try await context.workspace.applied(receipt)
         return bodyIsCurrent(context)
+    }
+    /** What an accepted body publication changes: the detail, the list row it projects, attention and the Host's clock. */
+    private func showPublishedDetail(_ detail: NativeJSON, session: String) {
+        self.detail = detail
+        // A publication that leaves the row as it was keeps the list's shelves and does not redraw it.
+        if let projected = PhoneSessions.projectedCurrentSummary(snapshot: snapshot, detail: detail, sessionId: session, cached: false) {
+            snapshot = projected
+        }
+        updateQuestionAttention()
+        if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClockOffset = time.timeIntervalSinceNow }
+        lastConfirmed = Date()
     }
     /** HTTP and stream candidates use one publication floor; a completed fetch is not consumption evidence. */
     @discardableResult func readSelectedBody(_ selected: String, workspace: NativeWorkspace) async throws -> Bool {
@@ -833,7 +881,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             guard request == transcriptRequest, bodyIsCurrent(context), !(error is CancellationError) else { return }
             if [NativeFailure.expired, .forbidden, .revoked, .unsupported].contains(error as? NativeFailure)
                 || (error as? NativeReadFailure) == .bodyAccessChanged { clearPrivateContent() }
-            report(error)
+            report(error, retry: { @MainActor [weak self] in await self?.openTranscriptRow(index: index, details: details, part: part, version: version) })
         }
     }
     private func queueBody(_ update: NativeBodyUpdate, context: PhoneBodyRead) {
@@ -938,7 +986,7 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             if wentAway(error) {
                 if let transport { recoverTransport(on: transport) }
             } else {
-                report(error)
+                report(error, retry: { @MainActor [weak self] in _ = await self?.refresh() })
                 if selected == sessionId, detail == .null, verifiedUntil != nil { detailFailed = selected }
             }
             return false
@@ -1596,7 +1644,8 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         var removed = false
         let finish = { @MainActor in
             do { try await remove(); removed = true }
-            catch { if !localOnly, self.generation == current { self.report(error) } }
+            // Removing a computer takes access away: its failure stays an alert.
+            catch { if !localOnly, self.generation == current { self.report(error, blocking: true) } }
         }
         if isCurrent {
             storageOpening.close {
@@ -1627,7 +1676,12 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
         }
         return removed
     }
-    func report(_ failure: Error) {
+    /**
+     * A failed action, told once: trust, identity, storage and results not yet known stop the person with an alert; any
+     * other is a passing notice (`PhoneFailures.shown`). `retry` asks again: only a read or a request that sets a value,
+     * never a write whose result is unknown. `blocking` keeps an alert for an action that grants or removes access.
+     */
+    func report(_ failure: Error, retry: (@MainActor () async -> Void)? = nil, blocking: Bool = false) {
         guard !(failure is CancellationError) else { return }
         if (failure as? NativeFailure) == .expired {
             // The conversation offers the way back in; a closed window is not an error to report.
@@ -1635,13 +1689,37 @@ enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFa
             else if bodyLease == nil { verifiedUntil = nil; clearPrivateContent(); startEvents() }
             return
         } else if (failure as? NativeFailure) == .forbidden || (failure as? NativeFailure) == .contextChanged { clearPrivateContent() }
-        error = (failure as? NativeFailure)?.errorDescription ?? "暂时无法完成，请稍后重试。"
+        let words = PhoneFailures.words(failure)
+        switch blocking ? .alert : PhoneFailures.shown(failure, retryable: retry != nil) {
+        case .alert: error = words
+        case let .notice(again): notify(words, retry: again ? retry : nil)
+        }
+    }
+    /** An ordinary failure in its own words, as a passing notice; `retry` only where asking again is safe. */
+    func notify(_ words: String, retry: (@MainActor () async -> Void)? = nil) {
+        let current = generation
+        notices.show(PhoneNotice(kind: .failure, words: words, action: retry.map { run in
+            ("重试", { @MainActor [weak self] in
+                // Another computer, or this one again after a reconnect, is not where the failure happened.
+                guard let self, self.generation == current else { return }
+                await run()
+            })
+        }))
+    }
+    /** A change to the list just made, with 撤销 for five seconds; on another computer, or after a reconnect, it does nothing. */
+    func offerUndo(_ words: String, undo: @escaping @MainActor () async -> Void) {
+        let current = generation
+        notices.show(PhoneNotice(kind: .undo, words: words, action: ("撤销", { @MainActor [weak self] in
+            guard let self, self.generation == current else { return }
+            await undo()
+        })))
     }
     func withdrawWorkContent() {
         clearPrivateContent()
         Task { await refresh() }
     }
     private func clearPrivateContent() {
+        notices.clear()
         agentDraftDestination = nil; codeSideQuestionDrafts.removeAll()
         agentProjectSelection = nil
         agentProjectReturn = nil

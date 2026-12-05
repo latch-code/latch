@@ -22,37 +22,47 @@ struct MarkdownView: View {
     var knownFiles: Set<Data> = []
     var cacheParsedText = true
     var allowsFile: ((String) -> Bool)? = nil
+    /** A streamed reply's new words come in at an even pace rather than in the Host's 100 ms lumps (`RevealedMarkdown`). */
+    var paced = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.sizeCategory) private var sizeCategory
     /** A long reply's last parse, made off the main thread; while it streams, the one before stays shown. */
     @State private var parsed: MarkdownCache.Parse?
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note(streaming ? "markdown.live" : "markdown.settled")
+        #endif
         // The previous streamed prefix can stay on screen; an edited path with different UTF-8 bytes cannot.
-        let cached = cacheParsedText ? MarkdownCache.lookup(text) : nil
+        let cached = cacheParsedText ? MarkdownCache.lookup(text, streaming: streaming) : nil
         let result = cached ?? parsed.flatMap { prior in
             (streaming ? text.utf8.starts(with: prior.text.utf8) : text.utf8.elementsEqual(prior.text.utf8)) ? prior : nil
-        }
+        } ?? (cacheParsedText && !streaming ? MarkdownCache.streamed(text) : nil)
+        #if LATCH_SCREENS
+        let _ = result == nil ? RenderProbe.note(streaming ? "plain.live" : "plain.settled") : ()
+        #endif
         content(result)
-            .task(id: text as NSString) {
+            // Keyed on streaming too: a long reply that ends without new words is stored once it has settled.
+            .task(id: MarkdownCache.Key(text: text as NSString, streaming: streaming)) {
                 guard cached == nil else { return }
+                // A parse made while streaming reused earlier blocks: the settled cache holds only full parses.
+                if !streaming, let parsed, !parsed.streamed, parsed.text.utf8.elementsEqual(text.utf8) {
+                    if cacheParsedText { MarkdownCache.store(parsed) }
+                    return
+                }
                 // While a long reply arrives, one parse per pause rather than per word.
                 if streaming && parsed != nil { try? await Task.sleep(for: .milliseconds(150)) }
                 guard !Task.isCancelled else { return }
-                let next = await MarkdownCache.parse(text, storeResult: cacheParsedText)
+                let next = streaming && cacheParsedText ? await MarkdownCache.parseStreaming(text) : await MarkdownCache.parse(text, storeResult: cacheParsedText)
                 guard !Task.isCancelled else { return }
                 parsed = next
             }
     }
     @ViewBuilder private func content(_ parse: MarkdownCache.Parse?) -> some View {
         if let parse, let blocks = parse.blocks {
-            let pieces = MarkdownPiece.group(blocks)
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(pieces.enumerated()), id: \.offset) { index, piece in
-                    quoted(piece.quote) { view(piece, last: index == pieces.count - 1) }
-                        .padding(.leading, CGFloat(piece.depth) * MarkdownStyle.indent(scaled))
-                }
-            }
+            // The same view settled or streaming, so a reply that ends keeps its pieces (and a code card its fold).
+            RevealedMarkdown(text: parse.text, blocks: blocks, pacing: paced && streaming, streaming: streaming, size: scaled, style: inlineStyle,
+                ink: ink, inert: inert, open: open, allowsFile: allowsFile, follow: follow)
         } else if parse != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if text.utf8.count <= PhoneRichText.limit { Text("结构过深，按纯文本显示").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
@@ -61,25 +71,6 @@ struct MarkdownView: View {
         } else {
             // A long reply's first parse is still running: its words, until their layout is ready.
             ConversationText(text: text, size: size)
-        }
-    }
-    @ViewBuilder private func view(_ piece: MarkdownPiece, last: Bool) -> some View {
-        switch piece.kind {
-        case let .prose(lines):
-            let (rich, links) = MarkdownStyle.prose(lines, size: scaled, style: inlineStyle, ink: ink)
-            ConversationText(rich: rich, links: links, onLink: follow).frame(maxWidth: .infinity, alignment: .leading)
-        case let .code(language, code, open):
-            if language?.lowercased() == "mermaid", !open, !inert {
-                MermaidDiagramView(source: code)
-            } else {
-                MarkdownCode(code: code, language: language, arriving: open && streaming && last)
-            }
-        case let .table(table):
-            MarkdownTable(table: table, size: scaled, style: inlineStyle, onLink: follow)
-        case .rule:
-            Rectangle().fill(PhoneTheme.line).frame(height: 1).padding(.vertical, 6)
-        case let .image(source, alt):
-            MarkdownPicture(source: source, alt: alt, open: inert || allowsFile?(source) == false ? nil : open)
         }
     }
     private var inlineStyle: MarkdownStyle.Links {
@@ -93,6 +84,62 @@ struct MarkdownView: View {
         default: break
         }
     }
+}
+
+/**
+ * A parse's pieces. While a reply streams with `pacing`, only the first drawn characters that `RevealClock` has reached
+ * are shown, cut from the parse so no Markdown syntax shows; this view alone redraws as the words come in. Nothing waits
+ * under Reduce Motion or VoiceOver, or while the app is not on screen, and a reply that settles shows all of it at once.
+ */
+private struct RevealedMarkdown: View {
+    let text: String
+    let blocks: [PhoneRichBlock]
+    let pacing: Bool
+    let streaming: Bool
+    let size: CGFloat
+    let style: MarkdownStyle.Links
+    let ink: UIColor
+    let inert: Bool
+    let open: ((String, String?) -> Void)?
+    let allowsFile: ((String) -> Bool)?
+    let follow: (PhoneRichText.LinkTarget) -> Void
+    @State private var clock = RevealClock()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.scenePhase) private var phase
+
+    private var still: Bool {
+        #if LATCH_SCREENS
+        if RenderProbe.revealOff { return true }
+        #endif
+        return !pacing || reduceMotion || voiceOver || phase != .active
+    }
+
+    var body: some View {
+        #if LATCH_SCREENS
+        let _ = pacing ? RenderProbe.note("reveal") : ()
+        let probeStart = RenderProbe.now
+        #endif
+        let shown = pacing && clock.started ? PhoneRichReveal.prefix(blocks, units: clock.shown) : blocks
+        let pieces = MarkdownPiece.group(shown)
+        #if LATCH_SCREENS
+        let _ = pacing ? RenderProbe.spent("reveal", since: probeStart) : ()
+        #endif
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(pieces) { piece in
+                quoted(piece.quote) {
+                    MarkdownPieceView(piece: piece, last: piece.id == pieces.last?.id, streaming: streaming, size: size, style: style,
+                        ink: ink, inert: inert, open: open, allowsFile: allowsFile, follow: follow).equatable()
+                }
+                    .padding(.leading, CGFloat(piece.depth) * MarkdownStyle.indent(size))
+            }
+        }
+        .onChange(of: pacing ? text : "", initial: true) { _, _ in
+            if pacing { clock.receive(text: text, blocks: blocks, still: still) }
+        }
+        .onChange(of: still) { _, now in if now { clock.settle() } }
+    }
+
     @ViewBuilder private func quoted<Content: View>(_ depth: Int, @ViewBuilder _ content: () -> Content) -> some View {
         if depth > 0 {
             HStack(alignment: .top, spacing: 12) {
@@ -103,35 +150,199 @@ struct MarkdownView: View {
     }
 }
 
-/** Parsing is cached by text: a long transcript redraws often, and a streaming reply changes only its last message. */
+/**
+ * Display frames for `PhoneRevealPacer`, at most 30 steps a second and only while it is behind; it counts the parse's
+ * drawn characters once per arrival, never per frame.
+ */
+@MainActor @Observable private final class RevealClock {
+    private(set) var shown = 0
+    private(set) var started = false
+    @ObservationIgnored private var pacer = PhoneRevealPacer()
+    @ObservationIgnored private var text = ""
+    @ObservationIgnored private var link: CADisplayLink?
+
+    func receive(text: String, blocks: [PhoneRichBlock], still: Bool) {
+        let continuing = started && text.utf8.starts(with: self.text.utf8)
+        self.text = text
+        pacer.receive(PhoneRichReveal.units(blocks), continuing: continuing, at: CACurrentMediaTime())
+        if still { pacer.settle() }
+        publish()
+        if !started { started = true }
+        if pacer.caughtUp { stop() } else { start() }
+    }
+
+    func settle() { pacer.settle(); publish(); stop() }
+
+    private func publish() {
+        guard shown != pacer.shown else { return }
+        #if LATCH_SCREENS
+        RenderProbe.revealed(pacer.shown - shown)
+        #endif
+        shown = pacer.shown
+    }
+
+    private func start() {
+        guard link == nil else { return }
+        let next = CADisplayLink(target: RevealTicker(self), selector: #selector(RevealTicker.step(_:)))
+        next.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+        next.add(to: .main, forMode: .common)
+        link = next
+    }
+
+    fileprivate func step(_ now: CFTimeInterval) {
+        pacer.advance(to: now)
+        publish()
+        if pacer.caughtUp { stop() }
+    }
+
+    private func stop() { link?.invalidate(); link = nil }
+}
+
+/** The display link's target: it holds the clock weakly, so a reply that leaves the screen ends its link. */
+@MainActor private final class RevealTicker: NSObject {
+    weak var clock: RevealClock?
+    init(_ clock: RevealClock) { self.clock = clock }
+    @objc func step(_ link: CADisplayLink) {
+        guard let clock else { link.invalidate(); return }
+        clock.step(link.targetTimestamp)
+    }
+}
+
+/**
+ * One piece. While a reply streams it is drawn again only when what it shows changes, so the earlier pieces keep their
+ * text views instead of being styled and measured each tick; its actions are the reply's own for the whole stream. Settled
+ * text is always drawn again: a preview's actions capture the file they belong to, which the piece's words do not show.
+ */
+private struct MarkdownPieceView: View, Equatable {
+    let piece: MarkdownPiece
+    let last: Bool
+    let streaming: Bool
+    let size: CGFloat
+    let style: MarkdownStyle.Links
+    let ink: UIColor
+    let inert: Bool
+    let open: ((String, String?) -> Void)?
+    let allowsFile: ((String) -> Bool)?
+    let follow: (PhoneRichText.LinkTarget) -> Void
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.streaming && b.streaming && a.piece == b.piece && a.last == b.last && a.size == b.size && a.style == b.style
+            && a.ink.isEqual(b.ink) && a.inert == b.inert
+    }
+    var body: some View {
+        switch piece.kind {
+        case let .prose(lines):
+            #if LATCH_SCREENS
+            let probeStart = RenderProbe.now
+            #endif
+            let (rich, links) = MarkdownStyle.prose(lines, size: size, style: style, ink: ink)
+            #if LATCH_SCREENS
+            let _ = RenderProbe.spent(streaming ? "prose.live" : "prose.settled", since: probeStart)
+            #endif
+            ConversationText(rich: rich, links: links, onLink: follow).frame(maxWidth: .infinity, alignment: .leading)
+        case let .code(language, code, open):
+            if language?.lowercased() == "mermaid", !open, !inert {
+                MermaidDiagramView(source: code)
+            } else {
+                MarkdownCode(code: code, language: language, arriving: open && streaming && last)
+            }
+        case let .table(table):
+            MarkdownTable(table: table, size: size, style: style, onLink: follow)
+        case .rule:
+            Rectangle().fill(PhoneTheme.line).frame(height: 1).padding(.vertical, 6)
+        case let .image(source, alt):
+            MarkdownPicture(source: source, alt: alt, open: inert || allowsFile?(source) == false ? nil : open)
+        }
+    }
+}
+
+/**
+ * Parsing is cached by text: a long transcript redraws often, and a streaming reply changes only its last message.
+ * Settled text only: a streamed reply passes through a prefix per tick, and those would evict the replies above it.
+ * A streamed prefix is kept apart, with the blocks that can no longer change, so the next prefix parses only its tail.
+ */
 @MainActor enum MarkdownCache {
     private final class Entry { let blocks: [PhoneRichBlock]?; init(_ blocks: [PhoneRichBlock]?) { self.blocks = blocks } }
-    /** By count and by text: a streaming reply leaves a parse of each length it passed through. */
     private static let cache: NSCache<NSString, Entry> = {
         let cache = NSCache<NSString, Entry>(); cache.countLimit = 96; cache.totalCostLimit = 4_000_000; return cache
     }()
-    struct Parse { let text: String; let blocks: [PhoneRichBlock]? }
+    /** The streamed prefixes last parsed here, newest first: a reply, its thoughts and a member's reply can stream at once. */
+    private static var streams: [PhoneRichStream] = []
+    struct Parse { let text: String; let blocks: [PhoneRichBlock]?; var streamed = false }
+    struct Key: Equatable { let text: NSString; let streaming: Bool }
     /** Text this short is parsed where it is drawn; longer text only by `parse`, off the main thread. */
     private static let inline = 12_000
-    /** A parse to draw now: cached, or made here for short text; nil sends a long one to `parse`. */
-    static func lookup(_ text: String) -> Parse? {
+    /** A parse to draw now: cached, or made here for short text or a streamed tail; nil sends a long one to `parse`. */
+    static func lookup(_ text: String, streaming: Bool = false) -> Parse? {
         let key = text as NSString
         if let hit = cache.object(forKey: key) { return Parse(text: text, blocks: hit.blocks) }
-        guard text.utf8.count <= inline else { return nil }
-        let blocks = PhoneRichText.blocks(text)
-        cache.setObject(Entry(blocks), forKey: key, cost: key.length)
-        return Parse(text: text, blocks: blocks)
+        let bytes = text.utf8.count
+        if streaming {
+            if let same = streams.first(where: { $0.text.utf8.count == bytes && $0.text.utf8.elementsEqual(text.utf8) }) {
+                return Parse(text: same.text, blocks: same.blocks, streamed: true)
+            }
+            let prior = prior(of: text)
+            guard bytes - (prior?.cut ?? 0) <= inline else { return nil }
+            #if LATCH_SCREENS
+            let begin = DispatchTime.now().uptimeNanoseconds
+            #endif
+            let next = PhoneRichText.stream(text, after: prior)
+            #if LATCH_SCREENS
+            RenderProbe.parsed(bytes: bytes - (prior?.cut ?? 0), nanoseconds: DispatchTime.now().uptimeNanoseconds - begin)
+            #endif
+            remember(next)
+            return Parse(text: text, blocks: next.blocks, streamed: true)
+        }
+        guard bytes <= inline else { return nil }
+        let parse = Parse(text: text, blocks: PhoneRichText.blocks(text))
+        store(parse)
+        return parse
+    }
+    /**
+     * A reply that just settled, as its last streamed parse drew it: shown while the full parse runs, so a long reply does
+     * not fall back to plain words for a moment. Never stored as the settled parse.
+     */
+    static func streamed(_ text: String) -> Parse? {
+        let bytes = text.utf8.count
+        return streams.first { $0.text.utf8.count == bytes && $0.text.utf8.elementsEqual(text.utf8) }.map { Parse(text: $0.text, blocks: $0.blocks, streamed: true) }
+    }
+    static func store(_ parse: Parse) {
+        let key = parse.text as NSString
+        cache.setObject(Entry(parse.blocks), forKey: key, cost: key.length)
     }
     static func parse(_ text: String, storeResult: Bool = true) async -> Parse {
         let blocks = await Task.detached(priority: .userInitiated) { PhoneRichText.blocks(text) }.value
-        if storeResult { cache.setObject(Entry(blocks), forKey: text as NSString, cost: (text as NSString).length) }
-        return Parse(text: text, blocks: blocks)
+        let parse = Parse(text: text, blocks: blocks)
+        if storeResult { store(parse) }
+        return parse
+    }
+    /** A streamed prefix too long to parse here: its tail after the last settled block, off the main thread. */
+    static func parseStreaming(_ text: String) async -> Parse {
+        let prior = prior(of: text)
+        #if LATCH_SCREENS
+        let begin = DispatchTime.now().uptimeNanoseconds
+        #endif
+        let next = await Task.detached(priority: .userInitiated) { PhoneRichText.stream(text, after: prior) }.value
+        #if LATCH_SCREENS
+        RenderProbe.parsed(bytes: text.utf8.count - (prior?.cut ?? 0), nanoseconds: DispatchTime.now().uptimeNanoseconds - begin)
+        #endif
+        remember(next)
+        return Parse(text: text, blocks: next.blocks, streamed: true)
+    }
+    /** The parse this text grew from: the whole of its text is the start of this one. */
+    private static func prior(of text: String) -> PhoneRichStream? {
+        streams.first { $0.cut > 0 && $0.text.utf8.count <= text.utf8.count && text.utf8.starts(with: $0.text.utf8) }
+    }
+    private static func remember(_ stream: PhoneRichStream) {
+        // The prefix this one grew from is spent.
+        streams.removeAll { $0.text.utf8.count <= stream.text.utf8.count && stream.text.utf8.starts(with: $0.text.utf8) }
+        streams.insert(stream, at: 0)
+        if streams.count > 4 { streams.removeLast(streams.count - 4) }
     }
 }
 
 /** Blocks as drawn: runs of prose in one quote share a text view; everything else stands alone. */
-struct MarkdownPiece {
-    enum Kind {
+struct MarkdownPiece: Identifiable, Equatable {
+    enum Kind: Equatable {
         case prose([PhoneRichLine])
         case code(language: String?, text: String, open: Bool)
         case table(PhoneRichTable)
@@ -141,7 +352,30 @@ struct MarkdownPiece {
     var kind: Kind
     var quote: Int
     var depth: Int
+    /**
+     * Its kind and how many of that kind came before it. A streamed reply changes its last piece every tick and can turn
+     * prose into a table, so neither its words nor its place would keep a code card's fold with that card.
+     */
+    var id = ""
+    private var tag: String {
+        switch kind {
+        case .prose: "prose"
+        case .code: "code"
+        case .table: "table"
+        case .rule: "rule"
+        case .image: "image"
+        }
+    }
     static func group(_ blocks: [PhoneRichBlock]) -> [MarkdownPiece] {
+        var pieces = grouped(blocks), counts: [String: Int] = [:]
+        for index in pieces.indices {
+            let tag = pieces[index].tag, ordinal = counts[tag, default: 0]
+            counts[tag] = ordinal + 1
+            pieces[index].id = tag + ":" + String(ordinal)
+        }
+        return pieces
+    }
+    private static func grouped(_ blocks: [PhoneRichBlock]) -> [MarkdownPiece] {
         var pieces: [MarkdownPiece] = []
         for block in blocks {
             switch block {
@@ -163,12 +397,17 @@ struct MarkdownPiece {
 enum MarkdownStyle {
     /** One level of a list: 22 points at the body size, growing with the text so a marker always fits before its words. */
     static func indent(_ size: CGFloat) -> CGFloat { (size * 1.4).rounded() }
-    struct Links {
+    /** Equal by its values and by whether a file filter is set; the filter itself is the reply's own. */
+    struct Links: Equatable {
         let active: Bool
         let opensFiles: Bool
         let knownFiles: Set<Data>
         let dark: Bool
         var allowsFile: ((String) -> Bool)? = nil
+        static func == (a: Self, b: Self) -> Bool {
+            a.active == b.active && a.opensFiles == b.opensFiles && a.knownFiles == b.knownFiles && a.dark == b.dark
+                && (a.allowsFile == nil) == (b.allowsFile == nil)
+        }
     }
     @MainActor static func prose(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
         let result = NSMutableAttributedString()
@@ -420,6 +659,7 @@ struct MarkdownCode: View {
     @State private var expanded = false
     @State private var copied = false
     @Environment(\.sizeCategory) private var sizeCategory
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let fold = 18
     var body: some View {
         let lines = code.isEmpty ? 0 : code.components(separatedBy: "\n").count
@@ -438,12 +678,13 @@ struct MarkdownCode: View {
                 if hidden { Text("含不可见字符").font(.system(size: 12)).foregroundStyle(PhoneTheme.amber).lineLimit(1) }
                 Button {
                     LocalClipboard.copy(code)
-                    withAnimation(.easeOut(duration: 0.15)) { copied = true }
-                    Task { try? await Task.sleep(for: .seconds(2.5)); withAnimation(.easeOut(duration: 0.15)) { copied = false } }
+                    withAnimation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { copied = true }
+                    Task { try? await Task.sleep(for: .seconds(2.5)); withAnimation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { copied = false } }
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 13)).foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
+                    .sensoryFeedback(.success, trigger: copied) { _, now in now }
             }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 44)
             if tail { Text("前 \(lines - Self.fold + 1) 行已收起").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).padding(.horizontal, 12).padding(.bottom, 2) }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -451,7 +692,7 @@ struct MarkdownCode: View {
                     .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 12)
             }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).mask(EdgeFade())
             if long && !arriving {
-                Button { withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() } } label: {
+                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
                     HStack(spacing: 6) {
                         Text(expanded ? "收起代码" : "展开全部 \(lines) 行")
                         Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))

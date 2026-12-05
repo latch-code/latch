@@ -100,11 +100,21 @@ extension PhoneModel {
         guard let id = task["id"].string else { return }
         switch action {
         case .rename: renaming = task
-        case .pin: await sessionAction { try PhoneSessionWrite.pin(id, pinned: !task["pinned"].bool) }
+        case .pin:
+            let pinning = !task["pinned"].bool
+            guard await sessionAction(setsValue: true, { try PhoneSessionWrite.pin(id, pinned: pinning) }) else { return }
+            offerUndo(pinning ? "已置顶" : "已取消置顶") { [weak self] in
+                _ = await self?.sessionAction(setsValue: true) { try PhoneSessionWrite.pin(id, pinned: !pinning) }
+            }
         case .clear: toggleClearing(id)
         case .archive:
             let archiving = !task["archived"].bool
-            if await sessionAction({ try PhoneSessionWrite.archive(id, archived: archiving) }), archiving, sessionId == id { closeSession() }
+            guard await sessionAction(setsValue: true, { try PhoneSessionWrite.archive(id, archived: archiving) }) else { return }
+            if archiving, sessionId == id { closeSession() }
+            // The Host forgets a PR it was following when a session is archived; 撤销 brings back the session, not that.
+            offerUndo(archiving ? "已归档" : "已取消归档") { [weak self] in
+                _ = await self?.sessionAction(setsValue: true) { try PhoneSessionWrite.archive(id, archived: !archiving) }
+            }
         case .delete: deleting = task
         case .copy:
             guard detail["summary"]["id"].string == id else { return }
@@ -113,7 +123,7 @@ extension PhoneModel {
     }
     @discardableResult func rename(_ task: NativeJSON, title: String) async -> Bool {
         guard let id = task["id"].string else { return false }
-        return await sessionAction { try PhoneSessionWrite.rename(id, title: title) }
+        return await sessionAction(setsValue: true) { try PhoneSessionWrite.rename(id, title: title) }
     }
     func delete(_ task: NativeJSON) async {
         guard transportReady, let id = task["id"].string else { return }
@@ -123,9 +133,10 @@ extension PhoneModel {
     }
     /**
      * Rename, pin, archive and delete as the web does them: one plain request, no receipt kept. Whatever the answer, the
-     * list is read again, and what the Host lists is the truth; a failure or a lost answer is said once.
+     * list is read again, and what the Host lists is the truth; a failure or a lost answer is said once. `setsValue`: the
+     * request sets a value (pin, archive, rename), so sending it again is safe and a failed one offers 重试.
      */
-    @discardableResult func sessionAction(_ make: () throws -> PhoneSessionRequest) async -> Bool {
+    @discardableResult func sessionAction(setsValue: Bool = false, _ make: @escaping @Sendable () throws -> PhoneSessionRequest) async -> Bool {
         guard let workspace else { return false }
         let current = generation
         do {
@@ -139,7 +150,12 @@ extension PhoneModel {
             return true
         } catch {
             guard current == generation else { return false }
-            if (error as? NativeFailure) == .resultUnknown { self.error = "没有收到电脑的答复" } else { report(error) }
+            if (error as? NativeFailure) == .resultUnknown { self.error = "没有收到电脑的答复" }
+            else {
+                var again: (@MainActor () async -> Void)?
+                if setsValue { again = { @MainActor [weak self] in _ = await self?.sessionAction(setsValue: true, make) } }
+                report(error, retry: again)
+            }
             await refresh()
             return false
         }
@@ -163,6 +179,10 @@ extension PhoneModel {
                 contentSearch = state
                 return true
             }
-        } catch { if !Task.isCancelled, current == generation, privateSnapshot.accepts(window) { report(error) } }
+        } catch {
+            if !Task.isCancelled, current == generation, privateSnapshot.accepts(window) {
+                report(error, retry: { @MainActor [weak self] in await self?.searchContent(query) })
+            }
+        }
     }
 }

@@ -59,6 +59,93 @@ func phoneRichTextFixture(_ input: Data) throws -> [String: Any] {
     return ["cases": cases, "links": links, "fileCandidates": candidates, "diagrams": diagrams]
 }
 
+/**
+ * Streams each text a few bytes at a time through `PhoneRichText.stream` and compares every step with a whole parse of
+ * the same prefix, as drawn: block kinds, nesting, and each run's words, emphasis, code, link and picture. Reports
+ * every step that differs, and how many steps reused a head.
+ */
+func phoneRichStreamFixture(_ input: Data) throws -> [String: Any] {
+    let vectors = try NativeJSON.decode(input)
+    func inline(_ value: AttributedString) -> String {
+        var pieces: [(String, String)] = []
+        for run in value.runs {
+            let intent = run.inlinePresentationIntent?.rawValue ?? 0
+            let style = "\(intent)|\(run.link?.absoluteString ?? "")|\(run.imageURL?.absoluteString ?? "")"
+            let words = String(value[run.range].characters)
+            if let last = pieces.last, last.1 == style { pieces[pieces.count - 1].0 += words } else { pieces.append((words, style)) }
+        }
+        return pieces.map { "<\($0.1)>\($0.0)" }.joined()
+    }
+    func describe(_ blocks: [PhoneRichBlock]?) -> [String]? {
+        blocks?.map { block in
+            switch block {
+            case let .text(line): "\(line.kind) d\(line.depth) q\(line.quote): " + inline(line.content)
+            case let .code(language, text, open, depth, quote): "code \(language ?? "-") \(open) d\(depth) q\(quote): \(text)"
+            case let .table(table):
+                "table \(table.alignments) q\(table.quote): " + ([table.header] + table.rows).map { $0.map(inline).joined(separator: " | ") }.joined(separator: " / ")
+            case let .rule(quote): "rule q\(quote)"
+            case let .image(source, alt, depth, quote): "image d\(depth) q\(quote): \(source) (\(alt))"
+            }
+        }
+    }
+    var mismatches: [String] = [], ticks = 0, reused = 0
+    for (index, item) in vectors["cases"].array.enumerated() {
+        let text = item.string ?? ""
+        for step in vectors["steps"].array.compactMap(\.integer).map(Int.init) {
+            var stream: PhoneRichStream?, end = text.utf8.startIndex
+            while end < text.utf8.endIndex {
+                end = text.utf8.index(end, offsetBy: step, limitedBy: text.utf8.endIndex) ?? text.utf8.endIndex
+                while end < text.utf8.endIndex, text.utf8[end] & 0xC0 == 0x80 {
+                    end = text.utf8.index(after: end)
+                }
+                let prefix = String(text[..<end])
+                if (stream?.cut ?? 0) > 0 { reused += 1 }
+                let next = PhoneRichText.stream(prefix, after: stream)
+                ticks += 1
+                if describe(next.blocks) != describe(PhoneRichText.blocks(prefix)) {
+                    mismatches.append("case \(index) step \(step) at \(prefix.utf8.count)")
+                }
+                stream = next
+            }
+        }
+    }
+    // A parse handed text that did not grow from it (another reply, an edit) must not lend that text its blocks.
+    for (index, pair) in vectors["pairs"].array.enumerated() {
+        guard let first = pair.array.first?.string, let second = pair.array.last?.string else { continue }
+        let previous = PhoneRichText.stream(first, after: nil)
+        if previous.cut == 0 { mismatches.append("pair \(index) has no cut") }
+        if describe(PhoneRichText.stream(second, after: previous).blocks) != describe(PhoneRichText.blocks(second)) {
+            mismatches.append("pair \(index)")
+        }
+    }
+    return ["mismatches": mismatches, "ticks": ticks, "reused": reused]
+}
+
+/**
+ * Updates the turn cache through a sequence of details and checks each against deriving turns from scratch. `{"delta": text}`
+ * changes only the previous detail's live text, as a streaming delta does, so its messages keep their storage.
+ */
+func phoneTranscriptTurnsFixture(_ input: Data) throws -> [String: Any] {
+    let vectors = try NativeJSON.decode(input)
+    var memo = PhoneTranscriptTurns(), current = NativeJSON.null
+    var matches: [Bool] = [], rebuilt: [Bool] = []
+    for step in vectors["details"].array {
+        if let text = step["delta"].string {
+            var detail = current.object
+            detail["liveText"] = .string(text)
+            current = .object(detail)
+        } else {
+            current = step
+        }
+        let generation = memo.settledGeneration
+        memo.update(current)
+        let expected = PhoneConversation.turns(PhoneConversation.rendered(current))
+        matches.append(memo.turns == expected && memo.switches == PhoneConversation.switches(expected))
+        rebuilt.append(memo.settledGeneration != generation)
+    }
+    return ["matches": matches, "rebuilt": rebuilt]
+}
+
 /** Team results as the phone reads them: which message is one, its rows, a member's reply to a round. */
 func phoneTeamReturnFixture(_ input: Data) throws -> [String: Any] {
     let vectors = try NativeJSON.decode(input)

@@ -10,6 +10,9 @@ struct InboxView: View {
     @AppStorage(PhoneFaceID.key) private var faceID = false
     @State private var query = ""
     @State private var creating = false
+    @State private var swiped = 0
+    /** 正在连接… waits 800 ms, so a brief reconnect does not flash a row. */
+    @State private var connectingShown = false
     @State private var creatingWorkItem: PhoneWorkReadStamp?
     @State private var disclosure = PhoneShelfDisclosure()
     @State private var sideQuestionRecipient: CodeSideQuestionRecipient?
@@ -17,6 +20,8 @@ struct InboxView: View {
     @State private var visibility = NavigationSplitViewVisibility.automatic
     @State private var visibilityBeforeReview: NavigationSplitViewVisibility?
     private var showsConnectionStatus: Bool { !model.connected && (model.selectedHost != nil || model.offline || model.hostNotice != nil) }
+    private var connecting: Bool { showsConnectionStatus && !model.offline && model.hostNotice == nil }
+    private var connectionRowShown: Bool { showsConnectionStatus && (!connecting || connectingShown) }
     private var frozen: Bool { !model.connected }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var computer: String { model.selectedHost?.id ?? "" }
@@ -137,8 +142,14 @@ struct InboxView: View {
 
     private var sidebar: some View {
         Group {
-            if model.workItemsShown && model.offersWorkItems { WorkItemList(disclosure: $disclosure, showsConnectionStatus: showsConnectionStatus) }
+            if model.workItemsShown && model.offersWorkItems { WorkItemList(disclosure: $disclosure, showsConnectionStatus: connectionRowShown) }
             else { sessionList }
+        }
+        .task(id: connecting) {
+            connectingShown = false
+            guard connecting else { return }
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { connectingShown = true }
         }
         // The bar holds only the computer and the actions; 会话 | 待办 gets a full-width row under it, so a long
         // computer name never squeezes the switch.
@@ -170,6 +181,7 @@ struct InboxView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 if !model.workItemsShown {
                     Button("新会话", systemImage: "square.and.pencil") { creating = true }.labelStyle(.iconOnly).disabled(!model.connected)
+                        .keyboardShortcut("n", modifiers: .command)
                 } else if model.offersWorkCreation {
                     Button("新建待办", systemImage: "plus") {
                         Task { creatingWorkItem = await model.prepareWorkCreation() }
@@ -217,10 +229,12 @@ struct InboxView: View {
         let tasks = PhoneSpaces.tasks(model.snapshot, in: .code)
         let shelves = model.shelves(query: query, archived: model.showArchived)
         let approvals = PhoneSessions.listedApprovals(model.snapshot)
+        // Once per list, not per row: each lookup walks every handoff and the sessions it names.
+        let awaitingReturn = PhoneHandoffs.awaiting(model.snapshot)
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
         return List(selection: selection) {
             InboxSearchField(query: $query, prompt: model.showArchived ? "搜索已归档的会话" : "搜索会话或项目", identifier: "inbox.search").plainRow()
-            if showsConnectionStatus { CodeConnectionRow() }
+            if connectionRowShown { CodeConnectionRow() }
             if model.offersProjectActivity && !model.showArchived && !filtering {
                 Button {
                     Task { await model.showProjectActivity() }
@@ -274,12 +288,12 @@ struct InboxView: View {
                         let visibleRows = shelf.rows.filter { row in row.parentId.map { !teamCollapsed($0) } ?? true }
                         ForEach(visibleRows) { row in
                             sessionRow(row, acrossProjects: shelf.id == "waiting" || shelf.id == "running", workspaces: workspaces,
-                                listedApproval: approvals.contains(row.id))
+                                listedApproval: approvals.contains(row.id), awaitingReturn: awaitingReturn.contains(row.id))
                                 .tag(row.id)
                                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
                                 .listRowBackground(model.sessionId == row.id ? PhoneTheme.selectedRow : PhoneTheme.canvas)
                                 .listRowSeparatorTint(PhoneTheme.line)
-                                .sessionActions(row.task, model: model)
+                                .sessionActions(row.task, model: model) { swiped += 1 }
                         }
                     }
                 }
@@ -298,18 +312,33 @@ struct InboxView: View {
         .background(PhoneTheme.canvas)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.refreshInbox() }
+        .sensoryFeedback(.selection, trigger: swiped)
+        .background {
+            // ⌘1…⌘9 open the list's first nine sessions as drawn, folded groups left out.
+            let ids = Array(visibleSessionIds(shelves).prefix(9))
+            ForEach(Array(ids.enumerated()), id: \.offset) { index, id in
+                PhoneKeyCommand(title: "打开第 \(index + 1) 个会话", key: KeyEquivalent(Character(String(index + 1)))) { selection.wrappedValue = id }
+            }
+        }
+    }
+
+    private func visibleSessionIds(_ shelves: [PhoneShelf]) -> [String] {
+        shelves.flatMap { shelf -> [String] in
+            guard !disclosure.isCollapsed(shelf.id, computer: computer, filtering: filtering) else { return [] }
+            return shelf.rows.filter { row in row.parentId.map { !teamCollapsed($0) } ?? true }.map(\.id)
+        }
     }
 
     private func teamCollapsed(_ lead: String) -> Bool {
         disclosure.isCollapsed("team:" + lead, computer: computer, filtering: filtering)
     }
 
-    private func sessionRow(_ row: PhoneShelf.Row, acrossProjects: Bool, workspaces: [NativeJSON], listedApproval: Bool) -> some View {
+    private func sessionRow(_ row: PhoneShelf.Row, acrossProjects: Bool, workspaces: [NativeJSON], listedApproval: Bool, awaitingReturn: Bool) -> some View {
         let task = row.task
         return HStack(spacing: 4) {
             InboxRow(task: task, frozen: frozen,
                 project: acrossProjects ? PhoneSessions.project(of: task, workspaces: workspaces)?["name"].string ?? "对话" : nil,
-                isTeamMember: row.parentId != nil, listedApproval: listedApproval)
+                isTeamMember: row.parentId != nil, listedApproval: listedApproval, awaitingReturn: awaitingReturn)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if row.memberCount > 0 {
                 let collapsed = teamCollapsed(row.id)
@@ -320,7 +349,7 @@ struct InboxView: View {
                         .accessibilityLabel("\(row.memberCount) 个匹配的团队成员")
                 } else {
                     Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
                             disclosure.toggle("team:" + row.id, computer: computer)
                         }
                     } label: {
@@ -360,14 +389,9 @@ struct InboxView: View {
                 Button("刷新会话") { Task { await model.refreshInbox() } }
                     .buttonStyle(PhoneActionStyle(.quiet))
             }.frame(maxWidth: .infinity).padding(.vertical, 20)
-        } else if model.showArchived { Text("没有已归档的会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48) }
-        else if filtering { Text("没有符合的会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48) }
-        else if model.connected {
-            VStack(spacing: 8) {
-                Text("还没有会话").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                Button("新会话") { creating = true }.buttonStyle(PhoneActionStyle(.secondary))
-            }.frame(maxWidth: .infinity).padding(.top, 48)
-        }
+        } else if model.showArchived { PhoneStateView(title: "没有已归档的会话", fill: false) }
+        else if filtering { PhoneStateView(title: "没有符合的会话", fill: false) }
+        else if model.connected { PhoneStateView(title: "还没有会话", action: ("新会话", { creating = true }), fill: false) }
     }
 }
 
@@ -390,26 +414,37 @@ struct InboxSearchField: View {
 
 private extension View {
     func plainRow() -> some View { tint(PhoneTheme.ink).listRowSeparator(.hidden).listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)) }
-    /** The session menu held down, and swiped: 已读 and 置顶 from the leading edge, 归档 and 删除 from the trailing one. */
-    @ViewBuilder func sessionActions(_ task: NativeJSON, model: PhoneModel) -> some View {
+    /**
+     * The session menu held down, and swiped: 已读 or 未读 and 置顶 from the leading edge, 归档 and 删除 from the trailing one.
+     * A full swipe takes the first: 已读 or 未读, and 归档, both with 撤销; 删除 always asks first. `swiped`: 置顶 or 归档 was
+     * chosen from a swipe, to be felt as a selection.
+     */
+    @ViewBuilder func sessionActions(_ task: NativeJSON, model: PhoneModel, swiped: @escaping () -> Void) -> some View {
         if PhoneSessionMenu.sections(task, canRun: model.canRun).isEmpty { self }
         else {
             let busy = model.busy || !model.connected
-            contextMenu { SessionMenuButtons(task: task) }
+            let unread = model.unread(task)
+            contextMenu {
+                // This device keeps what it has seen, so read state changes without the Host.
+                if let id = task["id"].string {
+                    Button(unread ? "标为已读" : "标为未读", systemImage: unread ? "checkmark.circle" : "circle.badge") { model.toggleSeen(id) }
+                }
+                SessionMenuButtons(task: task)
+            }
                 .swipeActions(edge: .leading) {
-                    // A new answer can be marked read without opening it; this device keeps what it has seen.
-                    if model.unread(task), let id = task["id"].string {
-                        Button("标为已读", systemImage: "checkmark.circle") { model.markSeen(id) }.tint(PhoneTheme.accent)
+                    if let id = task["id"].string {
+                        Button(unread ? "标为已读" : "标为未读", systemImage: unread ? "checkmark.circle" : "circle.badge") { model.toggleSeen(id) }
+                            .tint(PhoneTheme.accent)
                     }
-                    Button(task["pinned"].bool ? "取消置顶" : "置顶", systemImage: task["pinned"].bool ? "pin.slash" : "pin") { Task { await model.choose(.pin, task: task) } }
+                    Button(task["pinned"].bool ? "取消置顶" : "置顶", systemImage: task["pinned"].bool ? "pin.slash" : "pin") { swiped(); Task { await model.choose(.pin, task: task) } }
                         .tint(PhoneTheme.muted).disabled(busy)
                 }
                 .swipeActions(edge: .trailing) {
+                    Button(task["archived"].bool ? "取消归档" : "归档", systemImage: "archivebox") { swiped(); Task { await model.choose(.archive, task: task) } }
+                        .tint(PhoneTheme.ink2).disabled(busy)
                     if !PhoneSessionMenu.active(task) {
                         Button("删除", systemImage: "trash", role: .destructive) { Task { await model.choose(.delete, task: task) } }.disabled(busy)
                     }
-                    Button(task["archived"].bool ? "取消归档" : "归档", systemImage: "archivebox") { Task { await model.choose(.archive, task: task) } }
-                        .tint(PhoneTheme.ink2).disabled(busy)
                 }
         }
     }
@@ -467,7 +502,7 @@ struct FoldableListHeading: View {
                 label.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
             } else {
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
                         toggle()
                     }
                 } label: { label }
@@ -586,6 +621,8 @@ struct InboxRow: View {
     let project: String?
     let isTeamMember: Bool
     let listedApproval: Bool
+    /** Handed off and not yet back; worked out once for the whole list. */
+    let awaitingReturn: Bool
     private var selected: Bool { model.sessionId == task.id }
     var body: some View {
         let status = PhoneSessions.rowStatus(task, frozen: frozen, listedApproval: listedApproval)
@@ -614,7 +651,7 @@ struct InboxRow: View {
                         }
                         RowSecondLine(task: task, status: status, inboxStatus: inboxStatus,
                             meta: ([model.engineName(model.runningEngine(task))] + [project ?? task["branch"].string].compactMap { $0.map(PhoneConversation.visible) }).joined(separator: " · "),
-                            awaitingReturn: task["id"].string.map { PhoneHandoffs.awaiting(model.snapshot).contains($0) } ?? false)
+                            awaitingReturn: awaitingReturn)
                         if typeSize.isAccessibilitySize { trailing }
                     }
                     .accessibilityElement(children: .combine)

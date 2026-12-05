@@ -4,8 +4,10 @@ import UIKit
 
 /** One prompt and its answer. Prose never folds; a turn's work folds away only once it has answered. */
 struct TurnView: View, Equatable {
-    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.phoneModel) private var phone
     @Environment(\.codeSideQuestions) private var side
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: String
     let turn: PhoneTurn
     let latest: Bool
@@ -27,6 +29,11 @@ struct TurnView: View, Equatable {
     /** 复制, 重试 and 从这里分叉, and where the turn is in the session. */
     var actions = PhoneTurnActions.none
     var index = 0
+    /** A settled reply's words may be quoted into the draft (`ReplyCitation`). */
+    var canCite = false
+    /** The note that offers to start again with the transcript, and whether that is held back for now. */
+    var reseedNote: String? = nil
+    var reseedBlocked = false
     let open: (String, String?) -> Void
     @State private var unfolded = false
     /** An earlier turn shows its actions once its author line is tapped, as the web's touch layout does. */
@@ -35,9 +42,14 @@ struct TurnView: View, Equatable {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
             && a.switched == b.switched && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
             && a.endSaid == b.endSaid && a.actions == b.actions && a.index == b.index && a.helper == b.helper && a.teamCard == b.teamCard
+            && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
     }
     private var outcome: String { PhoneConversation.outcome(turn, latestStatus: status) }
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note(running ? "turn.live" : "turn.settled")
+        let _ = WindowProbe.turn(open: window.open)
+        #endif
         let blocks = PhoneConversation.blocks(turn, settled: !running)
         let folds = !running && PhoneConversation.workFolds(turn, outcome: outcome)
         VStack(alignment: .leading, spacing: 12) {
@@ -57,13 +69,13 @@ struct TurnView: View, Equatable {
             if !turn.replies.isEmpty || running {
                 let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
                 if !latest && !actions.isEmpty {
-                    Button { withAnimation(.easeOut(duration: 0.15)) { tapped.toggle() } } label: {
+                    Button { withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) { tapped.toggle() } } label: {
                         author.frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityHint(tapped ? "收起回复操作" : "显示回复操作")
                 } else { author }
             }
             if folds {
-                Button { withAnimation(.easeOut(duration: 0.2)) { unfolded.toggle() } } label: {
+                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() } } label: {
                     HStack(spacing: 4) {
                         Text(PhoneConversation.foldWords(turn))
                         Image(systemName: unfolded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
@@ -71,14 +83,15 @@ struct TurnView: View, Equatable {
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
+            // By what each block shows, so a settling turn's rows keep their own state (`WorkRow.expanded`).
+            ForEach(PhoneConversation.keyed(blocks, key: \.key)) { entry in
+                switch entry.element {
                 case let .work(_, items):
                     if !folds || unfolded {
                         let gathered = PhoneSubagents.gather(items)
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(Array(gathered.enumerated()), id: \.offset) { _, entry in
-                                switch entry {
+                            ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
+                                switch row.element {
                                 case let .group(messages):
                                     SubagentGroupView(messages: messages, frozen: frozen)
                                 case let .work(item):
@@ -105,11 +118,10 @@ struct TurnView: View, Equatable {
                     }.frame(maxWidth: .infinity, alignment: .trailing)
                 case let .note(message):
                     Text(message["text"].string ?? "").font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
-                    if !running, model.canRun, let id = message["id"].string,
-                       PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) == id {
-                        Button("带文字记录重新开始") { Task { await model.reseedSession() } }
+                    if !running, let id = message["id"].string, reseedNote == id {
+                        Button("带文字记录重新开始") { Task { await phone.model?.reseedSession() } }
                             .buttonStyle(PhoneActionStyle(.secondary))
-                            .disabled(model.busy || !model.pending.isEmpty || !model.connected)
+                            .disabled(reseedBlocked)
                     }
                 }
             }
@@ -125,19 +137,20 @@ struct TurnView: View, Equatable {
     @ViewBuilder private func messageCards(_ message: NativeJSON) -> some View {
         if let side, side.session == session, let id = message["id"].string {
             CodeSideQuestionInline { $0["kind"].string == "message" && $0["messageId"].string == id }
-            CodeSideQuestionTurns(rows: side.rows.filter {
+            let rows = side.rows.filter {
                 let anchor = $0["anchor"]
                 return (anchor["kind"].string == "message" || anchor["kind"].string == "session")
                     && anchor["messageId"].string == id
-            }, session: session)
+            }
+            if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: session) }
         }
     }
 
     private func citation(for message: NativeJSON) -> ReplyCitation? {
-        guard !running, model.canRun, model.hasContentWindow, !model.currentSummary["archived"].bool, model.currentSummary["personal"] == .null, !model.detailCached, let row = message["id"].string else { return nil }
-        let generation = model.generation, reading = model.contentGeneration
+        guard !running, canCite, window.open, let generation = window.host, let reading = window.selection, let row = message["id"].string else { return nil }
+        let phone = phone
         return ReplyCitation { selected, block, offset in
-            guard model.generation == generation, model.contentGeneration == reading, model.sessionId == session, model.canRun, model.hasContentWindow,
+            guard let model = phone.model, model.generation == generation, model.contentGeneration == reading, model.sessionId == session, model.canRun, model.hasContentWindow,
                   let current = model.detail["messages"].array.first(where: { $0["id"].string == row && $0["role"].string == "assistant" }),
                   let body = current["text"].string, body == message["text"].string,
                   let text = PhoneReplyQuote.create(session: session, message: row, selected: selected, body: body, block: block, blockOffset: offset) else { return }
@@ -166,7 +179,8 @@ struct TurnView: View, Equatable {
 extension NativeJSON { var path: String { self["path"].string ?? "" } }
 
 struct UserBubble: View {
-    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var original: PhoneReplyQuote?
     let message: NativeJSON
     let delivery: String?
@@ -174,6 +188,9 @@ struct UserBubble: View {
     /** A text rebuild's first message: the rebuilt conversation shown only when asked for. */
     @State private var unfolded = false
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("bubble")
+        #endif
         let fold = PhoneHistory.fold(message)
         let all = PhoneAttachments.chips(message), pictures = all.filter(\.drawn), chips = all.filter { !$0.drawn }
         VStack(alignment: .trailing, spacing: 4) {
@@ -185,7 +202,7 @@ struct UserBubble: View {
             if !text.isEmpty || fold != nil || !chips.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if let fold {
-                        Button { withAnimation(.easeOut(duration: 0.2)) { unfolded.toggle() } } label: {
+                        Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() } } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "clock.arrow.circlepath").font(.system(size: 12))
                                 Text(PhoneConversation.visible(fold.summary))
@@ -203,7 +220,7 @@ struct UserBubble: View {
                             case .reply(let quote):
                                 VStack(alignment: .leading, spacing: 4) {
                                     ConversationText(text: PhoneConversation.visible(quote.text))
-                                    if quote.session == model.sessionId {
+                                    if quote.session == window.session {
                                         Button { original = quote } label: {
                                             Label("查看引用原文", systemImage: "quote.bubble").font(.subheadline)
                                                 .foregroundStyle(PhoneTheme.ink2).frame(minHeight: 44).contentShape(Rectangle())
@@ -227,7 +244,7 @@ struct UserBubble: View {
             if !line.isEmpty { Text(line).font(.system(size: 12)).foregroundStyle(PhoneTheme.faint) }
         }.frame(maxWidth: .infinity, alignment: .trailing)
         .sheet(item: $original) { OriginalReplyPassage(quote: $0) }
-        .onChange(of: model.contentGeneration) { _, _ in original = nil }
+        .onChange(of: window.selection) { _, _ in original = nil }
     }
 }
 
@@ -337,12 +354,16 @@ private struct AuthorLine: View {
 
 private struct WorkRow: View {
     @Environment(\.codeSideQuestions) private var side
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let item: PhoneWorkItem
     let frozen: Bool
     let person: Bool
     let open: (String, String?) -> Void
     @State private var expanded = false
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("workrow")
+        #endif
         switch item {
         case let .thinking(message):
             row(icon: "brain", words: Text(thinkingWords(message)), detail: message["reasoning"].string, stat: nil, tail: nil, thought: true)
@@ -413,7 +434,7 @@ private struct WorkRow: View {
         }
         return VStack(alignment: .leading, spacing: 6) {
             if expandable {
-                Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
+                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
                     heading.frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
             } else { heading }
@@ -569,8 +590,9 @@ private struct DiffLinesPage: View {
                     $0["kind"].string == "tool-diff" && $0["messageId"].string == messageId
                         && $0["diffIndex"].integer == UInt64(diffIndex)
                 }
-                CodeSideQuestionTurns(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool-diff" && $0["anchor"]["messageId"].string == messageId
-                    && $0["anchor"]["diffIndex"].integer == UInt64(diffIndex) }, session: side.session)
+                let rows = side.rows.filter { $0["anchor"]["kind"].string == "tool-diff" && $0["anchor"]["messageId"].string == messageId
+                    && $0["anchor"]["diffIndex"].integer == UInt64(diffIndex) }
+                if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: side.session) }
             }
         }.padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
     }
@@ -580,10 +602,11 @@ private struct ChangedFilesCard: View {
     let summary: PhoneTurnSummary
     let partial: Bool
     let open: (String, String?) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() } } label: {
+            Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
                 HStack(spacing: 8) {
                     Text("改动了 \(summary.files.count) 个文件").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
                     DiffStatText(add: summary.add, del: summary.del)

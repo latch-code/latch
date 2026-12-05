@@ -205,8 +205,9 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     if case let .array(cases) = value["projectedSummaryCases"] {
         return ["projected": cases.map { item -> [String: Any] in
             let snapshot = PhoneSessions.projectingCurrentSummary(snapshot: item["snapshot"], detail: item["detail"], sessionId: item["sessionId"].string, cached: item["cached"].bool)
+            let changed = PhoneSessions.projectedCurrentSummary(snapshot: item["snapshot"], detail: item["detail"], sessionId: item["sessionId"].string, cached: item["cached"].bool) != nil
             return ["revision": snapshot["revision"].integer ?? 0, "tasks": snapshot["tasks"].array.compactMap { $0["title"].string },
-                "face": "\(PhoneAgents.face(snapshot, id: "helper", available: true))"]
+                "face": "\(PhoneAgents.face(snapshot, id: "helper", available: true))", "changed": changed]
         }]
     }
     if case let .array(steps) = value["shelfDisclosure"] {
@@ -286,6 +287,16 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             return ["blocks": PhoneConversation.blocks(turn, settled: true).map(block), "folds": PhoneConversation.workFolds(turn, outcome: outcome),
                 "fold": PhoneConversation.foldWords(turn), "files": summary.files.map(\.path), "add": summary.add ?? -1, "del": summary.del ?? -1]
         },
+        "keys": turns.map { turn -> [String: Any] in
+            func ids(_ settled: Bool) -> [[String: Any]] {
+                PhoneConversation.keyed(PhoneConversation.blocks(turn, settled: settled), key: \.key).map { entry -> [String: Any] in
+                    guard case let .work(_, items) = entry.element else { return ["id": entry.id] }
+                    return ["id": entry.id, "rows": PhoneConversation.keyed(PhoneSubagents.gather(items), key: \.key).map(\.id)]
+                }
+            }
+            return ["live": ids(false), "settled": ids(true)]
+        },
+        "fallbackKeys": PhoneConversation.keyed(["tool:a", "tool:", "tool:a", "", "prose:b"], key: { $0 }).map(\.id),
         "dividers": turns.map { PhoneConversation.divider($0) ?? "" },
         "switches": PhoneConversation.switches(PhoneConversation.turns(value["switching"].array)),
         "cleared": [detail, value["delivered"]].map { PhoneConversation.clearedNote($0, engine: "Codex").map { [$0.title, $0.line] } ?? [] },

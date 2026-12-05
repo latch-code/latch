@@ -18,17 +18,18 @@ extension PhoneModel {
     }
     static func cancelPath(_ id: String) -> String { "/link/api/tasks/\(id)/cancel" }
     static func approvalPath(_ id: String) -> String { "/link/api/approvals/" + id }
-    private func performControl(path: String, fields: [String: NativeJSON], context: PhoneDecisionContext? = nil) async {
-        guard context?.isCurrent() != false else { return }
+    /** true once the Host answered, false when it refused or failed, nil when nothing was sent or the result is unknown. */
+    @discardableResult private func performControl(path: String, fields: [String: NativeJSON], context: PhoneDecisionContext? = nil) async -> Bool? {
+        guard context?.isCurrent() != false else { return nil }
         #if LATCH_SCREENS
-        if staged, ScreensStage.finishConsultationApproval(path, fields: fields, model: self) { return }
+        if staged, ScreensStage.finishConsultationApproval(path, fields: fields, model: self) { return true }
         #endif
-        guard let workspace, transportReady, !path.hasSuffix("/cancel") || !controlsInFlight.contains(path) else { return }
+        guard let workspace, transportReady, !path.hasSuffix("/cancel") || !controlsInFlight.contains(path) else { return nil }
         let current = generation, previous = controlTail
         controlsInFlight.insert(path)
-        let turn = Task { @MainActor in
+        let turn = Task { @MainActor () -> Bool? in
             await previous?.value
-            guard generation == current, transportReady else { return }
+            guard generation == current, transportReady else { return nil }
             do {
                 var body = fields
                 if let saved = try await workspace.pendingControl() {
@@ -36,24 +37,29 @@ extension PhoneModel {
                     earlier.removeValue(forKey: "requestId"); requested.removeValue(forKey: "requestId")
                     guard saved["path"].string == path, earlier == requested else {
                         // This one was never sent: the earlier control must be confirmed first.
-                        await refreshControlPending(); report(NativeFailure.resultUnknown); return
+                        await refreshControlPending(); report(NativeFailure.resultUnknown); return nil
                     }
                     body = saved["fields"].object
                 }
-                guard generation == current, transportReady, context?.isCurrent() != false else { return }
+                guard generation == current, transportReady, context?.isCurrent() != false else { return nil }
                 _ = try await workspace.freeAction(path: path, fields: body)
-                guard generation == current else { return }
+                guard generation == current else { return nil }
                 await refreshControlPending(); _ = await refresh()
+                return true
             } catch {
-                guard generation == current else { return }
+                guard generation == current else { return nil }
                 await refreshControlPending()
                 // The pending bar already says it and offers the same request again.
-                if (error as? NativeFailure) != .resultUnknown { report(error) }
+                if (error as? NativeFailure) == .resultUnknown || error is CancellationError { return nil }
+                // Turning an approval down is a decision: its failure stays an alert; a stop's is a notice.
+                report(error, blocking: path.hasPrefix("/link/api/approvals/"))
+                return false
             }
         }
-        controlTail = turn
-        await turn.value
+        controlTail = Task { _ = await turn.value }
+        let outcome = await turn.value
         if generation == current { controlsInFlight.remove(path) }
+        return outcome
     }
     /**
      * Content opens without asking. With Face ID turned on in 设置, its sheet appears by itself the first time content is
@@ -77,7 +83,7 @@ extension PhoneModel {
         }
         catch {
             guard stillReading(), !(error is CancellationError) else { return }
-            if (error as? NativeFailure) != .declined, !wentAway(error) { report(error) }
+            if (error as? NativeFailure) != .declined, !wentAway(error) { report(error, retry: { @MainActor [weak self] in await self?.openSession(id) }) }
             return
         }
         let transport = installedTransport
@@ -207,7 +213,7 @@ extension PhoneModel {
             let sent = await submit(try NativePendingWrite(method: .post, path: path, fields: fields), takingDraft: takingDraft)
             if sent, fresh, pending.isEmpty, let selected { clearing.remove(selected) }
             return sent
-        } catch { report(error); return false }
+        } catch { noteWriteFailure(error); report(error); return false }
     }
     func sendTeamRound(_ round: PhoneMemberMentions.Round, draft: String, session: String, hasMaterials: Bool) async -> Bool {
         guard round.reason == nil, sessionId == session, detail["summary"]["id"].string == session, pending.isEmpty,
@@ -223,7 +229,7 @@ extension PhoneModel {
             }
             switch outcome {
             case .done: receipt.clearSentDraft(in: heldDrafts); return true
-            case let .refused(refusal): error = refusal.message.isEmpty ? "未能派给团队成员" : refusal.message
+            case let .refused(refusal): notify(refusal.message.isEmpty ? "未能派给团队成员" : refusal.message)
             case let .unknown(refusal): if let refusal, !refusal.message.isEmpty { error = "结果未确认 · " + refusal.message }
             case let .failed(problem): if !(problem is CancellationError) { report(problem) }
             }
@@ -241,7 +247,7 @@ extension PhoneModel {
             }
             switch outcome {
             case .done: return true
-            case let .refused(refusal): error = refusal.message.isEmpty ? "暂时无法完成操作" : refusal.message
+            case let .refused(refusal): notify(refusal.message.isEmpty ? "暂时无法完成操作" : refusal.message)
             case let .unknown(refusal): if let refusal, !refusal.message.isEmpty { error = "结果未确认 · " + refusal.message }
             case let .failed(problem): if !(problem is CancellationError) { report(problem) }
             }
@@ -257,7 +263,7 @@ extension PhoneModel {
         // Older pending writes belong to this Host and may already have succeeded. Only their original request may settle them.
         if !pending.contains(where: { $0.requestId == request.requestId }) {
             let owner = PhonePending.topicOwner(request) ?? PhoneHistory.promptSession(request.path).flatMap { PhoneAgentChat.owner(summary(of: $0)) }
-            if let reason = agentDestination(owner).localBlocker { error = reason; return false }
+            if let reason = agentDestination(owner).localBlocker { notify(reason); return false }
         }
         let selected = sessionId, reading = contentGeneration
         busy = true; defer { if generation == current { busy = false } }
@@ -304,6 +310,7 @@ extension PhoneModel {
             if request.method == "DELETE", value["removed"].bool, value["deliveryUnknown"].bool {
                 error = "排队项已移除。先前的发送结果仍待确认，请核对会话记录。"
             }
+            noteWriteReceipt()
             await refresh()
             return true
         } catch let unsettled as NativeUnsettledRefusal {
@@ -313,6 +320,7 @@ extension PhoneModel {
             return false
         } catch let refusal as NativeHostRefusal {
             guard generation == current else { return false }
+            noteWriteFailure()
             discardRefusedWrite(confirmedRetry: retried)
             // A released attachment still belongs to the original session's tray after navigating away.
             guard hasContentWindow, privateSnapshot.accepts(window),
@@ -321,6 +329,7 @@ extension PhoneModel {
             return false
         } catch {
             guard generation == current else { return false }
+            noteWriteFailure(error)
             let failure = error as? NativeFailure
             // A local retry failure says nothing about delivery of the first request.
             if failure != .resultUnknown && !(retried && promptSession != nil) {
@@ -350,7 +359,7 @@ extension PhoneModel {
             if retried, key.hasPrefix("\u{0}"), let text = PhonePending.prompt(request), !text.isEmpty { returnedText[key] = text }
             return
         }
-        error = refusal.message.isEmpty ? "暂时无法完成，请稍后重试。" : refusal.message
+        notify(refusal.message.isEmpty ? "暂时无法完成，请稍后重试。" : refusal.message)
     }
     /** A person releases this phone's pending queue change, team round or team control write. The Host keeps its delivery record. */
     func abandonSessionWrite(_ request: NativePendingWrite) async {
@@ -416,7 +425,8 @@ extension PhoneModel {
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             return await submit(try NativePendingWrite(method: method, path: path, fields: fields), whileCurrent: whileCurrent)
         }
-        catch { report(error); return false }
+        // A decision on an approval is consent: its failure stays an alert.
+        catch { noteWriteFailure(error); report(error, blocking: path.hasPrefix("/link/api/approvals/")); return false }
     }
     /** Captures the run the stop button was drawn for, including a newer body than the session list. */
     var currentStopContext: PhoneDecisionContext? {
@@ -440,19 +450,30 @@ extension PhoneModel {
         var fields: [String: NativeJSON] = ["requestId": .string(UUID().uuidString)]
         let summary = id == sessionId ? currentSummary : (snapshot["tasks"].array.first { $0["id"].string == id } ?? .null)
         if let run = context.runId ?? Self.stopRun(summary) { fields["runId"] = .string(run) }
-        await performControl(path: Self.cancelPath(id), fields: fields, context: context)
+        if await performControl(path: Self.cancelPath(id), fields: fields, context: context) == false { feel(.error) }
     }
     func reject(_ id: String, context: PhoneDecisionContext? = nil) async {
-        await performControl(path: Self.approvalPath(id), fields: ["decision": .string("reject"), "requestId": .string(UUID().uuidString)], context: context)
+        switch await performControl(path: Self.approvalPath(id), fields: ["decision": .string("reject"), "requestId": .string(UUID().uuidString)], context: context) {
+        case true?: feel(.warning)
+        case false?: feel(.error)
+        case nil: break
+        }
     }
     func allow(_ id: String, option: String?, context: PhoneDecisionContext? = nil) async {
         var fields: [String: NativeJSON] = ["decision": .string("allow")]
         if let option { fields["optionId"] = .string(option) }
-        await mutate(.post, path: Self.approvalPath(id), fields: fields, context: context)
+        await decision(allows: true, path: Self.approvalPath(id), fields: fields, context: context)
     }
     /** One of 更多's choices: the option the Host named, kept with its requestId until it is answered. */
     func decide(_ id: String, option: String, allows: Bool, context: PhoneDecisionContext? = nil) async {
-        await mutate(.post, path: Self.approvalPath(id), fields: ["decision": .string(allows ? "allow" : "reject"), "optionId": .string(option)], context: context)
+        await decision(allows: allows, path: Self.approvalPath(id), fields: ["decision": .string(allows ? "allow" : "reject"), "optionId": .string(option)], context: context)
+    }
+    /** Felt only once the Host has the decision: success for allowing, warning for turning down, error when it failed. */
+    private func decision(allows: Bool, path: String, fields: [String: NativeJSON], context: PhoneDecisionContext?) async {
+        let failures = writeFailures, receipts = writeReceipts
+        let sent = await mutate(.post, path: path, fields: fields, context: context)
+        if sent, writeReceipts != receipts { feel(allows ? .success : .warning) }
+        else if !sent, writeFailures != failures { feel(.error) }
     }
 }
 

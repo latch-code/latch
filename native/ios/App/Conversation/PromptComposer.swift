@@ -6,6 +6,7 @@ import UIKit
 struct PromptComposer: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.codeSideQuestions) private var side
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var drafts: PhoneConversationDrafts
     @ObservedObject var dictation: LocalDictation
     /** Where unsent text waits while the window is closed; nil where nothing is kept. */
@@ -57,6 +58,10 @@ struct PromptComposer: View {
     @State private var slashSpace: CGFloat = 198
     @State private var slashControl: SlashControlRequest?
     @State private var slashStart: SlashStartDraft?
+    @State private var forkMemo = ForkDraftMemo()
+    /** Felt as a light tap; a decision or failure is felt only once the Host has answered (`PhoneModel.actionFeedback`). */
+    @State private var sendTaps = 0
+    @State private var stopTaps = 0
     private var slashCommands: [NativeJSON]? {
         guard model.detail["summary"]["id"].string == draftId, case let .array(commands) = model.detail["commands"] else { return nil }
         return commands
@@ -80,11 +85,13 @@ struct PromptComposer: View {
         guard let agent, rejecting == nil, !drawerOpen, gate == nil, PhoneAgentMentions.supports(model.snapshot, owner: agent.owner) else { return nil }
         return agent
     }
-    private var mentions: MentionComposer {
+    private var mentions: MentionComposer { mentions(slashContext) }
+    /** The render path works out `slashContext` once and hands it down; actions read it afresh when they run. */
+    private func mentions(_ context: PhoneSlashContext) -> MentionComposer {
         let scope = draftId.map(PhoneMentionScope.session)
         return MentionComposer(model: model, state: mentionState, editor: slash, text: draftText,
             context: MentionContext(model, scope: scope, owner: draftId),
-            enabled: focused && slashSpace >= 44 && slashContext.bodyOpen && !slashContext.pending, sourceText: rawDraft.wrappedValue,
+            enabled: focused && slashSpace >= 44 && context.bodyOpen && !context.pending, sourceText: rawDraft.wrappedValue,
             consultation: side.flatMap { side in
                 guard !person, side.canAsk, draftId == side.session, !side.targets.isEmpty else { return nil }
                 return MentionComposer.Consultation(targets: side.targets) { target in
@@ -97,17 +104,29 @@ struct PromptComposer: View {
                 }
             })
     }
-    private var slashMenu: PhoneSlashMenu? { slashSpace < 44 ? nil : slash.menu(text, commands: slashCommands, context: slashContext, focused: focused) }
-    private var slashRead: SlashReadKey { SlashReadKey(model: model, enabled: focused && slashContext.bodyOpen, retry: slash.retry) }
-    private var slashReason: String? {
-        guard rejecting == nil else { return nil }
-        if case let .unavailable(reason) = PhoneSlash.action(text, context: slashContext) { return reason }; return nil
+    private var slashMenu: PhoneSlashMenu? { slashMenu(slashContext) }
+    private func slashMenu(_ context: PhoneSlashContext) -> PhoneSlashMenu? {
+        slashSpace < 44 ? nil : slash.menu(text, commands: slashCommands, context: context, focused: focused)
     }
+    private var slashRead: SlashReadKey { SlashReadKey(model: model, enabled: focused && slashContext.bodyOpen, retry: slash.retry) }
+    private func slashReason(_ context: PhoneSlashContext) -> String? {
+        guard rejecting == nil else { return nil }
+        if case let .unavailable(reason) = PhoneSlash.action(text, context: context) { return reason }; return nil
+    }
+    /** Every keystroke redraws the composer; the turns are read again only once the transcript has moved. */
     private var forkDraft: PhoneForkDraft? {
         guard model.canFork, !running, model.currentSummary["personal"] == .null, let id = draftId else { return nil }
-        let turns = PhoneConversation.turns(model.detail["messages"].array)
-        guard let last = turns.last, let end = PhoneTurnActions.of(last, latest: true, running: false, canSend: model.canRun, canFork: true).forkFrom else { return nil }
-        return PhoneForkDraft(taskId: id, upToMessageId: end, title: model.currentSummary["title"].string ?? "", turn: turns.count)
+        let messages = model.detail["messages"].array
+        let key = ForkDraftMemo.Key(session: id, instance: model.detail["sync"]["instanceId"].string, revision: model.detail["sync"]["revision"].integer,
+            count: messages.count, last: messages.last?["id"].string, canRun: model.canRun, title: model.currentSummary["title"].string)
+        if forkMemo.key == key { return forkMemo.value }
+        let turns = PhoneConversation.turns(messages)
+        var value: PhoneForkDraft?
+        if let last = turns.last, let end = PhoneTurnActions.of(last, latest: true, running: false, canSend: model.canRun, canFork: true).forkFrom {
+            value = PhoneForkDraft(taskId: id, upToMessageId: end, title: model.currentSummary["title"].string ?? "", turn: turns.count)
+        }
+        forkMemo.key = key; forkMemo.value = value
+        return value
     }
     private var harness: NativeJSON { model.engineInfo(model.currentSummary["harnessId"].string) }
     private var attachKey: String? { draftId.flatMap { model.sessionId == $0 ? $0 : nil } }
@@ -196,6 +215,9 @@ struct PromptComposer: View {
             }
         }
         .padding(.bottom, 8).padding(.top, 4)
+        .background { stopShortcut }
+        .sensoryFeedback(.impact(weight: .light), trigger: sendTaps)
+        .sensoryFeedback(.impact(weight: .light), trigger: stopTaps)
         .onAppear { insert() }
         // 加入对话 and 带入输入框 put text after what is written, never send it.
         .onChange(of: draftId.flatMap { model.draftInserts[$0] }) { _, value in if value != nil { insert() } }
@@ -223,7 +245,8 @@ struct PromptComposer: View {
         .modifier(AttachSupport(key: attachKey, selection: attachKey.flatMap { model.attachSelection($0) }, harness: harness, source: $attachSource))
     }
     private var primaryComposer: some View {
-        VStack(spacing: 8) {
+        let context = slashContext, mentionInput = mentions(context), menu = slashMenu(context)
+        return VStack(spacing: 8) {
             ForEach(model.writesAwaitingConfirmation.filter { agent == nil || PhoneAgentMentions.owner(of: $0) != agent?.owner }, id: \.requestId) { pending in
                 HStack {
                     Label(PhonePending.words(pending), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
@@ -260,9 +283,9 @@ struct PromptComposer: View {
             if noteTooLong {
                 Text("告诉 Agent 的话最多 \(PhoneConversation.rejectionNoteLimit) 个字").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
-            if let slashReason { Text(slashReason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
-            if !dictation.isActive && addressing == nil { MentionSuggestions(input: mentions, maximumHeight: slashSpace).padding(.horizontal, 12) }
-            if !dictation.isActive, let menu = slashMenu {
+            if let slashReason = slashReason(context) { Text(slashReason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
+            if !dictation.isActive && addressing == nil { MentionSuggestions(input: mentionInput, maximumHeight: slashSpace).padding(.horizontal, 12) }
+            if !dictation.isActive, let menu {
                 SlashSuggestions(menu: menu, active: slash.active(menu, text: text), engine: engine,
                     mark: model.engineMark(model.currentSummary["harnessId"].string), loading: slash.loading, failure: slash.failure,
                     maximumHeight: slashSpace, retry: { slash.retry += 1 }, choose: { slash.complete(menu, option: $0, text: draftText, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending) })
@@ -288,8 +311,8 @@ struct PromptComposer: View {
             else if let agent = addressing {
                 AgentMentionField(consultation: agent.mentions, editor: slash, owner: agent.owner, text: draftText, focused: $focused,
                     hasMaterial: hasRoundMaterials || !PhoneInputReferences(rawDraft.wrappedValue, collapseQuotes: true).quotes.isEmpty,
-                    mentions: mentions, maximumHeight: slashSpace) { field }
-            } else { field }
+                    mentions: mentionInput, maximumHeight: slashSpace) { field(context, mentions: mentionInput, menu: menu) }
+            } else { field(context, mentions: mentionInput, menu: menu) }
             if !dictation.isActive && showsChips { chips }
         }
     }
@@ -317,7 +340,7 @@ struct PromptComposer: View {
         .padding(.horizontal, 12)
     }
     static let closedWindow = "查看内容后可以回复"
-    private var inputMenu: some View {
+    private func inputMenu(_ context: PhoneSlashContext) -> some View {
         ComposerMenu(key: attachKey, harness: harness, selection: attachKey.flatMap { model.attachSelection($0) }, source: $attachSource) {
             if model.detail["canReferenceConversation"].bool && model.canRun && model.hasContentWindow {
                 Button("引用会话", systemImage: "text.bubble") { choosingReference = true }
@@ -336,15 +359,15 @@ struct PromptComposer: View {
                     send(autoTeam: true, autoTeamEdits: edits)
                 }
             }
-            SlashMenuItem(slash: slash, text: draftText, focused: $focused, context: slashContext)
+            SlashMenuItem(slash: slash, text: draftText, focused: $focused, context: context)
             DictationLanguageMenu()
         }
     }
-    private var field: some View {
+    private func field(_ context: PhoneSlashContext, mentions: MentionComposer, menu: PhoneSlashMenu?) -> some View {
         DictationInputSurface(dictation: dictation, focused: $focused) {
-            if rejecting == nil { inputMenu.disabled(!model.transportReady) }
+            if rejecting == nil { inputMenu(context).disabled(!model.transportReady) }
         } editor: {
-            editor.padding(.leading, rejecting == nil ? 0 : 12)
+            editor(context, mentions: mentions, menu: menu).padding(.leading, rejecting == nil ? 0 : 12)
         } microphone: {
             if rejecting == nil, !drawerOpen, (model.canRun || editsOffline) && model.hasContentWindow {
                 let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch, target = draftId
@@ -372,11 +395,11 @@ struct PromptComposer: View {
             await pasteImages(providers)
         }
     }
-    private var editor: some View {
-        let input = LocalTextEditor(text: draftText, placeholder: hint, maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
+    private func editor(_ context: PhoneSlashContext, mentions: MentionComposer, menu: PhoneSlashMenu?) -> some View {
+        let input = LocalTextEditor(text: draftText, placeholder: hint, maximumLines: menu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
             selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
-            mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey,
-            suffixHint: slash.hint(text, commands: slashCommands ?? [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending),
+            mentionMarkers: mentions.markers, commandKeys: slashKeys(mentions: mentions, menu: menu), onCommand: slashKey,
+            suffixHint: slash.hint(text, commands: slashCommands ?? [], enabled: context.bodyOpen && context.canRun && !context.pending),
             onPasteImages: imagePasteHandler, referenceDraft: rawDraft)
         return DictationEditor(state: dictation, empty: text.isEmpty, placeholder: hint) {
             // UIKit's undo history belongs to a single session and unlocked window.
@@ -423,8 +446,8 @@ struct PromptComposer: View {
 
     /** Stop remains the primary action only while there is nothing this phone can send to the next turn. */
     @ViewBuilder private var action: some View {
-        if showsStop { stopButton(quiet: drawerOpen) }
-        else if memberRound != nil || (running && rejecting == nil && followUp != .none && PhoneSlash.actionOf(text) == nil) {
+        let stop = showsStop
+        if !stop && (memberRound != nil || (running && rejecting == nil && followUp != .none && PhoneSlash.actionOf(text) == nil)) {
             let round = memberRound, steer = followUp == .steer
             let label = round != nil ? "派给成员" : steer ? "立即发送" : "排队"
             let symbol = round != nil ? "paperplane" : steer ? "arrow.up" : "text.badge.plus"
@@ -437,27 +460,51 @@ struct PromptComposer: View {
                         Button("排到下一轮", systemImage: "text.badge.plus") { send(as: alternate == .queue ? alternate : nil) }
                     }
                 }
-        } else if rejecting != nil {
+        } else if !stop && rejecting != nil {
             Button("拒绝并发送说明") { send() }
                 .buttonStyle(PhoneActionStyle(.secondary)).disabled(!canSend)
         } else {
-            Button { send() } label: {
-                Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(canSend ? Color.white : PhoneTheme.faint)
-                    .frame(width: 36, height: 36).background(canSend ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(!canSend).accessibilityLabel("发送消息")
-                .accessibilityIdentifier("conversation.send")
+            sendOrStop(stop: stop)
         }
+    }
+    /** Send and stop are one round button whose symbol is replaced, so the swap reads as the same control turning. */
+    private func sendOrStop(stop: Bool) -> some View {
+        let quiet = drawerOpen, context = stop ? model.currentStopContext : nil
+        let enabled = stop ? context != nil && !sending && !model.stoppingCurrent && model.transportReady : canSend
+        let ink = stop ? (quiet ? PhoneTheme.ink2 : PhoneTheme.canvas) : canSend ? Color.white : PhoneTheme.faint
+        let fill = stop ? (quiet ? PhoneTheme.bubble : PhoneTheme.ink) : canSend ? PhoneTheme.accent : PhoneTheme.bubble
+        return Button { if stop { stopTapped(context) } else { send() } } label: {
+            ZStack {
+                if stop && model.stoppingCurrent { ProgressView().controlSize(.small).tint(ink) }
+                else {
+                    Image(systemName: stop ? "stop.fill" : "arrow.up")
+                        .font(stop ? .subheadline.weight(.medium) : .system(size: 15, weight: .semibold)).foregroundStyle(ink)
+                        .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+                }
+            }.frame(width: 36, height: 36).background(fill, in: Circle())
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!enabled)
+            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: stop)
+            .accessibilityLabel(stop ? (model.stoppingCurrent ? "正在停止这一轮" : "停止这一轮") : "发送消息")
+            .accessibilityIdentifier(stop ? "conversation.stop" : "conversation.send")
+    }
+    private func stopTapped(_ context: PhoneDecisionContext?) {
+        guard let draftId, let context, context.sessionId == draftId else { return }
+        stopTaps += 1
+        Task { await model.stop(context: context) }
+    }
+    /** ⌘. stops the run from a hardware keyboard, under the stop button's own guards, whichever stop is on screen. */
+    private var stopShortcut: some View {
+        let context = model.currentStopContext
+        return Button("停止这一轮") { stopTapped(context) }
+            .keyboardShortcut(".", modifiers: .command)
+            .disabled(context == nil || sending || model.stoppingCurrent || !model.transportReady)
+            .opacity(0).frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
     }
     /** While a drawer waits on you, stop steps back without going away. */
     private func stopButton(quiet: Bool, named: Bool = false) -> some View {
         let context = model.currentStopContext
-        return Button {
-            Task {
-                guard let draftId, let context, context.sessionId == draftId else { return }
-                await model.stop(context: context)
-            }
-        } label: {
+        return Button { stopTapped(context) } label: {
             if named {
                 Text(model.stoppingCurrent ? "正在停止…" : "停止运行")
                     .font(.footnote).foregroundStyle(PhoneTheme.ink2)
@@ -476,6 +523,7 @@ struct PromptComposer: View {
     }
     private func dispatch(_ round: PhoneMemberMentions.Round) {
         guard let target = draftId, round == memberRound, round.reason == nil, canSend else { return }
+        sendTaps += 1
         dictation.cancel()
         let input = rawDraft.wrappedValue, submission = UUID(), context = mentions.context, materials = hasRoundMaterials
         sendID = submission
@@ -494,8 +542,9 @@ struct PromptComposer: View {
         guard !autoTeam || canSendWithAutoTeam else { return }
         guard override == nil || override == alternate else { return }
         guard let target = draftId, model.sessionId == target, gate == nil, canSend else { return }
-        dictation.cancel()
         if let round = memberRound { dispatch(round); return }
+        sendTaps += 1
+        dictation.cancel()
         if rejecting == nil {
             switch PhoneSlash.action(text, context: slashContext) {
             case .text: break
@@ -524,8 +573,11 @@ struct PromptComposer: View {
                 if sendID == submission { sendID = nil }
             }
             guard sendID == submission, model.generation == host, model.contentGeneration == reading, model.sessionId == target else { return }
-            let sent: Bool
-            if let reject { sent = await model.mutate(.post, path: PhoneModel.approvalPath(reject), fields: ["decision": .string("reject"), "note": .string(reason)]) }
+            let sent: Bool, failures = model.writeFailures, receipts = model.writeReceipts
+            if let reject {
+                sent = await model.mutate(.post, path: PhoneModel.approvalPath(reject), fields: ["decision": .string("reject"), "note": .string(reason)])
+                if sent, model.writeReceipts != receipts { model.feel(.warning) }
+            }
             else {
                 var ids: [String] = []
                 if let key, !model.tray(key).isEmpty {
@@ -539,19 +591,33 @@ struct PromptComposer: View {
                                         target: .some(target), takingDraft: true, autoTeam: autoTeam, autoTeamAgents: specialists,
                                         autoTeamEdits: autoTeamEdits)
             }
+            if !sent, model.writeFailures != failures { model.feel(.error) }
             if reject == nil, sent, sendID == submission { mentionState.clear(); autoTeamAgents = [] }
             if reject != nil, sent, sendID == submission, model.generation == host, model.contentGeneration == reading, model.sessionId == target, rawDraft.wrappedValue == input {
                 rawDraft.wrappedValue = ""
             }
         }
     }
-    private var slashKeys: [String] {
+    /** The open session's last message from this person, as its text was sent; a team's returned results are not theirs. */
+    private var lastSent: String? {
+        guard model.sessionId == draftId, model.detail["summary"]["id"].string == draftId else { return nil }
+        let teams = model.snapshot["teams"].array
+        let text = model.detail["messages"].array.last {
+            $0["role"].string == "user" && !$0["steered"].bool && PhoneTeamReturn.card($0, teams: teams) == nil
+        }?["text"].string
+        return text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+    private func slashKeys(mentions: MentionComposer, menu: PhoneSlashMenu?) -> [String] {
         var keys = mentions.keys
-        if canSend && !mentions.isOpen && slashMenu == nil {
+        if canSend && !mentions.isOpen && menu == nil {
             keys.append("submit")
             if alternate != nil { keys.append("alternateSubmit") }
         }
-        guard let menu = slashMenu else { return keys }
+        guard let menu else {
+            // ↑ in an empty input brings back the last message sent, to send again or change.
+            if text.isEmpty, !mentions.isOpen, lastSent != nil { keys.append(UIKeyCommand.inputUpArrow) }
+            return keys
+        }
         keys.append(UIKeyCommand.inputEscape)
         if menu.options.contains(where: { $0.unavailable == nil }) { keys += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow] }
         if slash.active(menu, text: text) != nil { keys += ["\t", "\r"] }
@@ -565,7 +631,13 @@ struct PromptComposer: View {
             if key == "submit" { send() } else if let alternate { send(as: alternate) }
             return
         }
-        guard let menu = slashMenu else { return }
+        guard let menu = slashMenu else {
+            if key == UIKeyCommand.inputUpArrow, text.isEmpty, let lastSent {
+                text = lastSent
+                slash.selectionRequest = EditorSelectionRequest(text: text, range: NSRange(location: (text as NSString).length, length: 0))
+            }
+            return
+        }
         if key == UIKeyCommand.inputEscape { slash.dismiss(text); return }
         if key == UIKeyCommand.inputUpArrow || key == UIKeyCommand.inputDownArrow { slash.move(menu, text: text, down: key == UIKeyCommand.inputDownArrow); return }
         guard let selected = slash.active(menu, text: text), menu.options.indices.contains(selected) else { return }
@@ -677,4 +749,19 @@ extension PromptComposer {
         case nil: break
         }
     }
+}
+
+/** The fork offer last worked out, and what it was worked out from. A box: filling it does not redraw the composer. */
+private final class ForkDraftMemo {
+    struct Key: Equatable {
+        let session: String
+        let instance: String?
+        let revision: UInt64?
+        let count: Int
+        let last: String?
+        let canRun: Bool
+        let title: String?
+    }
+    var key: Key?
+    var value: PhoneForkDraft?
 }

@@ -9,6 +9,8 @@ struct PhoneRootView: View {
     @Environment(\.scenePhase) private var pushPhase
     /** 额度与用量, asked for by a quota widget. */
     @State private var quota = false
+    /** The last time hearing the Mac re-checked background alerts; a streamed reply hears it every 100 ms. */
+    @State private var heardAt = Date.distantPast
     private var hasComputers: Bool {
         #if LATCH_SCREENS
         if model.staged { return true }
@@ -52,8 +54,21 @@ struct PhoneRootView: View {
             PairingView { scan = false }.environmentObject(model)
         }
         .modifier(QuestionLiveActivityObserver())
+        // Ordinary failures and undo pass at the top, above sheets too; what needs a decision stays an alert below.
+        .background(PhoneNoticeWindow(notices: model.notices))
+        // A decision is felt when the Host's receipt arrives, and a failed tap when it fails; nothing streamed is felt.
+        .sensoryFeedback(trigger: model.actionFeedback) { _, feedback in feedback?.sensory }
         .onChange(of: push.revision, initial: true) { _, _ in pushChanged() }
-        .onChange(of: model.lastConfirmed) { _, _ in pushChanged() }
+        // Hearing the Mac is when a refused registration retries (after 30 s) and a token not yet acknowledged is sent again;
+        // that needs no more than one check every few seconds. Connecting and the Host's own flags check at once.
+        .onChange(of: model.lastConfirmed) { _, _ in
+            let now = Date()
+            guard now.timeIntervalSince(heardAt) >= PhonePush.heartbeat else { return }
+            heardAt = now; pushChanged()
+        }
+        .onChange(of: model.connected) { _, _ in pushChanged() }
+        .onChange(of: model.selectedHost?.id) { _, _ in pushChanged() }
+        .onChange(of: PhonePush.offered(model.snapshot)) { _, _ in pushChanged() }
         .onChange(of: model.hasContentWindow) { _, _ in pushChanged() }
         .onChange(of: pushPhase) { _, _ in pushChanged() }
         .alert("后台提醒", isPresented: Binding(get: { push.message != nil }, set: { if !$0 { push.message = nil } })) {

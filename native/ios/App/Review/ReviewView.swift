@@ -344,17 +344,11 @@ struct ReviewView: View {
 
     @ViewBuilder private var content: some View {
         if !canRead || store.denied {
-            VStack(spacing: 10) {
-                Image(systemName: "lock").font(.system(size: 20)).foregroundStyle(PhoneTheme.muted)
-                Text("这台设备看不到会话文件夹里的文件").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                Text("在 \(model.selectedHost?.name ?? "Mac") 上开启「可以看项目文件」").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            }.frame(maxWidth: .infinity).padding(.top, 64)
+            PhoneStateView(title: "这台设备看不到会话文件夹里的文件", detail: "在 \(model.selectedHost?.name ?? "Mac") 上开启「可以看项目文件」",
+                symbol: "lock", fill: false).padding(.top, 16)
         } else if let failure = store.listFailure, store.list == nil {
-            VStack(spacing: 10) {
-                Text("读不到改动").font(PhoneTheme.body)
-                Text(failure).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                Button("重试") { Task { await store.load(model, target: target) } }.buttonStyle(PhoneActionStyle(.secondary))
-            }.frame(maxWidth: .infinity).padding(.top, 64)
+            PhoneStateView(title: "读不到改动", detail: failure, action: ("重试", { Task { await store.load(model, target: target) } }), fill: false)
+                .padding(.top, 16)
         } else if let list = store.list {
             LazyVStack(alignment: .leading, spacing: 8) {
                 if list["running"].bool { Label("运行中 · 下拉刷新", systemImage: "circle.dotted").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }

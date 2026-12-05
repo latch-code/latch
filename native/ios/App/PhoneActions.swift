@@ -45,6 +45,7 @@ struct PhoneActionStyle: ButtonStyle {
     enum Emphasis { case primary, secondary, quiet }
 
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let emphasis: Emphasis
 
     init(_ emphasis: Emphasis) { self.emphasis = emphasis }
@@ -61,7 +62,11 @@ struct PhoneActionStyle: ButtonStyle {
             .frame(minWidth: 44, minHeight: 44)
             .background(primary ? ink : configuration.isPressed ? PhoneTheme.selectedRow : .clear, in: shape)
             .overlay { if emphasis == .secondary { shape.strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) } }
-            .contentShape(Rectangle())
+            .contentShape(.interaction, Rectangle())
+            // A pointer on iPad lights the control's own shape, as the Agent profile button does.
+            .contentShape(.hoverEffect, shape)
+            .hoverEffect(.highlight)
             .opacity(enabled ? (configuration.isPressed && primary ? 0.76 : 1) : 0.46)
+            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
     }
 }
