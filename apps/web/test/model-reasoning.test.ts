@@ -322,6 +322,22 @@ describe('the 权限 chip', () => {
     expect(view.label).toBe('不再询问')
   })
 
+  it("says a mode taken from the Harness's own settings comes from them", () => {
+    const configured = (cliStartMode?: string) =>
+      permissionView({
+        harness,
+        permission,
+        config: [{ ...modes, currentValue: 'workspace-write' }],
+        access: local,
+        ...(cliStartMode !== undefined ? { cliStartMode } : {}),
+      })!
+    expect(configured('workspace-write').note?.label).toBe('来自 Fake Agent 的设置')
+    expect(configured('workspace-write').note?.detail).toContain('无人值守')
+    // Only of the mode it will actually start in; any other row stays the Harness's own setting.
+    expect(configured('agent').note?.label).toBe('Fake Agent 自己的设置')
+    expect(configured().note?.label).toBe('Fake Agent 自己的设置')
+  })
+
   it("puts the current row's line and whose setting it is in the chip's tooltip, not in the menu", () => {
     const tip = permissionTip(view('read-only'))!
     expect(tip).toContain(modeTiers['read-only'].line)

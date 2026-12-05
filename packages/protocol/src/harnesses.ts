@@ -190,6 +190,12 @@ export interface HarnessCatalogue {
   reportedAt: string
   /** `session`: a real session started with them. `check`: Latch read them without running a turn; see `CatalogueRead`. */
   source: 'session' | 'check'
+  /**
+   * The mode the harness's own CLI is configured to start in, as Latch read that CLI's own settings; absent when Latch
+   * cannot read them or they name none. A session a person starts by hand begins in it unless the draft picks another,
+   * and the draft shows it as the harness's own setting. An unattended run never takes it.
+   */
+  cliStartMode?: string
 }
 
 /**

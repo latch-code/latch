@@ -490,6 +490,7 @@ const catalogue = z.object({
   perModel: z.array(z.object({ model: z.string(), options: z.array(configOption) })),
   reportedAt: z.string(),
   source: z.enum(['session', 'check']),
+  cliStartMode: z.string().min(1).max(256).optional(),
 })
 const serviceOptions = z.object({
   definitionHash: hash,

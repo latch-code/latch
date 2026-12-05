@@ -1111,7 +1111,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | 路径 | 谁可调用 | 说明 |
 | --- | --- | --- |
 | `GET /snapshot`、`GET /events?sessionId=`、`GET /tasks/:id` | `view` | 状态、事件流、详情 |
-| `POST /tasks` | `run` | 带 `pluginCreation` 仅限本机管理端、完整数据范围和显式支持的 Harness，Host 绑定专用目录及创作归属（[插件开发](PLUGIN-DEVELOPMENT.md#创造模式与插件市场)）；L3 写启动审计，不弹确认；带 `via` 时是插件页面开始会话（[APP-PAGES.md](APP-PAGES.md#会话)） |
+| `POST /tasks` | `run` | 带 `pluginCreation` 仅限本机管理端、完整数据范围和显式支持的 Harness，Host 绑定专用目录及创作归属（[插件开发](PLUGIN-DEVELOPMENT.md#创造模式与插件市场)）；L3 写启动审计，不弹确认；带 `via` 时是插件页面开始会话（[APP-PAGES.md](APP-PAGES.md#会话)）；`startMode` 只在人亲手开的会话里采用，且要 Host 自己读回同一档（[HARNESSES](HARNESSES.md#起始档)） |
 | `POST /tasks/:id/prompt` | `run` | L3 会话也可以从任何设备输入；`queue: true` 见「排队输入」 |
 | `PATCH`/`DELETE /tasks/:id`、`POST /tasks/batch` | `run` | 重命名、置顶、归档、标签、优先级（`high`、`mid`、`low`）、删除；私有会话另需 `all`；批处理见「会话搜索与批处理」 |
 | `POST /tasks/:id/attend` | `opened`：`view`；`checked`：`run`；私有会话另需 `all` | 看板记号，见「看板的组」 |

@@ -877,6 +877,23 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 
 ## 权限模式
 
+### 起始档
+
+新会话起始档的顺序：**草稿里的显式选择**（含设备按 Harness 记住的）>**CLI 自己配置的默认档**>**profile 最严的询问档**（`AcpPermissionProfile.expectedMode`）。
+
+「CLI 自己配置的默认档」只认人写在那个 CLI 自己配置里的值，不认适配器或程序的内部默认：Claude 的适配器不设模式就进 `auto`，Latch 仍把每轮设回 `default`。
+
+- **读。** 驱动的 `Bridge.cliStartMode(cwd)` 在一个只读进程里读那个 CLI 自己的设置，不开会话、不跑轮次；读失败、超时（5 秒）或读到的不是阶梯里的模式都当读不到。它另外在不发提示的选项读取里跑一次（那次在一个空文件夹里，所以项目自己的设置不会放宽草稿的显示），结果记进 `HarnessCatalogue.cliStartMode` 给草稿。
+- **只限人亲手开的会话。** 草稿把它显示的那一档随开始请求发出（`startMode`，不进 `config`），Host 自己按会话真正的目录再读一遍，只在仍然一样时采用；对不上、读不到、管理策略不允许就用最严的询问档（拿不准则拒绝）。只有 `POST /tasks` 这一条路把开始标成人亲手开的（`SessionStart.byHand`），其余一律没有，不靠逐条排除：插件页面（`via`）、`待办` 与接手的会话、团队的主与成员、我的 Agent 与通用的会话、投递与导入、定时与派活的运行都不带它，`待办` 的开始连请求里都不收这个字段；在那一条路上，分叉、从这里编辑、创造模式与 `chat` 也都不采用。
+- **记录与显示。** 起始档比最严询问档宽时，驱动在会话存在之前经 `HarnessHostOptions.modeWidened` 让 Host 写 `task.mode.widened`（`detail.source` 为 `cli-default`，strict schema），写不进就不开会话；失败的开始把这条记录标为失败。草稿的权限控件直接显示这一档，悬停写「来自 〈Harness〉 的设置」。会话开始后照常设到这一档并读回。
+
+| 预设 | 起始档的来源 |
+| --- | --- |
+| Claude Agent 经 Agent SDK 线 | Claude 自己设置里的 `permissions.defaultMode`（`resolveSettings` + `filterEscalatingDefaultMode`，所以仓库自己的设置不能把它放宽）。设置禁用了「不再询问」或 Host 以 root 运行时不采用 `bypassPermissions`，禁用了自动模式时不采用 `auto`。只在 Host 可以读 CLI 自己的记录时读（`ServerOptions.cliStore`，启动脚本一直带着） |
+| 其他全部预设 | 尚未实现：用 profile 最严的询问档 |
+
+尚未实现的原因：Claude 的 ACP 适配器路线不读它自己的记录（只有直连线读），所以读不到；Codex 直连的有效配置里审批策略加沙箱对不上唯一一档（`workspace-write` 与 `agent` 的审批策略与沙箱相同，只差审阅者），不能「恰好等于四档之一」；Qwen Code、goose 与 codex-acp 报告的初始模式分不清「人配置的」与「程序默认」；Antigravity 的 `toolPermission`（`strict`、`proceed-in-sandbox`、`always-proceed`）不是它阶梯里的模式名，映射拿不准；Cursor、Cursor 经 SDK、pi、OpenCode 的两档宽松模式、DeepSeek Harness 与 Latch 内置没有可读的人为默认。
+
 - 停止一轮后可以在原会话换档。换档期间，ACP 驱动拒绝并发的新输入。换档完成后，下一轮按新档位核对权限。
 - 每轮输入前设到预期模式并读回。读不回时（409 `permission-unverified`）这一轮什么都没发，输入框保持可用，页面给「在新会话中继续」（带上没发出的文字）与「重试」。切换模式时读不回同样如此。
 - Agent 自己把模式放宽（漂移）时 Latch 取消这一轮、拒绝挂起的询问，会话不再接受输入（409 `permission-drift`）。

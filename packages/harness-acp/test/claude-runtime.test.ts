@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DriverTaskDetail } from '@latch-code/protocol'
+import { LADDER_MODE } from '@latch-code/protocol'
 import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
 import {
   createAcpAgentPlugin,
@@ -16,6 +17,7 @@ import {
   type AcpAgentOptions,
   type AgentRecord,
 } from '../src/index.ts'
+import { claudeStoreAvailable } from '../src/claude-store.ts'
 import { setClaudeQuery, type ClaudeQuery } from '../src/wires/claude.ts'
 import { answer, claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
 
@@ -496,6 +498,46 @@ describe('Claude’s own store under the runtime (a configuration directory of t
     expect(t.driver.historyDelete).toBeUndefined()
     const bridge = await t.open(false)
     await expect(bridge.listExternalSessions!()).rejects.toMatchObject({ code: 'history-not-supported' })
+  })
+
+  it.runIf(claudeStoreAvailable())('starts in the mode Claude’s own settings configure, with the widening on record first', async () => {
+    const fixture = await claudeFixture()
+    cleanups.push(() => fixture.remove())
+    await writeFile(join(fixture.config, 'settings.json'), JSON.stringify({ permissions: { defaultMode: 'acceptEdits' } }))
+    const widened: Array<{ sessionId: string; mode: string; requestId: string; source?: string }> = []
+    const t = await computer(
+      async (query, prompt) => query.reply(prompt, 'ok'),
+      { modeWidened: async input => void widened.push(input) },
+      { options: { claudeStore: true }, accountDirectory: fixture.config },
+    )
+    const bridge = await t.open()
+    // What the Host reads for the draft and again for the session's own directory, in a process that starts nothing.
+    expect(await bridge.cliStartMode!(t.main)).toEqual({ mode: 'acceptEdits', wider: true })
+    // The draft's own read carries it, so the page can show which mode such a start will begin in.
+    await bridge.readCatalogue!({ auto: false })
+    expect(bridge.catalogue!()).toMatchObject({ cliStartMode: 'acceptEdits' })
+    const config = [{ configId: LADDER_MODE, value: 'acceptEdits' }]
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main, config })
+    const requestId = rid()
+    const { sessionId } = await bridge.createTask({
+      prompt: 'one',
+      requestId,
+      cwd: t.main,
+      config,
+      cliStartMode: 'acceptEdits',
+      expectedLaunchHash: launchHash,
+    })
+    expect(widened).toEqual([{ sessionId, mode: 'acceptEdits', requestId, source: 'cli-default' }])
+    expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
+    // The draft's read opened one of its own, so the session's is the last.
+    expect(t.queries.at(-1)!.calls.slice(0, 2)).toEqual([['setPermissionMode', 'acceptEdits'], ['prompt']])
+    expect((await bridge.detail(sessionId)).permission).toMatchObject({ expectedMode: 'acceptEdits' })
+    // A start that nobody made by hand carries no configured mode, so the same settings leave it in the one that asks.
+    const unattended = await bridge.createTask({ prompt: 'two', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    expect((await settled(bridge, unattended.sessionId)).summary.status).toBe('idle')
+    expect(t.queries.at(-1)!.calls).not.toContainEqual(['setPermissionMode', 'acceptEdits'])
+    expect((await bridge.detail(unattended.sessionId)).permission).toMatchObject({ expectedMode: 'default' })
+    expect(widened).toHaveLength(1)
   })
 
   it('lists only the bound Claude account even when the Host uses another Claude home', async () => {

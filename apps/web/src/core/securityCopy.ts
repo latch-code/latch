@@ -1472,6 +1472,11 @@ export const MODE_COPY = defineCopy(
       label: `${agent} 自己的设置`,
       detail: 'Latch 只核对它选的是哪一项，不核对它实际怎么做，也不隔离它。',
     }),
+    /** The start takes the mode this Harness's own CLI is configured for (`HarnessCatalogue.cliStartMode`). */
+    fromOwnSettings: (agent: string): Brief => ({
+      label: `来自 ${agent} 的设置`,
+      detail: '你亲手开的会话从它自己配置的默认档开始；读不到时从最严的询问档开始，无人值守的运行只用显式设置。',
+    }),
     /** Latch's word for each tier of a harness's modes, which titles a row only where the harness has no name of its own. */
     tierTitles: { plan: '只看不改', ask: '先问你', rule: '按规则放行', model: '由模型判断', never: '不再询问' },
     /** A mode the Harness reports that Latch's profile of it does not know: counted as the widest. */
@@ -1520,6 +1525,11 @@ export const MODE_COPY = defineCopy(
     agentOwnSetting: (agent: string): Brief => ({
       label: `${agent}’s own setting`,
       detail: 'Latch checks only which option it picked, not what it actually does, and does not isolate it.',
+    }),
+    fromOwnSettings: (agent: string): Brief => ({
+      label: `From ${agent}’s settings`,
+      detail:
+        'A session you start by hand begins in the mode it is configured for; otherwise it asks at every step, and an unattended run takes only explicit settings.',
     }),
     tierTitles: { plan: 'Read only', ask: 'Ask first', rule: 'Allow by rules', model: 'Model decides', never: 'Never ask' },
     unclassified: 'Unclassified',

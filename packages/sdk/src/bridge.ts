@@ -218,6 +218,13 @@ export interface CreateTaskInput {
    */
   config?: ReadonlyArray<{ configId: string; value: string }>
   /**
+   * Set by the Host only, for a session a person started by hand and did not pick a mode for: the mode the harness's own
+   * CLI is configured to start in, as the Host read it back itself (`Bridge.cliStartMode`). The session starts in it, and
+   * when it is wider than the strictest mode of the harness that asks the driver reports it through
+   * `HarnessHostOptions.modeWidened` before the session exists. Never set for an unattended run.
+   */
+  cliStartMode?: string
+  /**
    * Drivers that declare `fork: 'native'`, for a fork of one of their own sessions: the source and the last message of
    * the turn it forks after. `prompt` then begins with the Host's text record of that history, `prefixLength` characters
    * long; a driver that forks its own record instead leaves those characters out of what it sends, and marks the first
@@ -476,6 +483,13 @@ export interface Bridge {
   /** One detached row by its zero-based chronological index, read together with its current total and summary. */
   taskMessage?(sessionId: string, index: number | 'latest'): Promise<{ summary: DriverTaskSummary; count: number; message?: Message }>
   detail(sessionId: string): Promise<DriverTaskDetail>
+  /**
+   * Optional. The mode this harness's own CLI is configured to start a session in `cwd` in, read from that CLI's own
+   * settings, and whether it is wider than the strictest mode of the harness that asks. Undefined when Latch cannot read
+   * them, they name no mode, or the mode they name is one this computer refuses: the session then starts in the strictest
+   * mode that asks. Reads only; it starts no session and runs no turn.
+   */
+  cliStartMode?(cwd: string): Promise<{ mode: string; wider: boolean } | undefined>
   createTask(input: CreateTaskInput): Promise<{ sessionId: string }>
   prompt(sessionId: string, prompt: string, requestId: string, options?: PromptOptions): Promise<void>
   /**

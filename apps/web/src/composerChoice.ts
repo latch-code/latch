@@ -225,6 +225,32 @@ export function withLadderMode(
   return ladder ? [...(config ?? []), ladder] : config && [...config]
 }
 
+/**
+ * The mode the Harness's own CLI is configured to start in, when this draft would start in it: Latch read one, the draft
+ * picked no mode of its own, and the Harness offers it. The start names it (`startMode`) and the draft shows it; the
+ * Host reads those settings back itself before a session starts in it, and takes it for no unattended run.
+ */
+export function cliStartMode(
+  harness: Pick<HarnessInfo, 'catalogue' | 'customModels' | 'permission'> | undefined,
+  picks: Record<string, string> | undefined,
+): string | undefined {
+  const configured = harness?.catalogue?.cliStartMode
+  if (!configured) return undefined
+  const shown = withLadderMode(harness, draftConfig(harness, picks)?.config, picks) ?? []
+  const mode = shown.find(option => option.category === 'mode')
+  if (!mode || picks?.[LADDER_MODE] !== undefined || picks?.[mode.id] !== undefined) return undefined
+  return offers(mode, configured) ? configured : undefined
+}
+
+/** A draft's options with the Harness's own configured mode (`cliStartMode`) shown as the one it will start in. */
+export function withCliStartMode(
+  configured: string | undefined,
+  config: readonly SessionConfigOption[] | undefined,
+): SessionConfigOption[] | undefined {
+  if (configured === undefined || !config) return config as SessionConfigOption[] | undefined
+  return config.map(option => (option.category === 'mode' && offers(option, configured) ? { ...option, currentValue: configured } : option))
+}
+
 /** The picks a start carries: only what the person chose, and only what the list still offers. */
 export function startConfig(
   harness: Pick<HarnessInfo, 'catalogue' | 'customModels' | 'permission'> | undefined,

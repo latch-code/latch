@@ -35,6 +35,8 @@ import {
   moveTargets,
   sessionAccounts,
   startConfig,
+  cliStartMode,
+  withCliStartMode,
   withLadderMode,
   worktreeProject,
 } from '../composerChoice.ts'
@@ -546,14 +548,20 @@ export function SessionComposer({
   const startingChoice = selectedId === null ? undefined : shell.startingChoice
   const displayedChoice = startingChoice?.choice ?? choice
   const draftHarness = startingChoice ? findHarness(startingChoice.catalog, displayedChoice.harnessId) : chosenHarness
+  // The mode the Harness's own CLI is configured for, where this start would take it: shown as the one it starts in.
+  const draftCliMode = cliStartMode(draftHarness, displayedChoice.config)
   const draftMode =
     selectedId === null || startingChoice
       ? draftPermission(
           draftHarness,
           displayedChoice.mode,
-          withLadderMode(draftHarness, draftConfig(draftHarness, displayedChoice.config)?.config, displayedChoice.config),
+          withCliStartMode(
+            draftCliMode,
+            withLadderMode(draftHarness, draftConfig(draftHarness, displayedChoice.config)?.config, displayedChoice.config),
+          ),
           draftRead(draftHarness, access, draftReading),
           access.scopes,
+          draftCliMode,
         )
       : undefined
   const permission =

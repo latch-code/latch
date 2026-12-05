@@ -63,7 +63,8 @@ export function withModelOptions(perModel: AcpCatalogue['perModel'], options: re
 
 /**
  * The catalogue after a new session reported `options`. The mode shows `startMode`, the one Latch sets before every first
- * prompt, so a draft never promises another; a definition other than the last one's starts over.
+ * prompt unless the start takes the harness's own configured mode (`cliStartMode`, which a draft of a hand-started
+ * session shows instead), so a draft never promises another; a definition other than the last one's starts over.
  */
 export function startCatalogue(
   prior: AcpCatalogue | undefined,
@@ -71,6 +72,8 @@ export function startCatalogue(
     options: readonly SessionConfigOption[]
     isMode: (option: SessionConfigOption) => boolean
     startMode: string | undefined
+    /** The mode the harness's own CLI is configured to start in, when this read learned it; see `HarnessCatalogue`. */
+    cliStartMode?: string | undefined
     definitionHash: string
     launchHash: string
     agentVersion?: string
@@ -78,6 +81,10 @@ export function startCatalogue(
     source: AcpCatalogue['source']
   },
 ): AcpCatalogue {
+  const sameDefinition = prior?.definitionHash === input.definitionHash
+  const kept = sameDefinition ? prior.perModel : []
+  // A start reports no settings of the harness's own: what the last read of this definition learned still stands.
+  const cliStartMode = input.cliStartMode ?? (sameDefinition ? prior.cliStartMode : undefined)
   const { startMode } = input
   const options = input.options.map(option => {
     if (!input.isMode(option) || startMode === undefined || !option.options.some(value => value.value === startMode)) return option
@@ -85,10 +92,10 @@ export function startCatalogue(
     if (startMode !== option.currentValue) delete initial.source
     return initial
   })
-  const kept = prior?.definitionHash === input.definitionHash ? prior.perModel : []
   return {
     definitionHash: input.definitionHash,
     launchHash: input.launchHash,
+    ...(cliStartMode ? { cliStartMode } : {}),
     ...(input.agentVersion ? { agentVersion: input.agentVersion } : {}),
     options: bounded(options),
     perModel: withModelOptions(kept, input.options),
@@ -143,6 +150,7 @@ export function shownCatalogue(stored: AcpCatalogue): HarnessCatalogue | undefin
     perModel: stored.perModel.map(entry => ({ ...entry, options: uniqueOptions(entry.options) })),
     reportedAt: stored.reportedAt,
     source: stored.source,
+    ...(stored.cliStartMode ? { cliStartMode: stored.cliStartMode } : {}),
   })
   while (new TextEncoder().encode(JSON.stringify(shown)).length > MAX_BYTES) {
     if (!shown.perModel.length) return undefined

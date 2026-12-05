@@ -265,11 +265,13 @@ export interface HarnessHostOptions {
    */
   securityEvent?(event: HarnessSecurityEvent): void | Promise<void>
   /**
-   * The built-in harness: a new session starts at a level wider than its default (`CreateTaskInput.config`). Called once,
-   * before the session is recorded or runs anything, with the ID it will have; the Host writes the widening's record and
-   * rejects when it cannot, and then nothing is created. The Host marks that record failed when the start fails after.
+   * A new session starts in a mode wider than the strictest one of its harness that asks: a level chosen for the
+   * built-in harness (`CreateTaskInput.config`), or the mode the harness's own CLI is configured to start in
+   * (`CreateTaskInput.cliStartMode`, `source: 'cli-default'`). Called once, before the session is recorded or runs
+   * anything, with the ID it will have; the Host writes the widening's record and rejects when it cannot, and then
+   * nothing is created. The Host marks that record failed when the start fails after.
    */
-  modeWidened?(input: { sessionId: string; mode: string; requestId: string }): Promise<void>
+  modeWidened?(input: { sessionId: string; mode: string; requestId: string; source?: 'cli-default' }): Promise<void>
   /**
    * A turn settled whose model calls the gateway's ledger does not hold: an ACP session on the Harness's own login (no
    * model route), or a built-in turn on a provider (`providerId`) the Host does not meter. `usage` is the turn's own

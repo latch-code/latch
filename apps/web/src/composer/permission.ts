@@ -267,6 +267,8 @@ export function permissionView(input: {
   config: readonly SessionConfigOption[]
   access: Pick<DeviceAccess, 'legacy' | 'local'> & { scopes?: ReadonlySet<DeviceScope> }
   locked?: string
+  /** A draft that will start in the mode the Harness's own CLI is configured for (`cliStartMode`): said on its row. */
+  cliStartMode?: string
 }): PermissionView | undefined {
   const view = baseView(input)
   const inEffect = input.permission?.inEffect?.slice(0, 24)
@@ -317,7 +319,9 @@ function baseView(input: Parameters<typeof permissionView>[0]): PermissionView |
       option.source === 'launch'
         ? MODE_COPY.launchSetting
         : {
-            ...MODE_COPY.agentOwnSetting(harness.capabilities.display.label),
+            ...(input.cliStartMode !== undefined && input.cliStartMode === option.currentValue
+              ? MODE_COPY.fromOwnSettings(harness.capabilities.display.label)
+              : MODE_COPY.agentOwnSetting(harness.capabilities.display.label)),
             ...(harness.capabilities.display.mark ? { mark: harness.capabilities.display.mark } : {}),
           },
     option,
@@ -335,6 +339,8 @@ export function draftPermission(
   config?: readonly SessionConfigOption[],
   read?: DraftRead,
   scopes?: ReadonlySet<DeviceScope>,
+  /** The mode this draft will start in because the Harness's own CLI is configured for it (`cliStartMode`). */
+  cliStartMode?: string,
 ): PermissionView | undefined {
   if (!harness) return undefined
   if (mode === 'chat') return chatPermission()
@@ -345,5 +351,6 @@ export function draftPermission(
     ...(harness.permission ? { permission: harness.permission } : {}),
     config,
     access: { legacy: false, local: true, ...(scopes ? { scopes } : {}) },
+    ...(cliStartMode !== undefined ? { cliStartMode } : {}),
   })
 }

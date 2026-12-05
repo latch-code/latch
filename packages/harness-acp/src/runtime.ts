@@ -210,6 +210,7 @@ import {
   type LaunchRoute,
   type ProfileSelection,
 } from './permission.ts'
+import { claudeStartMode, startModeOf } from './start-mode.ts'
 import {
   DSH_CONSULTATION_GUARD_VERSION,
   DSH_CONSULTATION_METHOD,
@@ -322,6 +323,8 @@ const CANCELLED_OUTCOME = { outcome: { outcome: 'cancelled' } }
 const READ_TIMEOUT_MS = 20_000
 /** Adding to a turn is answered at once or not at all: past this its result is unknown. */
 const STEER_TIMEOUT_MS = 30_000
+/** A read of the harness's own configured start mode holds up a start: past this the start keeps the strictest mode. */
+const CLI_START_MODE_TIMEOUT_MS = 5_000
 const MAX_CUSTOM_MODELS = 32
 const MAX_CUSTOM_MODEL = 256
 const COMMAND_NAME_LIMIT = 200
@@ -2992,11 +2995,14 @@ export class AgentRuntime implements Bridge {
       }
       const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
       if (!folded?.options.length) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 没有报告可选的模型和设置。`)
+      // Read in this empty folder, so no project's own settings widen what a draft is told it will start in.
+      const ownStartMode = await this.cliStartMode(cwd)
       this.state.catalogue = this.withWirePerModel(
         startCatalogue(this.state.catalogue, {
           options: this.withLaunchThinking(this.withProcessMode(live, parsed.data?.sessionId, folded.options)),
           isMode: option => option.category === 'mode' || (folded.source === 'legacy' && option.id === 'mode'),
           startMode: this.profile?.expectedMode,
+          ...(ownStartMode ? { cliStartMode: ownStartMode.mode } : {}),
           definitionHash: launch.definitionHash,
           launchHash: launch.hash,
           ...(live.agentVersion ? { agentVersion: live.agentVersion } : {}),
@@ -3131,8 +3137,9 @@ export class AgentRuntime implements Bridge {
     return new AppError(409, 'agent-consultation-guard', '无法确认这次委托只能回复文字，未发送问题。')
   }
 
-  async createTask(input: CreateTaskInput): Promise<{ sessionId: string }> {
+  async createTask(raw: CreateTaskInput): Promise<{ sessionId: string }> {
     await this.ready()
+    const input = this.withCliStartMode(raw)
     assertStart(input)
     this.assertNoModeCommand(input.prompt)
     const userText = harnessPromptSource({ method: 'create', requestId: input.requestId }, input.prompt)
@@ -3166,6 +3173,34 @@ export class AgentRuntime implements Bridge {
     const promise = this.createTaskOnce(input, userText).finally(() => this.creating.delete(key))
     this.creating.set(key, { payloadHash, promise })
     return promise
+  }
+
+  /**
+   * The start's choices with the mode the Host read back from the harness's own settings (`cliStartMode`): from here it
+   * is the session's chosen mode, set and read back as a draft's own pick is. A draft that picked a mode keeps it.
+   */
+  private withCliStartMode(input: CreateTaskInput): CreateTaskInput {
+    const mode = input.cliStartMode
+    if (mode === undefined) return input
+    const picked = input.config?.find(item => item.configId === LADDER_MODE || item.configId === 'mode')
+    // A draft that picked a mode of its own outranks the harness's settings, and nothing is recorded for them. The Host
+    // carries the configured mode as that pick as well, so the same mode in both is still the harness's own.
+    if (picked && picked.value !== mode) {
+      const { cliStartMode: _configured, ...rest } = input
+      return rest
+    }
+    return picked ? input : { ...input, config: [...(input.config ?? []), { configId: LADDER_MODE, value: mode }] }
+  }
+
+  /**
+   * A start in the mode the harness's own settings name, when that is wider than the strictest mode of the profile that
+   * asks: on record with the device that started it before the session exists, as a draft's own widening is.
+   */
+  private async auditCliStartMode(input: CreateTaskInput, sessionId: string): Promise<void> {
+    const mode = input.cliStartMode
+    if (mode === undefined || classifyMode(this.profile, this.profile?.expectedMode, mode) !== 'wider') return
+    if (!this.options.modeWidened) throw new AppError(400, 'config-unsupported', '这个会话开始前只能选权限档位。')
+    await this.options.modeWidened({ sessionId, mode, requestId: input.requestId, source: 'cli-default' })
   }
 
   private async createTaskOnce(input: CreateTaskInput, userText?: string): Promise<{ sessionId: string }> {
@@ -3229,6 +3264,8 @@ export class AgentRuntime implements Bridge {
     const launch = this.currentLaunch(project, scope?.passed, route, this.startProcessMode(config))
     if (launch.hash !== input.expectedLaunchHash) throw this.launchRefusal(input.expectedLaunchHash, launch, scope?.passed)
     const sessionId = `task-${randomUUID()}`
+    // On record before anything starts: a session whose widening could not be written is not created.
+    await this.auditCliStartMode(input, sessionId)
     if (input.extensionReportReady) {
       this.pendingReportSources.set(sessionId, input.extensionReportReady)
       const settled = () => this.pendingReportSources.delete(sessionId)
@@ -4189,6 +4226,19 @@ export class AgentRuntime implements Bridge {
   /** Claude's direct wire, allowed to read its store: it deletes a session's record in a reader process, not in `claude`. */
   private deletesWithoutStart(): boolean {
     return this.selection.profile?.wire === 'claude' && this.limits.claudeStore
+  }
+
+  /**
+   * The mode this harness's own CLI is configured to start a session in `cwd` in, read from that CLI's own settings in a
+   * reader process that starts no session. Undefined when Latch has no reader for this harness, the read fails or takes
+   * too long, or what it says is no mode this computer would run: the start then keeps the strictest mode of the profile
+   * that asks. Claude's own settings are the only ones read today (docs/HARNESSES.md#起始档).
+   */
+  async cliStartMode(cwd: string): Promise<{ mode: string; wider: boolean } | undefined> {
+    if (!this.deletesWithoutStart() || !cwd.startsWith('/')) return undefined
+    const store = new ClaudeStore(this.claudeEnvironment('start-mode'), CLI_START_MODE_TIMEOUT_MS)
+    const settings = await store.settings(cwd).catch(() => undefined)
+    return startModeOf(claudeStartMode(settings, this.profile), this.profile)
   }
 
   /** An imported session's original can be deleted with it, on request (`HistoryImportRule.deletes`). */

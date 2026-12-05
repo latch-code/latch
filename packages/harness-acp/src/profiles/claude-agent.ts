@@ -290,7 +290,8 @@ const CLAUDE_SOURCE = {
  */
 export const claudeProfile: HarnessProfile = {
   presetId: 'claude-agent',
-  version: 1,
+  // 2: a session a person starts by hand begins in the mode Claude's own settings configure (docs/HARNESSES.md#起始档).
+  version: 2,
   wire: 'claude',
   accountSwitch: true,
   gateway: {
