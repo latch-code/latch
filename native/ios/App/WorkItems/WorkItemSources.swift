@@ -14,7 +14,7 @@ struct WorkSourceView: View {
                 .navigationTitle("原回合")
                 .task(id: stamp) { await model.openWorkSession(source.sessionId, itemId: itemId, destination: .source(source)) }
         } else {
-            ContentUnavailableView(model.workSourceVisibility(source.sessionId).notice ?? "原会话不可用", systemImage: "bubble.left")
+            PhoneStateView(title: model.workSourceVisibility(source.sessionId).notice ?? "原会话不可用", symbol: "bubble.left")
         }
     }
 }
@@ -31,7 +31,7 @@ struct WorkSessionPage: View {
             ConversationView(id: sessionId, openChanges: openChanges)
                 .task(id: sessionId) { await model.openWorkSession(sessionId, itemId: itemId, destination: destination) }
         } else {
-            ContentUnavailableView("会话不可用", systemImage: "bubble.left")
+            PhoneStateView(title: "会话不可用", symbol: "bubble.left")
         }
     }
 

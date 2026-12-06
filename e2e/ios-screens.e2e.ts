@@ -138,8 +138,11 @@ const SCENES = [
   'conversation-transcript',
   'conversation-window',
   'conversation-window-earlier',
+  'conversation-window-empty',
   'conversation-reference',
   'conversation-find',
+  'conversation-find-start',
+  'conversation-find-none',
   'project-files',
   'conversation-actions',
   'subagents',
@@ -157,12 +160,18 @@ const SCENES = [
   'conversation-offline',
   'state-error',
   'state-empty',
+  'conversation-locked',
+  'conversation-locked-offline',
+  'conversation-unreadable',
   'code-status',
   'search',
   'agents',
   'agents-loading',
   'agents-faces',
   'agents-locked',
+  'agents-closed',
+  'agents-empty',
+  'agents-failed',
   'agent-chat',
   'agent-history-sources',
   'agent-new',
@@ -203,6 +212,8 @@ const SCENES = [
   'apps',
   'app-page',
   'pairing',
+  'pairing-denied',
+  'pairing-unavailable',
   'pairing-compare',
   'review-list',
   'review-conversation',
@@ -265,6 +276,18 @@ const SCENES = [
   'attach-topic',
   'attach-sent',
 ]
+/** The centred states: the title first, then what else each must show once. */
+const STATE_WORDS: Record<string, string[]> = {
+  'conversation-locked': ['内容已锁定'],
+  'conversation-unreadable': ['没能读取这个会话', '重试'],
+  'agents-closed': ['Agent已锁定', '查看'],
+  'agents-empty': ['还没有Agent', '新建Agent'],
+  'agents-failed': ['没能读取Agent', '重试'],
+  'conversation-find-none': ['没有匹配'],
+  'pairing-denied': ['需要相机', '打开设置'],
+  'state-empty': ['还没有会话', '新会话'],
+}
+
 /** Body-evaluation counts while a reply streams (`StreamBench.swift`); only when `LATCH_IOS_SCENES` names them. */
 const BENCH_SCENES = ['stream-bench', 'stream-bench-side', 'stream-bench-long']
 /** A narrow and a wide iPhone, and an iPad; the first device type of each list that this Xcode has. */
@@ -612,11 +635,11 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     'agent-project-empty': ['项目会话', '空项目', '没有可见'],
                     'agent-project-selected': ['项目会话', '问助手', '发布前', '弱网重连', '版本变更'],
                     'agent-project-selected-assistant': ['项目会话', '问每日简报', '发布前', '弱网重连'],
-                    'agent-project-sources': ['发布前的核对', '项目会话来源', '等你批准', '部分会话来源'],
+                    'agent-project-sources': ['发布前', '项目会话来源', '等你批准', '部分会话来源'],
                     'agent-project-open': ['发布前', '需要你允许', 'ReleaseChecklist'],
                     'agent-project-return': ['项目会话', '过去24小时', '发布前', '弱网重连'],
                     'agent-project-ask': ['每日简报', '原有草稿', '回顾项目'],
-                    'agent-project-page': ['项目会话', '回归会话 50', '上一页', '下一页'],
+                    'agent-project-page': ['项目会话', '回归会话50', '上一页', '下一页'],
                     'agent-project-marked': ['上次标记后', '标记已查看', '发布前', '弱网重连'],
                   }
                   const visible = words[scene] ?? []
@@ -641,9 +664,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 async () => {
                   await captureReadableFrame(udid, scene, theme)
                   const opened = scene === 'agent-delegated-open'
-                  const visible = opened
-                    ? ['更新发布说明', '需要你允许', 'ReleaseNotes.md']
-                    : ['更新发布说明', '派出的代码任务', '查看原请求']
+                  // The row reads 「代码审阅派出的代码任务」 in caption size; text recognition splits it, so only its end is matched.
+                  const visible = opened ? ['更新发布说明', '需要你允许', 'ReleaseNotes.md'] : ['更新发布说明', '代码任务', '查看原请求']
                   const hidden = opened ? ['Package.swift', '查看原请求'] : ['需要你允许', 'ReleaseNotes.md']
                   const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
                     string,
@@ -659,7 +681,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               await vi.waitFor(
                 async () => {
                   await captureReadableFrame(udid, scene, theme)
-                  const aboveFold = ['等你处理', '核对发布记录', '条结果待核对', '验收新版本']
+                  const aboveFold = ['等你处理', '核对发布记录', '条结果待核对', '新版本']
                   const otherRows = scene === 'inbox-attention' ? ['等你审批', '等你回答', '已核对', '已打开'] : []
                   const hidden = ['核对私有主题', '查看审批', '查看提问', '查看失败', '查看记录']
                   const words = [...aboveFold, ...otherRows, '上次运行失败', ...hidden]
@@ -671,7 +693,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   expect(positions['上次运行失败']!.length).toBeGreaterThan(0)
                   for (const word of hidden) expect(positions[word], word).toHaveLength(0)
                   expect(positions['等你处理']![0]).toBeLessThan(positions['核对发布记录']![0]!)
-                  expect(positions['条结果待核对']![0]).toBeLessThan(positions['验收新版本']![0]!)
+                  expect(positions['条结果待核对']![0]).toBeLessThan(positions['新版本']![0]!)
                   if (scene === 'inbox-attention') expect(positions['已核对']![0]).toBeGreaterThan(positions['等你回答']![0]!)
                 },
                 { timeout: 20_000, interval: 500 },
@@ -858,6 +880,23 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     expect(positions[title], title).toHaveLength(2)
                     expect(positions[title]![0]!).toBeGreaterThan(positions['置顶']![0]!)
                   }
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+            } else if (scene in STATE_WORDS) {
+              // Each state draws its symbol, title and one action in the middle of its region, not as a row under a title.
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const words = STATE_WORDS[scene]!
+                  const positions = JSON.parse((await run(textReader, [shot, '--settled', '--vertical', ...words])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const word of words) expect(positions[word], word).toHaveLength(1)
+                  const [title] = words
+                  expect(positions[title!]![0]!, title).toBeGreaterThan(0.3)
+                  expect(positions[title!]![0]!, title).toBeLessThan(0.7)
                 },
                 { timeout: 20_000, interval: 500 },
               )

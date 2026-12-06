@@ -56,14 +56,15 @@ struct ConversationView: View {
                 TranscriptPageView(page: page)
             }
             else if model.waitingForTappedSession && !model.offline {
-                PhoneStateView.loading(model.connected ? "正在读取会话列表…" : "正在连接…")
+                PhoneStateView.loading(model.connected ? "正在读取会话列表" : "正在连接")
             }
             else if model.verifiedUntil == nil && !model.verifying { locked }
             else if model.detailFailed == id { unreadable }
             else if !model.connected && !model.verifying { macAway }
-            else { PhoneStateView.loading() }
+            else { PhoneStateView.loading("正在读取会话") }
         }
-        .conversationDock { if let work { workDock(work) } else { dock } }
+        // Without content there is no field to type in, so the dock stays on the bottom edge even if a keyboard lingers.
+        .conversationDock(followsKeyboard: hasContent) { if let work { workDock(work) } else { dock } }
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(back != nil)
         .toolbar { header }
@@ -101,7 +102,10 @@ struct ConversationView: View {
         // The handoffs this session is part of, read again when the snapshot says they changed.
         .task(id: [id, PhoneHandoffs.involved(model.snapshot, sessionId: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadHandoffs(id) }
         .sheet(item: $earlier) { EarlierMessagesSheet(earlier: $0) }
-        .onChange(of: model.verifiedUntil) { _, value in if value == nil { preview = nil; panelPreview = nil; filePanel = nil; earlier = nil } }
+        .onChange(of: model.verifiedUntil) { _, value in
+            // The field goes with the content; its keyboard must not outlive it and hold the dock halfway up the screen.
+            if value == nil { preview = nil; panelPreview = nil; filePanel = nil; earlier = nil; PhoneKeyboard.dismiss() }
+        }
         .onChange(of: model.contentGeneration) { _, _ in preview = nil; finding = nil; earlier = nil; cancelFile() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in preview = nil; finding = nil; earlier = nil }
         .onChange(of: canFind) { _, available in if !available { finding = nil } }
@@ -191,17 +195,15 @@ struct ConversationView: View {
             subtitle: (([delegated, imported?.label].compactMap { $0 }) + line.parts, line.neverAsks, line.amber), detail: imported?.detail)
     }
     /** After a declined Face ID or a closed window: the session's name stays, and one plain way back in. There is no unlock screen before the first try. */
-    private var locked: some View {
-        VStack(spacing: 12) {
-            if model.connected {
-                Button(PhoneUnlock.reopenWords(faceID: faceID)) { Task { await model.openSession(id) } }
-                    .buttonStyle(PhoneActionStyle(.secondary))
-            } else { macAway }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    @ViewBuilder private var locked: some View {
+        if model.connected {
+            PhoneStateView(title: "内容已锁定", symbol: faceID ? "faceid" : "lock",
+                action: (PhoneUnlock.reopenWords(faceID: faceID), { Task { await model.openSession(id) } }), prominent: true)
+        } else { macAway }
     }
-    private var macAway: some View { PhoneStateView(title: "Mac 不在线，连上后可以查看内容") }
+    private var macAway: some View { PhoneStateView(title: "Mac 不在线", detail: "连上后可以查看内容", symbol: "wifi.slash") }
     private var unreadable: some View {
-        PhoneStateView(title: "没能读取这个会话", action: ("重试", { Task { await model.openSession(id) } }))
+        PhoneStateView(title: "没能读取这个会话", symbol: "exclamationmark.triangle", action: ("重试", { Task { await model.openSession(id) } }), tone: .failure)
     }
     private var transcript: some View {
         #if LATCH_SCREENS
@@ -705,7 +707,7 @@ private struct KeyboardDismissOnTap: UIViewRepresentable {
 
 extension View {
     /** The keyboard resizes this stack. The transcript ends above the controls even midway through a long reply. */
-    func conversationDock<Dock: View>(@ViewBuilder _ dock: () -> Dock) -> some View {
+    func conversationDock<Dock: View>(followsKeyboard: Bool = true, @ViewBuilder _ dock: () -> Dock) -> some View {
         VStack(spacing: 0) {
             self.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
@@ -713,6 +715,7 @@ extension View {
                 .background(KeyboardDismissOnTap())
             dock()
         }
+        .ignoresSafeArea(followsKeyboard ? [] : .keyboard, edges: .bottom)
         // Extend the canvas behind the keyboard without expanding the layout stack into keyboard safe area.
         .background { PhoneTheme.canvas.ignoresSafeArea(.all) }
     }

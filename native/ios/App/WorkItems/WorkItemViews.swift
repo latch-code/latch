@@ -46,16 +46,11 @@ private struct WorkItemRows: View {
             }
             groupSection(items.filter { $0.group == nil }, group: nil, filtering: filtering)
             if items.isEmpty && filtering {
-                VStack(spacing: 6) {
-                    Text("当前列表没有匹配的待办").font(.subheadline).foregroundStyle(PhoneTheme.muted)
-                    Button("清除搜索和筛选") { query = ""; selectedProjects = [] }
-                        .buttonStyle(PhoneActionStyle(.quiet))
-                }
-                .frame(maxWidth: .infinity).padding(.vertical, 20).listRowSeparator(.hidden)
+                PhoneStateView(title: "没有匹配的待办", symbol: "magnifyingglass", action: ("清除搜索和筛选", { query = ""; selectedProjects = [] }), fill: false)
+                    .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
             } else if items.isEmpty, model.connected {
-                Text(model.hasContentWindow ? "还没有待办" : "没有可显示的待办")
-                    .font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 24)
-                    .listRowSeparator(.hidden)
+                PhoneStateView(title: model.hasContentWindow ? "还没有待办" : "没有可显示的待办", symbol: "checklist", fill: false)
+                    .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
             }
             if model.connected && model.snapshot["device"]["dataScope"].string == "all" && !model.mayReadPrivateWork {
                 Button { Task { await model.openWorkWindow() } } label: {
@@ -319,7 +314,7 @@ private struct WorkItemRoot: View {
             } else if !model.hasContentWindow {
                 WorkUnlock(label: "查看待办")
             } else {
-                ContentUnavailableView("待办不可用", systemImage: "checklist")
+                PhoneStateView(title: "待办不可用", symbol: "checklist")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
@@ -355,7 +350,7 @@ private struct WorkItemDestination: View {
         if let stamp = model.workStamp(itemId) {
             if model.workDestinationAllowed(destination, itemId: itemId) { page(stamp: stamp).id(stamp) }
             else {
-                ContentUnavailableView(model.workSourceVisibility(destination.sourceSession).notice ?? "会话不可用", systemImage: "bubble.left")
+                PhoneStateView(title: model.workSourceVisibility(destination.sourceSession).notice ?? "会话不可用", symbol: "bubble.left")
                     .syncTabBar(hidden: width == .compact)
             }
         } else { WorkUnlock(label: "查看待办").syncTabBar(hidden: width == .compact) }
@@ -372,7 +367,7 @@ private struct WorkItemDestination: View {
         case let .review(session, turn):
             if PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: session) {
                 ReviewView(target: PhoneReviewTarget(sessionId: session, turnId: turn, work: stamp))
-            } else { ContentUnavailableView("会话不可用", systemImage: "bubble.left").syncTabBar(hidden: width == .compact) }
+            } else { PhoneStateView(title: "会话不可用", symbol: "bubble.left").syncTabBar(hidden: width == .compact) }
         case let .evidence(session):
             WorkEvidenceView(itemId: itemId, sessionId: session, stamp: stamp)
         case let .commit(session, sha):

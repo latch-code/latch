@@ -21,23 +21,16 @@ struct PhoneRootView: View {
         Group {
             switch model.storeState {
             case .opening:
-                ProgressView("正在打开 Latch…").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).tint(PhoneTheme.muted)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+                PhoneStateView.loading("正在打开 Latch").background(PhoneTheme.canvas)
             case let .unavailable(failure):
-                ContentUnavailableView {
-                    Label("无法打开安全存储", systemImage: "lock.circle")
-                } description: {
-                    VStack(spacing: 8) {
-                        #if targetEnvironment(simulator)
-                        Text("请在 iPhone 或 iPad 真机上打开 Latch。连接电脑需要设备的安全存储。")
-                        #else
-                        Text(failure.advice)
-                        #endif
-                        Text(failure.code).font(.caption.monospaced()).foregroundStyle(PhoneTheme.muted)
-                    }
-                } actions: {
-                    Button("重试") { Task { await model.open() } }
-                }
+                #if targetEnvironment(simulator)
+                let advice = "请在 iPhone 或 iPad 真机上打开"
+                #else
+                let advice = failure.advice
+                #endif
+                PhoneStateView(title: "无法打开安全存储", detail: advice, symbol: "lock.circle",
+                    action: ("重试", { Task { await model.open() } }), tone: .failure, hint: failure.code)
+                    .background(PhoneTheme.canvas)
             case .ready:
                 if hasComputers { RootTabs(addComputer: { scan = true }).modifier(PhoneQuestionReminders()) }
                 else { PairingWelcome { scan = true }.padding(32).frame(maxWidth: 460) }

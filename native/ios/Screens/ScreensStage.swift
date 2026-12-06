@@ -18,7 +18,14 @@ import UIKit
     /** The list's search field, for the 内容中包含 scene. */
     static var query = ""
     static var scene: String { UserDefaults.standard.string(forKey: "LatchScene") ?? "code" }
-    static var conversationFindQuery: String? { scene == "conversation-find" ? "项目" : nil }
+    static var conversationFindQuery: String? {
+        switch scene {
+        case "conversation-find": "项目"
+        case "conversation-find-start": ""
+        case "conversation-find-none": "发布说明"
+        default: nil
+        }
+    }
     /** The 额度与用量 scenes: the sheet opened from 设置 on this tab. */
     static var usageTab: UsageTab?
     private static var locked = false
@@ -582,13 +589,34 @@ import UIKit
             var store = PhoneProposalStore(); let token = store.begin(daily); store.finish(daily, token: token, list: json(scheduleProposals), windowOpen: true); model.proposals = store
             profile = name != "agent-results"; profilePart = name == "agent-library" ? .library : .activity
         case "agent-unavailable": model.tab = .agents; model.agentPath = [docs]
-        case "general": model.tab = .agents; model.agentPath = [PhoneAgents.generalId]
+        case "general":
+            // A 通用 this Host kept; none is built in.
+            model.tab = .agents; model.agentPath = [PhoneAgents.generalId]
+            model.snapshot = patched(model.snapshot) { $0["generalAgent"] = json(#"{"id":"general","name":"通用","harnessId":"standard","available":true}"#) }
         case "apps": model.tab = .apps
         case "app-page": model.tab = .apps; model.appPath = ["release-check/main"]
+        case "conversation-locked", "conversation-locked-offline":
+            // Content closed with the session open: the dock stays at the bottom while the quota line says Codex is out.
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = .null; model.verifiedUntil = nil
+            model.snapshot = limitedCodex(value, weekly: true)
+            if name == "conversation-locked-offline" { stageDisconnected(model) }
+        case "conversation-window-empty":
+            // The newest message alone is past what one read may carry: the conversation shows none, the row reaches them all.
+            model.tab = .code; model.sessionId = "ses_review"
+            model.detail = patched(findConversation()) { $0["messages"] = .array([]); $0["messageWindow"] = .object(["start": .number(226), "total": .number(226)]) }
         case "conversation-window", "conversation-window-earlier":
             // A long Antigravity-sized session: the newest messages as the conversation, 220 earlier ones behind a row.
             model.tab = .code; model.sessionId = "ses_review"
             model.detail = patched(findConversation()) { $0["messageWindow"] = .object(["start": .number(220), "total": .number(226)]) }
+        case "conversation-loading":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = .null
+        case "agents-closed":
+            model.tab = .agents; model.verifiedUntil = nil
+        case "agents-empty":
+            model.tab = .agents
+            model.snapshot = patched(value) { $0["customAgents"] = .array([]); $0["agentChats"] = .array([]) }
+        case "conversation-find-start", "conversation-find-none":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = findConversation()
         case "inbox-pinned":
             model.tab = .code
             model.snapshot = patched(value) { root in
@@ -596,7 +624,11 @@ import UIKit
                     ["ses_site", "ses_review"].contains(task["id"].string ?? "") ? patched(task) { $0["pinned"] = .bool(true) } : task
                 })
             }
-        case "pairing": scanning = true
+        case "pairing", "pairing-denied", "pairing-unavailable": scanning = true
+        case "agents-failed":
+            model.tab = .agents; model.verifiedUntil = nil; model.agentsReadFailed = model.generation
+        case "conversation-unreadable":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = .null; model.detailFailed = "ses_review"
         case "pairing-compare": model.pairing = .confirming(comparisonCode: "052413")
         case _ where stageComputers(model, name): break
         case _ where stageWork(model, name): break
@@ -764,6 +796,8 @@ import UIKit
             }
             snapshot["tasksComplete"] = .bool(true)
             snapshot["tasksAsOf"] = .string(stamp.string(from: Date()))
+            // 通用 is not built in: these scenes talk with one this Host kept, which the list shows last.
+            snapshot["generalAgent"] = json(#"{"id":"general","name":"通用","harnessId":"standard","available":true}"#)
             snapshot["tasks"] = .array([
                 json(#"{"id":"ses_project_archive","title":"清理旧版附件","harnessId":"standard","workspaceId":"latch","archived":true,"updatedAt":"{{-90000}}","status":"idle"}"#),
                 json(#"{"id":"ses_project_running","title":"检查弱网重连","harnessId":"standard","workspaceId":"latch","board":{"group":"running"},"status":"running","updatedAt":"{{-600}}"}"#),
@@ -1017,6 +1051,19 @@ import UIKit
                 .object(["id": .string("checklist-reply"), "role": .string("assistant"),
                     "text": .string(notes.map { "**\($0.0)**\n\n\($0.1)" }.joined(separator: "\n\n") + "\n\n以上八项都可以在测试项目里检查。")]),
             ])
+        }
+    }
+    /** Codex's weekly or 5-hour limit used up, for the line above the input. */
+    private static func limitedCodex(_ value: NativeJSON, weekly: Bool) -> NativeJSON {
+        let limited = weekly
+            ? json(#"{"plan":"pro","state":"limited","observedAt":"{{-60}}","windows":[{"kind":"five-hour","usedPercent":40,"resetsAt":"{{7800}}"},{"kind":"weekly","usedPercent":100,"resetsAt":"{{324000}}"}]}"#)
+            : json(#"{"plan":"pro","state":"limited","observedAt":"{{-60}}","windows":[{"kind":"five-hour","usedPercent":100,"resetsAt":"{{7800}}"},{"kind":"weekly","usedPercent":64,"resetsAt":"{{400000}}"}]}"#)
+        return patched(value) { object in
+            var catalog = object["catalog"]!.object
+            catalog["harnesses"] = .array(catalog["harnesses"]!.array.map { harness in
+                harness["id"].string == "codex" ? patched(harness) { $0["quota"] = limited } : harness
+            })
+            object["catalog"] = .object(catalog)
         }
     }
     private static func conversation() -> NativeJSON { json(conversationText) }

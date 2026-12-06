@@ -181,6 +181,8 @@ struct PhoneActionFeedback: Equatable {
     @Published var agentProjectMarks: PhoneProjectMarks?
     /** Covers both verification and the subsequent private list read for this computer. */
     @Published var openingAgentsFor: UUID?
+    /** The computer whose last 查看 of 我的 Agent failed, so the list says so until a read of it succeeds. */
+    @Published var agentsReadFailed: UUID?
     @Published var teamListRead: NativeTransportEpoch?
     @Published var teamListRetry: NativeTransportEpoch?
     var teamListOpening: (transport: NativeTransportEpoch, task: Task<Void, Error>)?

@@ -177,7 +177,7 @@ private struct PreviewPage: View {
 
     var body: some View {
         Group {
-            if !item.lease.valid { ContentUnavailableView("内容已收起", systemImage: "lock", description: Text("关闭预览后再打开一次。")) }
+            if !item.lease.valid { PhoneStateView(title: "内容已锁定", detail: "关闭后重新打开", symbol: "lock") }
             else if let text = item.text {
                 ScrollView {
                     if case let .markdown(origin) = item.format, !source {

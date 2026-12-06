@@ -19,9 +19,11 @@ struct AgentsTabView: View {
             if let id = model.agentPath.first {
                 NavigationStack { AgentChat(id: id) }.id([model.generation.uuidString, id])
             }
-            else {
-                ContentUnavailableView("选择 Agent", systemImage: "person.crop.circle")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+            // Only a list with Agents in it asks for a choice; a list showing its own state leaves the detail empty.
+            else if model.agentAccess == .ready && !PhoneAgents.entries(model.snapshot, windowOpen: model.verifiedUntil != nil).isEmpty {
+                PhoneStateView(title: "选择 Agent", symbol: "person.crop.circle").background(PhoneTheme.canvas)
+            } else {
+                PhoneTheme.canvas.ignoresSafeArea()
             }
         }
         .onChange(of: model.agentPath.first, initial: true) { _, id in column = id == nil ? .sidebar : .detail }
@@ -53,22 +55,15 @@ struct HintButton: View {
 /** A smaller data scope: what is locked, with the fine print behind ⓘ. Never an empty list. */
 struct LockedAgents: View {
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "lock").font(.system(size: 13)).foregroundStyle(PhoneTheme.muted)
-            Text("这台设备看不到 Agent").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
-            HintButton(label: "为什么看不到", text: "Agent 的指令、记忆和会话只对能读取全部数据的设备开放。在这台 Mac 的 设置 › 设备 里为这台设备打开「可以看项目文件」后可见。")
-        }.frame(maxWidth: .infinity).padding(.top, 48)
+        PhoneStateView(title: "这台设备看不到 Agent", symbol: "lock",
+            hint: "Agent 的指令、记忆和会话只对能读取全部数据的设备开放。在这台 Mac 的 设置 › 设备 里为这台设备打开「可以看项目文件」后可见。")
     }
 }
 
 /** The Host confirms an earlier write and leaves Agents out until it knows. */
 struct ConfirmingAgents: View {
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "clock").font(.system(size: 13))
-            Text("正在确认上一项修改").font(PhoneTheme.body)
-            HintButton(label: "正在确认", text: "结果确认前不能读取或修改 Agent，Mac 会自己重试。")
-        }.foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity).padding(.top, 48)
+        PhoneStateView(title: "正在确认上一项修改", symbol: "clock", hint: "结果确认前不能读取或修改 Agent，Mac 会自己重试。")
     }
 }
 
@@ -91,14 +86,13 @@ private struct AgentList: View {
     var body: some View {
         let access = model.agentAccess
         let entries = PhoneAgents.entries(model.snapshot, windowOpen: model.verifiedUntil != nil)
+        let delegated = access == .ready ? model.delegatedAttention() : []
+        // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
+        let bare = access != .ready || (entries.isEmpty && delegated.isEmpty && model.createdHelper == nil)
         List(selection: $selection) {
             if !model.connected && (model.offline || model.hostNotice != nil) { CodeConnectionRow() }
             switch access {
-            case .loading: LoadingAgents().plainAgentRow()
-            case .locked: LockedAgents().plainAgentRow()
-            case .confirming: ConfirmingAgents().plainAgentRow()
-            case .closed: ClosedAgents().plainAgentRow()
-            case .hidden: EmptyView()
+            case .loading, .locked, .confirming, .closed, .hidden: EmptyView()
             case .ready:
                 if let receipt = model.createdHelper {
                     if entries.contains(where: { $0.id == receipt.id }) {
@@ -114,7 +108,6 @@ private struct AgentList: View {
                         }.plainAgentRow()
                     }
                 }
-                let delegated = model.delegatedAttention()
                 if !delegated.isEmpty {
                     Section {
                         ForEach(delegated) { DelegatedTaskRow(task: $0).plainAgentRow() }
@@ -122,16 +115,7 @@ private struct AgentList: View {
                         Text("等你处理").font(.headline).foregroundStyle(PhoneTheme.ink).textCase(nil)
                     }.listSectionSeparator(.hidden)
                 }
-                if entries.isEmpty {
-                    // Only the Agents the Host lists: none is built in, so an empty list offers the one way to make one.
-                    VStack(spacing: 14) {
-                        AgentFace(avatar: .unknown, size: 46, face: .idle).accessibilityHidden(true)
-                        Text("还没有 Agent").font(.headline).foregroundStyle(PhoneTheme.ink)
-                        if model.canRun {
-                            Button("新建 Agent", systemImage: "plus") { creating = true }.buttonStyle(PhoneActionStyle(.primary))
-                        }
-                    }.frame(maxWidth: .infinity).padding(.top, 48).plainAgentRow()
-                }
+                if entries.isEmpty && !bare { NoAgents(creating: $creating, fill: false).plainAgentRow() }
                 ForEach(entries) { entry in
                     AgentRow(entry: entry, selected: entry.id == selection).tag(entry.id)
                         .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
@@ -144,6 +128,18 @@ private struct AgentList: View {
         .tint(PhoneTheme.selectedRow)
         .scrollContentBackground(.hidden)
         .background(PhoneTheme.canvas)
+        .overlay {
+            if bare {
+                switch access {
+                case .loading: LoadingAgents()
+                case .locked: LockedAgents()
+                case .confirming: ConfirmingAgents()
+                case .closed: ClosedAgents()
+                case .hidden: if !model.connected { AgentsAway() }
+                case .ready: NoAgents(creating: $creating, fill: true)
+                }
+            }
+        }
         .navigationTitle("我的 Agent")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -168,25 +164,38 @@ private struct AgentList: View {
 }
 
 struct LoadingAgents: View {
+    var body: some View { PhoneStateView.loading("正在读取 Agent") }
+}
+
+/** None is built in: people make their own, here when this device may run sessions, otherwise on the Mac. */
+private struct NoAgents: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Binding var creating: Bool
+    let fill: Bool
     var body: some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small).tint(PhoneTheme.muted).accessibilityHidden(true)
-            Text("正在读取 Agent…").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
-        }.frame(maxWidth: .infinity).padding(.top, 36)
+        PhoneStateView(title: "还没有 Agent", detail: model.canRun ? nil : "在 Mac 上新建", symbol: "person.crop.circle.badge.plus",
+            action: model.canRun ? ("新建 Agent", { creating = true }) : nil, prominent: true, fill: fill)
     }
 }
 
-/** Outside a content window the list is not sent; one tap opens it. */
+/** The Host has not told this phone about Agents and is out of reach. */
+struct AgentsAway: View {
+    var body: some View { PhoneStateView(title: "Mac 不在线", detail: "连上后可以查看", symbol: "wifi.slash") }
+}
+
+/** Outside a content window the list is not sent; one tap opens it. A failed read says so and offers the same tap. */
 struct ClosedAgents: View {
     @EnvironmentObject private var model: PhoneModel
     @AppStorage(PhoneFaceID.key) private var faceID = false
     var body: some View {
-        Group {
-            if model.connected {
-                Button(model.hasContentWindow ? "重新读取 Agent" : PhoneUnlock.reopenWords(faceID: faceID)) { Task { await model.openAgents() } }
-                    .buttonStyle(PhoneActionStyle(.secondary))
-            } else { Text("Mac 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
-        }.frame(maxWidth: .infinity).padding(.top, 48)
+        if !model.connected {
+            AgentsAway()
+        } else if model.agentsReadFailed == model.generation {
+            PhoneStateView(title: "没能读取 Agent", symbol: "exclamationmark.triangle", action: ("重试", { Task { await model.openAgents() } }), tone: .failure)
+        } else {
+            PhoneStateView(title: "Agent 已锁定", symbol: faceID ? "faceid" : "lock",
+                action: (model.hasContentWindow ? "重新读取" : PhoneUnlock.reopenWords(faceID: faceID), { Task { await model.openAgents() } }), prominent: true)
+        }
     }
 }
 

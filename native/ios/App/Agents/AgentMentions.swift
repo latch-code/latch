@@ -100,7 +100,7 @@ struct AgentMentionVisitPage: View {
     var body: some View {
         Group {
             if !accessible {
-                ContentUnavailableView("原会话暂不可查看", systemImage: "bubble.left")
+                PhoneStateView(title: "原会话暂不可查看", symbol: "bubble.left")
             } else if destination.focus == .chat {
                 // Hosts with no message anchor can still open the original, currently readable conversation.
                 AgentConversationPage(sessionId: destination.session, owner: visit.source)

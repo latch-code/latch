@@ -34,6 +34,8 @@ struct ConversationFindSheet: View {
         NavigationStack {
             Group {
                 if available {
+                    // Field, results and keyboard are one surface: the field sits on the sheet's own ground, the list
+                    // below it is plain, and the states take the space the list would.
                     VStack(spacing: 0) {
                         searchField
                         if term.isEmpty { questions(model.transcriptTurns.turns) }
@@ -44,7 +46,9 @@ struct ConversationFindSheet: View {
                     }
                 } else { Color.clear }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(PhoneTheme.canvas)
+            .toolbarBackground(PhoneTheme.canvas, for: .navigationBar)
             .navigationTitle(mode == .search ? "在会话中查找" : "定位提问").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
@@ -76,36 +80,54 @@ struct ConversationFindSheet: View {
                 }.buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 12).frame(minHeight: 44)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 16).padding(.top, 8)
+        .padding(.leading, PhoneSpace.m).padding(.trailing, PhoneSpace.xs).frame(minHeight: 44)
+        .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, PhoneSpace.page).padding(.top, PhoneSpace.xs).padding(.bottom, PhoneSpace.s)
         .onChange(of: term) { _, _ in result = nil }
     }
 
-    private func questions(_ turns: [PhoneTurn]) -> some View {
-        List {
-            if !turns.contains(where: { $0.user != nil }) { Text("还没有提问").foregroundStyle(PhoneTheme.muted) }
-            ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                if let user = turn.user {
-                    let prompt = PhoneHistory.fold(user)?.rest ?? user["text"].string ?? ""
-                    row(numbered ? "第 \(index + 1) 轮" : "提问", Text(prompt.isEmpty ? "查看这一轮" : PhoneConversation.visible(String(prompt.prefix(120)))),
-                        turn: turn.id, lines: 2)
+    @ViewBuilder private func questions(_ turns: [PhoneTurn]) -> some View {
+        if !turns.contains(where: { $0.user != nil }) {
+            PhoneStateView(title: "还没有提问", symbol: "text.bubble")
+        } else {
+            results {
+                Section {
+                    ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
+                        if let user = turn.user {
+                            let prompt = PhoneHistory.fold(user)?.rest ?? user["text"].string ?? ""
+                            row(numbered ? "第 \(index + 1) 轮" : "提问", Text(prompt.isEmpty ? "查看这一轮" : PhoneConversation.visible(String(prompt.prefix(120)))),
+                                turn: turn.id, lines: 2)
+                        }
+                    }
+                } header: {
+                    Text("提问").font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted).textCase(nil)
                 }
             }
-        }.scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    /** The plain list every state of this sheet shares, on the sheet's ground. */
+    private func results<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        List { content() }
+            .listStyle(.plain).scrollContentBackground(.hidden).background(PhoneTheme.canvas)
+            .environment(\.defaultMinListRowHeight, 44)
+            .scrollDismissesKeyboard(.interactively)
     }
 
     @ViewBuilder private func matches(_ term: String) -> some View {
         if let result, result.query == term {
-            List {
-                if result.hits.isEmpty { Text("没有匹配的提问或回复").foregroundStyle(PhoneTheme.muted) }
-                ForEach(result.hits) { hit in
-                    let passage = Text("\(Text(verbatim: hit.before))\(Text(verbatim: hit.match).bold())\(Text(verbatim: hit.after))")
-                    row((hit.prompt ? "提问" : "回复") + (numbered ? " · 第 \(hit.turnNumber) 轮" : ""), passage, turn: hit.turnId, lines: 4)
+            if result.hits.isEmpty {
+                PhoneStateView(title: "没有匹配", detail: "「" + PhoneConversation.visible(String(term.prefix(40))) + "」", symbol: "magnifyingglass")
+            } else {
+                results {
+                    ForEach(result.hits) { hit in
+                        let passage = Text("\(Text(verbatim: hit.before))\(Text(verbatim: hit.match).bold())\(Text(verbatim: hit.after))")
+                        row((hit.prompt ? "提问" : "回复") + (numbered ? " · 第 \(hit.turnNumber) 轮" : ""), passage, turn: hit.turnId, lines: 4)
+                    }
                 }
-            }.scrollDismissesKeyboard(.interactively)
+            }
         } else {
-            ProgressView("正在查找…").font(.subheadline).frame(maxWidth: .infinity, maxHeight: .infinity)
+            PhoneStateView.loading("正在查找")
         }
     }
 
@@ -115,12 +137,14 @@ struct ConversationFindSheet: View {
             select(turn)
         } label: {
             PhoneNavigationLabel {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: PhoneSpace.xs) {
                     Text(label).font(.caption).foregroundStyle(PhoneTheme.muted)
                     passage.foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? nil : lines)
-                }
+                }.padding(.vertical, PhoneSpace.s)
             }
         }.buttonStyle(.plain).accessibilityHint("跳到这一轮")
+            .listRowBackground(Color.clear).listRowSeparatorTint(PhoneTheme.line)
+            .listRowInsets(EdgeInsets(top: 0, leading: PhoneSpace.page, bottom: 0, trailing: PhoneSpace.page))
     }
 
     private enum TranscriptVersion: Equatable {

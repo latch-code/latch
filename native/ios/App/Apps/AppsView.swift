@@ -31,14 +31,13 @@ struct AppsTabView: View {
             if let id = model.appPath.first {
                 if let page = pages.first(where: { $0.id == id }) { AppPageView(page: page) }
                 else {
-                    VStack(spacing: 12) {
-                        Text("找不到这个页面").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                        Button("回到应用") { model.appPath = [] }.buttonStyle(PhoneActionStyle(.secondary))
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+                    PhoneStateView(title: "找不到这个页面", symbol: "questionmark.square.dashed", action: ("回到应用", { model.appPath = [] }))
+                        .background(PhoneTheme.canvas)
                 }
+            } else if pages.isEmpty {
+                PhoneTheme.canvas.ignoresSafeArea()
             } else {
-                ContentUnavailableView("选择应用", systemImage: "square.grid.2x2")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+                PhoneStateView(title: "选择应用", symbol: "square.grid.2x2").background(PhoneTheme.canvas)
             }
         }
     }
@@ -50,13 +49,13 @@ private struct AppPageView: View {
     var body: some View {
         VStack(spacing: 14) {
             AppIcon(name: page.icon, size: 52)
-            Text(page.title).font(.system(size: 20, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
-            Text(page.plugin).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            VStack(spacing: 8) {
-                Text("原生 App 尚未支持打开插件页面。").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                Text("请在这台电脑的 Latch 桌面端打开，或在浏览器连接这台电脑的 Latch 后使用。")
-                    .font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
-            }.multilineTextAlignment(.center).padding(.top, 8)
+            Text(page.title).font(.title3.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
+            Text(page.plugin).font(.footnote).foregroundStyle(PhoneTheme.muted)
+            // Not implemented on the phone yet: say so, and where it opens.
+            VStack(spacing: PhoneSpace.xs) {
+                Text("手机上尚未支持").font(.headline).foregroundStyle(PhoneTheme.ink)
+                Text("在 Mac 或浏览器的 Latch 中打开").font(.subheadline).foregroundStyle(PhoneTheme.muted)
+            }.multilineTextAlignment(.center).padding(.top, PhoneSpace.s)
         }
         .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
         .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)

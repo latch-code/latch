@@ -68,9 +68,10 @@ extension PhoneModel {
             try await ensureVerified()
             guard host == generation, !Task.isCancelled else { return }
             _ = await refresh()
+            if agentsReadFailed == host { agentsReadFailed = nil }
         } catch {
             guard host == generation, !Task.isCancelled, !(error is CancellationError), (error as? NativeFailure) != .declined else { return }
-            if !wentAway(error) { report(error, retry: { @MainActor [weak self] in await self?.openAgents() }) }
+            if !wentAway(error) { agentsReadFailed = host; report(error) }
         }
     }
     var agentAccess: PhoneAgentAccess {

@@ -314,7 +314,7 @@ private struct LicenseText: View {
                         .textSelection(.enabled)
                 }
             } else {
-                ContentUnavailableView("读不到这份文本", systemImage: "doc.questionmark", description: Text("这个安装缺少 \(name).txt"))
+                PhoneStateView(title: "读不到这份文本", detail: "缺少 \(name).txt", symbol: "doc.questionmark", tone: .failure)
             }
         }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
     }

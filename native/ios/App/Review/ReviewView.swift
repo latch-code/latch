@@ -355,17 +355,14 @@ struct ReviewView: View {
                 if list["partial"].bool { Label(PhoneReview.partialWords, systemImage: "exclamationmark.triangle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
                 if let failure = store.listFailure { Label(failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 if let empty = PhoneReview.empty(list), store.files.isEmpty || empty.title.hasPrefix("这个文件夹") {
-                    VStack(spacing: 6) {
-                        Text(empty.title).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
-                        if let detail = empty.detail { Text(detail).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                    }.frame(maxWidth: .infinity).padding(.top, 48)
+                    PhoneStateView(title: empty.title, detail: empty.detail, symbol: "doc.text.magnifyingglass", fill: false)
                 } else if let file {
                     if PhoneReview.contentHidden(file) {
-                        Text(PhoneReview.fileNote(file) ?? "没有可以显示的内容").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48)
+                        PhoneStateView(title: PhoneReview.fileNote(file) ?? "没有可以显示的内容", symbol: "eye.slash", fill: false)
                     } else if let failure = store.fileFailure {
-                        Text(failure).font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48)
+                        PhoneStateView(title: failure, symbol: "exclamationmark.triangle", fill: false, tone: .failure)
                     } else if let lines = store.lines { diff(lines) }
-                    else { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 48) }
+                    else { PhoneStateView.loading(fill: false) }
                     sideQuestionCards(file)
                 }
                 let apart = notes.filter { note in !store.files.contains { note.same(root: $0["root"].string ?? "", path: $0["path"].string ?? "") } }

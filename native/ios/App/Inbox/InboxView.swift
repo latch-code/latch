@@ -63,9 +63,9 @@ struct InboxView: View {
                 } detail: {
                     if model.workItemsShown && model.offersWorkItems {
                         if let id = model.workItemId { WorkItemStack(itemId: id).id(id) }
+                        else if model.workItems.isEmpty { PhoneTheme.canvas.ignoresSafeArea() }
                         else {
-                            ContentUnavailableView("选择待办", systemImage: "checklist")
-                                .foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+                            PhoneStateView(title: "选择待办", symbol: "checklist").background(PhoneTheme.canvas)
                         }
                     } else { sessionDetail }
                 }
@@ -90,7 +90,8 @@ struct InboxView: View {
             if key != nil { Task { await model.loadTeamList() } }
         }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in query = ""; sideQuestionRecipient = nil }
-        .onChange(of: width == .regular && model.tab == .code && model.sessionId == nil && !reviewing && !model.workItemsShown,
+        .onChange(of: width == .regular && model.tab == .code && !reviewing
+            && (model.workItemsShown ? model.workItemId == nil : model.sessionId == nil),
             initial: true) { _, showingCodeList in
             if showingCodeList { visibility = .all }
         }
@@ -204,9 +205,11 @@ struct InboxView: View {
                         model.openReview(id, fromConversation: true)
                         return true
                     }).id(id).modifier(CodeSideQuestionsModifier(session: id, recipient: $sideQuestionRecipient))
+                } else if PhoneSpaces.tasks(model.snapshot, in: .code).isEmpty {
+                    // Nothing to choose: the list draws its own state, the detail stays empty.
+                    PhoneTheme.canvas.ignoresSafeArea()
                 } else {
-                    ContentUnavailableView("选择会话", systemImage: "bubble.left.and.bubble.right")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+                    PhoneStateView(title: "选择会话", symbol: "bubble.left.and.bubble.right").background(PhoneTheme.canvas)
                 }
             }
             .navigationDestination(item: review) { target in
@@ -232,6 +235,10 @@ struct InboxView: View {
         // Once per list, not per row: each lookup walks every handoff and the sessions it names.
         let awaitingReturn = PhoneHandoffs.awaiting(model.snapshot)
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
+        // A Code space with nothing at all draws its state in the middle of the page, as 我的 Agent does; a search or the archive keeps it under the field.
+        let firstUse = shelves.isEmpty && !searching && !showsConnectionStatus && !model.showArchived && !filtering
+            && model.connected && model.snapshot["tasksComplete"].bool && PhoneSessions.archived(tasks).isEmpty
+            && model.otherComputerGroups.isEmpty && !model.workItems.contains { $0.group == .attention }
         return List(selection: selection) {
             InboxSearchField(query: $query, prompt: model.showArchived ? "搜索已归档的会话" : "搜索会话或项目", identifier: "inbox.search").plainRow()
             if connectionRowShown { CodeConnectionRow() }
@@ -299,7 +306,7 @@ struct InboxView: View {
                 }
                 if shelf.id == "waiting", !others.isEmpty { OtherComputersSection(groups: others) }
             }
-            if shelves.isEmpty && !searching && !showsConnectionStatus { emptyState.plainRow() }
+            if shelves.isEmpty && !searching && !showsConnectionStatus && !firstUse { emptyState.plainRow() }
             if searching { ContentSearchSection(query: query) }
             if !model.showArchived, !filtering, case let count = PhoneSessions.archived(tasks).count, count > 0 {
                 Button { model.showArchived = true } label: { ArchivedLine(back: false, count: count) }.buttonStyle(.plain).plainRow()
@@ -311,6 +318,11 @@ struct InboxView: View {
         .scrollContentBackground(.hidden)
         .background(PhoneTheme.canvas)
         .scrollDismissesKeyboard(.interactively)
+        .overlay {
+            if firstUse {
+                PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { creating = true }), prominent: true)
+            }
+        }
         .refreshable { await model.refreshInbox() }
         .sensoryFeedback(.selection, trigger: swiped)
         .background {
@@ -386,14 +398,10 @@ struct InboxView: View {
 
     @ViewBuilder private var emptyState: some View {
         if model.connected && !model.snapshot["tasksComplete"].bool {
-            VStack(spacing: 4) {
-                Text("会话列表尚未完整").font(.subheadline).foregroundStyle(PhoneTheme.muted)
-                Button("刷新会话") { Task { await model.refreshInbox() } }
-                    .buttonStyle(PhoneActionStyle(.quiet))
-            }.frame(maxWidth: .infinity).padding(.vertical, 20)
+            PhoneStateView(title: "会话列表尚未完整", symbol: "arrow.clockwise", action: ("刷新会话", { Task { await model.refreshInbox() } }), fill: false)
         } else if model.showArchived { PhoneStateView(title: "没有已归档的会话", fill: false) }
         else if filtering { PhoneStateView(title: "没有符合的会话", fill: false) }
-        else if model.connected { PhoneStateView(title: "还没有会话", action: ("新会话", { creating = true }), fill: false) }
+        else if model.connected { PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { creating = true }), fill: false) }
     }
 }
 

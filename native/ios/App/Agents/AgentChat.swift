@@ -108,15 +108,11 @@ struct AgentChat: View {
             case .locked: LockedAgents()
             case .confirming: ConfirmingAgents()
             case .closed: ClosedAgents()
-            case .hidden where !model.connected:
-                Text("工作电脑未连接，连接后可以查看助手。").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
+            case .hidden where !model.connected: AgentsAway()
             default:
                 if let entry { chat(entry) }
                 else {
-                    VStack(spacing: 12) {
-                        Text("找不到这个 Agent").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                        Button("回到列表") { model.agentPath = [] }.buttonStyle(PhoneActionStyle(.secondary))
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 48)
+                    PhoneStateView(title: "找不到这个 Agent", symbol: "person.crop.circle.badge.questionmark", action: ("回到列表", { model.agentPath = [] }))
                 }
             }
         }
