@@ -235,7 +235,7 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
     expect(firstFace(undefined, [])).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
   })
 
-  it('sends the Harness once, with the face and what was written; a model only where the Harness runs on Latch’s', () => {
+  it('sends the Harness once, with the face and what was written; a chosen model service goes with either kind of Harness', () => {
     const avatar = { kind: 'face' as const, bracket: 'square' as const, eyes: 'dot' as const, hue: 'pine' as const }
     const draft = {
       harnessId: 'codex',
@@ -253,7 +253,9 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
       mode: 'agent',
       skills: [],
       avatar,
+      model: { providerId: 'svc', model: 'm1' },
     })
+    expect(helperRequest(codex, { ...draft, model: undefined } as never)).not.toHaveProperty('model')
     expect(helperRequest(builtin, { ...draft, harnessId: 'standard', defaultProjectId: 'notes' })).toMatchObject({
       harnessId: 'standard',
       model: { providerId: 'svc', model: 'm1' },

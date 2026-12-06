@@ -270,6 +270,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                         agents={listedAgents(snapshot) ?? []}
                         plugins={creationList.state === 'ready' ? creationList.value.plugins : undefined}
                         writes={writes}
+                        onOptionsRead={() => shell.refresh()}
                         disabled={offline || locked || pickingComputer}
                         onCreated={agent => {
                           writes.clear()

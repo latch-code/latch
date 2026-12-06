@@ -217,7 +217,7 @@ for (const variant of variants)
           const form = page.getByRole('form', { name: '新建 Agent' })
           await form.getByLabel('名字', { exact: true }).fill(variant.person)
           await form.getByRole('button', { name: '更多', exact: true }).click()
-          await form.getByText('它自己的默认', { exact: true }).waitFor()
+          await form.getByRole('button', { name: /^模型/u }).waitFor()
           await capture(page, join(output, 'about-1440-light.png'))
           await form.getByRole('button', { name: '创建', exact: true }).click()
           const input = () =>

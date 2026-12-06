@@ -1,11 +1,11 @@
 import type { HostCatalog } from '@latch-code/protocol'
 import { Button } from '@latch-code/ui'
-import { DraftModelControl, DraftThinkingControl, SessionModelControl, SessionThinkingControl } from '../composer/ModelPanel.tsx'
+import { DraftModelControl, SessionModelControl } from '../composer/ModelPanel.tsx'
 import { ConfigFeedback } from '../composer/ThinkingControl.tsx'
 import { PermissionChip } from '../composer/PermissionChip.tsx'
 import { draftPermission, draftRead, permissionView } from '../composer/permission.ts'
 import { readOnSelect, readsOnPermission, useReading } from '../composer/harnessCatalogue.tsx'
-import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
+import { draftConfig, sessionAccounts, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { isPersonalChat, topicOwner } from './chat.ts'
@@ -16,25 +16,25 @@ import { defineCopy } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     model: '模型',
-    thinking: '思考',
     beforeActing: '新聊天的权限',
     confirmingWrite: '正在确认修改结果',
     resetDefaults: '恢复默认模型和权限',
     defaultHarness: '用 Harness 默认',
     viewOnly: '这台设备只能查看',
     afterTurn: '这一轮结束后可用',
+    accountIdle: '会话空闲后才能换账号',
     confirmingOptions: '正在确认会话选项',
     currentChat: '当前聊天',
   },
   {
     model: 'Model',
-    thinking: 'Thinking',
     beforeActing: 'Permission for new chats',
     confirmingWrite: 'Confirming the change',
     resetDefaults: 'Restore default model and permissions',
     defaultHarness: 'Use Harness default',
     viewOnly: 'This device is read only',
     afterTurn: 'Available after this turn',
+    accountIdle: 'Change accounts once the session is idle',
     confirmingOptions: 'Confirming session options',
     currentChat: 'Current chat',
   },
@@ -76,18 +76,7 @@ export function AgentDefaults({
       <dt>{COPY.model}</dt>
       <dd>
         <DraftModelControl
-          catalog={catalog}
-          choice={choice}
-          onChoice={update}
-          access={access}
-          disabled={disabled}
-          onRead={onRead}
-          onManageModels={onManage}
-        />
-      </dd>
-      <dt>{COPY.thinking}</dt>
-      <dd>
-        <DraftThinkingControl
+          withLevel
           catalog={catalog}
           choice={choice}
           onChoice={update}
@@ -177,6 +166,11 @@ export function CurrentAgentOptions({ shell, owner }: { shell: ShellState; owner
     onRefresh: shell.refreshConfig,
   }
   const hostModels = usesHostModels(harnessInfo)
+  const running = shell.runningInfo ?? harnessInfo
+  // One chat for good: only an account that keeps the same session records can take it over with nothing lost.
+  const accounts = sessionAccounts(catalog, harnessInfo, running).filter(
+    account => account.id === running.id || (account.sessionStore !== undefined && account.sessionStore === running.sessionStore),
+  )
   return (
     <section className="agent-form-section" aria-label={COPY.currentChat}>
       <header>
@@ -184,8 +178,18 @@ export function CurrentAgentOptions({ shell, owner }: { shell: ShellState; owner
       </header>
       {config.length > 0 && (
         <div className="agent-current-options">
-          {!hostModels && <SessionModelControl {...options} reported={current.summary.model} route={current.summary.modelRoute} />}
-          {!hostModels && <SessionThinkingControl {...options} reported={current.summary.model} route={current.summary.modelRoute} />}
+          {!hostModels && (
+            <SessionModelControl
+              {...options}
+              harness={running}
+              withLevel
+              reported={current.summary.model}
+              route={current.summary.modelRoute}
+              accounts={accounts.length > 1 ? accounts : []}
+              onAccount={(account, configId, value) => shell.setConfig(configId, value, { account })}
+              accountBlocked={shell.active ? COPY.accountIdle : undefined}
+            />
+          )}
           {permission?.option && (
             <PermissionChip
               view={permission}

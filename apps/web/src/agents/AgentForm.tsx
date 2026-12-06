@@ -557,7 +557,7 @@ export function AgentForm({
         }}
       />
       <Section title={COPY.execution} aside={<TakesEffect />}>
-        <dl className="agent-facts">
+        <dl className="agent-facts is-controls">
           <dt>{COPY.runner}</dt>
           <dd>
             {/* Fixed at creation: another Harness is another Agent. Latch does not isolate it either way. */}

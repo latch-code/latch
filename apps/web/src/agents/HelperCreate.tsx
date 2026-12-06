@@ -41,7 +41,8 @@ import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentCapabilities, WriteNotice } from './AgentForm.tsx'
 import { DraftAvatarPicker } from './AvatarPicker.tsx'
 import { ABILITY_WORDS, firstFace, helperCandidates, helperCardLine, helperMode, isolationBrief, type HelperCandidate } from './helpers.ts'
-import { usesHostModels } from './model.ts'
+import { agentDefaultChoice, usesHostModels, withAgentDefaultChoice, type AgentDraft } from './model.ts'
+import { DraftModelControl } from '../composer/ModelPanel.tsx'
 import { BeforeActing } from './parts.tsx'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
@@ -83,7 +84,6 @@ const COPY = defineCopy(
     more: '更多',
     model: '用的模型',
     useDefault: '用默认',
-    harnessDefault: '它自己的默认',
     beforeActing: '新聊天的权限',
     workspace: '工作位置',
     ownFolder: '它自己的文件夹',
@@ -126,7 +126,6 @@ const COPY = defineCopy(
     more: 'More',
     model: 'Model',
     useDefault: 'Use default',
-    harnessDefault: 'Harness default',
     beforeActing: 'Permission for new chats',
     workspace: 'Work location',
     ownFolder: 'Its own folder',
@@ -269,7 +268,7 @@ export function helperRequest(
     skills: harness.skills ? (draft.skills ?? []) : [],
     ...(harness.agentContext === 'private' && draft.tools !== undefined ? { tools: draft.tools } : {}),
     avatar: draft.avatar,
-    ...(draft.model && usesHostModels(harness) ? { model: draft.model } : {}),
+    ...(draft.model ? { model: draft.model } : {}),
     ...(draft.engineOptions && Object.keys(draft.engineOptions).length ? { engineOptions: draft.engineOptions } : {}),
     ...(draft.defaultProjectId ? { defaultProjectId: draft.defaultProjectId } : {}),
   }
@@ -290,6 +289,7 @@ export function HelperCreate({
   onCancel,
   onSettings,
   onManageProviders,
+  onOptionsRead,
   workComputer,
 }: {
   catalog: HostCatalog
@@ -304,6 +304,8 @@ export function HelperCreate({
   /** Opens 设置 › Harness, on a device that may change it. */
   onSettings?: () => void
   onManageProviders?: () => void
+  /** After the chosen Harness's lists were read: brings the catalog that carries them. */
+  onOptionsRead?: () => void | Promise<void>
   workComputer?: CustomAgentSummary['workComputer']
 }) {
   const { ready, waiting } = helperCandidates(catalog)
@@ -499,6 +501,18 @@ export function HelperCreate({
   const problem = name.trim() ? undefined : COPY.nameRequired
   // Said where the person decides: Latch does not isolate an external Harness, and one that never asks says that too.
   const isolation = isolationBrief(harness)
+  // The same defaults an existing Agent's settings edit, so a pick here is stored as it is there.
+  const defaults: AgentDraft = {
+    name,
+    description,
+    instructions: draft.instructions,
+    harnessId: harness.id,
+    mode: helperMode(harness),
+    skills: [],
+    ...(draft.model ? { model: draft.model } : {}),
+    ...(draft.engineOptions ? { engineOptions: draft.engineOptions } : {}),
+    ...(draft.defaultProjectId ? { defaultProjectId: draft.defaultProjectId } : {}),
+  }
   const create = async () => {
     if (problem || locked) return
     const saved = await writes.run<CustomAgent>(
@@ -591,7 +605,7 @@ export function HelperCreate({
           {COPY.more}
         </FoldHeader>
         <Collapse open={more}>
-          <dl className="agent-facts helper-more">
+          <dl className="agent-facts is-controls">
             <dt>{COPY.model}</dt>
             <dd>
               {usesHostModels(harness) ? (
@@ -623,7 +637,27 @@ export function HelperCreate({
                   )}
                 </>
               ) : (
-                <span>{COPY.harnessDefault}</span>
+                <DraftModelControl
+                  withLevel
+                  catalog={catalog}
+                  choice={agentDefaultChoice(catalog, defaults)}
+                  onChoice={patch => {
+                    const next = withAgentDefaultChoice(catalog, defaults, patch)
+                    setDraft(previous => {
+                      if (!previous) return previous
+                      const { model: _model, engineOptions: _options, ...rest } = previous
+                      return {
+                        ...rest,
+                        ...(next.model ? { model: next.model } : {}),
+                        ...(next.engineOptions ? { engineOptions: next.engineOptions } : {}),
+                      }
+                    })
+                  }}
+                  access={access}
+                  disabled={locked}
+                  {...(onOptionsRead ? { onRead: onOptionsRead } : {})}
+                  {...(onManageProviders ? { onManageModels: onManageProviders } : {})}
+                />
               )}
             </dd>
             <dt>{COPY.beforeActing}</dt>

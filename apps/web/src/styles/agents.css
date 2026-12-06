@@ -236,6 +236,38 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A fact list whose values are controls (settings, creation). One row height and one left edge for every value: a control's own padding sits outside the column, so its icon or
+   first word starts where a plain value does. */
+.agent-facts.is-controls {
+  align-items: center;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+.agent-facts.is-controls dd {
+  min-height: var(--sp-28);
+}
+/* Labels, plain values and controls in one size: centred rows then share a baseline. */
+.agent-facts.is-controls :is(.ui-hint, .budget-none, .budget-progress, .budget-progress-share) {
+  font-size: inherit;
+  line-height: inherit;
+}
+.agent-facts.is-controls dd > .ui-value-picker:first-child,
+.agent-form-pickers > .ui-value-picker:first-child,
+.agent-current-options > .ui-value-picker:first-child {
+  margin-inline-start: calc(-1 * var(--sp-6));
+}
+.agent-facts.is-controls dd > .chip:first-child,
+.agent-current-options > .chip:first-child {
+  margin-inline-start: calc(-1 * var(--sp-8));
+}
+.agent-facts.is-controls dd > .ui-button:first-child {
+  margin-inline-start: calc(-1 * var(--sp-10));
+}
+.agent-facts.is-controls dd > .budget-control {
+  justify-content: flex-start;
+  overflow: visible;
+  white-space: normal;
+}
 .agent-tab-panel {
   display: grid;
   gap: var(--sp-16);
@@ -1629,9 +1661,6 @@ button.helper-card:focus-visible {
 .helper-fold {
   display: grid;
   gap: var(--sp-8);
-}
-.helper-more {
-  align-items: center;
 }
 
 /* A new topic's place, when it works in a project: the folder, its name and the way back out. */

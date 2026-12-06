@@ -797,7 +797,7 @@ it('keeps the creation draft when choosing a helper again and cancels without wr
     await form.getByRole('button', { name: '换', exact: true }).click()
     await choose('Fake Agent')
     await checkDraft()
-    expect(await form.getByText('它自己的默认', { exact: true }).isVisible()).toBe(true)
+    expect(await form.getByRole('button', { name: /^模型/u }).isVisible()).toBe(true)
     expect((await owner.json<CustomAgentList>('custom-agents')).agents).toEqual(before)
     await mkdir(OUT, { recursive: true })
     await shoot(page, 'creation-draft-kept-1440-light')
