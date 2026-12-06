@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { withHarnessPromptSource } from '@latch-code/harness-acp'
 import { pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
+import { z } from 'zod'
 import type {
   Approval,
   AttachmentRef,
@@ -54,6 +55,19 @@ import { BranchReader } from './branch-reader.ts'
 import type { BoardAttended } from './board.ts'
 import { projectIdOf, type LifecycleEvent, type SessionLifecycle } from './session-lifecycle.ts'
 import { RunSilence, SILENCE_THRESHOLDS, type LiveRun } from './run-silence.ts'
+
+/** An ACP session's start choices not yet set on its agent (`TaskDetail.startChoices`), bounded like a config write. */
+const startChoicesSchema = z
+  .array(
+    z.object({
+      configId: z.string().min(1).max(128),
+      value: z.string().max(1024),
+      category: z.string().max(128).optional(),
+      label: z.string().max(512).optional(),
+    }),
+  )
+  .min(1)
+  .max(32)
 
 /**
  * `harnessId` is Host-only. Only drivers declaring `projectFolders: 'all'` receive the folders. A command-cache reader
@@ -850,6 +864,7 @@ export class HarnessHub implements Bridge {
       contextEvents,
       usageReport,
       steerAttachments,
+      startChoices: reportedChoices,
       ...rest
     } = detail
     const messages =
@@ -877,6 +892,7 @@ export class HarnessHub implements Bridge {
             cost: usageReport.cost,
           })
     const skills = readSessionSkills(reportedSkills)
+    const startChoices = acp && reportedChoices !== undefined ? startChoicesSchema.safeParse(reportedChoices).data : undefined
     return {
       ...rest,
       ...(detail.steer && steerAttachments && member.bridge.steerWithAttachments ? { steerAttachments: true as const } : {}),
@@ -885,6 +901,7 @@ export class HarnessHub implements Bridge {
       ...(acp && contextEvents ? { contextEvents } : {}),
       ...(usage ? { usageReport: usage } : {}),
       ...(skills ? { skills, ...(skillsTruncated === true ? { skillsTruncated: true as const } : {}) } : {}),
+      ...(startChoices ? { startChoices } : {}),
       messages,
       summary: this.present(member.driver.id, detail.summary),
       permission: this.permission(member, detail.permission),

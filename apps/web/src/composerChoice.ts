@@ -12,6 +12,7 @@ import {
   type ProviderSummary,
   type ServiceModelOptions,
   type SessionConfigOption,
+  type StartChoiceView,
   type TaskMode,
   type TaskSummary,
   type WorkspaceInfo,
@@ -253,6 +254,46 @@ export function withCliStartMode(
 ): SessionConfigOption[] | undefined {
   if (configured === undefined || !config) return config as SessionConfigOption[] | undefined
   return config.map(option => (option.category === 'mode' && offers(option, configured) ? { ...option, currentValue: configured } : option))
+}
+
+/**
+ * A session's options with what the Host still holds of its start (`TaskDetail.startChoices`) in place of what the agent
+ * reported, since the next send sets those first. A mode picked from the profile's ladder (`LADDER_MODE`) is the reported mode's.
+ */
+export function withStartChoices(
+  config: readonly SessionConfigOption[],
+  choices: readonly StartChoiceView[] | undefined,
+): SessionConfigOption[] {
+  if (!choices?.length) return config as SessionConfigOption[]
+  return config.map(option => {
+    const choice =
+      choices.find(item => item.configId === option.id)
+      ?? (option.category === 'mode' ? choices.find(item => item.configId === LADDER_MODE) : undefined)
+    return choice && offers(option, choice.value) ? { ...option, currentValue: choice.value } : option
+  })
+}
+
+/**
+ * The same start as a draft's picks, over what the agent reported (`reported`): the choices the next send sets first win.
+ * A pending mode replaces the reported one, and a mode the Host took from the Harness's own settings (`cliStartMode`) is
+ * left out, so the draft's faces show it as that setting, as they did before the send.
+ */
+export function startPicks(
+  harness: Pick<HarnessInfo, 'catalogue'> | undefined,
+  choices: readonly StartChoiceView[],
+  reported: readonly SessionConfigOption[] = [],
+): Record<string, string> {
+  const configured = harness?.catalogue?.cliStartMode
+  const reportedMode = reported.find(option => option.category === 'mode')
+  const modeIds = new Set([LADDER_MODE, harness?.catalogue?.options.find(option => option.category === 'mode')?.id, reportedMode?.id])
+  const isMode = (choice: StartChoiceView) => modeIds.has(choice.configId) || choice.category === 'mode'
+  const modePending = choices.some(isMode)
+  return Object.fromEntries([
+    ...reported.filter(option => !(modePending && option === reportedMode)).map(option => [option.id, option.currentValue] as const),
+    ...choices
+      .filter(choice => configured === undefined || choice.value !== configured || !isMode(choice))
+      .map(choice => [choice.configId, choice.value] as const),
+  ])
 }
 
 /** The picks a start carries: only what the person chose, and only what the list still offers. */

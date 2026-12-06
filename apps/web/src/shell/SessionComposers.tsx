@@ -39,9 +39,11 @@ import {
   moveTargets,
   sessionAccounts,
   startConfig,
+  startPicks,
   cliStartMode,
   withCliStartMode,
   withLadderMode,
+  withStartChoices,
   worktreeProject,
 } from '../composerChoice.ts'
 import { harnessCommandSource } from '../composer/SlashCommands.tsx'
@@ -131,6 +133,7 @@ const COMPOSER_COPY = defineCopy(
     creatorPrompt: '描述想要的功能、界面或工作方法',
     busy: '正在切换，请稍后。',
     startingSettings: '显示发送时的选择，正在等待 Harness 确认设置。',
+    pendingSettings: '下一条消息发出前会先设置这些选择。',
     accountIdle: '会话空闲后才能换账号',
     files: '输入消息 · @ 引用文件',
     commands: '输入消息 · / 选择命令',
@@ -159,6 +162,7 @@ const COMPOSER_COPY = defineCopy(
     creatorPrompt: 'Describe the feature, interface or workflow you want',
     busy: 'Switching. Try again in a moment.',
     startingSettings: 'Showing the submitted choices while the Harness confirms the settings.',
+    pendingSettings: 'These choices are set before the next message is sent.',
     accountIdle: 'Change accounts once the session is idle',
     files: 'Message · @ mention files',
     commands: 'Message · / commands',
@@ -555,23 +559,51 @@ export function SessionComposer({
   const draftReading = useReading(chosenHarness)
   const startingChoice = selectedId === null ? undefined : shell.startingChoice
   const displayedChoice = startingChoice?.choice ?? choice
-  const draftHarness = startingChoice ? findHarness(startingChoice.catalog, displayedChoice.harnessId) : chosenHarness
+  // What the Host still holds of the session's start, which the next send sets first: after a first turn stopped before
+  // it was set, and on a page or device that did not send it. This page's own start under way shows its submitted choices.
+  const heldChoices = selectedId !== null && !startingChoice && current?.summary.id === selectedId ? current.startChoices : undefined
+  // Choices the Host carries across a new context or an account move repeat what the session already reports: only a
+  // choice the report does not show yet changes what is drawn.
+  const startChoices = heldChoices?.some(
+    choice => current?.config?.find(option => option.id === choice.configId)?.currentValue !== choice.value,
+  )
+    ? heldChoices
+    : undefined
+  const sessionConfig = withStartChoices(current?.config ?? [], startChoices)
+  // The chips show them as a draft would, over what the agent reported, from what the Harness lists: what follows the
+  // model is the chosen model's. The open panels stay with the live session, with the choices marked where it offers them.
+  const pendingStart =
+    startChoices?.length && summary && catalog
+      ? {
+          choice: {
+            mode: summary.mode ?? 'agent',
+            harnessId: summary.harnessId,
+            config: startPicks(findHarness(catalog, summary.harnessId), startChoices, current?.config),
+          },
+          catalog,
+        }
+      : undefined
+  const shownStart = startingChoice ?? pendingStart
+  const shownChoice = shownStart?.choice ?? choice
+  const draftHarness = shownStart ? findHarness(shownStart.catalog, shownChoice.harnessId) : chosenHarness
   // The mode the Harness's own CLI is configured for, where this start would take it: shown as the one it starts in.
-  const draftCliMode = cliStartMode(draftHarness, displayedChoice.config)
+  const draftCliMode = cliStartMode(draftHarness, shownChoice.config)
   const draftMode =
-    selectedId === null || startingChoice
+    selectedId === null || shownStart
       ? draftPermission(
           draftHarness,
-          displayedChoice.mode,
+          shownChoice.mode,
           withCliStartMode(
             draftCliMode,
-            withLadderMode(draftHarness, draftConfig(draftHarness, displayedChoice.config)?.config, displayedChoice.config),
+            withLadderMode(draftHarness, draftConfig(draftHarness, shownChoice.config)?.config, shownChoice.config),
           ),
           draftRead(draftHarness, access, draftReading),
           access.scopes,
           draftCliMode,
         )
       : undefined
+  const shownStartHint =
+    startingChoice || current?.activity?.phase === 'starting' ? COMPOSER_COPY.startingSettings : COMPOSER_COPY.pendingSettings
   const permission =
     selectedId === null
       ? draftMode
@@ -581,7 +613,7 @@ export function SessionComposer({
             harness: harnessInfo,
             mode: summary.mode,
             ...(current?.permission ? { permission: current.permission } : {}),
-            config: current?.config ?? [],
+            config: sessionConfig,
             access,
             ...(gate.kind === 'open' ? {} : { locked: gate.kind === 'read-only' ? gate.text : SHELL_COPY.noInput }),
           })
@@ -598,7 +630,7 @@ export function SessionComposer({
     if (!summary) return
     submission.setOverride(summary.id, model && sameModel(model, currentModel) ? undefined : model)
   }
-  const otherOptions = composerOptions(current?.config ?? [], harnessInfo?.capabilities.models.owner === 'latch')
+  const otherOptions = composerOptions(sessionConfig, harnessInfo?.capabilities.models.owner === 'latch')
   // A new-context send that did not start has cleared it on the Host already: there is nothing left to keep.
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
   // A topic of 我的 Agent talks to the helper: the input, ＋ and send only. Its model, thinking and permission are the
@@ -1427,7 +1459,7 @@ export function SessionComposer({
               <ComposerControl name="permission">
                 <ComposerPermission
                   permission={composerPermission}
-                  submitted={startingChoice && draftMode ? { view: draftMode, hint: COMPOSER_COPY.startingSettings } : undefined}
+                  submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
                 />
               </ComposerControl>
               <ComposerControl name="model">
@@ -1451,14 +1483,15 @@ export function SessionComposer({
                 ) : summary ? (
                   <SessionModelControl
                     withLevel
-                    submitted={startingChoice ? { ...startingChoice, hint: COMPOSER_COPY.startingSettings } : undefined}
+                    // A service's model is the route's, which the start's picks do not name.
+                    submitted={shownStart && (startingChoice || !summary.modelRoute) ? { ...shownStart, hint: shownStartHint } : undefined}
                     catalog={catalog}
                     harness={runningInfo}
                     model={effectiveModel}
                     current={currentModel}
                     reported={summary.model}
                     onModel={switchSessionModel}
-                    config={current?.config ?? []}
+                    config={sessionConfig}
                     busy={configBusy.get(summary.id) ?? null}
                     {...(configFeedback.get(summary.id) ? { feedback: configFeedback.get(summary.id)! } : {})}
                     onRefresh={refreshConfig}

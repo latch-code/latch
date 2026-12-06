@@ -849,6 +849,14 @@ export interface TaskSummary extends DriverTaskSummary {
   harnessId: string
 }
 
+/** One pending start choice (`TaskDetail.startChoices`): an option of the Harness by ID, or `LADDER_MODE`, and its value. */
+export interface StartChoiceView {
+  configId: string
+  value: string
+  category?: string
+  label?: string
+}
+
 export interface DriverTaskDetail extends Omit<TaskDetail, 'summary'> {
   summary: DriverTaskSummary
 }
@@ -967,6 +975,12 @@ export interface TaskDetail {
   plan?: PlanEntry[]
   /** Options the harness lets the user change for this session. */
   config?: SessionConfigOption[]
+  /**
+   * What the person chose when starting the session that the Host has not set on the agent yet, such as after the first
+   * turn was stopped: the next send sets it first, so it is what that send runs on. Gone once set or replaced in the
+   * session. `category` and `label` are what the Harness's list said at the start.
+   */
+  startChoices?: StartChoiceView[]
   /**
    * Transport version within one Host lifetime, not a durable replay cursor. `hostTime`: the Host's clock when it sent
    * a streamed state, which the client uses to measure live times on the Host's clock.

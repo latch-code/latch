@@ -4,6 +4,7 @@ import type { ModeGlyph, ModeTier } from '@latch-code/protocol'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  LADDER_MODE,
   ownChoice,
   serviceChoice,
   type HarnessInfo,
@@ -26,10 +27,10 @@ import { DraftModelControl, SessionModelControl } from '../src/composer/ModelPan
 import { MODE_ICONS, PermissionPanel, stripRows } from '../src/composer/PermissionList.tsx'
 import { ComposerPermission, permissionControlTip } from '../src/composer/ComposerPermission.tsx'
 import { pickCaps, pickIndex } from '../src/composer/ModelPanel.tsx'
-import { permissionView, type PermissionRow, type PermissionView } from '../src/composer/permission.ts'
+import { draftPermission, permissionView, type PermissionRow, type PermissionView } from '../src/composer/permission.ts'
 import { controlKeyCaps } from '../src/composer/modelReasoning.ts'
 import { forkedChoice, forkSource } from '../src/forkChoice.ts'
-import { draftConfig } from '../src/composerChoice.ts'
+import { cliStartMode, draftConfig, startPicks, withCliStartMode, withLadderMode, withStartChoices } from '../src/composerChoice.ts'
 
 const service = (id: string, name: string, kind: ProviderSummary['kind']): ProviderSummary => ({
   id,
@@ -388,6 +389,97 @@ describe("a draft's model menu for a Harness with its own models", () => {
     expect(html).toMatch(/class="model-level"[^]*?>Low<\/span>/u)
     expect(html).toMatch(/data-value="gpt-5\.5"[^>]*aria-checked="true"/u)
     expect(html).toMatch(/data-value="gpt-5\.5-mini"[^>]*aria-checked="false"/u)
+  })
+
+  it('shows what the Host still holds of a stopped start on the chips, whether or not the agent reported its options', () => {
+    const harness = codexDirect({
+      catalogue: {
+        ...codexList,
+        options: [
+          ...codexList.options,
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            currentValue: 'read-only',
+            options: [
+              { value: 'read-only', name: 'read-only' },
+              { value: 'full-access', name: 'full-access' },
+            ],
+          },
+        ],
+      },
+      permission: {
+        approvals: 'prompts',
+        readback: 'mode',
+        modeTiers: { 'read-only': { tier: 'ask', line: 'a' }, 'full-access': { tier: 'never', name: 'Full Access', line: 'b' } },
+      },
+    })
+    const catalog = catalogOf(harness)
+    const choices = [
+      { configId: 'model', value: 'gpt-5.5-mini', category: 'model', label: 'GPT-5.5 mini' },
+      { configId: 'reasoning_effort', value: 'low', category: 'thought_level' },
+      { configId: LADDER_MODE, value: 'full-access', category: 'mode' },
+    ]
+    const chip = (
+      config: SessionConfigOption[],
+      submitted?: { choice: { harnessId: string; mode: 'agent'; config: Record<string, string> } },
+    ) =>
+      renderToStaticMarkup(
+        createElement(SessionModelControl, {
+          withLevel: true,
+          catalog,
+          harness,
+          busy: null,
+          model: undefined,
+          current: undefined,
+          config,
+          onConfig() {},
+          onModel() {},
+          ...(submitted ? { submitted: { catalog, ...submitted, hint: '下一条消息发出前会先设置' } } : {}),
+        }),
+      )
+    const amber = (shown: PermissionView | undefined) => [shown?.label, shown?.amber]
+    // Stopped before the agent opened its session: nothing reported, so the draft's faces, from the picks.
+    const picks = startPicks(harness, choices)
+    const before = chip([], { choice: { harnessId: harness.id, mode: 'agent', config: picks } })
+    expect(before).toContain('aria-label="模型：GPT-5.5 mini"')
+    expect(before).toMatch(/class="model-level"[^]*?>Low<\/span>/u)
+    expect(before).toContain('data-shown="true">GPT-5.5 mini<')
+    const draft = draftConfig(harness, picks)!.config
+    expect(amber(draftPermission(harness, 'agent', withLadderMode(harness, draft, picks)))).toEqual(['Full Access', true])
+    // Stopped while setting it: the agent reported its defaults, and the next send still sets the start first. The chip
+    // takes the levels of the chosen model; the live panel marks each choice where the agent offers it.
+    const reported = harness.catalogue!.options
+    const over = startPicks(harness, choices, reported)
+    const after = chip(reported, { choice: { harnessId: harness.id, mode: 'agent', config: over } })
+    const overDraft = draftConfig(harness, over)!.config
+    expect(amber(draftPermission(harness, 'agent', withLadderMode(harness, overDraft, over)))).toEqual(['Full Access', true])
+    expect(after).toContain('data-shown="true">GPT-5.5 mini<')
+    expect(after).toMatch(/class="model-level"[^]*?>Low<\/span>/u)
+    const marked = withStartChoices(reported, choices)
+    expect(marked.map(option => option.currentValue)).toEqual(['gpt-5.5-mini', 'medium', 'full-access'])
+    const session = permissionView({
+      harness,
+      mode: 'agent',
+      permission: harness.permission!,
+      config: marked,
+      access: { legacy: false, local: true },
+    })
+    expect(amber(session)).toEqual(['Full Access', true])
+    // A value the agent does not offer is not drawn as chosen; the start refuses it when it is sent.
+    expect(withStartChoices(reported, [{ configId: 'model', value: 'gone' }])[0]!.currentValue).toBe('gpt-5.5')
+    // The mode the Host took from the Harness's own settings stays that setting, as the draft showed it.
+    const configured = { ...harness, catalogue: { ...harness.catalogue!, cliStartMode: 'full-access' } }
+    expect(startPicks(configured, choices)).toEqual({ model: 'gpt-5.5-mini', reasoning_effort: 'low' })
+    expect(cliStartMode(configured, startPicks(configured, choices))).toBe('full-access')
+    // Also over a reported mode: the pending one replaces it, and the configured one stays the Harness's own.
+    const overConfigured = startPicks(configured, choices, reported)
+    expect(overConfigured.mode).toBeUndefined()
+    const mode = cliStartMode(configured, overConfigured)
+    expect(mode).toBe('full-access')
+    const shown = withCliStartMode(mode, withLadderMode(configured, draftConfig(configured, overConfigured)!.config, overConfigured))
+    expect(amber(draftPermission(configured, 'agent', shown, undefined, undefined, mode))).toEqual(['Full Access', true])
   })
 
   it('keeps the service’s mark on the model chip of a session that started on a service, as on the draft’s', () => {

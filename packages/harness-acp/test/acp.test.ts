@@ -6377,6 +6377,106 @@ describe('what a Harness offers before a session, and choosing it before the fir
     expect(changed.catalogue!()).toBeUndefined()
   })
 
+  describe('a first turn stopped before the draft is set', () => {
+    const DRAFT = [
+      { configId: 'model', value: 'large' },
+      { configId: 'effort', value: 'max' },
+      { configId: 'mode', value: 'workspace-write' },
+    ]
+    // A session first, so the draft's choices are named from what the Harness lists, as a draft picks them.
+    const stopped = async (env: Record<string, string>, waitFor: (log: LogEntry[]) => boolean, slow?: () => Promise<void>) => {
+      const fixture = await preset('codex', { ...CODEX, FAKE_ACP_INITIAL_MODE: 'read-only', ...env })
+      const bridge = await fixture.open()
+      await settled(bridge, (await bridge.createTask({ prompt: 'echo one', requestId: rid() })).sessionId)
+      await slow?.()
+      const { sessionId } = await bridge.createTask({ prompt: 'echo hi', requestId: rid(), config: DRAFT })
+      await vi.waitFor(async () => expect(waitFor(await fixture.log())).toBe(true), { timeout: 5_000, interval: 10 })
+      await bridge.cancel(sessionId)
+      return { fixture, bridge, sessionId, detail: await settled(bridge, sessionId) }
+    }
+    const pending = [
+      { configId: 'model', value: 'large', category: 'model', label: 'Large' },
+      // Max is listed only for the large model, which no session ran on yet: nothing names it.
+      { configId: 'effort', value: 'max', category: 'thought_level' },
+      { configId: 'mode', value: 'workspace-write', category: 'mode', label: 'workspace-write' },
+    ]
+
+    it('keeps them in the detail when the stop comes before the agent opened its session, and sets them on the next send', async () => {
+      const { fixture, bridge, sessionId, detail } = await stopped(
+        { FAKE_ACP_SLOW_SETUP: '1500' },
+        log => received(log, 'session/new').length === 2,
+      )
+      expect(detail.summary.status).toBe('cancelled')
+      expect(detail.config).toBeUndefined()
+      expect(detail.startChoices).toEqual(pending)
+
+      await bridge.prompt(sessionId, 'echo again', rid())
+      const done = await settled(bridge, sessionId)
+      expect(done.summary.status).toBe('idle')
+      expect(done.startChoices).toBeUndefined()
+      expect(set(await fixture.log()).slice(-3)).toEqual([
+        ['model', 'large'],
+        ['effort', 'max'],
+        ['mode', 'workspace-write'],
+      ])
+      expect(done.config?.map(item => [item.id, item.currentValue])).toEqual([
+        ['mode', 'workspace-write'],
+        ['model', 'large'],
+        ['effort', 'max'],
+      ])
+    })
+
+    it('keeps them when the stop withdraws a write of the draft, instead of taking the stop for a refusal', async () => {
+      const answerDir = await mkdtemp(join(tmpdir(), 'latch-start-answer-'))
+      cleanups.push(() => rm(answerDir, { recursive: true, force: true }))
+      const answerFile = join(answerDir, 'answer')
+      const { fixture, bridge, sessionId, detail } = await stopped(
+        { FAKE_ACP_CONFIG_ANSWER_FILE: answerFile },
+        log => set(log).length > 0,
+        () => writeFile(answerFile, 'silent-drop'),
+      )
+      expect(detail.summary.status).toBe('cancelled')
+      expect(detail.messages.filter(message => message.role === 'system')).toEqual([])
+      // The agent's session reports its own defaults; what the next send runs on is still the draft.
+      expect(detail.config?.find(item => item.id === 'model')?.currentValue).toBe('small')
+      expect(detail.startChoices).toEqual(pending)
+
+      await rm(answerFile)
+      await bridge.prompt(sessionId, 'echo again', rid())
+      const done = await settled(bridge, sessionId)
+      expect(done.summary.status).toBe('idle')
+      expect(done.startChoices).toBeUndefined()
+      expect(done.config?.map(item => [item.id, item.currentValue])).toEqual([
+        ['mode', 'workspace-write'],
+        ['model', 'large'],
+        ['effort', 'max'],
+      ])
+    })
+
+    it('drops a pending choice the person changes in the session afterwards', async () => {
+      const answerDir = await mkdtemp(join(tmpdir(), 'latch-start-answer-'))
+      cleanups.push(() => rm(answerDir, { recursive: true, force: true }))
+      const answerFile = join(answerDir, 'answer')
+      const { bridge, sessionId } = await stopped(
+        { FAKE_ACP_CONFIG_ANSWER_FILE: answerFile },
+        log => set(log).length > 0,
+        () => writeFile(answerFile, 'silent-drop'),
+      )
+      await rm(answerFile)
+      await bridge.setConfig!(sessionId, 'mode', 'read-only')
+      expect((await bridge.detail(sessionId)).startChoices?.map(choice => choice.configId)).toEqual(['model', 'effort'])
+
+      await bridge.prompt(sessionId, 'echo again', rid())
+      const done = await settled(bridge, sessionId)
+      expect(done.summary.status).toBe('idle')
+      expect(done.config?.map(item => [item.id, item.currentValue])).toEqual([
+        ['mode', 'read-only'],
+        ['model', 'large'],
+        ['effort', 'max'],
+      ])
+    })
+  })
+
   it('sets the model, then what it offers, then the mode, and reads each back before the first prompt', async () => {
     const fixture = await preset('codex', { ...CODEX, FAKE_ACP_INITIAL_MODE: 'read-only' })
     const bridge = await fixture.open()

@@ -1477,6 +1477,7 @@ export class AgentRuntime implements Bridge {
       ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
       ...(task.plan ? { plan: task.plan } : {}),
       ...(task.config?.length ? { config: task.config } : {}),
+      ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
       permission: this.permissionView(task),
       ...(active && run && this.steerable(run)
         ? { steer: true as const, ...(run.live?.capabilities.steerAttachments ? { steerAttachments: true as const } : {}) }
@@ -8965,7 +8966,8 @@ export class AgentRuntime implements Bridge {
           await this.writeStart(taskId, binding, option, choice.value, signal)
         } catch (error) {
           // A refusal of the value is the agent's answer; anything else, such as a login or a lost process, is its own.
-          if (!(error instanceof RpcError) || error.code === RPC.authRequired) throw error
+          // A stop withdraws the write as a cancelled request: the draft stays for the next send, as it would before it.
+          if (signal.aborted || !(error instanceof RpcError) || error.code === RPC.authRequired) throw error
         }
       }
       const now = live(choice.configId)
