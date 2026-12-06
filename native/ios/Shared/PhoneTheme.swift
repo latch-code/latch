@@ -103,6 +103,7 @@ struct EngineTile: View {
         "cursor": ("brand-cursor-light", "brand-cursor-dark", false),
         "grok": ("brand-grok-dark", "brand-grok-light", false),
         "antigravity": ("brand-antigravity", "brand-antigravity", false),
+        "copilot": ("brand-copilot", "brand-copilot", true),
     ]
     /** Native menus require an Image label, not the tile's composed View. */
     static func menuImage(_ mark: String?, scheme: ColorScheme) -> Image {

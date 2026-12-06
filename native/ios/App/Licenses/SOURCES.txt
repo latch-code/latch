@@ -37,6 +37,9 @@ From the project's own repository, site or signed application:
   e4eb0183ff56becfc6913ccb67cad8587e8ba6b0, packages/desktop/bootstrap/qwen-code-logo.svg.
 - goose: goose.svg, github.com/aaif-goose/goose (Apache-2.0) at commit 0276d567aa00d426161c51e9c0f52baabe5958ea,
   documentation/static/img/goose.svg.
+- GitHub Copilot: copilot.svg, GitHub's own icon set github.com/primer/octicons (MIT) at commit
+  35b70b19ae02abf88ae6d91af1e523ac44b9d9eb (release @primer/octicons@19.43.0), icons/copilot-24.svg, retrieved
+  2026-12-06. Brand terms: https://github.com/logos. The icon set's licence does not license the GitHub Copilot mark.
 - Ollama: ollama.svg, github.com/ollama/ollama (MIT) at commit 675150d6ad2747df1e218ef59de9194bc4a7e538,
   docs/favicon.svg.
 

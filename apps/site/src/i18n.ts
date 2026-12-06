@@ -713,6 +713,14 @@ export const AGENTS: Agent[] = [
     install: 'npm i -g @xai-official/grok',
     runs: 'grok … agent stdio',
   },
+  {
+    id: 'copilot',
+    name: 'GitHub Copilot',
+    mono: true,
+    install: 'npm install -g @github/copilot',
+    docs: 'https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server',
+    runs: 'copilot … --acp --stdio',
+  },
 ]
 
 export const FEATURES = [

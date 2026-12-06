@@ -22,7 +22,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>Works with Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, and any <a href="docs/USAGE.md#先装好一个-harness">ACP agent</a>.</sub></p>
+<p align="center"><sub>Works with Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, GitHub Copilot, and any <a href="docs/USAGE.md#先装好一个-harness">ACP agent</a>.</sub></p>
 
 Latch keeps a Host running on your Mac. The Host drives the agent CLIs you already use — over their own native protocols where supported (`codex app-server`, Claude Code, `opencode serve`, `pi --mode rpc`) or ACP — with their own sign-in, and holds every session so the Mac app, a browser and your phone show the same conversation. Closing the window leaves the agents working.
 

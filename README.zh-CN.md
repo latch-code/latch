@@ -22,7 +22,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>支持 Codex、Claude Code、OpenCode、pi、DeepSeek Harness、Qwen Code、goose、Cursor、Antigravity、Grok Build，以及任何 <a href="docs/USAGE.md#先装好一个-harness">ACP Agent</a>。</sub></p>
+<p align="center"><sub>支持 Codex、Claude Code、OpenCode、pi、DeepSeek Harness、Qwen Code、goose、Cursor、Antigravity、Grok Build、GitHub Copilot，以及任何 <a href="docs/USAGE.md#先装好一个-harness">ACP Agent</a>。</sub></p>
 
 Latch 在你的 Mac 上运行一个 Host。Host 通过各 CLI 原生协议（`codex app-server`、Claude Code、`opencode serve`、`pi --mode rpc`）或 ACP 启动你已经装好、登录好的 Agent，并统一保存所有会话，因此 Mac 桌面端、浏览器与手机看到的是同一段对话。关掉窗口，Agent 会继续运行。
 

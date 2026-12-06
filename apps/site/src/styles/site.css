@@ -772,6 +772,10 @@ html:lang(zh-CN) .hero__joint {
   -webkit-mask-image: url('/brands/goose.svg');
   mask-image: url('/brands/goose.svg');
 }
+.mark--copilot span {
+  -webkit-mask-image: url('/brands/copilot.svg');
+  mask-image: url('/brands/copilot.svg');
+}
 .mark--tile img {
   width: 24px;
   height: 24px;

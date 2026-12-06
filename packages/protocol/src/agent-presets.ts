@@ -308,7 +308,6 @@ export const AGENT_PRESETS: AgentPreset[] = [
     install: 'npm install -g @github/copilot',
     installNote: '需要 Node.js 22 或更高版本；1.0.120 或更高版本',
     login: { command: 'copilot', args: ['login'] },
-    brandMark: false,
     helperCard: {
       face: { bracket: 'round', eyes: 'oval' },
       line: '读写文件，运行命令。',
