@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { latchCodeRoot } from '../src/paths.ts'
 import { parseSelfTest } from '../src/simulator-helper.ts'
+import { swiftTarget } from './native-target.ts'
 
 const run = promisify(execFile)
 const TIMEOUT = 30_000
@@ -26,6 +27,7 @@ export async function buildSimulatorHelper(codeRoot = latchCodeRoot()): Promise<
       '/usr/bin/xcrun',
       [
         'swiftc',
+        ...swiftTarget(),
         '-swift-version',
         '6',
         '-O',

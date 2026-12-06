@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { latchCodeRoot } from '../src/paths.ts'
+import { swiftTarget } from './native-target.ts'
 
 const run = promisify(execFile)
 const VERIFICATION_TIMEOUT = 30_000
@@ -34,7 +35,17 @@ export async function buildHomeHelper(codeRoot = latchCodeRoot()): Promise<strin
   try {
     await run(
       '/usr/bin/xcrun',
-      ['swiftc', '-swift-version', '6', '-O', '-parse-as-library', '-o', temporary, join(codeRoot, 'native', 'macos', 'LatchHome.swift')],
+      [
+        'swiftc',
+        ...swiftTarget(),
+        '-swift-version',
+        '6',
+        '-O',
+        '-parse-as-library',
+        '-o',
+        temporary,
+        join(codeRoot, 'native', 'macos', 'LatchHome.swift'),
+      ],
       { timeout: 120_000, maxBuffer: 1024 * 1024, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() } },
     )
     await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.home', temporary], {
