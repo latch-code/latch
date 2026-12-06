@@ -89,6 +89,18 @@ const approvalCard = (extra: Partial<Approval>, status?: ApprovalStatus, gate?: 
 const offersMore = (html: string) =>
   /<button[^>]*class="ui-button approval-more"[^>]*>更多<svg/u.test(html) && html.includes(`data-label="${APPROVAL_COPY.allowSession}"`)
 /** The words on a card's buttons, in order. */
+/** A card's title as read: its action and path are spanned apart, the words are one string. */
+function titleOf(html: string): string | undefined {
+  const start = html.indexOf('<span class="approval-object"')
+  if (start < 0) return undefined
+  let depth = 0
+  for (const tag of html.slice(start).matchAll(/<(\/?)span\b[^>]*>/gu)) {
+    depth += tag[1] ? -1 : 1
+    if (depth === 0) return html.slice(start, start + tag.index + tag[0].length).replace(/<[^>]+>/gu, '')
+  }
+  return undefined
+}
+
 const buttonLabels = (html: string) =>
   [...html.matchAll(/<button[^>]*class="ui-button"[^>]*>(?:<svg.*?<\/svg>)?([^<]+)<\/button>/g)].map(match => match[1])
 
@@ -385,12 +397,12 @@ describe('approval cards', () => {
     try {
       setLocale('en')
       expect(card(true)).toContain('Result of “Deny” unknown')
-      expect(card(true)).toContain('Write file docs/发布.md')
-      expect(card(false)).toContain('写入文件 docs/发布.md')
+      expect(titleOf(card(true))).toBe('Write file docs/发布.md')
+      expect(titleOf(card(false))).toBe('写入文件 docs/发布.md')
       expect(card(false)).toContain('Result of “拒绝” unknown')
       setLocale('zh-CN')
       expect(card(true)).toContain('「拒绝」的结果未知')
-      expect(card(true)).toContain('写入文件 docs/发布.md')
+      expect(titleOf(card(true))).toBe('写入文件 docs/发布.md')
     } finally {
       setLocale('zh-CN')
     }
@@ -560,8 +572,24 @@ describe('approval cards', () => {
       },
     })
     expect(html).toMatch(
-      /<div class="approval-title"><span class="approval-kind" aria-hidden="true"><svg[^>]*latch-glyph-edit[^>]*>.*?<\/svg><\/span><span class="approval-object">写入文件 docs\/notes\.md<\/span><span class="approval-stat"><span class="stat-add">\+2<\/span>/u,
+      /<div class="approval-title"><span class="approval-kind" aria-hidden="true"><svg[^>]*latch-glyph-edit[^>]*>.*?<\/svg><\/span><span class="approval-object" data-split="">.*?<\/span><span class="approval-stat"><span class="stat-add">\+2<\/span>/u,
     )
+    // The action reads as words and the path as code, its folder apart from its name; the title is the same string.
+    expect(html).toContain(
+      '<span class="approval-action">写入文件</span> <span class="approval-path"><span class="approval-path-folder">docs/</span><wbr/><span class="approval-path-name">notes.md</span></span>',
+    )
+    expect(titleOf(html)).toBe('写入文件 docs/notes.md')
+    // A deep folder may wrap only after a separator.
+    const deep = approvalCard({
+      risk: 'R1',
+      tool: {
+        toolTitle: '写入文件',
+        input: JSON.stringify({ path: 'apps/web/notes.md', content: 'a\n' }),
+        diffs: [{ path: 'apps/web/notes.md', oldText: '', newText: 'a\n' }],
+      },
+    })
+    expect(deep).toContain('<span class="approval-path-folder">apps/<wbr/>web/</span><wbr/>')
+    expect(titleOf(deep)).toBe('写入文件 apps/web/notes.md')
     // No word of waiting stands in for the title, and the tool's ID and 查看改动 sit on the line under it.
     expect(html).not.toMatch(/等你处理|需要你允许/u)
     expect(html).toMatch(
@@ -658,7 +686,7 @@ describe('approval cards', () => {
       )
     try {
       const known = draw()
-      expect(known).toContain('写入文件 release.md')
+      expect(titleOf(known)).toBe('写入文件 release.md')
       expect(known).toContain('验收说明')
       expect(known).toContain('<div class="ui-menu-header" aria-hidden="true"><span>write_file</span>')
       expect(known).not.toContain('class="workbench-tool-name"')
@@ -675,7 +703,7 @@ describe('approval cards', () => {
         locations: ['release.md'],
       } satisfies NonNullable<Approval['tool']>
       const work = draw({ arguments: workInput, tool: workTool })
-      expect(work).toContain('写入文件 release.md')
+      expect(titleOf(work)).toBe('写入文件 release.md')
       expect(work).toContain('<div class="ui-menu-header" aria-hidden="true"><span>write_file</span>')
       expect(work).not.toMatch(/workbench-tool-name|data-single-file|diff-file-header/u)
       const severalPaths = draw({ arguments: workInput, tool: { ...workTool, locations: ['release.md', 'other.md'] } })

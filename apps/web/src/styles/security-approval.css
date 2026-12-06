@@ -19,21 +19,20 @@
   line-height: var(--lh-ui-para) !important;
 }
 
-/* The overview uses the same protected evidence and controls, laid out as one decision card. */
+/*
+ * The card in a conversation, on the board and in the overview: one quiet, solid card with no ring of colour. What
+ * waits is said by the glyph before the title (amber, or red for a high-risk request beside its red reason), never by
+ * the card's edge. Its grid: the glyph's column, then the words (title, notes and the line under the title start at
+ * 24); the evidence and the row of buttons take the card's full width, from the glyph's edge, so code has the room.
+ */
 .approval-panel[data-presentation] {
   margin: 0 !important;
   border: 0 !important;
   background: var(--work-raised) !important;
   border-radius: var(--modal-radius) !important;
-  padding: var(--sp-16) var(--sp-20) !important;
-  box-shadow:
-    var(--work-card-shadow),
-    inset 0 0 0 1px var(--amber-line) !important;
-}
-.approval-panel[data-presentation][data-risky] {
-  box-shadow:
-    var(--work-card-shadow),
-    inset 0 0 0 1px var(--red-line) !important;
+  padding: var(--sp-16) !important;
+  row-gap: var(--sp-12) !important;
+  box-shadow: var(--work-card-shadow) !important;
 }
 .approval-panel[data-presentation] .approval-row {
   display: contents !important;
@@ -41,26 +40,41 @@
 .approval-panel[data-presentation] .approval-what {
   order: 0;
 }
+/* Glyph, the action and its object, the line counts at the trailing edge; the tool's ID, where written, under them. */
 .approval-panel[data-presentation] .approval-title {
-  flex-wrap: wrap;
-  font-size: var(--fs-work-card) !important;
-  line-height: var(--lh-work-card) !important;
-  font-weight: 600;
+  display: grid !important;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: var(--sp-8);
+  row-gap: var(--sp-2);
+  font-size: var(--fs-ui) !important;
+  line-height: var(--lh-ui) !important;
+  font-weight: 500;
 }
-@media (max-width: 767.98px) {
-  .approval-panel[data-presentation] .approval-object {
-    overflow-wrap: break-word;
-  }
+.approval-panel[data-presentation] .approval-title > :is(.approval-object, .approval-command-box) {
+  grid-column: 2;
 }
-/* The tool's ID is the title's tooltip; where nothing can hover it stays written, on a line of its own. */
+.approval-panel[data-presentation] .approval-title > .approval-stat {
+  grid-column: 3;
+}
+/* The glyph sits on the title's first line, centred on it whatever the line wraps or scrolls into. */
+.approval-panel[data-presentation] .approval-kind {
+  grid-column: 1;
+  align-self: start;
+  height: var(--lh-ui);
+}
+.approval-panel[data-presentation][data-risky] .approval-kind {
+  color: var(--red) !important;
+}
+/* The tool's ID is the title's tooltip; where nothing can hover it stays written, under the title's words. */
 .approval-panel[data-presentation] .workbench-tool-name {
   display: none !important;
-  flex-basis: 100%;
+  grid-column: 2 / -1;
   color: var(--muted) !important;
   font-size: var(--fs-caption) !important;
   line-height: var(--lh-caption) !important;
   font-weight: 400;
-  text-align: right;
+  text-align: start;
   white-space: nowrap;
 }
 @media (hover: none) {
@@ -88,24 +102,39 @@
 .approval-panel[data-presentation][data-single-file] .approval-preview .diff-file-header {
   display: none !important;
 }
-.approval-panel[data-presentation] .approval-preview .diff-file {
-  border: 0 !important;
-  box-shadow: none !important;
-}
-.approval-panel[data-presentation] .approval-object {
-  font-size: var(--fs-work-card) !important;
-  line-height: var(--lh-work-card) !important;
-}
 .approval-panel[data-presentation] .approval-notes {
   order: 1;
 }
 .approval-panel[data-presentation] .approval-preview {
   order: 2;
+  padding-inline-start: 0;
 }
+.approval-panel[data-presentation] .approval-preview-inner {
+  padding-top: 0;
+}
+/* Prose in the evidence (the call's reason, a plan) keeps to the words' column; code and arguments take the width. */
+.approval-panel[data-presentation] .approval-preview :is(.approval-reason, .approval-plan) {
+  padding-inline-start: var(--sp-24);
+}
+/* One row, set apart by space alone: 更多 at its leading edge, 拒绝 and 允许 at its trailing edge, all one height. */
 .approval-panel[data-presentation] .approval-buttons {
   order: 3;
   justify-content: end;
+  margin-left: 0;
   margin-top: var(--sp-4);
+}
+.approval-panel[data-presentation]:not([data-file-review])
+  .approval-buttons
+  > :first-child:not(:only-child):is(.approval-more, :not(.ui-button)) {
+  margin-inline-end: auto;
+}
+/* 更多's word stands on the card's edge, as the glyph does; its quiet face reaches into the padding (a phone's larger
+ * button only as far as the card's padding goes). */
+.approval-panel[data-presentation] .approval-more[data-size='md'] {
+  margin-inline-start: calc(-1 * var(--sp-12));
+}
+.approval-panel[data-presentation] .approval-more[data-size='lg'] {
+  margin-inline-start: calc(-1 * var(--sp-16));
 }
 .approval-panel[data-presentation] :is(.approval-uncertain, .approval-failure) {
   order: 4;
@@ -220,6 +249,93 @@
   font-size: var(--fs-mono) !important;
   line-height: var(--lh-mono) !important;
 }
+/*
+ * In a card the title's words are in the interface's font; a bare tool ID stays code. A title cut into its action and
+ * path reads the action in words and the path as code, its folder quieter and its file name in full ink. Where a pointer
+ * can hover the tooltip that holds the whole path, a long folder gives way at its end (the middle of the path) so the
+ * title keeps one line; elsewhere, and whenever the title hides characters, the path wraps and is never cut.
+ */
+.approval-panel[data-presentation] .approval-object:not(.is-command, [data-code]) {
+  font-family: var(--font) !important;
+  font-size: var(--fs-ui) !important;
+  line-height: var(--lh-ui) !important;
+}
+.approval-panel[data-presentation] .approval-object[data-code] {
+  font-size: var(--fs-mono) !important;
+  line-height: var(--lh-ui) !important;
+}
+/* A path that cannot sit beside the action takes the next line whole, so its wrapped lines all start where it starts. */
+.approval-panel[data-presentation] .approval-object[data-split] {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--sp-6);
+  min-width: 0;
+}
+.approval-panel[data-presentation] .approval-action {
+  display: block !important;
+  flex: none;
+  color: var(--ink) !important;
+  font-family: var(--font) !important;
+  font-size: var(--fs-ui) !important;
+  line-height: var(--lh-ui) !important;
+  font-weight: 500;
+}
+/* The path is one box: it breaks only after a "/". */
+.approval-panel[data-presentation] .approval-path {
+  display: block !important;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink) !important;
+  font-family: var(--mono) !important;
+  font-size: var(--fs-mono) !important;
+  line-height: var(--lh-ui) !important;
+  font-weight: 400;
+}
+.approval-panel[data-presentation] :is(.approval-path-folder, .approval-path-name) {
+  font-family: inherit !important;
+  font-size: inherit !important;
+  line-height: inherit !important;
+}
+.approval-panel[data-presentation] .approval-path-folder {
+  display: inline !important;
+  color: var(--muted) !important;
+}
+/* The file name moves to the next line whole; only a name longer than a line breaks inside. */
+.approval-panel[data-presentation] .approval-path-name {
+  display: inline-block !important;
+  max-width: 100%;
+  color: var(--ink) !important;
+  font-weight: 500;
+}
+@media (hover: hover) and (pointer: fine) {
+  /* The tooltip holds the whole path, so the folder gives way at its end and the title keeps one line. */
+  .approval-panel[data-presentation] .approval-object[data-split]:not([data-whole]) {
+    flex-wrap: nowrap;
+  }
+  .approval-panel[data-presentation] .approval-object[data-split]:not([data-whole]) > .approval-path {
+    display: flex !important;
+  }
+  /* Chromium breaks at a <wbr> even where nothing may wrap. */
+  .approval-panel[data-presentation] .approval-object[data-split]:not([data-whole]) wbr {
+    display: none !important;
+  }
+  .approval-panel[data-presentation] .approval-object[data-split]:not([data-whole]) .approval-path-folder {
+    display: block !important;
+    flex: 0 1 auto;
+    min-width: 2ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The folder keeps room for its ellipsis even beside a name longer than the line. */
+  .approval-panel[data-presentation] .approval-object[data-split]:not([data-whole]) .approval-path-name {
+    display: block !important;
+    flex: 0 0 auto;
+    max-width: calc(100% - 2ch);
+  }
+}
 /* A command keeps its own lines and is never cut: what is allowed is what was read. A long one scrolls in its own box,
  * so the choices stay in reach. */
 .approval-object.is-command {
@@ -265,6 +381,34 @@
   font-family: var(--mono) !important;
   font-size: var(--fs-mono) !important;
   white-space: nowrap;
+}
+/* In a card the command reads as code at its size, wrapping where it must, in the title's place. */
+.approval-panel[data-presentation] .approval-object.is-command {
+  font-size: var(--fs-mono) !important;
+  line-height: var(--lh-mono) !important;
+  font-weight: 400;
+}
+/* The counts: small tabular figures at the trailing edge of the title's first line. */
+.approval-panel[data-presentation] .approval-stat {
+  display: inline-flex !important;
+  gap: var(--sp-6);
+  justify-self: end;
+  font-family: var(--font) !important;
+  font-size: var(--fs-caption) !important;
+  line-height: var(--lh-ui) !important;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.approval-panel[data-presentation] .approval-stat > :is(.stat-add, .stat-del) {
+  display: inline !important;
+  font-size: inherit !important;
+  line-height: inherit !important;
+}
+.approval-panel[data-presentation] .approval-stat > .stat-add {
+  color: var(--green) !important;
+}
+.approval-panel[data-presentation] .approval-stat > .stat-del {
+  color: var(--red) !important;
 }
 .approval-see {
   display: inline-flex !important;
@@ -537,6 +681,8 @@
 .approval-preview .diff-remove .diff-sign {
   color: var(--red) !important;
 }
+/* The rest of the lines: a quiet line of text at the foot of the sheet, starting where the code starts (past the
+ * number and sign columns, 32 + 16). */
 .approval-preview .diff-fold {
   display: block !important;
   background: transparent !important;
@@ -546,7 +692,6 @@
   line-height: var(--lh-caption) !important;
 }
 .approval-preview .diff-fold:hover {
-  background: var(--hover) !important;
   color: var(--ink) !important;
 }
 .approval-preview .diff-note {
@@ -620,12 +765,32 @@
   .approval-buttons[data-single] {
     grid-template-columns: minmax(0, 1fr);
   }
-  /* 更多 is a full row under 拒绝 and 允许, where a thumb does not take it for one of them. */
+  /* 拒绝 and 允许 share the full width; 更多, quiet and only as wide as its word, takes a line of its own under them,
+   * where a thumb does not take it for one of them and a tall card does not push the decisions out of reach. */
   .approval-buttons > :not(.ui-button),
   .approval-buttons > .approval-more {
     grid-column: 1 / -1;
+    justify-self: start;
     order: 1;
   }
+  .approval-panel[data-presentation]:not([data-file-review])
+    .approval-buttons
+    > :first-child:not(:only-child):is(.approval-more, :not(.ui-button)) {
+    margin-inline-end: 0;
+  }
+  /* Its touch target reaches into the padding below, so the card ends as far under 更多's word as it starts above the
+   * title. */
+  .approval-panel[data-presentation] .approval-buttons > .approval-more[data-size='lg'] {
+    margin-block-end: calc(-1 * var(--sp-12));
+  }
+}
+/* The evidence in a card: a sheet set into the card with a hairline and the small radius, its hunks parted by a line
+ * and a file's head (when there are several) in the sheet's own colour. */
+.approval-panel[data-presentation] .approval-preview .diff-hunk + .diff-hunk {
+  border-top: 1px solid var(--line);
+}
+.approval-panel[data-presentation] .approval-preview .diff-file-header {
+  background: transparent !important;
 }
 
 /* Composer that this device may watch but not type into: a dashed tray with no shadow, so it does not read as an

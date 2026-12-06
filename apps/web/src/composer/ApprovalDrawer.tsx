@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 
 import { promptInputOf } from './PromptEditor.tsx'
 import type { Approval, ApprovalOption, FileDiff, Message } from '@latch-code/protocol'
@@ -360,8 +360,9 @@ export interface ApprovalDrawerProps {
 /**
  * The request the session waits on, joined to the composer and as wide as it: its title is what it asks to do, after
  * the amber glyph of its kind (a pencil for a write, a terminal for a command), with 查看改动 and the pager under it, and
- * 更多 · 拒绝 · 允许 beside it; a card on the workbench or in a conversation keeps the tool's ID behind the title's
- * tooltip, and folds its preview from 更多. A risky request
+ * 更多 · 拒绝 · 允许 beside it; a card on the workbench or in a conversation (red glyph when risky) sets the action in
+ * words and the path as code, keeps the tool's ID behind the title's tooltip, puts 更多 at the row's leading edge and
+ * folds its preview from 更多. A risky request
  * adds its red reason and the Host's sentence on a line of their own, an agent's ask the line that it is only advisory.
  * Buttons arm after 320ms, Enter does nothing, Esc refuses once and ⌘⏎ allows an ordinary request from inside the card;
  * a key's cap is drawn only while that key would do it. A routine diff unfolds in place on request; everything else
@@ -626,7 +627,18 @@ function ApprovalPanel({
     ...(onStop ? [{ id: '~stop', label: APPROVAL_COPY.stopTurn, onSelect: onStop }] : []),
   ]
   const toolId = presentation && toolName && toolName !== action ? toolName : undefined
-  const headingHint = [command && action !== command.reported && action !== command.command ? action : undefined, toolId]
+  // The title's own words, cut where the action ends and its path begins: the action reads as words, the path as code
+  // with its folder quieter. The text is the same string, only spanned.
+  const titlePath =
+    !command && headingPath !== undefined && heading === action && heading.endsWith(` ${headingPath}`) ? headingPath : undefined
+  const titleVerb = titlePath === undefined ? undefined : heading.slice(0, heading.length - titlePath.length - 1)
+  const titleCut = titlePath === undefined ? -1 : Math.max(titlePath.lastIndexOf('/'), titlePath.lastIndexOf('\\'))
+  const headingHint = [
+    // A long folder may be cut short in the title; the whole path stays in its tooltip.
+    titleCut >= 0 ? titlePath : undefined,
+    command && action !== command.reported && action !== command.command ? action : undefined,
+    toolId,
+  ]
     .filter((value): value is string => !!value)
     .map(escapeHiddenCharacters)
     .join('\n')
@@ -670,9 +682,10 @@ function ApprovalPanel({
       : tool?.kind === 'edit' || diffs.length > 0
         ? EditGlyph
         : WaitingGlyph
-  // One name at every width: a button with its chevron on a desk, a full row that opens a sheet on a phone.
+  // One name at every width: a quiet button with its chevron at the row's leading edge (a sheet on a phone), as tall as
+  // the two decisions.
   const moreTrigger = (props: MenuTriggerProps) => (
-    <Button {...props} variant="ghost" size={phone ? 'lg' : 'md'} menu block={phone} className="approval-more" disabled={running}>
+    <Button {...props} variant="ghost" size={phone ? 'lg' : 'md'} menu className="approval-more" disabled={running}>
       {APPROVAL_COPY.moreChoices}
     </Button>
   )
@@ -681,7 +694,7 @@ function ApprovalPanel({
       <Menu
         label={APPROVAL_COPY.moreChoices}
         className="approval-options"
-        align="end"
+        align="start"
         side="top"
         {...(toolInMenu ? { header: { title: toolId } } : {})}
         sections={[{ id: 'more', items: menuItems }]}
@@ -732,9 +745,36 @@ function ApprovalPanel({
               <ApprovalCommand text={heading} hint={headingHint || undefined} />
             ) : (
               <Tooltip content={headingHint || undefined}>
-                <span className="approval-object">
-                  <VisibleText text={heading} />
-                </span>
+                {titlePath !== undefined && titleVerb !== undefined ? (
+                  <span className="approval-object" data-split="" data-whole={hidden ? '' : undefined}>
+                    <span className="approval-action">
+                      <VisibleText text={titleVerb} />
+                    </span>{' '}
+                    <span className="approval-path">
+                      {titleCut >= 0 && (
+                        <>
+                          <span className="approval-path-folder">
+                            {/* A wrapped folder breaks after a separator, not inside a name. */}
+                            {(titlePath.slice(0, titleCut + 1).match(/[^/\\]*[/\\]/gu) ?? []).map((part, index) => (
+                              <Fragment key={index}>
+                                {index > 0 && <wbr />}
+                                <VisibleText text={part} />
+                              </Fragment>
+                            ))}
+                          </span>
+                          <wbr />
+                        </>
+                      )}
+                      <span className="approval-path-name">
+                        <VisibleText text={titlePath.slice(titleCut + 1)} />
+                      </span>
+                    </span>
+                  </span>
+                ) : (
+                  <span className="approval-object" data-code={heading === toolName ? '' : undefined}>
+                    <VisibleText text={heading} />
+                  </span>
+                )}
               </Tooltip>
             )}
             {stat && (

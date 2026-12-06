@@ -230,26 +230,26 @@
 .diff-ln-one {
   display: none;
 }
-/* The fold bar of a short diff: the rest of its lines, one press away (28, centred, a subtle line above). */
+/*
+ * The rest of a short diff's lines, one press away: a quiet line of text at the sheet's foot, starting where the code
+ * starts (past one 32 number column and the 16 sign column, as an approval's sheet draws them), as tall as a row of
+ * code and a touch target on a phone.
+ */
 .diff-fold {
   display: block;
   width: 100%;
   min-height: 28px;
-  padding: 0 var(--sp-8);
+  padding: 0 var(--sp-12) 0 var(--sp-48);
   border: 0;
-  border-top: 1px solid var(--line);
   background: transparent;
   color: var(--muted);
   font-family: var(--font);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
-  text-align: center;
-  transition:
-    background-color var(--m-micro) var(--e-micro),
-    color var(--m-micro) var(--e-micro);
+  text-align: start;
+  transition: color var(--m-micro) var(--e-micro);
 }
 .diff-fold:hover {
-  background: var(--hover);
   color: var(--ink);
 }
 .diff-fold:focus-visible {
