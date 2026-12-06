@@ -110,6 +110,12 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
         "controls": controls(config),
         "classifiedModes": classifiedRows(),
         "launchControls": value["launchConfigs"].array.map(controls),
+        "heldControls": value["heldConfigs"].array.map(controls),
+        "heldWrites": value["heldWrites"].array.map { probe -> Any in
+            let held = value["heldConfigs"].array, at = Int(probe["at"].integer ?? 0)
+            return write { try PhoneSessionConfig.write(sessionId: "ses_1", configId: probe["configId"].string ?? "", value: probe["value"].string ?? "",
+                detail: at < held.count ? held[at] : .null) }
+        },
         "chatControls": PhoneSessionConfig.controls(.object(["config": config["config"], "summary": .object(["mode": .string("chat"), "level": .string("L3")])]), harness: value["harness"]).map(\.kind.rawValue),
         "configWrites": [
             write { try PhoneSessionConfig.write(sessionId: "ses_1", configId: "model", value: "large", detail: config) },

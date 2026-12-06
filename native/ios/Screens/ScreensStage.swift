@@ -347,6 +347,12 @@ import UIKit
                 model.draftInserts["ses_actions"] = "请再看一下相关测试。"
                 stageDisconnected(model)
             }
+        case "conversation-held-choices":
+            // The first turn stopped before the agent took the start's model, thinking and permission: the Host holds them.
+            model.tab = .code; model.sessionId = "ses_actions"
+            model.detail = patched(json(actionsText)) { detail in
+                detail["startChoices"] = json(#"[{"configId":"model","value":"gpt-5.5-mini","category":"model"},{"configId":"effort","value":"high","category":"thought_level"},{"configId":"mode","value":"auto","category":"mode"}]"#)
+            }
         case "subagents":
             model.tab = .code; model.sessionId = "ses_actions"; _ = model.subagentStops.begin("m3")
             model.snapshot = patched(model.snapshot) { object in

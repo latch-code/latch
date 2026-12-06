@@ -8190,6 +8190,117 @@ S4 -->|是\n继续| End["保留\\n"]`
       { allow: '这个会话都允许这类操作', option: 'o2', more: [], hidden: true, places: ['src/a\\u{200B}.ts'] },
     ])
   })
+  it('shows the start choices the Host still holds in the input box controls, as the web does', async () => {
+    const session = {
+      summary: { id: 'ses_1', harnessId: 'codex', mode: 'agent', level: 'L3' },
+      permission: {
+        modeTiers: { 'read-only': { tier: 'plan' }, default: { tier: 'ask' }, auto: { tier: 'model' }, full: { tier: 'never' } },
+      },
+      config: [
+        {
+          id: 'mode',
+          category: 'mode',
+          currentValue: 'default',
+          options: [
+            { value: 'read-only', name: 'Read only' },
+            { value: 'default', name: 'Default' },
+            { value: 'auto', name: 'Auto' },
+            { value: 'full', name: 'Full access' },
+          ],
+        },
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'gpt-5.5',
+          options: [
+            { value: 'gpt-5.5', name: 'gpt-5.5' },
+            { value: 'gpt-5.5-mini', name: 'gpt-5.5-mini' },
+          ],
+        },
+        {
+          id: 'effort',
+          category: 'thought_level',
+          currentValue: 'medium',
+          options: [
+            { value: 'low', name: '低' },
+            { value: 'medium', name: '中' },
+            { value: 'high', name: '高' },
+          ],
+        },
+      ],
+    }
+    const held = (startChoices: unknown) => ({ ...session, startChoices })
+    const choice = (configId: unknown, value: unknown, extra: object = {}) => ({ configId, value, ...extra })
+    const malformed = [
+      { model: 'gpt-5.5-mini' },
+      [],
+      Array.from({ length: 33 }, () => choice('model', 'gpt-5.5-mini')),
+      [choice('model', 'gpt-5.5-mini'), 'effort'],
+      [choice('model', 'gpt-5.5-mini'), choice('effort', 3)],
+      [choice('', 'gpt-5.5-mini')],
+      [choice('m'.repeat(129), 'gpt-5.5-mini')],
+      [choice('model', 'x'.repeat(1025))],
+      [choice('model', 'gpt-5.5-mini', { category: 7 })],
+      [choice('model', 'gpt-5.5-mini', { label: 'l'.repeat(513) })],
+    ]
+    const result = await invoke({
+      operation: 'phoneActions',
+      heldConfigs: [
+        session,
+        // A model, thinking and a mode from the profile's ladder, each one the session offers.
+        held([
+          choice('model', 'gpt-5.5-mini', { category: 'model', label: 'gpt-5.5-mini' }),
+          choice('effort', 'high'),
+          choice('~mode', 'auto', { category: 'mode' }),
+        ]),
+        // A value the session does not offer stays as reported; the option's own ID wins over the ladder's.
+        held([choice('model', 'huge'), choice('~mode', 'full'), choice('mode', 'auto')]),
+        // Choices that repeat what the agent reports change nothing.
+        held([choice('model', 'gpt-5.5'), choice('mode', 'default')]),
+        ...malformed.map(held),
+      ],
+      heldWrites: [0, 1].flatMap(at => [
+        choice('model', 'gpt-5.5', { at }),
+        choice('model', 'gpt-5.5-mini', { at }),
+        choice('mode', 'auto', { at }),
+      ]),
+    })
+    const reported = [
+      { kind: 'permission', id: 'mode', label: 'Default', amber: false, rows: ['Read only+', 'Default*', 'Auto', 'Full access'] },
+      { kind: 'model', id: 'model', label: 'gpt-5.5', amber: false, rows: ['gpt-5.5*', 'gpt-5.5-mini'] },
+      { kind: 'thinking', id: 'effort', label: '中', amber: false, rows: ['低', '中*', '高'] },
+    ]
+    const [plain, chosen, partly, same, ...broken] = result.heldControls as unknown[]
+    expect(plain).toEqual(reported)
+    expect(chosen).toEqual([
+      { kind: 'permission', id: 'mode', label: 'Auto', amber: false, rows: ['Read only+', 'Default', 'Auto*', 'Full access'] },
+      { kind: 'model', id: 'model', label: 'gpt-5.5-mini', amber: false, rows: ['gpt-5.5', 'gpt-5.5-mini*'] },
+      { kind: 'thinking', id: 'effort', label: '高', amber: false, rows: ['低', '中', '高*'] },
+    ])
+    expect(partly).toEqual([
+      { kind: 'permission', id: 'mode', label: 'Auto', amber: false, rows: ['Read only+', 'Default', 'Auto*', 'Full access'] },
+      reported[1],
+      reported[2],
+    ])
+    expect(same).toEqual(reported)
+    expect(broken).toEqual(malformed.map(() => reported))
+    const sent = (configId: string, value: string) => ({
+      method: 'POST',
+      path: '/link/api/tasks/ses_1/config',
+      body: { configId, value, requestId: '<id>' },
+      words: '切换结果待确认',
+    })
+    // What is identical is what the controls show: with a model held, choosing the reported one is sent (the Host then
+    // drops the held choice) and choosing the held one stays local. A mode is always sent.
+    expect(result.heldWrites).toEqual([
+      'refused',
+      sent('model', 'gpt-5.5-mini'),
+      sent('mode', 'auto'),
+      sent('model', 'gpt-5.5'),
+      'refused',
+      sent('mode', 'auto'),
+    ])
+  })
   it('recovers the first native session list and keeps it when an older equal-revision response arrives', async () => {
     const markers = await mkdtemp(join(tmpdir(), 'latch-native-initial-list-'))
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })

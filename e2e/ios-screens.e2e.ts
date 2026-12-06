@@ -145,6 +145,7 @@ const SCENES = [
   'conversation-find-none',
   'project-files',
   'conversation-actions',
+  'conversation-held-choices',
   'subagents',
   'steer',
   'prompt-queue',

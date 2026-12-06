@@ -365,8 +365,40 @@ public enum PhoneSessionConfig {
         default: false
         }
     }
+    /** `TaskDetail.startChoices` as the Host bounds it, or nothing when any part is out of shape. */
+    private static func heldChoices(_ detail: NativeJSON) -> [(configId: String, value: String)]? {
+        guard case let .array(items) = detail["startChoices"], (1...32).contains(items.count) else { return nil }
+        func optional(_ field: NativeJSON, _ limit: Int) -> Bool { field == .null || field.string.map { $0.utf16.count <= limit } == true }
+        var result: [(configId: String, value: String)] = []
+        for item in items {
+            guard case .object = item, let configId = item["configId"].string, (1...128).contains(configId.utf16.count),
+                  let value = item["value"].string, value.utf16.count <= 1024,
+                  optional(item["category"], 128), optional(item["label"], 512) else { return nil }
+            result.append((configId, value))
+        }
+        return result
+    }
+    /**
+     * The session's options as the input box shows them: what the Host still holds of the start (`detail.startChoices`) in
+     * place of what the agent reported, since the next send sets those first; a mode picked from the profile's ladder
+     * (`~mode`) is the reported mode's. Choices that only repeat what the agent reports, as after a new context, change nothing.
+     */
+    public static func shownConfig(_ detail: NativeJSON) -> [NativeJSON] {
+        let config = detail["config"].array
+        guard let held = heldChoices(detail),
+              held.contains(where: { choice in config.first(where: { $0["id"].string == choice.configId })?["currentValue"].string != choice.value })
+        else { return config }
+        return config.map { option in
+            guard case var .object(fields) = option else { return option }
+            let choice = held.first { $0.configId == option["id"].string }
+                ?? (option["category"].string == "mode" ? held.first { $0.configId == "~mode" } : nil)
+            guard let choice, values(option).contains(where: { $0["value"].string == choice.value }) else { return option }
+            fields["currentValue"] = .string(choice.value)
+            return .object(fields)
+        }
+    }
     public static func controls(_ detail: NativeJSON, harness: NativeJSON) -> [PhoneConfigControl] {
-        let config = detail["config"].array, summary = detail["summary"]
+        let config = shownConfig(detail), summary = detail["summary"]
         let level = summary["level"].string ?? harness["level"].string
         let personalBuiltin = (summary["harnessId"].string ?? harness["id"].string) == "standard"
             && PhoneAgentChat.owner(summary) != nil
@@ -428,10 +460,13 @@ public enum PhoneSessionConfig {
         return PhoneConfigControl(kind: .permission, configId: id, label: now?.name ?? current ?? "权限", rows: shown, amber: now?.neverAsks == true,
             source: option["source"].string.flatMap { PhoneConfigControl.Source(rawValue: $0) })
     }
-    /** Reasserting a mode or startup setting can replace a stale start choice; other identical settings stay local. */
+    /**
+     * Reasserting a mode or startup setting can replace a stale start choice; other identical settings stay local. What is
+     * identical is what the input box shows: the agent's reported value while a start choice is held replaces that choice.
+     */
     public static func write(sessionId: String, configId: String, value: String, detail: NativeJSON) throws -> NativePendingWrite {
         guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), !configId.isEmpty, configId.utf8.count <= 128, value.utf8.count <= 1024,
-              let option = detail["config"].array.first(where: { $0["id"].string == configId }),
+              let option = shownConfig(detail).first(where: { $0["id"].string == configId }),
               option["currentValue"].string != value || option["category"].string == "mode" || option["source"].string == "launch",
               values(option).contains(where: { $0["value"].string == value }) else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .post, path: "/link/api/tasks/\(sessionId)/config", fields: ["configId": .string(configId), "value": .string(value)])
