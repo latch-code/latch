@@ -445,7 +445,8 @@ public enum PhoneSessions {
         }.max { (trim($0["path"].string ?? "").count) < (trim($1["path"].string ?? "").count) }
     }
     /**
-     * 等你处理 while something waits, then saved projects by their latest session, then conversations outside a project.
+     * 等你处理 while something waits, 置顶 (as the web: every pinned session, newest first), 运行中, then saved projects by their
+     * latest session, then conversations outside a project. A pinned session also stays at the head of its own shelf.
      * Archived sessions stay out; a search keeps every row in its own place.
      */
     public static func shelves(tasks: [NativeJSON], workspaces: [NativeJSON], teams: [NativeJSON]? = [], query: String = "",
@@ -461,6 +462,7 @@ public enum PhoneSessions {
             if let group = task["board"]["group"].string { return group == "running" }
             return ["running", "waiting-approval"].contains(task["status"].string ?? "")
         } : []
+        let pinned = needle.isEmpty ? listed.filter { $0["pinned"].bool } : []
         let shelved = waitingIds.union(working.compactMap { $0["id"].string })
         var order: [String] = [], grouped: [String: [NativeJSON]] = [:], labels: [String: String] = [:], other: [NativeJSON] = []
         for task in listed where !shelved.contains(task["id"].string ?? "") {
@@ -475,6 +477,7 @@ public enum PhoneSessions {
         let memberOrder = teams.map(PhoneTeamOrder.init)
         var result: [PhoneShelf] = []
         if !waiting.isEmpty { result.append(PhoneShelf(id: "waiting", label: "等你处理", tasks: pinnedFirst(waiting))) }
+        if !pinned.isEmpty { result.append(PhoneShelf(id: "pinned", label: "置顶", tasks: pinned)) }
         if !working.isEmpty { result.append(PhoneShelf(id: "running", label: "运行中", tasks: working)) }
         for id in order { result.append(PhoneShelf(id: "project:" + id, label: labels[id] ?? id, tasks: pinnedFirst(grouped[id] ?? []), order: memberOrder)) }
         if !other.isEmpty { result.append(PhoneShelf(id: "other", label: "对话", tasks: pinnedFirst(other), order: memberOrder)) }

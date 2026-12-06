@@ -287,8 +287,8 @@ struct InboxView: View {
                     if !collapsed {
                         let visibleRows = shelf.rows.filter { row in row.parentId.map { !teamCollapsed($0) } ?? true }
                         ForEach(visibleRows) { row in
-                            sessionRow(row, acrossProjects: shelf.id == "waiting" || shelf.id == "running", workspaces: workspaces,
-                                listedApproval: approvals.contains(row.id), awaitingReturn: awaitingReturn.contains(row.id))
+                            sessionRow(row, acrossProjects: ["waiting", "pinned", "running"].contains(shelf.id), pinMark: shelf.id != "pinned",
+                                workspaces: workspaces, listedApproval: approvals.contains(row.id), awaitingReturn: awaitingReturn.contains(row.id))
                                 .tag(row.id)
                                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
                                 .listRowBackground(model.sessionId == row.id ? PhoneTheme.selectedRow : PhoneTheme.canvas)
@@ -322,23 +322,25 @@ struct InboxView: View {
         }
     }
 
+    /** A pinned session drawn in 置顶 and again in its own shelf counts once, where it first appears. */
     private func visibleSessionIds(_ shelves: [PhoneShelf]) -> [String] {
-        shelves.flatMap { shelf -> [String] in
+        var seen = Set<String>()
+        return shelves.flatMap { shelf -> [String] in
             guard !disclosure.isCollapsed(shelf.id, computer: computer, filtering: filtering) else { return [] }
             return shelf.rows.filter { row in row.parentId.map { !teamCollapsed($0) } ?? true }.map(\.id)
-        }
+        }.filter { seen.insert($0).inserted }
     }
 
     private func teamCollapsed(_ lead: String) -> Bool {
         disclosure.isCollapsed("team:" + lead, computer: computer, filtering: filtering)
     }
 
-    private func sessionRow(_ row: PhoneShelf.Row, acrossProjects: Bool, workspaces: [NativeJSON], listedApproval: Bool, awaitingReturn: Bool) -> some View {
+    private func sessionRow(_ row: PhoneShelf.Row, acrossProjects: Bool, pinMark: Bool, workspaces: [NativeJSON], listedApproval: Bool, awaitingReturn: Bool) -> some View {
         let task = row.task
         return HStack(spacing: 4) {
             InboxRow(task: task, frozen: frozen,
                 project: acrossProjects ? PhoneSessions.project(of: task, workspaces: workspaces)?["name"].string ?? "对话" : nil,
-                isTeamMember: row.parentId != nil, listedApproval: listedApproval, awaitingReturn: awaitingReturn)
+                isTeamMember: row.parentId != nil, listedApproval: listedApproval, awaitingReturn: awaitingReturn, pinMark: pinMark)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if row.memberCount > 0 {
                 let collapsed = teamCollapsed(row.id)
@@ -623,6 +625,8 @@ struct InboxRow: View {
     let listedApproval: Bool
     /** Handed off and not yet back; worked out once for the whole list. */
     let awaitingReturn: Bool
+    /** Off in 置顶, whose heading already says so. */
+    var pinMark = true
     private var selected: Bool { model.sessionId == task.id }
     var body: some View {
         let status = PhoneSessions.rowStatus(task, frozen: frozen, listedApproval: listedApproval)
@@ -639,7 +643,7 @@ struct InboxRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            if task["pinned"].bool {
+                            if pinMark && task["pinned"].bool {
                                 Image(systemName: "pin").font(.caption).foregroundStyle(PhoneTheme.muted)
                                     .accessibilityLabel("已置顶")
                             }

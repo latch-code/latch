@@ -589,6 +589,13 @@ import UIKit
             // A long Antigravity-sized session: the newest messages as the conversation, 220 earlier ones behind a row.
             model.tab = .code; model.sessionId = "ses_review"
             model.detail = patched(findConversation()) { $0["messageWindow"] = .object(["start": .number(220), "total": .number(226)]) }
+        case "inbox-pinned":
+            model.tab = .code
+            model.snapshot = patched(value) { root in
+                root["tasks"] = .array(value["tasks"].array.map { task in
+                    ["ses_site", "ses_review"].contains(task["id"].string ?? "") ? patched(task) { $0["pinned"] = .bool(true) } : task
+                })
+            }
         case "pairing": scanning = true
         case "pairing-compare": model.pairing = .confirming(comparisonCode: "052413")
         case _ where stageComputers(model, name): break
@@ -1439,8 +1446,8 @@ extension ScreensStage {
     private static func stageInboxAttention(_ model: PhoneModel, base: NativeJSON) {
         let tasks = json("""
         [
-          {"id":"ses_release","title":"核对发布记录","status":"interrupted","pinned":true,
-           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-120}}","runId":"run-release",
+          {"id":"ses_release","title":"核对发布记录","status":"interrupted",
+           "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-80}}","runId":"run-release",
            "board":{"group":"attention","reason":"unknown","settle":"run-release"},"runEnd":{"reason":"forced-stop","unknownResultCount":2}},
           {"id":"ses_build","title":"验收新版本","status":"idle","runOutcome":"failed",
            "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-90}}","runId":"run-build",
@@ -1454,7 +1461,7 @@ extension ScreensStage {
           {"id":"ses_checked","title":"复查部署记录","status":"interrupted",
            "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-170}}","runId":"run-deploy",
            "board":{"group":"done","settle":"run-deploy"},"runEnd":{"reason":"forced-stop","unknownResultCount":1}},
-          {"id":"ses_notes","title":"整理版本说明","status":"idle","pinned":true,
+          {"id":"ses_notes","title":"整理版本说明","status":"idle",
            "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-240}}","board":{"group":"done"}},
           {"id":"ses_review","title":"核对私有主题","status":"failed","agent":{"customAgentId":"\(review)"},
            "harnessId":"codex","workspaceId":"latch","updatedAt":"{{-60}}","board":{"group":"attention","reason":"failed"}}

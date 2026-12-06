@@ -97,6 +97,7 @@ const SCENES = [
   'inbox-attention',
   'inbox-attention-large',
   'inbox-attention-dot',
+  'inbox-pinned',
   'workspace',
   'workspace-offline',
   'session-team',
@@ -837,6 +838,26 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   >
                   expect(positions[words[0]!]!).not.toHaveLength(0)
                   expect(positions[words[1]!]!).not.toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+            } else if (scene === 'inbox-pinned') {
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const words = ['等你处理', '置顶', '换新截图', '让relay'] as const
+                  const positions = JSON.parse((await run(textReader, [shot, '--settled', '--vertical', ...words])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  // 置顶 follows 等你处理, and its sessions are drawn again at the head of their projects.
+                  expect(positions['等你处理'], '等你处理').toHaveLength(1)
+                  expect(positions['置顶'], '置顶').toHaveLength(1)
+                  expect(positions['等你处理']![0]!).toBeLessThan(positions['置顶']![0]!)
+                  for (const title of words.slice(2)) {
+                    expect(positions[title], title).toHaveLength(2)
+                    expect(positions[title]![0]!).toBeGreaterThan(positions['置顶']![0]!)
+                  }
                 },
                 { timeout: 20_000, interval: 500 },
               )

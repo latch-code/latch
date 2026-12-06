@@ -2929,6 +2929,41 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
     })
   })
+  it('puts pinned sessions on a 置顶 shelf after 等你处理, newest first, and keeps them at the head of their own shelf', async () => {
+    const row = (id: string, minute: number, facts = {}) => ({
+      id,
+      title: id,
+      workspaceId: 'p',
+      updatedAt: `2026-11-01T10:${String(minute).padStart(2, '0')}:00Z`,
+      ...facts,
+    })
+    const tasks = [
+      row('old-pin', 1, { pinned: true }),
+      row('chat-pin', 2, { mode: 'chat', workspaceId: undefined, pinned: true }),
+      row('plain', 3),
+      row('waits', 4, { status: 'waiting-approval', pinned: true, board: { group: 'attention', reason: 'approval' } }),
+      row('runs', 5, { status: 'running', workspaceId: 'q', pinned: true, board: { group: 'running' } }),
+      row('gone', 6, { pinned: true, archived: true }),
+    ]
+    const workspaces = [
+      { id: 'p', name: 'P' },
+      { id: 'q', name: 'Q' },
+    ]
+    const shelves = async (query: string) =>
+      ((await invoke({ operation: 'phoneProjection', tasks, workspaces, query, shelfDisclosure: [] })) as { shelves: unknown }).shelves
+    expect(await shelves('')).toEqual([
+      { id: 'waiting', tasks: ['waits'] },
+      { id: 'pinned', tasks: ['runs', 'waits', 'chat-pin', 'old-pin'] },
+      { id: 'running', tasks: ['runs'] },
+      { id: 'project:p', tasks: ['old-pin', 'plain'] },
+      { id: 'other', tasks: ['chat-pin'] },
+    ])
+    // A search keeps every row in its own place, as the web does.
+    expect(await shelves('pin')).toEqual([
+      { id: 'project:p', tasks: ['old-pin'] },
+      { id: 'other', tasks: ['chat-pin'] },
+    ])
+  })
   it('uses Host attention for the native Code shelf and dot, with live waits as the fallback for old summaries', async () => {
     const row = (id: string, minute: number, facts = {}) => ({
       id,
@@ -2988,6 +3023,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           rows: [
             ['waiting', ...release],
             ['waiting', ...build],
+            ['pinned', ...release],
           ],
         },
         {
@@ -2996,6 +3032,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           codeDot: false,
           agentsDot: false,
           rows: [
+            ['pinned', ...release],
             ['project:p', ...release],
             ['project:p', ...build],
           ],
