@@ -25,6 +25,7 @@ struct LatchQuestionAttributes: ActivityAttributes {
         private static let agents = [
             "codex": "Codex", "claude-agent": "Claude Agent", "pi": "pi", "opencode": "OpenCode", "dsh": "DeepSeek Harness",
             "qwen": "Qwen Code", "goose": "goose", "cursor": "Cursor", "antigravity": "Antigravity", "grok": "Grok Build",
+            "copilot": "GitHub Copilot",
         ]
 
         var agentName: String? { approvalAgent.flatMap { Self.agents[$0] } }

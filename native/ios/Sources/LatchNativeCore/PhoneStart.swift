@@ -36,7 +36,8 @@ public struct PhoneStartChoice: Equatable, Sendable {
 public enum PhoneStart {
     enum ServiceRoute: Equatable { case passthrough, translate }
     private static let presetNames = ["codex": "Codex", "claude-agent": "Claude Agent", "pi": "pi", "opencode": "OpenCode",
-        "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "goose", "cursor": "Cursor", "antigravity": "Antigravity", "grok": "Grok Build"]
+        "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "goose", "cursor": "Cursor", "antigravity": "Antigravity", "grok": "Grok Build",
+        "copilot": "GitHub Copilot"]
     private static let wires = ["openai-compatible": "chat-completions", "openai-responses": "responses", "anthropic": "anthropic-messages"]
     private static let translations = ["responses:chat-completions", "anthropic-messages:chat-completions", "anthropic-messages:responses", "responses:anthropic-messages"]
     static func serviceRoute(_ harness: NativeJSON, provider: NativeJSON) -> ServiceRoute? {
