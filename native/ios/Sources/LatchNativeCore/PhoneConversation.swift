@@ -212,6 +212,16 @@ public enum PhoneConversation {
         if !(detail["liveReasoning"].string ?? "").isEmpty { live["reasoning"] = detail["liveReasoning"] }
         return .object(live)
     }
+    /**
+     * A long session read on its newest messages: how many earlier ones the detail leaves out, of how many in all. Nil for
+     * a whole detail, or for a window whose counts do not add up.
+     */
+    public static func messageWindow(_ detail: NativeJSON) -> (start: Int, total: Int)? {
+        let window = detail["messageWindow"]
+        guard window != .null, let start = window["start"].integer, let total = window["total"].integer,
+              start <= total, Int(total) - Int(start) == detail["messages"].array.count else { return nil }
+        return (Int(start), Int(total))
+    }
     public static func turns(_ messages: [NativeJSON]) -> [PhoneTurn] {
         var result: [PhoneTurn] = []
         for message in messages {

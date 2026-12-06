@@ -61,6 +61,50 @@ describe('restricted tool presentation', () => {
     expect(() => page('row=0&part=1', '"' + malformed.version + '"')).toThrow()
   })
 
+  it('opens a long session on its newest messages sized by what the device may see, and pages only what cannot fit', () => {
+    // 228 messages of file edits with 12 KB results and path-heavy replies: over 1 MiB, like an ordinary agent session.
+    const messages: Message[] = Array.from({ length: 228 }, (_, index) =>
+      index % 2
+        ? edit({ id: `edit-${index}`, tool: { ...edit().tool!, output: `${secret} ${'/'.repeat(4_000)}${'x'.repeat(8_000)}` } })
+        : { id: `reply-${index}`, role: 'assistant', text: `[file](file:///Users/me/project/src/${index}.ts) **done**` },
+    )
+    const original = source(messages)
+    const read = (project: (detail: TaskDetail) => TaskDetail, q = '') => {
+      const body = transcriptResponse(original, project, 'host', 7, new URLSearchParams(q), undefined)
+      return { body, value: JSON.parse(body) as TaskDetail & { bodyFormat?: string } }
+    }
+    const all = read(allTaskContent)
+    expect(all.value.bodyFormat).toBeUndefined()
+    expect(Buffer.byteLength(all.body)).toBeLessThanOrEqual(393_216)
+    expect(all.value.messages.at(-1)!.id).toBe('edit-227')
+    expect(all.value.messageWindow).toEqual({ start: 228 - all.value.messages.length, total: 228 })
+    expect(all.value.messages[0]!.id).toBe(messages[all.value.messageWindow!.start]!.id)
+    expect(all.value).toMatchObject({ sync: { instanceId: 'host', revision: 7 }, liveText: '', cursor: 9 })
+    // The edit results this device may not see do not count: it gets more of the newest messages, never hidden bytes.
+    const work = read(workTaskContent)
+    expect(work.body).not.toContain(secret)
+    expect(work.value.messageWindow?.start ?? 0).toBeLessThan(all.value.messageWindow!.start)
+    expect(work.value.messages.length).toBeGreaterThan(all.value.messages.length)
+    // Earlier messages keep their indices for the one-by-one reader.
+    const earlier = JSON.parse(
+      transcriptResponse(original, allTaskContent, 'host', 7, new URLSearchParams(`row=${all.value.messageWindow!.start - 1}`), undefined),
+    )
+    expect(earlier).toMatchObject({ bodyFormat: 'transcript-v1', index: all.value.messageWindow!.start - 1, count: 228 })
+    // Asked for directly, a session that fits whole has no window; a window never goes with a row.
+    const short = source(messages.slice(-4))
+    const tail = JSON.parse(transcriptResponse(short, allTaskContent, 'host', 7, new URLSearchParams('window=tail'), undefined))
+    expect(tail.messages).toHaveLength(4)
+    expect(tail.messageWindow).toBeUndefined()
+    expect(() => transcriptResponse(short, allTaskContent, 'host', 7, new URLSearchParams('window=tail&row=1'), undefined)).toThrow()
+    expect(() => transcriptResponse(short, allTaskContent, 'host', 7, new URLSearchParams('window=head'), undefined)).toThrow()
+    // A single newest message too large to show leaves an empty window, still a conversation one can reply in.
+    const huge = source([...messages.slice(0, 3), { id: 'huge', role: 'assistant', text: '字'.repeat(400_000) }])
+    expect(JSON.parse(transcriptResponse(huge, allTaskContent, 'host', 7, new URLSearchParams(), undefined))).toMatchObject({
+      messages: [],
+      messageWindow: { start: 4, total: 4 },
+    })
+  })
+
   it('shows a call named as simulator input with its real arguments unless they have the tool’s exact shape', () => {
     const approval = (args: Record<string, unknown>) => ({
       id: 'approval-1',

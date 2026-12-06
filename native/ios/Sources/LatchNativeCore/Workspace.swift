@@ -42,6 +42,15 @@ public enum NativeJSON: Codable, Sendable, Equatable {
         let value = try encoder.encode(self)
         guard value.count <= 1_048_576 else { throw NativeFailure.invalidRecord }; return value
     }
+    /**
+     * The size checks and the cached copy. `encoded()` writes `/` as `\/`, so a body the Host sent under the bound could
+     * measure over it there; this spelling is the Host's.
+     */
+    public func stored() throws -> Data {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let value = try encoder.encode(self)
+        guard value.count <= 1_048_576 else { throw NativeFailure.invalidRecord }; return value
+    }
 }
 
 public struct NativePendingWrite: Codable, Sendable {
@@ -507,7 +516,7 @@ public actor NativeWorkspace {
               let next = value["sync"]["revision"].integer, next >= (detailRevisions[id] ?? 0) else { throw NativeFailure.invalidRecord }
         detailRevisions[id] = next; detailOrder.removeAll { $0 == id }; detailOrder.append(id)
         while detailOrder.count > 16 { detailRevisions.removeValue(forKey: detailOrder.removeFirst()) }
-        try await vault.storeBody(value.encoded(), name: "detail-" + id, lease: lease)
+        try await vault.storeBody(value.stored(), name: "detail-" + id, lease: lease)
         guard epoch == current else { throw NativeFailure.unavailable }
         try lease.requireValid()
         return value
@@ -1712,36 +1721,43 @@ public actor NativeWorkspace {
         let evidence = try state.authority.issue(lease: state.lease)
         let checkpoint = notice == nil ? nil : try await listCheckpoint()
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-        let detail: NativeJSON
-        do {
-            detail = try await getJSON("/link/api/tasks/" + reading.sessionId, body: true, on: installedTransport,
-                headers: ["x-latch-body": "reader-v1"])
-        } catch where (error as? NativeFailure) == .invalidRecord || error is DecodingError {
-            // A nested array or object can exceed NativeJSON's width/depth even in a sub-MiB HTTP response.
-            guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-            return .transcript(try await readTranscript(for: reading, index: nil, details: false, part: 0, version: nil))
+        func offer(_ detail: NativeJSON) throws -> NativeBodyReadResult? {
+            if detail["bodyFormat"].string == "transcript-v1" {
+                let page = try NativeTranscriptPage(detail, session: reading.sessionId, instance: state.instanceId)
+                guard page.index == page.count - 1, !page.details, page.part == 0 else { throw NativeFailure.invalidRecord }
+                return .transcript(NativeTranscriptUpdate(page: page, evidence: evidence))
+            }
+            var check = NativeTaskPublicationGate(instanceId: state.instanceId, sessionId: reading.sessionId)
+            let ticket = check.capture()
+            guard detail["summary"]["id"].string?.utf8.elementsEqual(reading.sessionId.utf8) == true,
+                  detail["sync"]["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true else { throw NativeFailure.invalidRecord }
+            let candidate: NativeTaskCandidate
+            do { candidate = try NativeTaskCandidate(http: detail) } catch NativeFailure.invalidRecord { return nil }
+            guard check.acceptHTTP(candidate, ticket: ticket) != nil else { throw NativeFailure.invalidRecord }
+            return .complete(try state.offer(NativeBodyUpdate(http: candidate, checkpoint: checkpoint, evidence: evidence), priority: 1))
         }
-        guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-        if detail["bodyFormat"].string == "transcript-v1" {
-            let page = try NativeTranscriptPage(detail, session: reading.sessionId, instance: state.instanceId)
-            guard page.index == page.count - 1, !page.details, page.part == 0 else { throw NativeFailure.invalidRecord }
-            return .transcript(NativeTranscriptUpdate(page: page, evidence: evidence))
+        /** Nil when the response exceeds NativeJSON's limits: a nested array or object can, even under 1 MiB. */
+        func read(_ path: String) async throws -> NativeJSON? {
+            do {
+                let detail = try await getJSON(path, body: true, on: installedTransport, headers: ["x-latch-body": "reader-v1"])
+                guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
+                return detail
+            } catch where (error as? NativeFailure) == .invalidRecord || error is DecodingError {
+                guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
+                return nil
+            }
         }
-        var check = NativeTaskPublicationGate(instanceId: state.instanceId, sessionId: reading.sessionId)
-        let ticket = check.capture()
-        guard detail["summary"]["id"].string?.utf8.elementsEqual(reading.sessionId.utf8) == true,
-              detail["sync"]["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true else { throw NativeFailure.invalidRecord }
-        let candidate: NativeTaskCandidate
-        do { candidate = try NativeTaskCandidate(http: detail) }
-        catch NativeFailure.invalidRecord {
-            return .transcript(try await readTranscript(for: reading, index: nil, details: false, part: 0, version: nil))
-        }
-        guard check.acceptHTTP(candidate, ticket: ticket) != nil else { throw NativeFailure.invalidRecord }
-        return .complete(try state.offer(NativeBodyUpdate(http: candidate, checkpoint: checkpoint, evidence: evidence), priority: 1))
+        let path = "/link/api/tasks/" + reading.sessionId
+        if let detail = try await read(path), let result = try offer(detail) { return result }
+        // What this phone cannot hold whole opens on its newest messages; only when those cannot be read either is the
+        // latest message offered page by page.
+        if let detail = try await read(path + "?format=reader-v1&window=tail"), let result = try offer(detail) { return result }
+        return .transcript(try await readTranscript(for: reading, index: nil, details: false, part: 0, version: nil, reason: .unreadable))
     }
 
     /** A nil row chooses the latest record, -1 the non-message state. Pages are memory-only and never acknowledged. */
-    public func readTranscript(for reading: NativeBodyReading, index: Int?, details: Bool, part: Int, version: String?) async throws -> NativeTranscriptUpdate {
+    public func readTranscript(for reading: NativeBodyReading, index: Int?, details: Bool, part: Int, version: String?,
+                               reason: NativeTranscriptPage.Reason = .large) async throws -> NativeTranscriptUpdate {
         let state = try body(reading), current = epoch
         let evidence = try state.authority.issue(lease: state.lease)
         guard index.map({ (-1...9_999_999_999).contains($0) }) ?? true, (0...9_999_999_999).contains(part),
@@ -1752,7 +1768,7 @@ public actor NativeWorkspace {
         let headers = version.map { ["if-match": "\"" + $0 + "\""] } ?? [:]
         let value = try await getJSON(path, body: true, on: installedTransport, headers: headers)
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-        let page = try NativeTranscriptPage(value, session: reading.sessionId, instance: state.instanceId)
+        let page = try NativeTranscriptPage(value, session: reading.sessionId, instance: state.instanceId, reason: reason)
         guard page.index == (index ?? page.count - 1), page.details == details, page.part == part,
               version.map({ $0 == page.version }) ?? true else { throw NativeFailure.invalidRecord }
         return NativeTranscriptUpdate(page: page, evidence: evidence)
@@ -1847,7 +1863,7 @@ public actor NativeWorkspace {
         offer.applied = true; state.offers[receipt.evidence.id] = offer
         if receipt.body, let latest = state.latest, latest.evidence === receipt.evidence {
             let current = epoch
-            try await vault.storeBody(latest.detail.encoded(), name: "detail-" + state.reading.sessionId, lease: state.lease)
+            try await vault.storeBody(latest.detail.stored(), name: "detail-" + state.reading.sessionId, lease: state.lease)
             guard bodyState === state, epoch == current, state.authority.accepts(receipt.evidence) else { throw NativeFailure.expired }
         }
         try await persistBodyProgress(state.reading.id)

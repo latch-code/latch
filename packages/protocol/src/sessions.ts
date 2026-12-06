@@ -936,6 +936,11 @@ export interface TaskDetail {
   }
   summary: TaskSummary
   messages: Message[]
+  /**
+   * Only on a native reader's first read of a long session: `messages` holds the newest ones, after `start` earlier
+   * messages of `total`. The earlier ones are read one by one.
+   */
+  messageWindow?: { start: number; total: number }
   queue?: PromptQueueItem[]
   questions?: AgentQuestion[]
   /** The person's 「记住…」 in this session that the Host did not keep, by the message's request, with why; never the text. */

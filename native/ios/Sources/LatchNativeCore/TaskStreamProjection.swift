@@ -52,7 +52,7 @@ private enum TaskStreamCheck {
     static func bounded(_ value: NativeJSON) -> Bool {
         // Keep every NativeJSON bound, including object width after adding sync/clock fields. This round trip visits
         // the whole detail; this correctness checkpoint does not claim constant CPU cost for a native delta.
-        guard let data = try? value.encoded() else { return false }
+        guard let data = try? value.stored() else { return false }
         return (try? NativeJSON.decode(data)) != nil
     }
 }

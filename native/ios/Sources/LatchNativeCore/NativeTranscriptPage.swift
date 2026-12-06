@@ -2,6 +2,9 @@ import Foundation
 
 /** One read-only page from the caller's projected session. No page is a complete task or an applied cursor. */
 public struct NativeTranscriptPage: Sendable {
+    /** Why the latest message is shown on its own: the session's live state is too large, or its detail cannot be read. */
+    public enum Reason: Sendable { case large, unreadable }
+    public let reason: Reason
     public let sessionId: String
     public let revision: UInt64
     public let index: Int
@@ -14,7 +17,7 @@ public struct NativeTranscriptPage: Sendable {
     public let escaped: Bool
     public let text: String
 
-    public init(_ value: NativeJSON, session: String, instance: String) throws {
+    public init(_ value: NativeJSON, session: String, instance: String, reason: Reason = .large) throws {
         guard value["bodyFormat"].string == "transcript-v1",
               value["sessionId"].string?.utf8.elementsEqual(session.utf8) == true,
               value["instanceId"].string?.utf8.elementsEqual(instance.utf8) == true,
@@ -31,7 +34,7 @@ public struct NativeTranscriptPage: Sendable {
         else { throw NativeFailure.invalidRecord }
         let version = value["version"].string
         guard parts > 1 ? LinkBytes.matches(version ?? "", "[a-f0-9]{64}") : value["version"] == .null else { throw NativeFailure.invalidRecord }
-        self.sessionId = session; self.revision = revision; self.count = Int(count); self.index = index
+        self.reason = reason; self.sessionId = session; self.revision = revision; self.count = Int(count); self.index = index
         self.part = Int(part); self.parts = Int(parts); self.version = version
         self.details = field == "details"; self.role = role; self.text = text; self.escaped = escaped
     }

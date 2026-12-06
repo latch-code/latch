@@ -25,6 +25,8 @@ struct ConversationView: View {
     @State private var readingPanel: SessionFilesContext?
     /** 按文字重建 from the stop row of a session its Harness lost. */
     @State private var rebuilding = false
+    /** The earlier messages of a long session, read one by one over the conversation. */
+    @State private var earlier: EarlierMessages?
     @Environment(\.horizontalSizeClass) private var width
     @AppStorage(PhoneFaceID.key) private var faceID = false
     private var summary: NativeJSON { model.currentSummary }
@@ -98,16 +100,20 @@ struct ConversationView: View {
         .sheet(isPresented: $rebuilding, onDismiss: { model.openPendingImport() }) { RebuildLostSheet(summary: hasContent ? model.detail["summary"] : summary).presentationCornerRadius(28) }
         // The handoffs this session is part of, read again when the snapshot says they changed.
         .task(id: [id, PhoneHandoffs.involved(model.snapshot, sessionId: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadHandoffs(id) }
-        .onChange(of: model.verifiedUntil) { _, value in if value == nil { preview = nil; panelPreview = nil; filePanel = nil } }
-        .onChange(of: model.contentGeneration) { _, _ in preview = nil; finding = nil; cancelFile() }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in preview = nil; finding = nil }
+        .sheet(item: $earlier) { EarlierMessagesSheet(earlier: $0) }
+        .onChange(of: model.verifiedUntil) { _, value in if value == nil { preview = nil; panelPreview = nil; filePanel = nil; earlier = nil } }
+        .onChange(of: model.contentGeneration) { _, _ in preview = nil; finding = nil; earlier = nil; cancelFile() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in preview = nil; finding = nil; earlier = nil }
         .onChange(of: canFind) { _, available in if !available { finding = nil } }
         .onChange(of: model.filesContext(id)) { _, current in
             if let filePanel, filePanel.context != current { self.filePanel = nil; panelPreview = nil; cancelFile() }
         }
         .onDisappear { cancelFile(); preview = nil; PreviewFiles.clear() }
         #if LATCH_SCREENS
-        .onAppear { if model.staged, ScreensStage.conversationFindQuery != nil, canFind { finding = .search } }
+        .onAppear {
+            if model.staged, ScreensStage.conversationFindQuery != nil, canFind { finding = .search }
+            if model.staged, ScreensStage.scene == "conversation-window-earlier" { earlier = EarlierMessages(session: id, start: 220) }
+        }
         #endif
     }
     private var canFind: Bool { hasContent && model.hasContentWindow && work == nil }
@@ -228,6 +234,9 @@ struct ConversationView: View {
             offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
             submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil) {
             LazyVStack(alignment: .leading, spacing: 20) {
+                if let window = PhoneConversation.messageWindow(model.detail), window.start > 0 {
+                    EarlierMessagesRow(count: window.start) { earlier = EarlierMessages(session: id, start: window.start) }
+                }
                 if !model.workItemsShown, model.tab == .code, let itemId = summary["itemId"].string, let item = model.workItem(itemId) {
                     Button {
                         model.showWorkItems(true)
@@ -465,7 +474,7 @@ struct ConversationView: View {
                 QuotaLimitLine(harnessId: model.runningEngine(summary) ?? "")
                 // A stop needs no window, so it stays in reach while the content is closed.
                 PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) }, gate: rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
-                    : model.transcriptPage != nil ? "长会话分页只读" : hasContent || !model.connected ? inputReason : PromptComposer.closedWindow,
+                    : model.transcriptPage != nil ? "逐条阅读时不能回复" : hasContent || !model.connected ? inputReason : PromptComposer.closedWindow,
                     editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
                         && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
                     engine: engine, person: frame != nil, agent: frame,
@@ -727,6 +736,26 @@ private struct HeaderTitle: View {
             line.font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 .accessibilityHint(detail ?? "")
         }.frame(maxWidth: width == .compact ? 188 : 420, alignment: .leading)
+    }
+}
+
+/** Above a long session's newest messages: how many came before, and the way to read them. */
+private struct EarlierMessagesRow: View {
+    let count: Int
+    let open: () -> Void
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: PhoneSpace.s) {
+                Image(systemName: "arrow.up.to.line").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+                Text("较早的 \(count) 条消息").font(.subheadline.weight(.medium)).monospacedDigit()
+            }
+            .foregroundStyle(PhoneTheme.ink2)
+            .padding(.horizontal, PhoneSpace.page).frame(minHeight: 44)
+            .background(PhoneTheme.bubble, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).frame(maxWidth: .infinity)
+        .accessibilityHint("逐条阅读较早的消息")
     }
 }
 

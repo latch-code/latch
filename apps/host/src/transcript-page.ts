@@ -5,6 +5,8 @@ import { taskTextExceeds } from './task-content.ts'
 
 const PAGE_UNITS = 12_000
 const MAX_NATIVE_BODY = 1_048_576
+/** A long session opens on its newest messages. Well below the native cap, because every live update reads it again. */
+const WINDOW_BYTES = 393_216
 
 function invalid(): never {
   throw new AppError(400, 'transcript-page-invalid', '会话记录页码无效。')
@@ -32,7 +34,29 @@ export function transcriptRow(query: URLSearchParams): number | 'latest' | undef
   return row === null || row === 'state' ? undefined : row === 'latest' ? 'latest' : pageNumber(row)
 }
 
-/** The first open still returns the usual detail when it fits. Other reads project only the requested row. */
+/**
+ * The newest messages that fit beside the rest of the detail, as an ordinary detail. `messageWindow.start` counts the
+ * earlier messages left out; they stay readable one by one. Undefined when even the rest of the detail does not fit.
+ */
+function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number }): string | undefined {
+  const total = shown.messages.length
+  let used = Buffer.byteLength(JSON.stringify({ ...shown, messages: [], messageWindow: { start: total, total }, sync }))
+  if (used > WINDOW_BYTES) return undefined
+  let start = total
+  while (start > 0) {
+    const size = Buffer.byteLength(JSON.stringify(shown.messages[start - 1])) + 1
+    if (used + size > WINDOW_BYTES) break
+    used += size
+    start--
+  }
+  const window = start > 0 ? { messageWindow: { start, total } } : {}
+  return JSON.stringify({ ...shown, messages: shown.messages.slice(start), ...window, sync })
+}
+
+/**
+ * The first open returns the usual detail when it fits, otherwise its newest messages (`window=tail` asks for those
+ * directly), and a page of the latest message only when neither fits. Other reads project only the requested row.
+ */
 export function transcriptResponse(
   detail: TaskDetail,
   project: (detail: TaskDetail) => TaskDetail,
@@ -45,16 +69,21 @@ export function transcriptResponse(
   const row = query.get('row')
   const fields = query.get('fields') ?? 'text'
   const part = pageNumber(query.get('part') ?? '0')
+  const tail = query.get('window')
   if (fields !== 'text' && fields !== 'details') invalid()
+  if (tail !== null && (tail !== 'tail' || row !== null)) invalid()
   if (!row && (part || fields !== 'text' || match)) invalid()
   const count = selected?.count ?? detail.messages.length
-  if (row === null && count <= 10_000) {
+  if (row === null) {
     // Size decisions must only depend on content the device is allowed to see.
     const shown = project(detail)
-    if (!taskTextExceeds(shown, MAX_NATIVE_BODY)) {
-      const body = JSON.stringify({ ...shown, sync: { instanceId, revision } })
+    const sync = { instanceId, revision }
+    if (tail === null && count <= 10_000 && !taskTextExceeds(shown, MAX_NATIVE_BODY)) {
+      const body = JSON.stringify({ ...shown, sync })
       if (Buffer.byteLength(body) <= MAX_NATIVE_BODY) return body
     }
+    const windowed = tailWindow(shown, sync)
+    if (windowed !== undefined) return windowed
   }
   const index = selected?.index ?? (row === 'state' ? -1 : row === null || row === 'latest' ? count - 1 : pageNumber(row))
   if (index >= count) changed()

@@ -21,6 +21,8 @@ struct ConversationFindSheet: View {
             && model.sessionId == session && model.detail["summary"]["id"].string == session
     }
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /** A long session read on its newest messages has no count of the turns before them, so its rows go unnumbered. */
+    private var numbered: Bool { PhoneConversation.messageWindow(model.detail) == nil }
     private var transcriptVersion: TranscriptVersion {
         guard available, !term.isEmpty else { return .closed }
         let detail = model.detail
@@ -86,7 +88,7 @@ struct ConversationFindSheet: View {
             ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                 if let user = turn.user {
                     let prompt = PhoneHistory.fold(user)?.rest ?? user["text"].string ?? ""
-                    row("第 \(index + 1) 轮", Text(prompt.isEmpty ? "查看这一轮" : PhoneConversation.visible(String(prompt.prefix(120)))),
+                    row(numbered ? "第 \(index + 1) 轮" : "提问", Text(prompt.isEmpty ? "查看这一轮" : PhoneConversation.visible(String(prompt.prefix(120)))),
                         turn: turn.id, lines: 2)
                 }
             }
@@ -99,7 +101,7 @@ struct ConversationFindSheet: View {
                 if result.hits.isEmpty { Text("没有匹配的提问或回复").foregroundStyle(PhoneTheme.muted) }
                 ForEach(result.hits) { hit in
                     let passage = Text("\(Text(verbatim: hit.before))\(Text(verbatim: hit.match).bold())\(Text(verbatim: hit.after))")
-                    row("\(hit.prompt ? "提问" : "回复") · 第 \(hit.turnNumber) 轮", passage, turn: hit.turnId, lines: 4)
+                    row((hit.prompt ? "提问" : "回复") + (numbered ? " · 第 \(hit.turnNumber) 轮" : ""), passage, turn: hit.turnId, lines: 4)
                 }
             }.scrollDismissesKeyboard(.interactively)
         } else {

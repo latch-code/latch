@@ -282,8 +282,11 @@ struct TurnActionBar: View {
     let turn: PhoneTurn
     @State private var confirming = false
     @State private var copied = false
-    /** The turn's last message: 复制到这里为止的记录 ends there. */
-    private var end: String? { (turn.replies.last ?? turn.user)?["id"].string.flatMap { $0.hasPrefix("live:") ? nil : $0 } }
+    /** Where 复制到这里为止的记录 ends; none while only a long session's newest messages are here to copy. */
+    private var end: String? {
+        guard PhoneConversation.messageWindow(model.detail) == nil else { return nil }
+        return (turn.replies.last ?? turn.user)?["id"].string.flatMap { $0.hasPrefix("live:") ? nil : $0 }
+    }
     private var canHandOff: Bool {
         model.canRun && model.connected && model.snapshot["catalog"]["features"]["handoffs"].bool && model.currentSummary["personal"] == .null
             && !PhoneHandoffs.materials(turn).isEmpty
@@ -353,7 +356,9 @@ struct SessionMenuButtons: View {
     var body: some View {
         let clear = open ? (offered: model.detail["clearContext"].bool && model.detail["summary"]["id"].string == task["id"].string,
             clearing: task["id"].string.map { model.clearing.contains($0) } ?? false) : nil
+        // A long session read on its newest messages would copy only those.
         let copy = open && model.detail["summary"]["id"].string == task["id"].string && !model.detail["messages"].array.isEmpty
+            && PhoneConversation.messageWindow(model.detail) == nil
         ForEach(Array(PhoneSessionMenu.sections(task, canRun: model.canRun, clear: clear, copy: copy, retained: PhoneAgentChat.isCurrent(model.snapshot, task: task)).enumerated()), id: \.offset) { _, section in
             Section {
                 ForEach(section) { item in

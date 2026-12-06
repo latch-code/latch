@@ -23,6 +23,8 @@ import UIKit
     var sourceId = UUID()
     var source: NativeWorkspaceEvents?
     var readFailure: Error?
+    /** When a notice last read a windowed session again: each live update of a long session reads its newest messages. */
+    var windowRead: ContinuousClock.Instant?
     init(id: UUID, workspace: NativeWorkspace, reading: NativeBodyReading, host: UUID, selection: UUID, content: UUID, session: String, lease: BodyLease) {
         self.id = id; self.workspace = workspace; self.reading = reading; self.host = host
         self.selection = selection; self.content = content; self.session = session; self.lease = lease
@@ -884,6 +886,49 @@ struct PhoneActionFeedback: Equatable {
             report(error, retry: { @MainActor [weak self] in await self?.openTranscriptRow(index: index, details: details, part: part, version: version) })
         }
     }
+    /**
+     * 刷新 in the one-message reader, and a run that has ended: reads the session again and goes back to the conversation
+     * when it can be shown now; otherwise the newest page stays.
+     */
+    func retryConversation() async {
+        #if LATCH_SCREENS
+        if staged { return }
+        #endif
+        guard let context = bodyRead, bodyIsCurrent(context), transcriptPage?.sessionId == context.session else { return }
+        let request = UUID(); transcriptRequest = request; transcriptLoading = true
+        defer { if transcriptRequest == request { transcriptLoading = false } }
+        do {
+            let result = try await context.workspace.readBodyResult(for: context.reading)
+            guard request == transcriptRequest, !Task.isCancelled, bodyIsCurrent(context) else { return }
+            switch result {
+            case .complete:
+                // Cleared in the same turn as the detail is assigned, so nothing in between is drawn.
+                transcriptPage = nil
+                try await applyBodyResult(result, context: context)
+                if transcriptPage == nil, bodyIsCurrent(context) { startEvents() }
+            case let .transcript(update): _ = applyTranscript(update, context: context)
+            }
+        } catch {
+            guard request == transcriptRequest, bodyIsCurrent(context), !(error is CancellationError) else { return }
+            if transcriptPage == nil, detail == .null { detailFailed = context.session }
+            report(error, retry: { @MainActor [weak self] in await self?.retryConversation() })
+        }
+    }
+    /** One earlier message of a long session for the sheet over the conversation, which itself stays as it is. */
+    func readEarlier(index: Int, details: Bool = false, part: Int = 0, version: String? = nil) async throws -> NativeTranscriptPage? {
+        #if LATCH_SCREENS
+        if staged { return ScreensStage.earlier(index: index, details: details, part: part) }
+        #endif
+        guard let context = bodyRead, bodyIsCurrent(context) else { throw NativeFailure.expired }
+        let update = try await context.workspace.readTranscript(for: context.reading, index: index, details: details, part: part, version: version)
+        var page: NativeTranscriptPage?
+        _ = update.apply { value in
+            guard bodyIsCurrent(context), PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: context.session) else { return false }
+            page = value
+            return true
+        }
+        return page
+    }
     private func queueBody(_ update: NativeBodyUpdate, context: PhoneBodyRead) {
         guard bodyIsCurrent(context) else { return }
         context.update = update
@@ -909,8 +954,15 @@ struct PhoneActionFeedback: Equatable {
         context.metadata = Task {
             defer { if context.pendingGeneration == pending { context.metadata = nil } }
             do {
-                while let notice = context.notice {
+                while var notice = context.notice {
                     context.notice = nil
+                    // A long session comes back whole for each live update: at most once a second, the newest notice.
+                    if self.detail["messageWindow"] != .null, let last = context.windowRead,
+                       case let wait = Duration.seconds(1) - last.duration(to: .now), wait > .zero {
+                        try await Task.sleep(for: wait)
+                        if let newer = context.notice { notice = newer; context.notice = nil }
+                    }
+                    context.windowRead = .now
                     let update = try await PhoneUnlock.retryBodyRead(current: {
                         !Task.isCancelled && self.bodyIsCurrent(context) && context.pendingGeneration == pending && context.sourceId == source
                     }) { try await context.workspace.readBodyResult(for: context.reading, after: notice) }

@@ -4454,12 +4454,14 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           port: host.host.nativePort,
         })
       }
-      const expected = { first: 'oldest prompt', tail: 'FINISH', parts: 61, state: true, cached: false, stale: false }
-      expect(await read()).toEqual(expected)
-      // A compact wire response can still exceed NativeJSON's nested width. The explicit page goes through the real route.
+      const expected = { first: 'oldest prompt', tail: 'FINISH', parts: 61, state: true, stale: false }
+      // Too large to show beside the rest, the reply leaves an empty window: still the conversation, read page by page.
+      expect(await read()).toEqual({ ...expected, mode: 'window', window: [2, 2], cached: true })
+      // A compact wire response can still exceed NativeJSON's nested width, and so can its window. The explicit page goes
+      // through the real route and says why.
       nativeBodyScripts.set(sessionId, { details: [{ nested: Array(10_001).fill(0) }], streams: [], opened: [], closed: 0 })
       try {
-        expect(await read()).toEqual(expected)
+        expect(await read()).toEqual({ ...expected, mode: 'transcript:unreadable', window: [], cached: false })
       } finally {
         nativeBodyScripts.delete(sessionId)
       }
@@ -4467,6 +4469,72 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       await host.close()
     }
   }, 30_000)
+
+  it('opens a long session and a path-dense one as the conversation instead of the one-message reader', async () => {
+    const model = { providerId: 'window-fixture', model: 'fixture' }
+    let reply = ''
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      demo: false,
+      plugins: [
+        {
+          id: model.providerId,
+          name: 'Window fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: model.providerId,
+              name: 'Window fixture',
+              model: model.model,
+              async *stream() {
+                yield { type: 'text', text: reply }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    try {
+      const idle = async (sessionId: string) =>
+        vi.waitFor(async () => expect((await host.host.bridge.detail(sessionId)).summary.status).toBe('idle'))
+      // Under 1 MiB on the wire, twice that once every `/` is written `\/`: the reader used to open on this.
+      reply = '[file](file:///Users/me/project/src/index.ts) ' + '/'.repeat(700_000) + 'PATHS!'
+      const dense = (await host.host.bridge.createTask({ requestId: randomUUID(), prompt: 'paths', mode: 'chat', model })).sessionId
+      await idle(dense)
+      // Fourteen turns of 90 KB replies: over 1 MiB in all, as a 228-message agent session easily is.
+      reply = 'x'.repeat(90_000) + 'TURN00'
+      const long = (await host.host.bridge.createTask({ requestId: randomUUID(), prompt: 'turn 0', mode: 'chat', model })).sessionId
+      await idle(long)
+      for (let turn = 1; turn < 14; turn++) {
+        reply = 'x'.repeat(90_000) + 'TURN' + String(turn).padStart(2, '0')
+        await host.host.bridge.prompt(long, `turn ${turn}`, randomUUID())
+        await idle(long)
+      }
+      const owner = await host.enroll({ listener: 'unix' })
+      const read = async (sessionId: string) => {
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        return invoke({
+          operation: 'nativeWorkspace',
+          bodyScript: 'window',
+          sessionId,
+          payload: invitation.payload,
+          port: host.host.nativePort,
+        })
+      }
+      expect(await read(dense)).toEqual({ mode: 'conversation', messages: 2, window: [], lastText: 'PATHS!', before: {}, cached: 2 })
+      const windowed = (await read(long)) as { window: number[]; messages: number; before: object; cached: number }
+      expect(windowed).toMatchObject({ mode: 'conversation', lastText: 'TURN13' })
+      expect(windowed.window[1]).toBe(28)
+      expect(windowed.window[0]).toBe(28 - windowed.messages)
+      expect(windowed.messages).toBeGreaterThan(0)
+      expect(windowed.cached).toBe(windowed.messages)
+      expect(windowed.before).toEqual({ index: windowed.window[0]! - 1, count: 28, role: windowed.window[0]! % 2 ? 'user' : 'assistant' })
+    } finally {
+      await host.close()
+    }
+  }, 60_000)
 
   it('publishes native body offers synchronously before committing progress and withdraws old selections and leases', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
@@ -7952,6 +8020,8 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
     expect(result.fork).toEqual({
       origin: '从「源会话」第 2 轮分叉',
+      // A windowed session counts its turns from the window, so the draft names no turn.
+      windowedOrigin: '从「源会话」分叉',
       harness: 'codex',
       workspace: 'site',
       model: '',

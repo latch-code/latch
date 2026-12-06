@@ -40,7 +40,9 @@ extension PhoneModel {
     func beginFork(turn index: Int, upTo messageId: String) {
         guard canFork, let id = sessionId else { return }
         let title = currentSummary["title"].string ?? detail["summary"]["title"].string ?? ""
-        forkDraft = PhoneForkDraft(taskId: id, upToMessageId: messageId, title: title, turn: index + 1)
+        // A windowed session's turns count from the window, not from the start, so the draft names no number.
+        let counted = PhoneConversation.messageWindow(detail) == nil
+        forkDraft = PhoneForkDraft(taskId: id, upToMessageId: messageId, title: title, turn: counted ? index + 1 : 0)
     }
     func startFork(_ draft: PhoneForkDraft, plan: PhoneForkPlan, prompt: String, fileRefs: [PhoneFileMatches.Hit] = []) async -> Bool {
         let current = generation

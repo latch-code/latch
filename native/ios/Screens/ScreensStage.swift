@@ -112,6 +112,19 @@ import UIKit
         if let page = try? NativeTranscriptPage(sample, session: "ses_review", instance: "screen") { model.stageTranscriptPage(page) }
     }
 
+    /** The earlier messages of `conversation-window`: 220 before the newest six, a reply drawn as Markdown. */
+    static func earlier(index: Int, details: Bool, part: Int) -> NativeTranscriptPage? {
+        let user = index % 2 == 0
+        let value = details ? "{\n  \"id\": \"m\(index)\",\n  \"role\": \"\(user ? "user" : "assistant")\",\n  \"createdAt\": \"2026-12-05T09:41:00.000Z\"\n}"
+            : user ? "把 `Provider` 列表折叠后的高度也核对一下。"
+            : "已核对 **Provider 列表**的折叠：\n\n- 收起后保留第一行的标题\n- 展开时恢复上次的滚动位置\n\n改动在 [ProviderList.tsx](file:///Users/me/latch/apps/web/src/ProviderList.tsx) 的 `collapse()` 里。"
+        let sample: NativeJSON = .object(["bodyFormat": .string("transcript-v1"), "instanceId": .string("screen"),
+            "sessionId": .string("ses_review"), "revision": .number(12), "index": .number(Double(index)), "count": .number(226),
+            "role": .string(user ? "user" : "assistant"), "fields": .string(details ? "details" : "text"),
+            "part": .number(0), "parts": .number(1), "version": .null, "text": .string(value)])
+        return try? NativeTranscriptPage(sample, session: "ses_review", instance: "screen")
+    }
+
     static func stage(_ model: PhoneModel) {
         let name = scene
         locked = name == "agents-locked"
@@ -320,27 +333,7 @@ import UIKit
                 }
             }
             model.tab = .agents; model.agentPath = [review]; model.sessionId = "ses_review"
-            model.detail = patched(conversation()) { detail in
-                let notes = [
-                    ("配对", "在 Mac 创建邀请，在手机确认显示的是预期的电脑。完成后回到会话列表。"),
-                    ("项目", "分别展开两个项目，记下它们最近更新的会话。收起其中一个，确认仍能打开另一个项目里的会话。"),
-                    ("搜索", "按会话标题搜索，进入一个结果，再回到列表清除搜索。"),
-                    ("阅读", "打开较长的回复，向上翻到较早的段落，逐段检查文字是否完整。"),
-                    ("草稿", "输入几行文字，收起键盘阅读前文，再点回输入框继续写。"),
-                    ("切换", "到另一个会话看最新的回复，再返回之前的会话，检查草稿仍在原处。"),
-                    ("待办", "打开等你处理的待办，从讨论进入关联会话，再返回原来读到的位置。"),
-                    ("离线", "断开测试电脑的连接，确认手机显示离线。恢复连接后，检查任务的最新状态。"),
-                ]
-                detail["messages"] = .array([
-                    .object(["id": .string("early-question"), "role": .string("user"), "text": .string("先看哪个项目？")]),
-                    .object(["id": .string("early-reply"), "role": .string("assistant"), "text": .string("先看手机工作台。")]),
-                    .object(["id": .string("next-question"), "role": .string("user"), "text": .string("需要核对哪些页面？")]),
-                    .object(["id": .string("next-reply"), "role": .string("assistant"), "text": .string("会话、待办和文件。")]),
-                    .object(["id": .string("checklist-request"), "role": .string("user"), "text": .string("把手机验收的步骤整理给我。")]),
-                    .object(["id": .string("checklist-reply"), "role": .string("assistant"),
-                        "text": .string(notes.map { "**\($0.0)**\n\n\($0.1)" }.joined(separator: "\n\n") + "\n\n以上八项都可以在测试项目里检查。")]),
-                ])
-            }
+            model.detail = findConversation()
         case "conversation-actions", "offline-draft":
             model.tab = .code; model.sessionId = "ses_actions"; model.detail = json(actionsText)
             if name == "offline-draft" {
@@ -592,6 +585,10 @@ import UIKit
         case "general": model.tab = .agents; model.agentPath = [PhoneAgents.generalId]
         case "apps": model.tab = .apps
         case "app-page": model.tab = .apps; model.appPath = ["release-check/main"]
+        case "conversation-window", "conversation-window-earlier":
+            // A long Antigravity-sized session: the newest messages as the conversation, 220 earlier ones behind a row.
+            model.tab = .code; model.sessionId = "ses_review"
+            model.detail = patched(findConversation()) { $0["messageWindow"] = .object(["start": .number(220), "total": .number(226)]) }
         case "pairing": scanning = true
         case "pairing-compare": model.pairing = .confirming(comparisonCode: "052413")
         case _ where stageComputers(model, name): break
@@ -991,6 +988,30 @@ import UIKit
         }
     }
     private static func snapshot() -> NativeJSON { json(snapshotText) }
+    /** Eight checklist items over three questions: enough turns for 在会话中查找 to have earlier hits. */
+    private static func findConversation() -> NativeJSON {
+        return patched(conversation()) { detail in
+            let notes = [
+                ("配对", "在 Mac 创建邀请，在手机确认显示的是预期的电脑。完成后回到会话列表。"),
+                ("项目", "分别展开两个项目，记下它们最近更新的会话。收起其中一个，确认仍能打开另一个项目里的会话。"),
+                ("搜索", "按会话标题搜索，进入一个结果，再回到列表清除搜索。"),
+                ("阅读", "打开较长的回复，向上翻到较早的段落，逐段检查文字是否完整。"),
+                ("草稿", "输入几行文字，收起键盘阅读前文，再点回输入框继续写。"),
+                ("切换", "到另一个会话看最新的回复，再返回之前的会话，检查草稿仍在原处。"),
+                ("待办", "打开等你处理的待办，从讨论进入关联会话，再返回原来读到的位置。"),
+                ("离线", "断开测试电脑的连接，确认手机显示离线。恢复连接后，检查任务的最新状态。"),
+            ]
+            detail["messages"] = .array([
+                .object(["id": .string("early-question"), "role": .string("user"), "text": .string("先看哪个项目？")]),
+                .object(["id": .string("early-reply"), "role": .string("assistant"), "text": .string("先看手机工作台。")]),
+                .object(["id": .string("next-question"), "role": .string("user"), "text": .string("需要核对哪些页面？")]),
+                .object(["id": .string("next-reply"), "role": .string("assistant"), "text": .string("会话、待办和文件。")]),
+                .object(["id": .string("checklist-request"), "role": .string("user"), "text": .string("把手机验收的步骤整理给我。")]),
+                .object(["id": .string("checklist-reply"), "role": .string("assistant"),
+                    "text": .string(notes.map { "**\($0.0)**\n\n\($0.1)" }.joined(separator: "\n\n") + "\n\n以上八项都可以在测试项目里检查。")]),
+            ])
+        }
+    }
     private static func conversation() -> NativeJSON { json(conversationText) }
     static var sideQuestionRecipient: String? { scene == "code-side-question-diff-selected" ? review : nil }
     static func openSideHandoffExample(_ session: String, model: PhoneModel) {

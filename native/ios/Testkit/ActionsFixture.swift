@@ -139,7 +139,7 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
             request { try PhoneSessionWrite.remove("ses_1") },
             request { try PhoneSessionWrite.remove("ses/../x") },
         ],
-        "fork": ["origin": fork.origin, "harness": forkChoice.harnessId ?? "", "workspace": forkChoice.workspaceId ?? "", "model": forkChoice.model?.model ?? "",
+        "fork": ["origin": fork.origin, "windowedOrigin": PhoneForkDraft(taskId: "ses_source", upToMessageId: "m4", title: "源会话", turn: 0).origin, "harness": forkChoice.harnessId ?? "", "workspace": forkChoice.workspaceId ?? "", "model": forkChoice.model?.model ?? "",
                  "fields": json(.object(fork.fields(value["catalog"], plan: fork.plan(value["catalog"], source: .object(["summary": value["forkSource"]]), choice: forkChoice), prompt: PhoneForkDraft.prompt))),
                  "words": write { try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fork.fields(value["catalog"], plan: PhoneForkPlan(choice: forkChoice), prompt: "x")) },
                  "from": PhoneForkDraft.origin(value["forked"]).map { [$0.taskId, $0.words] } ?? []],

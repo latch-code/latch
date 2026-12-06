@@ -135,6 +135,8 @@ const SCENES = [
   'conversation-limited',
   'conversation-reading',
   'conversation-transcript',
+  'conversation-window',
+  'conversation-window-earlier',
   'conversation-reference',
   'conversation-find',
   'project-files',

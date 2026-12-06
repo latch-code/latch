@@ -611,7 +611,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
     public let taskId: String
     public let upToMessageId: String
     public let title: String
-    /** The turn it forks from, counted from one, as the Host numbers it. */
+    /** The turn it forks from, counted from one, as the Host numbers it; 0 when the phone holds only the newest window and cannot count. */
     public let turn: Int
     public var id: String { taskId + "\u{0}" + upToMessageId }
     public init(taskId: String, upToMessageId: String, title: String, turn: Int) {
@@ -619,7 +619,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
     }
     /** The web's words where the draft begins. */
     public static let prompt = "请接着这个会话继续。"
-    public var origin: String { "从「" + String(title.prefix(80)) + "」第 \(turn) 轮分叉" }
+    public var origin: String { "从「" + String(title.prefix(80)) + "」" + (turn > 0 ? "第 \(turn) 轮" : "") + "分叉" }
     /** The source's Harness and project where they can still start; the rest as a new session would. */
     public func choice(_ catalog: NativeJSON, source: NativeJSON) -> PhoneStartChoice {
         var choice = PhoneStart.defaults(catalog)
