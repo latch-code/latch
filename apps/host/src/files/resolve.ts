@@ -145,30 +145,89 @@ export class ProtectedPaths {
   ) {}
 
   async contains(target: string): Promise<boolean> {
-    const paths = this.managedHome && isInsidePath(target, this.managedHome.root) ? this.managedHome.protectedPaths : this.paths
+    const paths = this.pathsFor(target)
     if (paths.length === 0) return false
-    const ids = new Set<string>()
-    const spelled = new Set<string>()
-    for (const path of paths) {
-      spelled.add(await realpath(path).catch(() => resolve(path)))
-      try {
-        const info = await stat(path, { bigint: true })
-        ids.add(`${info.dev}:${info.ino}`)
-      } catch (error) {
-        if (!ABSENT.has(errorCode(error) as string) && !DENIED.has(errorCode(error) as string)) throw error
-      }
-    }
+    const known = await identitiesOf(paths)
     for (let current = target; ; current = dirname(current)) {
-      if ([...spelled].some(path => isInsidePath(current, path) && isInsidePath(path, current))) return true
-      try {
-        const info = await lstat(current, { bigint: true })
-        if (ids.has(`${info.dev}:${info.ino}`)) return true
-      } catch (error) {
-        if (!ABSENT.has(errorCode(error) as string) && !DENIED.has(errorCode(error) as string)) throw error
-      }
+      if (await isProtected(current, known)) return true
       if (dirname(current) === current) return false
     }
   }
+
+  /**
+   * `contains` for one bounded walk: the protected paths are read once and each directory once, so a directory under one
+   * already answered costs a single lstat. Only for gathering names; what is returned to a device is checked by `contains`.
+   */
+  walk(): { contains(target: string): Promise<boolean> } {
+    const sets: Array<Promise<Identities | undefined> | undefined> = []
+    const answers = [new Map<string, boolean>(), new Map<string, boolean>()]
+    return {
+      contains: async target => {
+        const managed = Number(!!this.managedHome && isInsidePath(target, this.managedHome.root))
+        const read = (sets[managed] ??= Promise.resolve(this.pathsFor(target)).then(paths =>
+          paths.length ? identitiesOf(paths) : undefined,
+        ))
+        const known = await read.catch(error => {
+          if (sets[managed] === read) sets[managed] = undefined
+          throw error
+        })
+        if (!known) return false
+        const answered = answers[managed]!
+        const visited: string[] = []
+        let found = false
+        for (let current = target; ; current = dirname(current)) {
+          const earlier = answered.get(current)
+          if (earlier !== undefined) {
+            found = earlier
+            break
+          }
+          visited.push(current)
+          if (await isProtected(current, known)) {
+            found = true
+            break
+          }
+          if (dirname(current) === current) break
+        }
+        // Every path visited lies at or under the one that settled the answer.
+        for (const path of visited) answered.set(path, found)
+        return found
+      },
+    }
+  }
+
+  private pathsFor(target: string): readonly string[] {
+    return this.managedHome && isInsidePath(target, this.managedHome.root) ? this.managedHome.protectedPaths : this.paths
+  }
+}
+
+interface Identities {
+  spelled: readonly string[]
+  ids: ReadonlySet<string>
+}
+async function identitiesOf(paths: readonly string[]): Promise<Identities> {
+  const ids = new Set<string>()
+  const spelled = new Set<string>()
+  for (const path of paths) {
+    spelled.add(await realpath(path).catch(() => resolve(path)))
+    try {
+      const info = await stat(path, { bigint: true })
+      ids.add(`${info.dev}:${info.ino}`)
+    } catch (error) {
+      if (!ABSENT.has(errorCode(error) as string) && !DENIED.has(errorCode(error) as string)) throw error
+    }
+  }
+  return { spelled: [...spelled], ids }
+}
+/** Whether `current` itself is a protected path, by spelling or by file-system identity. */
+async function isProtected(current: string, { spelled, ids }: Identities): Promise<boolean> {
+  if (spelled.some(path => isInsidePath(current, path) && isInsidePath(path, current))) return true
+  try {
+    const info = await lstat(current, { bigint: true })
+    if (ids.has(`${info.dev}:${info.ino}`)) return true
+  } catch (error) {
+    if (!ABSENT.has(errorCode(error) as string) && !DENIED.has(errorCode(error) as string)) throw error
+  }
+  return false
 }
 
 /** The real path of `path`, or of its nearest existing ancestor with the rest appended when it does not exist. */

@@ -3553,22 +3553,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       return folders
     }
+    let lastRevision = { text: '', hash: '' }
     const fileRoutes = createFileRoutes({
       requestSignal: caller => (caller as Caller).nativeOpening?.signal,
       contentChunkBytes: caller => ((caller as Caller).nativeOpening?.bulk ? 65_536 : undefined),
       directoryReader,
       contextRevision: context => {
         const projects = config.settings().workspaces
-        return sha256Hex(
-          JSON.stringify(
-            context.kind === 'session'
-              ? projects.map(project => [project.id, project.folders])
-              : [
-                  context.workspaceId === 'default' ? workspaceRoot : projects.find(project => project.id === context.workspaceId),
-                  draftHarness(context.harnessId),
-                ],
-          ),
+        const text = JSON.stringify(
+          context.kind === 'session'
+            ? projects.map(project => [project.id, project.folders])
+            : [
+                context.workspaceId === 'default' ? workspaceRoot : projects.find(project => project.id === context.workspaceId),
+                draftHarness(context.harnessId),
+              ],
         )
+        // A walk asks at every entry: the digest of an unchanged configuration is not computed again.
+        if (text !== lastRevision.text) lastRevision = { text, hash: sha256Hex(text) }
+        return lastRevision.hash
       },
       async workspaceRoots(workspaceId, harnessId) {
         const harness = draftHarness(harnessId)

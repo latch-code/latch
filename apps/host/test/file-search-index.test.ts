@@ -227,6 +227,55 @@ describe('bounded filename index', () => {
     expect(vi.mocked(opendir).mock.calls.length).toBeGreaterThan(scans)
   })
 
+  it('lends a page the names past their freshness while it scans again', async () => {
+    controlledWatches()
+    const f = await fixture()
+    for (let i = 0; i < 40; i++) await mkdir(join(f.root, `child-${i}`))
+    const page = async () =>
+      (
+        await f.index.search(
+          [{ id: 'primary', path: f.root }],
+          f.guard,
+          'context-v1',
+          'report',
+          12,
+          () => false,
+          () => {},
+          { device: 'phone' },
+        )
+      ).files.map(file => file.name)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await f.search('report')
+    await vi.advanceTimersByTimeAsync(1020)
+    await writeFile(join(f.root, 'report-2.txt'), 'ordinary content')
+    const scans = vi.mocked(opendir).mock.calls.length
+    expect(await page()).toEqual(['report.txt'])
+    let names: string[] = []
+    for (let turn = 0; turn < 200 && !names.includes('report-2.txt'); turn++) {
+      await vi.advanceTimersByTimeAsync(5)
+      names = await page()
+    }
+    expect(names).toEqual(['report-2.txt', 'report.txt'])
+    expect(vi.mocked(opendir).mock.calls.length).toBeGreaterThan(scans)
+    // A search that is not the list's own still reads the folder again once the names are past their freshness.
+    await vi.advanceTimersByTimeAsync(1020)
+    await writeFile(join(f.root, 'report-3.txt'), 'ordinary content')
+    expect((await f.search('report-3')).files.map(file => file.name)).toEqual(['report-3.txt'])
+  })
+
+  it('answers a walk as it answers each path', async () => {
+    const f = await fixture()
+    await mkdir(join(f.root, 'private', 'inner'), { recursive: true })
+    await mkdir(join(f.root, 'open', 'inner'), { recursive: true })
+    await symlink(join(f.root, 'private'), join(f.root, 'alias'))
+    const guard = new ProtectedPaths([join(f.root, 'alias')]),
+      walk = guard.walk()
+    for (const path of ['open', 'open/inner', 'private/inner', 'private', 'private/inner', 'open/inner', 'absent/inner'])
+      expect(await walk.contains(join(f.root, path)), path).toBe(await guard.contains(join(f.root, path)))
+    expect(await walk.contains(join(f.root, 'private', 'inner'))).toBe(true)
+    expect(await walk.contains(join(f.root, 'open', 'inner'))).toBe(false)
+  })
+
   it('rechecks a warm result after awaited file classification', async () => {
     controlledWatches()
     const f = await fixture()
