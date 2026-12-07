@@ -686,7 +686,10 @@ export async function runLinuxSetup(
     if (failed && normalized.mode === 'self-ip') {
       deps.progress(`提示：请确认云厂商安全组与服务器防火墙已放行 TCP ${normalized.listenPort} 端口。`)
     }
-    if (failed) throw new LinuxSetupError('远端中继尚未通过公网验收；配置文件已保存，放行端口或重载反代后可直接在设置中核对并连接')
+    if (failed)
+      throw new LinuxSetupError(
+        `远端中继尚未通过公网验收；配置文件已保存，放行端口或重载反代后可运行 pnpm latch relay verify --name ${normalized.name} 复测，或直接在设置中核对并连接`,
+      )
   } else if (proxySnippets) {
     deps.progress(
       `\n请将以下反向代理配置加入服务器的 Caddy 或 Nginx 并重载：\n\n# Caddyfile\n${proxySnippets.caddy}\n\n# Nginx\n${proxySnippets.nginx}\n`,
@@ -746,6 +749,28 @@ export async function runLinuxRemoteStatus(input: { server: string; sshPort?: nu
     )
   }
   return out
+}
+
+export async function readExportedRelayProfile(filePath: string): Promise<{ profile: AcceptedRelayProfile; keyHash: string }> {
+  if (!isAbsolute(filePath)) throw new LinuxSetupError('--file 应为中继配置文件的绝对路径')
+  let contents: string | undefined
+  try {
+    contents = await readPrivate(filePath, 16_384)
+  } catch {
+    throw new LinuxSetupError('无法读取该中继配置文件：请确认文件存在、不是链接且权限为 0600')
+  }
+  if (!contents) throw new LinuxSetupError('找不到该中继配置文件')
+  let profile: AcceptedRelayProfile
+  try {
+    profile = exportedFileSchema.parse(JSON.parse(contents) as unknown).profile
+  } catch {
+    throw new LinuxSetupError('该文件不是有效的中继连接配置')
+  }
+  const keyHash =
+    'relayKey' in profile
+      ? createHash('sha256').update(Buffer.from(profile.relayKey, 'hex')).digest('hex').slice(0, 8)
+      : profile.spkiHash.slice(0, 8)
+  return { profile, keyHash }
 }
 
 export async function runLinuxUninstall(

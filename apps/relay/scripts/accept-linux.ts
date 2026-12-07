@@ -26,8 +26,14 @@ export interface LinuxAcceptanceItem {
 export interface LinuxAcceptanceOptions {
   ca?: string | Buffer
   address?: string
+  healthAttempts?: number
+  healthRetryDelayMs?: number
   progress?(item: LinuxAcceptanceItem): void
 }
+
+type PinnedHealthProbe =
+  | { ok: true; pem: string }
+  | { ok: false; kind: 'not-self-signed' | 'mismatch' | 'identity' | 'expired' | 'timeout' | 'error'; code?: string }
 
 function unhex(text: string): Buffer {
   return Buffer.from(text, 'hex')
@@ -37,10 +43,41 @@ function secretBytes(value: string): Buffer {
   return Buffer.from(value.slice(value.indexOf('.') + 1), 'base64url')
 }
 
-function probePinnedHealthAnchor(url: URL, expectedSpkiHash: string, options: LinuxAcceptanceOptions): Promise<string | undefined> {
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref()
+  })
+}
+
+function describeTransportFailure(code?: string, timedOut = false): string {
+  if (timedOut || code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT') return '连接超时（请确认安全组与防火墙已放行端口）'
+  if (code === 'ECONNREFUSED') return '连接被拒绝（端口未开放或服务未监听）'
+  if (code === 'ECONNRESET' || code === 'EPIPE') return '连接被重置（若服务器 443 端口受限，可改用 --port 8443）'
+  if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') return '网络不可达（请检查本机网络、代理或路由）'
+  if (code && (/^ERR_(?:SSL|TLS)_/u.test(code) || /CERT/u.test(code))) return `TLS 握手或证书校验失败（${code}）`
+  return code ? `连不上（${code}）` : '连不上'
+}
+
+function describeProbeFailure(probe: Exclude<PinnedHealthProbe, { ok: true }>): { detail: string; retryable: boolean } {
+  if (probe.kind === 'mismatch') return { detail: '证书公钥与配置文件不一致（可能连到了其他服务或反代）', retryable: false }
+  if (probe.kind === 'identity') return { detail: '证书地址与服务器地址不匹配', retryable: false }
+  if (probe.kind === 'expired') return { detail: '服务器证书已过期', retryable: false }
+  if (probe.kind === 'timeout') return { detail: describeTransportFailure(undefined, true), retryable: true }
+  return { detail: describeTransportFailure(probe.code, false), retryable: true }
+}
+
+function probePinnedHealthAnchor(url: URL, expectedSpkiHash: string, options: LinuxAcceptanceOptions): Promise<PinnedHealthProbe> {
   return new Promise(resolve => {
     const host = url.hostname.replace(/^\[|\]$/gu, '')
     const port = Number(url.port || 443)
+    let settled = false
+    const finish = (result: PinnedHealthProbe) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
     const socket = tlsConnect({
       host,
       port,
@@ -62,36 +99,43 @@ function probePinnedHealthAnchor(url: URL, expectedSpkiHash: string, options: Li
     })
     const timer = setTimeout(() => {
       socket.destroy()
-      resolve(undefined)
-    }, 5_000)
+      finish({ ok: false, kind: 'timeout' })
+    }, 10_000)
     timer.unref()
-    socket.once('error', () => {
-      clearTimeout(timer)
-      resolve(undefined)
+    socket.once('error', (err: NodeJS.ErrnoException) => {
+      finish({ ok: false, kind: 'error', ...(err.code ? { code: err.code } : {}) })
     })
     socket.once('secureConnect', () => {
-      clearTimeout(timer)
       try {
         const peer = socket.getPeerCertificate(true)
         socket.destroy()
         if (!peer?.raw || peer.raw.length === 0 || peer.raw.length > 16_384) {
-          resolve(undefined)
+          finish({ ok: false, kind: 'mismatch' })
           return
         }
         const cert = new X509Certificate(peer.raw)
         const spki = cert.publicKey.export({ type: 'spki', format: 'der' })
-        if (
-          !equal(createHash('sha256').update(spki).digest(), unhex(expectedSpkiHash))
-          || !cert.verify(cert.publicKey)
-          || checkServerIdentity(host, peer) !== undefined
-        ) {
-          resolve(undefined)
+        if (!equal(createHash('sha256').update(spki).digest(), unhex(expectedSpkiHash))) {
+          finish({ ok: false, kind: 'mismatch' })
           return
         }
-        resolve(cert.toString())
+        if (checkServerIdentity(host, peer) !== undefined) {
+          finish({ ok: false, kind: 'identity' })
+          return
+        }
+        const now = Date.now()
+        if (now < Date.parse(cert.validFrom) || now > Date.parse(cert.validTo)) {
+          finish({ ok: false, kind: 'expired' })
+          return
+        }
+        if (!cert.verify(cert.publicKey)) {
+          finish({ ok: false, kind: 'not-self-signed' })
+          return
+        }
+        finish({ ok: true, pem: cert.toString() })
       } catch {
         socket.destroy()
-        resolve(undefined)
+        finish({ ok: false, kind: 'mismatch' })
       }
     })
   })
@@ -99,8 +143,15 @@ function probePinnedHealthAnchor(url: URL, expectedSpkiHash: string, options: Li
 
 async function checkHealth(url: URL, options: LinuxAcceptanceOptions, expectedSpkiHash?: string): Promise<{ ok: boolean; detail: string }> {
   const host = url.hostname.replace(/^\[|\]$/gu, '')
-  const requestOnce = (ca?: string | Buffer): Promise<{ ok: boolean; status: number; detail: string; code?: string }> =>
+  const requestOnce = (ca?: string | Buffer): Promise<{ ok: boolean; status: number; detail: string; code?: string; timedOut?: boolean }> =>
     new Promise(resolve => {
+      let settled = false
+      const finish = (result: { ok: boolean; status: number; detail: string; code?: string; timedOut?: boolean }) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(result)
+      }
       const req = httpsRequest(
         new URL('/healthz', url),
         {
@@ -128,35 +179,76 @@ async function checkHealth(url: URL, options: LinuxAcceptanceOptions, expectedSp
           res.on('end', () => {
             const status = res.statusCode ?? 0
             if (status === 200 && body === 'ok\n') {
-              resolve({ ok: true, status: 200, detail: 'HTTP 200' })
+              finish({ ok: true, status: 200, detail: 'HTTP 200' })
             } else if (status === 200) {
-              resolve({ ok: false, status: 200, detail: 'HTTP 200（响应正文不是中继健康检查）' })
+              finish({ ok: false, status: 200, detail: 'HTTP 200（响应正文不是中继健康检查）' })
             } else {
-              resolve({ ok: false, status, detail: status ? `HTTP ${status}` : '连不上' })
+              finish({ ok: false, status, detail: status ? `HTTP ${status}` : '连不上' })
             }
           })
         },
       )
       const timer = setTimeout(() => {
         req.destroy()
-        resolve({ ok: false, status: 0, detail: '连不上' })
+        finish({ ok: false, status: 0, detail: describeTransportFailure(undefined, true), timedOut: true })
       }, 10_000)
       timer.unref()
       req.on('error', (err: NodeJS.ErrnoException) => {
-        clearTimeout(timer)
-        resolve({ ok: false, status: 0, detail: '连不上', code: err.code })
+        finish({
+          ok: false,
+          status: 0,
+          detail: describeTransportFailure(err.code, false),
+          ...(err.code ? { code: err.code } : {}),
+        })
       })
       req.on('close', () => clearTimeout(timer))
       req.end()
     })
 
-  const first = await requestOnce(options.ca)
-  if (first.status !== 0 || options.ca || !expectedSpkiHash) return { ok: first.ok, detail: first.detail }
-  if (first.code !== 'DEPTH_ZERO_SELF_SIGNED_CERT' && first.code !== 'SELF_SIGNED_CERT_IN_CHAIN') return { ok: false, detail: '连不上' }
-  const pinnedPem = await probePinnedHealthAnchor(url, expectedSpkiHash, options)
-  if (!pinnedPem) return { ok: false, detail: '连不上' }
-  const second = await requestOnce(pinnedPem)
-  return { ok: second.ok, detail: second.detail }
+  const checkOnce = async (): Promise<{ ok: boolean; detail: string; retryable: boolean }> => {
+    // Bare-IP relays with a pinned SPKI almost always present Latch's self-signed IP-SAN certificate; probing first avoids
+    // wasting a round trip on DEPTH_ZERO_SELF_SIGNED_CERT while still falling back to WebPKI for CA-issued IP certs.
+    if (isIP(host) !== 0 && expectedSpkiHash && !options.ca) {
+      const probe = await probePinnedHealthAnchor(url, expectedSpkiHash, options)
+      if (probe.ok) {
+        const verified = await requestOnce(probe.pem)
+        return { ok: verified.ok, detail: verified.detail, retryable: verified.status === 0 }
+      }
+      if (probe.kind !== 'not-self-signed') {
+        const failed = describeProbeFailure(probe)
+        return { ok: false, detail: failed.detail, retryable: failed.retryable }
+      }
+      const webPki = await requestOnce(undefined)
+      return { ok: webPki.ok, detail: webPki.detail, retryable: webPki.status === 0 }
+    }
+
+    const first = await requestOnce(options.ca)
+    if (first.status !== 0 || options.ca || !expectedSpkiHash) {
+      const certCode = first.code && (/CERT/u.test(first.code) || /^ERR_TLS_/u.test(first.code))
+      return { ok: first.ok, detail: first.detail, retryable: first.status === 0 && !certCode }
+    }
+    if (first.code !== 'DEPTH_ZERO_SELF_SIGNED_CERT' && first.code !== 'SELF_SIGNED_CERT_IN_CHAIN') {
+      return { ok: false, detail: first.detail, retryable: true }
+    }
+    const probe = await probePinnedHealthAnchor(url, expectedSpkiHash, options)
+    if (!probe.ok) {
+      if (probe.kind === 'not-self-signed') return { ok: false, detail: first.detail, retryable: false }
+      const failed = describeProbeFailure(probe)
+      return { ok: false, detail: failed.detail, retryable: failed.retryable }
+    }
+    const second = await requestOnce(probe.pem)
+    return { ok: second.ok, detail: second.detail, retryable: second.status === 0 }
+  }
+
+  const maxAttempts = Math.max(1, options.healthAttempts ?? 3)
+  const retryDelayMs = options.healthRetryDelayMs ?? 800
+  let last: { ok: boolean; detail: string; retryable: boolean } = { ok: false, detail: '连不上', retryable: false }
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    last = await checkOnce()
+    if (last.ok || !last.retryable || attempt === maxAttempts) return { ok: last.ok, detail: last.detail }
+    if (retryDelayMs > 0) await sleep(retryDelayMs)
+  }
+  return { ok: last.ok, detail: last.detail }
 }
 
 function endpointOf(profile: AcceptedRelayProfile, options: LinuxAcceptanceOptions, overrideKey?: Uint8Array): RelayEndpoint {

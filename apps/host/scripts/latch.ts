@@ -1196,7 +1196,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         stopped: () => lockStopped(dataDir),
         running: async (method, path) => api((await runningHost(dataDir)).state, method, path),
         codeRoot: latchCodeRoot(),
-        program: io.program ?? 'latch',
+        program,
         ...(io.home === undefined ? {} : { home: io.home }),
       })
       if (handled !== undefined) return handled

@@ -305,6 +305,7 @@ describe('设置 › 连接转发', () => {
         expect(await sheet.getByText(/东京|新加坡|relay-edge/u).count()).toBe(0)
         const found = sheet.getByTestId('relay-found')
         await found.getByText(edgeHash, { exact: true }).waitFor()
+        await sheet.getByTestId('relay-drop').getByText('或选择其他配置文件', { exact: true }).waitFor()
         await capture('relays-cloudflare')
         await found.getByRole('button', { name: '核对并连接' }).click()
         await sheet.getByTestId('relay-candidate').getByText('已包含', { exact: true }).waitFor()
@@ -315,9 +316,11 @@ describe('设置 › 连接转发', () => {
         expect(state.posted.at(-1)).toMatchObject({ file: 'home', fileSource: 'legacy', fileRelayId: edge.relayId, fileIdentity })
         expect(state.posted.at(-1)).not.toHaveProperty('profile')
         state.posted.length = 0
-        // 自己的服务器: one Mac setup command for automatic TLS, reverse-proxy or custom certificates.
+        // 自己的服务器: interactive default command before filling fields, then one Mac setup command for automatic TLS, reverse-proxy or custom certificates.
         await page.getByRole('button', { name: '添加转发服务' }).click()
         await sheet.getByRole('button', { name: '自己的服务器' }).click()
+        await sheet.getByText('pnpm latch relay setup linux', { exact: true }).waitFor()
+        await capture('relays-server-guide')
         await sheet.getByLabel('服务器', { exact: true }).fill('me@relay.example.com')
         await sheet.getByText('pnpm latch relay setup linux --server me@relay.example.com', { exact: true }).waitFor()
         await sheet.getByLabel('服务器地址').fill('relay.example.com')
@@ -334,6 +337,7 @@ describe('设置 › 连接转发', () => {
           .waitFor()
         await capture('relays-server-proxy')
         await sheet.getByRole('radio', { name: '自有证书' }).click()
+        await sheet.getByTestId('relay-command-preview').waitFor()
         await sheet.getByLabel('证书链').fill('/etc/ssl/relay/fullchain.pem')
         await sheet.getByLabel('私钥').fill('/etc/ssl/relay/key.pem')
         await sheet
@@ -345,6 +349,8 @@ describe('设置 › 连接转发', () => {
         await capture('relays-server')
         await sheet.getByRole('button', { name: '返回', exact: true }).click()
         await sheet.getByRole('button', { name: '已有配置文件' }).click()
+        await sheet.getByTestId('relay-file-guide').getByText('pnpm latch relay setup linux', { exact: true }).waitFor()
+        await capture('relays-file-guide')
         await sheet
           .getByTestId('relay-file')
           .setInputFiles({ name: 'x.json', mimeType: 'application/json', buffer: Buffer.from('{"version":9}') })

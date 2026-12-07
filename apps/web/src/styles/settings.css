@@ -3092,6 +3092,20 @@
   font-size: var(--fs-caption);
   white-space: nowrap;
 }
+.relay-command-preview code {
+  border: 1px dashed var(--line);
+  color: var(--muted);
+}
+.relay-step-hint {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.relay-file-guide {
+  display: grid;
+  gap: var(--sp-8);
+  margin-top: var(--sp-8);
+}
 .relay-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

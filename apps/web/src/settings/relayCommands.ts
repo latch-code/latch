@@ -65,6 +65,70 @@ export function relayOrigin(domain: string, port: string): string | undefined {
   return isRelayEndpoint(`${origin}/`) ? origin : undefined
 }
 
+type ServerGuideKind = 'interactive' | 'need-server' | 'need-proxy-fields' | 'need-custom-fields' | 'invalid'
+
+interface ServerCommandGuide {
+  kind: ServerGuideKind
+  /** Runnable interactive command when the auto form is empty; otherwise a template preview with placeholders. */
+  command: string
+  runnable: boolean
+}
+
+export function relayServerGuide(
+  options: {
+    latch?: string
+    tlsMode?: ServerTlsMode
+    server?: string
+    domain?: string
+    port?: string
+    cert?: string
+    key?: string
+  } = {},
+): ServerCommandGuide {
+  const program = options.latch ?? 'latch'
+  const tlsMode = options.tlsMode ?? 'acme'
+  const server = (options.server ?? '').trim()
+  const domain = (options.domain ?? '').trim()
+  const port = (options.port ?? '').trim()
+  const cert = (options.cert ?? '').trim()
+  const key = (options.key ?? '').trim()
+  const serverValid = Boolean(server && !server.startsWith('-') && SERVER.test(server))
+  const serverWord = serverValid ? (server.includes('[') ? `'${server}'` : server) : '<user@host>'
+
+  if (tlsMode === 'acme') {
+    if (!server && !domain) {
+      return { kind: 'interactive', command: `${program} relay setup linux`, runnable: true }
+    }
+    if (!server) {
+      const domainValid = isIpLiteral(domain)
+        ? Boolean(relayOrigin(domain, '443'))
+        : Boolean(domain.includes('.') && relayOrigin(domain, '443'))
+      if (!domainValid) return { kind: 'invalid', command: `${program} relay setup linux --server <user@host>`, runnable: false }
+      const targetFlag = isIpLiteral(domain) ? `--ip ${domain.replace(/^\[|\]$/gu, '').toLowerCase()}` : `--domain ${domain}`
+      return { kind: 'need-server', command: `${program} relay setup linux --server <user@host> ${targetFlag}`, runnable: false }
+    }
+    return { kind: 'invalid', command: `${program} relay setup linux --server ${serverWord}`, runnable: false }
+  }
+
+  if (tlsMode === 'proxy') {
+    const listenPort = port || '18443'
+    const portArg = /^\d{1,5}$/u.test(listenPort) && listenPort !== '18443' ? ` --port ${listenPort}` : ''
+    const domainWord = domain && !isIpLiteral(domain) && domain.includes('.') && relayOrigin(domain, '443') ? domain : '<relay.example.com>'
+    const preview = `${program} relay setup linux --server ${serverWord} --domain ${domainWord} --behind-proxy${portArg}`
+    if (!server || !domain) return { kind: 'need-proxy-fields', command: preview, runnable: false }
+    return { kind: 'invalid', command: preview, runnable: false }
+  }
+
+  const effectivePort = port || '8443'
+  const portArg = /^\d{1,5}$/u.test(effectivePort) && effectivePort !== '8443' ? ` --port ${effectivePort}` : ''
+  const domainArg = domain ? (isIpLiteral(domain) ? ` --ip ${domain.replace(/^\[|\]$/gu, '').toLowerCase()}` : ` --domain ${domain}`) : ''
+  const certWord = cert && PLAIN_PATH.test(cert) ? cert : '</etc/ssl/relay/fullchain.pem>'
+  const keyWord = key && PLAIN_PATH.test(key) ? key : '</etc/ssl/relay/key.pem>'
+  const preview = `${program} relay setup linux --server ${serverWord}${domainArg}${portArg} --cert ${certWord} --key ${keyWord}`
+  if (!server || !cert || !key) return { kind: 'need-custom-fields', command: preview, runnable: false }
+  return { kind: 'invalid', command: preview, runnable: false }
+}
+
 export function relaySetupCommands(
   kind: 'edge' | 'self',
   options: {

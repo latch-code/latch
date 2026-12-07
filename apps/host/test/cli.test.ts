@@ -47,6 +47,7 @@ function cli(
     tty?: boolean
     typed?: boolean
     answer?: string | boolean
+    answers?: string[]
     secret?: string
     cwd?: string
     env?: NodeJS.ProcessEnv
@@ -75,6 +76,7 @@ function cli(
     },
     readLine: async prompt => {
       output.asked.push({ prompt, shown: output.stdout })
+      if (options.answers) return options.answers.shift() ?? ''
       return typeof options.answer === 'string' ? options.answer : ''
     },
     ...(options.answer !== undefined ? { confirm: async () => options.answer === true } : {}),
@@ -1199,6 +1201,58 @@ describe('latch CLI', () => {
     expect(runs.at(-1)).toEqual(['relay/scripts/setup-linux.ts', '--action', 'uninstall', '--server', 'root@203.0.113.10', '--purge-data'])
     await expect(stat(dataDir)).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(stat(out)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('guides interactive relay setup and verifies exported relay files via relay verify', async () => {
+    const home = await temporaryDirectory()
+    const relays = join(home, '.latch', 'relays')
+    await mkdir(join(home, '.latch'), { mode: 0o700 })
+    await mkdir(relays, { mode: 0o700 })
+    const file = join(relays, 'ip-203-0-113-10.json')
+    await writeFile(
+      file,
+      JSON.stringify({ version: 1, profile: { relayId: 'e'.repeat(32), url: 'https://203.0.113.10/', spkiHash: 'f'.repeat(64) } }),
+      { mode: 0o600 },
+    )
+    const runs: string[][] = []
+    const runEntry = async (entry: string, args: string[]) => (runs.push([entry.split('/').slice(-3).join('/'), ...args]), 0)
+    const dataDir = join(await temporaryDirectory(), 'absent')
+
+    // relay verify defaults to the sole relay file in ~/.latch/relays and accepts --name or --file.
+    expect(await cli({ home, runEntry }).latch('relay', 'verify', '--data-dir', dataDir)).toBe(0)
+    expect(runs.at(-1)).toEqual(['relay/scripts/setup-linux.ts', '--action', 'verify', '--file', file])
+    expect(await cli({ home, runEntry }).latch('relay', 'verify', '--name', 'ip-203-0-113-10', '--data-dir', dataDir)).toBe(0)
+    expect(await cli({ home, runEntry }).latch('relay', 'verify', '--name', 'ip-203-0-113-10', '--file', file, '--data-dir', dataDir)).toBe(
+      1,
+    )
+
+    // Interactive `relay setup` guides Linux bare-IP setup (with optional port) and prints the assembled command.
+    const guidedIp = cli({
+      typed: true,
+      answers: ['', 'root@203.0.113.10', '', '8443'],
+      runEntry,
+      program: 'pnpm latch',
+    })
+    expect(await guidedIp.latch('relay', 'setup', '--data-dir', dataDir)).toBe(0)
+    expect(runs.at(-1)).toEqual(['relay/scripts/setup-linux.ts', '--server', 'root@203.0.113.10', '--port', '8443'])
+    expect(guidedIp.output.stdout).toContain('即将运行：pnpm latch relay setup linux --server root@203.0.113.10 --port 8443')
+
+    // Interactive `relay setup linux` with a domain and reverse proxy mode.
+    const guidedProxy = cli({
+      typed: true,
+      answers: ['me@relay.example.com', 'relay.example.com', 'proxy', ''],
+      runEntry,
+      program: 'pnpm latch',
+    })
+    expect(await guidedProxy.latch('relay', 'setup', 'linux', '--data-dir', dataDir)).toBe(0)
+    expect(runs.at(-1)).toEqual([
+      'relay/scripts/setup-linux.ts',
+      '--server',
+      'me@relay.example.com',
+      '--domain',
+      'relay.example.com',
+      '--behind-proxy',
+    ])
   })
 
   it('adds the only relay file in ~/.latch/relays when no file is named, and asks for a name when there are several', async () => {

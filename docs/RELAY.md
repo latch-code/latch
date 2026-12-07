@@ -93,7 +93,15 @@ sources:
 
 需要一台可 SSH 登录的 Linux 服务器（`x86_64` 或 `arm64`，运行 `systemd`）。**不需要购买域名**，服务器也无需拉取 Latch 源码或安装 Node、pnpm、Go。
 
-在 Latch 的源码目录运行一条命令（「设置 › 连接转发 › 添加转发服务 › 自己的服务器」会根据所填项自动生成命令）：
+在 Latch 的源码目录运行一条命令（「设置 › 连接转发 › 添加转发服务 › 自己的服务器」默认提供可直接交互运行的 `pnpm latch relay setup linux`，填完表单后会实时生成带参数的完整命令）：
+
+0. **不知道怎么写参数时（交互引导部署）**：
+   ```sh
+   pnpm latch relay setup
+   # 或直接进入 Linux 服务器引导：
+   pnpm latch relay setup linux
+   ```
+   在交互终端依次回答 SSH 目标、域名（留空走公网 IP）与端口，自动拼出命令并完成部署、公网验收与 `~/.latch/relays/<名称>.json` 写入。
 
 1. **只有公网 IP、没有域名（最常用，默认优先用安全组已放行的 443 端口，若被占用自动回退 8443）**：
    ```sh
@@ -114,8 +122,9 @@ sources:
    ```sh
    pnpm latch relay setup linux --server root@203.0.113.10 --domain relay.example.com --port 8443 --cert /etc/ssl/relay/fullchain.pem --key /etc/ssl/relay/key.pem
    ```
-5. **添加与后续运维**：打开这台 Mac 的「设置 › 连接转发」，找到刚生成的服务器配置，点「核对并连接」。日常升级与查看状态同样在 Mac 上一条命令完成：
+5. **添加与后续运维**：打开这台 Mac 的「设置 › 连接转发」，找到刚生成的服务器配置，点「核对并连接」。如果部署时因为端口尚未放行导致公网验收失败，配置文件仍会保存在 `~/.latch/relays/`，放行端口后可用 `relay verify` 一键复测。日常验收、升级与查看状态同样在 Mac 上一条命令完成：
    ```sh
+   pnpm latch relay verify --name <名称>                                # 对已保存的配置文件运行端到端公网验收（只有一份时可省去 --name）
    pnpm latch relay setup linux --server root@203.0.113.10 --upgrade   # 平滑升级程序，保留节点身份与已配对手机
    pnpm latch relay status linux --server root@203.0.113.10            # 查看就绪状态、路由连接数、证书余量与月度流量
    pnpm latch relay uninstall linux --server root@203.0.113.10         # 停止并卸载系统服务（加 --purge-data 一并删除密钥目录）
@@ -212,7 +221,7 @@ mv -n ~/.latch-relay/latch-relay-ne ~/.latch/relays/ne/deploy && rmdir ~/.latch-
 - 网页打开「连接转发」时定期刷新状态。离开该分类后停止刷新，返回时读最新状态。
 - 每个节点只能添加一次，至多四个自己的中继；存在多个中继时手机按列表从上到下的顺序依次尝试连接，本机管理员可在「设置 › 连接转发」中直接拖动（或经菜单上移、下移）调整优先顺序并重新签发连接簿，已建立的控制连接不断开。
 - 中继文件使用完整、规范化的 HTTPS 来源地址，例如 `https://relay.example.com/` 或 `https://relay.example.com:8443/`，保留末尾的 `/`。域名小写，IPv6 用方括号。设置、`latch relay add` 与 Host 都核对地址（[relay-endpoint.ts](../packages/protocol/src/relay-endpoint.ts)）。
-- Host 停止时可用 `latch relay add --data-dir <目录>`（读 `~/.latch/relays` 里唯一的中继文件；`--name <名称>` 选其中一个，`--file <中继文件>` 指定其他位置）、`relay list` 和 `relay remove <节点标识>`。源码运行使用 `pnpm latch`。添加时终端列出每个地址与密钥短哈希，核对后输入 y，非交互用 `--expect-key <密钥短哈希>`。先写审计再保存为待核对，Host 启动后节点证明密钥并接受登记，才可进入签名连接簿。离线 `relay list` 会标出「已停用」与「待核对」。Host 运行时可用 `relay test <节点标识>` 检查连通性、身份与登记，并查看 Host 签发状态。源码目录运行 `pnpm latch relay setup linux` 可经 SSH 一键把自包含中继部署到 Linux 服务器、完成端到端验收并写出 `~/.latch/relays/<名称>.json`。
+- Host 停止时可用 `latch relay add --data-dir <目录>`（读 `~/.latch/relays` 里唯一的中继文件；`--name <名称>` 选其中一个，`--file <中继文件>` 指定其他位置）、`relay list` 和 `relay remove <节点标识>`。源码运行使用 `pnpm latch`。添加时终端列出每个地址与密钥短哈希，核对后输入 y，非交互用 `--expect-key <密钥短哈希>`。先写审计再保存为待核对，Host 启动后节点证明密钥并接受登记，才可进入签名连接簿。离线 `relay list` 会标出「已停用」与「待核对」。Host 运行时可用 `relay test <节点标识>` 检查连通性、身份与登记，并查看 Host 签发状态。源码目录运行 `pnpm latch relay setup`（或 `pnpm latch relay setup linux`）可在交互终端按提示把自包含中继部署到 Linux 服务器、完成端到端验收并写出 `~/.latch/relays/<名称>.json`；对已导出的配置文件可随时运行 `pnpm latch relay verify [--name <名称> | --file <中继文件>]` 复测公网健康检查、错误凭据拒绝与双向转发。
 
 **Host 做什么。**
 

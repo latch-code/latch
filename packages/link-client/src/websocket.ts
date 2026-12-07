@@ -354,6 +354,8 @@ export interface RelayDialLease {
  */
 const pinnedSelfSignedAnchors = new Map<string, string>()
 
+type PinnedAnchorProbe = { kind: 'anchor'; pem: string } | { kind: 'ca-issued' }
+
 function probePinnedSelfSignedAnchor(options: {
   url: URL
   hostname: string
@@ -363,7 +365,7 @@ function probePinnedSelfSignedAnchor(options: {
   timeoutMs: number
   permitted(): boolean
   lease?: RelayDialLease
-}): Promise<string> {
+}): Promise<PinnedAnchorProbe> {
   return new Promise((resolve, reject) => {
     options.signal?.throwIfAborted()
     if (!options.permitted()) {
@@ -407,12 +409,15 @@ function probePinnedSelfSignedAnchor(options: {
         const cert = new X509Certificate(peer.raw)
         const spki = cert.publicKey.export({ type: 'spki', format: 'der' })
         if (!equal(createHash('sha256').update(spki).digest(), options.spki)) throw new Error('Relay certificate identity mismatch')
-        if (!cert.verify(cert.publicKey)) throw new Error('Relay certificate identity mismatch')
         const idFailure = checkServerIdentity(options.hostname, peer)
         if (idFailure) throw idFailure
         const now = Date.now()
         if (now < Date.parse(cert.validFrom) || now > Date.parse(cert.validTo)) throw new Error('Relay certificate expired')
-        resolve(cert.toString())
+        if (!cert.verify(cert.publicKey)) {
+          resolve({ kind: 'ca-issued' })
+          return
+        }
+        resolve({ kind: 'anchor', pem: cert.toString() })
       } catch (error) {
         socket.destroy()
         finish()
@@ -547,6 +552,31 @@ export async function connectRelay(options: {
 
   const spkiKey = !options.edge && !options.ca && options.spki ? Buffer.from(options.spki).toString('hex') : undefined
   const rememberedAnchor = spkiKey ? pinnedSelfSignedAnchors.get(spkiKey) : undefined
+  const cacheAnchor = (key: string, pem: string) => {
+    if (pinnedSelfSignedAnchors.size >= 64 && !pinnedSelfSignedAnchors.has(key)) {
+      pinnedSelfSignedAnchors.delete(pinnedSelfSignedAnchors.keys().next().value!)
+    }
+    pinnedSelfSignedAnchors.set(key, pem)
+  }
+  // Cold bare-IP connections with a pinned SPKI almost always use Latch's self-signed IP-SAN certificate; probing first
+  // avoids spending an extra RTT and TLS handshake on an expected DEPTH_ZERO_SELF_SIGNED_CERT rejection.
+  if (spkiKey !== undefined && !rememberedAnchor && isIP(hostname) !== 0) {
+    const probed = await probePinnedSelfSignedAnchor({
+      url,
+      hostname,
+      spki: options.spki!,
+      lookup,
+      signal,
+      timeoutMs: remainingMs(),
+      permitted,
+      lease,
+    })
+    if (probed.kind === 'anchor') {
+      cacheAnchor(spkiKey, probed.pem)
+      return dialOnce(probed.pem)
+    }
+    return dialOnce(undefined)
+  }
   try {
     return await dialOnce(options.ca ?? rememberedAnchor)
   } catch (error) {
@@ -558,7 +588,7 @@ export async function connectRelay(options: {
         || (rememberedAnchor !== undefined && code === 'CERT_HAS_EXPIRED'))
     if (!canProbeSelfSigned) throw error
     pinnedSelfSignedAnchors.delete(spkiKey)
-    const verifiedAnchor = await probePinnedSelfSignedAnchor({
+    const probed = await probePinnedSelfSignedAnchor({
       url,
       hostname,
       spki: options.spki!,
@@ -568,10 +598,11 @@ export async function connectRelay(options: {
       permitted,
       lease,
     })
-    if (pinnedSelfSignedAnchors.size >= 64 && !pinnedSelfSignedAnchors.has(spkiKey)) {
-      pinnedSelfSignedAnchors.delete(pinnedSelfSignedAnchors.keys().next().value!)
+    if (probed.kind === 'ca-issued') {
+      if (rememberedAnchor !== undefined) return dialOnce(undefined)
+      throw new Error('Relay certificate identity mismatch')
     }
-    pinnedSelfSignedAnchors.set(spkiKey, verifiedAnchor)
-    return dialOnce(verifiedAnchor)
+    cacheAnchor(spkiKey, probed.pem)
+    return dialOnce(probed.pem)
   }
 }

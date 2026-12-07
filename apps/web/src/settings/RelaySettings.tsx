@@ -37,7 +37,7 @@ import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { IconTile, SettingsGroup, SettingsRow } from './common.tsx'
 import { canOpenSystemSettings, LocalNetworkNote, LocalNetworkOpen } from './LocalNetworkHint.tsx'
-import { RELAYS_DIR, relaySetupCommands, serverRelayStem, validRelayName, type ServerTlsMode } from './relayCommands.ts'
+import { RELAYS_DIR, relayServerGuide, relaySetupCommands, serverRelayStem, validRelayName, type ServerTlsMode } from './relayCommands.ts'
 import { localLatchCommand } from '../core/commands.ts'
 import { currentLocale, defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { readHiddenRelayIds, setRelayHidden } from './relayVisibility.ts'
@@ -102,6 +102,15 @@ const COPY = defineCopy(
     addRelay: '添加转发服务',
     copyCommand: '复制命令',
     dropFile: '等待配置文件',
+    dropOtherFile: '或选择其他配置文件',
+    serverGuideInteractive: '终端直接运行可按提示生成配置到 ~/.latch/relays；填写服务器可生成完整命令。',
+    serverGuideReady: '在终端运行后会自动生成配置到 ~/.latch/relays 并出现在下方。',
+    serverGuideNeedServer: '填写上方服务器后生成完整命令；运行后会自动生成配置到 ~/.latch/relays。',
+    serverGuideNeedProxy: '填写服务器与服务器地址后生成完整命令；运行后会自动生成配置到 ~/.latch/relays。',
+    serverGuideNeedCustom: '填写服务器、证书链与私钥路径后生成完整命令；运行后会自动生成配置到 ~/.latch/relays。',
+    serverGuideInvalid: '请检查输入格式：服务器形如 root@203.0.113.10，地址全小写，证书路径以 / 开头。',
+    fileGuideSource: '还没有配置文件？可在终端运行下方命令部署并自动生成：',
+    fileGuideManual: '还没有配置文件？请先在服务器上导出 .json 连接配置，再拖入或选择文件。',
     review: '核对并连接',
     name: '名称',
     nameRule: '小写字母、数字与连字符',
@@ -221,6 +230,16 @@ const COPY = defineCopy(
     addRelay: 'Add relay',
     copyCommand: 'Copy command',
     dropFile: 'Waiting for a relay file',
+    dropOtherFile: 'Or choose another relay file',
+    serverGuideInteractive:
+      'Run this in a terminal for guided setup into ~/.latch/relays, or fill in the server above for the full command.',
+    serverGuideReady: 'Running this command saves the relay file to ~/.latch/relays so it appears below.',
+    serverGuideNeedServer: 'Enter the server above to generate the full command; running it saves the relay file to ~/.latch/relays.',
+    serverGuideNeedProxy: 'Enter the server and address to generate the full command; running it saves the relay file to ~/.latch/relays.',
+    serverGuideNeedCustom: 'Enter the server, certificate chain and private key paths to generate the full command.',
+    serverGuideInvalid: 'Check the input format: server like root@203.0.113.10, lowercase address, and absolute paths starting with /.',
+    fileGuideSource: 'No relay file yet? Run this command in a terminal to deploy and generate one:',
+    fileGuideManual: 'No relay file yet? Export a .json relay file from your server first, then drop or choose it here.',
     review: 'Review and connect',
     name: 'Name',
     nameRule: 'Lowercase letters, digits and hyphens',
@@ -1045,6 +1064,14 @@ function Command({ command, copyOnly = false }: { command: string; copyOnly?: bo
   )
 }
 
+function CommandPreview({ command }: { command: string }) {
+  return (
+    <span className="relay-command relay-command-preview" data-testid="relay-command-preview">
+      <code>{command}</code>
+    </span>
+  )
+}
+
 function Step({ index, title, children }: { index: number; title: string; children: ReactNode }) {
   return (
     <li className="relay-step">
@@ -1304,7 +1331,7 @@ function AddRelay({
       ))}
       <div className="relay-drop" data-testid="relay-drop" onDragOver={event => event.preventDefault()} onDrop={drop}>
         <Icon icon={FileUp} size={16} />
-        <span>{COPY.dropFile}</span>
+        <span>{listedFiles.length > 0 ? COPY.dropOtherFile : COPY.dropFile}</span>
         <Tooltip content={COPY.relaysFolderDetail}>
           <code className="relay-folder" tabIndex={0}>
             {RELAYS_DIR}
@@ -1326,6 +1353,12 @@ function AddRelay({
           }}
         />
       </div>
+      {way === 'file' && listedFiles.length === 0 && (
+        <div className="relay-file-guide" data-testid="relay-file-guide">
+          <span className="relay-step-hint">{sourceCheckout ? COPY.fileGuideSource : COPY.fileGuideManual}</span>
+          {sourceCheckout && <Command command={`${localLatchCommand()} relay setup linux`} />}
+        </div>
+      )}
     </>
   )
   const commands =
@@ -1334,6 +1367,10 @@ function AddRelay({
       : way === 'edge' && edgeAvailable
         ? relaySetupCommands('edge', { latch: localLatchCommand(), name, location: location === 'auto' ? undefined : location })
         : undefined
+  const serverGuide =
+    way === 'self' && sourceCheckout && commands && commands.deploy.length === 0
+      ? relayServerGuide({ latch: localLatchCommand(), tlsMode, server, domain, port, cert, key })
+      : undefined
   const steps =
     way === 'edge' && commands ? (
       <ol className="relay-steps-list">
@@ -1363,9 +1400,14 @@ function AddRelay({
               />
             </span>
           </span>
-          {commands.deploy.map(command => (
-            <Command key={command} command={command} />
-          ))}
+          {commands.deploy.length > 0 && (
+            <>
+              {commands.deploy.map(command => (
+                <Command key={command} command={command} />
+              ))}
+              <span className="relay-step-hint">{COPY.serverGuideReady}</span>
+            </>
+          )}
         </Step>
         <Step index={3} title={COPY.connect}>
           {fileStep}
@@ -1425,9 +1467,29 @@ function AddRelay({
               </>
             )}
           </span>
-          {commands.deploy.map(command => (
-            <Command key={command} command={command} />
-          ))}
+          {commands.deploy.length > 0 ? (
+            <>
+              {commands.deploy.map(command => (
+                <Command key={command} command={command} />
+              ))}
+              <span className="relay-step-hint">{COPY.serverGuideReady}</span>
+            </>
+          ) : serverGuide ? (
+            <>
+              {serverGuide.runnable ? <Command command={serverGuide.command} /> : <CommandPreview command={serverGuide.command} />}
+              <span className="relay-step-hint">
+                {serverGuide.kind === 'interactive'
+                  ? COPY.serverGuideInteractive
+                  : serverGuide.kind === 'need-server'
+                    ? COPY.serverGuideNeedServer
+                    : serverGuide.kind === 'need-proxy-fields'
+                      ? COPY.serverGuideNeedProxy
+                      : serverGuide.kind === 'need-custom-fields'
+                        ? COPY.serverGuideNeedCustom
+                        : COPY.serverGuideInvalid}
+              </span>
+            </>
+          ) : null}
         </Step>
         <Step index={2} title={COPY.connect}>
           {fileStep}
