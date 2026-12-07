@@ -374,6 +374,7 @@
 /* The start page pads its input box at the top; this box opens with the lead band, flush with the rounded edge. */
 .workbench-home-composer .composer.team-start-box {
   padding-top: 0;
+  --composer-notice-top: var(--sp-12);
 }
 .team-start-head {
   display: grid;

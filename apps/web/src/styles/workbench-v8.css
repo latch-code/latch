@@ -375,13 +375,14 @@
 .workbench-home-composer .composer-stack > .ui-collapse {
   margin-top: 0;
 }
-.workbench-home-composer .composer-stack > :is(.pending-submission, .ui-notice) {
+.workbench-home-composer .composer-stack > :is(.pending-submission, .ui-notice, .composer-notices) {
   margin-bottom: var(--sp-8);
 }
 .workbench-home-composer .composer {
   border-radius: var(--r-16);
   box-shadow: var(--work-card-shadow);
   padding-top: var(--sp-12);
+  --composer-notice-top: 0px;
 }
 /*
  * The start page asks over its input, in the question role (centred, 500): 「想在 〈项目〉 里做什么？」, the project's
@@ -1583,6 +1584,7 @@ button.overview-agent-line:hover,
   }
   .workbench-home-composer .composer {
     padding-top: 0;
+    --composer-notice-top: var(--sp-12);
   }
   .workbench-home-composer .composer-stack {
     gap: 0;

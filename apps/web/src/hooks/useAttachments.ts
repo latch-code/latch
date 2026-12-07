@@ -486,13 +486,14 @@ export function useAttachments({
     jobs.current.set(key, { controller, promise })
   }
   const add = (files: File[], pastedText?: string) => {
-    if (!enabled || locked || preparing) return
+    if (!enabled || locked || preparing || !files.length) return
     if (retainedCount + state.current.length + files.length > 8) {
       setError(COPY.limit)
       return
     }
     const accepted: DraftAttachment[] = []
     setNote('')
+    setError('')
     for (const file of files) {
       const refusal = addRefusal(file, caps)
       if (refusal) {
@@ -525,6 +526,7 @@ export function useAttachments({
       progress: 0,
     }))
     if (refs.length > room) setError(COPY.limit)
+    else setError('')
     update(items => [...items, ...accepted])
     for (const item of accepted) start(item.key)
   }
@@ -536,6 +538,7 @@ export function useAttachments({
     jobs.current.get(key)?.controller.abort()
     jobs.current.delete(key)
     if (item?.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
+    setError('')
     update(items => items.filter(item => item.key !== key))
   }
   const wait = async (): Promise<string[] | undefined> => {

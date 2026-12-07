@@ -93,6 +93,18 @@
   opacity: 1;
   transition: opacity var(--m-micro) var(--e-micro);
 }
+/* Notices inside the composer frame (length, attachment and queue-edit limits) sit inset from its rounded edge. */
+.composer:not(.code-side-compose, .team-start-box, [hidden]) {
+  display: flow-root;
+}
+.composer:not(.code-side-compose) > .ui-notice,
+.team-start-main > .ui-notice {
+  margin: var(--composer-notice-top, var(--sp-12)) var(--sp-12) 0;
+}
+.composer:not(.code-side-compose) > :is(.run-bar, .run-bar-collapse[data-state='open'], .ui-notice) ~ .ui-notice,
+.team-start-main > .ui-notice ~ .ui-notice {
+  margin-block-start: var(--sp-8);
+}
 
 /* The bar on top of the input while a session runs, only when it has something to act on: approvals out of view
  * (amber), the stop's states and the plan chip. It folds away with the disclosure's motion when it has nothing. */

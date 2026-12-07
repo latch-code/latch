@@ -781,6 +781,83 @@ describe('private attachments through the composer', () => {
       await context.close()
     }
   })
+  it('insets inline notices inside home and session composers and clears stale limit notices on remove', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(20_000)
+    const files = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        name: `${prefix}${index + 1}.png`,
+        mimeType: 'image/png',
+        buffer: image,
+      }))
+    const expectInset = async (composer: Locator, shot: string) => {
+      const notice = composer.locator('> .ui-notice[data-tone="error"]').filter({ hasText: '每条消息最多添加 8 个附件。' })
+      await notice.waitFor()
+      const firstTile = composer.locator('.attachment-draft').first()
+      const metrics = await composer.evaluate(element => {
+        const noticeEl = element.querySelector(':scope > .ui-notice')!
+        const tileEl = element.querySelector('.attachment-draft')!
+        const box = element.getBoundingClientRect()
+        const alert = noticeEl.getBoundingClientRect()
+        const tile = tileEl.getBoundingClientRect()
+        return {
+          top: alert.top - box.top,
+          left: alert.left - box.left,
+          right: box.right - alert.right,
+          tileDelta: Math.abs(alert.left - tile.left),
+        }
+      })
+      expect(metrics.top, `${shot} top inset`).toBeGreaterThanOrEqual(10)
+      expect(metrics.top, `${shot} top inset`).toBeLessThanOrEqual(14)
+      expect(metrics.left, `${shot} left inset`).toBeGreaterThanOrEqual(10)
+      expect(metrics.left, `${shot} left inset`).toBeLessThanOrEqual(14)
+      expect(metrics.right, `${shot} right inset`).toBeGreaterThanOrEqual(10)
+      expect(metrics.right, `${shot} right inset`).toBeLessThanOrEqual(14)
+      expect(metrics.tileDelta, `${shot} aligned with attachment strip`).toBeLessThanOrEqual(1)
+      await firstTile.waitFor()
+      await noHorizontalOverflow(page)
+      await composer.screenshot({ path: `test-results/attachments/${shot}.png`, animations: 'disabled' })
+    }
+    try {
+      await enrollBrowser(page, host, { name: '附件提示边距', scopes: ['admin'] })
+      await newDraft(page)
+      const homeComposer = page.locator('.workbench-home-composer form.composer').filter({ visible: true }).first()
+      await homeComposer.getByLabel('选择附件', { exact: true }).setInputFiles(files('home-', 8))
+      await expect.poll(() => homeComposer.locator('.attachment-draft[data-state="ready"]').count()).toBe(8)
+      await homeComposer.getByLabel('选择附件', { exact: true }).setInputFiles(files('extra-', 1))
+      for (const width of [1440, 820, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await expectInset(homeComposer, `limit-home-${width}-${theme}`)
+        }
+      }
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.emulateMedia({ colorScheme: 'light' })
+      await homeComposer.getByRole('button', { name: '移除附件 home-8.png', exact: true }).click()
+      await homeComposer.locator('> .ui-notice[data-tone="error"]').waitFor({ state: 'hidden' })
+      await homeComposer.getByRole('button', { name: '发送', exact: true }).click()
+      await page.getByText('已收到 7 个附件。', { exact: true }).waitFor()
+
+      const sessionComposer = page.locator('.workspace .composer-dock form.composer').filter({ visible: true }).first()
+      await sessionComposer.getByLabel('选择附件', { exact: true }).setInputFiles(files('session-', 8))
+      await expect.poll(() => sessionComposer.locator('.attachment-draft[data-state="ready"]').count()).toBe(8)
+      await sessionComposer.getByLabel('选择附件', { exact: true }).setInputFiles(files('overflow-', 1))
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await expectInset(sessionComposer, `limit-session-${width}-${theme}`)
+        }
+      }
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await sessionComposer.getByRole('button', { name: '移除附件 session-8.png', exact: true }).click()
+      await sessionComposer.locator('> .ui-notice[data-tone="error"]').waitFor({ state: 'hidden' })
+    } finally {
+      await context.close()
+    }
+  })
 })
 
 describe('the attach button and @ on every Harness', () => {
