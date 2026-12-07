@@ -46,10 +46,10 @@ enum PhoneTheme {
         case .function: uiDynamic(0x0F6E78, 0x79D0D6)
         }
     }
-    static let body = Font.system(size: 16)
-    static let row = Font.system(size: 15, weight: .medium)
-    static let caption = Font.system(size: 13)
-    static let mono = Font.system(size: 14, design: .monospaced)
+    /** Text styles whose default size is the one drawn here before, so they follow Dynamic Type: 16, 15 and 13 pt. */
+    static let body = Font.callout
+    static let row = Font.subheadline.weight(.medium)
+    static let caption = Font.footnote
 
     /** 我的 Agent's hues, the web's --agent-* tokens: muted, never red, orange, yellow, bright green or bright blue. */
     private static let agentHues: [String: (light: UInt32, dark: UInt32)] = [
@@ -71,6 +71,28 @@ enum PhoneTheme {
             }
         }
         return dynamic(mix(pair.light, 0xFFFFFF), mix(pair.dark, 0x111113))
+    }
+}
+
+/**
+ * A size no text style has (14 pt, a 10 pt chevron), drawn exactly at the default setting and grown with Dynamic Type as
+ * `style` grows. Sizes a text style has use that style instead.
+ */
+private struct ScaledSystemFont: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    let weight: Font.Weight
+    let design: Font.Design
+    init(size: CGFloat, weight: Font.Weight, design: Font.Design, style: Font.TextStyle) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: style)
+        self.weight = weight
+        self.design = design
+    }
+    func body(content: Content) -> some View { content.font(.system(size: size, weight: weight, design: design)) }
+}
+
+extension View {
+    func scaledFont(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default, relativeTo style: Font.TextStyle = .subheadline) -> some View {
+        modifier(ScaledSystemFont(size: size, weight: weight, design: design, style: style))
     }
 }
 

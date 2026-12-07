@@ -164,7 +164,7 @@ struct SlashSuggestions: View {
                             } header: {
                                 HStack(spacing: 6) {
                                     if kind == .command { EngineTile(mark: mark, size: 12) }
-                                    Text(source(kind)).font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+                                    Text(source(kind)).font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.muted)
                                     Spacer()
                                 }.padding(.horizontal, 12).frame(height: 24).background(PhoneTheme.raised)
                             }
@@ -194,11 +194,11 @@ struct SlashSuggestions: View {
         return Button { choose(option) } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    highlighted(option).font(.system(size: 13, design: .monospaced)).foregroundStyle(option.unavailable == nil ? PhoneTheme.ink : PhoneTheme.muted).lineLimit(1)
+                    highlighted(option).font(.system(.footnote, design: .monospaced)).foregroundStyle(option.unavailable == nil ? PhoneTheme.ink : PhoneTheme.muted).lineLimit(1)
                     if !option.description.isEmpty { Text(option.description).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
-                if searching { Text(source(option.kind)).font(.system(size: 11)).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
+                if searching { Text(source(option.kind)).font(.caption2).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
             }.padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle()).background(selected ? PhoneTheme.bubble : .clear, in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(.plain).disabled(option.unavailable != nil).id(option.id)

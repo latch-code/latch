@@ -146,11 +146,12 @@ private struct PhoneNoticeCard: View {
     let notices: PhoneNotices
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: notice.kind == .undo ? "checkmark.circle" : "exclamationmark.circle")
                 .foregroundStyle(notice.kind == .undo ? PhoneTheme.muted : PhoneTheme.red).accessibilityHidden(true)
-            Text(notice.words).font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(3)
+            Text(notice.words).font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? 6 : 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let action = notice.action {
                 Button {

@@ -38,7 +38,7 @@ struct SubagentGroupView: View {
             Button { withAnimation(.easeOut(duration: 0.15)) { choice = !open } } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).frame(width: 18)
-                    Text("\(messages.count) 个子 Agent").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+                    Text("\(messages.count) 个子 Agent").foregroundStyle(PhoneTheme.ink).scaledFont(14, weight: .medium)
                     if counts.isEmpty {
                         Text("还没开始").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                     } else {
@@ -50,7 +50,7 @@ struct SubagentGroupView: View {
                         }
                     }
                     Spacer(minLength: 4)
-                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
+                    Image(systemName: open ? "chevron.down" : "chevron.right").scaledFont(9, weight: .semibold, relativeTo: .caption2).foregroundStyle(PhoneTheme.faint)
                 }.frame(minHeight: 36).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(open ? "已展开" : "已收起")
             if open {
@@ -93,9 +93,9 @@ struct SubagentRowView: View {
                                 }
                             }.frame(width: 18)
                             (inGroup ? Text(PhoneConversation.visible(row.title)) : Text("子 Agent ") + Text(PhoneConversation.visible(row.title)))
-                                .font(.system(size: 14, weight: inGroup ? .medium : .regular)).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
+                                .foregroundStyle(PhoneTheme.ink2).lineLimit(1).scaledFont(14, weight: inGroup ? .medium : .regular)
                             if let role = row.role {
-                                Text(PhoneConversation.visible(role)).font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+                                Text(PhoneConversation.visible(role)).font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.muted)
                                     .padding(.horizontal, 6).padding(.vertical, 2)
                                     .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4)).lineLimit(1)
                             }
@@ -107,7 +107,7 @@ struct SubagentRowView: View {
                                 Text(status).font(PhoneTheme.caption)
                                     .foregroundStyle(row.waiting ? PhoneTheme.amber : row.status == "失败" ? PhoneTheme.red : PhoneTheme.muted).lineLimit(1)
                             }
-                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
+                            Image(systemName: "chevron.right").scaledFont(9, weight: .semibold, relativeTo: .caption2).foregroundStyle(PhoneTheme.faint)
                         }.frame(minHeight: 36).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                     if row.canStop {
@@ -231,7 +231,7 @@ struct SubagentDetailSheet: View {
     }
 
     private func badge(_ text: String) -> some View {
-        Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+        Text(text).font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.muted)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4))
     }
@@ -258,13 +258,13 @@ struct SubagentDetailSheet: View {
             let label = PhoneConversation.toolLabel(step)
             let diffs = step["tool"]["diffs"].array
             VStack(alignment: .leading, spacing: 4) {
-                Text([label.verb, label.object].compactMap { $0 }.joined(separator: " ")).font(.system(size: 13)).foregroundStyle(PhoneTheme.ink2)
+                Text([label.verb, label.object].compactMap { $0 }.joined(separator: " ")).font(.footnote).foregroundStyle(PhoneTheme.ink2)
                 ForEach(Array(diffs.enumerated()), id: \.offset) { _, diff in DiffPreview(diff: diff) }
             }
         } else if step["role"].string == "user" {
             VStack(alignment: .leading, spacing: 2) {
-                Text("追加指令").font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
-                Text(PhoneConversation.visible(step["text"].string ?? "")).font(.system(size: 13)).foregroundStyle(PhoneTheme.ink2)
+                Text("追加指令").font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.muted)
+                Text(PhoneConversation.visible(step["text"].string ?? "")).font(.footnote).foregroundStyle(PhoneTheme.ink2)
             }
         } else {
             let text = (step["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -406,9 +406,9 @@ struct ClearingDrawer: View {
         let hostCleared = PhoneConversation.clearedNote(model.detail, engine: engine)
         if model.clearing.contains(sessionId) || hostCleared != nil {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "eraser").font(.system(size: 14)).foregroundStyle(PhoneTheme.muted)
+                Image(systemName: "eraser").foregroundStyle(PhoneTheme.muted).scaledFont(14)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("下一条消息开始新的上下文").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+                    Text("下一条消息开始新的上下文").foregroundStyle(PhoneTheme.ink).scaledFont(14, weight: .medium)
                     if let hostCleared { Text(hostCleared.line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 }
                 Spacer(minLength: 0)
@@ -454,10 +454,10 @@ struct ConfigChips: View {
                 }
             } label: {
                 chip(AnyView(HStack(spacing: 6) {
-                    if control.kind == .permission { Image(systemName: control.amber ? "exclamationmark.shield" : "shield").font(.system(size: 12)) }
-                    if control.kind == .thinking { Image(systemName: "brain").font(.system(size: 12)) }
+                    if control.kind == .permission { Image(systemName: control.amber ? "exclamationmark.shield" : "shield").font(.caption) }
+                    if control.kind == .thinking { Image(systemName: "brain").font(.caption) }
                     Text(control.label).foregroundStyle(control.amber ? PhoneTheme.amber : PhoneTheme.ink2)
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    Image(systemName: "chevron.down").scaledFont(9, weight: .semibold, relativeTo: .caption2)
                 }))
             }
             .disabled(model.busy || !model.pending.isEmpty || !model.connected)
@@ -494,8 +494,8 @@ struct ContentSearchSection: View {
                 ForEach(search.hits) { hit in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(hit.title.isEmpty ? "未命名会话" : hit.title).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
-                            if hit.archived { Text("已归档").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted) }
+                            Text(hit.title.isEmpty ? "未命名会话" : hit.title).font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                            if hit.archived { Text("已归档").font(.caption).foregroundStyle(PhoneTheme.muted) }
                         }
                         (Text(hit.before) + Text(hit.match).foregroundColor(PhoneTheme.ink).bold() + Text(hit.after))
                             .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(2)
@@ -504,7 +504,7 @@ struct ContentSearchSection: View {
                 if search.truncated { Text("已显示部分结果，请缩小搜索范围。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             }
         } header: {
-            Text("内容中包含").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted).textCase(nil)
+            Text("内容中包含").font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.muted).textCase(nil)
         }
         .listRowBackground(Color.clear)
     }

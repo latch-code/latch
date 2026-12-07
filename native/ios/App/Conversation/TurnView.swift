@@ -78,7 +78,7 @@ struct TurnView: View, Equatable {
                 Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() } } label: {
                     HStack(spacing: 4) {
                         Text(PhoneConversation.foldWords(turn))
-                        Image(systemName: unfolded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
+                        Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold)
                     }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
@@ -206,9 +206,9 @@ struct UserBubble: View {
                     if let fold {
                         Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() } } label: {
                             HStack(spacing: 5) {
-                                Image(systemName: "clock.arrow.circlepath").font(.system(size: 12))
+                                Image(systemName: "clock.arrow.circlepath").font(.caption)
                                 Text(PhoneConversation.visible(fold.summary))
-                                Image(systemName: unfolded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
+                                Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold)
                             }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                                 .frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityValue(unfolded ? "已展开" : "已折叠")
@@ -243,7 +243,7 @@ struct UserBubble: View {
             }
             let time = PhoneTime.parse(message["createdAt"]).map { PhoneTime.message($0) }
             let line = [time, delivery].compactMap { $0 }.joined(separator: " · ")
-            if !line.isEmpty { Text(line).font(.system(size: 12)).foregroundStyle(PhoneTheme.faint) }
+            if !line.isEmpty { Text(line).font(.caption).foregroundStyle(PhoneTheme.faint) }
         }.frame(maxWidth: .infinity, alignment: .trailing)
         .sheet(item: $original) { OriginalReplyPassage(quote: $0) }
         .onChange(of: window.selection) { _, _ in original = nil }
@@ -344,12 +344,13 @@ private struct AuthorLine: View {
     let engine: String
     let model: String?
     let helper: PhoneAgentEntry?
+    @ScaledMetric(relativeTo: .subheadline) private var markSize: CGFloat = 16
     var body: some View {
         HStack(spacing: 8) {
-            if let helper { AgentFace(avatar: helper.avatar, size: 16) }
-            else { EngineTile(mark: mark, size: 16) }
-            Text(helper?.name ?? engine).font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
-            if helper == nil, let model { Text(model).font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
+            if let helper { AgentFace(avatar: helper.avatar, size: markSize) }
+            else { EngineTile(mark: mark, size: markSize) }
+            Text(helper?.name ?? engine).scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+            if helper == nil, let model { Text(model).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
         }
     }
 }
@@ -738,13 +739,13 @@ private struct ChangedFilesCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
                 HStack(spacing: 8) {
-                    Text("改动了 \(summary.files.count) 个文件").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+                    Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
                     DiffStatText(add: summary.add, del: summary.del)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(PhoneTheme.muted)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").scaledFont(10, weight: .semibold).foregroundStyle(PhoneTheme.muted)
                     Spacer(minLength: 4)
                 }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if partial { Text("可能还有没列出的文件").font(.system(size: 12)).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8) }
+            if partial { Text("可能还有没列出的文件").font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8) }
             if expanded {
                 Divider().overlay(PhoneTheme.line)
                 ForEach(summary.files) { file in
@@ -782,7 +783,7 @@ private struct FileCard: View {
         Button { open(file.path, file["root"].string) } label: {
             HStack(spacing: 10) {
                 Image(systemName: "doc").foregroundStyle(PhoneTheme.muted)
-                Text(file.path.split(separator: "/").last.map(String.init) ?? file.path).font(.system(size: 14)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                Text(file.path.split(separator: "/").last.map(String.init) ?? file.path).scaledFont(14).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                 Spacer()
                 Text("打开").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }.padding(12).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))

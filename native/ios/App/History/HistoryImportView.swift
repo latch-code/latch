@@ -122,7 +122,7 @@ struct HistoryImportView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("\(source.label) 还没登录").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
                 Text(command == nil ? "按它自己的方式登录后重试。" : "在这台 Mac 的终端里运行这条命令，登录后重试。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                if let command { Text(command).font(PhoneTheme.mono).textSelection(.enabled).foregroundStyle(PhoneTheme.ink2) }
+                if let command { Text(command).scaledFont(14, design: .monospaced).textSelection(.enabled).foregroundStyle(PhoneTheme.ink2) }
                 Button("重试", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(PhoneActionStyle(.quiet))
             }.padding(.vertical, 16).listRowSeparator(.hidden).listRowBackground(Color.clear)
         case let .failed(message):

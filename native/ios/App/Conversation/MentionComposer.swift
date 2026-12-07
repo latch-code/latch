@@ -305,7 +305,7 @@ struct MentionSuggestions: View {
     }
     private func title(_ name: String, detail: String, file: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(PhoneConversation.visible(name)).font(.system(size: 14, design: file ? .monospaced : .default))
+            Text(PhoneConversation.visible(name)).scaledFont(14, design: file ? .monospaced : .default)
             if !detail.isEmpty { Text(PhoneConversation.visible(detail)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
         }.lineLimit(1).truncationMode(.middle)
     }

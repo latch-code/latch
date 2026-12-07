@@ -90,6 +90,24 @@ const WORK_DECISION_WORDS = new Map<string, { summary: string; action: string; a
   ],
 )
 
+/**
+ * The Code list and a conversation again at accessibility text sizes, named `type-<size>-<scene>`. The size is passed as
+ * the system's own launch argument, so UIKit-drawn text (bubbles, replies) follows as SwiftUI does, and the device keeps
+ * its setting.
+ */
+const TYPE_SIZES: Record<string, string> = { a1: 'UICTContentSizeCategoryAccessibilityM', a3: 'UICTContentSizeCategoryAccessibilityXL' }
+const LARGE_TYPE_SCENES = ['inbox-pinned', 'conversation-held-choices', 'approval-more', 'work-question'].flatMap(scene =>
+  Object.keys(TYPE_SIZES).map(size => `type-${size}-${scene}`),
+)
+/** Words each large-type scene must still show once, whole: labels that clip or truncate are not read back. */
+const LARGE_TYPE_WORDS: Record<string, string[]> = {
+  'inbox-pinned': ['等你处理', '置顶'],
+  'conversation-held-choices': ['gpt-5.5-mini'],
+  'approval-more': ['需要你允许', '拒绝'],
+  'work-question': ['想问你'],
+}
+const typeScene = (scene: string) => /^type-(a\d)-(.+)$/.exec(scene)
+
 /** Scenes of the LatchScreens target (`native/ios/Screens/ScreensStage.swift`), chosen by a launch argument. */
 const SCENES = [
   'code',
@@ -284,6 +302,7 @@ const SCENES = [
   'attach-new',
   'attach-topic',
   'attach-sent',
+  ...LARGE_TYPE_SCENES,
 ]
 /** The centred states: the title first, then what else each must show once. */
 const STATE_WORDS: Record<string, string[]> = {
@@ -447,7 +466,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               udid,
               'codes.latch.ios.screens',
               '-LatchScene',
-              scene,
+              typeScene(scene)?.[2] ?? scene,
+              ...(typeScene(scene) ? ['-UIPreferredContentSizeCategoryName', TYPE_SIZES[typeScene(scene)![1]!]!] : []),
               ...(probe ? ['-LatchMarkdownProbe', probe] : []),
               ...(quoteProbe ? ['-LatchReplyQuoteProbe', quoteProbe] : []),
               ...(inboxProbe ? ['-LatchInboxProbe', inboxProbe] : []),
@@ -1019,6 +1039,17 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: account || scene.startsWith('start-') ? 60_000 : 20_000, interval: 500 },
               )
               if (frame !== shot) await copyFile(frame, shot)
+            } else if (typeScene(scene)) {
+              const words = LARGE_TYPE_WORDS[typeScene(scene)![2]!]!
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const positions = JSON.parse((await run(textReader, [candidate, ...words])).stdout) as Record<string, number[]>
+                  for (const word of words) expect(positions[word], `${device.name} ${theme} ${scene} shows ${word}`).toHaveLength(1)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
             } else {
               await vi.waitFor(() => captureReadableFrame(udid, scene, theme), { timeout: 20_000, interval: 500 })
               await copyFile(candidate, shot)

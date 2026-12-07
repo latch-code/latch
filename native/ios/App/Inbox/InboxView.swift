@@ -578,12 +578,13 @@ struct CodeConnectionRow: View {
 /** The Host said it is installing an update or asleep: a plain line, not a failure; it reconnects by itself. */
 private struct HostNoticeBanner: View {
     let words: (title: String, body: String)
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         HStack(spacing: 10) {
             ProgressView().controlSize(.small).tint(PhoneTheme.muted)
             VStack(alignment: .leading, spacing: 1) {
-                Text(PhoneConversation.visible(words.title)).font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
-                Text(words.body).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                Text(PhoneConversation.visible(words.title)).foregroundStyle(PhoneTheme.ink2).scaledFont(14, weight: .medium).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                Text(words.body).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
             }
             Spacer(minLength: 4)
         }.padding(.horizontal, 12).frame(minHeight: 52).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 14))
@@ -693,8 +694,10 @@ struct InboxRow: View {
 private struct RowMarkTile: View {
     let mark: String?
     let state: PhoneSessions.Mark?
+    /** The mark keeps pace with the title beside it. */
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 20
     var body: some View {
-        EngineTile(mark: mark, size: 20)
+        EngineTile(mark: mark, size: size)
             .overlay(alignment: .bottomTrailing) {
                 if let color {
                     Circle().fill(color).frame(width: 8, height: 8)
@@ -703,7 +706,7 @@ private struct RowMarkTile: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(width: 22, height: 22)
+            .frame(width: size + 2, height: size + 2)
     }
     private var color: Color? {
         switch state {
@@ -953,7 +956,7 @@ private struct OtherRow: View {
                 Text(item.since.map { PhoneTime.relative($0) } ?? "").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
             HStack(spacing: 5) {
-                Image(systemName: "laptopcomputer").font(.system(size: 11)).foregroundStyle(PhoneTheme.muted)
+                Image(systemName: "laptopcomputer").font(.caption2).foregroundStyle(PhoneTheme.muted)
                 Text(computer).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 Text("· " + item.kind.words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).lineLimit(1)
             }
@@ -969,12 +972,12 @@ private struct StaleRow: View {
         let reading = model.computerReadings[group.id]
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(group.name).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
+                Text(group.name).font(.subheadline).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
                 Spacer(minLength: 4)
                 Text("离线前 \(group.items.count) 项").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
             HStack(spacing: 5) {
-                Image(systemName: "laptopcomputer").font(.system(size: 11))
+                Image(systemName: "laptopcomputer").font(.caption2)
                 Text(PhoneComputers.stateWords(reading?.state, lastSeen: reading?.lastSeen)).font(PhoneTheme.caption).lineLimit(1)
             }.foregroundStyle(PhoneTheme.muted)
         }.frame(minHeight: 48).contentShape(Rectangle())

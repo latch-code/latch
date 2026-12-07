@@ -673,20 +673,20 @@ struct MarkdownCode: View {
         let visible = PhoneConversation.visible(shown), hidden = PhoneConversation.visible(code) != code
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(label).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                Text(label).font(.system(.caption, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 Spacer(minLength: 8)
-                if hidden { Text("含不可见字符").font(.system(size: 12)).foregroundStyle(PhoneTheme.amber).lineLimit(1) }
+                if hidden { Text("含不可见字符").font(.caption).foregroundStyle(PhoneTheme.amber).lineLimit(1) }
                 Button {
                     LocalClipboard.copy(code)
                     withAnimation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { copied = true }
                     Task { try? await Task.sleep(for: .seconds(2.5)); withAnimation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { copied = false } }
                 } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 13)).foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.footnote).foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
                     .sensoryFeedback(.success, trigger: copied) { _, now in now }
             }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 44)
-            if tail { Text("前 \(lines - Self.fold + 1) 行已收起").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).padding(.horizontal, 12).padding(.bottom, 2) }
+            if tail { Text("前 \(lines - Self.fold + 1) 行已收起").font(.caption).foregroundStyle(PhoneTheme.muted).padding(.horizontal, 12).padding(.bottom, 2) }
             ScrollView(.horizontal, showsIndicators: false) {
                 ConversationText(rich: CodeHighlight.attributed(visible, language: arriving ? nil : language, size: fontSize), wraps: false)
                     .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 12)
@@ -695,7 +695,7 @@ struct MarkdownCode: View {
                 Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
                     HStack(spacing: 6) {
                         Text(expanded ? "收起代码" : "展开全部 \(lines) 行")
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down").scaledFont(10, weight: .semibold, relativeTo: .caption)
                     }.font(.subheadline).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
                     .accessibilityValue(expanded ? "已展开" : "已收起")
@@ -733,7 +733,7 @@ struct MarkdownPicture: View {
     var body: some View {
         Button { open?(source, nil) } label: {
             HStack(spacing: 6) {
-                Image(systemName: "photo").font(.system(size: 12))
+                Image(systemName: "photo").font(.caption)
                 Text(alt.isEmpty ? (source.split(separator: "/").last.map(String.init) ?? source) : alt).lineLimit(1).truncationMode(.middle)
             }
             .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)

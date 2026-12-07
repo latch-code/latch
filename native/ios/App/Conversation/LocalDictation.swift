@@ -523,7 +523,8 @@ struct DictationControl: View {
                 .opacity(state.phase == .listening ? 1 : 0.38)
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 3)))
         } else {
-            Image(systemName: "mic").font(.system(size: 15, weight: .medium))
+            Image(systemName: "mic").scaledFont(15, weight: .medium)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .foregroundStyle(PhoneTheme.muted).opacity(enabled ? 1 : 0.42)
         }
     }

@@ -7,6 +7,10 @@ struct PromptComposer: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.codeSideQuestions) private var side
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /** Send and stop's round face grows with the text, up to what the input bar can hold. */
+    @ScaledMetric(relativeTo: .subheadline) private var roundScaled: CGFloat = 36
+    private var round: CGFloat { min(roundScaled, 52) }
+    @ScaledMetric(relativeTo: .subheadline) private var chipMark: CGFloat = 14
     @ObservedObject var drafts: PhoneConversationDrafts
     @ObservedObject var dictation: LocalDictation
     /** Where unsent text waits while the window is closed; nil where nothing is kept. */
@@ -330,7 +334,7 @@ struct PromptComposer: View {
     }
     private func gateLine(_ words: String) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: gate == "Mac 不在线" ? "wifi.slash" : gate == Self.closedWindow ? PhoneUnlock.closedWindowSymbol(faceID: faceID) : "laptopcomputer").font(.system(size: 14)).foregroundStyle(PhoneTheme.muted)
+            Image(systemName: gate == "Mac 不在线" ? "wifi.slash" : gate == Self.closedWindow ? PhoneUnlock.closedWindowSymbol(faceID: faceID) : "laptopcomputer").scaledFont(14).foregroundStyle(PhoneTheme.muted)
             Text(words).font(.subheadline).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if running && gate != "Mac 不在线" && model.detail["approvals"].array.isEmpty { stopButton(quiet: false) }
@@ -478,11 +482,12 @@ struct PromptComposer: View {
                 if stop && model.stoppingCurrent { ProgressView().controlSize(.small).tint(ink) }
                 else {
                     Image(systemName: stop ? "stop.fill" : "arrow.up")
-                        .font(stop ? .subheadline.weight(.medium) : .system(size: 15, weight: .semibold)).foregroundStyle(ink)
+                        .font(stop ? .subheadline.weight(.medium) : .subheadline.weight(.semibold)).foregroundStyle(ink)
                         .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 }
-            }.frame(width: 36, height: 36).background(fill, in: Circle())
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.frame(width: round, height: round).background(fill, in: Circle())
+                .frame(width: round + 8, height: round + 8).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!enabled)
             .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: stop)
             .accessibilityLabel(stop ? (model.stoppingCurrent ? "正在停止这一轮" : "停止这一轮") : "发送消息")
@@ -512,9 +517,12 @@ struct PromptComposer: View {
             } else {
                 Group {
                     if model.stoppingCurrent { ProgressView().controlSize(.small).tint(quiet ? PhoneTheme.ink2 : PhoneTheme.canvas) }
-                    else { Image(systemName: "stop.fill").font(.subheadline.weight(.medium)).foregroundStyle(quiet ? PhoneTheme.ink2 : PhoneTheme.canvas) }
-                }.frame(width: 36, height: 36).background(quiet ? PhoneTheme.bubble : PhoneTheme.ink, in: Circle())
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                    else {
+                        Image(systemName: "stop.fill").font(.subheadline.weight(.medium)).foregroundStyle(quiet ? PhoneTheme.ink2 : PhoneTheme.canvas)
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    }
+                }.frame(width: round, height: round).background(quiet ? PhoneTheme.bubble : PhoneTheme.ink, in: Circle())
+                    .frame(width: round + 8, height: round + 8).contentShape(Rectangle())
             }
         }.buttonStyle(.plain).disabled(context == nil || sending || model.stoppingCurrent || !model.transportReady)
             .accessibilityLabel(named
@@ -690,7 +698,7 @@ struct PromptComposer: View {
                             }
                         }
                     } label: {
-                        chip { HStack(spacing: 6) { EngineTile(mark: model.engineMark(model.runningEngine(summary)), size: 14); Text(current ?? "模型"); Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)) } }
+                        chip { HStack(spacing: 6) { EngineTile(mark: model.engineMark(model.runningEngine(summary)), size: chipMark); Text(current ?? "模型"); Image(systemName: "chevron.down").scaledFont(9, weight: .semibold, relativeTo: .caption2) } }
                     }
                 }
             }.padding(.horizontal, 12)

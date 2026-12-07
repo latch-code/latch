@@ -32,9 +32,9 @@ struct ReturnedResultCard: View {
     let sessionId: String
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("交回的结果", systemImage: "arrow.uturn.backward").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.ink2)
+            Label("交回的结果", systemImage: "arrow.uturn.backward").font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
             if result.removed { Text("内容已随会话删除").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-            else if let summary = result.summary { Text(PhoneConversation.visible(summary)).font(.system(size: 14)).foregroundStyle(PhoneTheme.ink).lineLimit(12) }
+            else if let summary = result.summary { Text(PhoneConversation.visible(summary)).foregroundStyle(PhoneTheme.ink).lineLimit(12).scaledFont(14) }
             else { Text("无权查看").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             ForEach(Array(result.evidence.enumerated()), id: \.offset) { _, item in
                 Label(PhoneConversation.visible(item), systemImage: "paperclip").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)

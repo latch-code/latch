@@ -61,8 +61,8 @@ struct ApprovalDrawer: View {
         let stopContext = context ?? model.currentStopContext
         DrawerCard {
             HStack(spacing: 6) {
-                Image(systemName: "shield").font(.system(size: 14)).foregroundStyle(gate.riskClause == nil ? PhoneTheme.amberIcon : PhoneTheme.red)
-                Text("需要你允许").font(.system(size: 14, weight: .medium)).foregroundStyle(gate.riskClause == nil ? PhoneTheme.amber : PhoneTheme.red)
+                Image(systemName: "shield").scaledFont(14).foregroundStyle(gate.riskClause == nil ? PhoneTheme.amberIcon : PhoneTheme.red)
+                Text("需要你允许").scaledFont(14, weight: .medium).foregroundStyle(gate.riskClause == nil ? PhoneTheme.amber : PhoneTheme.red)
                 if total > 1 { Text("1/\(total)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
                 if hasDetails {
@@ -96,7 +96,7 @@ struct ApprovalDrawer: View {
                     BoundedScroll(limit: 54) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("工作目录").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).fixedSize()
-                            Text(PhoneConversation.visible(directory, preservingLayout: false)).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
+                            Text(PhoneConversation.visible(directory, preservingLayout: false)).font(.system(.caption, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -115,20 +115,20 @@ struct ApprovalDrawer: View {
                     BoundedScroll(limit: 110) {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(paths, id: \.self) { path in
-                                Text(PhoneConversation.visible(path, preservingLayout: false)).font(.system(size: 13, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
+                                Text(PhoneConversation.visible(path, preservingLayout: false)).font(.system(.footnote, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
                     }.background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
                 }
             } else {
-                BoundedScroll(limit: 124) { Text(mark(gate.heading)).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).frame(maxWidth: .infinity, alignment: .leading) }
+                BoundedScroll(limit: 124) { Text(mark(gate.heading)).font(.subheadline).foregroundStyle(PhoneTheme.ink).frame(maxWidth: .infinity, alignment: .leading) }
             }
             if let clause = gate.riskClause { Text(clause).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red) }
             if gate.hidden { Label(PhoneConversation.hiddenNote, systemImage: "exclamationmark.triangle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
             if details && hasDetails {
                 BoundedScroll(limit: fileEdit || command != nil ? 156 : 220) {
                     VStack(alignment: .leading, spacing: 8) {
-                        if !fileEdit && paths.count > 1 { ForEach(paths, id: \.self) { Text(mark($0)).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.ink2) } }
+                        if !fileEdit && paths.count > 1 { ForEach(paths, id: \.self) { Text(mark($0)).font(.system(.caption, design: .monospaced)).foregroundStyle(PhoneTheme.ink2) } }
                         if let patchText, !patchText.isEmpty { argumentText(patchText) }
                         if !diffs.isEmpty {
                             ForEach(Array(diffs.enumerated()), id: \.offset) { _, diff in
@@ -164,6 +164,7 @@ struct ApprovalDrawer: View {
                         } label: {
                             Label("更多审批选项", systemImage: "ellipsis").labelStyle(.iconOnly)
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                                 .frame(width: 44, height: 44).background(PhoneTheme.bubble, in: Circle())
                                 .contentShape(Rectangle())
                         }.buttonStyle(.plain).disabled(rejecting || stopping)
@@ -216,9 +217,9 @@ struct QuestionDrawer: View {
         let id = item["id"].string ?? ""
         DrawerCard {
             HStack(spacing: 6) {
-                Image(systemName: "questionmark.bubble").font(.system(size: 14)).foregroundStyle(PhoneTheme.amberIcon)
+                Image(systemName: "questionmark.bubble").scaledFont(14).foregroundStyle(PhoneTheme.amberIcon)
                 // The agent's words are untrusted: hidden characters (bidi controls among them) are drawn, never obeyed.
-                Text(PhoneConversation.visible(asker) + " 想问你").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.amber).lineLimit(1)
+                Text(PhoneConversation.visible(asker) + " 想问你").foregroundStyle(PhoneTheme.amber).scaledFont(14, weight: .medium).lineLimit(1)
                 if items.count > 1 { Text("\(page + 1)/\(items.count)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
                 if page > 0 {
@@ -229,8 +230,9 @@ struct QuestionDrawer: View {
                     }.buttonStyle(.plain)
                 }
             }
-            if let prompt = question["prompt"].string, !prompt.isEmpty, page == 0 { Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(3) }
-            Text(PhoneConversation.visible(item["label"].string ?? "")).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+            if let prompt = question["prompt"].string, !prompt.isEmpty, page == 0 { Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true) }
+            Text(PhoneConversation.visible(item["label"].string ?? "")).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
             BoundedScroll(limit: 240) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item).disabled(!mayEditAnswers) }
@@ -273,7 +275,7 @@ struct QuestionDrawer: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? PhoneTheme.accent : PhoneTheme.faint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(PhoneConversation.visible(option["label"].string ?? "")).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink)
+                    Text(PhoneConversation.visible(option["label"].string ?? "")).font(.subheadline).foregroundStyle(PhoneTheme.ink)
                     if let description = option["description"].string { Text(PhoneConversation.visible(description)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 }
                 Spacer(minLength: 0)

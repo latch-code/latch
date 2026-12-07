@@ -306,7 +306,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 `inbox-attention` 截图核对待核对、失败、待审批、待回答及已打开和已核对的会话，`inbox-attention-large` 重点核对首屏两条待处理行的大字号换行。`inbox-attention-dot` 用于检查 Code 页签的提示点。Swift 互操作用例另核对旧摘要和结算 ID 不匹配时的显示。`conversation-find` 展示同一个词在较早提问和回复中的命中。原生查找的 Swift 用例另行核对流式回复、可见文本和原轮定位。
 
-`work-waiting`、`work-approval-waiting` 用于从待办详情点开当前提问或审批，再返回原待办。`work-waiting-large` 用辅助功能大字号核对问题换行，以及「去回答」位于完整问题下方。`work-waiting-multiple`、`work-waiting-read-only` 和 `work-waiting-settled` 分别检查多个问题、只读和来源已变化。`review-list`、`review-conversation` 和 `work-review` 分别从会话列表、会话和待办进入审阅，检查 iPad 的侧栏、当前文件和返回位置。 `review-read-only` 用同一份差异验证「查看提交」入口和写操作的可见性。
+`work-waiting`、`work-approval-waiting` 用于从待办详情点开当前提问或审批，再返回原待办。`work-waiting-large` 用辅助功能大字号核对问题换行，以及「去回答」位于完整问题下方。`type-a1-*` 与 `type-a3-*`（`LATCH_IOS_SCENES=type-`）以系统的 `-UIPreferredContentSizeCategoryName` 启动参数在 accessibility1 与 accessibility3 下重画 Code 列表、对话、审批与提问，要求关键标签各读出一次。`work-waiting-multiple`、`work-waiting-read-only` 和 `work-waiting-settled` 分别检查多个问题、只读和来源已变化。`review-list`、`review-conversation` 和 `work-review` 分别从会话列表、会话和待办进入审阅，检查 iPad 的侧栏、当前文件和返回位置。 `review-read-only` 用同一份差异验证「查看提交」入口和写操作的可见性。
 
 `account-models` 打开「Codex · 工作」的模型页，在窄、宽 iPhone 与 iPad 的浅色和深色画面上核对工作账号的模型与刷新入口。`account-thinking` 显示选中工作账号的 Fast 模型和它报告的思考档位。Swift 互操作用例核对开始和分叉的请求、切换账号或模型后清除原选项、项目默认网关、额度与锁屏简称。
 

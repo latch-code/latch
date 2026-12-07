@@ -11,7 +11,7 @@ struct SentAttachmentChip: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 6) {
-                Image(systemName: chip.icon.symbol).font(.system(size: 12))
+                Image(systemName: chip.icon.symbol).font(.caption)
                 Text(chip.name).lineLimit(1).truncationMode(.middle)
                 Text(chip.size).foregroundStyle(PhoneTheme.faint)
             }
@@ -149,8 +149,9 @@ struct ComposerMenu<Options: View>: View {
     }
 
     private var plus: some View {
-        Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(PhoneTheme.ink2)
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+        Image(systemName: "plus").scaledFont(18, weight: .medium, relativeTo: .body).foregroundStyle(PhoneTheme.ink2)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 }
 
@@ -183,12 +184,12 @@ struct AttachmentRows: View {
         HStack(spacing: 8) {
             thumbnail(item)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.ink).lineLimit(1).truncationMode(.middle)
+                Text(item.name).font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.ink).lineLimit(1).truncationMode(.middle)
                 status(item)
             }.frame(width: 120, alignment: .leading)
             trailing(item)
         }
-        .padding(.leading, 6).padding(.trailing, 4).frame(height: 52)
+        .padding(.leading, 6).padding(.trailing, 4).frame(minHeight: 52)
         .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(borderColor(item)))
     }
@@ -202,14 +203,14 @@ struct AttachmentRows: View {
     }
     @ViewBuilder private func status(_ item: PhoneAttachDraft) -> some View {
         switch item.status {
-        case .preparing: Text("准备中…").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
+        case .preparing: Text("准备中…").font(.caption).foregroundStyle(PhoneTheme.muted)
         case let .uploading(done):
             ProgressView(value: done).tint(PhoneTheme.accent).frame(height: 4).accessibilityLabel("正在上传")
-        case .ready: Text(PhoneAttachments.sizeText(item.size)).font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
-        case .unknown: Label("结果未知", systemImage: "clock").font(.system(size: 12)).foregroundStyle(PhoneTheme.amber).lineLimit(1)
-        case let .failed(words): Text(words).font(.system(size: 12)).foregroundStyle(PhoneTheme.amber).lineLimit(2)
-        case let .refused(words): Text(words).font(.system(size: 12)).foregroundStyle(PhoneTheme.red).lineLimit(2)
-        case let .confirm(words): Text(words).font(.system(size: 12)).foregroundStyle(PhoneTheme.amber).lineLimit(2)
+        case .ready: Text(PhoneAttachments.sizeText(item.size)).font(.caption).foregroundStyle(PhoneTheme.muted)
+        case .unknown: Label("结果未知", systemImage: "clock").font(.caption).foregroundStyle(PhoneTheme.amber).lineLimit(1)
+        case let .failed(words): Text(words).font(.caption).foregroundStyle(PhoneTheme.amber).lineLimit(2)
+        case let .refused(words): Text(words).font(.caption).foregroundStyle(PhoneTheme.red).lineLimit(2)
+        case let .confirm(words): Text(words).font(.caption).foregroundStyle(PhoneTheme.amber).lineLimit(2)
         }
     }
     /** Refused rows offer only 移除; 结果未知 and other failures offer 重试 with the same request. */

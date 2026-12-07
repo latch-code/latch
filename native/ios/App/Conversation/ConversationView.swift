@@ -443,7 +443,7 @@ struct ConversationView: View {
             let running = ["running", "waiting-approval"].contains(summary["status"].string ?? "")
             if let rebuiltInto, let target = rebuiltInto["id"].string {
                 HStack(spacing: 8) {
-                    Image(systemName: "clock.arrow.circlepath").font(.system(size: 13)).foregroundStyle(PhoneTheme.muted)
+                    Image(systemName: "clock.arrow.circlepath").font(.footnote).foregroundStyle(PhoneTheme.muted)
                     Text("已按文字重建为新会话").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
                     Spacer(minLength: 4)
                     Button("打开「\(rebuiltInto["title"].string ?? "未命名会话")」") { Task { await model.openSession(target) } }
@@ -456,7 +456,7 @@ struct ConversationView: View {
             if rebuiltInto == nil, model.lostSessions.contains(id), !running {
                 // The Harness lost its own session: input stops here, as the web's stop row says.
                 HStack(spacing: 8) {
-                    Image(systemName: "shield").font(.system(size: 13)).foregroundStyle(PhoneTheme.muted)
+                    Image(systemName: "shield").font(.footnote).foregroundStyle(PhoneTheme.muted)
                     Text(PhoneHistory.lostWords).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
                     Spacer(minLength: 4)
                     if PhoneHistory.offersRebuild(hasContent ? model.detail["summary"] : summary, lost: true, snapshot: model.snapshot) {
@@ -730,8 +730,8 @@ private struct HeaderTitle: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
-            line.font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+            line.font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 .accessibilityHint(detail ?? "")
         }.frame(maxWidth: width == .compact ? 188 : 420, alignment: .leading)
     }
@@ -781,7 +781,7 @@ private struct ConversationHeaderIcon: View {
     init(_ title: LocalizedStringKey, systemImage: String) { self.title = title; self.systemImage = systemImage }
 
     var body: some View {
-        Label(title, systemImage: systemImage).labelStyle(.iconOnly).font(.system(size: 17, weight: .medium))
+        Label(title, systemImage: systemImage).labelStyle(.iconOnly).font(.body.weight(.medium))
             .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 }
@@ -821,7 +821,7 @@ private struct RunEndView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(end.text).font(PhoneTheme.caption).foregroundStyle(end.failed ? PhoneTheme.red : PhoneTheme.amber)
-            ForEach(end.unknown, id: \.self) { name in Text(name).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
+            ForEach(end.unknown, id: \.self) { name in Text(name).font(.system(.caption, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
             if offersComputerCheck {
                 Text("核对后，可在电脑的会话中标记「已核对」。")
                     .font(.caption).foregroundStyle(PhoneTheme.ink2)
@@ -836,8 +836,8 @@ struct FileRowLabel: View {
         let parts = file.path.split(separator: "/").map(String.init)
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(parts.last ?? file.path).font(.system(size: 14)).foregroundStyle(file.deleted ? PhoneTheme.muted : PhoneTheme.ink).strikethrough(file.deleted).lineLimit(1)
-                if parts.count > 1 { Text(parts.dropLast().joined(separator: "/")).font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.head) }
+                Text(parts.last ?? file.path).foregroundStyle(file.deleted ? PhoneTheme.muted : PhoneTheme.ink).strikethrough(file.deleted).scaledFont(14).lineLimit(1)
+                if parts.count > 1 { Text(parts.dropLast().joined(separator: "/")).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.head) }
             }
             Spacer(minLength: 6)
             DiffStatText(add: file.add, del: file.del)
@@ -853,7 +853,7 @@ struct DiffStatText: View {
             HStack(spacing: 4) {
                 Text("+\(add)").foregroundStyle(PhoneTheme.green)
                 Text("−\(del)").foregroundStyle(PhoneTheme.red)
-            }.font(.system(size: 13).monospacedDigit())
+            }.font(.footnote.monospacedDigit())
         }
     }
 }
@@ -871,10 +871,10 @@ private struct QuotaLimitLine: View {
             if let words = PhoneUsage.limitNotice(model.snapshot["catalog"], harnessId: harnessId, now: model.hostNow()) {
                 Button { showing = true } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "gauge.with.dots.needle.100percent").font(.system(size: 12))
+                        Image(systemName: "gauge.with.dots.needle.100percent").font(.caption)
                         Text(words).lineLimit(2).multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
+                        Image(systemName: "chevron.right").scaledFont(10, weight: .semibold, relativeTo: .footnote).foregroundStyle(PhoneTheme.faint)
                     }
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                     .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
