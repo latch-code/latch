@@ -84,6 +84,48 @@ import LatchNativeCore
                 "lockedRefused": lockedRefused,
             ]
         }
+        if let session = input["conditionalDetailSession"] as? String {
+            let lease = try await workspace.verify()
+            _ = try await workspace.snapshot()
+            let prefetched = try await workspace.prefetchDetail(session)
+            let cachedAfterPrefetch = try await workspace.cachedDetail(session)
+            let cursorsUntouchedByPrefetch = (try? await vault.metadata(name: "event-cursors")) == nil
+            let reading = try await workspace.beginBody(session)
+            let first = try await workspace.readBody(for: reading)
+            guard let receipt = reading.publication.apply(first, to: { _ in true }) else { throw NativeFailure.invalidRecord }
+            try await workspace.applied(receipt)
+            let second = try await workspace.readBody(for: reading)
+            var turns = PhoneTranscriptTurns()
+            turns.update(first.detail)
+            let gen1 = turns.settledGeneration
+            turns.update(second.detail)
+            let turnsReused = turns.settledGeneration == gen1 && !turns.turns.isEmpty
+            let chipMsg = NativeJSON.object(["attachments": .array([.object([
+                "id": .string("abcdefghijklmnopqrstuv"), "name": .string("shot.png"), "kind": .string("image"),
+                "mime": .string("image/png"), "size": .number(1024),
+                "sha256": .string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            ])])])
+            let chipHashPrefix = PhoneAttachments.chips(chipMsg).first?.etagPrefix ?? ""
+            // Verify EncryptedVault asset cache exceeds old 160-file cap (raised to 512).
+            let sample = Data("img-thumb".utf8)
+            for i in 0..<180 {
+                try await vault.storeAsset(sample, name: "thumb-cap-\(i)", lease: lease)
+            }
+            let firstStillPresent = (try? await vault.asset(name: "thumb-cap-0", lease: lease)) == sample
+            let lastStillPresent = (try? await vault.asset(name: "thumb-cap-179", lease: lease)) == sample
+            await workspace.endBody(reading)
+            _ = await workspace.closeOpening()
+            return [
+                "prefetched": prefetched?["summary"]["id"].string == session,
+                "cachedAfterPrefetch": cachedAfterPrefetch?["summary"]["id"].string == session,
+                "cursorsUntouchedByPrefetch": cursorsUntouchedByPrefetch,
+                "sameMessageCount": first.detail["messages"].array.count == second.detail["messages"].array.count
+                    && !first.detail["messages"].array.isEmpty,
+                "turnsReused": turnsReused,
+                "chipHashPrefix": chipHashPrefix,
+                "vaultAssetCapacityOk": firstStillPresent && lastStillPresent,
+            ]
+        }
         if let markers = input["initialListMarkers"] as? String {
             return try await transports.exerciseInitialList(workspace, markers: URL(fileURLWithPath: markers, isDirectory: true))
         }

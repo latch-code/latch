@@ -80,7 +80,7 @@ public actor EncryptedVault {
     private static let maximumFile = 8 * 1024 * 1024
     private static let maximumTotal = 256 * 1024 * 1024
     private static let maximumFiles = 256
-    private static let maximumAssetFiles = 160
+    private static let maximumAssetFiles = 512
     private static let maximumAssetBytes = 64 * 1024 * 1024
     private let directory: URL
     private let fd: Int32

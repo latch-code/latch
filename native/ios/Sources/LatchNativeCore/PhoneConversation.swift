@@ -171,7 +171,9 @@ public struct PhoneTranscriptTurns: Sendable {
     /** `earlier`: messages loaded above a windowed detail (`PhoneEarlierMessages`), which join its first message. */
     public mutating func update(_ detail: NativeJSON, earlier held: [NativeJSON] = []) {
         let next = detail["messages"].array
-        if !Self.shared(next, messages) || !Self.shared(held, earlier) {
+        let sameNext = Self.shared(next, messages) || Self.equalMessages(next, messages)
+        let sameHeld = Self.shared(held, earlier) || Self.equalMessages(held, earlier)
+        if !sameNext || !sameHeld {
             messages = next; earlier = held
             settled = PhoneConversation.turns(held.isEmpty ? next : held + next)
             settledGeneration += 1
@@ -184,11 +186,19 @@ public struct PhoneTranscriptTurns: Sendable {
         else { result[result.count - 1].replies.append(live) }
         turns = result
     }
-    /** The same array storage: a delta that left the messages alone. Anything else is rebuilt, never compared deeply. */
+    /** The same array storage: a delta that left the messages alone. */
     private static func shared(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {
         guard a.count == b.count else { return false }
         if a.isEmpty { return true }
         return a.withUnsafeBufferPointer { first in b.withUnsafeBufferPointer { first.baseAddress == $0.baseAddress } }
+    }
+    /** Fast-path structural check so revalidation with identical decoded messages keeps turn storage intact. */
+    private static func equalMessages(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {
+        guard a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        // Check tail first: live commits almost always append or mutate the newest message.
+        guard a[a.count - 1] == b[b.count - 1], a[0] == b[0] else { return false }
+        return a == b
     }
 }
 
@@ -559,6 +569,14 @@ public enum PhoneConversation {
     /** Line diff. Above a million LCS cells the changed middle reads as a full replacement, as the desktop draws it. */
     public static func diffLines(old: String?, new: String) -> [PhoneDiffLine] {
         lineDiff(old: old, new: new, requireComplete: false) ?? []
+    }
+    /** Pre-warms `diffCache` off the main thread for every edit diff in a turn so `TurnView` renders without LCS stalls. */
+    public static func warmDiffs(for turn: PhoneTurn) {
+        for message in turn.replies where message["role"].string == "tool" {
+            for diff in applied(message) where diff["path"].string != nil {
+                _ = lineDiff(old: diff["oldText"].string, new: diff["newText"].string ?? "", requireComplete: false)
+            }
+        }
     }
     private static func lineDiff(old: String?, new: String, requireComplete: Bool) -> [PhoneDiffLine]? {
         let oldText = old ?? ""

@@ -66,7 +66,8 @@ struct ConversationText: UIViewRepresentable {
         coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation; coordinator.sideSelection = sideSelection
         if !wraps { view.textContainer.lineBreakMode = .byClipping; view.textContainer.widthTracksTextView = false; view.textContainer.size.width = .greatestFiniteMagnitude }
         if let rich {
-            guard coordinator.shownRich.map({ !$0.isEqual(to: rich) }) ?? true || coordinator.category != trait else { return }
+            let sameRich = coordinator.shownRich.map { $0 === rich || $0.isEqual(to: rich) } ?? false
+            guard !sameRich || coordinator.category != trait else { return }
             coordinator.shownRich = rich; coordinator.shown = nil; coordinator.category = trait
             view.display(rich)
             return

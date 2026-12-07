@@ -73,33 +73,100 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
             kCGImageSourceThumbnailMaxPixelSize: maxPixels, kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
-    private static func thumbCacheKey(etag: String, maxPixels: Int) -> String {
+    static func thumbCacheKey(etag: String, maxPixels: Int) -> String {
         let hex = etag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         return "thumb-\(hex)-\(maxPixels)"
     }
+    static func attachmentCacheKey(id: String, etagPrefix: String, maxPixels: Int) -> String {
+        let hex = etagPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        return "att-\(id)-\(hex)-\(maxPixels)"
+    }
+    /** Pure local EncryptedVault read + pixel-only redraw off MainActor: zero network RTT for previously verified images. */
+    static func cachedPictureFromVault(cacheName: String, maxPixels: Int = 1200, lease: BodyLease, workspace: NativeWorkspace) async -> UIImage? {
+        guard lease.valid,
+              let cached = await workspace.cachedAsset(name: cacheName, lease: lease),
+              let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(cached, maxPixels: maxPixels) }).value,
+              lease.valid else { return nil }
+        return UIImage(cgImage: cg)
+    }
     /**
-     * A message's raster image attachment drawn where it is: prefers Host-generated JPEG thumbnail + encrypted vault
-     * cache (40x-150x fewer bytes), falling back cleanly to full bytes if unsupported. Kept only in memory; never opens
-     * a content window or writes plaintext disk files.
+     * A message's raster image attachment drawn where it is: checks EncryptedVault directly by `(id, sha256)` before
+     * any network call, then falls back to resolve + Host JPEG thumbnail (40x-150x fewer bytes) + full bytes.
+     * Kept only in memory; never opens a content window or writes plaintext disk files.
      */
-    static func picture(attachment id: String, lease: BodyLease, workspace: NativeWorkspace) async throws -> UIImage {
+    static func picture(attachment id: String, sha256: String? = nil, lease: BodyLease, workspace: NativeWorkspace) async throws -> UIImage {
         try lease.requireValid()
+        // Fast path: if this exact attachment ID + content hash was already verified & cached in EncryptedVault, skip resolve RTT entirely.
+        if let sha256, sha256.count >= 32 {
+            let attKey = attachmentCacheKey(id: id, etagPrefix: String(sha256.prefix(32)), maxPixels: 960)
+            if let hit = await cachedPictureFromVault(cacheName: attKey, maxPixels: 1200, lease: lease, workspace: workspace) {
+                return hit
+            }
+        }
         let meta = try await workspace.resolveAttachment(id)
         guard meta["source"].string == "attachment", meta["attachmentId"].string == id, !meta["secret"].bool, meta["actions"]["preview"].bool,
               meta["kind"].string == "image", ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(meta["mime"].string ?? ""),
               let handle = meta["handle"].string, let etag = meta["etag"].string, let size = meta["size"].integer, size > 0, size <= 8_388_608 else { throw NativeFailure.unsupported }
-        let cacheName = thumbCacheKey(etag: etag, maxPixels: 960)
-        if let cached = await workspace.cachedAsset(name: cacheName, lease: lease),
+        let attKey = attachmentCacheKey(id: id, etagPrefix: etag, maxPixels: 960)
+        if let hit = await cachedPictureFromVault(cacheName: attKey, maxPixels: 1200, lease: lease, workspace: workspace) {
+            return hit
+        }
+        let legacyKey = thumbCacheKey(etag: etag, maxPixels: 960)
+        if let cached = await workspace.cachedAsset(name: legacyKey, lease: lease),
            let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(cached, maxPixels: 1200) }).value {
             try lease.requireValid()
+            await workspace.storeCachedAsset(cached, name: attKey, lease: lease)
             return UIImage(cgImage: cg)
         }
         let data: Data
         if let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 960, attachment: true) {
             data = thumb
-            await workspace.storeCachedAsset(thumb, name: cacheName, lease: lease)
+            await workspace.storeCachedAsset(thumb, name: attKey, lease: lease)
         } else {
             data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), attachment: true)
+            if data.count <= 524_288 {
+                await workspace.storeCachedAsset(data, name: attKey, lease: lease)
+            }
+        }
+        try lease.requireValid()
+        guard let image = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 1200) }).value else { throw NativeFailure.unsupported }
+        return UIImage(cgImage: image)
+    }
+    /** Validates and extracts previewable raster image metadata from a `/files/resolve` file entry. */
+    struct ResolvedImageFile {
+        let handle: String
+        let etag: String
+        let etagHex: String
+        let size: Int
+        let pixels: CGSize?
+    }
+    static func parseResolvedImage(_ meta: NativeJSON) -> ResolvedImageFile? {
+        guard !meta["secret"].bool, meta["actions"]["preview"].bool, meta["kind"].string == "image",
+              ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(meta["mime"].string ?? ""),
+              let handle = meta["handle"].string, let etag = meta["etag"].string,
+              let size = meta["size"].integer, size > 0, size <= 8_388_608 else { return nil }
+        let hex = etag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        let width = meta["width"].integer.flatMap { (1...100_000).contains($0) ? CGFloat($0) : nil }
+        let height = meta["height"].integer.flatMap { (1...100_000).contains($0) ? CGFloat($0) : nil }
+        let pixels = width.flatMap { w in height.map { CGSize(width: w, height: $0) } }
+        return ResolvedImageFile(handle: handle, etag: etag, etagHex: hex, size: Int(size), pixels: pixels)
+    }
+    /** Loads a pre-resolved project/session image thumbnail, preferring EncryptedVault before network. */
+    static func picture(resolved meta: ResolvedImageFile, lease: BodyLease, workspace: NativeWorkspace, access: NativeFileAccess?) async throws -> UIImage {
+        try lease.requireValid()
+        let cacheName = thumbCacheKey(etag: meta.etag, maxPixels: 960)
+        if let hit = await cachedPictureFromVault(cacheName: cacheName, maxPixels: 1200, lease: lease, workspace: workspace) {
+            return hit
+        }
+        let data: Data
+        if let thumb = try? await workspace.fileThumbnail(handle: meta.handle, etag: meta.etag, maxPixels: 960, attachment: false, access: access) {
+            data = thumb
+            await workspace.storeCachedAsset(thumb, name: cacheName, lease: lease)
+        } else {
+            data = try await workspace.fileWholeBytes(handle: meta.handle, etag: meta.etag, size: meta.size, attachment: false, access: access)
+            if data.count <= 524_288 {
+                await workspace.storeCachedAsset(data, name: cacheName, lease: lease)
+            }
         }
         try lease.requireValid()
         guard let image = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 1200) }).value else { throw NativeFailure.unsupported }
@@ -109,30 +176,13 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
      * A local project/session image referenced from Markdown (`![alt](path)`), resolved under the open session's file rules,
      * fetched as a Host JPEG thumbnail when available, and redrawn from pixels only in memory.
      */
-    static func picture(reference: String, session: String, lease: BodyLease, workspace: NativeWorkspace, access: NativeFileAccess?) async throws -> UIImage {
+    static func picture(reference: String, session: String, lease: BodyLease, workspace: NativeWorkspace, access: NativeFileAccess?) async throws -> (image: UIImage, meta: ResolvedImageFile) {
         try lease.requireValid()
         let resolved = try await workspace.resolveFile(sessionId: session, reference: reference, rootId: nil, access: access)
-        guard let entry = resolved["files"].array.first, entry["status"].string == "ok" else { throw NativeFailure.unsupported }
-        let meta = entry["file"]
-        guard !meta["secret"].bool, meta["actions"]["preview"].bool, meta["kind"].string == "image",
-              ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(meta["mime"].string ?? ""),
-              let handle = meta["handle"].string, let etag = meta["etag"].string, let size = meta["size"].integer, size > 0, size <= 8_388_608 else { throw NativeFailure.unsupported }
-        let cacheName = thumbCacheKey(etag: etag, maxPixels: 960)
-        if let cached = await workspace.cachedAsset(name: cacheName, lease: lease),
-           let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(cached, maxPixels: 1200) }).value {
-            try lease.requireValid()
-            return UIImage(cgImage: cg)
-        }
-        let data: Data
-        if let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 960, attachment: false, access: access) {
-            data = thumb
-            await workspace.storeCachedAsset(thumb, name: cacheName, lease: lease)
-        } else {
-            data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), attachment: false, access: access)
-        }
-        try lease.requireValid()
-        guard let image = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 1200) }).value else { throw NativeFailure.unsupported }
-        return UIImage(cgImage: image)
+        guard let entry = resolved["files"].array.first, entry["status"].string == "ok",
+              let meta = parseResolvedImage(entry["file"]) else { throw NativeFailure.unsupported }
+        let image = try await picture(resolved: meta, lease: lease, workspace: workspace, access: access)
+        return (image, meta)
     }
     /** The root a sent attachment's chip opens with; no folder ID has this shape. */
     static let attachmentRoot = "@attachment"
@@ -162,15 +212,36 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
         let pdf = kind == "pdf" || mime == "application/pdf" || name.lowercased().hasSuffix(".pdf")
         let raster = kind == "image" && ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime)
         guard text || pdf || raster, !text || size <= 524_288 else { throw NativeFailure.unsupported }
-        progress?(0, Int(size))
-        let data: Data
-        if raster, size > 300_000, let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 1600, attachment: attachment, access: access) {
-            // Fast high-res preview (1600 px) without downloading 4-8 MiB over mobile/relay or freezing MainActor.
-            data = thumb
-            progress?(Int(size), Int(size))
-        } else {
-            data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), explicitOpen: true, attachment: attachment, access: access, progress: progress)
+        if raster {
+            let previewKey = attachment ? attachmentCacheKey(id: reference, etagPrefix: etag, maxPixels: 1600) : thumbCacheKey(etag: etag, maxPixels: 1600)
+            if let hit = PhonePictures.cachedPreview(previewKey, lease: lease) {
+                return PreviewItem(name: name, text: nil, image: hit, lease: lease)
+            }
+            if let cached = await cachedPictureFromVault(cacheName: previewKey, maxPixels: 4096, lease: lease, workspace: workspace) {
+                PhonePictures.storePreview(cached, for: previewKey, lease: lease)
+                return PreviewItem(name: name, text: nil, image: cached, lease: lease)
+            }
+            progress?(0, Int(size))
+            let data: Data
+            if size > 300_000, let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 1600, attachment: attachment, access: access) {
+                data = thumb
+                await workspace.storeCachedAsset(thumb, name: previewKey, lease: lease)
+                progress?(Int(size), Int(size))
+            } else {
+                data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), explicitOpen: true, attachment: attachment, access: access, progress: progress)
+                if data.count <= 524_288 {
+                    await workspace.storeCachedAsset(data, name: previewKey, lease: lease)
+                }
+            }
+            try Task.checkCancellation(); try lease.requireValid()
+            guard let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 4096) }).value else { throw NativeFailure.unsupported }
+            try Task.checkCancellation(); try lease.requireValid()
+            let image = UIImage(cgImage: cg)
+            PhonePictures.storePreview(image, for: previewKey, lease: lease)
+            return PreviewItem(name: name, text: nil, image: image, lease: lease)
         }
+        progress?(0, Int(size))
+        let data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), explicitOpen: true, attachment: attachment, access: access, progress: progress)
         try Task.checkCancellation(); try lease.requireValid()
         if text {
             guard let value = String(data: data, encoding: .utf8) else { throw NativeFailure.unsupported }
@@ -193,18 +264,12 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
             try Task.checkCancellation(); try lease.requireValid()
             return PreviewItem(name: name, text: value, highlighted: highlighted, lease: lease, format: format, edit: edit)
         }
-        if pdf {
-            // In-memory PDFKit document decoded off-main-thread: zero temp files, single parse.
-            guard data.starts(with: Data("%PDF-".utf8)) else { throw NativeFailure.unsupported }
-            let document = await Task.detached(priority: .userInitiated) { PreviewTransferBox(value: PDFDocument(data: data)) }.value.value
-            try Task.checkCancellation(); try lease.requireValid()
-            guard let document else { throw NativeFailure.unsupported }
-            return PreviewItem(name: name, text: nil, pdfDocument: document, lease: lease)
-        }
-        // Pixel-only redraw off MainActor, kept strictly in memory (zero PNG re-encode freeze, zero decrypted temp files).
-        guard let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 4096) }).value else { throw NativeFailure.unsupported }
+        // In-memory PDFKit document decoded off-main-thread: zero temp files, single parse.
+        guard data.starts(with: Data("%PDF-".utf8)) else { throw NativeFailure.unsupported }
+        let document = await Task.detached(priority: .userInitiated) { PreviewTransferBox(value: PDFDocument(data: data)) }.value.value
         try Task.checkCancellation(); try lease.requireValid()
-        return PreviewItem(name: name, text: nil, image: UIImage(cgImage: cg), lease: lease)
+        guard let document else { throw NativeFailure.unsupported }
+        return PreviewItem(name: name, text: nil, pdfDocument: document, lease: lease)
     }
 }
 

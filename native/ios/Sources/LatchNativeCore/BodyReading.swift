@@ -65,6 +65,8 @@ struct NativeBodyOffer {
     let bodyRevision: UInt64
     let priority: Int
     let snapshotRevision: UInt64?
+    var etag: String? = nil
+    var from304: Bool = false
     var applied = false
 }
 
@@ -137,11 +139,11 @@ final class NativeBodyState {
         pruneOffers()
     }
 
-    func offer(_ update: NativeBodyUpdate, priority: Int) throws -> NativeBodyUpdate {
+    func offer(_ update: NativeBodyUpdate, priority: Int, etag: String? = nil, from304: Bool = false) throws -> NativeBodyUpdate {
         pruneOffers()
         guard offers.count < Self.pendingLimit, let revision = update.detail["sync"]["revision"].integer else { throw NativeFailure.eventOverflow }
         offers[update.evidence.id] = NativeBodyOffer(evidence: update.evidence, bodyRevision: revision, priority: priority,
-            snapshotRevision: update.snapshot?["revision"].integer)
+            snapshotRevision: update.snapshot?["revision"].integer, etag: etag, from304: from304)
         latest = update
         return update
     }

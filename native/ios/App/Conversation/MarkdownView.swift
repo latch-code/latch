@@ -24,6 +24,8 @@ struct MarkdownView: View {
     var allowsFile: ((String) -> Bool)? = nil
     /** A streamed reply's new words come in at an even pace rather than in the Host's 100 ms lumps (`RevealedMarkdown`). */
     var paced = false
+    /** Stable owner scope (e.g. session ID) when `open` does not depend on per-file closures, allowing settled pieces to skip redraws. */
+    var equatableScope: String? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.sizeCategory) private var sizeCategory
@@ -62,7 +64,8 @@ struct MarkdownView: View {
         if let parse, let blocks = parse.blocks {
             // The same view settled or streaming, so a reply that ends keeps its pieces (and a code card its fold).
             RevealedMarkdown(text: parse.text, blocks: blocks, pacing: paced && streaming, streaming: streaming, size: scaled, style: inlineStyle,
-                ink: ink, inert: inert, open: open, allowsFile: allowsFile, follow: follow)
+                ink: ink, inert: inert, open: open, allowsFile: allowsFile,
+                equatableScope: allowsFile == nil && cacheParsedText ? equatableScope : nil, follow: follow)
         } else if parse != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if text.utf8.count <= PhoneRichText.limit { Text("结构过深，按纯文本显示").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
@@ -102,6 +105,7 @@ private struct RevealedMarkdown: View {
     let inert: Bool
     let open: ((String, String?) -> Void)?
     let allowsFile: ((String) -> Bool)?
+    let equatableScope: String?
     let follow: (PhoneRichText.LinkTarget) -> Void
     @State private var clock = RevealClock()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -129,7 +133,7 @@ private struct RevealedMarkdown: View {
             ForEach(pieces) { piece in
                 quoted(piece.quote) {
                     MarkdownPieceView(piece: piece, last: piece.id == pieces.last?.id, streaming: streaming, size: size, style: style,
-                        ink: ink, inert: inert, open: open, allowsFile: allowsFile, follow: follow).equatable()
+                        ink: ink, inert: inert, open: open, allowsFile: allowsFile, equatableScope: equatableScope, follow: follow).equatable()
                 }
                     .padding(.leading, CGFloat(piece.depth) * MarkdownStyle.indent(size))
             }
@@ -223,9 +227,11 @@ private struct MarkdownPieceView: View, Equatable {
     let inert: Bool
     let open: ((String, String?) -> Void)?
     let allowsFile: ((String) -> Bool)?
+    let equatableScope: String?
     let follow: (PhoneRichText.LinkTarget) -> Void
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.streaming && b.streaming && a.piece == b.piece && a.last == b.last && a.size == b.size && a.style == b.style
+        let reusable = (a.streaming && b.streaming) || (a.equatableScope != nil && a.equatableScope == b.equatableScope && a.streaming == b.streaming)
+        return reusable && a.piece == b.piece && a.last == b.last && a.size == b.size && a.style == b.style
             && a.ink.isEqual(b.ink) && a.inert == b.inert
     }
     var body: some View {
@@ -263,8 +269,12 @@ private struct MarkdownPieceView: View, Equatable {
 @MainActor enum MarkdownCache {
     private final class Entry { let blocks: [PhoneRichBlock]?; init(_ blocks: [PhoneRichBlock]?) { self.blocks = blocks } }
     private static let cache: NSCache<NSString, Entry> = {
-        let cache = NSCache<NSString, Entry>(); cache.countLimit = 96; cache.totalCostLimit = 4_000_000; return cache
+        let cache = NSCache<NSString, Entry>(); cache.countLimit = 192; cache.totalCostLimit = 8_000_000; return cache
     }()
+    static func clear() { cache.removeAllObjects(); streams.removeAll() }
+    static func cached(_ text: String) -> Parse? {
+        cache.object(forKey: text as NSString).map { Parse(text: text, blocks: $0.blocks) }
+    }
     /** The streamed prefixes last parsed here, newest first: a reply, its thoughts and a member's reply can stream at once. */
     private static var streams: [PhoneRichStream] = []
     struct Parse { let text: String; let blocks: [PhoneRichBlock]?; var streamed = false }
@@ -422,9 +432,10 @@ enum MarkdownStyle {
     }
     @MainActor private static let proseCache: NSCache<NSString, ProseCacheEntry> = {
         let cache = NSCache<NSString, ProseCacheEntry>()
-        cache.countLimit = 256
+        cache.countLimit = 512
         return cache
     }()
+    @MainActor static func clearCache() { proseCache.removeAllObjects() }
     @MainActor static func prose(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
         let cacheKey: NSString? = {
             guard linksStyle.allowsFile == nil else { return nil }
@@ -437,7 +448,10 @@ enum MarkdownStyle {
             hasher.combine(Int((size * 10).rounded()))
             hasher.combine(linksStyle.active); hasher.combine(linksStyle.opensFiles); hasher.combine(linksStyle.dark)
             hasher.combine(linksStyle.knownFiles.count)
-            for name in linksStyle.knownFiles.prefix(8) { hasher.combine(name) }
+            // Order-independent combine so Set iteration order never causes spurious cache misses.
+            var filesXor = 0
+            for name in linksStyle.knownFiles { filesXor ^= name.hashValue }
+            hasher.combine(filesXor)
             hasher.combine(ink.hash)
             return "\(lines.count):\(hasher.finalize())" as NSString
         }()
@@ -771,6 +785,8 @@ struct MarkdownPicture: View {
     let alt: String
     let open: ((String, String?) -> Void)?
     @State private var image: UIImage?
+    @State private var imageEpoch: UUID?
+    @State private var imageRevision: UInt64 = 0
     @State private var failed = false
     @State private var retry = 0
     @State private var showSpinner = false
@@ -784,23 +800,25 @@ struct MarkdownPicture: View {
         return !lower.hasPrefix("http://") && !lower.hasPrefix("https://") && !lower.hasPrefix("data:") && !lower.hasPrefix("mailto:")
     }
     private var resolvedImage: UIImage? {
-        if let image { return image }
-        guard canLoadInline, window.open, let model = phone.model, let session = model.sessionId else { return nil }
+        if let image, imageEpoch == window.epoch, imageRevision == window.pictureRevision { return image }
+        guard canLoadInline, window.open, let model = phone.model, let session = window.session ?? model.sessionId else { return nil }
         return model.cachedPicture(file: source, session: session)
+    }
+    private var knownSize: CGSize? {
+        guard canLoadInline, window.open, let model = phone.model, let session = window.session ?? model.sessionId else { return nil }
+        return model.knownPictureSize(file: source, session: session)
     }
 
     var body: some View {
         let shown = resolvedImage
+        let reserved = shown?.size ?? knownSize
         Group {
             if let shown {
                 Button { open?(source, nil) } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Image(uiImage: shown)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: 320, maxHeight: 360)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+                        pictureBox(aspect: shown.size) {
+                            Image(uiImage: shown).resizable().scaledToFill()
+                        }
                         if !alt.isEmpty {
                             Text(alt)
                                 .font(PhoneTheme.caption)
@@ -814,15 +832,39 @@ struct MarkdownPicture: View {
                 .accessibilityLabel("图片：" + caption)
                 .accessibilityHint("点击放大预览")
             } else if canLoadInline && window.open && !failed {
-                HStack(spacing: 8) {
-                    if showSpinner { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "photo").font(.caption).foregroundStyle(PhoneTheme.faint) }
-                    Text(caption).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.middle)
+                if let reserved, reserved.width > 0, reserved.height > 0 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        pictureBox(aspect: reserved) {
+                            ZStack {
+                                PhoneTheme.sunken
+                                VStack(spacing: 6) {
+                                    if showSpinner { ProgressView().controlSize(.small) }
+                                    else { Image(systemName: "photo").font(.system(size: 20)).foregroundStyle(PhoneTheme.faint) }
+                                    if alt.isEmpty {
+                                        Text(caption).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                                            .lineLimit(1).truncationMode(.middle).padding(.horizontal, 12)
+                                    }
+                                }
+                            }
+                        }
+                        if !alt.isEmpty {
+                            Text(alt)
+                                .font(PhoneTheme.caption)
+                                .foregroundStyle(PhoneTheme.muted)
+                                .lineLimit(2)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        if showSpinner { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "photo").font(.caption).foregroundStyle(PhoneTheme.faint) }
+                        Text(caption).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.middle)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .frame(minWidth: 180, minHeight: 72, alignment: .leading)
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
                 }
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .frame(minWidth: 160, minHeight: 56, alignment: .leading)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
             } else {
                 Button {
                     if failed { failed = false; retry += 1 }
@@ -839,29 +881,48 @@ struct MarkdownPicture: View {
                 }.buttonStyle(.plain).disabled(open == nil).accessibilityLabel("图片：" + caption)
             }
         }
-        .task(id: "\(source)|\(window.open ? "open" : "closed")|\(canLoadInline)|\(retry)") {
-            guard canLoadInline, window.open, let model = phone.model, model.hasContentWindow, let session = model.sessionId else {
-                image = nil; failed = false; showSpinner = false
+        .task(id: "\(source)|\(window.open ? "open" : "closed")|\(window.epoch?.uuidString ?? "")|\(window.session ?? "")|\(window.pictureRevision)|\(canLoadInline)|\(retry)") {
+            guard canLoadInline, window.open, let model = phone.model, model.hasContentWindow,
+                  let session = window.session ?? model.sessionId else {
+                image = nil; imageEpoch = nil; failed = false; showSpinner = false
                 return
             }
             if let hit = model.cachedPicture(file: source, session: session) {
-                image = hit; failed = false; showSpinner = false
+                image = hit; imageEpoch = window.epoch; imageRevision = window.pictureRevision
+                failed = false; showSpinner = false
                 return
             }
             failed = false; showSpinner = false
+            let started = ContinuousClock.now
             let delay = Task {
                 try? await Task.sleep(for: .milliseconds(300))
                 if !Task.isCancelled { showSpinner = true }
             }
-            let found = await model.picture(file: source, session: session)
+            let found = await model.picture(file: source, session: session, priority: .visible)
             delay.cancel()
             guard !Task.isCancelled else { return }
             showSpinner = false
             if let found {
-                withAnimation(.easeOut(duration: 0.16)) { image = found }
+                if started.duration(to: .now) < .milliseconds(40) {
+                    image = found; imageEpoch = window.epoch; imageRevision = window.pictureRevision
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        image = found; imageEpoch = window.epoch; imageRevision = window.pictureRevision
+                    }
+                }
             } else {
-                failed = true
+                image = nil; imageEpoch = nil; failed = true
             }
         }
+    }
+
+    private func pictureBox<Content: View>(aspect: CGSize, @ViewBuilder content: () -> Content) -> some View {
+        let ratio = aspect.height > 0 ? aspect.width / aspect.height : 1
+        return Color.clear
+            .aspectRatio(max(0.2, min(5.0, ratio)), contentMode: .fit)
+            .overlay { content() }
+            .frame(maxWidth: 320, maxHeight: 360)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
     }
 }

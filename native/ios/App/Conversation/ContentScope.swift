@@ -12,6 +12,7 @@ struct PhoneContentWindow: Equatable {
     var selection: UUID?
     var epoch: UUID?
     var session: String?
+    var pictureRevision: UInt64 = 0
 }
 
 /**
@@ -36,7 +37,8 @@ struct ReplyFileScope: Equatable {
             return ReplyFileScope(session: session, context: model.filesContext(session), dataScope: nil)
         }
         #endif
-        guard let session = model.sessionId, model.currentFileAccess != nil, model.privateSnapshot.confirmed, !model.detailCached,
+        guard let session = model.sessionId, model.currentFileAccess != nil, model.privateSnapshot.confirmed,
+              (!model.detailCached || model.revalidatingDetail),
               PhoneWorkItems.canReadFiles(model.snapshot), PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: session) else { return nil }
         return ReplyFileScope(session: session, context: model.filesContext(session), dataScope: model.snapshot["device"]["dataScope"].string)
     }
@@ -63,7 +65,8 @@ struct PhoneContentScope: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.phoneContentWindow, PhoneContentWindow(open: model.hasContentWindow, host: model.generation,
-                selection: model.contentGeneration, epoch: model.privateSnapshot.epoch, session: model.sessionId))
+                selection: model.contentGeneration, epoch: model.privateSnapshot.epoch, session: model.sessionId,
+                pictureRevision: model.pictureRevision))
             .environment(\.replyFileScope, ReplyFileScope.current(model))
             .environment(\.phoneModel, PhoneModelReference(model: model))
             .environment(\.phoneSubagents, PhoneSubagentState(approvals: model.detail["approvals"].array, stops: model.subagentStops,

@@ -2,7 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { brotliDecompressSync, deflateSync, gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { canCompressPath, chooseEncoding, jsonText } from '../src/http-util.ts'
+import type { TaskDetail } from '@latch-code/protocol'
 import { clearThumbnailCache, parseThumbnailRequest, thumbnailOf } from '../src/files/thumbnail.ts'
+import { allTaskContent, workTaskContent } from '../src/task-content.ts'
+import { transcriptResponseEntity } from '../src/transcript-page.ts'
 
 function fakeReq(header?: string): IncomingMessage {
   return { headers: header === undefined ? {} : { 'accept-encoding': header } } as IncomingMessage
@@ -216,4 +219,61 @@ describe('Host thumbnail generation invariants', () => {
       expect(bad).toBeUndefined()
     },
   )
+})
+
+describe('Host reader-v1 detail ETag invariants', () => {
+  const sampleDetail = (text: string): TaskDetail => ({
+    summary: {
+      id: 'ses_etag',
+      title: 'ETag test',
+      status: 'idle',
+      harnessId: 'standard',
+      mode: 'agent',
+      createdAt: '2026-12-07T00:00:00.000Z',
+      updatedAt: '2026-12-07T00:00:00.000Z',
+    },
+    messages: [
+      { id: 'm1', role: 'user', text: 'hi', createdAt: '2026-12-07T00:00:00.000Z' },
+      {
+        id: 'm2',
+        role: 'tool',
+        toolName: 'edit_file',
+        state: 'completed',
+        text: '',
+        tool: {
+          kind: 'edit',
+          diffs: [{ path: 'a.ts', oldText: 'old', newText: text }],
+        },
+        createdAt: '2026-12-07T00:00:01.000Z',
+      },
+    ],
+    approvals: [],
+    liveText: '',
+    cursor: 1,
+  })
+
+  it('produces identical ETag across unrelated revision bumps and changes on content, instance, or scope change', () => {
+    const detail = sampleDetail('new content')
+    const r1 = transcriptResponseEntity(detail, allTaskContent, 'inst-a', 10, new URLSearchParams(), undefined)
+    const r2 = transcriptResponseEntity(detail, allTaskContent, 'inst-a', 99, new URLSearchParams(), undefined)
+    expect(r1.etag).toMatch(/^"[a-f0-9]{32}"$/u)
+    expect(r2.etag).toBe(r1.etag)
+    expect(JSON.parse(r1.body).sync).toEqual({ instanceId: 'inst-a', revision: 10 })
+    expect(JSON.parse(r2.body).sync).toEqual({ instanceId: 'inst-a', revision: 99 })
+
+    const diffInstance = transcriptResponseEntity(detail, allTaskContent, 'inst-b', 10, new URLSearchParams(), undefined)
+    expect(diffInstance.etag).not.toBe(r1.etag)
+
+    const diffScope = transcriptResponseEntity(detail, workTaskContent, 'inst-a', 10, new URLSearchParams(), undefined)
+    expect(diffScope.etag).not.toBe(r1.etag)
+
+    const diffContent = transcriptResponseEntity(sampleDetail('changed'), allTaskContent, 'inst-a', 10, new URLSearchParams(), undefined)
+    expect(diffContent.etag).not.toBe(r1.etag)
+
+    // Paged reads (before/row) do not emit detail ETags.
+    const earlier = transcriptResponseEntity(detail, allTaskContent, 'inst-a', 10, new URLSearchParams('before=1'), undefined)
+    expect(earlier.etag).toBeUndefined()
+    const row = transcriptResponseEntity(detail, allTaskContent, 'inst-a', 10, new URLSearchParams('row=0'), undefined)
+    expect(row.etag).toBeUndefined()
+  })
 })

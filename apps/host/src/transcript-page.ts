@@ -289,9 +289,13 @@ function shapedState(shown: TaskDetail, total: number, sync: object) {
  * The newest messages that fit beside the rest of the detail, as an ordinary detail. Always at least the newest
  * message, clipped if needed. `messageWindow` marks it partial even when `start` is 0.
  */
-function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): string {
+function tailWindowEntity(
+  shown: TaskDetail,
+  sync: { instanceId: string; revision: number; hostTime?: string },
+): { body: string; etag: string } {
   const total = shown.messages.length
   const { state, clipped, used: base, budget } = shapedState(shown, total, sync)
+  delete state.sync
   let used = base
   const taken: Message[] = []
   for (let index = total - 1; index >= 0 && taken.length < NATIVE_JSON.items; index--) {
@@ -302,7 +306,23 @@ function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: num
   }
   taken.reverse()
   const messageWindow = { start: total - taken.length, total, ...(clipped.length ? { clipped } : {}) }
-  return JSON.stringify({ ...state, messages: taken, messageWindow, sync })
+  return appendSyncWithEtag({ ...state, messages: taken, messageWindow }, sync)
+}
+
+function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): string {
+  return tailWindowEntity(shown, sync).body
+}
+
+/** Content ETag bound to instance + projected payload (excluding volatile global sync.revision) for 304 revalidation. */
+function appendSyncWithEtag(
+  payloadWithoutSync: Record<string, unknown>,
+  sync: { instanceId: string; revision: number; hostTime?: string },
+): { body: string; etag: string } {
+  const content = JSON.stringify(payloadWithoutSync)
+  const etag = `"${createHash('sha256').update(sync.instanceId).update('\0').update(content).digest('hex').slice(0, 32)}"`
+  const syncJson = JSON.stringify(sync)
+  const body = content.length > 2 ? `${content.slice(0, -1)},"sync":${syncJson}}` : `{"sync":${syncJson}}`
+  return { body, etag }
 }
 
 /**
@@ -395,6 +415,19 @@ export function transcriptResponse(
   match: string | undefined,
   selected?: { index: number; count: number },
 ): string {
+  return transcriptResponseEntity(detail, project, instanceId, revision, query, match, selected).body
+}
+
+/** Same response as `transcriptResponse`, plus a content ETag for ordinary full/windowed detail reads (`row == null && before == null`). */
+export function transcriptResponseEntity(
+  detail: TaskDetail,
+  project: (detail: TaskDetail) => TaskDetail,
+  instanceId: string,
+  revision: number,
+  query: URLSearchParams,
+  match: string | undefined,
+  selected?: { index: number; count: number },
+): { body: string; etag?: string } {
   const row = query.get('row')
   const fields = query.get('fields') ?? 'text'
   const part = pageNumber(query.get('part') ?? '0')
@@ -409,17 +442,18 @@ export function transcriptResponse(
   if (before !== null) {
     const index = pageNumber(before)
     if (index === 0) invalid()
-    return earlierRange(detail, project, index, sync)
+    return { body: earlierRange(detail, project, index, sync) }
   }
   if (row === null) {
     // Size decisions must only depend on content the device is allowed to see.
     const shown = project(detail)
     if (tail === null && count <= NATIVE_JSON.items && !taskTextExceeds(shown, NATIVE_JSON.body - SLACK_BYTES)) {
-      const whole = { ...shown, sync }
-      const body = JSON.stringify(whole)
-      if (Buffer.byteLength(body) + nativeJsonGrowth(whole) <= NATIVE_JSON.body - SLACK_BYTES && nativeJsonFits(whole)) return body
+      const { sync: _ignoredSync, ...withoutSync } = shown
+      const whole = { ...withoutSync, sync }
+      const entity = appendSyncWithEtag(withoutSync, sync)
+      if (Buffer.byteLength(entity.body) + nativeJsonGrowth(whole) <= NATIVE_JSON.body - SLACK_BYTES && nativeJsonFits(whole)) return entity
     }
-    return tailWindow(shown, sync)
+    return tailWindowEntity(shown, sync)
   }
   const index = selected?.index ?? (row === 'state' ? -1 : row === 'latest' ? count - 1 : pageNumber(row))
   if (index >= count) changed()
@@ -457,20 +491,22 @@ export function transcriptResponse(
   const slice = value.slice(start, end)
   // A legacy JS string may contain an isolated surrogate. Swift can display its reversible JSON spelling.
   const escaped = /[\uD800-\uDFFF]/u.test(slice)
-  return JSON.stringify({
-    bodyFormat: 'transcript-v1',
-    instanceId,
-    sessionId: detail.summary.id,
-    revision,
-    index,
-    count,
-    role,
-    ...(index >= 0 ? { messageId: identity } : {}),
-    fields,
-    part,
-    parts,
-    version,
-    ...(escaped ? { encoding: 'json-string' } : {}),
-    text: escaped ? JSON.stringify(slice) : slice,
-  })
+  return {
+    body: JSON.stringify({
+      bodyFormat: 'transcript-v1',
+      instanceId,
+      sessionId: detail.summary.id,
+      revision,
+      index,
+      count,
+      role,
+      ...(index >= 0 ? { messageId: identity } : {}),
+      fields,
+      part,
+      parts,
+      version,
+      ...(escaped ? { encoding: 'json-string' } : {}),
+      text: escaped ? JSON.stringify(slice) : slice,
+    }),
+  }
 }

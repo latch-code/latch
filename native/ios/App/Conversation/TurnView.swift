@@ -30,6 +30,8 @@ struct TurnView: View, Equatable {
     let endSaid: Bool
     /** 复制, 重试 and 从这里分叉, and where the turn is in the session. */
     var actions = PhoneTurnActions.none
+    /** Keeps TurnActionBar space reserved while revalidating cached detail without allowing premature taps. */
+    var actionsDisabled = false
     var index = 0
     /** A settled reply's words may be quoted into the draft (`ReplyCitation`). */
     var canCite = false
@@ -43,7 +45,7 @@ struct TurnView: View, Equatable {
     nonisolated static func == (a: TurnView, b: TurnView) -> Bool {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
             && a.switched == b.switched && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
-            && a.endSaid == b.endSaid && a.actions == b.actions && a.helper == b.helper && a.teamCard == b.teamCard
+            && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.helper == b.helper && a.teamCard == b.teamCard
             && a.plan == b.plan && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
     }
     private var outcome: String { PhoneConversation.outcome(turn, latestStatus: status) }
@@ -181,7 +183,12 @@ struct TurnView: View, Equatable {
         case "interrupted": Text("回复中断").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
         default: EmptyView()
         }
-        if !actions.isEmpty && (latest || tapped) { TurnActionBar(actions: actions, index: index, turn: turn).padding(.leading, -8) }
+        if !actions.isEmpty && (latest || tapped) {
+            TurnActionBar(actions: actions, index: index, turn: turn)
+                .disabled(actionsDisabled)
+                .opacity(actionsDisabled ? 0.5 : 1)
+                .padding(.leading, -8)
+        }
     }
 }
 

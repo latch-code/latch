@@ -26,6 +26,7 @@ struct ConversationView: View {
     /** 按文字重建 from the stop row of a session its Harness lost. */
     @State private var rebuilding = false
     @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(PhoneFaceID.key) private var faceID = false
     private var summary: NativeJSON { model.currentSummary }
     /** The account the session runs as names it; capabilities stay the owner's. */
@@ -118,7 +119,8 @@ struct ConversationView: View {
         #endif
     }
     private var canFind: Bool { hasContent && model.hasContentWindow && work == nil }
-    private var canOpenFiles: Bool { hasContent && (PhoneConversation.hasFiles(model.detail) || model.filesContext(id).browse) }
+    private var canOpenFiles: Bool { hasContent && (model.detailDerived().hasFiles || model.filesContext(id).browse) }
+    private var warmKey: String { "\(id)|\(hasContent)|\(model.transcriptTurns.settledGeneration)|\(model.hasContentWindow)|\(colorScheme == .dark)" }
     private var topic: NativeJSON { hasContent ? model.detail["summary"] : summary }
     private var showsTopicActions: Bool { frame != nil && !PhoneSessionMenu.sections(topic, canRun: model.canRun).isEmpty }
     private var filesInTopicMenu: Bool { width == .compact && showsTopicActions && canOpenFiles }
@@ -209,7 +211,7 @@ struct ConversationView: View {
         defer { RenderProbe.spent("transcript", since: probeStart) }
         #endif
         let turns = model.transcriptTurns.turns
-        let historySources = frame != nil && model.hasContentWindow ? PhoneConversation.historySources(turns, session: id) : [:]
+        let historySources = frame != nil && model.hasContentWindow ? model.cachedHistorySources(session: id) : [:]
         let projectSources = frame != nil && model.connected && model.hasContentWindow && !model.detailCached
             && PhoneAgentChat.isCurrent(model.snapshot, task: model.detail["summary"])
             ? model.projectSources() : [:]
@@ -232,7 +234,9 @@ struct ConversationView: View {
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
             offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
             submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil, prepends: model.earlierPrepends,
-            turnIds: turns.map(\.id), nearStart: { if model.earlierState == .idle { Task { await model.loadEarlier() } } }) {
+            turnIds: turns.map(\.id), live: running,
+            prefetchEarlier: { model.prefetchEarlier() },
+            nearStart: { if model.earlierState == .idle { Task { await model.loadEarlier() } } }) {
             LazyVStack(alignment: .leading, spacing: 20) {
                 if let next = PhoneEarlierMessages.next(detail: model.detail, held: model.earlier) {
                     EarlierMessagesRow(count: next.before, state: model.earlierState) { Task { await model.loadEarlier() } }
@@ -262,8 +266,8 @@ struct ConversationView: View {
                 if let lead = results[""] { resultStack(lead) }
                 ForEach(proposals[""] ?? []) { proposalRow($0) }
                 let teams = model.hasContentWindow && model.privateSnapshot.confirmed ? model.snapshot["teams"].array : []
-                let graphs = hasContent ? PhoneTeamGraph.place(teams, session: id, messages: model.detail["messages"].array, turnIds: turns.map(\.id)) : [:]
-                let sessionPlan = hasContent ? PhoneConversation.plan(model.detail) : []
+                let graphs = hasContent ? model.cachedTeamGraphs(session: id) : [:]
+                let sessionPlan = hasContent ? model.detailDerived().plan : []
                 ForEach(graphs[""] ?? []) { teamGraph($0) }
                 if turns.isEmpty && !sessionPlan.isEmpty {
                     PlanCardView(plan: sessionPlan, active: running)
@@ -278,10 +282,14 @@ struct ConversationView: View {
                         teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
                         plan: latest ? sessionPlan : [],
                         endSaid: latest && runEnd != nil,
-                        actions: model.detailCached ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
+                        actions: (model.detailCached && !model.revalidatingDetail) ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
                             reseeds: canSend && reseedNote != nil),
+                        actionsDisabled: model.detailCached,
                         index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
                         open: { openFile($0, $1) }).equatable().id(turn.id)
+                        .onAppear {
+                            model.conversationPrefetcher.noteVisible(index: index, session: id, turns: turns, model: model, dark: colorScheme == .dark)
+                        }
                     if let sources = historySources[turn.id] { ChatHistorySources(session: id, sources: sources) }
                     if let sources = projectSources[turn.id] { ProjectSessionSources(chat: id, sources: sources) }
                     ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
@@ -313,6 +321,11 @@ struct ConversationView: View {
         }
         .id(id)
         .id(model.privateSnapshot.epoch)
+        .onChange(of: warmKey, initial: true) { _, _ in
+            if hasContent && model.hasContentWindow {
+                model.conversationPrefetcher.warmSession(session: id, turns: model.transcriptTurns.turns, model: model, dark: colorScheme == .dark)
+            }
+        }
         .refreshable { await model.refresh() }
     }
     @ViewBuilder private func submittingRow(_ submission: PhoneSubmittingPrompt) -> some View {

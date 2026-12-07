@@ -19,6 +19,10 @@ struct ConversationReader<Content: View>: View {
     var prepends = 0
     /** The turns shown; iOS 17 brings the one that was first back to the top after earlier messages join above it. */
     var turnIds: [String] = []
+    /** True while the session is actively streaming at the bottom (suppresses post-prepend height compensation). */
+    var live = false
+    /** Called early while scrolling up so the next earlier-message page can prefetch before reaching the top. */
+    var prefetchEarlier: (() -> Void)? = nil
     /** Called as the reader moves up to within a few rows of the first message shown. */
     var nearStart: (() -> Void)? = nil
     @ViewBuilder var content: Content
@@ -33,7 +37,8 @@ struct ConversationReader<Content: View>: View {
         Group {
             if #available(iOS 18, *) {
                 ModernConversationReader(session: session, offersTurnIndex: offersTurnIndex, submittedPrompt: submittedPrompt,
-                    prepends: prepends, nearStart: nearStart, selectedTurn: $selectedTurn, openIndex: openIndex, content: { content })
+                    prepends: prepends, live: live, prefetchEarlier: prefetchEarlier, nearStart: nearStart,
+                    selectedTurn: $selectedTurn, openIndex: openIndex, content: { content })
             } else {
                 legacyBody
             }
@@ -149,17 +154,41 @@ private struct ModernConversationReader<Content: View>: View {
     let offersTurnIndex: Bool
     let submittedPrompt: String?
     let prepends: Int
+    let live: Bool
+    let prefetchEarlier: (() -> Void)?
     let nearStart: (() -> Void)?
     @EnvironmentObject private var model: PhoneModel
     @Binding var selectedTurn: String?
     let openIndex: () -> Void
     @ViewBuilder let content: () -> Content
-    @State private var scrollPosition = ScrollPosition(edge: .bottom)
-    @State private var away = false
+    private let initialAway: Bool
+    @State private var scrollPosition: ScrollPosition
+    @State private var away: Bool
     /** The joins whose height the offset has taken up. */
-    @State private var keptPrepends = 0
+    @State private var keptPrepends: Int
     @State private var movement = ReadingMovement()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @MainActor init(session: String, offersTurnIndex: Bool, submittedPrompt: String?, prepends: Int, live: Bool,
+                    prefetchEarlier: (() -> Void)?, nearStart: (() -> Void)?, selectedTurn: Binding<String?>,
+                    openIndex: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
+        self.session = session
+        self.offersTurnIndex = offersTurnIndex
+        self.submittedPrompt = submittedPrompt
+        self.prepends = prepends
+        self.live = live
+        self.prefetchEarlier = prefetchEarlier
+        self.nearStart = nearStart
+        self._selectedTurn = selectedTurn
+        self.openIndex = openIndex
+        self.content = content
+        let saved = ConversationScrollMemory.shared.restore(session: session)
+        let restoredAway = saved?.away == true
+        self.initialAway = restoredAway
+        self._away = State(initialValue: restoredAway)
+        self._scrollPosition = State(initialValue: restoredAway ? ScrollPosition(y: saved?.top ?? 0) : ScrollPosition(edge: .bottom))
+        self._keptPrepends = State(initialValue: prepends)
+    }
 
     var body: some View {
         ScrollViewReader { reader in
@@ -171,15 +200,14 @@ private struct ModernConversationReader<Content: View>: View {
                 .environment(\.revealTurn, RevealTurn(session: session) { selectedTurn = $0 })
             }
             .scrollPosition($scrollPosition)
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(initialAway ? .top : .bottom, for: .initialOffset)
             .defaultScrollAnchor(away ? nil : .bottom, for: .sizeChanges)
             .onAppear {
                 keptPrepends = prepends
-                if let saved = ConversationScrollMemory.shared.restore(session: session) {
-                    away = saved.away
-                    if saved.away {
-                        scrollPosition.scrollTo(y: saved.top)
-                    }
+                if let saved = ConversationScrollMemory.shared.restore(session: session),
+                   saved.away, movement.lastTop.map({ abs($0 - saved.top) > 4 }) ?? false {
+                    away = true
+                    scrollPosition.scrollTo(y: saved.top)
                 }
             }
             .onDisappear {
@@ -193,6 +221,7 @@ private struct ModernConversationReader<Content: View>: View {
                 movement.scrolling = phase == .interacting || phase == .decelerating
                 if phase == .interacting {
                     movement.jumpingToLatest = false
+                    movement.prependSettleUntil = nil
                 } else if phase == .idle, movement.jumpingToLatest {
                     movement.jumpingToLatest = false
                     if !away, let last = movement.last, !last.isAtEnd {
@@ -209,16 +238,30 @@ private struct ModernConversationReader<Content: View>: View {
                         offset: top))
             } action: { old, new in
                 movement.lastTop = new.top
-                // Earlier messages joined above: move down by the height they added, so what was on screen stays near.
+                // Earlier messages joined above: move down by the height they added, so what was on screen stays anchored.
                 if prepends != keptPrepends, new.height > old.height {
                     keptPrepends = prepends
                     away = true
+                    movement.prependSettleUntil = .now.advanced(by: .milliseconds(350))
                     scrollPosition.scrollTo(y: max(0, old.top + new.height - old.height))
                     movement.last = new.frame
                     return
                 }
-                // Asked for by position, never by what is laid out: a join leaves the reader far below this line.
-                if new.top < old.top, new.top < 240 { nearStart?() }
+                // Compensate LazyVStack estimated-height refinements for newly prepended rows during the brief settle window.
+                if let settleUntil = movement.prependSettleUntil {
+                    if ContinuousClock.now >= settleUntil || movement.scrolling == true {
+                        movement.prependSettleUntil = nil
+                    } else if !live, away, new.height > old.height, abs(new.top - old.top) < 2, new.height - old.height < 4000 {
+                        scrollPosition.scrollTo(y: max(0, old.top + new.height - old.height))
+                        movement.last = new.frame
+                        return
+                    }
+                }
+                // Predictive prefetch ~2 screens ahead and splice seamlessly well before hitting the top wall.
+                if new.top < old.top {
+                    if new.top < max(new.viewport * 2.0, 1200) { prefetchEarlier?() }
+                    if new.top < max(new.viewport * 0.75, 420) { nearStart?() }
+                }
                 let frame = new.frame
                 if movement.jumpingToLatest {
                     movement.last = frame
@@ -228,9 +271,9 @@ private struct ModernConversationReader<Content: View>: View {
                 let position = frame.position(after: movement.last, away: away, scrolling: movement.scrolling)
                 movement.last = frame
                 if away != position.away { away = position.away }
-                // Avoid fighting SwiftUI's `.defaultScrollAnchor(.bottom, for: .sizeChanges)` during live streaming growth:
-                // only nudge imperatively if significantly drifted while idle.
-                if position.followEnd, movement.scrolling == false,
+                // Avoid fighting SwiftUI's `.defaultScrollAnchor(.bottom, for: .sizeChanges)` during live height growth:
+                // only nudge imperatively if significantly drifted while idle with stable content height.
+                if position.followEnd, movement.scrolling == false, old.height == new.height,
                    new.height - new.viewport - new.top > 36 {
                     scrollPosition.scrollTo(edge: .bottom)
                 }
@@ -342,6 +385,7 @@ private final class ReadingMovement {
     var scrolling: Bool? = if #available(iOS 18, *) { false } else { nil }
     var jumpingToLatest = false
     var jumpToken = 0
+    var prependSettleUntil: ContinuousClock.Instant?
 
     func beginJumpToLatest() -> Int {
         jumpToken += 1

@@ -534,7 +534,7 @@ import { HostLifecycle, hostStateInputSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
-import { shapeNativeTaskDetail, transcriptResponse, transcriptRow } from './transcript-page.ts'
+import { shapeNativeTaskDetail, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
 import {
   allApproval,
   allTaskContent,
@@ -15901,7 +15901,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (reader) {
           const selected =
             record && record.count > 0 ? { count: record.count, index: row === 'latest' ? record.count - 1 : row! } : undefined
-          const body = transcriptResponse(
+          const { body, etag } = transcriptResponseEntity(
             detail,
             source => shownDetail(caller, source),
             instanceId,
@@ -15911,6 +15911,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             selected,
           )
           recheck(caller, 'view')
+          if (etag && req.headers['if-none-match'] === etag) {
+            res.writeHead(304, {
+              etag,
+              'x-latch-instance': instanceId,
+              'x-latch-revision': String(detailRevision),
+              'cache-control': 'no-store',
+            })
+            res.end()
+            traffic.response('detail', 0, id)
+            return true
+          }
+          if (etag) res.setHeader('etag', etag)
           traffic.response('detail', jsonText(res, body), id)
         } else {
           const shown = shownDetail(caller, detail)

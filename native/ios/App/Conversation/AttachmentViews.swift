@@ -63,11 +63,13 @@ struct AttachmentPicture: View {
     let size: CGSize
     let open: () -> Void
     @State private var image: UIImage?
+    @State private var imageEpoch: UUID?
     var body: some View {
         #if LATCH_SCREENS
         let _ = RenderProbe.note("picture")
         #endif
-        let shown = image ?? (window.open ? phone.model?.cachedPicture(attachment: chip.id) : nil)
+        let held = imageEpoch == window.epoch ? image : nil
+        let shown = held ?? (window.open ? phone.model?.cachedPicture(attachment: chip.id) : nil)
         Button(action: open) {
             ZStack {
                 PhoneTheme.sunken
@@ -80,24 +82,29 @@ struct AttachmentPicture: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("图片：" + chip.name).accessibilityHint("预览")
-        .task(id: chip.id + (window.open ? "|open" : "|closed")) {
+        .task(id: "\(chip.id)|\(window.open ? "open" : "closed")|\(window.epoch?.uuidString ?? "")") {
             guard window.open, let model = phone.model, model.hasContentWindow else {
-                image = nil
+                image = nil; imageEpoch = nil
                 #if LATCH_SCREENS
                 WindowProbe.picture(shown: false)
                 #endif
                 return
             }
             if let hit = model.cachedPicture(attachment: chip.id) {
-                image = hit
+                image = hit; imageEpoch = window.epoch
                 #if LATCH_SCREENS
                 WindowProbe.picture(shown: true)
                 #endif
                 return
             }
-            let found = await model.picture(attachment: chip.id)
+            let started = ContinuousClock.now
+            let found = await model.picture(attachment: chip.id, sha256: chip.sha256, priority: .visible)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { image = found }
+            if started.duration(to: .now) < .milliseconds(40) {
+                image = found; imageEpoch = window.epoch
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) { image = found; imageEpoch = window.epoch }
+            }
             #if LATCH_SCREENS
             WindowProbe.picture(shown: found != nil)
             #endif

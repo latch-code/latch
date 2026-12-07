@@ -15,6 +15,22 @@ import SwiftUI
         }
     }
 
+    static func scopeKey(session: String, window: UUID, dataScope: String?) -> String {
+        "\(session)|\(window.uuidString)|\(dataScope ?? "")"
+    }
+
+    /** Returns resolved known files synchronously when every candidate is already memoized for this scope. */
+    static func knownIfComplete(candidates: [String], scope: String) -> Set<Data>? {
+        guard scopeKey == scope else { return nil }
+        var known = Set<Data>()
+        for path in candidates {
+            let bytes = Data(path.utf8)
+            guard let hit = results[bytes] else { return nil }
+            if hit { known.insert(bytes) }
+        }
+        return known
+    }
+
     static func split(candidates: [String], scope: String) -> (known: Set<Data>, missing: [String]) {
         ensureScope(scope)
         var known = Set<Data>()
@@ -67,12 +83,22 @@ struct ReplyMarkdown: View {
         return Lookup(context: scope.context, dataScope: scope.dataScope, text: text)
     }
 
+    private static func syncKnown(for key: Lookup?, session: String) -> Set<Data>? {
+        guard let key else { return nil }
+        guard let parse = MarkdownCache.lookup(key.text), let blocks = parse.blocks else { return nil }
+        let candidates = Self.candidates(in: blocks)
+        if candidates.isEmpty { return [] }
+        let cacheScope = ReplyFileCache.scopeKey(session: session, window: key.context.window, dataScope: key.dataScope)
+        return ReplyFileCache.knownIfComplete(candidates: candidates, scope: cacheScope)
+    }
+
     var body: some View {
         #if LATCH_SCREENS
         let _ = RenderProbe.note(streaming ? "reply.live" : "reply.settled")
         #endif
         let key = Self.lookup(scope, session: session, text: text, streaming: streaming)
-        MarkdownView(text: text, streaming: streaming, open: open, knownFiles: resolved?.lookup == key ? resolved?.names ?? [] : [], paced: true)
+        let known = resolved?.lookup == key ? resolved?.names ?? [] : (Self.syncKnown(for: key, session: session) ?? [])
+        MarkdownView(text: text, streaming: streaming, open: open, knownFiles: known, paced: true, equatableScope: session)
             .task(id: key) {
                 #if LATCH_SCREENS
                 WindowProbe.reply(looking: key != nil)
@@ -82,11 +108,11 @@ struct ReplyMarkdown: View {
                 if let cached = MarkdownCache.lookup(text) { parse = cached } else { parse = await MarkdownCache.parse(text) }
                 guard !Task.isCancelled, let blocks = parse.blocks else { return }
                 let candidates = Self.candidates(in: blocks)
-                let cacheScope = "\(session)|\(key.context.window.uuidString)|\(key.dataScope ?? "")"
+                let cacheScope = ReplyFileCache.scopeKey(session: session, window: key.context.window, dataScope: key.dataScope)
                 let split = ReplyFileCache.split(candidates: candidates, scope: cacheScope)
                 var names = split.known
                 if split.missing.isEmpty {
-                    resolved = (key, names)
+                    if resolved?.lookup != key || resolved?.names != names { resolved = (key, names) }
                     return
                 }
                 do {
@@ -117,7 +143,7 @@ struct ReplyMarkdown: View {
             }
     }
 
-    private static func candidates(in blocks: [PhoneRichBlock]) -> [String] {
+    nonisolated static func candidates(in blocks: [PhoneRichBlock]) -> [String] {
         var paths: [String] = [], seen = Set<Data>()
         func collect(_ value: AttributedString) {
             for run in value.runs {

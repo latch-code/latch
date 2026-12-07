@@ -66,11 +66,20 @@ extension PhoneModel {
      * opened; declining it is not an error: the conversation offers the one way back, and nothing else nags.
      */
     func openSession(_ id: String, resuming retained: BodyLease? = nil, fromInbox: Bool = false) async {
+        cancelInboxPrefetch()
         guard let workspace else { sessionId = id; detail = .null; return }
         let current = generation
         let reading = UUID(), selectedTab = tab, selectedPath = agentPath
         let reusingSame = sessionId == id && detail["summary"]["id"].string == id
-        sessionId = id; if !reusingSame { detail = .null }; detailFailed = nil; contentGeneration = reading; openingSessionId = id; PreviewFiles.clear()
+        sessionId = id
+        if !reusingSame {
+            if transportReady, projectListConfirmed, hasContentWindow, let hit = cachedSessionBody(id) {
+                applyCachedDetail(hit)
+            } else {
+                detail = .null
+            }
+        }
+        detailFailed = nil; contentGeneration = reading; openingSessionId = id; PreviewFiles.clear()
         defer { if openingSessionId == id && contentGeneration == reading { openingSessionId = nil } }
         func stillReading() -> Bool {
             current == generation && sessionId == id && contentGeneration == reading
@@ -82,6 +91,7 @@ extension PhoneModel {
             // sessions renders in 0 ms with zero locked/loading flash.
             if detail == .null, let existingLease = bodyLease, existingLease.valid,
                let cached = try? await workspace.cachedDetail(id), stillReading(), existingLease.valid {
+                cacheSessionBody(cached, for: id)
                 applyCachedDetail(cached)
             }
             // If the shelf is already opening this window, wait for its binding before capturing the content epoch.
@@ -109,6 +119,7 @@ extension PhoneModel {
         // Show the vault's cached copy right away so reopening a session has zero loading flash while fresh state loads.
         if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
            installedTransport === transport, transport?.valid == true {
+            cacheSessionBody(cached, for: id)
             applyCachedDetail(cached)
         }
         do {
@@ -130,6 +141,7 @@ extension PhoneModel {
                 // Keep any cached copy already on screen; if none exists, offer retry instead of spinning forever.
                 if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
                    installedTransport === transport, transport?.valid == true {
+                    cacheSessionBody(cached, for: id)
                     applyCachedDetail(cached)
                 }
                 if detail == .null { detailFailed = id }

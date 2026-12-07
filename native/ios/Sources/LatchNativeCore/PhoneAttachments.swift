@@ -425,7 +425,8 @@ public enum PhoneAttachments {
             let height = ref["height"].integer.flatMap { (1...100_000).contains($0) ? Int($0) : nil }
             return PhoneAttachChip(id: id, name: name, image: image, size: sizeText(Int(size)), opens: opens,
                 icon: icon(kind: ref["kind"].string ?? "file", mime: ref["mime"].string, name: name),
-                pixels: width.flatMap { width in height.map { (width, $0) } }.map { PhoneAttachChip.Pixels(width: $0.0, height: $0.1) })
+                pixels: width.flatMap { width in height.map { (width, $0) } }.map { PhoneAttachChip.Pixels(width: $0.0, height: $0.1) },
+                sha256: ref["sha256"].string)
         }
     }
     /** The attachments a pending write carries. */
@@ -481,6 +482,12 @@ public struct PhoneAttachChip: Equatable, Sendable, Identifiable {
     public let icon: PhoneAttachIcon
     public struct Pixels: Equatable, Sendable { public let width: Int; public let height: Int }
     public var pixels: Pixels? = nil
+    /** Content hash from the Host's AttachmentRef, used to look up already-verified thumbnails in EncryptedVault without a resolve RTT. */
+    public var sha256: String? = nil
+    public var etagPrefix: String? {
+        guard let sha256, sha256.count >= 32 else { return nil }
+        return String(sha256.prefix(32))
+    }
     /** A PNG or JPEG the phone may draw in place, from bytes it redraws in memory. */
     public var drawn: Bool { image && opens }
 }

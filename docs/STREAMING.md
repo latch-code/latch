@@ -298,9 +298,10 @@ iPhone 和 iPad 对当前会话的详情读取协商 `reader-v1`。不带 `row` 
 - **消息**从最新往前取，单条至多 128 KiB，总量至多 384 KiB（必需字段撑大时随之放宽），至少取最新一条。放不下或结构不合的消息换成替身：同一 `id`、`role`、时间与状态，正文、思考、工具输入与输出保留开头和结尾（中间为 `…`），结构超限的字段去掉，`clipped` 列出缩短的部分（`text`、`reasoning`、`input`、`output`、`details`）。`clipped` 只在响应里出现，不写入存储。
 - **更早的消息**按需读：`?format=reader-v1&before=<index>` 回 `{ bodyFormat: 'messages-v1', sessionId, messages, messageWindow: { start, total }, following?, sync }`，即 `before` 之前至多 256 条中放得进 384 KiB 的最新一段，消息同样可为替身；`following` 是 `before` 处消息的 ID，手机据此确认这一段与手上的内容相接。读取经同一详情权限、私有会话检查与数据范围投影，取自 Host 的完整详情。`before` 不能与 `row`、`window` 同用，为 0 或格式不对回 400 `transcript-page-invalid`，大于消息总数回 409 `transcript-page-changed`。
 - **全文**按 `row=<index>&fields=<text|reasoning|input|output|details>&part=<n>`（可选 `pageUnits=12000..96000`，默认 12,000）读一条消息的一个字段，回 `transcript-v1` 页（带 `messageId`），相邻页在同一个 Unicode 标量边界切开；续读须匹配同一记录与投影内容的版本，变化后回 409。普通 Standard 和 ACP 会话按索引只读这一条消息。
-- **图片缩略图与加密资源缓存。** 项目图片与附件支持 `?variant=thumb&max=360|960|1600`，由 Host 在空环境与 0700 临时目录中调用 `/usr/bin/sips` 生成 ≤ 512 KiB 的 JPEG 缩略图并做有界内存 LRU 缓存（命中缓存前仍复核文件描述符身份、权限、密钥策略与 `If-Match`）。iOS 仅在持有有效 `BodyLease` 时按有界 LRU 加密缓存已解密缩略图（独立 64 MiB / 160 项配额，锁定/过期不可读，`purge` 清空），大图预览改为纯内存缩放视图，不再落盘解密临时文件。
+- **条件重验与预取。** 不带 `row` 与 `before` 的 `reader-v1` 响应附带基于 `instanceId` 与去掉易变 `sync.revision` 的投影内容计算的 `ETag`；客户端同实例同 `dataScope` 复读时携带 `If-None-Match`，内容未变经权限复核后返回 `304 Not Modified`（带 `etag`、`x-latch-instance`、`x-latch-revision`），客户端只推进修订号并保留内存消息缓冲区与已稳定回合。`NativeWorkspace` 仅在持有有效 `BodyLease` 时维护有界内存会话缓存（至多 12 个）并提供只读 `prefetchDetail`（不改游标、阅读代次或已读回执）；App 仅在已确认实时列表且窗口有效时对可见列表顶部会话做单并发预热，绝不自开窗口或触发 Face ID。
+- **图片缩略图、预览与图表缓存。** 项目图片与附件支持 `?variant=thumb&max=360|960|1600`，由 Host 在空环境与 0700 临时目录中调用 `/usr/bin/sips` 生成 ≤ 512 KiB 的 JPEG 缩略图并做有界内存 LRU 缓存（命中缓存前仍复核文件描述符身份、权限、密钥策略与 `If-Match`）。iOS 仅在持有有效 `BodyLease` 时按有界 LRU 加密缓存已验证缩略图、大图预览与会话内嵌图片元数据索引（独立 64 MiB / 512 项配额，锁定/过期不可读，`purge` 清空）：附件优先按 `(id, sha256)` 命中加密缓存跳过 `resolve`，Markdown 内嵌图片按批次 `resolve` 并按已知尺寸预留占位盒、ETag 变化或降权立即失效；Mermaid 图表与大图预览按当前窗口做内存 LRU 缓存，不再落盘解密临时文件。
 
-手机把读到的更早消息只放在内存里，接在尾窗之上，按绝对索引对齐；尾窗每次重读时保留，重叠部分去掉，衔接不上（缺口、回退、ID 不符或已是完整详情）就丢弃。换会话、正文窗口关闭、失去读取权限、总数变少或 409 时也丢弃。它们不进缓存、不确认正文游标。窗口会话的流帧照旧是 `refresh`，手机重读正文至多每秒一次；Host 发布流帧前同样检查原生 JSON 结构，不合格的状态帧降为 `refresh`。
+手机把读到的更早消息只放在内存里，接在尾窗之上，按绝对索引对齐；向上滚动时可提前预取下一页并预热解析，到达顶部前无缝衔接；尾窗每次重读时保留，重叠部分去掉，衔接不上（缺口、回退、ID 不符或已是完整详情）就丢弃。换会话、正文窗口关闭、失去读取权限、总数变少或 409 时也丢弃。它们不进缓存、不确认正文游标。窗口会话的流帧照旧是 `refresh`，手机重读正文至多每秒一次；Host 发布流帧前同样检查原生 JSON 结构，不合格的状态帧降为 `refresh`。
 
 **投影与发布门。**
 

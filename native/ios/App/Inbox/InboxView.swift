@@ -19,6 +19,7 @@ struct InboxView: View {
     @State private var column = NavigationSplitViewColumn.sidebar
     @State private var visibility = NavigationSplitViewVisibility.automatic
     @State private var visibilityBeforeReview: NavigationSplitViewVisibility?
+    @State private var visibleTracker = InboxVisibleTracker()
     private var showsConnectionStatus: Bool { !model.connected && (model.selectedHost != nil || model.offline || model.hostNotice != nil) }
     private var connecting: Bool { showsConnectionStatus && !model.offline && model.hostNotice == nil }
     private var connectionRowShown: Bool { showsConnectionStatus && (!connecting || connectingShown || model.retryInitiated) }
@@ -231,6 +232,8 @@ struct InboxView: View {
         // Memoized per-snapshot derivations so high-frequency streaming ticks avoid O(N²) array scans.
         let derived = model.inboxDerived()
         let shelves = model.shelves(query: query, archived: model.showArchived)
+        let orderedIds = visibleSessionIds(shelves)
+        let prefetchTrigger = "\(computer)|\(model.hasContentWindow)|\(model.projectListConfirmed)|\(model.sessionId == nil)|\(model.snapshot["revision"].integer ?? 0)"
         let approvals = derived.listedApprovals
         let awaitingReturn = derived.awaitingReturn
         let archivedCount = derived.archivedCount
@@ -303,6 +306,11 @@ struct InboxView: View {
                                 .listRowBackground(model.sessionId == row.id ? PhoneTheme.selectedRow : PhoneTheme.canvas)
                                 .listRowSeparatorTint(PhoneTheme.line)
                                 .sessionActions(row.task, model: model) { swiped += 1 }
+                                .onAppear {
+                                    visibleTracker.appeared(row.id)
+                                    model.scheduleInboxPrefetch(candidates: visibleTracker.orderedCandidates(from: orderedIds))
+                                }
+                                .onDisappear { visibleTracker.disappeared(row.id) }
                         }
                     }
                 }
@@ -329,9 +337,12 @@ struct InboxView: View {
         }
         .refreshable { await model.refreshInbox() }
         .sensoryFeedback(.selection, trigger: swiped)
+        .onChange(of: prefetchTrigger, initial: true) { _, _ in
+            model.scheduleInboxPrefetch(candidates: visibleTracker.orderedCandidates(from: orderedIds))
+        }
         .background {
             // ⌘1…⌘9 open the list's first nine sessions as drawn, folded groups left out.
-            let ids = Array(visibleSessionIds(shelves).prefix(9))
+            let ids = Array(orderedIds.prefix(9))
             ForEach(Array(ids.enumerated()), id: \.offset) { index, id in
                 PhoneKeyCommand(title: "打开第 \(index + 1) 个会话", key: KeyEquivalent(Character(String(index + 1)))) { selection.wrappedValue = id }
             }
@@ -410,6 +421,18 @@ struct InboxView: View {
         } else if model.showArchived { PhoneStateView(title: "没有已归档的会话", fill: false) }
         else if filtering { PhoneStateView(title: "没有符合的会话", fill: false) }
         else if model.connected { PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { creating = true }), fill: false) }
+    }
+}
+
+/** Tracks currently visible Inbox row IDs without triggering SwiftUI redraws, guiding background session prefetch. */
+@MainActor private final class InboxVisibleTracker {
+    private var visible = Set<String>()
+    func appeared(_ id: String) { visible.insert(id) }
+    func disappeared(_ id: String) { visible.remove(id) }
+    func orderedCandidates(from orderedIds: [String]) -> [String] {
+        if visible.isEmpty { return Array(orderedIds.prefix(4)) }
+        let onScreen = orderedIds.filter { visible.contains($0) }
+        return onScreen.isEmpty ? Array(orderedIds.prefix(4)) : onScreen
     }
 }
 

@@ -382,7 +382,7 @@ private final class HTTPResponseCollector: ChannelInboundHandler, @unchecked Sen
             if head.status.code < 200 { return }
             guard status == 0, head.headers.count <= 64 else { fail(context); return }
             status = Int(head.status.code)
-            for name in ["content-type", "content-length", "content-range", "content-encoding", "etag", "x-latch-audit", "retry-after"] {
+            for name in ["content-type", "content-length", "content-range", "content-encoding", "etag", "x-latch-audit", "x-latch-instance", "x-latch-revision", "retry-after"] {
                 let values = head.headers[name]
                 if name == "content-encoding", values.count > 1 { fail(context); return }
                 if let value = values.first, value.utf8.count <= 4096 { headers[name] = value }

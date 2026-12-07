@@ -61,6 +61,7 @@ struct PhoneActionFeedback: Equatable {
         didSet {
             shelfCache = nil
             inboxDerivedCache = nil
+            teamGraphsCache = nil
             projectSourceCache.updateList(snapshot, replacing: oldValue)
         }
     }
@@ -93,12 +94,188 @@ struct PhoneActionFeedback: Equatable {
         didSet {
             if !preservingCachedFlag && detailCached { detailCached = false }
             if detail != .null && detailFailed != nil { detailFailed = nil }
+            detailDerivedCache = nil
+            teamGraphsCache = nil
             subagentStops.observe(detail)
-            if let earlier, !earlier.joins(detail) { self.earlier = nil }
+            if let earlier, !earlier.joins(detail) { self.earlier = nil; clearPrefetchedEarlier() }
             transcriptTurns.update(detail, earlier: earlier?.messages ?? [])
-            if detail == .null { projectSourceCache = PhoneProjectActivity.SourceCache() }
-            else if PhoneProjectActivity.offered(snapshot), PhoneAgentChat.owner(detail["summary"]) != nil {
+            if detail == .null {
+                historySourcesCache = nil
+                projectSourceCache = PhoneProjectActivity.SourceCache()
+            } else if PhoneProjectActivity.offered(snapshot), PhoneAgentChat.owner(detail["summary"]) != nil {
                 projectSourceCache.observe(detail["messages"], replacing: oldValue["messages"])
+            }
+        }
+    }
+    struct DetailDerived {
+        let hasFiles: Bool
+        let plan: [PhonePlanEntry]
+    }
+    private var detailDerivedCache: DetailDerived?
+    func detailDerived() -> DetailDerived {
+        if let hit = detailDerivedCache { return hit }
+        let computed = DetailDerived(hasFiles: PhoneConversation.hasFiles(detail), plan: PhoneConversation.plan(detail))
+        detailDerivedCache = computed
+        return computed
+    }
+    private var historySourcesCache: (session: String, count: Int, generation: Int, value: [String: [PhoneChatHistorySource]])?
+    func cachedHistorySources(session: String) -> [String: [PhoneChatHistorySource]] {
+        let turns = transcriptTurns.turns
+        if let hit = historySourcesCache, hit.session == session, hit.count == turns.count, hit.generation == transcriptTurns.settledGeneration {
+            return hit.value
+        }
+        let computed = PhoneConversation.historySources(turns, session: session)
+        historySourcesCache = (session, turns.count, transcriptTurns.settledGeneration, computed)
+        return computed
+    }
+    private var teamGraphsCache: (session: String, teamsVisible: Bool, value: [String: [PhoneTeamGraph.Card]])?
+    func cachedTeamGraphs(session: String) -> [String: [PhoneTeamGraph.Card]] {
+        let visible = hasContentWindow && privateSnapshot.confirmed
+        if let hit = teamGraphsCache, hit.session == session, hit.teamsVisible == visible { return hit.value }
+        let teams = visible ? snapshot["teams"].array : []
+        let computed = PhoneTeamGraph.place(teams, session: session, messages: detail["messages"].array, turnIds: transcriptTurns.turns.map(\.id))
+        teamGraphsCache = (session, visible, computed)
+        return computed
+    }
+    /** Incremented when batched Markdown image revalidation invalidates a stale or restricted image. */
+    @Published var pictureRevision: UInt64 = 0
+    /** Directional lookahead & local warm-up coordinator for active conversations and Inbox prefetch. */
+    let conversationPrefetcher = ConversationPrefetcher()
+    private struct SessionBodyCacheEntry {
+        let lease: BodyLease
+        let instance: String
+        let dataScope: String
+        let detail: NativeJSON
+    }
+    private var sessionBodyCache: [String: SessionBodyCacheEntry] = [:]
+    private var sessionBodyOrder: [String] = []
+    private var prefetchedSummaryStamps: [String: String] = [:]
+    private static let maxSessionBodies = 12
+    private var sessionMemoryObserverInstalled = false
+    private var inboxPrefetchTask: Task<Void, Never>?
+    private struct PrefetchedEarlierPage {
+        let host: UUID
+        let selection: UUID
+        let content: UUID
+        let session: String
+        let before: Int
+        let following: String?
+        let offer: NativeReadOffer<NativeMessageRange>
+    }
+    private var prefetchedEarlier: PrefetchedEarlierPage?
+    private var prefetchEarlierTask: Task<Void, Never>?
+    private func installSessionMemoryObserverIfNeeded() {
+        guard !sessionMemoryObserverInstalled else { return }
+        sessionMemoryObserverInstalled = true
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let current = self.sessionId, let kept = self.sessionBodyCache[current] {
+                    self.sessionBodyCache = [current: kept]
+                    self.sessionBodyOrder = [current]
+                } else {
+                    self.sessionBodyCache.removeAll()
+                    self.sessionBodyOrder.removeAll()
+                }
+                self.prefetchedSummaryStamps.removeAll()
+                self.cancelInboxPrefetch()
+                self.clearPrefetchedEarlier()
+            }
+        }
+    }
+    func cacheSessionBody(_ detail: NativeJSON, for session: String) {
+        guard let lease = bodyLease, lease.valid, detail["summary"]["id"].string == session else { return }
+        installSessionMemoryObserverIfNeeded()
+        let instance = snapshot["instanceId"].string ?? ""
+        let dataScope = snapshot["device"]["dataScope"].string ?? ""
+        sessionBodyCache[session] = SessionBodyCacheEntry(lease: lease, instance: instance, dataScope: dataScope, detail: detail)
+        sessionBodyOrder.removeAll { $0 == session }
+        sessionBodyOrder.append(session)
+        while sessionBodyOrder.count > Self.maxSessionBodies {
+            let victim = sessionBodyOrder.removeFirst()
+            if victim != session { sessionBodyCache.removeValue(forKey: victim) }
+        }
+    }
+    func cachedSessionBody(_ session: String) -> NativeJSON? {
+        guard hasContentWindow, let lease = bodyLease, lease.valid, let entry = sessionBodyCache[session],
+              entry.lease.sameWindow(as: lease), entry.lease.valid,
+              entry.instance == (snapshot["instanceId"].string ?? ""),
+              entry.dataScope == (snapshot["device"]["dataScope"].string ?? "") else { return nil }
+        sessionBodyOrder.removeAll { $0 == session }
+        sessionBodyOrder.append(session)
+        return entry.detail
+    }
+    func cancelInboxPrefetch() {
+        inboxPrefetchTask?.cancel()
+        inboxPrefetchTask = nil
+    }
+    private func clearPrefetchedEarlier() {
+        prefetchEarlierTask?.cancel()
+        prefetchEarlierTask = nil
+        prefetchedEarlier = nil
+    }
+    private func clearSessionBodyCaches() {
+        sessionBodyCache.removeAll()
+        sessionBodyOrder.removeAll()
+        prefetchedSummaryStamps.removeAll()
+        cancelInboxPrefetch()
+        clearPrefetchedEarlier()
+        conversationPrefetcher.cancelAll()
+    }
+    private func inboxPrefetchStamp(for id: String) -> String? {
+        guard let task = snapshot["tasks"].array.first(where: { $0["id"].string == id }) else { return nil }
+        return "\(task["updatedAt"].string ?? "")|\(task["status"].string ?? "")|\(task["pendingApprovals"].integer ?? 0)"
+    }
+    /**
+     * Warms top visible Inbox sessions with concurrency = 1 under strict window/scope guards.
+     * Never opens a content window, never triggers Face ID, and never touches Core cursors or read state.
+     */
+    func scheduleInboxPrefetch(candidates: [String]) {
+        guard connected, transportReady, projectListConfirmed, hasContentWindow,
+              let lease = bodyLease, lease.valid, let workspace,
+              !hold.holding, !verifying, !busy, !restoringTransport, !resumingHold,
+              openingSessionId == nil, !waitingForTappedSession, pending.isEmpty else { return }
+        let current = generation
+        let targets = candidates.filter { id in
+            guard id != sessionId,
+                  PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id),
+                  let stamp = inboxPrefetchStamp(for: id) else { return false }
+            if cachedSessionBody(id) != nil, prefetchedSummaryStamps[id] == stamp { return false }
+            return true
+        }
+        guard !targets.isEmpty else { return }
+        let batch = Array(targets.prefix(4))
+        inboxPrefetchTask?.cancel()
+        inboxPrefetchTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            for id in batch {
+                guard let self, !Task.isCancelled, self.generation == current,
+                      self.connected, self.transportReady, self.projectListConfirmed,
+                      self.hasContentWindow, self.bodyLease?.sameWindow(as: lease) == true, lease.valid,
+                      !self.hold.holding, !self.verifying, !self.busy,
+                      self.openingSessionId == nil, !self.waitingForTappedSession, self.pending.isEmpty,
+                      id != self.sessionId,
+                      PhoneSessions.mayReadBody(snapshot: self.snapshot, sessionId: id),
+                      let stamp = self.inboxPrefetchStamp(for: id) else { return }
+                if self.cachedSessionBody(id) != nil, self.prefetchedSummaryStamps[id] == stamp { continue }
+                await BackgroundStreamGate.shared.acquire()
+                let prefetched: NativeJSON?
+                do {
+                    prefetched = try await workspace.prefetchDetail(id)
+                    await BackgroundStreamGate.shared.release()
+                } catch {
+                    await BackgroundStreamGate.shared.release()
+                    if Task.isCancelled { return }
+                    continue
+                }
+                guard !Task.isCancelled, self.generation == current,
+                      self.hasContentWindow, self.bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
+                if let prefetched, prefetched["summary"]["id"].string == id {
+                    self.cacheSessionBody(prefetched, for: id)
+                    self.prefetchedSummaryStamps[id] = stamp
+                    self.conversationPrefetcher.warmMessagesLocalOnly(
+                        prefetched["messages"].array, session: id, tailLimit: 3, model: self)
+                }
             }
         }
     }
@@ -118,7 +295,10 @@ struct PhoneActionFeedback: Equatable {
     @Published var detailFailed: String?
     /** Messages loaded above a windowed detail as the person scrolls up. Memory only; they always join `detail`. */
     @Published private(set) var earlier: PhoneEarlierMessages? {
-        didSet { if !replacingDetail { transcriptTurns.update(detail, earlier: earlier?.messages ?? []) } }
+        didSet {
+            teamGraphsCache = nil
+            if !replacingDetail { transcriptTurns.update(detail, earlier: earlier?.messages ?? []) }
+        }
     }
     /** The turns are rebuilt once, when the new detail arrives with what stays above it. */
     private var replacingDetail = false
@@ -186,8 +366,8 @@ struct PhoneActionFeedback: Equatable {
     @Published var openingWorkWindow = false
     /** True when the user explicitly tapped 重试 so connecting feedback appears immediately without 800 ms hide. */
     @Published private(set) var retryInitiated = false
-    /** True while vault cached detail is shown on screen and fresh detail is actively loading over a live connection. */
-    var revalidatingDetail: Bool { detailCached && connected && openingSessionId == sessionId }
+    /** True while cached detail is shown on screen and fresh detail is actively loading over a live connection. */
+    var revalidatingDetail: Bool { detailCached && connected && (openingSessionId == sessionId || waitingForTappedSession) }
     /** True when the given session is actively loading/opening/resuming rather than genuinely locked. */
     func isLoadingSession(_ id: String) -> Bool {
         openingSessionId == id || waitingForTappedSession || verifying || resumingHold || reopeningContent || restoringTransport
@@ -552,7 +732,7 @@ struct PhoneActionFeedback: Equatable {
         streamGeneration = UUID(); stopWatching(forget: false)
         cancelPreview(); clearPrivateContent(); verifiedUntil = nil
         agentPath = []; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear()
-        PreviewFiles.clear(); clearAttachments()
+        PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); MarkdownCache.clear(); MarkdownStyle.clearCache()
     }
     /** Back within the hold: the Host rechecks the window on the kept connection, which never extends it. */
     private func returnFromHold() async {
@@ -599,8 +779,15 @@ struct PhoneActionFeedback: Equatable {
     func selectInboxSession(_ id: String) {
         guard tab == .code, !workItemsShown, storageAvailable, !hold.holding,
               PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id) else { return }
+        cancelInboxPrefetch()
         // Capture the tap on this screen before an asynchronous connection, tab switch or second tap can replace it.
-        sessionId = id; detail = .null; detailFailed = nil; contentGeneration = UUID(); PreviewFiles.clear()
+        sessionId = id; detailFailed = nil; contentGeneration = UUID(); PreviewFiles.clear()
+        // Hydrate synchronously on Frame 0 only when the current transport has displayed a live list and a valid window is open.
+        if transportReady, projectListConfirmed, hasContentWindow, let hit = cachedSessionBody(id) {
+            applyCachedDetail(hit)
+        } else {
+            detail = .null
+        }
         resumeAfterListing = visibleSessionIntent(requiresRetainedLease: false)
         if transportReady { Task { await restoreListedSession() } }
     }
@@ -652,7 +839,7 @@ struct PhoneActionFeedback: Equatable {
         sessionId = nil; detail = .null; snapshot = .null; verifiedUntil = nil; pairing = nil; pending = []; controlPending = .null; hosts = []; draft = nil; selectedHost = nil
         agentPath = []; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear(); resetSessionActions(); resetReview()
         connected = false; offline = false; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; storeState = .opening; busy = false; verifying = false; status = "正在连接…"
-        PreviewFiles.clear(); clearAttachments()
+        PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); MarkdownCache.clear(); MarkdownStyle.clearCache()
     }
     private func closeConnection(_ previous: NativeWorkspace?, hostId: String?) async {
         await paths.close()
@@ -837,6 +1024,10 @@ struct PhoneActionFeedback: Equatable {
         guard current == generation, !hold.holding else { throw NativeFailure.expired }; try lease.requireValid()
         if bodyLease?.sameWindow(as: lease) != true {
             clearBodyReading()
+            clearSessionBodyCaches()
+            PhonePictures.clear()
+            MarkdownCache.clear()
+            MarkdownStyle.clearCache()
 #if LATCH_SCREENS
             PhoneLive.connectionCheckpoint(.windowBound, leaseValid: lease.valid, connected: connected)
 #endif
@@ -893,6 +1084,8 @@ struct PhoneActionFeedback: Equatable {
     /** Selection changes withdraw App candidates immediately; the old handles can only close their own Core reader. */
     func clearBodyReading() {
         earlierRequest = UUID(); earlier = nil; earlierState = .idle; fullText = nil
+        clearPrefetchedEarlier()
+        conversationPrefetcher.cancelAll()
         let previous = bodyRead, opening = bodyOpening
         bodyRead = nil; bodyOpening = nil
         previous?.cancelPending(); opening?.task.cancel()
@@ -957,6 +1150,7 @@ struct PhoneActionFeedback: Equatable {
             replacingDetail = false
         }
         self.detail = detail
+        cacheSessionBody(detail, for: session)
         // A publication that leaves the row as it was keeps the list's shelves and does not redraw it.
         if let projected = PhoneSessions.projectedCurrentSummary(snapshot: snapshot, detail: detail, sessionId: session, cached: false) {
             snapshot = projected
@@ -984,6 +1178,30 @@ struct PhoneActionFeedback: Equatable {
     var stagedEarlierRead: EarlierRead?
     #endif
 
+    /** Prefetches the next page of earlier messages while scrolling up so reaching the top splices with 0 ms wait. */
+    func prefetchEarlier() {
+        guard earlierState == .idle, prefetchEarlierTask == nil,
+              let request = PhoneEarlierMessages.next(detail: detail, held: earlier),
+              let context = bodyRead, bodyIsCurrent(context), detail["summary"]["id"].string == context.session,
+              PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: context.session) else { return }
+        if let staged = prefetchedEarlier, staged.session == context.session,
+           staged.before == request.before, staged.following == request.following { return }
+        let host = generation, selection = contentGeneration, content = privateSnapshot.epoch, session = context.session
+        prefetchEarlierTask = Task { [weak self] in
+            defer { self?.prefetchEarlierTask = nil }
+            guard let offer = try? await context.workspace.readEarlier(for: context.reading, before: request.before, following: request.following) else { return }
+            guard let self, !Task.isCancelled, self.bodyIsCurrent(context),
+                  self.generation == host, self.contentGeneration == selection, self.privateSnapshot.accepts(content) else { return }
+            self.prefetchedEarlier = PrefetchedEarlierPage(
+                host: host, selection: selection, content: content, session: session,
+                before: request.before, following: request.following, offer: offer)
+            _ = offer.apply { range in
+                self.conversationPrefetcher.warmMessagesLocalOnly(range.messages, session: session, tailLimit: nil, model: self)
+                return true
+            }
+        }
+    }
+
     func loadEarlier(retrying: Bool = false) async {
         guard (retrying || earlierState != .loading), let request = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return }
         let read: EarlierRead, current: () -> Bool, readable: () -> Bool
@@ -1000,6 +1218,35 @@ struct PhoneActionFeedback: Equatable {
         (read, current, readable) = source
         #endif
         let id = UUID(); earlierRequest = id; if earlierState != .loading { earlierState = .loading }
+        // Coalesce with an in-flight predictive prefetch instead of firing a duplicate HTTP request.
+        if let inflight = prefetchEarlierTask {
+            await inflight.value
+            guard earlierRequest == id, !Task.isCancelled else { return }
+        }
+        if let staged = prefetchedEarlier,
+           staged.host == generation, staged.selection == contentGeneration, staged.content == privateSnapshot.epoch,
+           staged.session == sessionId, staged.before == request.before, staged.following == request.following {
+            prefetchedEarlier = nil
+            for _ in 0..<8 where readerCoasting { try? await Task.sleep(for: .milliseconds(35)) }
+            guard earlierRequest == id, !Task.isCancelled else { return }
+            var shiftedWhileReading = false
+            let joined = staged.offer.apply { range in
+                guard current(), readable(), let now = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return false }
+                if now.before != request.before { shiftedWhileReading = true; return false }
+                guard let next = PhoneEarlierMessages.adding(range, to: earlier, detail: detail) else { return false }
+                earlier = next; earlierPrepends += 1
+                return true
+            }
+            if joined {
+                earlierState = .idle
+                prefetchEarlier()
+                return
+            }
+            if shiftedWhileReading {
+                await loadEarlier(retrying: true)
+                return
+            }
+        }
         do {
             let offer = try await read(request.before, request.following)
             // A join under a coasting or bouncing reader is thrown off its place by that motion: wait briefly for it to settle.
@@ -1015,6 +1262,7 @@ struct PhoneActionFeedback: Equatable {
             }
             if joined {
                 earlierState = .idle
+                prefetchEarlier()
             } else if shiftedWhileReading {
                 // Keep `.loading` continuously across the internal shift retry so the button never flickers.
                 await loadEarlier(retrying: true)
@@ -1023,7 +1271,7 @@ struct PhoneActionFeedback: Equatable {
             }
         } catch {
             guard earlierRequest == id, current(), !(error is CancellationError) else { return }
-            if (error as? NativeFailure) == .changedElsewhere { earlier = nil }
+            if (error as? NativeFailure) == .changedElsewhere { earlier = nil; clearPrefetchedEarlier() }
             if [NativeFailure.expired, .forbidden, .revoked].contains(error as? NativeFailure)
                 || (error as? NativeReadFailure) == .bodyAccessChanged { clearPrivateContent(); return }
             earlierState = .failed
@@ -1933,7 +2181,7 @@ struct PhoneActionFeedback: Equatable {
         createdHelper = nil
         cancelPreview()
         submittingPromptId = nil
-        detail = .null; detailFailed = nil; pending = []; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); ConversationScrollMemory.shared.clear()
+        detail = .null; detailFailed = nil; pending = []; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); MarkdownCache.clear(); MarkdownStyle.clearCache(); ConversationScrollMemory.shared.clear()
         contentSearch = PhoneContentSearch(); forkDraft = nil; draftInserts = [:]; editPaths = [:]
         // Diffs, notes and handoffs are content: they go with the window, and the review page with them.
         reviewTarget = nil; sessionHandoffs = nil; handoffSignature = ""; handoffDraft = nil

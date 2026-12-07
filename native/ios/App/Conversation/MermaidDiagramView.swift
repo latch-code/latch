@@ -35,10 +35,24 @@ private struct MermaidPreview: View {
     @State private var selectedFolder: URL?
 
     private var available: Bool { phase == .active && window.open }
+    private var isDark: Bool { scheme == .dark }
     /** A save that finishes later checks the window as the model has it then. */
     private func matches(_ request: MermaidImageSave) -> Bool { phone.model.map(request.matches) ?? false }
-    private var requestedTheme: Bool? { showing && available && (inView || expanded) ? scheme == .dark : nil }
-    private var current: MermaidDiagramImage? { showing && drawnDark == (scheme == .dark) ? drawing : nil }
+    private var requestedTheme: Bool? { showing && available && (inView || expanded) ? isDark : nil }
+    private var current: MermaidDiagramImage? {
+        guard showing, available else { return nil }
+        if let drawing, drawnDark == isDark { return drawing }
+        return phone.model?.cachedMermaid(source: source, dark: isDark)
+    }
+    private var placeholderHeight: CGFloat {
+        if let known = phone.model?.cachedMermaidSize(source: source, dark: isDark)
+            ?? phone.model?.cachedMermaidSize(source: source, dark: !isDark),
+           known.width > 0, known.height > 0 {
+            let fitted = known.height * min(1, 340 / known.width)
+            return min(360, max(60, ceil(fitted))) + 96
+        }
+        return 180
+    }
 
     var body: some View {
         #if LATCH_SCREENS
@@ -72,7 +86,12 @@ private struct MermaidPreview: View {
                     }
                     MermaidCanvas(diagram: current, expanded: false)
                 } else if showing {
-                    ProgressView("正在绘制图表…").font(.caption).padding(.vertical, 8)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12).fill(PhoneTheme.sunken)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+                        ProgressView("正在绘制图表…").font(.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                    .frame(maxWidth: .infinity).frame(height: placeholderHeight)
                 } else {
                     Button {
                         failed = false
@@ -125,10 +144,16 @@ private struct MermaidPreview: View {
         } action: { inView = $0 }
         .task(id: requestedTheme) {
             guard let dark = requestedTheme else { return }
+            if let hit = phone.model?.cachedMermaid(source: source, dark: dark) {
+                drawing = hit
+                drawnDark = dark
+                return
+            }
             if drawing != nil, drawnDark == dark { return }
             do {
                 let next = try await NativeMermaidRenderer.render(source, dark: dark)
                 guard !Task.isCancelled, available else { return }
+                phone.model?.storeMermaid(next, source: source, dark: dark)
                 drawing = next
                 drawnDark = dark
             } catch {

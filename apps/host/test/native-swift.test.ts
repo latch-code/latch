@@ -77,6 +77,7 @@ const withGeneral = () => seedLegacyAgents({ general: { instructions: '先说结
 const generalSummary = { id: 'general', name: '通用', harnessId: 'standard', mode: 'agent', available: true }
 /** Every request the Hosts' native listeners received, by the device that sent it, as the Host saw it. */
 const nativeSeen = vi.hoisted(() => [] as Array<{ deviceId: string; method: string; path: string }>)
+const nativeDetailChecks = vi.hoisted(() => [] as Array<{ path: string; hadIfNoneMatch: boolean; status: number }>)
 /** `METHOD path` of requests the native listener answers 503 once without passing on: a write the Host never saw. */
 const nativeDrop = vi.hoisted(() => new Set<string>())
 /** `METHOD path` of requests the native listener holds once for the given milliseconds before passing on. */
@@ -123,6 +124,14 @@ vi.mock('../src/native.ts', async importOriginal => {
         ...options,
         async handler(req, res, opening) {
           nativeSeen.push({ deviceId: opening.deviceId, method: req.method ?? '', path: req.url ?? '' })
+          if ((req.method ?? '') === 'GET' && (req.url ?? '').startsWith('/link/api/tasks/')) {
+            const hadIfNoneMatch = typeof req.headers['if-none-match'] === 'string' && req.headers['if-none-match'].length > 0
+            const writeHead = res.writeHead.bind(res)
+            res.writeHead = ((...args: Parameters<typeof res.writeHead>) => {
+              nativeDetailChecks.push({ path: req.url ?? '', hadIfNoneMatch, status: args[0] })
+              return writeHead(...args)
+            }) as typeof res.writeHead
+          }
           const key = `${req.method ?? ''} ${req.url ?? ''}`
           const work = nativeSnapshotRace.current
           if (work && key === 'GET /link/api/snapshot') {
@@ -328,6 +337,7 @@ vi.mock('../src/native.ts', async importOriginal => {
               })
             } else if (url.pathname === `/link/api/tasks/${selected}` && !url.searchParams.has('row')) {
               delete req.headers['accept-encoding']
+              delete req.headers['if-none-match']
               const end = res.end.bind(res)
               res.end = ((...args: Parameters<typeof res.end>) => {
                 if (res.statusCode === 200)
@@ -11506,6 +11516,58 @@ S4 -->|是\n继续| End["保留\\n"]`
         writeRefused: true,
         lockedRefused: true,
       })
+    } finally {
+      await host.close()
+    }
+  }, 45_000)
+
+  it('revalidates unchanged iOS session details via conditional 304, prefetches without cursor mutation, and reuses settled turns', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const created = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          prompt: 'Conditional ETag test message',
+          harnessId: 'standard',
+          mode: 'agent',
+          workspaceId: 'default',
+        },
+      })
+      const sessionId = created.sessionId
+      // Wait briefly for demo/standard reply to settle so content is stable.
+      for (let i = 0; i < 40; i++) {
+        const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+        if (detail.summary.status === 'idle') break
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      nativeDetailChecks.length = 0
+      const output = await invoke(
+        {
+          operation: 'nativeWorkspace',
+          payload: invitation.payload,
+          port: host.host.nativePort,
+          conditionalDetailSession: sessionId,
+        },
+        30_000,
+      )
+      expect(output).toEqual({
+        prefetched: true,
+        cachedAfterPrefetch: true,
+        cursorsUntouchedByPrefetch: true,
+        sameMessageCount: true,
+        turnsReused: true,
+        chipHashPrefix: '0123456789abcdef0123456789abcdef',
+        vaultAssetCapacityOk: true,
+      })
+      const readerReads = nativeDetailChecks.filter(entry => entry.path === `/link/api/tasks/${sessionId}`)
+      expect(readerReads).toEqual([
+        { path: `/link/api/tasks/${sessionId}`, hadIfNoneMatch: false, status: 200 },
+        { path: `/link/api/tasks/${sessionId}`, hadIfNoneMatch: true, status: 304 },
+        { path: `/link/api/tasks/${sessionId}`, hadIfNoneMatch: true, status: 304 },
+      ])
     } finally {
       await host.close()
     }
