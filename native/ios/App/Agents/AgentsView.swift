@@ -8,8 +8,14 @@ struct AgentsTabView: View {
     private var selection: Binding<String?> {
         Binding(get: { model.agentPath.first }, set: { model.agentPath = $0.map { [$0] } ?? [] })
     }
-    private var activeComputer: UUID? {
-        model.tab == .agents && model.connected && model.snapshot["catalog"]["features"]["customAgents"].bool ? model.generation : nil
+    private struct ActiveComputerKey: Equatable {
+        let host: UUID
+        let transport: NativeTransportEpoch?
+    }
+    private var activeComputer: ActiveComputerKey? {
+        guard model.tab == .agents, model.connected, model.transportReady,
+              model.snapshot["catalog"]["features"]["customAgents"].bool else { return nil }
+        return ActiveComputerKey(host: model.generation, transport: model.installedTransport)
     }
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $column) {
@@ -90,7 +96,7 @@ private struct AgentList: View {
         // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
         let bare = access != .ready || (entries.isEmpty && delegated.isEmpty && model.createdHelper == nil)
         List(selection: $selection) {
-            if !model.connected && (model.offline || model.hostNotice != nil) { CodeConnectionRow() }
+            if !model.connected && (model.hostNotice != nil || (model.offline && !bare)) { CodeConnectionRow() }
             switch access {
             case .loading, .locked, .confirming, .closed, .hidden: EmptyView()
             case .ready:
@@ -181,7 +187,11 @@ private struct NoAgents: View {
 
 /** The Host has not told this phone about Agents and is out of reach. */
 struct AgentsAway: View {
-    var body: some View { PhoneStateView(title: "Mac 不在线", detail: "连上后可以查看", symbol: "wifi.slash") }
+    @EnvironmentObject private var model: PhoneModel
+    var body: some View {
+        PhoneStateView(title: "Mac 不在线", detail: "连上后可以查看", symbol: "wifi.slash",
+            action: model.offline ? ("重试", { model.retryConnection() }) : nil)
+    }
 }
 
 /** Outside a content window the list is not sent; one tap opens it. A failed read says so and offers the same tap. */

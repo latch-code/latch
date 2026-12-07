@@ -473,9 +473,10 @@ struct ConfigChips: View {
         } message: { Text(settingNote ?? "") }
     }
     private func rowButton(_ control: PhoneConfigControl, _ row: PhoneConfigRow) -> some View {
-        Button { if !row.current || control.kind == .permission || control.source == .launch { Task { await model.setConfig(control.configId, value: row.value) } } } label: {
-            if row.current { Label { Text(row.name); if let line = row.line { Text(line) } } icon: { Image(systemName: "checkmark") } }
-            else { Label { Text(row.name); if let line = row.line { Text(line) } } icon: { EmptyView() } }
+        let subtitle = control.kind == .permission ? nil : row.line
+        return Button { if !row.current || control.kind == .permission || control.source == .launch { Task { await model.setConfig(control.configId, value: row.value) } } } label: {
+            if row.current { Label { Text(row.name); if let line = subtitle { Text(line) } } icon: { Image(systemName: "checkmark") } }
+            else { Label { Text(row.name); if let line = subtitle { Text(line) } } icon: { EmptyView() } }
         }.disabled(!model.canChooseConfig(control.configId, value: row.value))
     }
 }
@@ -489,24 +490,28 @@ struct ContentSearchSection: View {
         Section {
             if model.verifiedUntil == nil {
                 Text("查看内容后可以搜索正文").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            } else if !search.hits.isEmpty {
+                // Keep prior hits subtly dimmed while debouncing/searching the next keystroke (SWR).
+                Group {
+                    ForEach(search.hits) { hit in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(hit.title.isEmpty ? "未命名会话" : hit.title).font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                                if hit.archived { Text("已归档").font(.caption).foregroundStyle(PhoneTheme.muted) }
+                            }
+                            (Text(hit.before) + Text(hit.match).foregroundColor(PhoneTheme.ink).bold() + Text(hit.after))
+                                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(2)
+                        }.tag(hit.sessionId).accessibilityElement(children: .combine)
+                    }
+                    if search.truncated { Text("已显示部分结果，请缩小搜索范围。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                }
+                .opacity((search.loading || search.query != query) ? 0.55 : 1)
             } else if search.loading || search.query != query {
                 Text("正在搜索正文…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             } else if let error = search.error {
                 Text(error).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            } else if search.hits.isEmpty {
-                Text("没有匹配的正文").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             } else {
-                ForEach(search.hits) { hit in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(hit.title.isEmpty ? "未命名会话" : hit.title).font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(1)
-                            if hit.archived { Text("已归档").font(.caption).foregroundStyle(PhoneTheme.muted) }
-                        }
-                        (Text(hit.before) + Text(hit.match).foregroundColor(PhoneTheme.ink).bold() + Text(hit.after))
-                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(2)
-                    }.tag(hit.sessionId).accessibilityElement(children: .combine)
-                }
-                if search.truncated { Text("已显示部分结果，请缩小搜索范围。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                Text("没有匹配的正文").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
         } header: {
             Text("内容中包含").font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.muted).textCase(nil)

@@ -435,12 +435,12 @@ public enum PhoneReview {
         if let turnId, scope != .turn || PhoneWorkItems.message(.string(turnId)) == nil { throw NativeFailure.invalidRecord }
         return try session(id) + "/changes?scope=" + scope.rawValue + (turnId.map { "&turn=" + PhoneWorkItems.query($0) } ?? "")
     }
-    /** Whole-file context, as the web asks: the page folds what it does not show and opens it without asking again. */
-    public static func filePath(_ id: String, scope: PhoneReviewScope, turnId: String?, root: String, path: String) throws -> String {
-        guard !root.isEmpty, root.utf8.count <= 160, !path.isEmpty, path.utf8.count <= 1024 else { throw NativeFailure.invalidRecord }
+    /** Whole-file context by default (compressed on the wire), with optional smaller `context` fallback for >1 MiB files. */
+    public static func filePath(_ id: String, scope: PhoneReviewScope, turnId: String?, root: String, path: String, context: Int = 100_000) throws -> String {
+        guard !root.isEmpty, root.utf8.count <= 160, !path.isEmpty, path.utf8.count <= 1024, context >= 0, context <= 100_000 else { throw NativeFailure.invalidRecord }
         var query = "scope=" + scope.rawValue
         if let turnId { query += "&turn=" + encode(turnId) }
-        return try session(id) + "/changes/file?" + query + "&root=" + encode(root) + "&path=" + encode(path) + "&context=100000"
+        return try session(id) + "/changes/file?" + query + "&root=" + encode(root) + "&path=" + encode(path) + "&context=\(context)"
     }
     public static func notesPath(_ id: String) throws -> String { try session(id) + "/review-notes" }
 

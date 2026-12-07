@@ -26,6 +26,7 @@ it('replays the actual immutable event projection and filters each selected stre
   expect(log.resume('boot-a', 0, 'selected')).toEqual({ kind: 'events', events: [retained] })
   expect(log.frame(retained)).toContain('retained')
   expect(log.frame(retained)).not.toContain('mutated')
+  expect(log.frameBytes(retained)).toBe(Buffer.byteLength(log.frame(retained)!))
   expect(log.cursorOf(retained)).toBe('boot-a:1')
   expect(log.cursor()).toBe('boot-a:2')
   expect(log.cursorOf(source)).toBeUndefined()

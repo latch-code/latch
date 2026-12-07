@@ -15,8 +15,14 @@ extension PhoneModel {
     func preview(reference: String, root: String?, session: String? = nil, access: NativeFileAccess? = nil) async throws -> PreviewItem {
         guard !previewing, let workspace, let sessionId = session ?? sessionId else { throw NativeFailure.unavailable }
         let job = UUID(), current = generation, reading = contentGeneration
-        previewJob = job; previewing = true; previewProgress = PhonePreviewProgress(completed: 0, total: 0)
-        defer { if previewJob == job { cancelPreview() } }
+        previewJob = job; previewing = true
+        // Delay surfacing the dock progress bar by 250 ms so quick previews never bounce composer height.
+        let showBar = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self, self.previewJob == job, self.previewProgress == nil else { return }
+            self.previewProgress = PhonePreviewProgress(completed: 0, total: 0)
+        }
+        defer { showBar.cancel(); if previewJob == job { cancelPreview() } }
         if let access {
             guard let bound = currentFileAccess, bound.transport === access.transport, bound.lease.sameWindow(as: access.lease) else { throw NativeFailure.contextChanged }
         } else { try await ensureVerified() }
@@ -29,7 +35,9 @@ extension PhoneModel {
             item = try await PreviewFiles.load(reference: reference, root: root, session: sessionId, workspace: workspace, access: fileAccess) { [weak self] done, total in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == current, self.contentGeneration == reading, self.privateSnapshot.accepts(content), self.previewJob == job else { return }
-                    self.previewProgress = PhonePreviewProgress(completed: done, total: total)
+                    if self.previewProgress != nil || total > 262_144 {
+                        self.previewProgress = PhonePreviewProgress(completed: done, total: total)
+                    }
                 }
             }
         } catch {

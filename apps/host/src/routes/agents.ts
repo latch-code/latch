@@ -282,8 +282,14 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         const hash = picture[1]!
         // Only what an Agent shows now, and only to a device that may read Agents (the access above).
         if (!agents.avatarImages().has(hash)) throw new AppError(404, 'agent-avatar-missing', '找不到这张头像。')
+        const tag = `"${hash.slice(0, 32)}"`
         const bytes = await (await images()).read(hash)
         actor.authorize()
+        if (req.headers['if-none-match'] === tag) {
+          res.writeHead(304, { etag: tag, 'cache-control': 'private, no-store' })
+          res.end()
+          return true
+        }
         // Always the Host's own PNG, said as such; never guessed from the bytes, never run as a page.
         res.writeHead(200, {
           'content-type': 'image/png',
@@ -293,6 +299,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           'content-security-policy': "sandbox; default-src 'none'",
           'cross-origin-resource-policy': 'same-origin',
           'cache-control': 'private, no-store',
+          etag: tag,
         })
         res.end(bytes)
         return true

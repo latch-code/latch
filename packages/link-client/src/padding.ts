@@ -8,10 +8,13 @@ import { PADDING, PaddingClock, PaddingDecoder, encodePaddingCell } from '@latch
 export class PaddedStream extends Duplex {
   private readonly decoder = new PaddingDecoder()
   private readonly clock: PaddingClock
-  private pending = Buffer.alloc(0)
+  private chunks: Buffer[] = []
+  private headOffset = 0
+  private pendingBytes = 0
   private flushed: ((error?: Error | null) => void) | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
   private timerAt = Number.POSITIVE_INFINITY
+  private microtaskQueued = false
   private readonly active = new Set<object>()
   private blocked = false
   private permitted = () => true
@@ -81,14 +84,49 @@ export class PaddedStream extends Duplex {
     this.transport.resume()
   }
   override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
-    if (chunk.length > PADDING.queue || this.pending.length + chunk.length > PADDING.queue * 2) {
+    if (chunk.length > PADDING.queue || this.pendingBytes + chunk.length > PADDING.queue * 2) {
       callback(new Error('Padded write limit'))
       return
     }
-    this.pending = Buffer.concat([this.pending, chunk])
-    if (this.pending.length >= PADDING.queue / 2) this.flushed = callback
+    if (chunk.length > 0) {
+      this.chunks.push(chunk)
+      this.pendingBytes += chunk.length
+    }
+    if (this.pendingBytes >= PADDING.queue / 2) this.flushed = callback
     else callback()
     this.wake()
+  }
+  private peekBytes(length: number): Buffer {
+    if (length === 0) return Buffer.alloc(0)
+    const head = this.chunks[0]!
+    const available = head.length - this.headOffset
+    if (available >= length) return head.subarray(this.headOffset, this.headOffset + length)
+    const out = Buffer.allocUnsafe(length)
+    let copied = 0
+    for (let i = 0; i < this.chunks.length && copied < length; i++) {
+      const source = this.chunks[i]!
+      const start = i === 0 ? this.headOffset : 0
+      const take = Math.min(source.length - start, length - copied)
+      source.copy(out, copied, start, start + take)
+      copied += take
+    }
+    return out
+  }
+  private consumeBytes(length: number): void {
+    let remaining = length
+    this.pendingBytes -= length
+    while (remaining > 0 && this.chunks.length > 0) {
+      const head = this.chunks[0]!
+      const available = head.length - this.headOffset
+      if (remaining < available) {
+        this.headOffset += remaining
+        remaining = 0
+      } else {
+        remaining -= available
+        this.chunks.shift()
+        this.headOffset = 0
+      }
+    }
   }
   private arm(delay: number, at: number): void {
     clearTimeout(this.timer)
@@ -103,8 +141,15 @@ export class PaddedStream extends Duplex {
     if (this.destroyed) return
     const now = performance.now()
     if (this.clock.unclocked(now)) {
-      if (this.blocked) return
-      this.arm(0, now)
+      if (this.blocked || this.microtaskQueued) return
+      clearTimeout(this.timer)
+      this.timer = undefined
+      this.timerAt = Number.POSITIVE_INFINITY
+      this.microtaskQueued = true
+      queueMicrotask(() => {
+        this.microtaskQueued = false
+        this.schedule()
+      })
       return
     }
     const interval = this.role === 'host' ? PADDING.activeMs : PADDING.idleMs
@@ -122,10 +167,10 @@ export class PaddedStream extends Duplex {
       unclocked = this.clock.unclocked(now)
     // Unclocked, the write callback asks for the next cell; clocked, a blocked slot is consumed and skipped.
     if (unclocked && this.blocked) return
-    const next = this.clock.next(now, this.pending.length, this.active.size > 0)
+    const next = this.clock.next(now, this.pendingBytes, this.active.size > 0)
     if (next.size && !this.blocked) {
-      const length = Math.min(this.pending.length, next.size - 3),
-        cell = encodePaddingCell(this.pending.subarray(0, length), next.size === PADDING.large)
+      const length = Math.min(this.pendingBytes, next.size - 3),
+        cell = encodePaddingCell(this.peekBytes(length), next.size === PADDING.large)
       this.blocked = true
       this.transport.write(cell, error => {
         this.blocked = false
@@ -139,8 +184,8 @@ export class PaddedStream extends Duplex {
         this.useful += length
         this.cells++
         if (!length) this.dummies++
-        this.pending = this.pending.subarray(length)
-        if (this.pending.length < PADDING.queue / 2) {
+        if (length > 0) this.consumeBytes(length)
+        if (this.pendingBytes < PADDING.queue / 2) {
           const done = this.flushed
           this.flushed = undefined
           done?.()
@@ -155,8 +200,10 @@ export class PaddedStream extends Duplex {
     clearTimeout(this.timer)
     this.timerAt = Number.POSITIVE_INFINITY
     this.active.clear()
-    this.pending.fill(0)
-    this.pending = Buffer.alloc(0)
+    for (const chunk of this.chunks) chunk.fill(0)
+    this.chunks = []
+    this.headOffset = 0
+    this.pendingBytes = 0
     const done = this.flushed
     this.flushed = undefined
     done?.(new Error('Padded transport closed'))

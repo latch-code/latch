@@ -279,3 +279,34 @@ it('retains a timed-out write after raw close until the actual entered callback 
   expect(settled).toBe(true)
   expect(peer.metrics().pendingWriteBytes).toBe(0)
 })
+
+it('bypasses outer cover and 12KiB splitting once the 3-second cover window has ended', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(0)
+  const writes: Buffer[] = []
+  const stream = new Duplex({
+    read() {},
+    write(bytes, _encoding, callback) {
+      writes.push(Buffer.from(bytes))
+      callback()
+    },
+  })
+  stream.on('error', () => {})
+  const peer = new RelaySocket(stream, false, undefined, { version: 2, outerPadding: true, sendHighWaterMark: () => 16_384 })
+  // Drain the full 3-second cover window first.
+  await vi.advanceTimersByTimeAsync(3200)
+  const before = writes.length
+  const payload = new Uint8Array(16_384)
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff
+  await peer.send({ type: 'data', data: payload })
+  const postCoverWrites = writes.slice(before)
+  // After cover ends, a 16 KiB payload emits immediately as one single WebSocket DATA frame (no 12 KiB split, no PAD).
+  expect(postCoverWrites).toHaveLength(1)
+  const parsed = new WebSocketParser(false).feed(postCoverWrites[0]!).map(frame => decodeMessage(frame.payload, 2))
+  expect(parsed).toHaveLength(1)
+  expect(parsed[0]?.type).toBe('data')
+  expect(parsed[0]?.type === 'data' ? Array.from(parsed[0].data) : []).toEqual(Array.from(payload))
+  peer.close()
+  stream.destroy()
+  await peer.closed
+})

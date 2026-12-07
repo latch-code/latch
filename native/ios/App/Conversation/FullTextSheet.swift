@@ -92,7 +92,7 @@ struct FullTextSheet: View {
                         Button("重试") { load() }.buttonStyle(PhoneActionStyle(.secondary))
                     } else if loading || more {
                         // Runs again for each part read while it is in view, so the next part follows without a scroll.
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 44)
+                        PhoneStateView.loading(fill: false)
                             .task(id: "\(sections.count):\(sections.last?.pages.count ?? 0)") { load() }
                     }
                 }

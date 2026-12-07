@@ -771,8 +771,9 @@ struct MarkdownPicture: View {
     let alt: String
     let open: ((String, String?) -> Void)?
     @State private var image: UIImage?
-    @State private var loading = false
     @State private var failed = false
+    @State private var retry = 0
+    @State private var showSpinner = false
 
     private var caption: String {
         alt.isEmpty ? (source.split(separator: "/").last.map(String.init) ?? source) : alt
@@ -782,13 +783,19 @@ struct MarkdownPicture: View {
         let lower = source.lowercased()
         return !lower.hasPrefix("http://") && !lower.hasPrefix("https://") && !lower.hasPrefix("data:") && !lower.hasPrefix("mailto:")
     }
+    private var resolvedImage: UIImage? {
+        if let image { return image }
+        guard canLoadInline, window.open, let model = phone.model, let session = model.sessionId else { return nil }
+        return model.cachedPicture(file: source, session: session)
+    }
 
     var body: some View {
+        let shown = resolvedImage
         Group {
-            if let image {
+            if let shown {
                 Button { open?(source, nil) } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Image(uiImage: image)
+                        Image(uiImage: shown)
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: 320, maxHeight: 360)
@@ -806,9 +813,10 @@ struct MarkdownPicture: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("图片：" + caption)
                 .accessibilityHint("点击放大预览")
-            } else if loading && canLoadInline {
+            } else if canLoadInline && window.open && !failed {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
+                    if showSpinner { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "photo").font(.caption).foregroundStyle(PhoneTheme.faint) }
                     Text(caption).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.middle)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 10)
@@ -816,7 +824,10 @@ struct MarkdownPicture: View {
                 .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
             } else {
-                Button { open?(source, nil) } label: {
+                Button {
+                    if failed { failed = false; retry += 1 }
+                    else { open?(source, nil) }
+                } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "photo").font(.caption)
                         Text(caption).lineLimit(1).truncationMode(.middle)
@@ -828,17 +839,26 @@ struct MarkdownPicture: View {
                 }.buttonStyle(.plain).disabled(open == nil).accessibilityLabel("图片：" + caption)
             }
         }
-        .task(id: "\(source)|\(window.open ? "open" : "closed")|\(canLoadInline)") {
+        .task(id: "\(source)|\(window.open ? "open" : "closed")|\(canLoadInline)|\(retry)") {
             guard canLoadInline, window.open, let model = phone.model, model.hasContentWindow, let session = model.sessionId else {
-                image = nil; loading = false; failed = false
+                image = nil; failed = false; showSpinner = false
                 return
             }
-            loading = true; failed = false
+            if let hit = model.cachedPicture(file: source, session: session) {
+                image = hit; failed = false; showSpinner = false
+                return
+            }
+            failed = false; showSpinner = false
+            let delay = Task {
+                try? await Task.sleep(for: .milliseconds(300))
+                if !Task.isCancelled { showSpinner = true }
+            }
             let found = await model.picture(file: source, session: session)
+            delay.cancel()
             guard !Task.isCancelled else { return }
-            loading = false
+            showSpinner = false
             if let found {
-                withAnimation(.easeOut(duration: 0.18)) { image = found }
+                withAnimation(.easeOut(duration: 0.16)) { image = found }
             } else {
                 failed = true
             }

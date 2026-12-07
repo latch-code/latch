@@ -62,6 +62,7 @@ export class RelaySocket {
   private readWireBytes = 0
   private readPaddingBytes = 0
   private readonly outer?: RelayOuterPadding
+  private outerDone = false
   private readonly receivedBytes = new WeakMap<RelayMessage, number>()
   private receiving = false
   private validWrite: () => boolean = () => true
@@ -143,9 +144,10 @@ export class RelaySocket {
           waiter.resolve(message)
         } else {
           this.bytes += frame.payload.length
-          if (this.queue.length >= 8 || this.bytes > 131_072) throw new RangeError('Relay receive limit')
+          const maxBytes = Math.max(131_072, this.policy.receiveHighWaterMark?.() ?? 262_144)
+          if (this.queue.length >= 16 || this.bytes > maxBytes) throw new RangeError('Relay receive limit')
           this.queue.push(message)
-          if (this.queue.length >= 4 || this.bytes >= (this.policy.receiveHighWaterMark?.() ?? 131_072)) this.stream.pause()
+          if (this.queue.length >= 8 || this.bytes >= (this.policy.receiveHighWaterMark?.() ?? 131_072)) this.stream.pause()
         }
       }
     } catch {
@@ -184,7 +186,7 @@ export class RelaySocket {
     const message = this.queue.shift()
     if (message) {
       this.bytes -= encodeMessage(message, this.policy.version).length
-      if (this.queue.length <= 2 && this.bytes < (this.policy.receiveHighWaterMark?.() ?? 131_072)) this.stream.resume()
+      if (this.queue.length <= 4 && this.bytes < (this.policy.receiveHighWaterMark?.() ?? 131_072)) this.stream.resume()
       return message
     }
     if (this.failure) throw this.failure
@@ -211,7 +213,9 @@ export class RelaySocket {
     })
   }
   async send(message: RelayMessage): Promise<void> {
-    if (this.outer && message.type === 'data' && message.data.length > 12_000) {
+    if (this.outer && !this.outerDone && this.outer.isDone()) this.outerDone = true
+    const outer = this.outer && !this.outerDone ? this.outer : undefined
+    if (outer && message.type === 'data' && message.data.length > 12_000) {
       if (message.data.length > 16_384) throw new RangeError('DATA too large')
       await Promise.all([
         this.send({ type: 'data', data: message.data.slice(0, 12_000) }),
@@ -223,7 +227,7 @@ export class RelaySocket {
       { opcode: 2, payload: encodeMessage(message, this.policy.version) },
       this.outgoingMask ? randomBytes(4) : undefined,
     )
-    await (this.outer ? this.outer.write(frame) : this.writeFrame(frame))
+    await (outer ? outer.write(frame) : this.writeFrame(frame))
   }
   private writeFrame(frame: Uint8Array): Promise<void> {
     if (this.failure) return Promise.reject(this.failure)

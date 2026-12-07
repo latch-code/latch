@@ -1,0 +1,219 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { brotliDecompressSync, deflateSync, gunzipSync } from 'node:zlib'
+import { describe, expect, it } from 'vitest'
+import { canCompressPath, chooseEncoding, jsonText } from '../src/http-util.ts'
+import { clearThumbnailCache, parseThumbnailRequest, thumbnailOf } from '../src/files/thumbnail.ts'
+
+function fakeReq(header?: string): IncomingMessage {
+  return { headers: header === undefined ? {} : { 'accept-encoding': header } } as IncomingMessage
+}
+
+function fakeResponse(url: string, acceptEncoding?: string, method = 'GET') {
+  let status = 0
+  let headers: Record<string, string | number> = {}
+  let body: Buffer | string = ''
+  const req = {
+    url,
+    method,
+    headers: acceptEncoding === undefined ? {} : { 'accept-encoding': acceptEncoding },
+  } as unknown as IncomingMessage
+  const res = {
+    req,
+    writeHead(code: number, hdrs: Record<string, string | number>) {
+      status = code
+      headers = { ...hdrs }
+      return this
+    },
+    end(chunk?: Buffer | string) {
+      body = chunk ?? ''
+      return this
+    },
+  } as unknown as ServerResponse
+  return {
+    res,
+    result: () => ({ status, headers, body }),
+  }
+}
+
+/** Builds a minimal valid RGB PNG of arbitrary width × height without external tools. */
+function makePng(width: number, height: number): Buffer {
+  const crcTable = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    crcTable[n] = c >>> 0
+  }
+  const crc32 = (buf: Buffer) => {
+    let c = 0xffffffff
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const typeBuf = Buffer.from(type, 'ascii')
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length, 0)
+    const crcBuf = Buffer.alloc(4)
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0)
+    return Buffer.concat([len, typeBuf, data, crcBuf])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const rowSize = 1 + width * 3
+  const raw = Buffer.alloc(rowSize * height)
+  for (let y = 0; y < height; y++) {
+    const base = y * rowSize
+    raw[base] = 0
+    for (let x = 0; x < width; x++) {
+      raw[base + 1 + x * 3] = (x * 7 + y * 3) & 0xff
+      raw[base + 2 + x * 3] = (x * 11 + y * 5) & 0xff
+      raw[base + 3 + x * 3] = (x * 13 + y * 17) & 0xff
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw, { level: 1 })),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+describe('HTTP response compression invariants', () => {
+  it('negotiates br over gzip and respects q=0 exclusions', () => {
+    expect(chooseEncoding(fakeReq(undefined))).toBeUndefined()
+    expect(chooseEncoding(fakeReq('identity'))).toBeUndefined()
+    expect(chooseEncoding(fakeReq('gzip, deflate'))).toBe('gzip')
+    expect(chooseEncoding(fakeReq('gzip, br'))).toBe('br')
+    expect(chooseEncoding(fakeReq('br;q=0, gzip;q=1'))).toBe('gzip')
+    expect(chooseEncoding(fakeReq('br;q=0, gzip;q=0'))).toBeUndefined()
+  })
+
+  it('excludes auth, pairing, credential, provider and MCP routes from compression (BREACH hygiene)', () => {
+    const excluded = [
+      '/link/api/enrollments',
+      '/link/api/enrollments/abc',
+      '/link/api/enrollment-info',
+      '/link/api/credentials',
+      '/link/api/native/pair',
+      '/link/api/native/hello',
+      '/link/api/devices',
+      '/link/api/devices/dev-1',
+      '/link/api/providers',
+      '/link/api/providers/p1',
+      '/link/api/mcp',
+      '/link/api/mcp/servers',
+    ]
+    const big = JSON.stringify({ secret: 'latch-secret-padding-'.repeat(200) })
+    for (const path of excluded) {
+      expect(canCompressPath(path)).toBe(false)
+      const { res, result } = fakeResponse(path, 'br, gzip')
+      const written = jsonText(res, big, 200)
+      const out = result()
+      expect(out.headers['content-encoding']).toBeUndefined()
+      expect(out.body).toBe(big)
+      expect(written).toBe(Buffer.byteLength(big, 'utf8'))
+    }
+    expect(canCompressPath('/link/api/snapshot')).toBe(true)
+    expect(canCompressPath('/link/api/tasks/t1?transcript=1')).toBe(true)
+    expect(canCompressPath('/link/api/tasks/t1/changes')).toBe(true)
+  })
+
+  it('property: compresses eligible >=1KiB JSON payloads losslessly for br and gzip while leaving <1KiB uncompressed', () => {
+    let seed = 0x12345678
+    const next = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed
+    }
+    const words = ['session', 'assistant', 'streaming', '工具调用', '代码改动', 'markdown', '```ts\nconst x = 1\n```', 'relay']
+
+    const small = JSON.stringify({ ok: true, id: 's1' })
+    const smallRes = fakeResponse('/link/api/snapshot', 'br, gzip')
+    expect(jsonText(smallRes.res, small)).toBe(Buffer.byteLength(small, 'utf8'))
+    expect(smallRes.result().headers['content-encoding']).toBeUndefined()
+
+    for (let i = 0; i < 40; i++) {
+      const count = 40 + (next() % 180)
+      const items = Array.from({ length: count }, (_, idx) => ({
+        id: `m-${idx}`,
+        role: idx % 2 === 0 ? 'assistant' : 'tool',
+        text: `${words[next() % words.length]}-${words[next() % words.length]}-${idx}`,
+      }))
+      const payload = JSON.stringify({ revision: i + 1, messages: items })
+      const encoding = i % 2 === 0 ? 'br' : 'gzip'
+      const { res, result } = fakeResponse('/link/api/tasks/s1', encoding)
+      const written = jsonText(res, payload, 200)
+      const out = result()
+      expect(out.status).toBe(200)
+      expect(out.headers['content-encoding']).toBe(encoding)
+      expect(out.headers.vary).toBe('accept-encoding')
+      expect(Buffer.isBuffer(out.body)).toBe(true)
+      const buf = out.body as Buffer
+      expect(out.headers['content-length']).toBe(buf.length)
+      expect(written).toBe(buf.length)
+      expect(buf.length).toBeLessThan(Buffer.byteLength(payload, 'utf8'))
+      const roundTripped = (encoding === 'br' ? brotliDecompressSync(buf) : gunzipSync(buf)).toString('utf8')
+      expect(roundTripped).toBe(payload)
+    }
+  })
+})
+
+describe('Host thumbnail generation invariants', () => {
+  it('validates thumbnail query parameters strictly', () => {
+    expect(parseThumbnailRequest('/file')).toBeUndefined()
+    expect(parseThumbnailRequest('/file?variant=thumb')).toBe(960)
+    expect(parseThumbnailRequest('/file?variant=thumb&max=360')).toBe(360)
+    expect(parseThumbnailRequest('/file?variant=thumb&max=960')).toBe(960)
+    expect(parseThumbnailRequest('/file?variant=thumb&max=1600')).toBe(1600)
+    expect(parseThumbnailRequest('/file?variant=thumb&max=9999')).toBeUndefined()
+    expect(parseThumbnailRequest('/file?variant=other')).toBeUndefined()
+  })
+
+  it.skipIf(process.platform !== 'darwin')(
+    'generates a bounded cached JPEG thumbnail via isolated sips and rejects non-images',
+    async () => {
+      clearThumbnailCache()
+      const png = makePng(1200, 800)
+      let reads = 0
+      const first = await thumbnailOf({
+        etag: '"thumb-test-etag"',
+        mime: 'image/png',
+        maxPixels: 360,
+        readSource: async () => {
+          reads += 1
+          return png
+        },
+      })
+      expect(first).toBeDefined()
+      expect(reads).toBe(1)
+      // JPEG SOI + marker magic bytes.
+      expect(first![0]).toBe(0xff)
+      expect(first![1]).toBe(0xd8)
+      expect(first![2]).toBe(0xff)
+      expect(first!.length).toBeLessThan(png.length)
+
+      // Second call hits in-memory LRU cache without invoking readSource again.
+      const second = await thumbnailOf({
+        etag: '"thumb-test-etag"',
+        mime: 'image/png',
+        maxPixels: 360,
+        readSource: async () => {
+          reads += 1
+          return png
+        },
+      })
+      expect(reads).toBe(1)
+      expect(second?.equals(first!)).toBe(true)
+
+      // Non-image bytes fail safely without crashing or caching.
+      const bad = await thumbnailOf({
+        etag: '"thumb-bad-etag"',
+        mime: 'image/png',
+        maxPixels: 360,
+        readSource: async () => Buffer.from('not a png at all', 'utf8'),
+      })
+      expect(bad).toBeUndefined()
+    },
+  )
+})

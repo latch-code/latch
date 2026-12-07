@@ -331,6 +331,15 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     }
     const body = await answer()
     assertFilesVisible(caller, 'view')
+    if (part === 'file' && body && typeof body === 'object' && 'revision' in body && typeof body.revision === 'string') {
+      const tag = `"${body.revision.slice(0, 32)}"`
+      if (res.req?.headers['if-none-match'] === tag) {
+        res.writeHead(304, { etag: tag, 'cache-control': 'private, no-store' })
+        res.end()
+        return
+      }
+      res.setHeader('etag', tag)
+    }
     json(res, body)
   }
 

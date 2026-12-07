@@ -13,6 +13,7 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     // Each piece is a whole Host answer, so the script as a whole may be larger than one answer.
     if let script = input["earlierScript"] as? [String: Any] { return try earlierMessagesFixture(script) }
     if input["invariantsProperty"] != nil { return try invariantsPropertyFixture() }
+    if let probe = input["transportCompression"] as? [String: Any] { return try transportCompressionFixture(probe) }
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     if case let .array(cases) = value["forkAccountCases"] {
         let fork = PhoneForkDraft(taskId: "source", upToMessageId: "turn", title: "Source", turn: 1)

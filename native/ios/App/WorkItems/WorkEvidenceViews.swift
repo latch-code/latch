@@ -256,14 +256,20 @@ private struct WorkEvidencePage<Value, Content: View>: View {
             } else if !PhoneWorkItems.canReadFiles(model.snapshot) {
                 WorkReadNotice(title: "这台设备没有项目文件权限")
             } else if let value {
-                content(value)
+                VStack(alignment: .leading, spacing: 10) {
+                    if let failure {
+                        Label("未刷新 · " + failure, systemImage: "exclamationmark.circle")
+                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                    content(value)
+                }
             } else if let failure {
                 WorkReadNotice(title: failure, retry: load)
             } else if model.connected {
                 WorkLoading(label: "正在读取证据…")
             }
         }
-        .task(id: stamp) { await load() }
+        .task(id: "\(stamp.host.uuidString)|\(stamp.window.uuidString)|\(stamp.selection.uuidString)") { await load() }
         .onChange(of: readable) { _, readable in
             if !readable { value = nil; failure = nil }
         }
@@ -274,11 +280,11 @@ private struct WorkEvidencePage<Value, Content: View>: View {
         guard readable, PhoneWorkItems.canReadFiles(model.snapshot), model.workPath.last == destination else { return }
         let mine = UUID(), navigation = model.workPathGeneration
         request = mine
-        value = nil; failure = nil
+        failure = nil
         do {
             let read = try await read(destination)
             guard mine == request, readable, model.workPathGeneration == navigation, !Task.isCancelled else { return }
-            model.publishWork(stamp, itemId: itemId) { value = read }
+            model.publishWork(stamp, itemId: itemId) { value = read; failure = nil }
         } catch {
             guard mine == request, readable, model.workPathGeneration == navigation, !Task.isCancelled, !(error is CancellationError) else { return }
             model.publishWork(stamp, itemId: itemId) { failure = workReadWords(error, fallback: "读不到交付证据") }

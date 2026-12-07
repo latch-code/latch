@@ -30,7 +30,9 @@ struct AppsTabView: View {
         } detail: {
             if let id = model.appPath.first {
                 if let page = pages.first(where: { $0.id == id }) { AppPageView(page: page) }
-                else {
+                else if model.snapshot == .null && !model.offline {
+                    PhoneStateView.loading("正在加载…").background(PhoneTheme.canvas)
+                } else {
                     PhoneStateView(title: "找不到这个页面", symbol: "questionmark.square.dashed", action: ("回到应用", { model.appPath = [] }))
                         .background(PhoneTheme.canvas)
                 }

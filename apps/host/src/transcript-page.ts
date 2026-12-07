@@ -5,6 +5,7 @@ import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
 import { taskTextExceeds } from './task-content.ts'
 
 const PAGE_UNITS = 12_000
+const MAX_PAGE_UNITS = 96_000
 /** A long session opens on its newest messages. Well below the native cap, because every live update reads it again. */
 const WINDOW_BYTES = 393_216
 /** The rest of the detail; display-only fields give way beyond it. */
@@ -434,20 +435,25 @@ export function transcriptResponse(
     identity = message.id
     role = message.role
   }
-  const parts = Math.max(1, Math.ceil(value.length / PAGE_UNITS))
+  const requestedUnits = query.get('pageUnits')
+  const pageUnits =
+    requestedUnits !== null && /^\d+$/u.test(requestedUnits)
+      ? Math.max(PAGE_UNITS, Math.min(MAX_PAGE_UNITS, Number(requestedUnits)))
+      : PAGE_UNITS
+  const parts = Math.max(1, Math.ceil(value.length / pageUnits))
   if (part >= parts) changed()
   // Only multi-part values need an identity for continuation. Bind the exact record, field and projected content.
   const version =
     parts > 1
       ? createHash('sha256')
-          .update(JSON.stringify([instanceId, detail.summary.id, identity, fields]))
+          .update(JSON.stringify([instanceId, detail.summary.id, identity, fields, ...(pageUnits === PAGE_UNITS ? [] : [pageUnits])]))
           .update(value, 'utf16le')
           .digest('hex')
       : undefined
   if (part > 0 && !match) invalid()
   if (match && (!version || match !== '"' + version + '"')) changed()
-  const start = boundary(value, part * PAGE_UNITS)
-  const end = boundary(value, Math.min(value.length, (part + 1) * PAGE_UNITS))
+  const start = boundary(value, part * pageUnits)
+  const end = boundary(value, Math.min(value.length, (part + 1) * pageUnits))
   const slice = value.slice(start, end)
   // A legacy JS string may contain an isolated surrogate. Swift can display its reversible JSON spelling.
   const escaped = /[\uD800-\uDFFF]/u.test(slice)

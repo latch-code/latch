@@ -349,7 +349,7 @@ private struct PagedFrame<Row: Equatable & Sendable, Content: View>: View {
     @ViewBuilder let content: () -> Content
     var body: some View {
         if let failure = pages.failure, pages.read.rows.isEmpty { AgentReadState(read: failure, retry: retry) }
-        else if !pages.read.loaded { ProgressView().controlSize(.small).tint(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 16) }
+        else if !pages.read.loaded { PhoneStateView.loading(fill: false) }
         else if pages.read.rows.isEmpty && !pages.read.more { Text(empty).font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 16) }
         else {
             content()
@@ -386,8 +386,8 @@ struct ActivitySection: View {
                 }
             }
         }
-        .task(id: [PhoneActivity.signature(model.snapshot, owner: owner), model.verifiedUntil == nil ? "closed" : "open"]) { await load() }
-        .onChange(of: model.contentGeneration) { _, _ in pages.clear() }
+        .task(id: [PhoneActivity.signature(model.snapshot, owner: owner), model.privateSnapshot.epoch.uuidString, model.verifiedUntil == nil ? "closed" : "open"]) { await load() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in pages.clear() }
     }
     private func load() async {
         guard model.verifiedUntil != nil else { pages.clear(); return }
@@ -440,8 +440,8 @@ struct LibrarySection: View {
                 ForEach(pages.read.rows) { group in groupView(group) }
             }
         }
-        .task(id: [PhoneActivity.signature(model.snapshot, owner: owner), model.verifiedUntil == nil ? "closed" : "open"]) { await load() }
-        .onChange(of: model.contentGeneration) { _, _ in pages.clear() }
+        .task(id: [PhoneActivity.signature(model.snapshot, owner: owner), model.privateSnapshot.epoch.uuidString, model.verifiedUntil == nil ? "closed" : "open"]) { await load() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in pages.clear() }
     }
     private func load() async {
         guard model.verifiedUntil != nil else { pages.clear(); return }

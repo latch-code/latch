@@ -18,6 +18,7 @@ import type { AuditActor, AuditLog } from './audit.ts'
 import { json, jsonBody } from './http-util.ts'
 import { byteRange } from './files/read.ts'
 import { FileReadQuota } from './files/quota.ts'
+import { parseThumbnailRequest, sendThumbnail, thumbnailOf } from './files/thumbnail.ts'
 import { AttachmentStore } from './attachments.ts'
 import { ATTACHMENT_PARTS_PER_BULK, attachmentContext as context, type AttachmentUploads } from './attachment-uploads.ts'
 const ID = /^[A-Za-z0-9_-]{22}$/u
@@ -412,8 +413,50 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
           local = isLocalListener(caller.connection.listener),
           budget = quota.begin(device.id, local)
         try {
-          const tag = `"${entry.ref.sha256.slice(0, 32)}"`,
-            range = req.headers['if-range'] && req.headers['if-range'] !== tag ? undefined : byteRange(req.headers.range, entry.ref.size),
+          const tag = `"${entry.ref.sha256.slice(0, 32)}"`
+          const thumbSize = method === 'GET' && !req.headers.range ? parseThumbnailRequest(req.url) : undefined
+          if (thumbSize !== undefined && previewKind(entry.ref) === 'image') {
+            if (req.headers['if-match'] && req.headers['if-match'] !== tag)
+              throw new AppError(412, 'attachment-changed', '附件内容已变化，请重新打开。')
+            const key = `${device.id}\n${entry.ref.id}`,
+              now = options.now()
+            for (const [seen, until] of viewed) if (until <= now) viewed.delete(seen)
+            if (!local && !viewed.has(key)) {
+              await options.audit.append({
+                action: 'attachment.view',
+                actor: options.actorOf(caller),
+                target: entry.ref.id,
+                detail: { attachmentId: entry.ref.id, contentHash: entry.ref.sha256, bytes: entry.ref.size, type: entry.ref.kind },
+              })
+              if (viewed.size >= 4096) viewed.delete(viewed.keys().next().value!)
+              viewed.set(key, now + 15 * 60_000)
+            }
+            const thumb = await thumbnailOf({
+              etag: tag,
+              mime: servedMime(entry.ref),
+              maxPixels: thumbSize,
+              readSource: async () => {
+                if (entry.ref.size > 8 * 1024 * 1024) return undefined
+                const reader = await options.store.reader(entry.ref)
+                try {
+                  return await reader.read(0, entry.ref.size)
+                } finally {
+                  await reader.close()
+                }
+              },
+            })
+            if (thumb) {
+              budget.consume(thumb.length)
+              await get(caller, handle.id)
+              sendThumbnail(res, thumb, tag)
+              return true
+            }
+            res.writeHead(415, { 'cache-control': 'no-store' })
+            res.end()
+            return true
+          }
+          const range =
+              req.headers['if-range'] && req.headers['if-range'] !== tag ? undefined : byteRange(req.headers.range, entry.ref.size),
             start = range?.start ?? 0,
             end = range?.end ?? entry.ref.size - 1
           // A read in ranges spends the bytes it asks for, as a project file's does, not the whole file each time.
@@ -432,7 +475,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
             if (viewed.size >= 4096) viewed.delete(viewed.keys().next().value!)
             viewed.set(key, now + 15 * 60_000)
           }
-          await get(caller, handle.id)
+          options.recheck(caller, 'view')
           res.setHeader('content-type', servedMime(entry.ref))
           res.setHeader(
             'content-disposition',
@@ -460,7 +503,6 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
               return true
             }
             for (let offset = start; offset <= end && !res.destroyed; offset += 65536) {
-              await get(caller, handle.id)
               const bytes = await reader.read(offset, Math.min(end + 1, offset + 65536) - offset)
               await get(caller, handle.id)
               if (!res.write(bytes)) {

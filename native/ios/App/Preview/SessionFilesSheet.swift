@@ -6,7 +6,6 @@ struct SessionFilesContext: Hashable {
     let host: UUID
     let selection: UUID
     let window: UUID
-    let transport: NativeTransportEpoch?
     let tree: Bool
     let search: Bool
     var browse: Bool { tree || search }
@@ -16,7 +15,7 @@ extension PhoneModel {
     func filesContext(_ session: String) -> SessionFilesContext {
         let current = connected && hasContentWindow && sessionId == session
         return SessionFilesContext(session: session, host: generation, selection: contentGeneration, window: privateSnapshot.epoch,
-            transport: installedTransport, tree: current && PhoneFileDirectory.offered(snapshot, session: session),
+            tree: current && PhoneFileDirectory.offered(snapshot, session: session),
             search: current && PhoneFileDirectory.offered(snapshot, session: session, feature: .search))
     }
 
@@ -25,7 +24,7 @@ extension PhoneModel {
         #if LATCH_SCREENS
         if staged { return try ScreensStage.fileMatches(query) }
         #endif
-        guard let workspace, let access = currentFileAccess, access.transport === context.transport else { throw NativeFailure.unavailable }
+        guard let workspace, let access = currentFileAccess else { throw NativeFailure.unavailable }
         let result = try await workspace.findProjectFiles(session: context.session, query: query, access: access)
         try Task.checkCancellation()
         guard filesContext(context.session) == context else { throw NativeFailure.contextChanged }
@@ -37,12 +36,17 @@ extension PhoneModel {
         #if LATCH_SCREENS
         if staged { return try ScreensStage.fileDirectory(session: context.session, folder: folder) }
         #endif
-        guard let workspace, let access = currentFileAccess, access.transport === context.transport else { throw NativeFailure.unavailable }
+        guard let workspace, let access = currentFileAccess else { throw NativeFailure.unavailable }
         let result = try await workspace.fileDirectory(session: context.session, folder: folder, access: access)
         try Task.checkCancellation()
         guard filesContext(context.session) == context else { throw NativeFailure.contextChanged }
         return result
     }
+}
+
+/** Sheet-scoped in-memory directory cache so Back/Forward folder navigation is instant (0 ms). */
+@MainActor final class SessionDirectoryCache: ObservableObject {
+    var directories: [PhoneFileFolder: PhoneFileDirectory] = [:]
 }
 
 private struct FolderLink: Hashable {
@@ -51,20 +55,34 @@ private struct FolderLink: Hashable {
 }
 
 struct SessionFilesSheet: View {
+    @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var cache = SessionDirectoryCache()
     let context: SessionFilesContext
     let files: [PhoneChangedFile]
     let open: (String, String?) -> Void
 
     var body: some View {
         NavigationStack {
-            SessionFilePage(folder: PhoneFileFolder(), context: context, files: files, open: open)
+            SessionFilePage(folder: PhoneFileFolder(), context: context, cache: cache, files: files, open: open)
                 .navigationTitle("文件")
                 .navigationDestination(for: FolderLink.self) { link in
-                    SessionFilePage(folder: link.folder, context: context, files: [], open: open)
+                    SessionFilePage(folder: link.folder, context: context, cache: cache, files: [], open: open)
                         .id(link.folder).navigationTitle(link.title)
                 }
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let progress = model.previewProgress, progress.total > 0 {
+                HStack(spacing: 10) {
+                    ProgressView(value: Double(progress.completed), total: Double(max(progress.total, 1)))
+                        .tint(PhoneTheme.accent)
+                    Text("\(min(100, Int(Double(progress.completed) * 100 / Double(max(progress.total, 1)))))%")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).monospacedDigit()
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.bar)
+            }
         }
         .listStyle(.plain)
         .presentationDetents([.large])
@@ -75,11 +93,13 @@ private struct SessionFilePage: View {
     @EnvironmentObject private var model: PhoneModel
     let folder: PhoneFileFolder
     let context: SessionFilesContext
+    @ObservedObject var cache: SessionDirectoryCache
     let files: [PhoneChangedFile]
     let open: (String, String?) -> Void
     @State private var search = ""
     @State private var retry = 0
     @State private var loaded: (request: Request, content: Content)?
+    @State private var loading = false
 
     private enum Content { case directory(PhoneFileDirectory), matches(PhoneFileMatches), failed(String) }
     private struct Request: Equatable { let query: Data; let retry: Int }
@@ -88,6 +108,19 @@ private struct SessionFilePage: View {
     var body: some View {
         let query = self.query
         let request = Request(query: Data(query.utf8), retry: retry)
+        let displayed: Content? = {
+            if let loaded {
+                let matchesMode: Bool
+                switch loaded.content {
+                case .directory: matchesMode = query.isEmpty
+                case .matches: matchesMode = !query.isEmpty
+                case .failed: matchesMode = loaded.request == request
+                }
+                if matchesMode { return loaded.content }
+            }
+            if query.isEmpty, let hit = cache.directories[folder] { return .directory(hit) }
+            return nil
+        }()
         List {
             if folder.root == nil && context.search {
                 HStack {
@@ -98,15 +131,20 @@ private struct SessionFilePage: View {
             if query.utf16.count > 512 { Text("请缩短搜索词").foregroundStyle(.secondary) }
             else if !query.isEmpty || context.tree {
                 Section {
-                    if let loaded, loaded.request == request {
-                        switch loaded.content {
-                        case let .directory(page): directoryRows(page)
-                        case let .matches(found): searchRows(found)
-                        case let .failed(message):
-                            Text(message).foregroundStyle(.secondary)
-                            Button("重试") { retry += 1 }.buttonStyle(PhoneActionStyle(.quiet))
+                    if let displayed {
+                        Group {
+                            switch displayed {
+                            case let .directory(page): directoryRows(page)
+                            case let .matches(found): searchRows(found)
+                            case let .failed(message):
+                                Text(message).foregroundStyle(.secondary)
+                                Button("重试") { retry += 1 }.buttonStyle(PhoneActionStyle(.quiet))
+                            }
                         }
-                    } else { ProgressView(query.isEmpty ? "正在读取文件夹…" : "正在搜索…") }
+                        .opacity(loading && loaded?.request != request ? 0.55 : 1)
+                    } else {
+                        PhoneStateView.loading(query.isEmpty ? "正在读取文件夹" : "正在搜索", fill: false)
+                    }
                 } header: { if folder.root == nil && query.isEmpty { Text("项目文件夹") } }
             }
             if query.isEmpty && !files.isEmpty {
@@ -122,16 +160,28 @@ private struct SessionFilePage: View {
         // Keep the request on the list. Replacing its loading row or scrolling a result into view must not restart it.
         .task(id: request) {
             guard loaded?.request != request, query.utf16.count <= 512, !query.isEmpty || context.tree else { return }
+            if query.isEmpty, retry == 0, let hit = cache.directories[folder] {
+                loaded = (request, .directory(hit))
+                return
+            }
             do {
                 let content: Content
-                if query.isEmpty { content = .directory(try await model.directory(folder, in: context)) }
-                else {
+                if query.isEmpty {
+                    loading = true
+                    let page = try await model.directory(folder, in: context)
+                    cache.directories[folder] = page
+                    content = .directory(page)
+                } else {
                     try await Task.sleep(for: .milliseconds(300))
+                    try Task.checkCancellation()
+                    loading = true
                     content = .matches(try await model.findFiles(query, in: context))
                 }
                 try Task.checkCancellation()
+                loading = false
                 loaded = (request, content)
             } catch {
+                loading = false
                 guard !Task.isCancelled else { return }
                 let message = (error as? NativeFailure)?.errorDescription ?? (query.isEmpty ? "暂时无法读取此文件夹" : "暂时无法搜索文件")
                 loaded = (request, .failed(message))

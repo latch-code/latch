@@ -211,3 +211,153 @@ func invariantsPropertyFixture() throws -> [String: Any] {
         "ok": true,
     ]
 }
+
+/**
+ * Verifies cross-implementation HTTP/2 compression (Node Host -> Swift Compression) including bomb caps and trailer checks,
+ * plus property invariants for unrolled RelayWire XOR masking, O(N) RelayWire.Decoder compaction, and O(N) NativeEventParser.
+ */
+func transportCompressionFixture(_ input: [String: Any]) throws -> [String: Any] {
+    var rng = SplitMix64(seed: 0xC0FFEE1234567890)
+
+    // 1. Node-compressed Brotli & Gzip interop + bomb & corruption rejection.
+    guard let samples = input["samples"] as? [[String: Any]] else { throw FixtureStage(name: "compression-samples") }
+    var samplesChecked = 0
+    for sample in samples {
+        guard let encoding = sample["encoding"] as? String,
+              let compressedB64 = sample["compressed"] as? String,
+              let expectedB64 = sample["expected"] as? String,
+              let compressed = Data(base64Encoded: compressedB64),
+              let expected = Data(base64Encoded: expectedB64) else {
+            throw FixtureStage(name: "compression-input-\(samplesChecked)")
+        }
+        let decoded = try NativeHTTPCompression.decompress(compressed, encoding: encoding, maximum: max(expected.count, 1024))
+        guard decoded == expected else { throw FixtureStage(name: "compression-mismatch-\(samplesChecked)") }
+        samplesChecked += 1
+    }
+
+    guard let bombs = input["bombs"] as? [[String: Any]] else { throw FixtureStage(name: "compression-bombs") }
+    var bombsRejected = 0
+    for bomb in bombs {
+        guard let encoding = bomb["encoding"] as? String,
+              let compressedB64 = bomb["compressed"] as? String,
+              let maximum = bomb["maximum"] as? Int,
+              let compressed = Data(base64Encoded: compressedB64) else {
+            throw FixtureStage(name: "bomb-input-\(bombsRejected)")
+        }
+        if (try? NativeHTTPCompression.decompress(compressed, encoding: encoding, maximum: maximum)) != nil {
+            throw FixtureStage(name: "bomb-not-rejected-\(bombsRejected)")
+        }
+        bombsRejected += 1
+    }
+
+    guard let corruptGzipB64 = input["validGzip"] as? String,
+          let validGzip = Data(base64Encoded: corruptGzipB64), validGzip.count > 18 else {
+        throw FixtureStage(name: "gzip-fixture")
+    }
+    var badCrc = validGzip; badCrc[badCrc.count - 6] ^= 0xff
+    var badIsize = validGzip; badIsize[badIsize.count - 1] ^= 0x01
+    var trailing = validGzip; trailing.append(0x00)
+    let badCases: [(String, Data)] = [
+        ("gzip", Data()),
+        ("br", Data()),
+        ("deflate", validGzip),
+        ("gzip", badCrc),
+        ("gzip", badIsize),
+        ("gzip", trailing),
+        ("gzip", validGzip.prefix(validGzip.count - 4)),
+    ]
+    for (idx, item) in badCases.enumerated() {
+        if (try? NativeHTTPCompression.decompress(item.1, encoding: item.0, maximum: 1_048_576)) != nil {
+            throw FixtureStage(name: "corrupt-not-rejected-\(idx)")
+        }
+    }
+
+    // 2. Property: RelayWire.frame 4-byte unrolled XOR masking is exact across boundary lengths.
+    let lengths = [0, 1, 2, 3, 4, 5, 7, 125, 126, 127, 255, 256, 1023, 1024, 16_384]
+    var maskChecked = 0
+    for len in lengths {
+        var payload = Data(count: len)
+        for i in 0..<len { payload[i] = UInt8(rng.next() & 0xff) }
+        let mask = Data([UInt8(rng.next() & 0xff), UInt8(rng.next() & 0xff), UInt8(rng.next() & 0xff), UInt8(rng.next() & 0xff)])
+        let framed = try RelayWire.frame(opcode: 2, payload: payload, mask: mask)
+        let extra = len < 126 ? 0 : len < 65_536 ? 2 : 8
+        let headerSize = 2 + extra + 4
+        guard framed.count == headerSize + len, framed[0] == 0x82 else { throw FixtureStage(name: "mask-header-\(len)") }
+        for i in 0..<len {
+            guard (framed[headerSize + i] ^ mask[i & 3]) == payload[i] else {
+                throw FixtureStage(name: "mask-byte-\(len)-\(i)")
+            }
+        }
+        maskChecked += 1
+    }
+
+    // 3. Property: RelayWire.Decoder O(N) cursor & compaction across >160 KiB and random chunk splits.
+    var wireStream = Data()
+    var expectedPayloads: [Data] = []
+    for i in 0..<40 {
+        let len = i == 0 ? 0 : i == 1 ? 125 : i == 2 ? 126 : 3_000 + rng.int(0...3_000)
+        var payload = Data(count: len)
+        for j in 0..<len { payload[j] = UInt8((i * 37 + j * 13) & 0xff) }
+        expectedPayloads.append(payload)
+        wireStream.append(0x82) // FIN + binary opcode
+        if len < 126 {
+            wireStream.append(UInt8(len))
+        } else {
+            wireStream.append(126)
+            wireStream.append(UInt8((len >> 8) & 0xff))
+            wireStream.append(UInt8(len & 0xff))
+        }
+        wireStream.append(payload)
+    }
+    var decoder = RelayWire.Decoder()
+    var decodedPayloads: [Data] = []
+    var pos = 0
+    while pos < wireStream.count {
+        let step = min(wireStream.count - pos, rng.int(1...4097))
+        let chunk = wireStream.subdata(in: pos..<(pos + step))
+        pos += step
+        for frame in try decoder.feed(chunk) {
+            guard frame.opcode == 2 else { throw FixtureStage(name: "decoder-opcode") }
+            decodedPayloads.append(frame.payload)
+        }
+    }
+    guard decodedPayloads == expectedPayloads else { throw FixtureStage(name: "decoder-mismatch") }
+
+    // 4. Property: NativeEventParser O(N) cursor & compaction across >150 KiB SSE streams with arbitrary chunk splits.
+    var sseWire = Data()
+    var expectedEvents: [(type: String, seq: UInt64, data: Data)] = []
+    for seq in UInt64(1)...80 {
+        let sep = seq % 2 == 0 ? "\r\n" : "\n"
+        let line1 = "{\"seq\":\(seq),\"pad\":\"" + String(repeating: seq % 3 == 0 ? "中" : "a", count: 1600) + "\"}"
+        let line2 = "line-two-\(seq)"
+        let block = ": keepalive\(sep)id: boot:\(seq)\(sep)event: task-delta\(sep)data: \(line1)\(sep)data: \(line2)\(sep)\(sep)"
+        sseWire.append(Data(block.utf8))
+        expectedEvents.append((type: "task-delta", seq: seq, data: Data("\(line1)\n\(line2)".utf8)))
+    }
+    var parser = NativeEventParser()
+    var parsedEvents: [NativeEvent] = []
+    pos = 0
+    while pos < sseWire.count {
+        let step = min(sseWire.count - pos, rng.int(1...2048))
+        let chunk = sseWire.subdata(in: pos..<(pos + step))
+        pos += step
+        parsedEvents.append(contentsOf: try parser.feed(chunk))
+    }
+    guard parsedEvents.count == expectedEvents.count else { throw FixtureStage(name: "sse-count-\(parsedEvents.count)") }
+    for (i, got) in parsedEvents.enumerated() {
+        let want = expectedEvents[i]
+        guard got.type == want.type, got.cursor?.epoch == "boot", got.cursor?.sequence == want.seq, got.data == want.data else {
+            throw FixtureStage(name: "sse-mismatch-\(i)")
+        }
+    }
+
+    return [
+        "samplesChecked": samplesChecked,
+        "bombsRejected": bombsRejected,
+        "corruptRejected": badCases.count,
+        "maskChecked": maskChecked,
+        "framesDecoded": decodedPayloads.count,
+        "eventsParsed": parsedEvents.count,
+        "ok": true,
+    ]
+}

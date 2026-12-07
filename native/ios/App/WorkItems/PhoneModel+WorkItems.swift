@@ -147,6 +147,8 @@ extension PhoneModel {
             !Task.isCancelled && host == generation && selection == workSelection && connection == workConnection
                 && installedTransport === transport && workTransportReady && connected && tab == .code && workItemsShown
         }
+        openingWorkWindow = true
+        defer { if host == generation { openingWorkWindow = false } }
         do {
             try await ensureVerified()
             guard current() else { return }

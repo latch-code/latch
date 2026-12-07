@@ -278,7 +278,8 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 
 - **独立序号。** 原生业务 SSE 在 Host 运行代次内有自己的连续序号与有界的重放日志（数量与字节分别封顶），保存不可变的 canonical 完整事件。它与 revision 分开：一个批次可以有多个事件。
 - **SSE `id`。** 完整帧与追加帧的 `id` 都是该事件的 canonical 游标，不用 revision 或订阅序号代替；心跳与 `resumed` 注释帧也带游标。
-- **续接。** 请求带 `resumeEpoch` 与 `resumeAfter`（不合法时 400 `invalid-resume`），在同样的设备与正文窗口校验下接续；回放的第一份正文是完整帧。日志已淘汰或 Host 重启时要求重新同步快照与详情。
+- **续接。** 请求带 `resumeEpoch` 与 `resumeAfter`（不合法时 400 `invalid-resume`），在同样的设备与正文窗口校验下接续；单会话积压超过 8 帧或 256 KiB 时合并只发最新一条 `task-state`，超过 400 KiB 且协商 `delta-v1` 的原生流直接发整形后的尾窗，避免触发流控断链循环。日志已淘汰或 Host 重启时要求重新同步快照与详情。
+- **响应压缩与中继帧。** 非鉴权、非凭据/配对/设备/模型/MCP 路由且 ≥ 1 KiB 的 JSON 与文本文件响应按 `accept-encoding` 协商 `br` 或 `gzip`；Swift 客户端按单响应预算逐块流式解压并校验 gzip 尾部，超限即拒。外层中继 3 s cover 结束后不再拆分 12 KiB 帧。
 - **未入日志的事件。** 即时 checkpoint 带 `resumeRequired`，并清掉追加基线。超过单帧上限的正文在原生日志中记作 `refresh`，只送给选中该会话且仍有权限的读者。通用刷新仍发给所有可见范围内的读者。
 - **先应用再确认。** 客户端只在应用事件之后推进游标；列表快照的更新不能确认尚未应用的会话正文。
 - **Swift 的游标。** `NativeWorkspace` 加密保存至多 16 个流的已应用 epoch、sequence 与 revision，列表与各会话分别确认。`accepts` 不推进进度，应用后才 `acknowledge`，确认前复核流的连接代次与正文 lease。窗口过期、旧连接迟到或其他选中会话的事件不确认。缓冲溢出只清除该流的恢复游标并要求 checkpoint，不撤销登记身份。
@@ -296,7 +297,8 @@ iPhone 和 iPad 对当前会话的详情读取协商 `reader-v1`。不带 `row` 
 - **非消息字段**先修结构：摘要与排队只把孤立代理项换成 U+FFFD，审批与提问不改一字节，违反即整次读取报 413 `task-state-too-large`；`liveText`、`liveReasoning` 保留末尾；其余违反结构的字段去掉。再控制在 128 KiB 内，按固定顺序让出：`contextSteps`、`contextEvents`、`requestContext`、`usageReport`、`results`、`fileChanges`（保留放得下的前几项并标 `truncated`）、`plan`、`liveReasoning`、`liveText`（两者保留末尾），然后是其余 4 KiB 以上、不必保留的字段，大的先去。让出的字段名写进 `messageWindow.clipped`。仍超出时，必须保留的部分最多把窗口撑到 1 MiB 减去一条消息与余量，再超才报 413。
 - **消息**从最新往前取，单条至多 128 KiB，总量至多 384 KiB（必需字段撑大时随之放宽），至少取最新一条。放不下或结构不合的消息换成替身：同一 `id`、`role`、时间与状态，正文、思考、工具输入与输出保留开头和结尾（中间为 `…`），结构超限的字段去掉，`clipped` 列出缩短的部分（`text`、`reasoning`、`input`、`output`、`details`）。`clipped` 只在响应里出现，不写入存储。
 - **更早的消息**按需读：`?format=reader-v1&before=<index>` 回 `{ bodyFormat: 'messages-v1', sessionId, messages, messageWindow: { start, total }, following?, sync }`，即 `before` 之前至多 256 条中放得进 384 KiB 的最新一段，消息同样可为替身；`following` 是 `before` 处消息的 ID，手机据此确认这一段与手上的内容相接。读取经同一详情权限、私有会话检查与数据范围投影，取自 Host 的完整详情。`before` 不能与 `row`、`window` 同用，为 0 或格式不对回 400 `transcript-page-invalid`，大于消息总数回 409 `transcript-page-changed`。
-- **全文**按 `row=<index>&fields=<text|reasoning|input|output|details>&part=<n>` 读一条消息的一个字段，回 `transcript-v1` 页（带 `messageId`），每段最多 12,001 个 UTF-16 单元，相邻页在同一个 Unicode 标量边界切开；续读须匹配同一记录与投影内容的版本，变化后回 409。普通 Standard 和 ACP 会话按索引只读这一条消息。
+- **全文**按 `row=<index>&fields=<text|reasoning|input|output|details>&part=<n>`（可选 `pageUnits=12000..96000`，默认 12,000）读一条消息的一个字段，回 `transcript-v1` 页（带 `messageId`），相邻页在同一个 Unicode 标量边界切开；续读须匹配同一记录与投影内容的版本，变化后回 409。普通 Standard 和 ACP 会话按索引只读这一条消息。
+- **图片缩略图与加密资源缓存。** 项目图片与附件支持 `?variant=thumb&max=360|960|1600`，由 Host 在空环境与 0700 临时目录中调用 `/usr/bin/sips` 生成 ≤ 512 KiB 的 JPEG 缩略图并做有界内存 LRU 缓存（命中缓存前仍复核文件描述符身份、权限、密钥策略与 `If-Match`）。iOS 仅在持有有效 `BodyLease` 时按有界 LRU 加密缓存已解密缩略图（独立 64 MiB / 160 项配额，锁定/过期不可读，`purge` 清空），大图预览改为纯内存缩放视图，不再落盘解密临时文件。
 
 手机把读到的更早消息只放在内存里，接在尾窗之上，按绝对索引对齐；尾窗每次重读时保留，重叠部分去掉，衔接不上（缺口、回退、ID 不符或已是完整详情）就丢弃。换会话、正文窗口关闭、失去读取权限、总数变少或 409 时也丢弃。它们不进缓存、不确认正文游标。窗口会话的流帧照旧是 `refresh`，手机重读正文至多每秒一次；Host 发布流帧前同样检查原生 JSON 结构，不合格的状态帧降为 `refresh`。
 

@@ -13118,7 +13118,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (invalidated) privateHints.add(invalidated)
             if (retained.type === 'refresh') privateHints.add(retained)
           }
-          const retainedFrameBytes = retained.type === 'task-state' ? Buffer.byteLength(nativeReplay.frame(retained) ?? '') : Infinity
+          const retainedFrameBytes = retained.type === 'task-state' ? (nativeReplay.frameBytes(retained) ?? Infinity) : Infinity
           const retainedCursor = nativeReplay.cursorOf(retained)
           const windowedByScope = new Map<string, TaskStateEvent | null>()
           const windowedNativeEvent = (deviceScope: string | undefined): TaskStateEvent | undefined => {
@@ -18278,17 +18278,66 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             : {}),
         })
         if (resume?.kind === 'events') {
-          // Coalesce runs of identical-session body refreshes so a reconnecting phone never overflows its 8-slot ledger.
+          // Coalesce runs of identical-session body refreshes; when a burst replay carries many or heavy task-state
+          // snapshots for the same session (>8 frames or >256 KiB), coalesce to the latest so reconnecting never floods
+          // Relay or hits the 512 KiB writableLimit disconnect loop while preserving canonical small-window replays.
+          const sessionStats = new Map<string, { count: number; bytes: number; latestIndex: number }>()
+          for (let i = 0; i < resume.events.length; i++) {
+            const event = resume.events[i]!
+            if (event.type !== 'task-state') continue
+            const prev = sessionStats.get(event.sessionId)
+            const bytes = nativeReplay.frameBytes(event) ?? 0
+            if (prev) {
+              prev.count += 1
+              prev.bytes += bytes
+              prev.latestIndex = i
+            } else {
+              sessionStats.set(event.sessionId, { count: 1, bytes, latestIndex: i })
+            }
+          }
           const compact: Array<ChangeEvent | TaskStateEvent> = []
-          for (const event of resume.events) {
+          for (let i = 0; i < resume.events.length; i++) {
+            const event = resume.events[i]!
+            if (event.type === 'task-state') {
+              const stats = sessionStats.get(event.sessionId)
+              if (stats && (stats.count > 8 || stats.bytes > 262_144) && stats.latestIndex !== i) continue
+            }
             const bodySession = event.type === 'refresh' ? nativeReplay.bodyRefreshSession(event) : undefined
             const previous = compact.at(-1)
             const prevBodySession = previous?.type === 'refresh' ? nativeReplay.bodyRefreshSession(previous) : undefined
             if (bodySession !== undefined && bodySession === prevBodySession) compact[compact.length - 1] = event
             else compact.push(event)
           }
-          for (const event of compact) send(res, event)
           const stream = streams.get(res)
+          for (const event of compact) {
+            if (stream?.nativeOpening && stream.delta && event.type === 'task-state' && (nativeReplay.frameBytes(event) ?? 0) > 400_000) {
+              const cursor = nativeReplay.cursorOf(event)
+              const deviceScope = devices.get(stream.deviceId)?.dataScope
+              if (
+                cursor !== undefined
+                && (deviceScope === 'all' || (!privateSession(event.detail.summary) && !hub!.agentPrivate(event.sessionId)))
+              ) {
+                const scoped =
+                  deviceScope === 'all'
+                    ? event.detail
+                    : deviceScope === 'files'
+                      ? filesTaskContent(event.detail, insideSession(event.detail.summary))
+                      : workTaskContent(event.detail)
+                const shaped = shapeNativeTaskDetail(
+                  scoped,
+                  event.detail.sync ?? { instanceId: event.instanceId, revision: event.revision, hostTime: event.hostTime ?? hostTime() },
+                )
+                if (shaped) {
+                  const wrapped: TaskStateEvent = { ...event, detail: shaped }
+                  if (deviceScope === 'files') filesEvents.set(wrapped, wrapped)
+                  else if (deviceScope !== 'all') workEvents.set(wrapped, wrapped)
+                  send(res, wrapped, undefined, cursor)
+                  continue
+                }
+              }
+            }
+            send(res, event)
+          }
           if (stream && streamAllowed(stream)) write(res, stream, 'heartbeat', `id: ${nativeReplay.cursor()}\n: resumed\n\n`)
         } else
           send(res, {

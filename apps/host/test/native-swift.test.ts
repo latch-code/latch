@@ -6,6 +6,7 @@ import { connect, createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { brotliCompressSync, gzipSync } from 'node:zlib'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   ascii,
@@ -125,6 +126,7 @@ vi.mock('../src/native.ts', async importOriginal => {
           const key = `${req.method ?? ''} ${req.url ?? ''}`
           const work = nativeSnapshotRace.current
           if (work && key === 'GET /link/api/snapshot') {
+            delete req.headers['accept-encoding']
             const end = res.end.bind(res)
             res.end = ((...args: Parameters<typeof res.end>) => {
               if (res.statusCode !== 200 || typeof args[0] !== 'string') return end(...args)
@@ -177,6 +179,7 @@ vi.mock('../src/native.ts', async importOriginal => {
             }) as typeof res.end
           }
           if (nativeWorkLostAccess.has(key)) {
+            delete req.headers['accept-encoding']
             const writeHead = res.writeHead.bind(res),
               end = res.end.bind(res)
             let denied: number | undefined
@@ -218,6 +221,7 @@ vi.mock('../src/native.ts', async importOriginal => {
             }) as typeof res.end
           }
           if (nativeMalformedSuccess.has(key)) {
+            delete req.headers['accept-encoding']
             const end = res.end.bind(res)
             res.end = ((...args: Parameters<typeof res.end>) => {
               if (res.statusCode >= 200 && res.statusCode < 300 && nativeMalformedSuccess.delete(key)) return end('{"id":"malformed"}')
@@ -248,6 +252,7 @@ vi.mock('../src/native.ts', async importOriginal => {
             await before(opening.deviceId)
           }
           if (metadataScript) {
+            if (metadataScript.completingList) delete req.headers['accept-encoding']
             const end = res.end.bind(res)
             res.end = ((...args: Parameters<typeof res.end>) => {
               if (res.statusCode !== 200) return end(...args)
@@ -322,6 +327,7 @@ vi.mock('../src/native.ts', async importOriginal => {
                 timers.forEach(clearTimeout)
               })
             } else if (url.pathname === `/link/api/tasks/${selected}` && !url.searchParams.has('row')) {
+              delete req.headers['accept-encoding']
               const end = res.end.bind(res)
               res.end = ((...args: Parameters<typeof res.end>) => {
                 if (res.statusCode === 200)
@@ -11442,4 +11448,66 @@ S4 -->|是\n继续| End["保留\\n"]`
       deltasChecked: 40,
     })
   })
+
+  it('verifies Node-to-Swift Brotli/Gzip decompression, bomb caps, unrolled RelayWire masking, and O(N) transport parsers', async () => {
+    const payloads = [
+      Buffer.from(JSON.stringify({ ok: true, msg: '你好 Latch 🚀' }), 'utf8'),
+      Buffer.from(JSON.stringify({ tasks: Array.from({ length: 120 }, (_, i) => ({ id: `t${i}`, title: `会话 ${i}` })) }), 'utf8'),
+      Buffer.from('x'.repeat(24_576), 'utf8'),
+    ]
+    const samples = payloads.flatMap(expected => [
+      { encoding: 'br', compressed: brotliCompressSync(expected).toString('base64'), expected: expected.toString('base64') },
+      { encoding: 'gzip', compressed: gzipSync(expected).toString('base64'), expected: expected.toString('base64') },
+    ])
+    const bombRaw = Buffer.alloc(1_048_576, 0x41)
+    const bombs = [
+      { encoding: 'br', compressed: brotliCompressSync(bombRaw).toString('base64'), maximum: 65_536 },
+      { encoding: 'gzip', compressed: gzipSync(bombRaw).toString('base64'), maximum: 65_536 },
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        transportCompression: {
+          samples,
+          bombs,
+          validGzip: gzipSync(payloads[1]!).toString('base64'),
+        },
+      }),
+    ).toEqual({
+      ok: true,
+      samplesChecked: 6,
+      bombsRejected: 2,
+      corruptRejected: 7,
+      maskChecked: 15,
+      framesDecoded: 40,
+      eventsParsed: 80,
+    })
+  })
+
+  it('encrypts iOS vault asset cache entries, enforces live BodyLease, and wipes on purge', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      const output = await invoke(
+        {
+          operation: 'nativeWorkspace',
+          payload: invitation.payload,
+          port: host.host.nativePort,
+          vaultAssetCheck: true,
+        },
+        30_000,
+      )
+      expect(output).toEqual({
+        roundTrip: true,
+        leakedPlaintext: false,
+        metadataIntact: true,
+        readRefused: true,
+        writeRefused: true,
+        lockedRefused: true,
+      })
+    } finally {
+      await host.close()
+    }
+  }, 45_000)
 })

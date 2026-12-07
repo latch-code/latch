@@ -40,6 +40,7 @@ struct HistoryImportView: View {
     let onOpen: (String) -> Void
     @State private var sourceId = ""
     @State private var list: PhoneHistoryList?
+    @State private var loading = false
     @State private var refusal: NativeHostRefusal?
     @State private var failure: String?
     @State private var nonce = 0
@@ -72,16 +73,18 @@ struct HistoryImportView: View {
     }
     private func load() async {
         guard !sourceId.isEmpty, let projectId = project["id"].string else { return }
-        list = nil; refusal = nil; failure = nil
+        // Keep the previous source's rows softly dimmed while switching instead of collapsing into a spinner.
+        loading = true; refusal = nil; failure = nil
+        defer { loading = false }
         do {
             let value = try await model.historyRead(PhoneHistory.listRead(projectId: projectId, harnessId: sourceId))
             guard !Task.isCancelled else { return }
-            if let found = PhoneHistory.list(value) { list = found } else { failure = "没有读到会话" }
+            if let found = PhoneHistory.list(value) { list = found } else { list = nil; failure = "没有读到会话" }
         } catch PhoneHistoryReadFailure.refused(let value) {
-            if !Task.isCancelled { refusal = value }
+            if !Task.isCancelled { list = nil; refusal = value }
         } catch PhoneHistoryReadFailure.failed(let words) {
-            if !Task.isCancelled { failure = words }
-        } catch { if !Task.isCancelled { failure = "没有读到会话" } }
+            if !Task.isCancelled { list = nil; failure = words }
+        } catch { if !Task.isCancelled { list = nil; failure = "没有读到会话" } }
     }
     /** Which project, and which Harness lists it: the scope of every row below. */
     private var scope: some View {
@@ -113,7 +116,7 @@ struct HistoryImportView: View {
     @ViewBuilder private var content: some View {
         switch PhoneHistory.listView(list, failure: refusal, error: failure) {
         case .loading:
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取 \(source.label) 的会话…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+            PhoneStateView.loading("正在读取 \(source.label) 的会话…", fill: false)
                 .padding(.vertical, 12).listRowSeparator(.hidden).listRowBackground(Color.clear)
         case .notSupported:
             state("这个 Harness 不能列出已有会话", detail: "\(source.label) 没有声明列出与加载会话。", retry: false)
@@ -138,6 +141,7 @@ struct HistoryImportView: View {
                     if let taskId = row.importedTaskId { onOpen(taskId) } else { path.append(row) }
                 } label: { PhoneNavigationLabel { HistoryRowLabel(row: row, folder: PhoneHistory.folder(row, primary: primary)) } }
                     .buttonStyle(.plain).listRowBackground(Color.clear)
+                    .opacity(loading ? 0.55 : 1)
             }
             if truncated { note("只读了最近的会话；更早的没有列出") }
             othersLine(others)
@@ -201,8 +205,7 @@ struct HistoryPreviewView: View {
             if let preview { messages(preview) }
             else if let failure { failed(failure) }
             else {
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("\(source.label) 正在打开这个会话…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                PhoneStateView.loading("\(source.label) 正在打开这个会话…")
             }
         }
         .background(PhoneTheme.canvas)

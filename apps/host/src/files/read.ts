@@ -2,10 +2,26 @@ import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { AppError } from '@latch-code/sdk'
+import { chooseEncoding, compressBuffer } from '../http-util.ts'
 import { hasSecretContent, isSecretPath } from './secrets.ts'
 import { SNIFF_BYTES } from './sniff.ts'
 import { fileEtag } from './metadata.ts'
 import type { ResolvedFile } from './resolve.ts'
+
+/** Bounded inode-keyed secret-sniff cache: skips repeated 64 KiB reads/regex scans for unchanged regular files. */
+const secretSniffCache = new Map<string, boolean>()
+const SECRET_SNIFF_LIMIT = 2048
+
+function isCompressibleMime(mime: string): boolean {
+  const lower = mime.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  return (
+    lower.startsWith('text/')
+    || lower === 'application/json'
+    || lower === 'application/javascript'
+    || lower === 'application/xml'
+    || lower === 'image/svg+xml'
+  )
+}
 
 export interface ByteRange {
   start: number
@@ -51,13 +67,18 @@ export async function openContent(file: ResolvedFile, allowSecret: boolean) {
       || (file.identity !== undefined && identity !== file.identity)
     )
       throw new AppError(409, 'file-changed', '文件已变化，请重新打开')
-    const head = Buffer.alloc(Math.min(SNIFF_BYTES, Number(info.size)))
-    const read = head.length ? await fd.read(head, 0, head.length, 0) : { bytesRead: 0 }
-    if (
-      !allowSecret
-      && (isSecretPath(file.relativePath, head.subarray(0, read.bytesRead)) || hasSecretContent(head.subarray(0, read.bytesRead)))
-    )
-      throw new AppError(403, 'file-secret', '这个文件可能含密钥，只在运行 Latch 的电脑上确认显示')
+    if (!allowSecret) {
+      const cacheKey = `${identity}:${file.relativePath}`
+      let isSecret = secretSniffCache.get(cacheKey)
+      if (isSecret === undefined) {
+        const head = Buffer.alloc(Math.min(SNIFF_BYTES, Number(info.size)))
+        const read = head.length ? await fd.read(head, 0, head.length, 0) : { bytesRead: 0 }
+        isSecret = isSecretPath(file.relativePath, head.subarray(0, read.bytesRead)) || hasSecretContent(head.subarray(0, read.bytesRead))
+        if (secretSniffCache.size >= SECRET_SNIFF_LIMIT) secretSniffCache.delete(secretSniffCache.keys().next().value!)
+        secretSniffCache.set(cacheKey, isSecret)
+      }
+      if (isSecret) throw new AppError(403, 'file-secret', '这个文件可能含密钥，只在运行 Latch 的电脑上确认显示')
+    }
     return fd
   } catch (cause) {
     await fd.close()
@@ -122,6 +143,34 @@ export async function sendContent(
     const end = range?.end ?? size - 1
     const length = Math.max(0, end - start + 1)
     options.consume(req.method === 'HEAD' ? 0 : length)
+    const encoding =
+      !range && req.method === 'GET' && length >= 1024 && length <= 524_288 && isCompressibleMime(options.mime)
+        ? chooseEncoding(req)
+        : undefined
+    if (encoding) {
+      const whole = Buffer.alloc(length)
+      for (let at = 0; at < length;) {
+        await options.recheck()
+        await unchanged()
+        const { bytesRead } = await fd.read(whole, at, length - at, start + at)
+        if (bytesRead === 0) throw new AppError(409, 'file-changed', '读取时文件已变化，请重新打开')
+        at += bytesRead
+      }
+      await options.recheck()
+      await unchanged()
+      if (res.destroyed || res.writableEnded || options.signal?.aborted) return
+      const compressed = compressBuffer(whole, encoding)
+      const useCompressed = compressed.length + 32 < whole.length
+      if (useCompressed) {
+        res.setHeader('content-encoding', encoding)
+        res.setHeader('vary', 'accept-encoding')
+      }
+      res.setHeader('content-length', useCompressed ? compressed.length : whole.length)
+      if (size < file.size) res.setHeader('x-latch-file-truncated', '1')
+      res.writeHead(200)
+      res.end(useCompressed ? compressed : whole)
+      return
+    }
     if (range) res.setHeader('content-range', `bytes ${start}-${end}/${size}`)
     res.setHeader('content-length', length)
     if (size < file.size) res.setHeader('x-latch-file-truncated', '1')

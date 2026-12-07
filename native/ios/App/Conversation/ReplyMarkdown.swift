@@ -1,6 +1,45 @@
 import LatchNativeCore
 import SwiftUI
 
+/** Session/window-scoped memo of resolved code-path links so repeated replies never re-POST identical paths. */
+@MainActor enum ReplyFileCache {
+    private static var scopeKey: String?
+    private static var results: [Data: Bool] = [:]
+
+    static func clear() { scopeKey = nil; results.removeAll() }
+
+    private static func ensureScope(_ key: String) {
+        if scopeKey != key {
+            scopeKey = key
+            results.removeAll()
+        }
+    }
+
+    static func split(candidates: [String], scope: String) -> (known: Set<Data>, missing: [String]) {
+        ensureScope(scope)
+        var known = Set<Data>()
+        var missing: [String] = []
+        for path in candidates {
+            let bytes = Data(path.utf8)
+            if let hit = results[bytes] {
+                if hit { known.insert(bytes) }
+            } else {
+                missing.append(path)
+            }
+        }
+        return (known, missing)
+    }
+
+    static func record(batch: [String], confirmed: Set<Data>, scope: String) {
+        ensureScope(scope)
+        if results.count > 2048 { results.removeAll() }
+        for path in batch {
+            let bytes = Data(path.utf8)
+            results[bytes] = confirmed.contains(bytes)
+        }
+    }
+}
+
 /**
  * Visible, settled replies can turn an inline code path into a file the current Host recognizes. The window comes from
  * `replyFileScope`, not from observing the model: a reply redraws when its window changes, not on every streamed word.
@@ -43,11 +82,17 @@ struct ReplyMarkdown: View {
                 if let cached = MarkdownCache.lookup(text) { parse = cached } else { parse = await MarkdownCache.parse(text) }
                 guard !Task.isCancelled, let blocks = parse.blocks else { return }
                 let candidates = Self.candidates(in: blocks)
-                var names = Set<Data>()
+                let cacheScope = "\(session)|\(key.context.window.uuidString)|\(key.dataScope ?? "")"
+                let split = ReplyFileCache.split(candidates: candidates, scope: cacheScope)
+                var names = split.known
+                if split.missing.isEmpty {
+                    resolved = (key, names)
+                    return
+                }
                 do {
-                    for start in stride(from: 0, to: candidates.count, by: 64) {
+                    for start in stride(from: 0, to: split.missing.count, by: 64) {
                         try Task.checkCancellation()
-                        let batch = Array(candidates[start..<min(start + 64, candidates.count)])
+                        let batch = Array(split.missing[start..<min(start + 64, split.missing.count)])
                         await BackgroundStreamGate.shared.acquire()
                         let confirmed: [String]
                         do {
@@ -57,7 +102,9 @@ struct ReplyMarkdown: View {
                             await BackgroundStreamGate.shared.release()
                             throw error
                         }
-                        names.formUnion(confirmed.map { Data($0.utf8) })
+                        let confirmedBytes = Set(confirmed.map { Data($0.utf8) })
+                        ReplyFileCache.record(batch: batch, confirmed: confirmedBytes, scope: cacheScope)
+                        names.formUnion(confirmedBytes)
                     }
                     try Task.checkCancellation()
                     // The window as it is now, read from the model: this view may not have redrawn since.

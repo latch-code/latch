@@ -51,6 +51,39 @@ import LatchNativeCore
         do { _ = try await workspace.cachedDetail("none") }
         catch { cacheNeedsWindow = (error as? NativeFailure) == .expired }
         guard cacheNeedsWindow else { throw NativeFailure.identityMismatch }
+        if input["vaultAssetCheck"] as? Bool == true {
+            let lease = try await workspace.verify()
+            let secret = Data("LATCH-ASSET-SECRET-MARKER-987654321".utf8)
+            try await vault.storeAsset(secret, name: "thumb_etag1_960", lease: lease)
+            let roundTrip = try await vault.asset(name: "thumb_etag1_960", lease: lease) == secret
+            // Verify zero plaintext leakage on disk across every file in the vault directory.
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            var leakedPlaintext = false
+            for file in files {
+                if let raw = try? Data(contentsOf: file), raw.range(of: secret) != nil { leakedPlaintext = true }
+            }
+            let metadataIntact = (try? await vault.metadata(name: "device")) != nil
+            await workspace.invalidateContentWindow(lease)
+            var readRefused = false
+            do { _ = try await vault.asset(name: "thumb_etag1_960", lease: lease) }
+            catch { readRefused = (error as? NativeFailure) == .expired }
+            var writeRefused = false
+            do { try await vault.storeAsset(secret, name: "thumb_etag2_960", lease: lease) }
+            catch { writeRefused = (error as? NativeFailure) == .expired }
+            let lease2 = try await workspace.verify()
+            await vault.lock()
+            var lockedRefused = false
+            do { _ = try await vault.asset(name: "thumb_etag1_960", lease: lease2) }
+            catch { lockedRefused = (error as? NativeFailure) == .storageUnavailable }
+            return [
+                "roundTrip": roundTrip,
+                "leakedPlaintext": leakedPlaintext,
+                "metadataIntact": metadataIntact,
+                "readRefused": readRefused,
+                "writeRefused": writeRefused,
+                "lockedRefused": lockedRefused,
+            ]
+        }
         if let markers = input["initialListMarkers"] as? String {
             return try await transports.exerciseInitialList(workspace, markers: URL(fileURLWithPath: markers, isDirectory: true))
         }

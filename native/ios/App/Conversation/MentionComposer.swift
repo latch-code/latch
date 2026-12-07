@@ -225,7 +225,10 @@ struct MentionSuggestions: View {
         .onChange(of: input.search) { _, now in
             input.state.previousToken = now?.token
             if input.state.dismissed != now { input.state.dismissed = nil }
-            if input.state.loaded?.search != now { input.state.loaded = nil; input.state.highlighted = nil }
+            // Keep prior results visible (SWR) across keystrokes in the same scope so the dropdown never collapses to 44pt per character.
+            if now == nil || input.state.loaded?.search.context != now?.context {
+                input.state.loaded = nil; input.state.highlighted = nil
+            }
         }
     }
 
@@ -247,7 +250,8 @@ struct MentionSuggestions: View {
         }
         if !input.canReadFiles { return choices.isEmpty ? "这台设备看不到项目文件。可在 Mac 的「设置 › 设备」中开启权限。" : nil }
         if search.token.query.utf16.count > 512 { return "请缩短搜索词" }
-        guard let loaded = input.state.loaded, loaded.search == search else { return "正在查找文件…" }
+        guard let loaded = input.state.loaded else { return "正在查找文件…" }
+        if loaded.search != search { return choices.isEmpty ? "正在查找文件…" : nil }
         if case .failed = loaded.result { return "暂时无法搜索项目文件" }
         if input.references.count >= 32 { return "每条消息最多引用 32 个文件" }
         if input.page(search)?.truncated == true { return "继续输入可缩小范围" }

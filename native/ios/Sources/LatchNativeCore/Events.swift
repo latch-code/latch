@@ -39,6 +39,7 @@ public struct NativeEventStream: Sendable {
 /** Byte-based SSE boundaries preserve split UTF-8 scalars and the Host's distinct applied-event cursor. */
 public struct NativeEventParser: Sendable {
     private var pending = Data()
+    private var offset = 0
     private var data = Data()
     private var type = "message"
     private var bytes = 0
@@ -47,17 +48,26 @@ public struct NativeEventParser: Sendable {
     private var control: String?
     public init() {}
     public mutating func feed(_ chunk: Data) throws -> [NativeEvent] {
-        guard chunk.count <= 1_048_576, pending.count + chunk.count <= 2_097_152 else { throw NativeFailure.invalidRecord }
+        let unread = pending.count - offset
+        guard chunk.count <= 1_048_576, unread + chunk.count <= 2_097_152 else { throw NativeFailure.invalidRecord }
+        if offset > 0, (offset >= 65_536 || unread == 0) {
+            if unread == 0 { pending.removeAll(keepingCapacity: true) }
+            else { pending = Data(pending.dropFirst(offset)) }
+            offset = 0
+        }
         pending.append(chunk)
         var events: [NativeEvent] = []
-        while let end = pending.firstIndex(of: 10) {
-            var line = Data(pending[..<end]); pending = Data(pending[pending.index(after: end)...])
-            if line.last == 13 { line.removeLast() }
-            guard line.count <= 1_048_576 else { throw NativeFailure.invalidRecord }
-            bytes += line.count + 1
+        while offset < pending.count {
+            guard let end = pending[offset...].firstIndex(of: 10) else { break }
+            let lineEnd = end > offset && pending[end - 1] == 13 ? end - 1 : end
+            let lineCount = lineEnd - offset
+            guard lineCount <= 1_048_576 else { throw NativeFailure.invalidRecord }
+            bytes += lineCount + 1
             lines += 1
-            guard bytes <= 1_048_576, lines <= 128, let text = String(data: line, encoding: .utf8) else { throw NativeFailure.invalidRecord }
-            if line.isEmpty {
+            let lineSlice = pending[offset..<lineEnd]
+            offset = end + 1
+            guard bytes <= 1_048_576, lines <= 128, let text = String(data: lineSlice, encoding: .utf8) else { throw NativeFailure.invalidRecord }
+            if lineCount == 0 {
                 if !data.isEmpty {
                     data.removeLast()
                     events.append(NativeEvent(type: type, data: data, cursor: cursor))
@@ -80,7 +90,15 @@ public struct NativeEventParser: Sendable {
             } else if field == "data" { data.append(Data(value.utf8)); data.append(10) }
             else if field == "id" { cursor = try NativeEventCursor.parse(value) }
         }
-        guard pending.count <= 1_048_576 else { throw NativeFailure.invalidRecord }
+        let remaining = pending.count - offset
+        if remaining == 0 {
+            pending.removeAll(keepingCapacity: true)
+            offset = 0
+        } else if offset >= 65_536 {
+            pending = Data(pending.dropFirst(offset))
+            offset = 0
+        }
+        guard remaining <= 1_048_576 else { throw NativeFailure.invalidRecord }
         return events
     }
 }
@@ -118,9 +136,10 @@ final class NativeEventCollector: ChannelInboundHandler, @unchecked Sendable {
                       head.headers["content-type"].count == 1,
                       head.headers["content-type"].first?.lowercased().hasPrefix("text/event-stream") == true else { throw NativeFailure.invalidRecord }
                 opened = true; ready.succeed(())
-            case var .body(buffer):
-                guard opened, let bytes = buffer.readBytes(length: buffer.readableBytes) else { throw NativeFailure.invalidRecord }
-                for event in try parser.feed(Data(bytes)) {
+            case let .body(buffer):
+                guard opened else { throw NativeFailure.invalidRecord }
+                let chunk = buffer.withUnsafeReadableBytes { Data($0) }
+                for event in try parser.feed(chunk) {
                     try lease?.requireValid()
                     guard ordinal < LinkBytes.maximumInteger else { throw NativeFailure.eventOverflow }
                     ordinal += 1

@@ -204,6 +204,8 @@ public actor NativeWorkspace {
     }
     private var cursors: [AppliedCursor] = []
     private var cursorsLoaded = false
+    private var cursorsDirty = false
+    private var lastCursorDiskWrite: ContinuousClock.Instant?
     private var cursorTail: Task<Void, Never>?
     private var detailRevisions: [String: UInt64] = [:]
     private var detailOrder: [String] = []
@@ -836,7 +838,8 @@ public actor NativeWorkspace {
     }
     private func readFile(connection: NativeHTTPConnection, handle: String, etag: String, offset: Int, count: Int,
         epoch current: UUID, lease: BodyLease, attachment: Bool = false, progress: (@Sendable (Int, Int) -> Void)?) async throws -> Data {
-        // The first bounded block can render before the rest. At most four independently checked ranges are in flight.
+        // The first bounded block can render before the rest. At most four independently checked ranges are in flight;
+        // 64 KiB ranges also fit inside the 15 s post-cancel small-cell protection window on a Relay control connection.
         let first = min(16_384, count)
         let initial = try await fileChunk(connection: connection, handle: handle, etag: etag, start: offset, amount: first, epoch: current, lease: lease, attachment: attachment)
         let total = initial.1
@@ -866,6 +869,92 @@ public actor NativeWorkspace {
         }
         try Task.checkCancellation(); try lease.requireValid()
         guard epoch == current, result.count == count else { throw NativeFailure.unavailable }; return result
+    }
+    /** Reads up to 8 MiB of a file/attachment: single 1 MiB GETs pipelined up to 4-way on Direct LAN; Relay uses bulk/safe ranges. */
+    public func fileWholeBytes(handle: String, etag: String, size: Int, explicitOpen: Bool = false, attachment: Bool = false,
+        access: NativeFileAccess? = nil, progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Data {
+        guard LinkBytes.matches(handle, "[A-Za-z0-9_-]{22}"), LinkBytes.matches(etag, "\"[a-f0-9]{32}\""),
+              size > 0, size <= 8_388_608 else { throw NativeFailure.invalidRecord }
+        let (primary, current) = try transport()
+        guard let lease = await verification.currentLease() else { throw NativeFailure.expired }; try lease.requireValid()
+        try access?.check(installedTransport, window: lease)
+        if primary.usesRelay {
+            var data = Data()
+            data.reserveCapacity(size)
+            while data.count < size {
+                try Task.checkCancellation(); try lease.requireValid()
+                let offset = data.count, count = min(1_048_576, size - offset)
+                data.append(try await fileBytes(handle: handle, etag: etag, offset: offset, count: count,
+                    explicitOpen: explicitOpen, attachment: attachment, access: access) { done, _ in
+                    progress?(offset + done, size)
+                })
+            }
+            return data
+        }
+        if size <= 1_048_576 {
+            let whole = try await fileChunk(connection: primary, handle: handle, etag: etag, start: 0, amount: size,
+                epoch: current, lease: lease, attachment: attachment)
+            guard whole.1 >= size, whole.0.count == size else { throw NativeFailure.invalidRecord }
+            progress?(size, size)
+            return whole.0
+        }
+        var slices: [(Int, Int)] = [], at = 0
+        while at < size { let amount = min(1_048_576, size - at); slices.append((at, amount)); at += amount }
+        var parts = Array(repeating: Data(), count: slices.count)
+        var doneTotal = 0, expectedTotal: Int?
+        try await withThrowingTaskGroup(of: (Int, Data, Int).self) { group in
+            var next = 0
+            func enqueue(_ idx: Int) {
+                let slice = slices[idx]
+                group.addTask {
+                    let chunk = try await self.fileChunk(connection: primary, handle: handle, etag: etag, start: slice.0,
+                        amount: slice.1, epoch: current, lease: lease, attachment: attachment)
+                    return (idx, chunk.0, chunk.1)
+                }
+            }
+            while next < min(4, slices.count) { enqueue(next); next += 1 }
+            while let (idx, bytes, total) = try await group.next() {
+                try Task.checkCancellation(); try lease.requireValid()
+                guard epoch == current, total >= size else { throw NativeFailure.invalidRecord }
+                if let expectedTotal { guard expectedTotal == total else { throw NativeFailure.invalidRecord } }
+                else { expectedTotal = total }
+                parts[idx] = bytes
+                doneTotal += bytes.count
+                progress?(doneTotal, size)
+                if next < slices.count { enqueue(next); next += 1 }
+            }
+        }
+        var out = Data()
+        out.reserveCapacity(size)
+        for part in parts { out.append(part) }
+        guard out.count == size else { throw NativeFailure.unavailable }
+        return out
+    }
+    /** Requests a Host-generated EXIF-stripped JPEG thumbnail (`variant=thumb&max=<maxPixels>`) in a single GET; returns nil if unsupported. */
+    public func fileThumbnail(handle: String, etag: String, maxPixels: Int, attachment: Bool = false, access: NativeFileAccess? = nil) async throws -> Data? {
+        guard LinkBytes.matches(handle, "[A-Za-z0-9_-]{22}"), LinkBytes.matches(etag, "\"[a-f0-9]{32}\""),
+              [360, 960, 1600].contains(maxPixels) else { throw NativeFailure.invalidRecord }
+        let (connection, current) = try transport()
+        guard let lease = await verification.currentLease() else { throw NativeFailure.expired }; try lease.requireValid()
+        try access?.check(installedTransport, window: lease)
+        let base = attachment ? "/link/api/attachments/" + handle + "/content" : "/link/api/files/" + handle
+        let path = "\(base)?variant=thumb&max=\(maxPixels)"
+        let response = try await connection.request(.get, path: path, headers: ["if-match": etag], maximum: 1_048_576)
+        try Task.checkCancellation(); try lease.requireValid()
+        guard epoch == current else { throw NativeFailure.unavailable }
+        guard response.status == 200, !response.body.isEmpty,
+              let ct = response.headers["content-type"]?.lowercased(),
+              ct.hasPrefix("image/jpeg") || ct.hasPrefix("image/webp") || ct.hasPrefix("image/png") else { return nil }
+        return response.body
+    }
+    /** Encrypted LRU asset cache lookup/store (thumbnails, avatars) strictly bound to a live content lease. */
+    public func cachedAsset(name: String, lease: BodyLease) async -> Data? {
+        guard lease.valid else { return nil }
+        return try? await vault.asset(name: name, lease: lease)
+    }
+    public func storeCachedAsset(_ data: Data, name: String, lease: BodyLease) async {
+        guard lease.valid else { return }
+        try? await vault.storeAsset(data, name: name, lease: lease)
     }
     private func fileChunk(connection: NativeHTTPConnection, handle: String, etag: String, start: Int, amount: Int,
         epoch current: UUID, lease: BodyLease, attachment: Bool = false) async throws -> (Data, Int) {
@@ -1686,6 +1775,11 @@ public actor NativeWorkspace {
             memoryBodies[session] = (cached.instance, cached.detail, false)
             lastBodyDiskWrite[session] = .now
         }
+        if cursorsDirty, let encoded = try? JSONEncoder().encode(cursors) {
+            try? await vault.storeMetadata(encoded, name: "event-cursors")
+            cursorsDirty = false
+            lastCursorDiskWrite = .now
+        }
         let stream = state.stream, opening = state.opening
         state.withdraw(); bodyState = nil
         if let opening, let opened = try? await opening.value { await opened.cancel() }
@@ -1781,7 +1875,7 @@ public actor NativeWorkspace {
         guard (0...9_999_999_999).contains(index), (0...9_999_999_999).contains(part),
               version.map({ LinkBytes.matches($0, "[a-f0-9]{64}") }) ?? (part == 0) else { throw NativeFailure.invalidRecord }
         let path = "/link/api/tasks/" + reading.sessionId + "?format=reader-v1&row=" + String(index)
-            + "&fields=" + field.rawValue + "&part=" + String(part)
+            + "&fields=" + field.rawValue + "&part=" + String(part) + "&pageUnits=96000"
         let headers = version.map { ["if-match": "\"" + $0 + "\""] } ?? [:]
         let value = try await getJSON(path, body: true, on: installedTransport, headers: headers)
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
@@ -1918,8 +2012,16 @@ public actor NativeWorkspace {
             var next = cursors.filter { $0.selection != selected }
             next.append(AppliedCursor(selection: selected, cursor: cursor, revision: applied))
             if next.count > 16 { next.removeFirst(next.count - 16) }
-            try await vault.storeMetadata(JSONEncoder().encode(next), name: "event-cursors")
-            guard bodyState === state, state.streamAttempt == intent, epoch == current, state.lease.valid else { throw NativeFailure.expired }
+            let streaming = state.latest?.detail["summary"]["status"].string == "running"
+            let shouldFlush = !streaming || lastCursorDiskWrite == nil || lastCursorDiskWrite!.duration(to: .now) >= .milliseconds(1500)
+            if shouldFlush {
+                try await vault.storeMetadata(JSONEncoder().encode(next), name: "event-cursors")
+                guard bodyState === state, state.streamAttempt == intent, epoch == current, state.lease.valid else { throw NativeFailure.expired }
+                lastCursorDiskWrite = .now
+                cursorsDirty = false
+            } else {
+                cursorsDirty = true
+            }
             cursors = next; appliedRevisions[selected] = applied
             if appliedRevisions.count > 16 { appliedRevisions = Dictionary(uniqueKeysWithValues: cursors.map { ($0.selection, $0.revision) }) }
         }
@@ -2043,6 +2145,10 @@ public actor NativeWorkspace {
             await previous?.close()
             // The regular writer may still be crossing to the vault. Flush the last accepted projection before locking it.
             var cacheSafe = revocation == nil
+            if cursorsDirty, cacheSafe, let encoded = try? JSONEncoder().encode(cursors) {
+                try? await vault.storeMetadata(encoded, name: "event-cursors")
+                cursorsDirty = false
+            }
             if let lastSnapshot, cacheSafe {
                 do { try await vault.storeSnapshot(lastSnapshot) }
                 catch {

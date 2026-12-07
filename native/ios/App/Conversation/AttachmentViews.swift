@@ -67,10 +67,11 @@ struct AttachmentPicture: View {
         #if LATCH_SCREENS
         let _ = RenderProbe.note("picture")
         #endif
+        let shown = image ?? (window.open ? phone.model?.cachedPicture(attachment: chip.id) : nil)
         Button(action: open) {
             ZStack {
                 PhoneTheme.sunken
-                if let image { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) }
+                if let shown { Image(uiImage: shown).resizable().scaledToFill().transition(.opacity) }
                 else { Image(systemName: "photo").font(.system(size: 20)).foregroundStyle(PhoneTheme.faint) }
             }
             .frame(width: size.width, height: size.height).clipShape(RoundedRectangle(cornerRadius: 12))
@@ -84,6 +85,13 @@ struct AttachmentPicture: View {
                 image = nil
                 #if LATCH_SCREENS
                 WindowProbe.picture(shown: false)
+                #endif
+                return
+            }
+            if let hit = model.cachedPicture(attachment: chip.id) {
+                image = hit
+                #if LATCH_SCREENS
+                WindowProbe.picture(shown: true)
                 #endif
                 return
             }
@@ -194,7 +202,7 @@ struct AttachmentRows: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(borderColor(item)))
     }
     @ViewBuilder private func thumbnail(_ item: PhoneAttachDraft) -> some View {
-        if item.kind == .image, let preview = item.thumbnail, let image = UIImage(data: preview) {
+        if item.kind == .image, let preview = item.thumbnail, let image = PhonePictures.draftThumbnail(id: item.id, data: preview) {
             Image(uiImage: image).resizable().scaledToFill().frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
         } else {
             Image(systemName: item.icon.symbol).font(.system(size: 16)).foregroundStyle(PhoneTheme.muted).frame(width: 40, height: 40)

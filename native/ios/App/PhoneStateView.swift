@@ -72,10 +72,85 @@ struct PhoneStateView: View {
         .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil)
         .padding(.top, fill ? 0 : 48)
         .padding(.bottom, fill ? 40 : 0)
-        .task {
-            guard loading, !waited else { return }
+        .task(id: loading) {
+            guard loading else { waited = false; return }
+            waited = false
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { waited = true }
+        }
+    }
+}
+
+/** Calm, low-contrast skeleton placeholder shown only after a 300 ms delay on high-latency Relay loads. */
+struct PhoneLoadingSkeleton: View {
+    enum Style { case list, conversation }
+    let style: Style
+    var label: String? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+    @State private var pulsing = false
+
+    var body: some View {
+        Group {
+            if shown {
+                VStack(alignment: .leading, spacing: style == .list ? 18 : 20) {
+                    if let label {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small).tint(PhoneTheme.muted).accessibilityHidden(true)
+                            Text(label).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                        }
+                        .padding(.bottom, 2)
+                    }
+                    if style == .list {
+                        ForEach(0..<5, id: \.self) { index in
+                            HStack(spacing: 12) {
+                                RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.bubble).frame(width: 24, height: 24)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    RoundedRectangle(cornerRadius: 4).fill(PhoneTheme.bubble)
+                                        .frame(width: CGFloat(140 + (index * 37) % 90), height: 14)
+                                    RoundedRectangle(cornerRadius: 4).fill(PhoneTheme.sunken)
+                                        .frame(width: CGFloat(90 + (index * 29) % 60), height: 11)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    } else {
+                        // Calm user bubble + assistant reply blocks.
+                        HStack {
+                            Spacer(minLength: 80)
+                            RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.bubble).frame(width: 190, height: 38)
+                        }
+                        VStack(alignment: .leading, spacing: 10) {
+                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: .infinity).frame(height: 14)
+                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: 280).frame(height: 14)
+                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.sunken).frame(maxWidth: 220).frame(height: 14)
+                        }
+                        HStack {
+                            Spacer(minLength: 110)
+                            RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.bubble).frame(width: 150, height: 36)
+                        }
+                        VStack(alignment: .leading, spacing: 10) {
+                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: .infinity).frame(height: 14)
+                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.sunken).frame(maxWidth: 240).frame(height: 14)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, PhoneSpace.page).padding(.top, PhoneSpace.m)
+                .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .opacity(reduceMotion ? 0.7 : (pulsing ? 0.45 : 0.85))
+                .animation(reduceMotion ? nil : .easeInOut(duration: 1.0).repeatForever(autoreverses: true), value: pulsing)
+                .onAppear { if !reduceMotion { pulsing = true } }
+                .transition(.opacity)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label ?? "正在读取")
+            } else {
+                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task {
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true }
         }
     }
 }

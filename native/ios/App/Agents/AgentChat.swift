@@ -322,7 +322,11 @@ private struct NewTopicView: View {
     private var waiting: [PhoneScheduleResult] { model.agentResults[frame.owner] ?? [] }
     var body: some View {
         ScrollView {
-            if waiting.isEmpty, frame.mentions.rows.isEmpty, frame.entry.destination == .local, frame.entry.available, model.canRun, mine.isEmpty,
+            if waiting.isEmpty, PhoneResults.waiting(model.snapshot, owner: frame.owner),
+               model.agentResults[frame.owner] == nil, model.verifiedUntil != nil {
+                PhoneStateView.loading("正在加载…", fill: false)
+                    .frame(maxWidth: 760).padding(.horizontal, 20).padding(.vertical, 28).frame(maxWidth: .infinity)
+            } else if waiting.isEmpty, frame.mentions.rows.isEmpty, frame.entry.destination == .local, frame.entry.available, model.canRun, mine.isEmpty,
                PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("想让\(frame.entry.name)先帮你做什么？").font(.title3.weight(.semibold)).foregroundStyle(PhoneTheme.ink)

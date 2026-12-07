@@ -77,7 +77,9 @@ private struct QuotaTab: View {
         TimelineView(.periodic(from: .now, by: 60)) { _ in
             let page = PhoneUsage.quotaPage(model.snapshot["catalog"], now: model.hostNow())
             VStack(alignment: .leading, spacing: 0) {
-                if page.blocks.isEmpty && page.silent.isEmpty {
+                if model.snapshot == .null && !model.offline {
+                    PhoneStateView.loading("正在读取额度", fill: false)
+                } else if page.blocks.isEmpty && page.silent.isEmpty {
                     Text("没有用自己登录的 Harness").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).padding(.vertical, 12)
                 }
                 ForEach(Array(page.blocks.enumerated()), id: \.element.id) { index, block in
@@ -185,6 +187,8 @@ private struct SpendTab: View {
     @State private var period = "30"
     @State private var group = "harness"
     @State private var shown: (key: String, summary: PhoneUsageSummary)?
+    @State private var cache: [String: PhoneUsageSummary] = [:]
+    @State private var lastReload = 0
     @State private var failed: String?
     @State private var attempt = 0
     @State private var opening = false
@@ -192,16 +196,20 @@ private struct SpendTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             if !model.hasContentWindow {
-                Button {
-                    opening = true
-                    Task { await model.openUsageWindow(); opening = false }
-                } label: {
-                    HStack(spacing: 8) {
-                        if opening { ProgressView().controlSize(.small) }
-                        Text("查看用量")
+                if !model.connected && !model.offline {
+                    PhoneStateView.loading("正在连接", fill: false)
+                } else {
+                    Button {
+                        opening = true
+                        Task { await model.openUsageWindow(); opening = false }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if opening { ProgressView().controlSize(.small) }
+                            Text("查看用量")
+                        }
                     }
+                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(opening || !model.connected).padding(.top, 24)
                 }
-                .buttonStyle(PhoneActionStyle(.secondary)).disabled(opening || !model.connected).padding(.top, 24)
             } else {
                 Picker("统计期间", selection: $period) {
                     Text("24 小时").tag("1"); Text("7 天").tag("7"); Text("30 天").tag("30"); Text("90 天").tag("90")
@@ -214,29 +222,42 @@ private struct SpendTab: View {
                     }
                     .font(PhoneTheme.caption)
                 }
-                if let summary = shown?.summary {
-                    SpendSummary(summary: summary, period: shown?.key.split(separator: ":").first.map(String.init) ?? period, group: $group)
-                        .opacity(shown?.key == key ? 1 : 0.5)
+                if let summary = cache[key] ?? shown?.summary {
+                    let activeKey = cache[key] != nil ? key : (shown?.key ?? key)
+                    SpendSummary(summary: summary, period: activeKey.split(separator: ":").first.map(String.init) ?? period, group: $group)
+                        .opacity(activeKey == key ? 1 : 0.55)
                 } else if failed == nil {
-                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
+                    PhoneStateView.loading("正在读取用量", fill: false)
                 }
             }
         }
-        .task(id: "\(key):\(model.hasContentWindow):\(attempt):\(reload)") { await load() }
+        .task(id: "\(key):\(model.hasContentWindow):\(model.connected):\(attempt):\(reload)") { await load() }
         // A closed window takes what it read with it.
-        .onChange(of: model.verifiedUntil) { _, value in if value == nil { shown = nil; failed = nil } }
+        .onChange(of: model.verifiedUntil) { _, value in if value == nil { shown = nil; cache = [:]; failed = nil } }
     }
     private func load() async {
-        guard model.hasContentWindow else { shown = nil; return }
+        guard model.hasContentWindow else { shown = nil; cache = [:]; return }
+        if reload != lastReload {
+            lastReload = reload
+            cache = [:]
+        }
         let asked = key
+        if attempt == 0, let cached = cache[asked] {
+            shown = (asked, cached); failed = nil
+            return
+        }
         do {
             let summary = try await model.readUsage(period: period, group: group)
             guard !Task.isCancelled, asked == key else { return }
+            cache[asked] = summary
             shown = (asked, summary); failed = nil
         } catch {
             guard !Task.isCancelled, asked == key, !(error is CancellationError) else { return }
             if (error as? NativeFailure) == .expired { model.report(error); return }
-            if model.wentAway(error) { return }
+            if model.wentAway(error) {
+                if shown == nil { failed = "暂时无法连接 Mac" }
+                return
+            }
             failed = "用量读取失败"
         }
     }

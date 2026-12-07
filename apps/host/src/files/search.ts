@@ -739,21 +739,30 @@ async function classify(
 ) {
   const files: FileSearchHit[] = []
   const deadline = performance.now() + 2000
+  const WAVE = 8
   while (offset < ranked.length && files.length < limit) {
     check()
     stale?.()
     if (cancelled() || performance.now() > deadline) break
-    const item = ranked[offset++]!
-    const resolved = await resolveRecorded(item.root.id, item.path, { roots: [item.root], protectedPaths: guard, home: '' })
+    const remaining = Math.min(WAVE, ranked.length - offset, Math.max(1, (limit - files.length) * 2))
+    const batch = ranked.slice(offset, offset + remaining)
+    const resolved = await Promise.all(
+      batch.map(item => resolveRecorded(item.root.id, item.path, { roots: [item.root], protectedPaths: guard, home: '' })),
+    )
     check()
     stale?.()
-    if (resolved.status !== 'ok' || resolved.file.secret || (keepRankedPath && resolved.file.relativePath !== item.path)) continue
-    files.push({
-      name: resolved.file.name,
-      path: resolved.file.relativePath,
-      root: item.root.id,
-      ...(item.ignored ? { ignored: true as const } : {}),
-    })
+    for (let i = 0; i < batch.length && files.length < limit; i++) {
+      offset += 1
+      const item = batch[i]!
+      const entry = resolved[i]!
+      if (entry.status !== 'ok' || entry.file.secret || (keepRankedPath && entry.file.relativePath !== item.path)) continue
+      files.push({
+        name: entry.file.name,
+        path: entry.file.relativePath,
+        root: item.root.id,
+        ...(item.ignored ? { ignored: true as const } : {}),
+      })
+    }
   }
   return { files, offset }
 }

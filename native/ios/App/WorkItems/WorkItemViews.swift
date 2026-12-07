@@ -50,11 +50,17 @@ private struct WorkItemRows: View {
                     .tint(PhoneTheme.ink)
                     .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
             } else if items.isEmpty, model.connected {
-                PhoneStateView(title: model.hasContentWindow ? "还没有待办" : "没有可显示的待办", symbol: "checklist", fill: false)
-                    .tint(PhoneTheme.ink)
-                    .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
+                if model.openingWorkWindow || model.reopeningContent || model.resumingHold {
+                    PhoneStateView.loading("正在读取待办", fill: false)
+                        .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
+                } else {
+                    PhoneStateView(title: model.hasContentWindow ? "还没有待办" : "没有可显示的待办", symbol: "checklist", fill: false)
+                        .tint(PhoneTheme.ink)
+                        .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
+                }
             }
-            if model.connected && model.snapshot["device"]["dataScope"].string == "all" && !model.mayReadPrivateWork {
+            if model.connected && model.snapshot["device"]["dataScope"].string == "all" && !model.mayReadPrivateWork
+                && !model.openingWorkWindow && !model.reopeningContent && !model.resumingHold {
                 Button { Task { await model.openWorkWindow() } } label: {
                     Label(model.verifying ? "正在验证…" : "查看全部待办", systemImage: "lock.open")
                         .font(.subheadline).foregroundStyle(PhoneTheme.ink).frame(minHeight: 44)
@@ -309,10 +315,17 @@ private struct WorkItemRoot: View {
     var body: some View {
         Group {
             if let item = model.workItem(itemId) {
-                if let stamp = model.workStamp(itemId) { WorkItemContents(itemId: itemId, stamp: stamp, anchor: $anchor).id(stamp) }
-                else { locked(item) }
+                if let stamp = model.workStamp(itemId) {
+                    // Key view identity on host/window/selection (never transport/network) so silent Relay->Direct upgrades keep scroll & content intact.
+                    WorkItemContents(itemId: itemId, stamp: stamp, anchor: $anchor)
+                        .id("\(itemId)|\(stamp.host.uuidString)|\(stamp.window.uuidString)|\(stamp.selection.uuidString)")
+                } else if model.verifying || model.openingWorkWindow || model.reopeningContent || model.resumingHold {
+                    PhoneStateView.loading("正在读取待办")
+                } else { locked(item) }
             } else if !model.connected {
                 WorkConnectionLine()
+            } else if model.verifying || model.openingWorkWindow || model.reopeningContent || model.resumingHold {
+                PhoneStateView.loading("正在读取待办")
             } else if !model.hasContentWindow {
                 WorkUnlock(label: "查看待办")
             } else {
@@ -350,11 +363,14 @@ private struct WorkItemDestination: View {
 
     var body: some View {
         if let stamp = model.workStamp(itemId) {
-            if model.workDestinationAllowed(destination, itemId: itemId) { page(stamp: stamp).id(stamp) }
-            else {
+            if model.workDestinationAllowed(destination, itemId: itemId) {
+                page(stamp: stamp).id("\(itemId)|\(stamp.host.uuidString)|\(stamp.window.uuidString)|\(stamp.selection.uuidString)")
+            } else {
                 PhoneStateView(title: model.workSourceVisibility(destination.sourceSession).notice ?? "会话不可用", symbol: "bubble.left")
                     .syncTabBar(hidden: width == .compact)
             }
+        } else if model.verifying || model.openingWorkWindow || model.reopeningContent || model.resumingHold {
+            PhoneStateView.loading("正在读取待办").syncTabBar(hidden: width == .compact)
         } else { WorkUnlock(label: "查看待办").syncTabBar(hidden: width == .compact) }
     }
 
@@ -944,9 +960,13 @@ struct WorkConnectionLine: View {
     var body: some View {
         if !model.connected {
             VStack(alignment: .leading, spacing: 4) {
-                Label((model.selectedHost.map(model.computerName) ?? "Mac") + " 不在线", systemImage: "wifi.slash")
-                    .font(.subheadline).foregroundStyle(PhoneTheme.amber)
-                if let detail { Text(detail).font(.subheadline).foregroundStyle(PhoneTheme.muted) }
+                if model.offline {
+                    Label((model.selectedHost.map(model.computerName) ?? "Mac") + " 不在线", systemImage: "wifi.slash")
+                        .font(.subheadline).foregroundStyle(PhoneTheme.amber)
+                    if let detail { Text(detail).font(.subheadline).foregroundStyle(PhoneTheme.muted) }
+                } else {
+                    WorkLoading(label: "正在连接 \(model.selectedHost.map(model.computerName) ?? "Mac")…")
+                }
             }
         }
     }
@@ -967,11 +987,24 @@ struct WorkReadNotice: View {
 
 struct WorkLoading: View {
     let label: String
+    @State private var shown = false
     var body: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text(label).font(.subheadline).foregroundStyle(PhoneTheme.muted)
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if shown {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(label).font(.subheadline).foregroundStyle(PhoneTheme.muted)
+                }
+                .transition(.opacity)
+            } else {
+                Color.clear.frame(height: 20)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task {
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            withAnimation(.easeOut(duration: 0.16)) { shown = true }
+        }
     }
 }
 

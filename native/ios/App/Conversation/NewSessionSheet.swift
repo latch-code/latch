@@ -564,10 +564,10 @@ struct NewSessionSheet: View {
         }
     }
     private func permissionItem(_ item: PhoneConfigRow, view: PhoneStartPermission) -> some View {
-        // A mode the Harness's own policy forbids stays listed with its reason, as on the web.
+        // A mode the Harness's own policy forbids stays listed with its reason; keep available options concise.
         let reason = item.current ? nil : view.unavailable[item.value]
         return Button { choice.permission = item.value } label: {
-            menuLabel(item.name, line: reason ?? item.line, on: item.current)
+            menuLabel(item.name, line: reason, on: item.current)
         }.disabled(reason != nil)
     }
     @ViewBuilder private func menuLabel(_ name: String, line: String?, on: Bool) -> some View {

@@ -1,8 +1,7 @@
 import Foundation
 import ImageIO
 import LatchNativeCore
-import PDFKit
-import QuickLook
+@preconcurrency import PDFKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -12,14 +11,17 @@ struct PreviewItem: Identifiable, Hashable {
     let id = UUID()
     let name: String
     let text: String?
-    let url: URL?
-    let pdfData: Data?
+    let image: UIImage?
+    let pdfDocument: PDFDocument?
+    let highlighted: NSAttributedString?
     let lease: BodyLease
     var format: PreviewTextFormat = .plain
     /** A text file the Host offers to edit, with the version this read fixed. */
     var edit: PreviewEdit? = nil
-    init(name: String, text: String?, url: URL?, pdfData: Data? = nil, lease: BodyLease, format: PreviewTextFormat = .plain, edit: PreviewEdit? = nil) {
-        self.name = name; self.text = text; self.url = url; self.pdfData = pdfData; self.lease = lease; self.format = format; self.edit = edit
+    init(name: String, text: String?, url: URL? = nil, image: UIImage? = nil, pdfDocument: PDFDocument? = nil,
+         highlighted: NSAttributedString? = nil, lease: BodyLease, format: PreviewTextFormat = .plain, edit: PreviewEdit? = nil) {
+        self.name = name; self.text = text; self.image = image; self.pdfDocument = pdfDocument
+        self.highlighted = highlighted; self.lease = lease; self.format = format; self.edit = edit
     }
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -33,15 +35,15 @@ struct PreviewEdit: Equatable {
     let root: String?
 }
 
+/** One-shot ownership transfer of a freshly created Foundation/PDFKit value off-main-thread back to MainActor. */
+private struct PreviewTransferBox<T>: @unchecked Sendable {
+    let value: T
+}
+
 @MainActor enum PreviewFiles {
-    private static var temporary: [URL] = []
-    static func clear() {
-        for url in temporary { try? FileManager.default.removeItem(at: url) }
-        temporary.removeAll()
-    }
+    static func clear() {}
     static func discard(_ item: PreviewItem) {
-        guard let folder = item.url?.deletingLastPathComponent(), temporary.contains(folder) else { return }
-        try? FileManager.default.removeItem(at: folder); temporary.removeAll { $0 == folder }
+        _ = item
     }
     static func purgeAbandoned() {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
@@ -71,9 +73,14 @@ struct PreviewEdit: Equatable {
             kCGImageSourceThumbnailMaxPixelSize: maxPixels, kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
+    private static func thumbCacheKey(etag: String, maxPixels: Int) -> String {
+        let hex = etag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        return "thumb-\(hex)-\(maxPixels)"
+    }
     /**
-     * A message's raster image attachment drawn where it is: read through the window already open, never opening one or
-     * asking for Face ID, and kept only in memory. The Host audits each read, so the caller keeps one per window.
+     * A message's raster image attachment drawn where it is: prefers Host-generated JPEG thumbnail + encrypted vault
+     * cache (40x-150x fewer bytes), falling back cleanly to full bytes if unsupported. Kept only in memory; never opens
+     * a content window or writes plaintext disk files.
      */
     static func picture(attachment id: String, lease: BodyLease, workspace: NativeWorkspace) async throws -> UIImage {
         try lease.requireValid()
@@ -81,19 +88,26 @@ struct PreviewEdit: Equatable {
         guard meta["source"].string == "attachment", meta["attachmentId"].string == id, !meta["secret"].bool, meta["actions"]["preview"].bool,
               meta["kind"].string == "image", ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(meta["mime"].string ?? ""),
               let handle = meta["handle"].string, let etag = meta["etag"].string, let size = meta["size"].integer, size > 0, size <= 8_388_608 else { throw NativeFailure.unsupported }
-        var data = Data()
-        while data.count < size {
-            try Task.checkCancellation(); try lease.requireValid()
-            let count = min(1_048_576, Int(size) - data.count)
-            data.append(try await workspace.fileBytes(handle: handle, etag: etag, offset: data.count, count: count, attachment: true))
+        let cacheName = thumbCacheKey(etag: etag, maxPixels: 960)
+        if let cached = await workspace.cachedAsset(name: cacheName, lease: lease),
+           let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(cached, maxPixels: 1200) }).value {
+            try lease.requireValid()
+            return UIImage(cgImage: cg)
+        }
+        let data: Data
+        if let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 960, attachment: true) {
+            data = thumb
+            await workspace.storeCachedAsset(thumb, name: cacheName, lease: lease)
+        } else {
+            data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), attachment: true)
         }
         try lease.requireValid()
         guard let image = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 1200) }).value else { throw NativeFailure.unsupported }
         return UIImage(cgImage: image)
     }
     /**
-     * A local project/session image referenced from Markdown (`![alt](path)`), resolved under the open session's file rules
-     * and redrawn from pixels only in memory. Never loads external URLs, never writes temp files.
+     * A local project/session image referenced from Markdown (`![alt](path)`), resolved under the open session's file rules,
+     * fetched as a Host JPEG thumbnail when available, and redrawn from pixels only in memory.
      */
     static func picture(reference: String, session: String, lease: BodyLease, workspace: NativeWorkspace, access: NativeFileAccess?) async throws -> UIImage {
         try lease.requireValid()
@@ -103,11 +117,18 @@ struct PreviewEdit: Equatable {
         guard !meta["secret"].bool, meta["actions"]["preview"].bool, meta["kind"].string == "image",
               ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(meta["mime"].string ?? ""),
               let handle = meta["handle"].string, let etag = meta["etag"].string, let size = meta["size"].integer, size > 0, size <= 8_388_608 else { throw NativeFailure.unsupported }
-        var data = Data()
-        while data.count < size {
-            try Task.checkCancellation(); try lease.requireValid()
-            let count = min(1_048_576, Int(size) - data.count)
-            data.append(try await workspace.fileBytes(handle: handle, etag: etag, offset: data.count, count: count, attachment: false, access: access))
+        let cacheName = thumbCacheKey(etag: etag, maxPixels: 960)
+        if let cached = await workspace.cachedAsset(name: cacheName, lease: lease),
+           let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(cached, maxPixels: 1200) }).value {
+            try lease.requireValid()
+            return UIImage(cgImage: cg)
+        }
+        let data: Data
+        if let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 960, attachment: false, access: access) {
+            data = thumb
+            await workspace.storeCachedAsset(thumb, name: cacheName, lease: lease)
+        } else {
+            data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), attachment: false, access: access)
         }
         try lease.requireValid()
         guard let image = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 1200) }).value else { throw NativeFailure.unsupported }
@@ -141,12 +162,14 @@ struct PreviewEdit: Equatable {
         let pdf = kind == "pdf" || mime == "application/pdf" || name.lowercased().hasSuffix(".pdf")
         let raster = kind == "image" && ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime)
         guard text || pdf || raster, !text || size <= 524_288 else { throw NativeFailure.unsupported }
-        var data = Data()
         progress?(0, Int(size))
-        while data.count < size {
-            try Task.checkCancellation(); try lease.requireValid()
-            let offset = data.count, total = Int(size), count = min(1_048_576, total - offset)
-            data.append(try await workspace.fileBytes(handle: handle, etag: etag, offset: offset, count: count, explicitOpen: true, attachment: attachment, access: access) { done, _ in progress?(offset + done, total) })
+        let data: Data
+        if raster, size > 300_000, let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 1600, attachment: attachment, access: access) {
+            // Fast high-res preview (1600 px) without downloading 4-8 MiB over mobile/relay or freezing MainActor.
+            data = thumb
+            progress?(Int(size), Int(size))
+        } else {
+            data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), explicitOpen: true, attachment: attachment, access: access, progress: progress)
         }
         try Task.checkCancellation(); try lease.requireValid()
         if text {
@@ -154,25 +177,34 @@ struct PreviewEdit: Equatable {
             let edit = !attachment && PhoneFileEdit.offered(meta, canRun: true, wholeText: data.count == Int(size), text: value)
                 ? PreviewEdit(sessionId: session, handle: handle, baseHash: PhoneFileEdit.baseHash(data), reference: reference, root: root) : nil
             let format = PreviewTextFormat(meta: meta, session: session, attachment: attachment, access: access)
-            return PreviewItem(name: name, text: value, url: nil, lease: lease, format: format, edit: edit)
+            let highlighted: NSAttributedString?
+            switch format {
+            case let .code(language):
+                highlighted = await Task.detached(priority: .userInitiated) {
+                    PreviewTransferBox(value: CodeHighlight.attributed(PhoneConversation.visible(value), language: language, size: 13))
+                }.value.value
+            case .html:
+                highlighted = await Task.detached(priority: .userInitiated) {
+                    PreviewTransferBox(value: CodeHighlight.attributed(PhoneConversation.visible(value), language: "html", size: 13))
+                }.value.value
+            default:
+                highlighted = nil
+            }
+            try Task.checkCancellation(); try lease.requireValid()
+            return PreviewItem(name: name, text: value, highlighted: highlighted, lease: lease, format: format, edit: edit)
         }
         if pdf {
-            // In-memory PDFKit document: never touches Quick Look or writes temporary files.
-            guard data.starts(with: Data("%PDF-".utf8)), PDFDocument(data: data) != nil else { throw NativeFailure.unsupported }
-            return PreviewItem(name: name, text: nil, url: nil, pdfData: data, lease: lease)
+            // In-memory PDFKit document decoded off-main-thread: zero temp files, single parse.
+            guard data.starts(with: Data("%PDF-".utf8)) else { throw NativeFailure.unsupported }
+            let document = await Task.detached(priority: .userInitiated) { PreviewTransferBox(value: PDFDocument(data: data)) }.value.value
+            try Task.checkCancellation(); try lease.requireValid()
+            guard let document else { throw NativeFailure.unsupported }
+            return PreviewItem(name: name, text: nil, pdfDocument: document, lease: lease)
         }
-        guard let image = redrawn(data, maxPixels: 4096), let png = UIImage(cgImage: image).pngData(), png.count <= 8_388_608 else { throw NativeFailure.unsupported }
-        try lease.requireValid()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("latch-preview-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
-            attributes: [.posixPermissions: 0o700, .protectionKey: FileProtectionType.complete])
-        let url = folder.appendingPathComponent("preview.png")
-        do {
-            try png.write(to: url, options: [.atomic, .completeFileProtection])
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            try lease.requireValid(); temporary.append(folder)
-            return PreviewItem(name: name, text: nil, url: url, lease: lease)
-        } catch { try? FileManager.default.removeItem(at: folder); throw error }
+        // Pixel-only redraw off MainActor, kept strictly in memory (zero PNG re-encode freeze, zero decrypted temp files).
+        guard let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 4096) }).value else { throw NativeFailure.unsupported }
+        try Task.checkCancellation(); try lease.requireValid()
+        return PreviewItem(name: name, text: nil, image: UIImage(cgImage: cg), lease: lease)
     }
 }
 
@@ -229,12 +261,12 @@ private struct PreviewPage: View {
                             }).padding().frame(maxWidth: .infinity, alignment: .leading)
                         } else if case let .code(language) = item.format {
                             ScrollView(.horizontal, showsIndicators: true) {
-                                ConversationText(rich: CodeHighlight.attributed(PhoneConversation.visible(text), language: language, size: 13), wraps: false)
+                                ConversationText(rich: item.highlighted ?? CodeHighlight.attributed(PhoneConversation.visible(text), language: language, size: 13), wraps: false)
                                     .padding().frame(maxWidth: .infinity, alignment: .leading)
                             }
                         } else if case .html = item.format {
                             ScrollView(.horizontal, showsIndicators: true) {
-                                ConversationText(rich: CodeHighlight.attributed(PhoneConversation.visible(text), language: "html", size: 13), wraps: false)
+                                ConversationText(rich: item.highlighted ?? CodeHighlight.attributed(PhoneConversation.visible(text), language: "html", size: 13), wraps: false)
                                     .padding().frame(maxWidth: .infinity, alignment: .leading)
                             }
                         } else {
@@ -242,9 +274,11 @@ private struct PreviewPage: View {
                         }
                     }
                 }
-            } else if let pdfData = item.pdfData {
-                PDFPreviewView(data: pdfData, lease: item.lease)
-            } else if item.url != nil { RasterQuickLook(item: item) }
+            } else if let document = item.pdfDocument {
+                PDFPreviewView(document: document, lease: item.lease)
+            } else if let image = item.image {
+                RasterImageView(image: image, lease: item.lease)
+            }
         }
         .navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -294,28 +328,69 @@ private struct PreviewPage: View {
         return access.transport === origin.access.transport && item.lease.sameWindow(as: access.lease)
     }
 }
-private struct RasterQuickLook: UIViewControllerRepresentable {
-    let item: PreviewItem
-    func makeCoordinator() -> Coordinator { Coordinator(item) }
-    func makeUIViewController(context: Context) -> QLPreviewController {
-        let controller = QLPreviewController(); controller.dataSource = context.coordinator; controller.delegate = context.coordinator
-        return controller
+/** In-memory zoomable raster image preview: zero decrypted temporary files, zero PNG re-encode MainActor stalls. */
+private struct RasterImageView: UIViewRepresentable {
+    let image: UIImage
+    let lease: BodyLease
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.backgroundColor = UIColor(PhoneTheme.canvas)
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 6
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.bouncesZoom = true
+        scroll.delegate = context.coordinator
+
+        let imageView = UIImageView(image: lease.valid ? image : nil)
+        imageView.contentMode = .scaleAspectFit
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(imageView)
+        NSLayoutConstraint.activate([
+            imageView.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+        ])
+        context.coordinator.imageView = imageView
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.toggleZoom(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+        context.coordinator.scrollView = scroll
+        return scroll
     }
-    func updateUIViewController(_ controller: QLPreviewController, context: Context) { if !item.lease.valid { controller.dismiss(animated: false) } }
-    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
-        let item: PreviewItem
-        init(_ item: PreviewItem) { self.item = item }
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { item.lease.valid && item.url != nil ? 1 : 0 }
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
-            (item.lease.valid ? item.url : nil) as NSURL? ?? NSURL(fileURLWithPath: "/nonexistent-latch-preview")
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        if !lease.valid {
+            context.coordinator.imageView?.image = nil
+            scroll.zoomScale = 1
         }
-        nonisolated func previewController(_ controller: QLPreviewController, shouldOpen url: URL, for item: any QLPreviewItem) -> Bool { false }
+    }
+    static func dismantleUIView(_ scroll: UIScrollView, coordinator: Coordinator) {
+        coordinator.imageView?.image = nil
+    }
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        weak var imageView: UIImageView?
+        weak var scrollView: UIScrollView?
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+        @objc func toggleZoom(_ gesture: UITapGestureRecognizer) {
+            guard let scroll = scrollView else { return }
+            if scroll.zoomScale > 1.05 {
+                scroll.setZoomScale(1, animated: true)
+            } else {
+                let point = gesture.location(in: imageView)
+                let size = CGSize(width: scroll.bounds.width / 2.5, height: scroll.bounds.height / 2.5)
+                scroll.zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height), animated: true)
+            }
+        }
     }
 }
 
 /** In-memory PDFKit preview with zero temporary files and all external link clicks blocked. */
 private struct PDFPreviewView: UIViewRepresentable {
-    let data: Data
+    let document: PDFDocument
     let lease: BodyLease
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> PDFView {
@@ -325,7 +400,7 @@ private struct PDFPreviewView: UIViewRepresentable {
         view.displayDirection = .vertical
         view.backgroundColor = UIColor(PhoneTheme.canvas)
         view.delegate = context.coordinator
-        if lease.valid { view.document = PDFDocument(data: data) }
+        if lease.valid { view.document = document }
         return view
     }
     func updateUIView(_ view: PDFView, context: Context) {
@@ -341,6 +416,7 @@ private struct PDFPreviewView: UIViewRepresentable {
 
 /** Non-persistent, script-disabled, zero-network HTML preview: blocks all external loads and navigations. */
 private struct SandboxedHTMLPreviewView: UIViewRepresentable {
+    @MainActor private static var cachedBlockRule: WKContentRuleList?
     let html: String
     let lease: BodyLease
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -354,12 +430,20 @@ private struct SandboxedHTMLPreviewView: UIViewRepresentable {
         web.navigationDelegate = context.coordinator
         web.isOpaque = false
         web.backgroundColor = UIColor(PhoneTheme.canvas)
-        let rule = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
         let guarded = Self.withCSP(html)
-        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "latch-html-block-all", encodedContentRuleList: rule) { list, _ in
-            Task { @MainActor in
-                if let list { web.configuration.userContentController.add(list) }
-                if lease.valid { web.loadHTMLString(guarded, baseURL: nil) }
+        if let list = Self.cachedBlockRule {
+            web.configuration.userContentController.add(list)
+            if lease.valid { web.loadHTMLString(guarded, baseURL: nil) }
+        } else {
+            let rule = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "latch-html-block-all", encodedContentRuleList: rule) { list, _ in
+                Task { @MainActor in
+                    if let list {
+                        Self.cachedBlockRule = list
+                        web.configuration.userContentController.add(list)
+                    }
+                    if lease.valid { web.loadHTMLString(guarded, baseURL: nil) }
+                }
             }
         }
         return web

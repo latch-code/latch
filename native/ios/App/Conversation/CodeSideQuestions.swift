@@ -43,7 +43,6 @@ fileprivate struct SideWindow: Equatable, Sendable {
     let session: String
     let host: UUID
     let window: UUID
-    let transport: NativeTransportEpoch?
 }
 struct CodeSideQuestionRecipient {
     fileprivate let window: SideWindow
@@ -103,7 +102,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
               PhoneSideQuestions.available(model.snapshot), summary["id"].string == session, summary["agent"] == .null,
               summary["personal"] == .null, !summary["generalChat"].bool, summary["automationId"] == .null,
               summary["origin"] == .null, summary["pluginCreation"] == .null else { return nil }
-        return SideWindow(session: session, host: model.generation, window: model.privateSnapshot.epoch, transport: model.installedTransport)
+        return SideWindow(session: session, host: model.generation, window: model.privateSnapshot.epoch)
     }
 
     private var canWrite: Bool {
@@ -246,8 +245,9 @@ struct CodeSideQuestionsModifier: ViewModifier {
                 form = nil; listing = .null; loaded = nil; pending = []; sending = nil; notice = nil
             }
             .onChange(of: canWrite) { _, allowed in if !allowed { form = nil } }
-            .task(id: ReadKey(window: window, refresh: refresh)) {
+            .task(id: ReadKey(window: window, transport: model.installedTransport, refresh: refresh)) {
                 guard let stamp = window else { return }
+                let transport = model.installedTransport
                 #if LATCH_SCREENS
                 if model.staged, let path = PhoneSideQuestions.path(session) {
                     if case let .ready(value) = await model.readAgentPart(path), !Task.isCancelled, window == stamp {
@@ -267,7 +267,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
                 pending = held
                 repeat {
                     let value: NativeJSON
-                    do { value = try await workspace.readSideQuestions(session, on: stamp.transport) }
+                    do { value = try await workspace.readSideQuestions(session, on: transport) }
                     catch {
                         guard !Task.isCancelled, window == stamp else { return }
                         do { try await Task.sleep(for: .seconds(15)) } catch { return }
@@ -299,7 +299,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
         }.buttonStyle(PhoneActionStyle(.quiet)).disabled(sending != nil)
     }
 
-    private struct ReadKey: Equatable { let window: SideWindow?; let refresh: Int }
+    private struct ReadKey: Equatable { let window: SideWindow?; let transport: NativeTransportEpoch?; let refresh: Int }
     private struct Sending: Equatable { let window: SideWindow; let requestId: String }
 
     @MainActor private func submit(_ write: NativePendingWrite, stamp: SideWindow, retry: Bool) async {

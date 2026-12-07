@@ -270,7 +270,10 @@ struct SlashControlSheet: View {
                                 ForEach(control.rows.filter { query.isEmpty || ($0.name + " " + ($0.line ?? "")).localizedCaseInsensitiveContains(query) }) { row in
                                     Button { choose(row, control: control) } label: {
                                         HStack {
-                                            VStack(alignment: .leading) { Text(row.name); if let line = row.line { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) } }
+                                            VStack(alignment: .leading) {
+                                                Text(row.name)
+                                                if control.kind != .permission, let line = row.line { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                                            }
                                             Spacer(); if row.current { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
                                         }
                                     }.disabled(!current || model.busy || !model.pending.isEmpty || !model.canChooseConfig(control.configId, value: row.value))

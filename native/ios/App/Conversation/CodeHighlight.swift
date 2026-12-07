@@ -6,7 +6,7 @@ import UIKit
  * Code, shell and ANSI syntax highlighting in the web's --syn-* and --ansi-* palette, backed by a bounded LRU cache so
  * scrolling and streaming redraws stay O(1) on the main thread.
  */
-@MainActor enum CodeHighlight {
+enum CodeHighlight {
     private final class CacheEntry: NSObject {
         let code: String
         let language: String
@@ -16,7 +16,7 @@ import UIKit
             self.code = code; self.language = language; self.size = size; self.rich = rich
         }
     }
-    private static let cache: NSCache<NSString, CacheEntry> = {
+    private nonisolated(unsafe) static let cache: NSCache<NSString, CacheEntry> = {
         let store = NSCache<NSString, CacheEntry>()
         store.countLimit = 256
         return store

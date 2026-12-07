@@ -56,12 +56,15 @@ extension PhoneModel {
         }
     }
     /** A phone gets 我的 Agent only inside a content window, so the tab opens one as a conversation does. */
-    func openAgents() async {
+    func openAgents(prearmed: Bool = false) async {
         #if LATCH_SCREENS
         if staged { return }
         #endif
         let host = generation
-        guard workspace != nil, connected, !verifying, openingAgentsFor != host else { return }
+        guard workspace != nil, connected, !verifying, (prearmed || openingAgentsFor != host) else {
+            if prearmed && openingAgentsFor == host { openingAgentsFor = nil }
+            return
+        }
         openingAgentsFor = host
         defer { if openingAgentsFor == host { openingAgentsFor = nil } }
         do {
@@ -75,7 +78,7 @@ extension PhoneModel {
         }
     }
     var agentAccess: PhoneAgentAccess {
-        let reading = !offline && (snapshot == .null || verifying || openingAgentsFor == generation)
+        let reading = !offline && (!connected || snapshot == .null || verifying || openingAgentsFor == generation || resumingHold || reopeningContent)
         return PhoneAgents.access(snapshot, windowOpen: hasContentWindow, privateConfirmed: privateSnapshot.confirmed, reading: reading)
     }
     func readAgent(_ id: String) async -> PhoneAgentRead {

@@ -9,39 +9,99 @@ public enum RelayWire {
     public static func frame(opcode: UInt8, payload: Data, mask: Data) throws -> Data {
         guard [2, 8, 9, 10].contains(opcode), payload.count <= 65_536, opcode == 2 || payload.count <= 125,
               mask.count == 4 else { throw NativeFailure.invalidRecord }
-        var header = Data([0x80 | opcode])
-        if payload.count < 126 { header.append(0x80 | UInt8(payload.count)) }
-        else if payload.count < 65_536 { header.append(0xfe); header.append(try LinkBytes.integer(UInt64(payload.count), size: 2)) }
-        else { header.append(0xff); header.append(try LinkBytes.integer(UInt64(payload.count), size: 8)) }
-        header.append(mask)
-        for (index, byte) in payload.enumerated() { header.append(byte ^ mask[index % 4]) }
-        return header
+        let extra = payload.count < 126 ? 0 : payload.count < 65_536 ? 2 : 8
+        let headerSize = 2 + extra + 4
+        var out = Data(count: headerSize + payload.count)
+        let lengthBytes: Data? = extra == 2 ? try LinkBytes.integer(UInt64(payload.count), size: 2)
+            : extra == 8 ? try LinkBytes.integer(UInt64(payload.count), size: 8) : nil
+        out.withUnsafeMutableBytes { dest in
+            guard let dst = dest.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            dst[0] = 0x80 | opcode
+            if extra == 0 { dst[1] = 0x80 | UInt8(payload.count) }
+            else if extra == 2 { dst[1] = 0xfe }
+            else { dst[1] = 0xff }
+            if let lengthBytes {
+                lengthBytes.withUnsafeBytes { src in
+                    if let p = src.baseAddress { memcpy(dst.advanced(by: 2), p, extra) }
+                }
+            }
+            var m0: UInt8 = 0, m1: UInt8 = 0, m2: UInt8 = 0, m3: UInt8 = 0
+            mask.withUnsafeBytes { src in
+                guard let mp = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                m0 = mp[0]; m1 = mp[1]; m2 = mp[2]; m3 = mp[3]
+                dst[2 + extra] = m0; dst[3 + extra] = m1; dst[4 + extra] = m2; dst[5 + extra] = m3
+            }
+            let bodyDst = dst.advanced(by: headerSize)
+            payload.withUnsafeBytes { src in
+                guard let sp = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                var i = 0
+                let count = payload.count
+                let alignedEnd = count & ~3
+                while i < alignedEnd {
+                    bodyDst[i] = sp[i] ^ m0
+                    bodyDst[i + 1] = sp[i + 1] ^ m1
+                    bodyDst[i + 2] = sp[i + 2] ^ m2
+                    bodyDst[i + 3] = sp[i + 3] ^ m3
+                    i += 4
+                }
+                while i < count {
+                    let k: UInt8 = (i & 3) == 0 ? m0 : (i & 3) == 1 ? m1 : (i & 3) == 2 ? m2 : m3
+                    bodyDst[i] = sp[i] ^ k
+                    i += 1
+                }
+            }
+        }
+        return out
     }
     public struct Decoder: Sendable {
         private var pending = Data()
+        private var offset = 0
         public init() {}
         public mutating func feed(_ data: Data) throws -> [Frame] {
-            guard data.count <= 65_550, pending.count + data.count <= 131_100 else { throw NativeFailure.invalidRecord }
+            let unread = pending.count - offset
+            guard data.count <= 65_550, unread + data.count <= 131_100 else { throw NativeFailure.invalidRecord }
+            if offset > 0, (offset >= 65_536 || unread == 0) {
+                if unread == 0 { pending.removeAll(keepingCapacity: true) }
+                else { pending = Data(pending.dropFirst(offset)) }
+                offset = 0
+            }
             pending.append(data)
             var frames: [Frame] = []
-            while pending.count >= 2 {
-                let bytes = [UInt8](pending), head = bytes[0], second = bytes[1], opcode = head & 0x0f
-                guard head & 0xf0 == 0x80, [2, 8, 9, 10].contains(opcode), second & 0x80 == 0 else { throw NativeFailure.invalidRecord }
-                let code = second & 0x7f, extra = code == 127 ? 8 : code == 126 ? 2 : 0
-                guard bytes.count >= 2 + extra else { break }
-                var length = UInt64(code)
-                if extra > 0 {
-                    var reader = try LinkReader(Data(bytes[2..<(2 + extra)])); length = try reader.integer(extra)
+            try pending.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                let total = raw.count
+                while total - offset >= 2 {
+                    let head = base[offset], second = base[offset + 1], opcode = head & 0x0f
+                    guard head & 0xf0 == 0x80, [2, 8, 9, 10].contains(opcode), second & 0x80 == 0 else { throw NativeFailure.invalidRecord }
+                    let code = second & 0x7f, extra = code == 127 ? 8 : code == 126 ? 2 : 0
+                    guard total - offset >= 2 + extra else { break }
+                    var length = UInt64(code)
+                    if extra == 2 {
+                        length = (UInt64(base[offset + 2]) << 8) | UInt64(base[offset + 3])
+                    } else if extra == 8 {
+                        var value: UInt64 = 0
+                        for i in 0..<8 { value = (value << 8) | UInt64(base[offset + 2 + i]) }
+                        length = value
+                    }
+                    guard length <= 65_536, code != 126 || length >= 126, code != 127 || length >= 65_536,
+                          opcode == 2 || length <= 125 else { throw NativeFailure.invalidRecord }
+                    let payloadStart = offset + 2 + extra
+                    let end = payloadStart + Int(length)
+                    guard total >= end else { break }
+                    guard opcode != 8 || length != 1, frames.count < 256 else { throw NativeFailure.invalidRecord }
+                    frames.append(Frame(opcode: opcode, payload: Data(bytes: base.advanced(by: payloadStart), count: Int(length))))
+                    offset = end
                 }
-                guard length <= 65_536, code != 126 || length >= 126, code != 127 || length >= 65_536,
-                      opcode == 2 || length <= 125 else { throw NativeFailure.invalidRecord }
-                let end = 2 + extra + Int(length)
-                guard bytes.count >= end else { break }
-                guard opcode != 8 || length != 1, frames.count < 256 else { throw NativeFailure.invalidRecord }
-                frames.append(Frame(opcode: opcode, payload: Data(bytes[(2 + extra)..<end])))
-                pending = Data(bytes.dropFirst(end))
             }
-            guard pending.count <= 65_550 else { throw NativeFailure.invalidRecord }
+            let remaining = pending.count - offset
+            if remaining == 0 {
+                pending.removeAll(keepingCapacity: true)
+                offset = 0
+            } else if offset >= 65_536 {
+                pending = Data(pending.dropFirst(offset))
+                offset = 0
+            }
+            guard remaining <= 65_550 else { throw NativeFailure.invalidRecord }
             return frames
         }
     }

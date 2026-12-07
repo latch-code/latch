@@ -50,12 +50,15 @@ struct ConversationView: View {
                 else { transcript }
             }
             else if model.waitingForTappedSession && !model.offline {
-                PhoneStateView.loading(model.connected ? "正在读取会话列表" : "正在连接")
+                PhoneLoadingSkeleton(style: .conversation, label: model.connected ? "正在读取会话列表" : "正在连接")
             }
-            else if model.verifiedUntil == nil && !model.verifying && model.openingSessionId != id { locked }
+            else if model.isLoadingSession(id) && !model.offline {
+                PhoneLoadingSkeleton(style: .conversation, label: model.connected ? "正在读取会话" : "正在连接")
+            }
+            else if model.verifiedUntil == nil { locked }
             else if model.detailFailed == id { unreadable }
-            else if !model.connected && !model.verifying { macAway }
-            else { PhoneStateView.loading("正在读取会话") }
+            else if !model.connected { macAway }
+            else { PhoneLoadingSkeleton(style: .conversation, label: "正在读取会话") }
         }
         // Without content there is no field to type in, so the dock stays on the bottom edge even if a keyboard lingers.
         .conversationDock(followsKeyboard: hasContent) { if let work { workDock(work) } else { dock } }
@@ -298,7 +301,9 @@ struct ConversationView: View {
                 } else if let runEnd {
                     RunEndView(end: runEnd, offersComputerCheck: offersComputerCheck)
                 }
-                if model.detailCached { Text("这是之前读到的内容，连上 Mac 后更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                if model.detailCached && !model.revalidatingDetail {
+                    Text("这是之前读到的内容，连上 Mac 后更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                }
                 if model.detail["permission"]["drift"] != .null || summary["permissionDrift"].bool {
                     Text("这个会话的权限被改变了，已停止接受输入。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                 }
@@ -366,7 +371,9 @@ struct ConversationView: View {
             ControlPendingBar()
             PendingWritesBar()
             if hasContent, let decision = work.source.decision {
-                if let record = work.source.currentDecision(detail: model.detail, summary: summary), !model.detailCached {
+                if model.revalidatingDetail {
+                    PhoneStateView.loading("正在同步状态", fill: false)
+                } else if let record = work.source.currentDecision(detail: model.detail, summary: summary), !model.detailCached {
                     switch decision.kind {
                     case .question:
                         QuestionDrawer(question: record, sessionId: id, total: 1, asker: engine, work: work)
@@ -404,7 +411,9 @@ struct ConversationView: View {
                     }
                 }
                 if let focus = model.decisionFocus, focus.target.session == id {
-                    if !model.connected || model.detailCached || !model.hasContentWindow {
+                    if model.revalidatingDetail {
+                        PhoneStateView.loading("正在同步提醒", fill: false)
+                    } else if !model.connected || model.detailCached || !model.hasContentWindow {
                         Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
                     } else if let record = focus.target.record(in: model.detail) {
                         if focus.target.approval {
@@ -474,13 +483,20 @@ struct ConversationView: View {
                 .padding(.horizontal, 12).padding(.bottom, 8)
             } else {
                 QuotaLimitLine(harnessId: model.runningEngine(summary) ?? "")
-                // A stop needs no window, so it stays in reach while the content is closed.
-                PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) }, gate: rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
-                    : hasContent || !model.connected ? inputReason : PromptComposer.closedWindow,
-                    editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
-                        && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
-                    engine: engine, person: frame != nil, agent: frame,
-                    openChanges: openChanges)
+                // While actively opening/resuming a session over Relay, never flash "查看内容后可以回复" at the bottom.
+                let composerGate: String? = rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
+                    : hasContent || !model.connected ? inputReason
+                    : model.isLoadingSession(id) ? nil
+                    : PromptComposer.closedWindow
+                if hasContent || !model.isLoadingSession(id) || !model.connected {
+                    // A stop needs no window, so it stays in reach while the content is closed.
+                    PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) },
+                        gate: composerGate,
+                        editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
+                            && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
+                        engine: engine, person: frame != nil, agent: frame,
+                        openChanges: openChanges)
+                }
             }
         }
         // Only what the Host put there moves, and only while no approval card is up: that card never shifts.
@@ -747,11 +763,14 @@ private struct EarlierMessagesRow: View {
     let count: Int
     let state: PhoneEarlierState
     let load: () -> Void
+    @State private var showSpinner = false
     var body: some View {
         Button(action: load) {
             HStack(spacing: PhoneSpace.s) {
                 switch state {
-                case .loading: ProgressView().controlSize(.small).accessibilityHidden(true)
+                case .loading:
+                    if showSpinner { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                    else { Image(systemName: "arrow.up").font(.footnote.weight(.semibold)).accessibilityHidden(true) }
                 case .failed: Image(systemName: "arrow.clockwise").font(.footnote.weight(.semibold)).accessibilityHidden(true)
                 case .idle: Image(systemName: "arrow.up").font(.footnote.weight(.semibold)).accessibilityHidden(true)
                 }
@@ -765,6 +784,11 @@ private struct EarlierMessagesRow: View {
         .buttonStyle(.plain).frame(maxWidth: .infinity)
         .disabled(state == .loading)
         .accessibilityValue("\(count) 条")
+        .task(id: state) {
+            guard state == .loading else { showSpinner = false; return }
+            try? await Task.sleep(for: .milliseconds(250))
+            if !Task.isCancelled { showSpinner = true }
+        }
         .modifier(LoadsWhileVisible(state: state, load: load))
     }
 }

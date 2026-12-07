@@ -60,17 +60,39 @@ struct PhoneActionFeedback: Equatable {
     @Published var snapshot = NativeJSON.null {
         didSet {
             shelfCache = nil
+            inboxDerivedCache = nil
             projectSourceCache.updateList(snapshot, replacing: oldValue)
         }
+    }
+    /** Cached per-snapshot Inbox derivations so high-frequency streaming ticks do O(1) work instead of O(N²) array scans. */
+    struct InboxDerived {
+        let codeTasks: [NativeJSON]
+        let listedApprovals: Set<String>
+        let awaitingReturn: Set<String>
+        let archivedCount: Int
+    }
+    private var inboxDerivedCache: InboxDerived?
+    func inboxDerived() -> InboxDerived {
+        if let hit = inboxDerivedCache { return hit }
+        let tasks = PhoneSpaces.tasks(snapshot, in: .code)
+        let computed = InboxDerived(
+            codeTasks: tasks,
+            listedApprovals: PhoneSessions.listedApprovals(snapshot),
+            awaitingReturn: PhoneHandoffs.awaiting(snapshot),
+            archivedCount: PhoneSessions.archived(tasks).count
+        )
+        inboxDerivedCache = computed
+        return computed
     }
     @Published private(set) var questionAttention: PhoneQuestionAttention?
     @Published var decisionFocus: (target: PhonePushTarget, reject: Bool)?
     @Published var questionTopic: String?
     private var pendingQuestionLink: (computer: String?, expires: Date)?
+    private var preservingCachedFlag = false
     @Published var detail = NativeJSON.null {
         didSet {
-            detailCached = false
-            if detail != .null { detailFailed = nil }
+            if !preservingCachedFlag && detailCached { detailCached = false }
+            if detail != .null && detailFailed != nil { detailFailed = nil }
             subagentStops.observe(detail)
             if let earlier, !earlier.joins(detail) { self.earlier = nil }
             transcriptTurns.update(detail, earlier: earlier?.messages ?? [])
@@ -79,6 +101,12 @@ struct PhoneActionFeedback: Equatable {
                 projectSourceCache.observe(detail["messages"], replacing: oldValue["messages"])
             }
         }
+    }
+    func applyCachedDetail(_ cached: NativeJSON) {
+        preservingCachedFlag = true
+        if !detailCached { detailCached = true }
+        detail = cached
+        preservingCachedFlag = false
     }
     private var projectSourceCache = PhoneProjectActivity.SourceCache()
     /** The conversation's turns, kept with `detail`: a streaming delta changes only the live reply, not the settled turns. */
@@ -127,19 +155,43 @@ struct PhoneActionFeedback: Equatable {
     }
     /** The Mac removed this phone. */
     @Published var removedByMac = false
-    @Published var status = "选择一台电脑"
+    var status = "选择一台电脑"
     /** A failure that needs a decision or a step on the Mac, shown as an alert; ordinary ones go to `notices`. */
     @Published var error: String?
     /** Passing notices (`PhoneNotices`): their own object, so showing one does not redraw what observes the model. */
     let notices = PhoneNotices()
     @Published var connected = false {
         didSet {
-            if connected { offline = false; hostNotice = nil; lastConfirmed = Date() }
-            else if oldValue { questionAttention = nil; questionTopic = nil; withdrawDisconnectedWork() }
+            if connected {
+                if offline { offline = false }
+                if retryInitiated { retryInitiated = false }
+                if hostNotice != nil { hostNotice = nil }
+                lastConfirmed = Date()
+            } else if oldValue {
+                if questionAttention != nil { questionAttention = nil }
+                if questionTopic != nil { questionTopic = nil }
+                withdrawDisconnectedWork()
+            }
         }
     }
     @Published private var reconnectPresentation = PhoneReconnectPresentation()
-    private var restoringTransport: Bool { reconnectPresentation.interruption != nil }
+    var restoringTransport: Bool { reconnectPresentation.interruption != nil }
+    /** True while returning from a <=30 s background hold and rechecking the window over Relay. */
+    @Published private(set) var resumingHold = false
+    /** True across automatic content-window reopen (Face ID off), spanning verify + refresh/openSession. */
+    @Published private(set) var reopeningContent = false
+    /** True while `recoverInitialList()` is polling for a complete task list. */
+    @Published private(set) var recoveringInitialList = false
+    /** True while `openWorkWindow()` is verifying and refreshing private work items. */
+    @Published var openingWorkWindow = false
+    /** True when the user explicitly tapped 重试 so connecting feedback appears immediately without 800 ms hide. */
+    @Published private(set) var retryInitiated = false
+    /** True while vault cached detail is shown on screen and fresh detail is actively loading over a live connection. */
+    var revalidatingDetail: Bool { detailCached && connected && openingSessionId == sessionId }
+    /** True when the given session is actively loading/opening/resuming rather than genuinely locked. */
+    func isLoadingSession(_ id: String) -> Bool {
+        openingSessionId == id || waitingForTappedSession || verifying || resumingHold || reopeningContent || restoringTransport
+    }
     var transportReady: Bool {
         #if LATCH_SCREENS
         if staged { return reconnectPresentation.permitsRequests(connected: connected, transportValid: true) }
@@ -183,6 +235,12 @@ struct PhoneActionFeedback: Equatable {
                 if oldValue == .code { agentProjectReturn = nil; agentProjectSelection = nil }
                 if oldValue == .agents { agentDraftDestination = nil }
                 withdrawCachedSelection()
+                // Pre-arm loading synchronously on switch to 我的 Agent (Face ID off) so Frame 1 never flashes Locked.
+                if tab == .agents, connected, !hasContentWindow, !PhoneFaceID.isOn,
+                   snapshot["catalog"]["features"]["customAgents"].bool, openingAgentsFor != generation {
+                    openingAgentsFor = generation
+                    Task { await openAgents(prearmed: true) }
+                }
             }
         }
     }
@@ -291,8 +349,8 @@ struct PhoneActionFeedback: Equatable {
     private var hostClockOffset: TimeInterval = 0
     /** Where to come back to after the App returns from the background: within this process only. */
     private var resumeSession: String?
-    private var resumeAfterListing: PhoneResumingSession?
-    private func visibleSessionIntent(requiresRetainedLease: Bool = true) -> PhoneResumingSession? {
+    var resumeAfterListing: PhoneResumingSession?
+    func visibleSessionIntent(requiresRetainedLease: Bool = true) -> PhoneResumingSession? {
         guard let sessionId, storageAvailable, !hold.holding, !requiresRetainedLease || (hasContentWindow && connected),
               (tab == .code && !workItemsShown) || (tab == .agents && !agentPath.isEmpty) else { return nil }
         return PhoneResumingSession(session: sessionId, host: generation, selection: contentGeneration,
@@ -425,7 +483,12 @@ struct PhoneActionFeedback: Equatable {
             let saved = await opened.list(), pending = try await opened.draft()
             guard canOpenStore(current) else { await opened.lock(); return }
             lastHostId = RegisteredHost.preferred(in: saved, lastID: lastHostId)?.id
-            store = opened; hosts = saved; draft = pending; storeState = .ready
+            store = opened; hosts = saved; draft = pending
+            // Pre-select the default Mac synchronously before publishing `.ready` so cold start never flashes "选择 Mac".
+            if pending == nil && pendingOther == nil, let host = defaultHost {
+                selectedHost = host
+            }
+            storeState = .ready
             timeline.record(.storeReady)
             // Browsing starts before the vault opens, so the first round can already see the Mac on this network.
             if pending == nil, let host = defaultHost { try? startDiscovery(host) }
@@ -486,7 +549,7 @@ struct PhoneActionFeedback: Equatable {
         }
         eventTask?.cancel(); refreshTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect()
         proximityTask?.cancel(); proximityTask = nil; cancelUpgrade()
-        streamGeneration = UUID(); stopWatching(forget: true)
+        streamGeneration = UUID(); stopWatching(forget: false)
         cancelPreview(); clearPrivateContent(); verifiedUntil = nil
         agentPath = []; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear()
         PreviewFiles.clear(); clearAttachments()
@@ -495,6 +558,8 @@ struct PhoneActionFeedback: Equatable {
     private func returnFromHold() async {
         guard hold.resume() else { return }
         guard let workspace, let host = selectedHost, let transport = installedTransport, transport.valid, storageAvailable else { lock(); await open(); return }
+        resumingHold = true
+        defer { resumingHold = false }
         timeline.begin()
         let current = generation, selected = contentGeneration, resume = resumeSession
         let stashedAttachments = heldReadyAttachments
@@ -518,6 +583,11 @@ struct PhoneActionFeedback: Equatable {
             startEvents(listOnly: contentGeneration == selected && sessionId == resume)
             _ = await refresh(includeSelectedBody: false)
             guard generation == current, storageAvailable, !hold.holding, connected else { return }
+            if !kept, PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn),
+               (sessionId != nil || tab == .agents || workItemsShown) {
+                reopeningContent = true
+                await reopenContent(current)
+            }
             recoverInitialList()
             tryUpgrade()
         } catch {
@@ -667,6 +737,11 @@ struct PhoneActionFeedback: Equatable {
             watchTransport(workspace, transport: path.epoch, current: current)
             startEvents()
             recoverInitialList()
+            if !restored, PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn),
+               (sessionId != nil || tab == .agents || workItemsShown), !reopeningContent {
+                reopeningContent = true
+                Task { await self.reopenContent(current) }
+            }
         }
     }
     private func watchTransport(_ workspace: NativeWorkspace, transport: NativeTransportEpoch, current: UUID) {
@@ -681,11 +756,14 @@ struct PhoneActionFeedback: Equatable {
     /** Retry a partial first checkpoint even when there is no body window for the list event stream. */
     private func recoverInitialList() {
         initialListTask?.cancel()
-        guard let workspace, let transport = installedTransport, connected else { return }
+        recoveringInitialList = false
+        guard let workspace, let transport = installedTransport, connected, !snapshot["tasksComplete"].bool else { return }
         func current() -> Bool {
             !Task.isCancelled && installedTransport === transport && transport.valid && connected && storageAvailable && !hold.holding
         }
+        recoveringInitialList = true
         initialListTask = Task {
+            defer { if self.installedTransport === transport { self.recoveringInitialList = false } }
             do {
                 try await NativeReconnectPolicy.recoverIncompleteList(current: { current() ? self.snapshot : nil }) {
                     let reading = self.privateSnapshot.epoch, lease = self.bodyLease
@@ -784,10 +862,14 @@ struct PhoneActionFeedback: Equatable {
 #endif
         bodyLease = nil; expiryTask?.cancel(); clearPrivateContent(); verifiedUntil = nil
         eventTask?.cancel(); startEvents()
-        if PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn) { Task { await reopenContent(current) } }
+        if PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn) {
+            reopeningContent = true
+            Task { await reopenContent(current) }
+        }
     }
     /** What was on screen when its window ran out comes back without a tap; nothing asks the person. */
     private func reopenContent(_ current: UUID) async {
+        defer { if generation == current { reopeningContent = false } }
         guard current == generation, transportReady, verifiedUntil == nil, !verifying else { return }
         if let lastReopen, lastReopen.duration(to: .now) < .seconds(60) { return }
         lastReopen = .now
@@ -902,8 +984,8 @@ struct PhoneActionFeedback: Equatable {
     var stagedEarlierRead: EarlierRead?
     #endif
 
-    func loadEarlier() async {
-        guard earlierState != .loading, let request = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return }
+    func loadEarlier(retrying: Bool = false) async {
+        guard (retrying || earlierState != .loading), let request = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return }
         let read: EarlierRead, current: () -> Bool, readable: () -> Bool
         #if LATCH_SCREENS
         if staged {
@@ -917,7 +999,7 @@ struct PhoneActionFeedback: Equatable {
         guard let source = earlierSource() else { return }
         (read, current, readable) = source
         #endif
-        let id = UUID(); earlierRequest = id; earlierState = .loading
+        let id = UUID(); earlierRequest = id; if earlierState != .loading { earlierState = .loading }
         do {
             let offer = try await read(request.before, request.following)
             // A join under a coasting or bouncing reader is thrown off its place by that motion: wait briefly for it to settle.
@@ -934,8 +1016,8 @@ struct PhoneActionFeedback: Equatable {
             if joined {
                 earlierState = .idle
             } else if shiftedWhileReading {
-                earlierState = .idle
-                await loadEarlier()
+                // Keep `.loading` continuously across the internal shift retry so the button never flickers.
+                await loadEarlier(retrying: true)
             } else {
                 earlierState = .failed
             }
@@ -1340,6 +1422,7 @@ struct PhoneActionFeedback: Equatable {
     private func publishOffline() {
         guard !offline else { return }
         offlineTask?.cancel(); offlineTask = nil
+        retryInitiated = false
         connected = false; offline = true; status = "不在线"
     }
     private func clearTransportRecovery() {
@@ -1357,6 +1440,7 @@ struct PhoneActionFeedback: Equatable {
     func retryConnection() {
         guard let selectedHost, !busy, !connected, !forgettingComputers.contains(selectedHost.id) else { return }
         cancelReconnect()
+        retryInitiated = true
         if workspace == nil { Task { await connect(selectedHost) } }
         else { offline = false; status = "正在连接…"; startReconnect(immediately: true) }
     }
@@ -1381,8 +1465,9 @@ struct PhoneActionFeedback: Equatable {
                     guard current == generation, !Task.isCancelled else { return }
                     await bookRefresher?.connectionChanged()
                     guard current == generation, !Task.isCancelled else { return }
-                    // `adoptTransport` already applied the fresh checkpoint and started events; only re-read open body if needed.
-                    if let selected = sessionId, bodyLease?.valid == true, !waitingForSessionList {
+                    // `adoptTransport` already applied the fresh checkpoint and started events (which resyncs body via delta-v1/replay).
+                    // Avoid double-fetching the full session body when a body is already on screen; only fetch if none is displayed yet.
+                    if let selected = sessionId, bodyLease?.valid == true, !waitingForSessionList, detail["summary"]["id"].string != selected {
                         _ = try? await readSelectedBody(selected, workspace: workspace)
                     }
                     await refreshControlPending()
@@ -1589,7 +1674,8 @@ struct PhoneActionFeedback: Equatable {
                     self.winners.record(kind, gateway: self.currentGateway())
                     await self.bookRefresher?.connectionChanged()
                     guard self.generation == current else { return }
-                    if let selected = self.sessionId, self.bodyLease?.valid == true, !self.waitingForSessionList {
+                    if let selected = self.sessionId, self.bodyLease?.valid == true, !self.waitingForSessionList,
+                       self.detail["summary"]["id"].string != selected {
                         _ = try? await self.readSelectedBody(selected, workspace: workspace)
                     }
                     await self.refreshControlPending()

@@ -157,10 +157,14 @@ struct AgentFace: View {
 
     /** One step of the shared clock: perhaps one motion, never more than three squints or props on screen at once. */
     private func tick(_ now: TimeInterval) {
-        phase = now
-        // The cursor or z moves only while this face holds one of the three places; otherwise it stands at rest.
-        if props && (face == .running || face == .resting) { looping = AgentFaceClock.shared.loop(slot, now) }
-        else if looping { looping = false; AgentFaceClock.shared.release(slot) }
+        // Only faces with animated phase-dependent props mutate `phase`, preventing 4 Hz SwiftUI redraws of idle faces.
+        if props && (face == .running || face == .resting) {
+            looping = AgentFaceClock.shared.loop(slot, now)
+            if looping { phase = now }
+        } else if looping {
+            looping = false
+            AgentFaceClock.shared.release(slot)
+        }
         if next == 0 { next = now + .random(in: 0.4...2.2); return }
         guard now >= next else { return }
         func after(_ range: ClosedRange<Double>) { next = now + .random(in: range) }
@@ -268,11 +272,22 @@ enum FaceGeometry {
     }
 }
 
-/** A path in absolute M, L, H, V, Q, C and Z on the 40 grid, scaled to the frame. */
-struct GridPath: Shape {
-    let d: String
-    func path(in rect: CGRect) -> Path {
-        let scale = rect.width / 40
+/** Pre-parsed SVG path commands on the 40x40 grid so GridPath avoids re-tokenizing strings on every render pass. */
+private enum GridPathCache {
+    enum Op: Sendable {
+        case move(CGFloat, CGFloat)
+        case line(CGFloat, CGFloat)
+        case quad(CGFloat, CGFloat, CGFloat, CGFloat)
+        case curve(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)
+        case close
+    }
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var parsed: [String: [Op]] = [:]
+
+    static func ops(for d: String) -> [Op] {
+        lock.lock()
+        if let hit = parsed[d] { lock.unlock(); return hit }
+        lock.unlock()
         var tokens: [String] = []
         var number = ""
         for character in d {
@@ -281,19 +296,53 @@ struct GridPath: Shape {
             else { number.append(character) }
         }
         if !number.isEmpty { tokens.append(number) }
-        var path = Path(), index = 0, command = "M", current = CGPoint.zero
-        func value() -> CGFloat { defer { index += 1 }; return CGFloat(Double(tokens[index]) ?? 0) }
-        func point() -> CGPoint { let x = value(); return CGPoint(x: x * scale, y: value() * scale) }
+        var out: [Op] = [], index = 0, command = "M", current = CGPoint.zero
+        func value() -> CGFloat { defer { index += 1 }; return index < tokens.count ? CGFloat(Double(tokens[index]) ?? 0) : 0 }
         while index < tokens.count {
-            if let first = tokens[index].first, first.isLetter { command = tokens[index]; index += 1; if command == "Z" { path.closeSubpath(); continue } }
+            if let first = tokens[index].first, first.isLetter {
+                command = tokens[index]; index += 1
+                if command == "Z" { out.append(.close); continue }
+            }
             switch command {
-            case "M": current = point(); path.move(to: current); command = "L"
-            case "L": current = point(); path.addLine(to: current)
-            case "H": current = CGPoint(x: value() * scale, y: current.y); path.addLine(to: current)
-            case "V": current = CGPoint(x: current.x, y: value() * scale); path.addLine(to: current)
-            case "Q": let control = point(); current = point(); path.addQuadCurve(to: current, control: control)
-            case "C": let one = point(), two = point(); current = point(); path.addCurve(to: current, control1: one, control2: two)
+            case "M":
+                let x = value(), y = value(); current = CGPoint(x: x, y: y); out.append(.move(x, y)); command = "L"
+            case "L":
+                let x = value(), y = value(); current = CGPoint(x: x, y: y); out.append(.line(x, y))
+            case "H":
+                let x = value(); current = CGPoint(x: x, y: current.y); out.append(.line(x, current.y))
+            case "V":
+                let y = value(); current = CGPoint(x: current.x, y: y); out.append(.line(current.x, y))
+            case "Q":
+                let cx = value(), cy = value(), x = value(), y = value(); current = CGPoint(x: x, y: y); out.append(.quad(cx, cy, x, y))
+            case "C":
+                let c1x = value(), c1y = value(), c2x = value(), c2y = value(), x = value(), y = value()
+                current = CGPoint(x: x, y: y); out.append(.curve(c1x, c1y, c2x, c2y, x, y))
             default: index += 1
+            }
+        }
+        lock.lock()
+        if parsed.count < 256 { parsed[d] = out }
+        lock.unlock()
+        return out
+    }
+}
+
+/** A path in absolute M, L, H, V, Q, C and Z on the 40 grid, scaled to the frame. */
+struct GridPath: Shape {
+    let d: String
+    func path(in rect: CGRect) -> Path {
+        let scale = rect.width / 40
+        var path = Path()
+        for op in GridPathCache.ops(for: d) {
+            switch op {
+            case let .move(x, y): path.move(to: CGPoint(x: x * scale, y: y * scale))
+            case let .line(x, y): path.addLine(to: CGPoint(x: x * scale, y: y * scale))
+            case let .quad(cx, cy, x, y): path.addQuadCurve(to: CGPoint(x: x * scale, y: y * scale), control: CGPoint(x: cx * scale, y: cy * scale))
+            case let .curve(c1x, c1y, c2x, c2y, x, y):
+                path.addCurve(to: CGPoint(x: x * scale, y: y * scale),
+                              control1: CGPoint(x: c1x * scale, y: c1y * scale),
+                              control2: CGPoint(x: c2x * scale, y: c2y * scale))
+            case .close: path.closeSubpath()
             }
         }
         return path

@@ -21,7 +21,7 @@ struct InboxView: View {
     @State private var visibilityBeforeReview: NavigationSplitViewVisibility?
     private var showsConnectionStatus: Bool { !model.connected && (model.selectedHost != nil || model.offline || model.hostNotice != nil) }
     private var connecting: Bool { showsConnectionStatus && !model.offline && model.hostNotice == nil }
-    private var connectionRowShown: Bool { showsConnectionStatus && (!connecting || connectingShown) }
+    private var connectionRowShown: Bool { showsConnectionStatus && (!connecting || connectingShown || model.retryInitiated) }
     private var frozen: Bool { !model.connected }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var computer: String { model.selectedHost?.id ?? "" }
@@ -228,20 +228,21 @@ struct InboxView: View {
 
     private var sessionList: some View {
         let workspaces = model.snapshot["catalog"]["workspaces"].array
-        // Code lists its own sessions; 我的 Agent's topics are in their conversations, as on the web.
-        let tasks = PhoneSpaces.tasks(model.snapshot, in: .code)
+        // Memoized per-snapshot derivations so high-frequency streaming ticks avoid O(N²) array scans.
+        let derived = model.inboxDerived()
         let shelves = model.shelves(query: query, archived: model.showArchived)
-        let approvals = PhoneSessions.listedApprovals(model.snapshot)
-        // Once per list, not per row: each lookup walks every handoff and the sessions it names.
-        let awaitingReturn = PhoneHandoffs.awaiting(model.snapshot)
+        let approvals = derived.listedApprovals
+        let awaitingReturn = derived.awaitingReturn
+        let archivedCount = derived.archivedCount
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
+        let coldConnecting = shelves.isEmpty && connecting && !searching && !model.showArchived && !filtering
         // A Code space with nothing at all draws its state in the middle of the page, as 我的 Agent does; a search or the archive keeps it under the field.
         let firstUse = shelves.isEmpty && !searching && !showsConnectionStatus && !model.showArchived && !filtering
-            && model.connected && model.snapshot["tasksComplete"].bool && PhoneSessions.archived(tasks).isEmpty
+            && model.connected && model.snapshot["tasksComplete"].bool && archivedCount == 0
             && model.otherComputerGroups.isEmpty && !model.workItems.contains { $0.group == .attention }
         return List(selection: selection) {
             InboxSearchField(query: $query, prompt: model.showArchived ? "搜索已归档的会话" : "搜索会话或项目", identifier: "inbox.search").plainRow()
-            if connectionRowShown { CodeConnectionRow() }
+            if connectionRowShown && !coldConnecting { CodeConnectionRow() }
             if model.offersProjectActivity && !model.showArchived && !filtering {
                 Button {
                     Task { await model.showProjectActivity() }
@@ -264,7 +265,7 @@ struct InboxView: View {
                 }.buttonStyle(.plain).plainRow()
             }
             if model.showArchived {
-                Button { model.showArchived = false } label: { ArchivedLine(back: true, count: PhoneSessions.archived(tasks).count) }.buttonStyle(.plain).plainRow()
+                Button { model.showArchived = false } label: { ArchivedLine(back: true, count: archivedCount) }.buttonStyle(.plain).plainRow()
             }
             let others = model.showArchived || filtering ? [] : model.otherComputerGroups
             if !others.isEmpty, shelves.first?.id != "waiting" { OtherComputersSection(groups: others) }
@@ -309,8 +310,8 @@ struct InboxView: View {
             }
             if shelves.isEmpty && !searching && !showsConnectionStatus && !firstUse { emptyState.plainRow() }
             if searching { ContentSearchSection(query: query) }
-            if !model.showArchived, !filtering, case let count = PhoneSessions.archived(tasks).count, count > 0 {
-                Button { model.showArchived = true } label: { ArchivedLine(back: false, count: count) }.buttonStyle(.plain).plainRow()
+            if !model.showArchived, !filtering, archivedCount > 0 {
+                Button { model.showArchived = true } label: { ArchivedLine(back: false, count: archivedCount) }.buttonStyle(.plain).plainRow()
             }
         }
         .listStyle(.plain)
@@ -322,6 +323,8 @@ struct InboxView: View {
         .overlay {
             if firstUse {
                 PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { creating = true }), prominent: true)
+            } else if coldConnecting {
+                PhoneLoadingSkeleton(style: .list, label: "正在连接…").padding(.top, 56)
             }
         }
         .refreshable { await model.refreshInbox() }
@@ -399,7 +402,11 @@ struct InboxView: View {
 
     @ViewBuilder private var emptyState: some View {
         if model.connected && !model.snapshot["tasksComplete"].bool {
-            PhoneStateView(title: "会话列表尚未完整", symbol: "arrow.clockwise", action: ("刷新会话", { Task { await model.refreshInbox() } }), fill: false)
+            if model.recoveringInitialList {
+                PhoneStateView.loading("正在读取会话列表", fill: false)
+            } else {
+                PhoneStateView(title: "会话列表尚未完整", symbol: "arrow.clockwise", action: ("刷新会话", { Task { await model.refreshInbox() } }), fill: false)
+            }
         } else if model.showArchived { PhoneStateView(title: "没有已归档的会话", fill: false) }
         else if filtering { PhoneStateView(title: "没有符合的会话", fill: false) }
         else if model.connected { PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { creating = true }), fill: false) }

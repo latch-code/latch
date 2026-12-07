@@ -266,7 +266,7 @@ export async function startNativeHost(options: NativeHostOptions) {
           maxSessionMemory: direct ? NATIVE_DIRECT.sessionMemoryMb : 1,
           settings: {
             headerTableSize: 0,
-            maxConcurrentStreams: 8,
+            maxConcurrentStreams: accepted.pairing ? 8 : direct ? 32 : 16,
             maxHeaderListSize: 8192,
             initialWindowSize: direct ? NATIVE_DIRECT.streamWindow : 32_768,
           },

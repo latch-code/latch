@@ -244,13 +244,14 @@ private struct PhoneHostDetail: View {
     private var row: PhoneComputerRow? { model.computerRows.first { $0.id == host.id } }
     private var name: String { row?.name ?? host.name }
     private var connectedHere: Bool { model.selectedHost?.id == host.id && model.connected }
+    private var connectingHere: Bool { model.selectedHost?.id == host.id && !model.connected && !model.offline }
     var body: some View {
         Form {
             Section {
                 LabeledContent("名称", value: name)
                 LabeledContent("状态", value: PhoneComputers.stateWords(row?.state, lastSeen: row?.lastSeen))
             }
-            if !connectedHere {
+            if !connectedHere && !connectingHere {
                 Section {
                     Button(row?.state == .online ? "连接这台 Mac" : "重新连接") {
                         Task { await model.retryComputer(host.id) }
@@ -269,16 +270,18 @@ private struct PhoneHostDetail: View {
                     Text(directFailed ? "没有连上这台 Mac。请确认局域网允许设备互访，或重新扫码。" : "如果 Mac 的地址已变，可以重新扫 Mac 上的二维码。")
                 }
             }
-            Section {
-                if connectedHere {
-                    Button("断开这台 Mac", role: .destructive) { removal = .disconnect }.disabled(working)
-                } else {
-                    Button("从这台设备移除", role: .destructive) { removal = .forget }
-                        .disabled(working || model.busy || row == nil)
+            if !connectingHere {
+                Section {
+                    if connectedHere {
+                        Button("断开这台 Mac", role: .destructive) { removal = .disconnect }.disabled(working)
+                    } else {
+                        Button("从这台设备移除", role: .destructive) { removal = .forget }
+                            .disabled(working || model.busy || row == nil)
+                    }
+                } footer: {
+                    if failed == .disconnect { Text("没有断开。连上这台 Mac 后再试一次。") }
+                    else if failed == .forget, row != nil { Text("未能完成移除。请根据当前连接状态重试。") }
                 }
-            } footer: {
-                if failed == .disconnect { Text("没有断开。连上这台 Mac 后再试一次。") }
-                else if failed == .forget, row != nil { Text("未能完成移除。请根据当前连接状态重试。") }
             }
         }
         .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
