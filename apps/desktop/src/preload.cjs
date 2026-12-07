@@ -854,6 +854,12 @@ if (!REMOTE)
           ipcRenderer.on('latch:lifecycle:changed', listener)
           return () => ipcRenderer.removeListener('latch:lifecycle:changed', listener)
         },
+        onResume: callback => {
+          if (typeof callback !== 'function') return () => {}
+          const listener = () => callback()
+          ipcRenderer.on('latch:lifecycle:resume', listener)
+          return () => ipcRenderer.removeListener('latch:lifecycle:resume', listener)
+        },
       }),
       notifications: Object.freeze({
         get: () => ipcRenderer.invoke('latch:notifications:get').then(notificationState),

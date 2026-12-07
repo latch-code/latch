@@ -652,6 +652,61 @@ describe('Host-authorized notifications', () => {
     await vi.waitFor(() => expect(signaled).toBe(1))
     watcher.close()
   })
+
+  it('recovers a stalled notification event stream and wakes retry backoff on reconnect()', async () => {
+    const encoder = new TextEncoder()
+    let opens = 0
+    let signaled = 0
+    const aborts: boolean[] = []
+    const watcher = watchNotificationEvents({
+      openStream: async (signal: AbortSignal) => {
+        const index = ++opens
+        signal.addEventListener('abort', () => {
+          aborts[index - 1] = true
+        })
+        if (index === 1) {
+          // Stream opens and then goes silent past stallMs.
+          return new Response(new ReadableStream({ start() {} }), { status: 200 })
+        }
+        if (index === 2) {
+          // Transient failure puts the watcher into long retry backoff until reconnect() wakes it.
+          throw new Error('host restarting')
+        }
+        return new Response(
+          new ReadableStream({
+            start(streamController) {
+              streamController.enqueue(encoder.encode('event: refresh\ndata: {"type":"refresh"}\n\n'))
+            },
+          }),
+          { status: 200 },
+        )
+      },
+      onSignal: () => {
+        signaled++
+      },
+      stallMs: 120,
+      initialDelayMs: 60_000,
+    })
+    try {
+      await vi.waitFor(() => expect(opens).toBe(1), { interval: 10 })
+      await vi.waitFor(() => expect(watcher.open).toBe(true), { interval: 10 })
+      // Stall watchdog aborts the silent stream cleanly and drops into retry backoff.
+      await vi.waitFor(() => expect(aborts[0]).toBe(true), { interval: 10 })
+      await vi.waitFor(() => expect(watcher.open).toBe(false), { interval: 10 })
+      // Wake from backoff immediately without waiting 60 s -> attempt 2 throws and enters backoff again.
+      watcher.reconnect()
+      await vi.waitFor(() => expect(opens).toBe(2), { interval: 10 })
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(watcher.open).toBe(false)
+      // Wake from attempt 2's backoff -> attempt 3 opens and delivers refresh.
+      watcher.reconnect()
+      await vi.waitFor(() => expect(opens).toBe(3), { interval: 10 })
+      await vi.waitFor(() => expect(signaled).toBe(1), { interval: 10 })
+      expect(watcher.open).toBe(true)
+    } finally {
+      watcher.close()
+    }
+  })
 })
 
 describe('what waits, from Host snapshots', () => {

@@ -4,7 +4,7 @@ import type { AppSnapshot, ChangeEvent, TaskDetail } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, setAuthHooks } from './api.ts'
 import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'
-import { connectEventStream, type EventStreamConnection } from './eventStream.ts'
+import { backoffDelay, connectEventStream, type EventStreamConnection } from './eventStream.ts'
 import { frameGate } from './frameGate.ts'
 import { bodyOnlyChange, LiveDetail } from './liveDetail.ts'
 import { connectionFailure, noticeOf, parseHostState, type ConnectionFailure, type HostNotice } from './hostState.ts'
@@ -137,6 +137,14 @@ export function useHarness(startAtHome = false) {
   )
   const signedOut = useRef(false)
   const lastSyncFailure = useRef<unknown>(null)
+  const syncRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncRetryAttempt = useRef(0)
+  const clearSyncRetry = useCallback(() => {
+    if (syncRetryTimer.current !== null) {
+      clearTimeout(syncRetryTimer.current)
+      syncRetryTimer.current = null
+    }
+  }, [])
 
   /** The newest accepted detail for the transcript: set with every publication, and with every drawn text-only frame. */
   const [liveDetail] = useState(() => new LiveDetail())
@@ -238,6 +246,8 @@ export function useHarness(startAtHome = false) {
     (state: AuthState) => {
       // A retry left over from before must not replace the reason shown on the enrollment page.
       signedOut.current = true
+      clearSyncRetry()
+      syncRetryAttempt.current = 0
       // Signed out, removed or no longer accepted: what this origin's devices were writing goes now.
       forgetStoredDrafts(location.origin)
       renewal.stop()
@@ -250,7 +260,7 @@ export function useHarness(startAtHome = false) {
       guard.current.select(null)
       setSelectedId(null)
     },
-    [publishDetail, publishSnapshot, renewal],
+    [clearSyncRetry, publishDetail, publishSnapshot, renewal],
   )
 
   /**
@@ -275,6 +285,7 @@ export function useHarness(startAtHome = false) {
       const sync = async () => {
         let synchronized = false
         while (pending.current && alive.current) {
+          clearSyncRetry()
           const pass = ++syncPass.current
           const invalidationsAtStart = globalInvalidations.current
           const currentMode = pending.current
@@ -416,6 +427,7 @@ export function useHarness(startAtHome = false) {
                 if (detailTicket.sessionId === null) publishDetail(null)
               }
               synchronized = true
+              syncRetryAttempt.current = 0
               const active = activeStream.current
               if (active && guard.current.current(active.ticket) && active.stream.open && navigator.onLine) setConnection('connected')
             }
@@ -430,6 +442,24 @@ export function useHarness(startAtHome = false) {
               setPageError({ cause })
               setFailure(connectionFailure(cause))
               setConnection(navigator.onLine ? 'reconnecting' : 'offline')
+              // Retry with bounded backoff when no closed SSE reconnect loop is already driving recovery:
+              // during initial load (before a stream exists) or after a transient read error while SSE stays open.
+              if (
+                navigator.onLine
+                && noticeRef.current === null
+                && !signedOut.current
+                && (latestSnapshot.current === null || activeStream.current?.stream.open === true)
+              ) {
+                clearSyncRetry()
+                syncRetryTimer.current = setTimeout(
+                  () => {
+                    syncRetryTimer.current = null
+                    if (!alive.current || signedOut.current || !navigator.onLine || noticeRef.current !== null) return
+                    if (latestSnapshot.current === null || activeStream.current?.stream.open === true) void synchronize('all', true)
+                  },
+                  backoffDelay(syncRetryAttempt.current++),
+                )
+              }
             }
           } finally {
             controller.abort() // Also cancel an unused prefetched detail if the listing failed or removed the selection.
@@ -445,7 +475,7 @@ export function useHarness(startAtHome = false) {
       })
       return running.current
     },
-    [publishDetail, publishRemoval, publishSnapshot, signOut, renewal, storeSelection],
+    [clearSyncRetry, publishDetail, publishRemoval, publishSnapshot, signOut, renewal, storeSelection],
   )
 
   /** Reloads state after something this page did, as a change it follows. */
@@ -551,19 +581,29 @@ export function useHarness(startAtHome = false) {
     void synchronize('all', true)
     const recoverInitialConnection = () => {
       if (latestSnapshot.current === null) {
+        syncRetryAttempt.current = 0
+        clearSyncRetry()
         setConnection('connecting')
         void synchronize('all', true)
       }
     }
+    const shellLifecycle = currentShell()?.lifecycle
+    const stopResume = shellLifecycle?.onResume?.(recoverInitialConnection)
+    const stopLifecycle = shellLifecycle?.subscribe?.(next => {
+      if (next.host.status === 'running' && latestSnapshot.current === null && lastSyncFailure.current !== null) recoverInitialConnection()
+    })
     window.addEventListener('online', recoverInitialConnection)
     return () => {
       alive.current = false
+      clearSyncRetry()
       guard.current.invalidate()
       request.current?.abort()
       renewal.stop()
+      stopResume?.()
+      stopLifecycle?.()
       window.removeEventListener('online', recoverInitialConnection)
     }
-  }, [synchronize, renewal])
+  }, [clearSyncRetry, synchronize, renewal])
 
   // Browsers renew at `renewAfter` (and on any 401 renewal-required); a hidden tab catches up when shown.
   const renewAfter = snapshot && hostView(snapshot) && !currentShell() ? snapshot.device.renewAfter : null
@@ -720,6 +760,8 @@ export function useHarness(startAtHome = false) {
     }
     // Offline emulation and some networks keep an open response streaming; the authority is fetched again on reconnect.
     const offline = () => {
+      clearSyncRetry()
+      syncRetryAttempt.current = 0
       openingRead = undefined
       wakeRead = undefined
       openGeneration++
@@ -728,6 +770,8 @@ export function useHarness(startAtHome = false) {
       stream.suspend()
     }
     const reconnect = () => {
+      clearSyncRetry()
+      syncRetryAttempt.current = 0
       const done = wakeRead ?? synchronize('all', true)
       if (!stream.open) {
         // Visibility, online, and opening during the same authority check can share it. Recheck a later opening.
@@ -746,6 +790,16 @@ export function useHarness(startAtHome = false) {
     const visible = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) reconnect()
     }
+    const shellLifecycle = currentShell()?.lifecycle
+    const stopResume = shellLifecycle?.onResume?.(() => {
+      if (!disposed && navigator.onLine) reconnect()
+    })
+    let lastHostStatus: string | undefined
+    const stopLifecycle = shellLifecycle?.subscribe?.(next => {
+      const previous = lastHostStatus
+      lastHostStatus = next.host.status
+      if (!disposed && previous !== undefined && previous !== 'running' && next.host.status === 'running' && navigator.onLine) reconnect()
+    })
     const metadataTimer = setInterval(() => {
       if (!document.hidden && navigator.onLine) void synchronize('poll')
     }, 30_000)
@@ -754,16 +808,19 @@ export function useHarness(startAtHome = false) {
     document.addEventListener('visibilitychange', visible)
     return () => {
       disposed = true
+      clearSyncRetry()
       shadow?.reset()
       clearInterval(metadataTimer)
       openGeneration++
       stream.close()
       if (activeStream.current?.stream === stream) activeStream.current = null
+      stopResume?.()
+      stopLifecycle?.()
       window.removeEventListener('offline', offline)
       window.removeEventListener('online', online)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [identity, selectedId, synchronize, publishDetail, publishSnapshot, publishBody, publishNotice, renew])
+  }, [clearSyncRetry, identity, selectedId, synchronize, publishDetail, publishSnapshot, publishBody, publishNotice, renew])
 
   return {
     startAtHome,

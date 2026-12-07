@@ -238,6 +238,7 @@ const CODESIGN = '/usr/bin/codesign'
 class MacHelperBackend implements PresenceBackend {
   readonly kind = 'macos-helper' as const
   private cached?: { at: number; value: PresenceAvailability }
+  private checking?: Promise<PresenceAvailability>
 
   constructor(
     private readonly path: string,
@@ -248,11 +249,27 @@ class MacHelperBackend implements PresenceBackend {
     private readonly identity?: PresenceIdentity,
   ) {}
 
+  private refresh(): Promise<PresenceAvailability> {
+    this.checking ??= this.check()
+      .then(value => {
+        this.cached = { at: Date.now(), value }
+        return value
+      })
+      .finally(() => {
+        this.checking = undefined
+      })
+    return this.checking
+  }
+
   async availability(): Promise<PresenceAvailability> {
-    if (this.cached && Date.now() - this.cached.at < 60_000) return this.cached.value
-    const value = await this.check()
-    this.cached = { at: Date.now(), value }
-    return value
+    if (this.cached) {
+      if (Date.now() - this.cached.at >= 60_000) {
+        // Revalidate in the background so status polls and host-info never stall on codesign; confirm() always re-checks live.
+        void this.refresh().catch(() => {})
+      }
+      return this.cached.value
+    }
+    return this.refresh()
   }
 
   /** File ownership and mode, then the code signature pinned by cdhash (trust on first use). */

@@ -1,7 +1,7 @@
 'use strict'
 // Host discovery for the Electron shell. Mirrors the checks of apps/host/src/host-state.ts in CommonJS,
 // because the Electron main process loads plain .cjs files and cannot import the TypeScript sources.
-const { request } = require('node:http')
+const { Agent, request } = require('node:http')
 const { lstat, readFile } = require('node:fs/promises')
 const { dirname, isAbsolute } = require('node:path')
 
@@ -10,6 +10,22 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const STATE_KEYS = ['version', 'pid', 'hostId', 'instanceId', 'socketPath', 'loopbackOrigin', 'tlsOrigin', 'startedAt', 'dataDir']
 const SOCKET_HOST = 'latch.unix'
 const INFO_LIMIT = 64 * 1024
+const SOCKET_AGENT_TIMEOUT_MS = 15_000
+const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+const RETRYABLE_RESET_CODES = new Set(['ECONNRESET', 'EPIPE'])
+/**
+ * Dedicated Unix-socket pool whose idle timeout (15 s) stays strictly shorter than the Host's keepAliveTimeout (65 s),
+ * avoiding keep-alive close races (`ECONNRESET`) on pooled `host.sock` requests.
+ */
+const socketAgent = new Agent({ keepAlive: true, keepAliveMsecs: 1_000, timeout: SOCKET_AGENT_TIMEOUT_MS, maxFreeSockets: 16 })
+
+/** Closes idle pooled Unix sockets (e.g. after Mac sleep or Host restart) without interrupting active streams. */
+function resetSocketPool() {
+  for (const sockets of Object.values(socketAgent.freeSockets)) {
+    if (!sockets) continue
+    for (const socket of [...sockets]) socket.destroy()
+  }
+}
 
 function isUrl(value) {
   if (typeof value !== 'string') return false
@@ -69,9 +85,32 @@ async function readHostStateFile(path) {
  * @param {{ method?: string, path?: string, headers?: Record<string, string>, body?: Buffer, bodyStream?: ReadableStream<Uint8Array>, bodyLimit?: number, check?: () => void, signal?: AbortSignal, timeoutMs?: number }} [options]
  */
 function socketRequest(socketPath, { method = 'GET', path, headers = {}, body, ...rest } = {}) {
+  /** @type {Record<string, string>} */
   const outgoing = { ...headers, host: SOCKET_HOST }
   if (body !== undefined) outgoing['content-length'] = String(body.length)
-  return exchange(() => request({ socketPath, method, path, headers: outgoing }), { body, ...rest })
+  // Long-lived SSE streams stay outside the pooled agent so pool resets and limits never affect them.
+  const accept = Object.entries(outgoing).find(([key]) => key.toLowerCase() === 'accept')?.[1]
+  const streamRequest = typeof accept === 'string' && accept.toLowerCase().includes('text/event-stream')
+  const send = fresh =>
+    exchange(() => request({ socketPath, method, path, headers: outgoing, agent: fresh || streamRequest ? false : socketAgent }), {
+      body,
+      ...rest,
+    })
+  return send(false).catch(error => {
+    const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
+    const reused = error && typeof error === 'object' && Reflect.get(error, 'reusedSocket') === true
+    if (
+      reused
+      && !rest.bodyStream
+      && !rest.signal?.aborted
+      && IDEMPOTENT_METHODS.has(String(method).toUpperCase())
+      && typeof code === 'string'
+      && RETRYABLE_RESET_CODES.has(code)
+    ) {
+      return send(true)
+    }
+    throw error
+  })
 }
 
 /**
@@ -112,6 +151,13 @@ function exchange(open, { body, bodyStream, bodyLimit, check, signal, timeoutMs 
     req.once('error', error => {
       if (timer) clearTimeout(timer)
       void reader?.cancel().catch(() => {})
+      if (!responded && req.reusedSocket && error && typeof error === 'object') {
+        try {
+          Object.defineProperty(error, 'reusedSocket', { value: true, configurable: true })
+        } catch {
+          // Ignore non-extensible error objects.
+        }
+      }
       reject(error)
     })
     if (reader) {
@@ -219,7 +265,7 @@ function parseHostInfo(value) {
   return value
 }
 
-async function queryHostInfo(socketPath, timeoutMs = 2_000) {
+async function queryHostInfo(socketPath, timeoutMs = 5_000) {
   const { request: req, response } = await socketRequest(socketPath, {
     path: '/link/api/host-info',
     headers: { accept: 'application/json' },
@@ -252,7 +298,7 @@ function isAlive(pid) {
  * host-info over the socket reports the same pid, hostId and instanceId.
  * Returns `{ ok: true, info }` or `{ ok: false, reason }` (Chinese, for the error page).
  */
-async function inspectHostState(state, { timeoutMs = 2_000, uid = /** @type {() => number} */ (process.getuid)() } = {}) {
+async function inspectHostState(state, { timeoutMs = 5_000, uid = /** @type {() => number} */ (process.getuid)() } = {}) {
   const directory = dirname(state.socketPath)
   let stats
   try {
@@ -295,6 +341,7 @@ module.exports = {
   exchange,
   readHostStateFile,
   socketRequest,
+  resetSocketPool,
   readBody,
   queryHostInfo,
   inspectHostState,

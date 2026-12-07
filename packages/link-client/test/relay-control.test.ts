@@ -1,6 +1,8 @@
+import { Duplex } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
-import { denyBatchDigest, routeId, type RelayMessage } from '@latch-code/link-wire'
+import { denyBatchDigest, encodeFrame, encodeMessage, routeId, type RelayMessage } from '@latch-code/link-wire'
 import { RelayControl } from '../src/relay-control.ts'
+import { RelaySocket } from '../src/websocket.ts'
 import { nodeCrypto } from '../src/crypto.ts'
 
 const mocked = vi.hoisted(() => ({ peer: undefined as unknown }))
@@ -85,4 +87,30 @@ it('times out an unacknowledged batch without marking delivery complete', async 
   await vi.waitFor(() => expect(sent.some(message => message.type === 'deny')).toBe(true))
   await vi.advanceTimersByTimeAsync(5000)
   await rejection
+})
+it('closes a silent half-open RelaySocket on probe() timeout and keeps a responsive one open', async () => {
+  vi.useFakeTimers()
+  const makeStream = () =>
+    new Duplex({
+      read() {},
+      write(_chunk, _encoding, callback) {
+        callback()
+      },
+    })
+  const silent = makeStream()
+  const deadPeer = new RelaySocket(silent, true, undefined, { version: 2, applicationPing: true })
+  deadPeer.probe(500)
+  await vi.advanceTimersByTimeAsync(500)
+  await expect(deadPeer.receive(10)).rejects.toThrow('Relay transport closed')
+
+  const live = makeStream()
+  const livePeer = new RelaySocket(live, true, undefined, { version: 2, applicationPing: true })
+  livePeer.probe(500)
+  live.push(encodeFrame({ opcode: 2, payload: encodeMessage({ type: 'pong' }, 2) }))
+  await vi.advanceTimersByTimeAsync(600)
+  // Still open after the probe window because pong arrived.
+  live.push(encodeFrame({ opcode: 2, payload: encodeMessage({ type: 'ping' }, 2) }))
+  const received = await livePeer.receive(100)
+  expect(received.type).toBe('ping')
+  livePeer.close()
 })

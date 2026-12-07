@@ -121,3 +121,145 @@ it('shares the authoritative read when the browser comes online and its new subs
     vi.unstubAllGlobals()
   }
 })
+
+it('auto-retries after initial load failure, recovers transient sync errors while SSE stays open, and reconnects on shell resume', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const resumeCallbacks = new Set<() => void>()
+  const previousShell = (window as unknown as { latchShell?: unknown }).latchShell
+  ;(window as unknown as { latchShell?: unknown }).latchShell = {
+    kind: 'electron',
+    lifecycle: {
+      get: vi.fn(),
+      setLoginItem: vi.fn(),
+      setKeepAwake: vi.fn(),
+      restartHost: vi.fn(),
+      subscribe: () => () => {},
+      onResume: (callback: () => void) => {
+        resumeCallbacks.add(callback)
+        return () => {
+          resumeCallbacks.delete(callback)
+        }
+      },
+    },
+  }
+  const snapshot = (): AppSnapshot => ({
+    instanceId: 'host',
+    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName: 'test',
+    revision: 1,
+    tasks: [],
+    tasksComplete: true,
+    approvals: [],
+    device: {
+      id: 'reader',
+      name: 'Reader',
+      current: true,
+      listener: 'unix',
+      scopes: ['view'],
+      status: 'active',
+      dataScope: 'all',
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+  })
+  let failNext = true
+  vi.mocked(api).mockImplementation(async () => {
+    if (failNext) {
+      failNext = false
+      throw new TypeError('Failed to fetch')
+    }
+    return snapshot()
+  })
+  let handlers!: EventStreamHandlers
+  let open = false
+  const streamReconnect = vi.fn()
+  const deferReconnect = vi.fn(() => {
+    open = false
+  })
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return {
+      get open() {
+        return open
+      },
+      close() {},
+      reconnect: streamReconnect,
+      repair: () => false,
+      suspend() {},
+      deferReconnect,
+    }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  try {
+    // 1. Initial load fails transiently -> auto-retries after 1 s without requiring window.online.
+    await act(async () => root.render(createElement(App)))
+    expect(harness.snapshot).toBeNull()
+    expect(harness.connection).toBe('reconnecting')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect(harness.snapshot).not.toBeNull()
+    open = true
+    await act(async () => handlers.onOpen())
+    expect(harness.connection).toBe('connected')
+
+    // 2. Transient synchronize() failure while SSE stays open -> recovers after 1 s instead of sticking 30 s.
+    failNext = true
+    await act(async () => {
+      await harness.refresh()
+    })
+    expect(harness.connection).toBe('reconnecting')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect(harness.connection).toBe('connected')
+    expect(harness.error).toBe('')
+
+    // 3. Mac sleeps (host-state: sleeping) then wakes via shell lifecycle.onResume -> reconnects immediately.
+    await act(async () =>
+      handlers.onEvent({
+        event: 'host-state',
+        data: JSON.stringify({
+          type: 'host-state',
+          instanceId: 'host',
+          state: 'sleeping',
+          reason: 'sleep',
+          at: '2026-10-25T14:41:00.000Z',
+          retryAfter: 10,
+        }),
+      }),
+    )
+    expect(harness.hostNotice?.state).toBe('sleeping')
+    expect(deferReconnect).toHaveBeenCalledWith(10_000)
+    streamReconnect.mockClear()
+    await act(async () => {
+      for (const callback of resumeCallbacks) callback()
+    })
+    expect(streamReconnect).toHaveBeenCalledOnce()
+    open = true
+    await act(async () => handlers.onOpen())
+    expect(harness.connection).toBe('connected')
+    expect(harness.hostNotice).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    if (previousShell === undefined) delete (window as unknown as { latchShell?: unknown }).latchShell
+    else (window as unknown as { latchShell?: unknown }).latchShell = previousShell
+    vi.useRealTimers()
+    vi.resetAllMocks()
+    vi.unstubAllGlobals()
+  }
+})

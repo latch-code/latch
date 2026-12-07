@@ -13,7 +13,7 @@ import {
 import { AppError, type HarnessDriver, type HarnessPlugin } from '@latch-code/sdk'
 import { catalogueReadOf } from './catalogue.ts'
 import { AgentRuntime, CLIENT_VERSION } from './runtime.ts'
-import { commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'
+import { clearCommandLookupCache, commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'
 import { harnessLogin, presetRecord, readOwnVersion } from './login.ts'
 import { commandName, knownModes, selectProfile, validateAgentDefinition } from './permission.ts'
 import type { HarnessProfile } from './profiles/index.ts'
@@ -48,7 +48,7 @@ export { accountEnvironment } from './environment.ts'
 export { loadLoginShell, loginShellValues } from './login-shell.ts'
 export { compareVersions, onVersionChange } from './version.ts'
 export { claudeConfigDir } from './claude-store.ts'
-export { personCommandDirectories, personPathDirectories, resolveCommand, setCommandSearch } from './command.ts'
+export { cachedResolveCommand, personCommandDirectories, personPathDirectories, resolveCommand, setCommandSearch } from './command.ts'
 export { DSH_CONSULTATION_GUARD_VERSION } from './profiles/dsh-mode.ts'
 export { commandName, isRetiredAdapterDefinition, launchHash, selectProfile, validateAgentDefinition } from './permission.ts'
 export type { AccountBindingRecord, AccountBindings, AcpAgentOptions, AgentRecord, CliStoreAccess } from './types.ts'
@@ -64,6 +64,7 @@ let lookupEpoch = 0
 /** Drops every agent's cached command lookup; the next status looks again. */
 export function forgetCommandLookups(): void {
   lookupEpoch++
+  clearCommandLookupCache()
   forgetVersions()
 }
 

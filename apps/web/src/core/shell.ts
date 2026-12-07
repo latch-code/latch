@@ -530,6 +530,8 @@ export interface LatchShell {
     restartHost(): Promise<ShellLifecycleResult>
     /** Main pushes each change; returns the function that stops listening. */
     subscribe(callback: (lifecycle: ShellLifecycle) => void): () => void
+    /** Main signals when this Mac wakes from sleep so the page reconnects at once; absent in older shells. */
+    onResume?(callback: () => void): () => void
   }
   cli?: {
     /** The installed executable path, supplied only to the main window for this Mac. */

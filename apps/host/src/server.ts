@@ -240,6 +240,7 @@ import { MODE_CONFIG_ID, PluginRegistry, modeChange, type RegisteredHarnessOffer
 import { canonicalJson, sha256Hex, redactKnownSecrets, syncDirectory } from '@latch-code/core/node-kit'
 import {
   assertCommandVersion,
+  cachedResolveCommand,
   createAcpAgentPlugin,
   loginShellValues,
   forgetCommandLookups,
@@ -2657,6 +2658,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * folders still do not overlap; one that fails is kept in settings and listed with its reason.
      */
     const projectStates = new Map<string, ProjectState>()
+    /** Coalesces concurrent non-fresh listing checks for the same saved project and folder configuration. */
+    const pendingProjectStates = new Map<string, Promise<ProjectState>>()
     /** Projects last seen unusable, so becoming unusable is audited once per transition. */
     const unusableProjects = new Set<string>()
 
@@ -2701,32 +2704,44 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * `readable` adds R10. A project that turns unusable is logged and audited (`workspace.disabled`, record only).
      */
     async function projectState(record: WorkspaceRecord, check: { fresh?: boolean; readable?: boolean } = {}): Promise<ProjectState> {
+      const key = stateKey(record)
       const cached = projectStates.get(record.id)
-      if (!check.fresh && !check.readable && cached && cached.key === stateKey(record) && now() - cached.at < PROJECT_STATE_TTL)
-        return cached
-      const state = await computeProjectState(record, check.readable ?? false)
-      projectStates.set(record.id, state)
-      if (!state.failure) {
-        unusableProjects.delete(record.id)
-        return state
+      if (!check.fresh && !check.readable && cached && cached.key === key && now() - cached.at < PROJECT_STATE_TTL) return cached
+      const inflightKey = !check.fresh && !check.readable ? `${record.id}\0${key}` : undefined
+      if (inflightKey) {
+        const existing = pendingProjectStates.get(inflightKey)
+        if (existing) return existing
       }
-      if (unusableProjects.has(record.id)) return state
-      unusableProjects.add(record.id)
-      logNoted('project-unavailable', { id: record.id }, `项目「${record.name}」暂不可用：${state.failure.message}`)
-      // Disabling only removes access, so a failed record never keeps the project usable.
-      await audit
-        .append({
-          action: 'workspace.disabled',
-          actor: starting ? startupActor : { listener: 'host' },
-          target: record.id,
-          detail: {
-            workspaceId: record.id,
-            reason: state.failure.reason,
-            ...(state.failure.index !== undefined ? { folderIndex: state.failure.index } : {}),
-          },
-        })
-        .catch(cause => logNoted('audit-write-failed', { error: cause }, `审计记录写入失败（workspace.disabled）：${errorText(cause)}`))
-      return state
+      const run = (async (): Promise<ProjectState> => {
+        const state = await computeProjectState(record, check.readable ?? false)
+        projectStates.set(record.id, state)
+        if (!state.failure) {
+          unusableProjects.delete(record.id)
+          return state
+        }
+        if (unusableProjects.has(record.id)) return state
+        unusableProjects.add(record.id)
+        logNoted('project-unavailable', { id: record.id }, `项目「${record.name}」暂不可用：${state.failure.message}`)
+        // Disabling only removes access, so a failed record never keeps the project usable.
+        await audit
+          .append({
+            action: 'workspace.disabled',
+            actor: starting ? startupActor : { listener: 'host' },
+            target: record.id,
+            detail: {
+              workspaceId: record.id,
+              reason: state.failure.reason,
+              ...(state.failure.index !== undefined ? { folderIndex: state.failure.index } : {}),
+            },
+          })
+          .catch(cause => logNoted('audit-write-failed', { error: cause }, `审计记录写入失败（workspace.disabled）：${errorText(cause)}`))
+        return state
+      })()
+      if (!inflightKey) return run
+      pendingProjectStates.set(inflightKey, run)
+      return run.finally(() => {
+        if (pendingProjectStates.get(inflightKey) === run) pendingProjectStates.delete(inflightKey)
+      })
     }
 
     /** Recomputes every saved project now, e.g. at startup and after a settings write. */
@@ -11249,9 +11264,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** The start directory, then every saved project; an unusable one carries its reason, so it can still be edited and removed. */
     async function projectInfos(): Promise<WorkspaceInfo[]> {
-      const infos = [startInfo()]
-      for (const record of config.settings().workspaces) infos.push(projectInfo(record, await projectState(record)))
-      return infos
+      const records = config.settings().workspaces
+      const states = await Promise.all(records.map(record => projectState(record)))
+      return [startInfo(), ...records.map((record, index) => projectInfo(record, states[index]!))]
     }
 
     /** As last checked, for synchronous callers; a project never checked yet counts as unusable. */
@@ -12431,7 +12446,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const agent = config.settings().agents.find(item => item.id === harness.id)
           const store = agent && sessionStorePlace(agent)
           const path = agent?.confirmedCommand
-          const found = isAdmin && agent ? resolveCommand(agent.command) : undefined
+          const found = isAdmin && agent ? cachedResolveCommand(agent.command) : undefined
           const outdated = isAdmin && agent && harness.statusReason === 'outdated' ? outdatedCommand(agent, found) : undefined
           const update =
             isAdmin && agent && !outdated && harness.statusReason !== 'moved' && found
@@ -12871,8 +12886,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function forgetStream(res: ServerResponse): void {
-      streams.get(res)?.delta?.clear()
+      const stream = streams.get(res)
+      if (!stream) return
+      stream.delta?.clear()
       streams.delete(res)
+      traffic.close(stream.meter)
     }
 
     function send(res: ServerResponse, event: ChangeEvent | TaskStateEvent, batch?: TaskDeltaBatch, nativeCursorOverride?: string): void {
@@ -12965,9 +12983,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       stream.lastSentRevision = event.revision
     }
 
-    function write(res: ServerResponse, stream: EventStream, kind: FrameKind, frame: string, sessionId?: string): void {
-      res.write(frame)
+    function write(res: ServerResponse, stream: EventStream, kind: FrameKind, frame: string, sessionId?: string): boolean {
+      if (res.destroyed || res.writableEnded) {
+        forgetStream(res)
+        return false
+      }
+      try {
+        res.write(frame)
+      } catch {
+        forgetStream(res)
+        if (!res.destroyed) res.destroy()
+        return false
+      }
       traffic.frame(stream.meter, kind, Buffer.byteLength(frame), sessionId)
+      return true
     }
 
     /** The Host's own availability goes to every stream whose credential is still accepted, outside the revision order. */
@@ -13379,9 +13408,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     const unsubscribe = harnessHub.subscribe(refresh)
     const heartbeat = setInterval(() => {
-      for (const [res, stream] of streams) {
+      for (const [res, stream] of [...streams]) {
         if (!streamAllowed(stream)) {
-          res.end()
+          if (!res.writableEnded && !res.destroyed) res.end()
           forgetStream(res)
         } else write(res, stream, 'heartbeat', stream.nativeOpening ? `id: ${nativeReplay.cursor()}\n: heartbeat\n\n` : ': heartbeat\n\n')
       }
@@ -13486,15 +13515,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         // Recorded after the announcement: the Mac may be asleep before a write lands, the clients must hear it first.
         if (input.state === 'sleeping') await computer.sleeping()
-        if (input.state === 'awake') await computer.awake()
+        if (input.state === 'awake') {
+          await computer.awake()
+          nativeRoutes.wake()
+        }
         json(res, { ok: true })
         return true
       }
       if (path === '/link/api/host-info' && method === 'GET') {
         if (!isLocalListener(listener.listener)) throw new AppError(404, 'not-found', '接口不存在')
-        const tasks = (await hub!.listTasks()).map(questionSummary)
-        const running = tasks.filter(task => task.status === 'running').length
-        const waiting = tasks.filter(task => task.status === 'waiting-approval').length
+        const [{ running, waiting }, presenceView] = await Promise.all([hub!.activityCounts(), presenceStatus()])
         const info: HostInfo = {
           product: 'Latch',
           version: LATCH_VERSION,
@@ -13505,7 +13535,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           loopbackOrigin,
           tlsOrigin: tlsOrigin ?? null,
           devMode: true,
-          presence: await presenceStatus(),
+          presence: presenceView,
           activeSessions: running + waiting,
           activity: { running, waiting },
           scheduleWake: scheduleWake(),
@@ -18258,6 +18288,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           resume = nativeReplay.resume(epoch, Number(after), sessionId)
         }
         if (!caller.credentialHash) throw authFailure('unauthorized')
+        if (req.destroyed || res.destroyed || res.writableEnded) return
         res.writeHead(200, {
           'content-type': 'text/event-stream',
           'cache-control': 'no-store, no-transform',
@@ -18277,6 +18308,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? { delta: new TaskDeltaStream(randomUUID(), deltaCache) }
             : {}),
         })
+        const cleanupStream = () => {
+          forgetStream(res)
+        }
+        req.once('close', cleanupStream)
+        res.once('close', cleanupStream)
+        res.once('error', cleanupStream)
         if (resume?.kind === 'events') {
           // Coalesce runs of identical-session body refreshes; when a burst replay carries many or heavy task-state
           // snapshots for the same session (>8 frames or >256 KiB), coalesce to the latest so reconnecting never floods
@@ -18348,10 +18385,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             directoryEpoch: relayDirectory.epoch(),
             relayEpoch: relayEpoch(),
           })
-        req.on('close', () => {
-          forgetStream(res)
-          traffic.close(meter)
-        })
         return
       }
       if (path === '/link/api/traffic' && method === 'GET') {

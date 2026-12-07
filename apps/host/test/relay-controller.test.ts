@@ -221,3 +221,41 @@ it('revokes each role socket by its own origin and locked address', async () => 
   expect(leases!.map(lease => lease.revoked.aborted)).toEqual([false, true, true])
   expect(leases![0]!.permitted()).toBe(true)
 })
+
+it('wakes backed-off relay nodes immediately and probes open control connections on wake()', async () => {
+  const profile = relayProfile()
+  const probe = vi.fn()
+  let attempts = 0
+  let finish!: (error: Error) => void
+  const closed = new Promise<Error>(resolve => {
+    finish = resolve
+  })
+  vi.spyOn(RelayControl, 'connect').mockImplementation(async () => {
+    attempts++
+    if (attempts === 1) throw new Error('network sleeping')
+    return {
+      close: () => finish(new RelayClosed(1000)),
+      closed,
+      isClosed: () => false,
+      permitted: () => true,
+      probe,
+      accept: () => closed.then(error => Promise.reject(error)),
+      register: async () => ({ token: randomBytes(32) }),
+    } as unknown as RelayControl
+  })
+  controller = new HostRelayController({
+    profiles: { snapshot: () => ({ profiles: [profile] }) },
+    devices: { nativeReachable: () => true, nativeRevocations: () => [] },
+    audit: { append: async () => {} },
+  } as unknown as RelayControllerOptions)
+
+  // First dial fails and enters backoff wait; wake() interrupts it at once instead of waiting out the timer.
+  await vi.waitFor(() => expect(controller!.status()[0]?.status).toBe('waiting'))
+  controller.wake()
+  await vi.waitFor(() => expect(controller!.status()[0]?.status).toBe('connected'))
+  expect(attempts).toBe(2)
+
+  // Calling wake() while connected probes the live control socket for half-open sleep breakage.
+  controller.wake()
+  expect(probe).toHaveBeenCalledOnce()
+})

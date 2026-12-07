@@ -81,7 +81,7 @@ async function setup() {
   let pairing = false,
     ready = true,
     direct: { host: string; port: number } | null = { host: row.address, port: 4319 }
-  const hooks = { wake: async (_gateway: string, _local: string): Promise<void> => {} }
+  const hooks = { wake: async (_gateway: string, _local: string): Promise<void> => {}, onNetworkChange: vi.fn() }
   const controller = new NativeNetwork({
     profiles,
     networks,
@@ -91,6 +91,7 @@ async function setup() {
     pairing: () => pairing,
     discoveryReady: () => ready,
     wake: (gateway, local) => hooks.wake(gateway, local),
+    onNetworkChange: () => hooks.onNetworkChange(),
   })
   cleanups.push(() => controller.close())
   await vi.waitFor(() => expect(controller.lan()).toHaveLength(1))
@@ -616,4 +617,27 @@ it('waits on a Local Network refusal without retrying, and publishes at once whe
   expect(s.controller.localNetwork()).toBeUndefined()
   s.bind(null)
   expect(s.controller.localNetwork()).toBeUndefined()
+})
+it('clears retry backoff on wake() and reports network interface changes to onNetworkChange', async () => {
+  const s = await setup()
+  const before = s.hooks.onNetworkChange.mock.calls.length
+  s.backend.change([{ ...row, address: '192.168.1.9' }])
+  expect(s.hooks.onNetworkChange).toHaveBeenCalledTimes(before + 1)
+
+  // Force a publish failure so NativeNetwork enters its 30 s retry backoff, then verify wake() recovers at once.
+  let failOnce = true
+  const publish = s.backend.publish.bind(s.backend)
+  vi.spyOn(s.backend, 'publish').mockImplementation(async (services, epoch) => {
+    if (failOnce) {
+      failOnce = false
+      throw new Error('sleep transient')
+    }
+    return publish(services, epoch)
+  })
+  s.backend.change([row])
+  s.pair(true)
+  await vi.waitFor(() => expect(failOnce).toBe(false))
+  expect(s.controller.lan()).toHaveLength(0)
+  s.controller.wake()
+  await vi.waitFor(() => expect(s.controller.lan()).toHaveLength(1))
 })

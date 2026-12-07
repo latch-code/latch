@@ -55,7 +55,21 @@ async function hostStateStream(device: TestDevice) {
     controller.abort()
     await reading
   })
-  return state
+  return {
+    ...state,
+    get text() {
+      return state.text
+    },
+    get events() {
+      return state.events
+    },
+    get done() {
+      return state.done
+    },
+    close() {
+      controller.abort()
+    },
+  }
 }
 
 const hostState = (t: TestHost, body: unknown, listener: 'unix' | 'loopback-tcp' = 'unix') =>
@@ -154,6 +168,20 @@ describe('host state announcements', () => {
     })
     await expect.poll(async () => (await t.host.bridge.detail(waiting.sessionId)).summary.status).toBe('waiting-approval')
     expect(await queryHostInfo(t.host.socketPath)).toMatchObject({ activeSessions: 2, activity: { running: 1, waiting: 1 } })
+  })
+
+  it('delivers host-state frames to healthy SSE streams even after another SSE client drops abruptly', async () => {
+    const t = await testHost()
+    const desktop = await t.enroll()
+    const broken = await hostStateStream(desktop)
+    const healthy = await hostStateStream(desktop)
+    await expect.poll(() => broken.text).toContain('event: refresh')
+    await expect.poll(() => healthy.text).toContain('event: refresh')
+    broken.close()
+    expect((await hostState(t, { state: 'sleeping' })).status).toBe(200)
+    await expect.poll(() => healthy.events.map(event => event.state)).toEqual(['sleeping'])
+    expect((await hostState(t, { state: 'awake' })).status).toBe(200)
+    await expect.poll(() => healthy.events.map(event => event.state)).toEqual(['sleeping', 'awake'])
   })
 })
 

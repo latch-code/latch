@@ -44,6 +44,8 @@ interface NodeState {
   tokens: Map<string, Uint8Array>
   status: 'connecting' | 'connected' | 'waiting' | 'attention' | 'refused' | 'mismatch'
   retryAt?: number
+  retryWake?: AbortController
+  woken?: boolean
   connectedAt?: number
   /** The node's region and the latest HELLO round trip on its control connection, for the nearest-region hint. */
   region?: string
@@ -160,6 +162,19 @@ export class HostRelayController {
       this.nodes.set(profile.relayId, state)
       state.done = this.run(profile, state)
     }
+  }
+  /** Interrupts long retry backoffs and probes open control connections after Mac wake or a network change. */
+  wake(): void {
+    if (this.stopped) return
+    for (const state of this.nodes.values()) {
+      if (state.retryWake) {
+        state.woken = true
+        state.retryWake.abort()
+      } else if (state.control && !state.control.isClosed()) {
+        state.control.probe?.()
+      }
+    }
+    this.reconcile()
   }
   private async resolve(
     signal: AbortSignal,
@@ -536,10 +551,22 @@ export class HostRelayController {
         // its original key alone can reclaim it. A second conflict after that window still rotates the route.
         const wait = retryColdRoute ? 21_000 : Math.min(300_000, 1000 * 2 ** Math.min(attempts++, 9))
         state.retryAt = Date.now() + wait
+        const retryWake = retryColdRoute ? undefined : new AbortController()
+        if (retryWake) state.retryWake = retryWake
+        const signal = retryWake ? AbortSignal.any([state.abort.signal, retryWake.signal]) : state.abort.signal
         try {
-          await delay(wait, undefined, { signal: state.abort.signal })
+          await delay(wait, undefined, { signal })
         } catch {
+          if (state.abort.signal.aborted) return
+          if (state.woken) {
+            state.woken = false
+            attempts = 0
+            continue
+          }
           return
+        } finally {
+          if (state.retryWake === retryWake) state.retryWake = undefined
+          state.retryAt = undefined
         }
       }
     }

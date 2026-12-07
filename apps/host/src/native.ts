@@ -360,6 +360,8 @@ export async function startNativeHost(options: NativeHostOptions) {
       try {
         prepared.listen(next.port, canonicalBindAddress(next.host))
         await once(prepared, 'listening', { signal: stopped.signal })
+        // Keep a post-listen error listener so transient interface drops do not crash the Host.
+        prepared.on('error', () => {})
       } catch {
         staging.delete(prepared)
         prepared.close(() => {})

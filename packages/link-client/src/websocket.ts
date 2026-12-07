@@ -53,6 +53,8 @@ export class RelaySocket {
   private bytes = 0
   private readonly heartbeat: ReturnType<typeof setInterval>
   private lastSeen = Date.now()
+  private seenCount = 0
+  private probeTimer?: ReturnType<typeof setTimeout>
   private readonly policy: RelaySocketPolicy
   private sends: Promise<void> = Promise.resolve()
   private queuedSendBytes = 0
@@ -116,7 +118,14 @@ export class RelaySocket {
         const frameBytes =
           frame.payload.length + (frame.payload.length <= 125 ? 2 : frame.payload.length <= 65535 ? 4 : 10) + (this.outgoingMask ? 0 : 4)
         this.readWireBytes += frameBytes
-        if (!this.policy.applicationPing || frame.opcode === 2 || frame.opcode === 8) this.lastSeen = Date.now()
+        if (!this.policy.applicationPing || frame.opcode === 2 || frame.opcode === 8) {
+          this.lastSeen = Date.now()
+          this.seenCount++
+          if (this.probeTimer) {
+            clearTimeout(this.probeTimer)
+            this.probeTimer = undefined
+          }
+        }
         if (frame.opcode === 8) {
           if (frame.payload.length === 1) throw new Error('Invalid relay close')
           const code = frame.payload.length ? frame.payload[0]! * 256 + frame.payload[1]! : 1000
@@ -304,9 +313,29 @@ export class RelaySocket {
       coverBatches: outer?.batches ?? 0,
     }
   }
+  /** Sends an immediate ping and closes the socket if no frame arrives within `timeoutMs` (half-open sleep recovery). */
+  probe(timeoutMs = 5_000): void {
+    if (this.failure || (this.policy.applicationPing && !this.outgoingMask)) return
+    const baseline = this.seenCount
+    if (this.probeTimer) clearTimeout(this.probeTimer)
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = undefined
+      if (!this.failure && this.seenCount === baseline) this.close(1001)
+    }, timeoutMs)
+    this.probeTimer.unref()
+    void (
+      this.policy.applicationPing
+        ? this.send({ type: 'ping' })
+        : this.writeFrame(encodeFrame({ opcode: 9, payload: new Uint8Array() }, this.outgoingMask ? randomBytes(4) : undefined))
+    ).catch(() => this.close(4302))
+  }
   /** Only the authenticated attach transition may relinquish relay-level idle checks. */
   markSpliced(): void {
     clearInterval(this.heartbeat)
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer)
+      this.probeTimer = undefined
+    }
   }
   guardWrites(valid: () => boolean): void {
     this.validWrite = valid
@@ -318,6 +347,10 @@ export class RelaySocket {
     if (this.failure) return
     this.failure = error
     clearInterval(this.heartbeat)
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer)
+      this.probeTimer = undefined
+    }
     this.outer?.close()
     this.waiter?.reject(error)
     this.waiter = undefined

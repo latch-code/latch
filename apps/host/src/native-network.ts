@@ -47,6 +47,8 @@ interface NetworkOptions {
   release?(): Promise<void>
   /** Makes the system resolve the LAN router's hardware address; by default one datagram to it from the LAN address. */
   wake?(gateway: string, local: string): Promise<void>
+  /** Called when the OS reports a network interface change (e.g. Wi-Fi reconnect after wake). */
+  onNetworkChange?(): void
 }
 
 /**
@@ -165,6 +167,11 @@ export class NativeNetwork {
     this.routers.clear()
     this.reconcile()
   }
+  /** Clears transient retry backoff after Mac wake so interface discovery and binding recover at once. */
+  wake(): void {
+    this.retryAt = 0
+    this.reconcile()
+  }
   reconcile(): void {
     if (this.stopping) return
     if (this.operation) {
@@ -251,6 +258,7 @@ export class NativeNetwork {
           this.access = 'unknown'
           this.table = 'unknown'
           this.invalidate()
+          this.options.onNetworkChange?.()
         }),
         backend.onStatus(status => {
           // A refusal for want of Local Network access does not end by retrying: the helper waits for access and says

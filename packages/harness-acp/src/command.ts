@@ -90,6 +90,14 @@ export function personCommandDirectories(): string[] {
 }
 
 let searched: (() => readonly string[]) | undefined
+const COMMAND_CACHE_TTL_MS = 5_000
+const COMMAND_CACHE_LIMIT = 256
+const commandCache = new Map<string, { at: number; path: string | undefined }>()
+
+/** Drops cached PATH lookups used by display/catalog polling. */
+export function clearCommandLookupCache(): void {
+  commandCache.clear()
+}
 
 /**
  * Where bare command names are looked for. Off until the start script turns it on, so that a test Host, which may hold a
@@ -98,6 +106,7 @@ let searched: (() => readonly string[]) | undefined
  */
 export function setCommandSearch(directories: (() => readonly string[]) | undefined): void {
   searched = directories
+  commandCache.clear()
 }
 
 function executable(path: string): boolean {
@@ -126,6 +135,21 @@ export function resolveCommand(command: string): string | undefined {
     }
   }
   return undefined
+}
+
+/**
+ * Short-lived cache around `resolveCommand` for display/catalog polling (snapshots). Security and launch checks call
+ * `resolveCommand` directly.
+ */
+export function cachedResolveCommand(command: string): string | undefined {
+  if (typeof command !== 'string' || !command || command.length > 4096 || command.includes('\0')) return undefined
+  const at = Date.now()
+  const cached = commandCache.get(command)
+  if (cached && at - cached.at < COMMAND_CACHE_TTL_MS) return cached.path
+  const path = resolveCommand(command)
+  if (commandCache.size >= COMMAND_CACHE_LIMIT) commandCache.clear()
+  commandCache.set(command, { at, path })
+  return path
 }
 
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH/i

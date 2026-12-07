@@ -919,6 +919,63 @@ describe('macOS helper backend', () => {
     expect(reopened.get().presence.helperCdhash).toBeNull()
   })
 
+  it('coalesces concurrent availability checks and revalidates in the background after 60 s while confirm always checks fresh', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(100_000)
+    let release!: () => void
+    let gate: Promise<void> | undefined
+    const context = await setup()
+    const baseExec = context.execFile
+    let invocations = 0
+    const backend = createPresenceBackend({
+      platform: 'darwin',
+      codeRoot: context.codeRoot,
+      policy: context.policy,
+      execFile: async (file, args) => {
+        invocations++
+        if (gate) await gate
+        return baseExec(file, args)
+      },
+      spawn: context.spawn,
+    })
+    // Concurrent cold calls share a single codesign check.
+    gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const first = backend.availability()
+    const second = backend.availability()
+    await vi.waitFor(() => expect(invocations).toBe(1))
+    release()
+    gate = undefined
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { status: 'available', backend: 'macos-helper' },
+      { status: 'available', backend: 'macos-helper' },
+    ])
+    const afterCold = invocations
+
+    // After 60 s, availability() returns the cached result immediately without blocking on a slow background codesign.
+    vi.setSystemTime(161_000)
+    context.codesign.requirement = 3
+    gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    await expect(backend.availability()).resolves.toEqual({ status: 'available', backend: 'macos-helper' })
+    await vi.waitFor(() => expect(invocations).toBeGreaterThan(afterCold))
+    release()
+    gate = undefined
+    // Once background refresh finishes, subsequent availability() sees the new status.
+    await vi.waitFor(async () => {
+      expect(await backend.availability()).toMatchObject({ status: 'unavailable', reason: 'cdhash-mismatch' })
+    })
+    // Confirm never trusts the cache: even immediately after restoring the binary, confirm() checks live.
+    context.codesign.requirement = 0
+    const live = backend.confirm({ ...confirmInput(), signal: new AbortController().signal })
+    await expect.poll(() => context.children.length).toBe(1)
+    context.children[0]!.reply('{"v":1,"result":"denied"}\n')
+    await expect(live).resolves.toEqual({ result: 'denied' })
+    vi.useRealTimers()
+  })
+
   it('sends the full preview to the helper with an empty environment and parses one result line', async () => {
     const context = await setup()
     const input = confirmInput()

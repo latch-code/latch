@@ -70,6 +70,7 @@ import { ConnectionStopping, isRecord } from '../src/wires/process.ts'
 import { agentEnvironment, programPaths } from '../src/environment.ts'
 import { commandName } from '../src/mapping.ts'
 import {
+  cachedResolveCommand,
   createAcpAgentPlugin,
   forgetCommandLookups,
   personCommandDirectories,
@@ -492,6 +493,20 @@ describe('ACP driver registration and readiness', () => {
     await mkdir(join(home, '.yarn/bin/a-directory'))
     expect(resolveCommand('not-executable')).toBeUndefined()
     expect(resolveCommand('a-directory')).toBeUndefined()
+
+    // cachedResolveCommand caches for display polling and clears on forgetCommandLookups() or setCommandSearch(),
+    // while resolveCommand() always checks disk fresh.
+    const cacheBin = join(home, 'cache-bin')
+    await mkdir(cacheBin, { recursive: true })
+    setCommandSearch(() => [cacheBin])
+    expect(cachedResolveCommand('cached-agent')).toBeUndefined()
+    const installedCached = await install(cacheBin, 'cached-agent')
+    expect(resolveCommand('cached-agent')).toBe(installedCached)
+    expect(cachedResolveCommand('cached-agent')).toBeUndefined()
+    forgetCommandLookups()
+    expect(cachedResolveCommand('cached-agent')).toBe(installedCached)
+    setCommandSearch(() => [])
+    expect(cachedResolveCommand('cached-agent')).toBeUndefined()
   })
 
   it('says when only the adapter of an installed program is missing, and looks again after a re-check', async () => {

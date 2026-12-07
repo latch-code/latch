@@ -37,7 +37,7 @@ const { createHash } = require('node:crypto')
 const { lstat, open: openFile, readdir, readFile, realpath, rm, stat } = require('node:fs/promises')
 const { homedir, hostname } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
-const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, socketRequest } = require('./host.cjs')
+const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, resetSocketPool, socketRequest } = require('./host.cjs')
 const { openCredentialStore, secureStorageProblem } = require('./credentials.cjs')
 // Through the module objects, so the multi-computer end-to-end test's bootstrap can trust its test certificate.
 const remotes = require('./remote-proxy.cjs')
@@ -165,6 +165,7 @@ const HOST_SCRIPT = resolve(__dirname, '../../../dist/start.js')
 const DICTATION_HELPER = resolve(__dirname, '../../../dist/native/latch-dictation')
 const PACKAGED_CLI = resolve(__dirname, '../../../../bin/latch')
 const CHECK_INTERVAL_MS = 5_000
+const NOTIFICATION_SAFETY_POLL_MS = 30_000
 
 function argument(name) {
   const prefix = `--${name}=`
@@ -838,7 +839,11 @@ function hostSupervisor(hostId, statePath, hooks) {
       previewBrowser.blockHost(state)
       return state
     },
-    inspect: state => inspectHostState(state),
+    inspect: async state => {
+      const result = await inspectHostState(state)
+      if (result.ok) hooks.onVerified?.(state)
+      return result
+    },
     alive: isAlive,
     readLaunch: () => readLaunchRecord(dataDir, { script: HOST_SCRIPT, usePackagedNode: app.isPackaged }),
     writeLaunch: record => writeLaunchRecord(dataDir, record),
@@ -933,8 +938,11 @@ async function startLifecycle({ supervisor, hooks }) {
 
   powerMonitor.on('suspend', () => void supervisor.announce({ state: 'sleeping' }))
   powerMonitor.on('resume', () => {
+    resetSocketPool()
     void supervisor.announce({ state: 'awake' })
     void supervisor.check()
+    hooks.onResume?.()
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(LIFECYCLE_CHANNELS.resume)
   })
   powerMonitor.on('on-ac', () => keepAwake.powerChanged())
   powerMonitor.on('on-battery', () => keepAwake.powerChanged())
@@ -1818,7 +1826,7 @@ async function start() {
   if (!hostStatePath) return fatal('缺少 --latch-host-state 参数。请在终端中直接运行 pnpm desktop。', STARTUP_EN.missingFlag)
   let state = await readHostStateFile(hostStatePath)
   let checked = state ? await inspectHostState(state) : undefined
-  /** @type {{ onChange: (view: object) => void, onActivity: (activity: { running: number, waiting: number }) => void }} */
+  /** @type {{ onChange: (view: object) => void, onActivity: (activity: { running: number, waiting: number }) => void, onVerified?: (state: { socketPath: string }) => void, onResume?: () => void }} */
   const hooks = { onChange: () => {}, onActivity: () => {} }
   let supervisor
   let supervisedId
@@ -1856,6 +1864,12 @@ async function start() {
 
   let socketPath = state.socketPath
   let verifying
+  hooks.onVerified = verified => {
+    if (verified.socketPath !== socketPath) {
+      socketPath = verified.socketPath
+      resetSocketPool()
+    }
+  }
   const proxy = createShellProxy({
     hostId: state.hostId,
     store,
@@ -1878,6 +1892,7 @@ async function start() {
     },
     invalidateSocket() {
       socketPath = undefined
+      resetSocketPool()
     },
     // 「重启 Latch」, an update or a crash restart: the window shows it is reconnecting, and the log stays quiet.
     hostTransitioning: () => supervisor.transitioning(),
@@ -2032,6 +2047,11 @@ async function start() {
     directory: app.getPath('userData'),
     preset: argument('latch-onboarding') === 'done',
   })
+  let lastNotificationPollAt = 0
+  const pollNotifications = () => {
+    lastNotificationPollAt = Date.now()
+    void notifications.poll()
+  }
   const notificationEvents = watchNotificationEvents({
     openStream: signal =>
       proxy.handle(
@@ -2042,9 +2062,16 @@ async function start() {
         }),
         { shell: true },
       ),
-    onSignal: () => void notifications.poll(),
+    onSignal: pollNotifications,
   })
-  const notificationTimer = setInterval(() => void notifications.poll(), CHECK_INTERVAL_MS)
+  hooks.onResume = () => {
+    notificationEvents.reconnect()
+    pollNotifications()
+  }
+  const notificationTimer = setInterval(() => {
+    if (notificationEvents.open && Date.now() - lastNotificationPollAt < NOTIFICATION_SAFETY_POLL_MS) return
+    pollNotifications()
+  }, CHECK_INTERVAL_MS)
   app.on('will-quit', () => {
     notificationEvents.close()
     clearInterval(notificationTimer)

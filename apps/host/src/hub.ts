@@ -726,6 +726,20 @@ export class HarnessHub implements Bridge {
     return merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
+  /** Lightweight running/waiting counts for `host-info`, skipping presentation, branch reads and sorting. */
+  async activityCounts(): Promise<{ running: number; waiting: number }> {
+    let running = 0
+    let waiting = 0
+    for (const [member, tasks] of await this.discover(this.members())) {
+      for (const task of tasks) {
+        if (this.routes.get(task.id) !== member.driver.id) continue
+        if (task.status === 'running') running++
+        else if (task.status === 'waiting-approval') waiting++
+      }
+    }
+    return { running, waiting }
+  }
+
   /**
    * Every session, and whether the list is whole: every mounted harness listed, and none failed to mount or is still
    * starting. A project read presents only its members and the initiating chat, without scheduling branch reads.

@@ -118,6 +118,14 @@ describe('host state announcements', () => {
     const before = fetchMock.mock.calls.length
     await vi.advanceTimersByTimeAsync(1_000)
     expect(fetchMock.mock.calls.length).toBe(before + 1)
+    // Calling reconnect() after deferReconnect() clears the deferred floor so a transient miss backs off from 1 s.
+    connection.deferReconnect(10_000)
+    const afterDefer = fetchMock.mock.calls.length
+    connection.reconnect()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock.mock.calls.length).toBe(afterDefer + 1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(fetchMock.mock.calls.length).toBe(afterDefer + 2)
     connection.close()
   })
 })

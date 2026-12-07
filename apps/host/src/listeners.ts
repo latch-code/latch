@@ -62,6 +62,12 @@ const LOCAL_ADDRESS_TTL_MS = 30_000
 const TLS_SETTLE_MS = 1_000
 /** File-system events can be missed (renames, network volumes), so the files are also compared this often. */
 const TLS_RECHECK_MS = 10 * 60 * 1000
+/**
+ * Strictly longer than desktop's idle Unix socket pool timeout (15 s) and periodic 5–30 s polls,
+ * preventing keep-alive close races (`ECONNRESET`) on pooled connections.
+ */
+const HTTP_KEEP_ALIVE_MS = 65_000
+const HTTP_HEADERS_TIMEOUT_MS = 70_000
 
 /** IPv4-mapped IPv6 addresses compare as IPv4; IPv6 is lowercased without a zone. */
 export function normalizeAddress(address: string): string {
@@ -263,6 +269,15 @@ async function clearStaleSocket(path: string): Promise<void> {
   await unlink(path)
 }
 
+function configureListener(server: Server, label: string, log: (text: string) => void): void {
+  server.keepAliveTimeout = HTTP_KEEP_ALIVE_MS
+  server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS
+  // After listen() succeeds, keep an error listener so transient accept errors log instead of crashing the Host.
+  server.on('error', error => {
+    log(`监听入口（${label}）异常：${error.message}`)
+  })
+}
+
 async function bindLoopback(
   port: number,
   handler: (req: IncomingMessage, res: ServerResponse) => void,
@@ -276,6 +291,7 @@ async function bindLoopback(
     } catch (error) {
       throw codeOf(error) === 'EADDRINUSE' ? inUse(port) : error
     }
+    configureListener(v4, '127.0.0.1', log)
     const address = v4.address()
     if (!address || typeof address === 'string') {
       await closeServer(v4)
@@ -284,6 +300,7 @@ async function bindLoopback(
     const v6 = createHttpServer(handler)
     try {
       await listen(v6, { host: '::1', port: address.port, ipv6Only: true, exclusive: true })
+      configureListener(v6, '::1', log)
       return { servers: [v4, v6], port: address.port }
     } catch (error) {
       const code = codeOf(error)
@@ -430,6 +447,7 @@ export async function startListeners(options: {
     const unix = createHttpServer((req, res) => options.handler(req, res, unixContext))
     servers.push(unix)
     await listen(unix, { path: options.socketPath, exclusive: true })
+    configureListener(unix, 'host.sock', options.log)
     socketBound = true
     await chmod(options.socketPath, 0o600)
 
@@ -464,6 +482,7 @@ export async function startListeners(options: {
       } catch (error) {
         throw codeOf(error) === 'EADDRINUSE' ? new AppError(500, 'port-in-use', `HTTPS 端口 ${tls.port} 已被占用，已拒绝启动`) : error
       }
+      configureListener(secure, 'https', options.log)
       tlsOrigin = tls.publicOrigin
       const now = options.now ?? Date.now
       const entry = { current: tls }

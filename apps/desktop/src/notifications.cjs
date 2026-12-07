@@ -621,23 +621,33 @@ function createNotifications(options) {
 
 /**
  * Subscribes to a Host's `/link/api/events` stream so `notifications.poll()` runs within ~40ms of any session change
- * instead of waiting for the 5-second timer. Reconnects with bounded backoff until `close()` is called.
+ * instead of waiting for the safety timer. Reconnects with bounded backoff and a stall watchdog until `close()`.
  */
-function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000, maxDelayMs = 15_000 }) {
+function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000, maxDelayMs = 15_000, stallMs = 45_000 }) {
   let closed = false,
+    open = false,
+    immediateRetry = false,
     attempt = 0
   /** @type {AbortController | null} */
   let activeAbort = null
+  /** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
+  let activeReader = null
   /** @type {ReturnType<typeof setTimeout> | null} */
   let retryTimer = null
+  /** @type {(() => void) | null} */
+  let wake = null
 
   /** @param {number} ms */
   const wait = ms =>
     new Promise(resolve => {
-      const timer = setTimeout(() => {
+      const done = () => {
+        if (retryTimer) clearTimeout(retryTimer)
         retryTimer = null
+        wake = null
         resolve(undefined)
-      }, ms)
+      }
+      wake = done
+      const timer = setTimeout(done, ms)
       timer.unref?.()
       retryTimer = timer
     })
@@ -646,18 +656,35 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
     while (!closed) {
       const controller = new AbortController()
       activeAbort = controller
-      let reader
+      /** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
+      let reader = null
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let stallTimer = null
+      const armStall = () => {
+        if (stallTimer) clearTimeout(stallTimer)
+        if (stallMs <= 0) return
+        stallTimer = setTimeout(() => {
+          controller.abort()
+          void reader?.cancel().catch(() => {})
+        }, stallMs)
+        stallTimer.unref?.()
+      }
       try {
         const response = await openStream(controller.signal)
         if (!closed && response?.ok && response.body) {
+          open = true
           attempt = 0
-          reader = response.body.getReader()
+          const currentReader = response.body.getReader()
+          reader = currentReader
+          activeReader = currentReader
           const decoder = new TextDecoder()
           let buffer = '',
             eventName = ''
+          armStall()
           while (!closed && !controller.signal.aborted) {
-            const { value, done } = await reader.read()
+            const { value, done } = await currentReader.read()
             if (done) break
+            armStall()
             buffer += decoder.decode(value, { stream: true })
             let newline
             while ((newline = buffer.indexOf('\n')) !== -1) {
@@ -676,22 +703,47 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
       } catch {
         /* Reconnect after backoff while the desktop app stays open. */
       } finally {
+        open = false
+        if (stallTimer) clearTimeout(stallTimer)
         controller.abort()
         void reader?.cancel().catch(() => {})
+        if (activeReader === reader) activeReader = null
         if (activeAbort === controller) activeAbort = null
       }
       if (closed) break
+      if (immediateRetry) {
+        immediateRetry = false
+        continue
+      }
       const delay = Math.min(maxDelayMs, initialDelayMs * 2 ** Math.min(attempt++, 6))
       await wait(delay)
     }
   })()
 
   return {
+    get open() {
+      return open
+    },
+    reconnect() {
+      if (closed) return
+      attempt = 0
+      if (wake) {
+        wake()
+        return
+      }
+      if (activeAbort) {
+        immediateRetry = true
+        activeAbort.abort()
+        void activeReader?.cancel().catch(() => {})
+      }
+    },
     close() {
       closed = true
-      if (retryTimer) clearTimeout(retryTimer)
+      if (wake) wake()
+      else if (retryTimer) clearTimeout(retryTimer)
       retryTimer = null
       activeAbort?.abort()
+      void activeReader?.cancel().catch(() => {})
     },
   }
 }

@@ -16,6 +16,7 @@ const LIFECYCLE_CHANNELS = Object.freeze({
   setKeepAwake: 'latch:lifecycle:keep-awake',
   restartHost: 'latch:lifecycle:restart-host',
   changed: 'latch:lifecycle:changed',
+  resume: 'latch:lifecycle:resume',
 })
 
 /** `<data>/desktop-launch.json`, written by apps/host/scripts/desktop-host.ts. */

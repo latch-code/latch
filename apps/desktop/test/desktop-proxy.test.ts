@@ -157,6 +157,12 @@ const credentials = require('../src/credentials.cjs') as {
 const hostModule = require('../src/host.cjs') as {
   parseHostState(value: unknown): Record<string, unknown> | undefined
   readHostStateFile(path: string): Promise<Record<string, unknown> | undefined>
+  socketRequest(
+    socketPath: string,
+    options?: { method?: string; path?: string; headers?: Record<string, string>; body?: Buffer; signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<{ request: import('node:http').ClientRequest; response: import('node:http').IncomingMessage }>
+  resetSocketPool(): void
+  readBody(stream: import('node:http').IncomingMessage, limit: number): Promise<Buffer>
   inspectHostState(
     state: unknown,
     options?: { timeoutMs?: number },
@@ -2386,5 +2392,133 @@ describe('desktop Host verification (CommonJS)', () => {
         reason: '无法通过 host.sock 读取 Host 信息',
       })
     }
+  })
+
+  it('retries GET once on a reused keep-alive Unix socket ECONNRESET, but never blindly retries POST', async () => {
+    const dir = await directory()
+    const socketPath = join(dir, 'ka.sock')
+    let connections = 0
+    let resets = 0
+    let postAttempts = 0
+    const counts = new WeakMap<import('node:net').Socket, number>()
+    const server = createServer((req, res) => {
+      const n = (counts.get(req.socket) ?? 0) + 1
+      counts.set(req.socket, n)
+      if (req.method === 'POST') postAttempts++
+      // Drop the second request on any reused keep-alive connection before headers to deterministically trigger ECONNRESET.
+      if (n === 2) {
+        resets++
+        req.socket.destroy()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ method: req.method, path: req.url, connection: connections }))
+    })
+    server.on('connection', () => {
+      connections++
+    })
+    await new Promise<void>(resolve => server.listen(socketPath, resolve))
+    cleanups.push(async () => {
+      hostModule.resetSocketPool()
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    // Warm up pooled connection #1, then send GET which hits the reused-socket ECONNRESET and transparently retries on #2.
+    const first = await hostModule.socketRequest(socketPath, { method: 'GET', path: '/first' })
+    expect(JSON.parse((await hostModule.readBody(first.response, 4096)).toString('utf8'))).toEqual({
+      method: 'GET',
+      path: '/first',
+      connection: 1,
+    })
+    const second = await hostModule.socketRequest(socketPath, { method: 'GET', path: '/second' })
+    expect(JSON.parse((await hostModule.readBody(second.response, 4096)).toString('utf8'))).toEqual({
+      method: 'GET',
+      path: '/second',
+      connection: 2,
+    })
+    expect(resets).toBe(1)
+    expect(connections).toBe(2)
+
+    // Warm up pooled connection #3, then send a mutating POST on that reused socket: must reject rather than silently replay.
+    const warm = await hostModule.socketRequest(socketPath, { method: 'GET', path: '/warm' })
+    expect(JSON.parse((await hostModule.readBody(warm.response, 4096)).toString('utf8'))).toEqual({
+      method: 'GET',
+      path: '/warm',
+      connection: 3,
+    })
+    await expect(hostModule.socketRequest(socketPath, { method: 'POST', path: '/mutate', body: Buffer.from('{}') })).rejects.toMatchObject({
+      code: expect.stringMatching(/^ECONNRESET|EPIPE$/u),
+    })
+    expect(resets).toBe(2)
+    expect(postAttempts).toBe(1)
+    expect(connections).toBe(3)
+  })
+
+  it('re-resolves once when a Host restarts on a new socket path, and does not invalidate on caller abort', async () => {
+    const store = await credentials.openCredentialStore({
+      directory: join(await directory(), 'd'),
+      hostId: HOST_ID,
+      safeStorage: fakeSafeStorage(),
+    })
+    const stale = join(await directory(), 'stale.sock')
+    const fresh = join(await directory(), 'fresh.sock')
+    let abortedOnServer = false
+    let holdNext = false
+    let holdResponse!: () => void
+    const server = createServer((req, res) => {
+      if (holdNext) {
+        holdNext = false
+        req.once('close', () => {
+          abortedOnServer = true
+        })
+        void new Promise<void>(resolve => {
+          holdResponse = resolve
+        }).then(() => {
+          if (!res.destroyed) {
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ ok: true }))
+          }
+        })
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ hostId: HOST_ID, ok: true }))
+    })
+    await new Promise<void>(resolve => server.listen(fresh, resolve))
+    cleanups.push(async () => {
+      holdResponse?.()
+      hostModule.resetSocketPool()
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    let current = stale
+    let invalidated = 0
+    const logs: string[] = []
+    const handler = proxy.createShellProxy({
+      hostId: HOST_ID,
+      store,
+      log: text => logs.push(text),
+      resolveSocket: async () => current,
+      invalidateSocket: () => {
+        invalidated++
+        current = fresh
+      },
+    })
+    // First request hits stale ENOENT socket -> invalidates once, resolves new socket path, and succeeds without 502.
+    const ok = await handler.handle(new Request('latch://app/link/api/enrollment-info'))
+    expect(ok.status).toBe(200)
+    expect(invalidated).toBe(1)
+
+    // Caller aborting an in-flight forwarded request must propagate to host.sock without invalidating or logging an outage.
+    holdNext = true
+    const abort = new AbortController()
+    const slow = handler.handle(new Request('latch://app/link/api/enrollment-info', { signal: abort.signal }))
+    await vi.waitFor(() => expect(holdResponse).toBeTypeOf('function'))
+    abort.abort()
+    const aborted = await slow
+    expect(aborted.status).toBe(499)
+    await vi.waitFor(() => expect(abortedOnServer).toBe(true))
+    expect(invalidated).toBe(1)
+    expect(logs).toEqual([])
   })
 })

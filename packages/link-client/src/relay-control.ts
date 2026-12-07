@@ -138,6 +138,10 @@ export class RelayControl {
   isClosed(): boolean {
     return this.failure !== undefined
   }
+  /** Actively tests the control connection after sleep or a network switch so half-open sockets drop quickly. */
+  probe(timeoutMs = 5_000): void {
+    if (!this.failure) this.peer.probe(timeoutMs)
+  }
   private finishRegistration(pending: NonNullable<RelayControl['registration']>, message: Registered): void {
     if (this.failure || this.registration !== pending) return
     this.registration = undefined

@@ -263,6 +263,7 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       if (closed) return
       suspended = false
       attempt = 0
+      floorMs = 0
       if (wake) wake()
     },
     repair: () => {

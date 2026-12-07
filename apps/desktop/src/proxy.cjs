@@ -885,7 +885,9 @@ function createShellProxy(options) {
     log(`转发请求失败：${error instanceof Error ? error.message : '未知错误'}`)
   }
 
-  async function upstream(method, path, headers, body, timeoutMs) {
+  const CONNECT_FAILED_CODES = new Set(['ENOENT', 'ECONNREFUSED'])
+
+  async function upstream(method, path, headers, body, timeoutMs, signal) {
     let socketPath
     try {
       socketPath = await options.resolveSocket()
@@ -893,11 +895,33 @@ function createShellProxy(options) {
       throw hostUnreachable(error)
     }
     try {
-      const result = await socketRequest(socketPath, { method, path, headers, body, timeoutMs })
+      const result = await socketRequest(socketPath, { method, path, headers, body, timeoutMs, signal })
       hostAnswered()
       return result
     } catch (error) {
+      if (signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
       options.invalidateSocket?.()
+      const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
+      if (typeof code === 'string' && CONNECT_FAILED_CODES.has(code)) {
+        // connect() failed before any bytes could reach the Host; retry once if the Host restarted on a new socket.
+        let nextSocketPath
+        try {
+          nextSocketPath = await options.resolveSocket()
+        } catch {
+          throw hostUnreachable(error)
+        }
+        if (nextSocketPath !== socketPath) {
+          try {
+            const result = await socketRequest(nextSocketPath, { method, path, headers, body, timeoutMs, signal })
+            hostAnswered()
+            return result
+          } catch (retryError) {
+            if (signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
+            options.invalidateSocket?.()
+            throw hostUnreachable(retryError)
+          }
+        }
+      }
       throw hostUnreachable(error)
     }
   }
@@ -1152,6 +1176,7 @@ function createShellProxy(options) {
         },
       })
     } catch (error) {
+      if (request.signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
       if (error && typeof error === 'object' && Reflect.get(error, 'code') === 'body-too-large')
         throw new ProxyError(413, 'body-too-large', '请求内容过长')
       options.invalidateSocket?.()
@@ -1198,7 +1223,7 @@ function createShellProxy(options) {
       // The credential can be gone by now: revoked or expired during renewal, or a concurrent self-revoke.
       if (used === undefined && !route.public) throw new ProxyError(401, 'unauthorized', NOT_ENROLLED)
       const headers = forwardRequestHeaders(request.headers, used)
-      return upstream(request.method, target.path, headers, body)
+      return upstream(request.method, target.path, headers, body, undefined, request.signal)
     }
     let result = await send()
     if (result.response.statusCode === 401) {
