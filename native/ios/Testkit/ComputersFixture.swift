@@ -77,6 +77,83 @@ private func checkQuestionAttention() throws {
           next.newlyWaiting(since: first, excluding: nil)?.count == 2,
           PhoneQuestionAttention(computer: "mac", snapshot: list(1, complete: false)) == nil,
           PhoneQuestionAttention(computer: "mac", snapshot: list(1, scope: "manage")) == nil else { throw NativeFailure.invalidRecord }
+
+    // Execution counts, single-session progress classification, timer anchor quantization, privacy filtering and plan counts.
+    let now = Date(timeIntervalSince1970: 1_800_000_120)
+    let startedAt = PhoneTime.format(Date(timeIntervalSince1970: 1_800_000_000))
+    let catalog: NativeJSON = .object([
+        "harnesses": .array([
+            .object(["id": .string("codex-work"), "presetId": .string("codex")]),
+            .object(["id": .string("custom-bin"), "capabilities": .object(["display": .object(["mark": .string("unknown-custom")])])]),
+        ]),
+    ])
+    let multiSnap: NativeJSON = .object([
+        "device": .object(["status": .string("active"), "scopes": .array([.string("view"), .string("run")])]),
+        "tasksComplete": .bool(true),
+        "catalog": catalog,
+        "tasks": .array([
+            .object([
+                "id": .string("run-cmd"), "title": .string("修复登录重定向"), "status": .string("running"),
+                "harnessId": .string("codex-work"), "archived": .bool(false),
+                "live": .object(["activity": .string("command"), "runStartedAt": .string(startedAt), "runWaitMs": .number(10_000)]),
+            ]),
+            .object([
+                "id": .string("run-model"), "title": .string("私有会话标题"), "status": .string("running"),
+                "harnessId": .string("custom-bin"), "agentPrivate": .bool(true), "archived": .bool(false),
+                "live": .object(["activity": .string("model"), "runStartedAt": .string(startedAt)]),
+            ]),
+            .object([
+                "id": .string("run-queued"), "title": .string("排队任务"), "status": .string("running"),
+                "harnessId": .string("codex-work"), "archived": .bool(false),
+                "live": .object(["activity": .string("model"), "harnessQueue": .object([:])]),
+            ]),
+            .object([
+                "id": .string("run-silent"), "title": .string("无输出任务"), "status": .string("running"),
+                "harnessId": .string("codex-work"), "archived": .bool(false),
+                "live": .object(["activity": .string("tool"), "silent": .bool(true), "runStartedAt": .string(startedAt)]),
+            ]),
+            .object([
+                "id": .string("run-member"), "title": .string("子成员"), "status": .string("running"),
+                "teamOf": .object(["teamId": .string("t1"), "leadSessionId": .string("run-cmd")]), "archived": .bool(false),
+                "live": .object(["activity": .string("tool")]),
+            ]),
+            .object([
+                "id": .string("wait-apr"), "title": .string("待审批"), "status": .string("waiting-approval"),
+                "archived": .bool(false),
+            ]),
+        ]),
+    ])
+    guard let rich = PhoneQuestionAttention(computer: "mac", snapshot: multiSnap, hostClockOffset: 0, now: now),
+          rich.runningSessions == ["run-cmd", "run-model", "run-queued", "run-silent"],
+          rich.approvalSessions == ["wait-apr"],
+          rich.runningDetails.count == 4,
+          rich.runningDetails[0].activity == .command,
+          rich.runningDetails[0].presetAgent == "codex",
+          rich.runningDetails[0].isPrivate == false,
+          rich.runningDetails[0].publicTitle == "修复登录重定向",
+          rich.runningDetails[0].startedAt == Date(timeIntervalSince1970: 1_800_000_010),
+          rich.runningDetails[1].activity == .model,
+          rich.runningDetails[1].presetAgent == nil,
+          rich.runningDetails[1].isPrivate == true,
+          rich.runningDetails[1].publicTitle == nil,
+          rich.runningDetails[2].activity == .queued,
+          rich.runningDetails[3].activity == .silent,
+          rich.runningDetails[3].startedAt == nil,
+          rich.runningBreakdown == PhoneRunningBreakdown(model: 1, command: 1, queued: 1, silent: 1),
+          rich.runningBreakdown.summaryText == "1 跑命令 · 1 等模型 · 1 排队中" else { throw NativeFailure.invalidRecord }
+
+    let planDetail: NativeJSON = .object([
+        "summary": .object(["id": .string("run-cmd")]),
+        "plan": .array([
+            .object(["status": .string("completed")]),
+            .object(["status": .string("completed")]),
+            .object(["status": .string("in_progress")]),
+            .object(["status": .string("pending")]),
+        ]),
+    ])
+    guard let plan = PhoneQuestionAttention.planProgress(from: planDetail, matching: "run-cmd"),
+          plan.done == 2, plan.total == 4,
+          PhoneQuestionAttention.planProgress(from: planDetail, matching: "other") == nil else { throw NativeFailure.invalidRecord }
 }
 
 private func checkForegroundFeed() throws {

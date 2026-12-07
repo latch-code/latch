@@ -665,7 +665,8 @@ struct PromptComposer: View {
             else {
                 let harnessId = model.currentSummary["harnessId"].string, workspaceId = model.currentSummary["workspaceId"].string
                 let service = PhoneStart.newSessionModel(model.snapshot["catalog"], harnessId: harnessId, workspaceId: workspaceId)
-                slashStart = SlashStartDraft(choice: PhoneStartChoice(harnessId: harnessId, workspaceId: workspaceId, model: service), prompt: argument)
+                model.openNewSession(choice: PhoneStartChoice(harnessId: harnessId, workspaceId: workspaceId, model: service),
+                    prompt: argument.isEmpty ? nil : argument)
             }
         case .fork:
             guard let draft = forkDraft else { return }

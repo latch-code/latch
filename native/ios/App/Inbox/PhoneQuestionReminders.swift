@@ -67,7 +67,7 @@ struct PhoneQuestionReminders: ViewModifier {
                     banner(reminder)
                         .task(id: reminder.eventId) {
                             if voiceOver {
-                                UIAccessibility.post(notification: .announcement, argument: copy(for: reminder.kind).title)
+                                UIAccessibility.post(notification: .announcement, argument: copy(for: reminder).title)
                                 return
                             }
                             do { try await Task.sleep(for: .seconds(8)) } catch { return }
@@ -77,21 +77,36 @@ struct PhoneQuestionReminders: ViewModifier {
             }
     }
 
-    private func copy(for kind: PhoneForegroundFeed.Kind) -> (icon: String, tint: Color, title: String, action: String, closeLabel: String) {
-        switch kind {
+    private func copy(for target: PhoneForegroundFeed.Banner) -> (icon: String, tint: Color, title: String, action: String, closeLabel: String) {
+        let attention = model.questionAttention
+        let row = model.snapshot["tasks"].array.first { $0["id"].string == target.session }
+        let isPrivate = row.map { $0["agentPrivate"].bool || $0["personal"] != .null || PhoneAgentChat.owner($0) != nil } ?? false
+        let rawTitle = isPrivate ? nil : row?["title"].string.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sessionTitle = rawTitle.flatMap { !$0.isEmpty && $0 != "会话" && $0 != "新会话" ? $0 : nil }
+        let running = attention?.runningSessions.count ?? 0
+        func subtitle(_ action: String) -> String {
+            if let sessionTitle { return "\(sessionTitle) · \(action)" }
+            if running > 1 { return "\(running) 个运行中 · \(action)" }
+            return action
+        }
+        switch target.kind {
         case .approval:
-            ("hand.raised.fill", PhoneTheme.amberIcon, "有审批等你处理", "去处理", "关闭审批提醒")
+            let count = attention?.approvalSessions.count ?? 0
+            let title = count > 1 ? "有 \(count) 个审批等你处理" : "有审批等你处理"
+            return ("hand.raised.fill", PhoneTheme.amberIcon, title, subtitle("去处理"), "关闭审批提醒")
         case .question:
-            ("questionmark.bubble.fill", PhoneTheme.amberIcon, "有问题等你回答", "去回答", "关闭提问提醒")
+            let count = attention?.entries.count ?? 0
+            let title = count > 1 ? "有 \(count) 个问题等你回答" : "有问题等你回答"
+            return ("questionmark.bubble.fill", PhoneTheme.amberIcon, title, subtitle("去回答"), "关闭提问提醒")
         case .completed:
-            ("checkmark.circle.fill", PhoneTheme.accent, "另一个会话已完成", "查看", "关闭完成提醒")
+            return ("checkmark.circle.fill", PhoneTheme.accent, "会话已完成", subtitle("查看"), "关闭完成提醒")
         case .failed:
-            ("exclamationmark.circle.fill", PhoneTheme.red, "另一个会话需要你查看", "查看", "关闭异常提醒")
+            return ("exclamationmark.circle.fill", PhoneTheme.red, "会话需要你查看", subtitle("查看"), "关闭异常提醒")
         }
     }
 
     private func banner(_ target: PhoneForegroundFeed.Banner) -> some View {
-        let words = copy(for: target.kind)
+        let words = copy(for: target)
         return HStack(spacing: 0) {
             Button {
                 reminder = nil
@@ -101,8 +116,8 @@ struct PhoneQuestionReminders: ViewModifier {
                     HStack(spacing: 8) {
                         Image(systemName: words.icon).foregroundStyle(words.tint)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(words.title).font(.subheadline.weight(.medium))
-                            Text(words.action).font(.caption).foregroundStyle(PhoneTheme.muted)
+                            Text(words.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                            Text(words.action).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                         }
                     }
                 }

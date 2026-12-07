@@ -9,7 +9,6 @@ struct InboxView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(PhoneFaceID.key) private var faceID = false
     @State private var query = ""
-    @State private var creating = false
     @State private var swiped = 0
     /** 正在连接… waits 800 ms, so a brief reconnect does not flash a row. */
     @State private var connectingShown = false
@@ -76,7 +75,6 @@ struct InboxView: View {
         .sheet(isPresented: Binding(get: { model.agentProjectSelection != nil }, set: { if !$0 { model.agentProjectSelection = nil } })) {
             if let selection = model.agentProjectSelection { AgentProjectActivityView(selection: selection) }
         }
-        .sheet(isPresented: $creating, onDismiss: { model.openPendingImport() }) { NewSessionSheet().presentationCornerRadius(28) }
         .sheet(isPresented: Binding(get: { creatingWorkItem != nil }, set: { if !$0 { creatingWorkItem = nil } })) {
             if let stamp = creatingWorkItem, stamp == model.workCreationStamp {
                 WorkItemCreationForm(stamp: stamp).presentationDetents([.medium, .large])
@@ -102,7 +100,11 @@ struct InboxView: View {
         }
         .onChange(of: model.reviewTarget, initial: true) { old, next in
             if next != nil { column = .detail }
-            else if old != nil, model.sessionId == nil { column = .sidebar }
+            else if old != nil, model.sessionId == nil, model.newSessionDraft == nil { column = .sidebar }
+        }
+        .onChange(of: model.newSessionDraft, initial: true) { old, next in
+            if next != nil { column = .detail }
+            else if old != nil, model.sessionId == nil, model.reviewTarget == nil { column = .sidebar }
         }
         .onChange(of: reviewing, initial: true) { _, active in
             if active {
@@ -121,15 +123,19 @@ struct InboxView: View {
             if now == .compact, retainsCompactDetail { column = .detail }
         }
         .onChange(of: column) { _, now in
-            if width == .compact, now == .sidebar, retainsCompactDetail {
-                // The split view can report its sidebar during an inner pop or a resize.
-                column = .detail
+            if width == .compact, now == .sidebar {
+                if retainsCompactDetail {
+                    // The split view can report its sidebar during an inner pop or a resize.
+                    column = .detail
+                } else if model.newSessionDraft != nil {
+                    model.newSessionDraft = nil
+                }
             }
         }
         .modifier(SessionDialogs())
         #if LATCH_SCREENS
         .onAppear { if model.staged, !ScreensStage.query.isEmpty { query = ScreensStage.query } }
-        .task(id: model.staged) { if model.staged, ScreensStage.creating { creating = true } }
+        .task(id: model.staged) { if model.staged, ScreensStage.creating { model.openNewSession() } }
         #endif
         // The Host searches once the typing settles; a later query or a closed window drops what an earlier one finds.
         .task(id: [query, computer, model.verifiedUntil == nil ? "closed" : "open", model.workItemsShown ? "work" : "sessions", model.showArchived ? "archived" : "current", model.canSearchContent ? "search" : "unavailable"]) {
@@ -182,7 +188,7 @@ struct InboxView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 if !model.workItemsShown {
-                    Button("新会话", systemImage: "square.and.pencil") { creating = true }.labelStyle(.iconOnly).disabled(!model.connected)
+                    Button("新会话", systemImage: "square.and.pencil") { model.openNewSession() }.labelStyle(.iconOnly).disabled(!model.connected)
                         .keyboardShortcut("n", modifiers: .command)
                 } else if model.offersWorkCreation {
                     Button("新建待办", systemImage: "plus") {
@@ -206,6 +212,12 @@ struct InboxView: View {
                         model.openReview(id, fromConversation: true)
                         return true
                     }).id(id).modifier(CodeSideQuestionsModifier(session: id, recipient: $sideQuestionRecipient))
+                } else if let draft = model.newSessionDraft {
+                    NewSessionConversationView(draft: draft, onClose: width == .compact ? { model.newSessionDraft = nil } : nil)
+                        .id(draft.id)
+                } else if width == .regular, model.connected, !model.snapshot["catalog"]["harnesses"].array.isEmpty {
+                    NewSessionConversationView(draft: PhoneNewSessionDraft())
+                        .id("ipad-home-\(computer)")
                 } else if PhoneSpaces.tasks(model.snapshot, in: .code).isEmpty {
                     // Nothing to choose: the list draws its own state, the detail stays empty.
                     PhoneTheme.canvas.ignoresSafeArea()
@@ -330,7 +342,7 @@ struct InboxView: View {
         .scrollDismissesKeyboard(.interactively)
         .overlay {
             if firstUse {
-                PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { creating = true }), prominent: true)
+                PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { model.openNewSession() }), prominent: true)
             } else if coldConnecting {
                 PhoneLoadingSkeleton(style: .list, label: "正在连接…").padding(.top, 56)
             }
@@ -420,7 +432,7 @@ struct InboxView: View {
             }
         } else if model.showArchived { PhoneStateView(title: "没有已归档的会话", fill: false) }
         else if filtering { PhoneStateView(title: "没有符合的会话", fill: false) }
-        else if model.connected { PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { creating = true }), fill: false) }
+        else if model.connected { PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { model.openNewSession() }), fill: false) }
     }
 }
 

@@ -65,10 +65,52 @@ import UIKit
             try? Data(receipt.utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("LatchScreensPreviewKeyStatus"))
         }
         #endif
-        let isApproval = fixture?.attributes.approval ?? (variant != "question")
-        let content = ActivityContent(state: fixture?.contentState ?? .init(), staleDate: Date().addingTimeInterval(variant == "stale" ? 1 : 600))
+        let companionVariant = ["running-single", "running-single-stage", "running-multi", "approval-with-running"].contains(variant ?? "")
+        let isApproval = fixture?.attributes.approval ?? (variant == "approval-with-running" || (!companionVariant && variant != "question"))
+        let contentState: LatchQuestionAttributes.ContentState = {
+            if let fixture { return fixture.contentState }
+            switch variant {
+            case "running-single":
+                return LatchQuestionAttributes.ContentState(
+                    companionPhase: "running",
+                    runningCount: 1,
+                    runningActivity: "command",
+                    runningStartedAt: Date().addingTimeInterval(-84),
+                    runningAgent: "codex",
+                    runningPlanDone: 3,
+                    runningPlanTotal: 5,
+                    companionSession: ApprovalSessionPreview.sealCompanionTitle("修复登录重定向与缓存刷新")
+                )
+            case "running-single-stage":
+                return LatchQuestionAttributes.ContentState(
+                    companionPhase: "running",
+                    runningCount: 1,
+                    runningActivity: "model",
+                    runningStartedAt: Date().addingTimeInterval(-42),
+                    runningAgent: "claude-agent"
+                )
+            case "running-multi":
+                return LatchQuestionAttributes.ContentState(
+                    companionPhase: "running",
+                    runningCount: 3,
+                    runningStartedAt: Date().addingTimeInterval(-156),
+                    runningModelCount: 2,
+                    runningCommandCount: 1
+                )
+            case "approval-with-running":
+                return LatchQuestionAttributes.ContentState(
+                    companionPhase: "approval",
+                    runningCount: 2,
+                    approvalCount: 2
+                )
+            default:
+                return .init()
+            }
+        }()
+        let content = ActivityContent(state: contentState, staleDate: Date().addingTimeInterval(variant == "stale" ? 1 : 600))
         let activities = Live.activities
         let existing = activities.first { activity in
+            if companionVariant { return activity.attributes.route == nil && activity.attributes.approval == (variant == "approval-with-running" ? true : nil) }
             guard activity.attributes.approval == isApproval else { return false }
             guard let fixture else { return true }
             return activity.attributes.route == fixture.attributes.route && activity.attributes.ticket == fixture.attributes.ticket
@@ -81,9 +123,11 @@ import UIKit
             return
         }
         guard UIApplication.shared.applicationState == .active else { return }
-        let attributes = fixture?.attributes ?? LatchQuestionAttributes(
-            route: UUID().uuidString.lowercased(), ticket: String(repeating: "a", count: 32), approval: isApproval
-        )
+        let attributes = fixture?.attributes ?? (companionVariant
+            ? LatchQuestionAttributes(approval: variant == "approval-with-running" ? true : nil)
+            : LatchQuestionAttributes(
+                route: UUID().uuidString.lowercased(), ticket: String(repeating: "a", count: 32), approval: isApproval
+            ))
         let result: String
         do {
             _ = try Live.request(attributes: attributes, content: content, pushType: nil)

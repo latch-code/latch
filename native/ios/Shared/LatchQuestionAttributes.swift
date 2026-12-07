@@ -1,7 +1,8 @@
 import ActivityKit
 import Foundation
+import LatchNativeCore
 
-/** Routing hints are opaque. A public approval can carry only fixed presentation facts. */
+/** Routing hints are opaque. A public approval or companion status carries only fixed presentation facts and sealed previews. */
 struct LatchQuestionAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         var approvalOperation: String? = nil
@@ -15,6 +16,22 @@ struct LatchQuestionAttributes: ActivityAttributes {
         var approvalOutsideSandbox: Bool? = nil
         var approvalSession: String? = nil
         var companionPhase: String? = nil
+        // Local companion execution counts & single-session progress (fixed vocabulary & bounded integers only).
+        var runningCount: Int? = nil
+        var approvalCount: Int? = nil
+        var questionCount: Int? = nil
+        var runningActivity: String? = nil
+        var runningStartedAt: Date? = nil
+        var runningAgent: String? = nil
+        var runningPlanDone: Int? = nil
+        var runningPlanTotal: Int? = nil
+        var runningStartingCount: Int? = nil
+        var runningModelCount: Int? = nil
+        var runningCommandCount: Int? = nil
+        var runningToolCount: Int? = nil
+        var runningQueuedCount: Int? = nil
+        var runningSilentCount: Int? = nil
+        var companionSession: String? = nil
 
         private static let manifests: Set<String> = ["package.json", "Package.swift", "pyproject.toml", "Cargo.toml", "go.mod"]
         private static let commands: Set<String> = [
@@ -29,7 +46,51 @@ struct LatchQuestionAttributes: ActivityAttributes {
         ]
 
         var agentName: String? { approvalAgent.flatMap { Self.agents[$0] } }
+        var runningAgentName: String? { runningAgent.flatMap { Self.agents[$0] } }
         var isElevated: Bool { approvalRisk == "elevated" }
+
+        private static func boundedCount(_ value: Int?) -> Int? {
+            guard let value, (1...999).contains(value) else { return nil }
+            return value
+        }
+
+        var validRunningCount: Int { Self.boundedCount(runningCount) ?? (companionPhase == "running" ? 1 : 0) }
+        var validApprovalCount: Int { Self.boundedCount(approvalCount) ?? 0 }
+        var validQuestionCount: Int { Self.boundedCount(questionCount) ?? 0 }
+        var isMultiRunning: Bool { validRunningCount > 1 }
+        var runningPhase: PhoneRunningActivity { runningActivity.flatMap(PhoneRunningActivity.init(rawValue:)) ?? .working }
+
+        var validPlanProgress: PhonePlanProgress? {
+            guard let done = runningPlanDone, let total = runningPlanTotal else { return nil }
+            return PhonePlanProgress(done: done, total: total)
+        }
+
+        var runningBreakdown: PhoneRunningBreakdown {
+            PhoneRunningBreakdown(
+                starting: Self.boundedCount(runningStartingCount) ?? 0,
+                model: Self.boundedCount(runningModelCount) ?? 0,
+                command: Self.boundedCount(runningCommandCount) ?? 0,
+                tool: Self.boundedCount(runningToolCount) ?? 0,
+                queued: Self.boundedCount(runningQueuedCount) ?? 0,
+                silent: Self.boundedCount(runningSilentCount) ?? 0,
+                working: 0
+            )
+        }
+
+        var runningBreakdownText: String? {
+            let breakdown = runningBreakdown
+            let accounted = breakdown.starting + breakdown.model + breakdown.command + breakdown.tool + breakdown.queued + breakdown.silent
+            let remainder = max(0, validRunningCount - accounted)
+            let full = PhoneRunningBreakdown(
+                starting: breakdown.starting, model: breakdown.model, command: breakdown.command,
+                tool: breakdown.tool, queued: breakdown.queued, silent: breakdown.silent, working: remainder
+            )
+            return full.summaryText
+        }
+
+        var hasSilentRunning: Bool {
+            (Self.boundedCount(runningSilentCount) ?? 0) > 0 || (validRunningCount == 1 && runningPhase == .silent)
+        }
 
         var operation: String? {
             switch approvalOperation {
@@ -72,4 +133,7 @@ struct LatchQuestionAttributes: ActivityAttributes {
         return Self.link.appendingPathComponent(route).appendingPathComponent(ticket).appendingPathComponent(reject ? "reject" : "review")
     }
     static var link: URL { URL(string: LatchLink.scheme + "://pending")! }
+    static var listLink: URL { URL(string: LatchLink.scheme + "://pending/list")! }
+    static var runningLink: URL { URL(string: LatchLink.scheme + "://pending/running")! }
+    static var decisionLink: URL { URL(string: LatchLink.scheme + "://pending/decision")! }
 }

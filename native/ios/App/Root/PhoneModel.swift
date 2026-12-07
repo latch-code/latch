@@ -39,6 +39,19 @@ import UIKit
 
 enum PhoneStoreState: Equatable { case opening, ready, unavailable(NativeStoreFailure) }
 
+/** Opening state for the full-page new-session conversation view. */
+struct PhoneNewSessionDraft: Identifiable, Equatable {
+    let id = UUID()
+    var initialChoice: PhoneStartChoice? = nil
+    var initialPrompt: String? = nil
+}
+
+/** Keeps the first sent message visible in place while the newly started session's detail loads. */
+struct PhoneStartingSessionPreview: Equatable {
+    let prompt: String
+    let attachmentCount: Int
+}
+
 /** How a person's own action ended, to be felt: never for streaming or anything the Host did by itself. */
 struct PhoneActionFeedback: Equatable {
     enum Kind { case success, warning, error }
@@ -88,7 +101,8 @@ struct PhoneActionFeedback: Equatable {
     @Published private(set) var questionAttention: PhoneQuestionAttention?
     @Published var decisionFocus: (target: PhonePushTarget, reject: Bool)?
     @Published var questionTopic: String?
-    private var pendingQuestionLink: (computer: String?, expires: Date)?
+    private enum PendingLinkTarget { case any, running, list }
+    private var pendingQuestionLink: (computer: String?, target: PendingLinkTarget, expires: Date)?
     private var preservingCachedFlag = false
     @Published var detail = NativeJSON.null {
         didSet {
@@ -96,6 +110,7 @@ struct PhoneActionFeedback: Equatable {
             if detail != .null && detailFailed != nil { detailFailed = nil }
             detailDerivedCache = nil
             teamGraphsCache = nil
+            if detail != .null && startingSessionPreview != nil { startingSessionPreview = nil }
             subagentStops.observe(detail)
             if let earlier, !earlier.joins(detail) { self.earlier = nil; clearPrefetchedEarlier() }
             transcriptTurns.update(detail, earlier: earlier?.messages ?? [])
@@ -312,9 +327,12 @@ struct PhoneActionFeedback: Equatable {
     private var earlierRequest = UUID()
     @Published var previewProgress: PhonePreviewProgress?
     var previewJob: UUID?
+    @Published var newSessionDraft: PhoneNewSessionDraft?
+    @Published var startingSessionPreview: PhoneStartingSessionPreview?
     @Published var sessionId: String? {
         didSet {
             if resumeAfterListing?.requiresRetainedLease == false { resumeAfterListing = nil }
+            if sessionId != nil && newSessionDraft != nil { newSessionDraft = nil }
             if oldValue != sessionId {
                 if agentProjectReturn?.target.session != sessionId { agentProjectReturn = nil }
                 clearBodyReading()
@@ -776,10 +794,21 @@ struct PhoneActionFeedback: Equatable {
             recoverTransport(on: transport)
         }
     }
+    func openNewSession(choice: PhoneStartChoice? = nil, prompt: String? = nil) {
+        PhoneKeyboard.dismiss()
+        resumeAfterListing = nil
+        showWorkItems(false)
+        reviewTarget = nil
+        tab = .code
+        if sessionId != nil { closeSession() }
+        newSessionDraft = PhoneNewSessionDraft(initialChoice: choice, initialPrompt: prompt)
+    }
     func selectInboxSession(_ id: String) {
         guard tab == .code, !workItemsShown, storageAvailable, !hold.holding,
               PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id) else { return }
         cancelInboxPrefetch()
+        newSessionDraft = nil
+        startingSessionPreview = nil
         // Capture the tap on this screen before an asynchronous connection, tab switch or second tap can replace it.
         sessionId = id; detailFailed = nil; contentGeneration = UUID(); PreviewFiles.clear()
         // Hydrate synchronously on Frame 0 only when the current transport has displayed a live list and a valid window is open.
@@ -858,7 +887,7 @@ struct PhoneActionFeedback: Equatable {
         let previous = workspace, previousHost = selectedHost?.id
         storageOpening.close { await self.closeConnection(previous, hostId: previousHost) }
         workspace = nil; installedTransport = nil
-        clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); snapshot = .null; sessionId = nil; agentPath = []; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false
+        clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); snapshot = .null; sessionId = nil; newSessionDraft = nil; agentPath = []; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false
         let resume = resumePreviousSession ? resumeSession : nil, initialSelection = contentGeneration; resumeSession = nil
         QuotaWidgetWriter.connecting(to: host.id, computers: hosts.count)
         selectedHost = host; lastHostId = host.id; lastConfirmed = nil; hostNotice = nil; status = "正在连接…"; error = nil
@@ -2083,7 +2112,7 @@ struct PhoneActionFeedback: Equatable {
             hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
             clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview()
             controlPending = .null; snapshot = .null; verifiedUntil = nil; selectedHost = nil; connected = false; offline = false
-            sessionId = nil; resumeSession = nil; lastHostId = nil; agentPath = []; appPath = []; heldDrafts.clear()
+            sessionId = nil; newSessionDraft = nil; resumeSession = nil; lastHostId = nil; agentPath = []; appPath = []; heldDrafts.clear()
             returnedText = [:]; openAfterDismiss = nil
             controlsInFlight = []; controlTail = nil; discovery.stop()
             workspace = nil; installedTransport = nil; busy = false
@@ -2110,6 +2139,7 @@ struct PhoneActionFeedback: Equatable {
         if !saved.contains(where: { $0.id == host.id }) {
             hosts.removeAll { $0.id == host.id }
             PhonePush.shared.forget(host)
+            if hosts.isEmpty { ApprovalSessionPreview.removeCompanionKey() }
             QuotaWidgetWriter.forget()
             if let draft, draft.keys.connectionTag == host.keys.connectionTag,
                draft.keys.verificationTag == host.keys.verificationTag { self.draft = nil }
@@ -2181,6 +2211,7 @@ struct PhoneActionFeedback: Equatable {
         createdHelper = nil
         cancelPreview()
         submittingPromptId = nil
+        startingSessionPreview = nil
         detail = .null; detailFailed = nil; pending = []; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); MarkdownCache.clear(); MarkdownStyle.clearCache(); ConversationScrollMemory.shared.clear()
         contentSearch = PhoneContentSearch(); forkDraft = nil; draftInserts = [:]; editPaths = [:]
         // Diffs, notes and handoffs are content: they go with the window, and the review page with them.
@@ -2238,14 +2269,53 @@ struct PhoneActionFeedback: Equatable {
     }
 
     func updateQuestionAttention(computer: String? = nil) {
-        let next = (computer ?? selectedHost?.id).flatMap { PhoneQuestionAttention(computer: $0, snapshot: snapshot) }
+        let next = (computer ?? selectedHost?.id).flatMap {
+            PhoneQuestionAttention(computer: $0, snapshot: snapshot, hostClockOffset: hostClockOffset)
+        }
         if next != questionAttention { questionAttention = next }
         if let link = pendingQuestionLink, let next {
             pendingQuestionLink = nil
-            let fallbackTarget = next.sessions.first ?? next.approvalSessions.first ?? next.runningSessions.first
-            if link.expires > Date(), link.computer == nil || link.computer == next.computer, let session = fallbackTarget {
-                Task { await openNotifiedSession(computer: next.computer, session: session) }
+            guard link.expires > Date(), link.computer == nil || link.computer == next.computer else { return }
+            switch link.target {
+            case .list:
+                openPendingList()
+            case .running:
+                if let session = next.runningSessions.first ?? next.sessions.first ?? next.approvalSessions.first {
+                    Task { await openNotifiedSession(computer: next.computer, session: session) }
+                }
+            case .any:
+                if let session = next.sessions.first ?? next.approvalSessions.first ?? next.runningSessions.first {
+                    Task { await openNotifiedSession(computer: next.computer, session: session) }
+                }
             }
+        }
+    }
+
+    /** Opens the Code session list (e.g. from a multi-session Live Activity tap) without exposing session identifiers. */
+    func openPendingList() {
+        guard storageAvailable, !hold.holding else {
+            pendingQuestionLink = (selectedHost?.id, .list, Date().addingTimeInterval(15))
+            return
+        }
+        PhoneKeyboard.dismiss()
+        resumeAfterListing = nil
+        showWorkItems(false)
+        reviewTarget = nil
+        newSessionDraft = nil
+        tab = .code
+        if sessionId != nil { closeSession() }
+    }
+
+    /** Opens the active running session through the live authenticated list (falls back to list when none runs). */
+    func openPendingRunning() async {
+        guard let attention = questionAttention, connected, storageAvailable, !hold.holding else {
+            pendingQuestionLink = (selectedHost?.id, .running, Date().addingTimeInterval(15))
+            return
+        }
+        if let target = attention.runningSessions.first {
+            await openNotifiedSession(computer: attention.computer, session: target)
+        } else {
+            openPendingList()
         }
     }
 
@@ -2262,7 +2332,7 @@ struct PhoneActionFeedback: Equatable {
     func openNotifiedSession(computer: String? = nil, session: String? = nil) async {
         guard let attention = questionAttention, connected, storageAvailable, !hold.holding else {
             if computer == nil && session == nil {
-                pendingQuestionLink = (selectedHost?.id, Date().addingTimeInterval(15))
+                pendingQuestionLink = (selectedHost?.id, .any, Date().addingTimeInterval(15))
             }
             return
         }
@@ -2285,7 +2355,7 @@ struct PhoneActionFeedback: Equatable {
     func requestPendingQuestion(computer: String? = nil, session: String? = nil) async {
         guard let attention = questionAttention, connected, storageAvailable, !hold.holding else {
             if computer == nil && session == nil {
-                pendingQuestionLink = (selectedHost?.id, Date().addingTimeInterval(15))
+                pendingQuestionLink = (selectedHost?.id, .any, Date().addingTimeInterval(15))
             }
             return
         }

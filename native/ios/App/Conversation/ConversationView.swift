@@ -50,6 +50,9 @@ struct ConversationView: View {
                 if let work { workTranscript(work) }
                 else { transcript }
             }
+            else if let preview = model.startingSessionPreview, !model.offline {
+                startingPreviewTranscript(preview)
+            }
             else if model.waitingForTappedSession && !model.offline {
                 PhoneLoadingSkeleton(style: .conversation, label: model.connected ? "正在读取会话列表" : "正在连接")
             }
@@ -327,6 +330,27 @@ struct ConversationView: View {
             }
         }
         .refreshable { await model.refresh() }
+    }
+    private func startingPreviewTranscript(_ preview: PhoneStartingSessionPreview) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if !preview.prompt.isEmpty {
+                    UserBubble(message: .object(["text": .string(preview.prompt)]), delivery: nil)
+                }
+                if preview.attachmentCount > 0 {
+                    Label("\(preview.attachmentCount) 个附件", systemImage: "paperclip")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini).accessibilityHidden(true)
+                    Text("正在开始会话…")
+                }
+                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 24)
+            .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
+        }
     }
     @ViewBuilder private func submittingRow(_ submission: PhoneSubmittingPrompt) -> some View {
         if submission.newTurn {

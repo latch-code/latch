@@ -576,7 +576,7 @@ struct NewSessionSheet: View {
     }
 }
 
-private struct HarnessModelList: View {
+struct HarnessModelList: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     let harnessId: String

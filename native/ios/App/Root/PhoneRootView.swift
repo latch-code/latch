@@ -75,7 +75,11 @@ struct PhoneRootView: View {
                 if model.staged { ScreensStage.notePendingLink(hint) }
                 #endif
                 push.visit(hint)
-            } else if url == LatchQuestionAttributes.link {
+            } else if url == LatchQuestionAttributes.listLink {
+                model.openPendingList()
+            } else if url == LatchQuestionAttributes.runningLink {
+                Task { await model.openPendingRunning() }
+            } else if url == LatchQuestionAttributes.decisionLink || url == LatchQuestionAttributes.link {
                 Task { await model.requestPendingQuestion() }
             } else if url == LatchLink.quota {
                 // A cold start is still opening its store; the sheet shows what arrives.
