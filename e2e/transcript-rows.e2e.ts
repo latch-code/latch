@@ -47,6 +47,25 @@ async function turn(sessionId, promptText) {
     say('检查完成。')
     return { stopReason: 'end_turn' }
   }
+  if (promptText.includes('多段折叠步骤')) {
+    think('先盘点仓库状态和插件目录。')
+    tool({ toolCallId: 'burst_1', title: 'git status -sb', kind: 'execute', status: 'completed', rawInput: { command: 'git status -sb' } })
+    tool({ toolCallId: 'burst_2', title: 'ls -la apps/web/src/styles', kind: 'execute', status: 'completed', rawInput: { command: 'ls -la apps/web/src/styles' } })
+    tool({ toolCallId: 'burst_3', title: 'Read latch.catalog.json', kind: 'read', status: 'completed', locations: [{ path: cwd + '/latch.catalog.json' }] })
+    tool({ toolCallId: 'burst_4', title: 'Read docs/DESIGN.md', kind: 'read', status: 'completed', locations: [{ path: cwd + '/docs/DESIGN.md' }] })
+    tool({ toolCallId: 'burst_5', title: 'Read apps/web/src/components/Transcript.tsx', kind: 'read', status: 'completed', locations: [{ path: cwd + '/apps/web/src/components/Transcript.tsx' }] })
+    think('核对折叠行和展开列表的样式。')
+    tool({ toolCallId: 'burst_6', title: 'rg -n "reads-rows" apps/web/src', kind: 'execute', status: 'completed', rawInput: { command: 'rg -n "reads-rows" apps/web/src' } })
+    tool({ toolCallId: 'burst_7', title: 'Read apps/web/src/styles/messages.css', kind: 'read', status: 'completed', locations: [{ path: cwd + '/apps/web/src/styles/messages.css' }] })
+    tool({ toolCallId: 'burst_8', title: 'Read apps/web/src/styles/tool-card.css', kind: 'read', status: 'completed', locations: [{ path: cwd + '/apps/web/src/styles/tool-card.css' }] })
+    tool({ toolCallId: 'burst_9', title: 'Read apps/web/src/components/MessageRow.tsx', kind: 'read', status: 'completed', locations: [{ path: cwd + '/apps/web/src/components/MessageRow.tsx' }] })
+    think('确认单测和端到端测试里的对齐要求。')
+    tool({ toolCallId: 'burst_10', title: 'Read apps/web/test/styles.test.ts', kind: 'read', status: 'completed', locations: [{ path: cwd + '/apps/web/test/styles.test.ts' }] })
+    tool({ toolCallId: 'burst_11', title: 'Read e2e/transcript-rows.e2e.ts', kind: 'read', status: 'completed', locations: [{ path: cwd + '/e2e/transcript-rows.e2e.ts' }] })
+    tool({ toolCallId: 'burst_12', title: 'git diff --stat', kind: 'execute', status: 'completed', rawInput: { command: 'git diff --stat' } })
+    say('已检查完所有相关文件。')
+    return { stopReason: 'end_turn' }
+  }
   say('先看保存逻辑和现有的测试。')
   tool({ toolCallId: 'read_1', title: 'Read store.ts', kind: 'read', status: 'completed', locations: [{ path: cwd + '/src/settings/store.ts' }] })
   const longPath = cwd + '/${LONG}'
@@ -168,6 +187,14 @@ describe('tool rows and command blocks', () => {
     ).sessionId
     await owner.json(`tasks/${folded}`, { method: 'PATCH', body: { title: '折叠步骤的会话' } })
     await poll(async () => (await detail(folded)).summary.status === 'idle', 'the folded session to settle')
+    const burst = (
+      await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { harnessId: 'rows-agent', prompt: '多段折叠步骤', requestId: randomUUID() },
+      })
+    ).sessionId
+    await owner.json(`tasks/${burst}`, { method: 'PATCH', body: { title: '多段折叠步骤的会话' } })
+    await poll(async () => (await detail(burst)).summary.status === 'idle', 'the multi-burst folded session to settle')
     subagents = (
       await owner.json<{ sessionId: string }>('tasks', {
         method: 'POST',
@@ -547,6 +574,47 @@ describe('tool rows and command blocks', () => {
           await page.screenshot({ path: `${OUTPUT}/folded-align--${width}--${theme}.png`, animations: 'disabled' })
         } catch (error) {
           await page.screenshot({ path: `${OUTPUT}/failed-folded-${width}-${theme}.png` })
+          throw error
+        }
+      }
+      // A longer multi-burst list keeps even row gaps across the 显示其余 N 步 disclosure and adds breathing room before later thoughts.
+      for (const [width, height, theme] of [
+        [1440, 900, 'dark'],
+        [1440, 900, 'light'],
+        [390, 844, 'dark'],
+      ] as const) {
+        const page = await open(width, height, theme, '多段折叠步骤的会话')
+        try {
+          const section = page.locator('.steps-row').first()
+          await section.locator('> .process-row').click()
+          const list = section.locator('.reads-rows')
+          const more = list.locator('.steps-rest')
+          await more.waitFor()
+          await page.screenshot({ path: `${OUTPUT}/folded-burst-capped--${width}--${theme}.png`, animations: 'disabled' })
+          await more.click()
+          await list.getByText('git diff --stat', { exact: true }).waitFor()
+          const rects = await list.evaluate(root => {
+            const items = [
+              ...root.querySelectorAll<HTMLElement>(':scope > :not(.steps-rest-body), .steps-rest-body > .ui-collapse-inner > *'),
+            ]
+            return items.map(item => ({
+              kind: item.classList.contains('thinking') ? 'thinking' : 'tool',
+              top: item.getBoundingClientRect().top,
+              bottom: item.getBoundingClientRect().bottom,
+              height: item.getBoundingClientRect().height,
+            }))
+          })
+          // 3 thoughts + 12 tool rows; step 8 → step 9 crosses the steps-rest-body boundary and keeps the same step gap.
+          expect(rects).toHaveLength(15)
+          const stepGap = rects[2]!.top - rects[1]!.bottom
+          const boundaryGap = rects[10]!.top - rects[9]!.bottom
+          const phaseGap = rects[6]!.top - rects[5]!.bottom
+          expect(boundaryGap).toBeCloseTo(stepGap, 0)
+          expect(phaseGap).toBeGreaterThan(stepGap)
+          await noHorizontalOverflow(page)
+          await page.screenshot({ path: `${OUTPUT}/folded-burst-all--${width}--${theme}.png`, animations: 'disabled' })
+        } catch (error) {
+          await page.screenshot({ path: `${OUTPUT}/failed-burst-${width}-${theme}.png` })
           throw error
         }
       }

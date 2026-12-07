@@ -1061,27 +1061,45 @@
   min-height: 30px;
 }
 
-/* An opened run or section: its steps as a compact list on a rail of their own. */
+/* An opened run or section: its steps on a rail of their own, with breathing room between rows and before each new thought. */
 .reads-rows {
+  --reads-gap: var(--sp-4);
+  --reads-phase-gap: var(--sp-8);
   display: flex;
   flex-direction: column;
-  gap: 0;
-  margin: 0 0 var(--sp-4) var(--sp-8);
-  padding: var(--sp-2) 0 var(--sp-2) var(--sp-16);
+  gap: var(--reads-gap);
+  margin: var(--sp-4) 0 var(--sp-8) var(--sp-8);
+  padding: var(--sp-4) 0 var(--sp-4) var(--sp-16);
   box-shadow: inset 1px 0 0 var(--line);
+}
+/* Closed disclosure takes no flex gap; once opened its first item restores the list's normal step gap. */
+.reads-rows > .steps-rest-body {
+  margin-top: calc(-1 * var(--reads-gap));
 }
 .reads-rows > .steps-rest-body > .ui-collapse-inner {
   display: flex;
   flex-direction: column;
+  gap: var(--reads-gap);
+}
+.reads-rows > .steps-rest-body > .ui-collapse-inner > :first-child {
+  margin-top: var(--reads-gap);
+}
+/* A thought after tool steps opens a new burst of activity: add extra space above it so phases separate visually. */
+.reads-rows > :not(.thinking) + .thinking,
+.reads-rows > .steps-rest-body > .ui-collapse-inner > :not(.thinking) + .thinking {
+  margin-top: var(--reads-phase-gap);
+}
+.reads-rows > .steps-rest-body > .ui-collapse-inner > .thinking:first-child {
+  margin-top: calc(var(--reads-gap) + var(--reads-phase-gap));
 }
 /*
- * A step in the list is 22 high with a 12px glyph. A file is in the proportional face, its name in the second ink and
+ * A step in the list is 26 high with a 12px glyph. A file is in the proportional face, its name in the second ink and
  * its folder fainter; a query and a command are 12px mono, the command quiet with only its program in the second ink.
  * A command that runs or whose outcome is uncertain keeps its block.
  */
 .work-rows .reads-rows .tool-card:not(.is-block) > .tool-tray > .tool-card-header,
 .work-rows .reads-rows .steps-rest {
-  min-height: 22px;
+  min-height: 26px;
   font-size: var(--fs-mono);
   line-height: var(--lh-mono);
 }
@@ -1104,9 +1122,9 @@
 .work-rows .reads-rows .tool-card:not(.is-block) .command-program {
   color: var(--ink-2);
 }
-/* A thought between steps is a 20 high line of faint 12px words, without a glyph, aligned with the steps' words. */
+/* A thought between steps is a 24 high line of faint 12px words, without a glyph, aligned with the steps' words. */
 .work-rows .reads-rows .thinking > .thinking-toggle {
-  min-height: 20px;
+  min-height: 24px;
   color: var(--faint);
   font-size: var(--fs-code);
   line-height: var(--lh-mono);
@@ -1148,13 +1166,12 @@
   }
 }
 @media (pointer: coarse) {
-  .work-rows .steps-row .process-row,
-  .work-rows .steps-row .reads-rows .tool-card > .tool-tray > .tool-card-header {
-    min-height: 44px;
-    -webkit-tap-highlight-color: transparent;
+  .reads-rows {
+    --reads-gap: 0;
+    --reads-phase-gap: var(--sp-4);
   }
-}
-@media (pointer: coarse) {
+  .work-rows .steps-row .process-row,
+  .work-rows .steps-row .reads-rows .tool-card > .tool-tray > .tool-card-header,
   .work-rows .reads-row > .process-row,
   .work-rows .reads-rows .tool-card:not(.is-block) > .tool-tray > .tool-card-header,
   .work-rows .reads-rows .steps-rest,

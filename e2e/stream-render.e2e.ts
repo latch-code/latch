@@ -558,7 +558,7 @@ describe('how a turn of work is drawn', () => {
           // Opened, the steps are a compact list: a file in the proportional face, the command quiet.
           const header = skill.locator('.tool-card-header')
           if (!(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)))
-            expect(Math.round((await header.boundingBox())!.height)).toBe(22)
+            expect(Math.round((await header.boundingBox())!.height)).toBe(26)
           expect(await skill.locator('.process-object').evaluate(element => getComputedStyle(element).fontFamily)).not.toMatch(
             /mono|Menlo/iu,
           )
