@@ -34,7 +34,7 @@ struct SubagentGroupView: View {
         }
         let open = choice ?? busy
         let counts = PhoneSubagents.groupCounts(messages, approvals: approvals)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             Button { withAnimation(.easeOut(duration: 0.15)) { choice = !open } } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).frame(width: 18)
@@ -51,10 +51,10 @@ struct SubagentGroupView: View {
                     }
                     Spacer(minLength: 4)
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
-                }.frame(minHeight: 44).contentShape(Rectangle())
+                }.frame(minHeight: 36).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(open ? "已展开" : "已收起")
             if open {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
                         SubagentRowView(message: message, inGroup: true)
                     }
@@ -81,7 +81,7 @@ struct SubagentRowView: View {
         let approval = rowID.flatMap { id in state.approvals.first { $0["subagentId"].string == id } }
         if let row = PhoneSubagents.row(message, requested: rowID.map { state.stops.contains($0) } ?? false,
             canStop: state.canStop, approval: approval) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     Button { inspecting = true } label: {
                         HStack(spacing: 8) {
@@ -108,7 +108,7 @@ struct SubagentRowView: View {
                                     .foregroundStyle(row.waiting ? PhoneTheme.amber : row.status == "失败" ? PhoneTheme.red : PhoneTheme.muted).lineLimit(1)
                             }
                             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
-                        }.frame(minHeight: 44).contentShape(Rectangle())
+                        }.frame(minHeight: 36).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                     if row.canStop {
                         Button("停止") { Task { await phone.model?.stopSubagent(row.id) } }
@@ -118,6 +118,7 @@ struct SubagentRowView: View {
                 }
                 if let ticker = row.ticker {
                     Text(PhoneConversation.visible(ticker)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).padding(.leading, 26)
+                        .padding(.top, -6).padding(.bottom, 6)
                 }
             }
             .sheet(isPresented: $inspecting) {

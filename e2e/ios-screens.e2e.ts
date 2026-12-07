@@ -110,6 +110,8 @@ const SCENES = [
   'question-reminder',
   'push-approval',
   'conversation',
+  'conversation-steps',
+  'conversation-steps-open',
   'dictation-listening',
   'dictation-draft',
   'dictation-running',

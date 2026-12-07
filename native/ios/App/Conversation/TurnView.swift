@@ -89,7 +89,7 @@ struct TurnView: View, Equatable {
                 case let .work(_, items):
                     if !folds || unfolded {
                         let gathered = PhoneSubagents.gather(items)
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
                                 switch row.element {
                                 case let .group(messages):
@@ -355,6 +355,10 @@ private struct AuthorLine: View {
 }
 
 private struct WorkRow: View {
+    /** One line per step with the whole row width to tap; adjacent steps sit with no gap. */
+    static let pitch: CGFloat = 36
+    static let icon: CGFloat = 16
+    static let indent: CGFloat = icon + 8
     @Environment(\.codeSideQuestions) private var side
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let item: PhoneWorkItem
@@ -366,14 +370,30 @@ private struct WorkRow: View {
         #if LATCH_SCREENS
         let _ = RenderProbe.note("workrow")
         #endif
-        switch item {
-        case let .thinking(message):
-            row(icon: "brain", words: Text(thinkingWords(message)), detail: message["reasoning"].string, stat: nil, tail: nil, thought: true)
-        case let .reads(messages):
-            row(icon: "doc.text", words: Text("读取 \(messages.count) 个文件"), detail: nil, stat: nil, tail: nil, reads: messages)
-        case let .tool(message):
-            if case .object = message["subagent"] { SubagentRowView(message: message) } else { tool(message) }
+        Group {
+            switch item {
+            case let .thinking(message):
+                row(icon: "brain", words: Text(thinkingWords(message)), detail: message["reasoning"].string, stat: nil, tail: nil, thought: true)
+            case let .run(items):
+                let tools = PhoneWorkRuns.tools(items)
+                row(icon: runIcon(tools), words: Text(PhoneWorkRuns.words(tools)), detail: nil, stat: nil, tail: nil, steps: items)
+                    // A side question asked about one of its steps opens the run, so the thread is not hidden behind it.
+                    .onChange(of: anchored(tools), initial: true) { _, anchored in if anchored { expanded = true } }
+            case let .tool(message):
+                if case .object = message["subagent"] { SubagentRowView(message: message) } else { tool(message) }
+            }
         }
+        #if LATCH_SCREENS
+        .onAppear { if ScreensStage.opensWork(item) { expanded = true } }
+        #endif
+    }
+    private func runIcon(_ tools: [NativeJSON]) -> String {
+        switch PhoneWorkRuns.glyph(tools) { case .read: "doc.text"; case .search: "magnifyingglass"; case .steps: "list.bullet" }
+    }
+    private func anchored(_ tools: [NativeJSON]) -> Bool {
+        guard let side else { return false }
+        let ids = Set(tools.compactMap { $0["id"].string })
+        return side.rows.contains { $0["anchor"]["kind"].string == "tool" && ids.contains($0["anchor"]["messageId"].string ?? "") }
     }
     private func thinkingWords(_ message: NativeJSON) -> String {
         if person {
@@ -387,7 +407,7 @@ private struct WorkRow: View {
     @ViewBuilder private func tool(_ message: NativeJSON) -> some View {
         let label = PhoneConversation.toolLabel(message), state = message["state"].string, unrun = PhoneConversation.unrun(message)
         let verb = label.verb.map { Text($0 + " ") } ?? Text("")
-        let object = label.mono ? Text(label.object).font(PhoneTheme.mono) : Text(label.object)
+        let object = label.mono ? Text(label.object).font(PhoneTheme.caption.monospaced()) : Text(label.object)
         let output = message["tool"]["output"].string ?? message["text"].string ?? ""
         let diffs = message["tool"]["diffs"].array
         let judged = PhoneConversation.judgement(message), blocked = PhoneConversation.blocked(message)
@@ -419,14 +439,14 @@ private struct WorkRow: View {
         case "search": "magnifyingglass"; case "execute": "terminal"; case "fetch": "globe"; default: "wrench"
         }
     }
-    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false, reads: [NativeJSON] = [], message: NativeJSON? = nil) -> some View {
-        let expandable = !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty || !reads.isEmpty
+    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false, steps: [PhoneWorkItem] = [], message: NativeJSON? = nil) -> some View {
+        let expandable = !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty || !steps.isEmpty
         let heading = HStack(spacing: 8) {
             Group {
                 if running { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
-                else { Image(systemName: icon).font(.system(size: 13)).foregroundStyle(PhoneTheme.muted) }
-            }.frame(width: 18).accessibilityHidden(true)
-            words.font(.system(size: 14)).foregroundStyle(PhoneTheme.ink2).lineLimit(expanded ? nil : 1)
+                else { Image(systemName: icon).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+            }.frame(width: Self.icon).accessibilityHidden(true)
+            words.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(expanded ? nil : 1)
             if let stat { DiffStatText(add: stat.add, del: stat.del) }
             if expandable {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.footnote).foregroundStyle(PhoneTheme.muted)
@@ -434,42 +454,45 @@ private struct WorkRow: View {
             }
             Spacer(minLength: 0)
         }
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 0) {
             if expandable {
                 Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
-                    heading.frame(minHeight: 44).contentShape(Rectangle())
+                    heading.frame(minHeight: Self.pitch).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
-            } else { heading }
-            if let tail { Text(tail.0).font(PhoneTheme.caption).foregroundStyle(tail.1).lineLimit(2).padding(.leading, 26) }
-            if expanded {
-                ForEach(Array(reads.enumerated()), id: \.offset) { _, message in
-                    WorkRow(item: .tool(message), frozen: frozen, person: person, open: open).padding(.leading, 26)
-                }
-                ForEach(Array(places.enumerated()), id: \.offset) { _, place in
-                    Button { self.open(place, nil) } label: {
-                        Text(place).font(.subheadline).foregroundStyle(PhoneTheme.ink).underline().lineLimit(1).truncationMode(.head)
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).padding(.leading, 26)
-                }
-                if !diff.isEmpty { ForEach(Array(diff.enumerated()), id: \.offset) { index, entry in
-                    DiffPreview(diff: entry, messageId: message?["id"].string, diffIndex: index)
-                }.padding(.leading, 26)
-                    if let path {
-                        Button("打开文件", systemImage: "doc.text") { self.open(path, nil) }
-                            .buttonStyle(PhoneActionStyle(.quiet)).padding(.leading, 26)
-                    }
-                    if let detail {
-                        DisclosureGroup("工具输出") {
-                            PagedConversationText(text: detail, initial: .last, selection: toolSelection(message))
-                        }.font(PhoneTheme.caption).padding(.leading, 26)
-                    }
-                } else if let detail {
-                    PagedConversationText(text: detail, initial: .last, thought: thought, selection: toolSelection(message))
-                        .padding(thought ? 0 : 10)
-                        .background { if !thought { RoundedRectangle(cornerRadius: 10).fill(PhoneTheme.sunken) } }
-                        .padding(.leading, 26)
-                }
+            } else { heading.frame(minHeight: Self.pitch) }
+            if let tail { Text(tail.0).font(PhoneTheme.caption).foregroundStyle(tail.1).lineLimit(2).padding(.leading, Self.indent).padding(.top, -6).padding(.bottom, 6) }
+            if expanded && !steps.isEmpty {
+                StepList(items: steps, frozen: frozen, person: person, open: open).padding(.leading, Self.indent)
+            } else if expanded {
+                VStack(alignment: .leading, spacing: 6) { opened(detail: detail, diff: diff, path: path, places: places, thought: thought, message: message) }
+                    .padding(.bottom, 8)
             }
+        }
+    }
+    @ViewBuilder private func opened(detail: String?, diff: [NativeJSON], path: String?, places: [String], thought: Bool, message: NativeJSON?) -> some View {
+        ForEach(Array(places.enumerated()), id: \.offset) { _, place in
+            Button { self.open(place, nil) } label: {
+                Text(place).font(.subheadline).foregroundStyle(PhoneTheme.ink).underline().lineLimit(1).truncationMode(.head)
+                    .frame(minHeight: Self.pitch).contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.leading, Self.indent)
+        }
+        if !diff.isEmpty { ForEach(Array(diff.enumerated()), id: \.offset) { index, entry in
+            DiffPreview(diff: entry, messageId: message?["id"].string, diffIndex: index)
+        }.padding(.leading, Self.indent)
+            if let path {
+                Button("打开文件", systemImage: "doc.text") { self.open(path, nil) }
+                    .buttonStyle(PhoneActionStyle(.quiet)).padding(.leading, Self.indent)
+            }
+            if let detail {
+                DisclosureGroup("工具输出") {
+                    PagedConversationText(text: detail, initial: .last, selection: toolSelection(message))
+                }.font(PhoneTheme.caption).padding(.leading, Self.indent)
+            }
+        } else if let detail {
+            PagedConversationText(text: detail, initial: .last, thought: thought, selection: toolSelection(message))
+                .padding(thought ? 0 : 10)
+                .background { if !thought { RoundedRectangle(cornerRadius: 10).fill(PhoneTheme.sunken) } }
+                .padding(.leading, Self.indent)
         }
     }
     private func toolSelection(_ message: NativeJSON?) -> CodeSideTextSelection? {
@@ -478,6 +501,43 @@ private struct WorkRow: View {
         return CodeSideTextSelection(raw: raw, fields: ["kind": .string("tool"), "messageId": .string(id)], askLabel: side.askLabel, ask: side.ask)
     }
 
+}
+
+/** An opened run: its steps and the thoughts between them, the first `PhoneWorkRuns.stepCap` steps before 「显示其余 N 步」. */
+private struct StepList: View {
+    let items: [PhoneWorkItem]
+    let frozen: Bool
+    let person: Bool
+    let open: (String, String?) -> Void
+    @Environment(\.codeSideQuestions) private var side
+    @State private var all = false
+    var body: some View {
+        let capped = PhoneWorkRuns.cap(items)
+        VStack(alignment: .leading, spacing: 0) {
+            rows(capped.count == 0 ? items : capped.shown)
+            if capped.count > 0 {
+                if all || anchored(capped.rest) { rows(capped.rest) } else {
+                    Button { all = true } label: {
+                        Text("显示其余 \(capped.count) 步").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            .padding(.leading, WorkRow.indent)
+                            .frame(maxWidth: .infinity, minHeight: WorkRow.pitch, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+                rows(capped.tail)
+            }
+        }
+    }
+    /** A step with a side question is never hidden behind 「显示其余 N 步」. */
+    private func anchored(_ items: [PhoneWorkItem]) -> Bool {
+        guard let side else { return false }
+        let ids = Set(PhoneWorkRuns.tools(items).compactMap { $0["id"].string })
+        return side.rows.contains { $0["anchor"]["kind"].string == "tool" && ids.contains($0["anchor"]["messageId"].string ?? "") }
+    }
+    private func rows(_ items: [PhoneWorkItem]) -> some View {
+        ForEach(PhoneConversation.keyed(items, key: \.key)) { row in
+            WorkRow(item: row.element, frozen: frozen, person: person, open: open)
+        }
+    }
 }
 
 struct PagedConversationText: View {
@@ -621,7 +681,7 @@ private struct ChangedFilesCard: View {
                 Divider().overlay(PhoneTheme.line)
                 ForEach(summary.files) { file in
                     Button { if !file.deleted { open(file.path, file.root) } } label: {
-                        FileRowLabel(file: file).padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+                        FileRowLabel(file: file).padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: WorkRow.pitch).contentShape(Rectangle())
                     }
                         .buttonStyle(.plain).disabled(file.deleted)
                 }

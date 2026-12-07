@@ -38,14 +38,16 @@ struct ClippedWorkButtons: View {
     let session: String
     let items: [PhoneWorkItem]
     var body: some View {
-        let clipped = items.flatMap { item -> [NativeJSON] in
-            switch item {
-            case let .tool(message): [message]
-            case let .reads(messages): messages
-            case let .thinking(message): (message["text"].string ?? "").isEmpty ? [message] : []
-            }
-        }.filter { $0["clipped"] != .null }
+        let clipped = items.flatMap(Self.messages).filter { $0["clipped"] != .null }
         ForEach(clipped, id: \.id) { ClippedMessageButton(session: session, message: $0) }
+    }
+
+    private static func messages(_ item: PhoneWorkItem) -> [NativeJSON] {
+        switch item {
+        case let .tool(message): [message]
+        case let .run(steps): steps.flatMap(messages)
+        case let .thinking(message): (message["text"].string ?? "").isEmpty ? [message] : []
+        }
     }
 }
 

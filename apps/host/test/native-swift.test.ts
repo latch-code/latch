@@ -3711,7 +3711,9 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         blocks: [
           {
             work: [
-              'reads:2',
+              // Two reads are no run: the web joins three or more finished steps.
+              '读取 one.ts',
+              '读取 two.ts',
               '编辑 a.ts',
               '编辑 no.ts',
               'Codex 的模型审阅',
@@ -3741,7 +3743,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     ])
     // The second turn began a new context; a refused first message after a clear leaves the next one on a new context too.
     // Rows are drawn by what they show: every id is unique, and settling keeps each block's and each row's identity,
-    // so a row's own state (an expanded tool) stays on its message when reads join.
+    // so a row's own state (an expanded tool) stays on its message when steps join into a run.
     type Keyed = { id: string; rows?: string[] }
     const keys = result.keys as Array<{ live: Keyed[]; settled: Keyed[] }>
     for (const side of keys.flatMap(turn => [turn.live, turn.settled])) {
@@ -3753,7 +3755,17 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ['work:t5', 'note:s1', 'work:sub', 'prose:live:c'],
     ])
     expect(keys.map(turn => turn.live.map(block => block.id))).toEqual(keys.map(turn => turn.settled.map(block => block.id)))
-    expect(keys[0].settled[0].rows).toEqual(['tool:t1', 'tool:t3', 'tool:t4', 'tool:r1', 'tool:r2', 'tool:b1', 'tool:b2', 'tool:b3'])
+    expect(keys[0].settled[0].rows).toEqual([
+      'tool:t1',
+      'tool:t2',
+      'tool:t3',
+      'tool:t4',
+      'tool:r1',
+      'tool:r2',
+      'tool:b1',
+      'tool:b2',
+      'tool:b3',
+    ])
     expect(keys[0].live[0].rows).toEqual(expect.arrayContaining(keys[0].settled[0].rows ?? []))
     expect(result.fallbackKeys).toEqual(['tool:a', 'tool:#1', 'tool:a#2', '#3', 'prose:b'])
     expect(result.dividers).toEqual(['', '清空了上下文'])
@@ -6436,6 +6448,107 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(matches).toEqual(Array(9).fill(true))
     expect(rebuilt).toEqual([true, false, false, true, true, true, false, false, false])
   })
+  it('joins consecutive finished steps into one counted row by the web’s rule, and cuts an opened run after 8 steps', async () => {
+    // The same cases as the web's 'runs of work' tests (apps/web/test/conversation.test.ts).
+    const tool = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      role: 'tool',
+      text: '',
+      toolName: 'read_file',
+      state: 'completed',
+      ...extra,
+    })
+    const run = (id: string, command = id, extra: Record<string, unknown> = {}) =>
+      tool(id, { tool: { kind: 'execute', input: JSON.stringify({ command }) }, ...extra })
+    const read = (id: string) => tool(id, { tool: { kind: 'read', locations: [`src/${id}.ts`] } })
+    const search = (id: string) => tool(id, { tool: { kind: 'search', input: '{"query":"x"}' } })
+    const list = (id: string) =>
+      tool(id, { tool: { kind: 'execute', input: '{"command":"ls src"}', actions: [{ kind: 'list', path: 'src' }] } })
+    const thought = (id: string) => ({ id, role: 'assistant', text: '', state: 'completed', reasoning: '想' })
+    const failed = run('f', 'pnpm test', { state: 'failed', text: 'boom' })
+    const edit = tool('e', { tool: { kind: 'edit', diffs: [{ path: 'a.ts', newText: 'x' }] } })
+    const judged = (id: string, judgement: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      tool(id, { tool: { kind: 'execute', input: JSON.stringify({ command: id }), judged: judgement }, ...extra })
+    const unasked = (id: string) => judged(id, { by: 'Codex', outcome: 'unasked' })
+    const approved = (id: string) => judged(id, { by: 'Latch 内置', outcome: 'approved', own: true, reason: '只读' })
+    const apart = [
+      judged('d', { by: 'Codex', outcome: 'denied' }),
+      judged('n', { by: 'Codex', outcome: 'none' }),
+      judged('r', { by: 'Latch 内置', outcome: 'referred', own: true }),
+      judged('ou', { by: 'Latch 内置', outcome: 'unasked', own: true }),
+      tool('rv', { tool: { kind: 'think', judged: { by: 'Codex', outcome: 'approved' } } }),
+      run('p', 'p', { tool: { kind: 'execute', input: '{"command":"p"}', decision: { outcome: 'allowed', at: '2026-12-01T00:00:00Z' } } }),
+      run('cua', 'cua-driver click 10 10'),
+    ]
+    const many = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => run(`${prefix}${index + 1}`))
+    const cases: Array<[unknown[], boolean?]> = [
+      [[run('c1'), read('r1'), run('c2')]],
+      [[run('c1'), thought('t1'), run('c2'), run('c3')]],
+      [[thought('t0'), run('c1'), run('c2'), run('c3'), thought('t9')]],
+      [[run('c1'), thought('t1'), run('c2')]],
+      [[thought('t1'), thought('t2'), thought('t3')]],
+      [[run('c1'), run('c2'), run('c3'), failed, run('c4'), run('c5'), run('c6')]],
+      [[run('c1'), run('c2'), run('c3'), thought('t1'), edit, thought('t2'), run('c4')]],
+      [[run('c1'), run('c2'), { id: 'a', role: 'assistant', text: '先说一句。', state: 'completed' }, run('c3'), run('c4')]],
+      [[run('c1'), run('c2'), run('c3'), run('c4', 'sleep 3', { state: 'running' })], true],
+      // The thought still streaming stays below the run; once settled it joins.
+      [[run('c1'), run('c2'), run('c3'), thought('live')], true],
+      [[run('c1'), run('c2'), run('c3'), thought('live')]],
+      [[unasked('u1'), unasked('u2'), unasked('u3')]],
+      [[approved('o1'), run('c1'), approved('o2')]],
+      ...apart.map(step => [[run('c1'), run('c2'), step, run('c3'), run('c4')]] as [unknown[]]),
+    ]
+    const steps = [...['r1', 'r2', 'r3', 'r4', 'r5'].map(read), ...many('c', 6), search('s1'), search('s2'), list('l1')]
+    const result = await invoke({
+      operation: 'phoneWorkRuns',
+      cases: cases.map(([replies, live]) => ({ replies, live: live === true })),
+      words: [steps, [read('r1'), read('r2'), read('r3')], [unasked('u1'), unasked('u2'), approved('o1')]],
+      glyphs: [
+        [read('r1'), read('r2'), read('r3')],
+        [search('s1'), search('s2'), search('s3')],
+        [read('r1'), run('c1'), read('r2')],
+      ],
+      caps: [
+        { items: many('a', 12) },
+        { items: [thought('t0'), ...many('a', 10)] },
+        { items: many('a', 9) },
+        { items: [...many('a', 10), failed, ...many('b', 4)] },
+        { items: [...many('a', 12), run('now', 'sleep 3', { state: 'running' })] },
+      ],
+    })
+    expect(result.cases).toEqual([
+      [['run[c1,r1,c2]']],
+      [['run[c1,~t1,c2,c3]']],
+      [['run[~t0,c1,c2,c3,~t9]']],
+      [['c1', '~t1', 'c2']],
+      [['~t1', '~t2', '~t3']],
+      [['run[c1,c2,c3]', 'f', 'run[c4,c5,c6]']],
+      [['run[c1,c2,c3,~t1]', 'e', '~t2', 'c4']],
+      [['c1', 'c2'], 'a', ['c3', 'c4']],
+      [['run[c1,c2,c3]', 'c4']],
+      [['run[c1,c2,c3]', '~live']],
+      [['run[c1,c2,c3,~live]']],
+      [['run[u1,u2,u3]']],
+      [['run[o1,c1,o2]']],
+      ...apart.map(step => [['c1', 'c2', step.id, 'c3', 'c4']]),
+    ])
+    expect(result.words).toEqual(['运行 6 条命令，读取 5 个文件，另 3 项', '读取 3 个文件', '运行 3 条命令'])
+    expect(result.glyphs).toEqual(['read', 'search', 'steps'])
+    const ids = (prefix: string, from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, index) => `${prefix}${from + index}`)
+    expect(result.caps).toEqual([
+      { shown: ids('a', 1, 8), rest: ids('a', 9, 12), tail: [], count: 4 },
+      // Thoughts are no steps: they show among the first eight and do not count toward the rest.
+      { shown: ['~t0', ...ids('a', 1, 8)], rest: ids('a', 9, 10), tail: [], count: 2 },
+      // A rest of one step shows rather than a button.
+      { shown: ids('a', 1, 9), rest: [], tail: [], count: 0 },
+      // A row that always shows is never cut: the list shows up to it.
+      { shown: [...ids('a', 1, 10), 'f'], rest: ids('b', 1, 4), tail: [], count: 4 },
+      // What still runs stays below the button.
+      { shown: ids('a', 1, 8), rest: ids('a', 9, 12), tail: ['now'], count: 4 },
+    ])
+  })
+
   it('draws a team’s returned results from its record: the round’s members, each reply in its own session', async () => {
     const member = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
       itemId: `itm_${id}`,

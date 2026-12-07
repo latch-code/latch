@@ -60,12 +60,13 @@ public struct PhoneSubmittingPrompt: Sendable {
     public var showsDraft: Bool { newTurn && awaitingEcho }
 }
 public enum PhoneWorkItem: Equatable, Sendable {
-    case tool(NativeJSON), thinking(NativeJSON), reads([NativeJSON])
+    /** `run`: consecutive finished steps as one counted row (`PhoneWorkRuns`). */
+    case tool(NativeJSON), thinking(NativeJSON), run([PhoneWorkItem])
 }
 public enum PhoneTurnBlock: Equatable, Sendable {
     case work(key: String, items: [PhoneWorkItem])
     case prose(NativeJSON), note(NativeJSON)
-    /** What the block shows, not where: a settling turn joins reads, and a row's own state stays with its message. */
+    /** What the block shows, not where: a growing run keeps its key, and a row's own state stays with its message. */
     public var key: String {
         switch self {
         case let .work(key, _): key
@@ -75,12 +76,12 @@ public enum PhoneTurnBlock: Equatable, Sendable {
     }
 }
 extension PhoneWorkItem {
-    /** A run of reads is keyed by its first read, so a read keeps its row when the turn settles and joins it with others. */
+    /** A run is keyed by its first step, so it keeps its row, and whether it is open, as it grows. */
     public var key: String {
         switch self {
         case let .tool(message): "tool:" + (message["id"].string ?? "")
         case let .thinking(message): "thinking:" + (message["id"].string ?? "")
-        case let .reads(messages): "tool:" + (messages.first?["id"].string ?? "")
+        case let .run(items): "tool:" + (PhoneWorkRuns.tools(items).first?["id"].string ?? "")
         }
     }
 }
@@ -281,31 +282,22 @@ public enum PhoneConversation {
         return "other"
     }
     private static func isQuestion(_ message: NativeJSON) -> Bool { message["toolName"].string == "ask_user" }
-    private static func plainRead(_ message: NativeJSON) -> Bool { message["state"].string == "completed" && toolKind(message) == "read" && message["tool"]["decision"] == .null }
-    private static func joinReads(_ items: [PhoneWorkItem]) -> [PhoneWorkItem] {
-        var result: [PhoneWorkItem] = [], reads: [NativeJSON] = []
-        func flush() {
-            if reads.count > 1 { result.append(.reads(reads)) } else if let only = reads.first { result.append(.tool(only)) }
-            reads = []
-        }
-        for item in items {
-            if case let .tool(message) = item, plainRead(message) { reads.append(message) } else { flush(); result.append(item) }
-        }
-        flush()
-        return result
-    }
-    /** A settled turn joins its consecutive reads; a live one keeps each on its own row, so rows do not jump as they finish. */
+    /**
+     * Each block's finished steps joined into runs, live as settled (`PhoneWorkRuns`). In a running turn the last reply,
+     * a thought whose answer has not begun, is still streaming and stays out of a run until it settles.
+     */
     public static func blocks(_ turn: PhoneTurn, settled: Bool) -> [PhoneTurnBlock] {
         var blocks: [PhoneTurnBlock] = [], work: [PhoneWorkItem] = []
-        func key(_ item: PhoneWorkItem) -> String {
-            switch item {
-            case let .tool(message), let .thinking(message): return message["id"].string ?? ""
-            case let .reads(messages): return messages.first?["id"].string ?? ""
-            }
-        }
+        let last = turn.replies.last
+        let liveId = !settled && last?["role"].string == "assistant" ? last?["id"].string : nil
         func flush() {
             guard let first = work.first else { return }
-            blocks.append(.work(key: "work:" + key(first), items: settled ? joinReads(work) : work)); work = []
+            let id: String
+            switch first {
+            case let .tool(message), let .thinking(message): id = message["id"].string ?? ""
+            case .run: id = ""
+            }
+            blocks.append(.work(key: "work:" + id, items: PhoneWorkRuns.join(work, liveId: liveId))); work = []
         }
         for message in turn.replies {
             let role = message["role"].string

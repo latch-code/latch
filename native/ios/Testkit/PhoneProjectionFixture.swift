@@ -267,7 +267,7 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         switch work {
         case let .tool(message): let label = PhoneConversation.toolLabel(message); return [label.verb, label.object].compactMap { $0 }.joined(separator: " ")
         case .thinking: return "thinking"
-        case let .reads(messages): return "reads:\(messages.count)"
+        case let .run(items): return "run:" + PhoneWorkRuns.words(PhoneWorkRuns.tools(items))
         }
     }
     func block(_ value: PhoneTurnBlock) -> Any {
