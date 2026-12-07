@@ -169,6 +169,7 @@ export const antigravityProfile: HarnessProfile = {
   // Without a login its session/list is `-32000 Authentication required`; with one it lists, opening no session and
   // running no turn (1.5.11, checked 2026-11-19 in a temporary HOME, the login side with a Gemini API key).
   loginRequest: 'session/list',
+  sessionAuth: true,
   // Latch points it at no model service of another's. Its 1.5.x changelog and settings documentation describe a Gemini
   // API key route (`modelProvider: "gemini"`, `GEMINI_API_KEY`, and `GOOGLE_GEMINI_BASE_URL` for another address, the
   // last in the changelog only); whether requests reach that address was not checked, and the gateway has no Gemini

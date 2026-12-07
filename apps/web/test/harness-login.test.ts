@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { HarnessInfo, HarnessLogin } from '@latch-code/protocol'
 import { DraftLoginNotice, loginDoubted, shownLogin } from '../src/components/HarnessLogin.tsx'
 import { loginHarness } from '../src/composerChoice.ts'
+import { LoginGroup } from '../src/settings/LoginGroup.tsx'
 
 const ends = '2026-12-01T00:00:00.000Z'
 const account: HarnessLogin['reported'] = { status: 'authenticated', label: 'Claude Max' }
@@ -116,5 +117,101 @@ describe('a draft on a Harness that cannot be asked about its login', () => {
     expect(loginHarness(catalog, harness, picks)).toBeUndefined()
     expect(notice(loginHarness(catalog, harness, picks))).toBe('')
     expect(notice(loginHarness(catalog, harness, undefined))).toContain('Qwen Code 还没登录')
+  })
+})
+
+describe('LoginGroup in settings for uncheckable and observed harnesses', () => {
+  const render = (
+    harness: HarnessInfo,
+    options: {
+      allowed?: boolean
+      probe?: {
+        status: 'ready' | 'authentication-required' | 'failed'
+        checkedAt: string
+        launchHash: string
+        capabilities: { images: boolean; embeddedContext: boolean; resume: boolean; load: boolean; additionalDirectories: boolean }
+        authMethods: []
+        login?: 'authenticated' | 'unauthenticated' | 'unknown'
+      }
+    } = {},
+  ) =>
+    renderToStaticMarkup(
+      createElement(LoginGroup, {
+        harness,
+        allowed: options.allowed ?? true,
+        surface: { kind: 'latch' },
+        ...(options.probe ? { probe: options.probe } : {}),
+      }),
+    )
+
+  const copilot = (over: Partial<HarnessInfo> = {}): HarnessInfo => ({
+    ...testHarness('copilot', { label: 'GitHub Copilot' }),
+    login: { command: 'copilot login', verifyByRead: true },
+    catalogueRead: { when: 'request', modes: true },
+    ...over,
+  })
+
+  it('explains that Copilot does not report login status and offers Verify login instead of a bare unknown state', () => {
+    const html = render(copilot())
+    expect(html).toContain('不报告登录状态')
+    expect(html).toContain('验证登录')
+    expect(html).toContain('copilot login')
+    expect(html).not.toContain('登录状态未知')
+  })
+
+  it('shows Logged in, the observation note, Verify again and Log out once a session or read succeeded', () => {
+    const html = render(
+      copilot({
+        login: {
+          command: 'copilot login',
+          verifyByRead: true,
+          logout: true,
+          reported: { status: 'authenticated', observed: true },
+        },
+      }),
+    )
+    expect(html).toContain('已登录')
+    expect(html).toContain('按最近一次连接判断')
+    expect(html).toContain('重新验证')
+    expect(html).toContain('退出登录')
+    expect(html).not.toContain('copilot login')
+  })
+
+  it('omits Verify login for a harness whose empty read does not verify login', () => {
+    const goose: HarnessInfo = {
+      ...testHarness('goose', { label: 'goose' }),
+      login: { command: 'goose configure' },
+      catalogueRead: { when: 'select', modes: true },
+    }
+    const html = render(goose)
+    expect(html).toContain('不报告登录状态')
+    expect(html).toContain('开始会话时由程序确认')
+    expect(html).not.toContain('验证登录')
+  })
+
+  it('shows Not logged in when an uncheckable harness failed its catalogue read or launch test for want of login', () => {
+    const refused = render(
+      copilot({
+        catalogueRead: {
+          when: 'request',
+          modes: true,
+          last: { at: '2026-12-07T00:00:00.000Z', ok: false, loginRequired: true },
+        },
+      }),
+    )
+    expect(refused).toContain('还没登录')
+    expect(refused).toContain('验证登录')
+
+    const probed = render(copilot(), {
+      probe: {
+        status: 'authentication-required',
+        checkedAt: '2026-12-07T00:00:00.000Z',
+        launchHash: 'a'.repeat(64),
+        capabilities: { images: false, embeddedContext: false, resume: false, load: false, additionalDirectories: false },
+        authMethods: [],
+        login: 'unauthenticated',
+      },
+    })
+    expect(probed).toContain('还没登录')
   })
 })

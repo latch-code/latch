@@ -368,6 +368,8 @@ interface Live {
     steerAttachments: boolean
     /** The agent logs out when asked. */
     logout: boolean
+    /** The agent pushes `_auth/status_update`. */
+    authStatus: boolean
   }
   authMethods: Array<{ name: string; description?: string }>
   agentVersion?: string
@@ -1408,6 +1410,7 @@ export class AgentRuntime implements Bridge {
       try {
         await this.store.close()
       } finally {
+        this.auth.forgetReports()
         this.listeners.clear()
         this.onClosed?.()
       }
@@ -1904,14 +1907,17 @@ export class AgentRuntime implements Bridge {
       this.readingNow = true
       this.notify()
       let failure: { message: string; code: string } | undefined
+      let observedAuth = false
       try {
-        await this.readOnce(definitionHash)
+        observedAuth = await this.readOnce(definitionHash)
       } catch (error) {
         const shown = this.publicError(error, undefined)
         failure = { message: clip(shown.message, 300), code: shown.code }
       }
       if (this.definitionNow(true) === definitionHash) {
         this.state.catalogueRead = { definitionHash, at: this.now(), ok: !failure, ...failure }
+        if (failure?.code === 'agent-auth-required') this.observeOwnLogin(undefined, 'unauthenticated', false)
+        else if (!failure && observedAuth) this.observeOwnLogin(undefined, 'authenticated', false)
         this.mark()
         await this.flush()
       }
@@ -2864,10 +2870,11 @@ export class AgentRuntime implements Bridge {
   }
 
   /** One read in a private empty folder that is removed afterwards, with the process started for it. */
-  private async readOnce(definitionHash: string, model?: string): Promise<void> {
+  private async readOnce(definitionHash: string, model?: string): Promise<boolean> {
     const key = `catalogue-${randomUUID()}`
     const cwd = await this.makeTemporaryDirectory('catalogue-')
     let sessionId: string | undefined
+    let observedAuth = false
     try {
       const configured = this.selection.profile?.catalogueRead
       if (configured && 'codexModels' in configured) {
@@ -2892,7 +2899,7 @@ export class AgentRuntime implements Bridge {
             { servers: own.servers, namesOnly: true, ...(own.truncated ? { truncated: true } : {}), ...hooksReport(own.hooks) },
             'read',
           )
-        return
+        return false
       }
       const launch = this.currentLaunch(await this.projectConfig(cwd))
       const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
@@ -2911,7 +2918,7 @@ export class AgentRuntime implements Bridge {
           definitionHash: launch.definitionHash,
           at,
         })
-        return
+        return false
       }
       this.enter(this.holds, key)
       let result: unknown
@@ -2926,6 +2933,7 @@ export class AgentRuntime implements Bridge {
         result = await live.wire.request('session/new', { cwd, mcpServers: [] }, this.readTimeout(), this.lifetime.signal)
         const created = sessionState.safeParse(result)
         sessionId = created.data?.sessionId
+        observedAuth = Boolean(sessionId && this.selection.profile?.sessionAuth && !live.capabilities.authStatus)
         try {
           if (model !== undefined) switched = await this.switchReadModel(live, sessionId, result, model)
           else if (
@@ -2970,13 +2978,13 @@ export class AgentRuntime implements Bridge {
       }
       if (model !== undefined) {
         const stored = this.state.catalogue
-        if (!switched || stored?.definitionHash !== launch.definitionHash) return
+        if (!switched || stored?.definitionHash !== launch.definitionHash) return observedAuth
         stored.perModel = withModelOptions(stored.perModel, this.withLaunchThinking(switched))
         // What the model offers is known now, even when it offers nothing that follows it.
-        if (!stored.perModel.some(entry => entry.model === model)) return
+        if (!stored.perModel.some(entry => entry.model === model)) return observedAuth
         this.mark()
         await this.flush()
-        return
+        return observedAuth
       }
       const parsed = sessionState.safeParse(result)
       const commands =
@@ -3012,6 +3020,7 @@ export class AgentRuntime implements Bridge {
         }),
         result,
       )
+      return observedAuth
     } finally {
       await this.discardProcess(key)
       // A harness that cannot delete one over ACP keeps even this empty session in its history: remove it after exit.
@@ -7506,6 +7515,7 @@ export class AgentRuntime implements Bridge {
           notes.push(`${this.agent.name} 中止了这一轮，没有给出原因`)
           return 'failed'
         }
+        if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'authenticated')
         return 'idle'
       case 'cancelled':
         return 'cancelled'
@@ -7585,6 +7595,7 @@ export class AgentRuntime implements Bridge {
       if (error.code === RPC.cancelled) return 'cancelled'
       if (error.code === RPC.authRequired) {
         run.end = 'login-required'
+        if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'unauthenticated')
         this.forgetProcessAfterAuth(run.live)
         notes.push(this.authMessage(run.live))
         return 'failed'
@@ -7609,7 +7620,10 @@ export class AgentRuntime implements Bridge {
       return 'failed'
     }
     // The same refusal as above, already turned into words on its way out of `session`.
-    if (error instanceof AppError && error.code === 'agent-auth-required') run.end = 'login-required'
+    if (error instanceof AppError && error.code === 'agent-auth-required') {
+      run.end = 'login-required'
+      if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'unauthenticated')
+    }
     const note =
       error instanceof AppError
         ? this.redact(error.message)
@@ -7620,6 +7634,12 @@ export class AgentRuntime implements Bridge {
     if (code) run.failure = { note, code }
     notes.push(note)
     return 'failed'
+  }
+
+  /** Records login evidence from this definition's own login (never gateway routes or another account's process). */
+  private observeOwnLogin(live: Live | undefined, status: 'authenticated' | 'unauthenticated', notify = true): void {
+    if (live && (live.gateway || live.account !== undefined || live.capabilities.authStatus)) return
+    if (this.auth.observe(status) && notify) this.notify()
   }
 
   private endOf(info: ExitInfo): RunEnd['reason'] | undefined {
@@ -8149,6 +8169,7 @@ export class AgentRuntime implements Bridge {
         steer: false,
         steerAttachments: false,
         logout: false,
+        authStatus: false,
       },
       authMethods: [],
       sessions: new Map(),
@@ -8212,6 +8233,7 @@ export class AgentRuntime implements Bridge {
         steerAttachments:
           (result.data._meta?.steering?.supported === true && result.data._meta.steering.attachments === true) || promptSteer,
         logout: capabilities?.auth?.logout != null,
+        authStatus: capabilities?._meta?.authStatus != null,
       }
       this.learnPromptCapabilities(live.capabilities)
       if (live.account === undefined) this.auth.learn(command, terminalLogins(result.data.authMethods), live.capabilities.logout)
@@ -8604,6 +8626,7 @@ export class AgentRuntime implements Bridge {
       const id = sessionState.safeParse(result)
       if (!id.success || !id.data.sessionId) throw new AppError(502, 'agent-protocol', `${this.agent.name} 未返回有效的会话标识`)
       acpSessionId = id.data.sessionId
+      if (!task.acp.route && this.selection.profile?.sessionAuth) this.observeOwnLogin(live, 'authenticated')
     } else if (this.routeChanges.get(taskId)?.carry) {
       if (!live.wire.carries) throw new AppError(409, 'harness-session-lost', `${this.agent.name} 不能把会话带到另一个模型来源。`)
       result = await setup(CARRY_METHOD, { sessionId: current, cwd, mcpServers, ...directories })

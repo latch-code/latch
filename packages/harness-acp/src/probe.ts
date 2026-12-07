@@ -7,7 +7,7 @@ import { harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
 import { ConnectionClosed } from './wires/process.ts'
 import { agentEnvironment, assertAccountWorkspace, programPaths } from './environment.ts'
-import { checkLogin, readProgramVersion } from './login.ts'
+import { checkLogin, hasConfiguredEnv, loginRequestSpec, readProgramVersion } from './login.ts'
 import { launchHash, selectProfile, validateAgentDefinition } from './permission.ts'
 import { fingerprintProjectConfig } from './project-config.ts'
 import { assertVersion, knownVersion } from './version.ts'
@@ -181,15 +181,20 @@ export async function probeAgent(
       })
       options.signal?.removeEventListener('abort', stop)
     }
-    // A request that needs a login and opens no session (Antigravity's session/list): its refusal is a clear no.
-    const loginRequest = profile?.loginRequest
+    // A request that needs a login and opens no session (Antigravity's session/list, Grok's _x.ai/billing).
+    const loginRequest = loginRequestSpec(profile)
     if (loginRequest && !pushed && !options.signal?.aborted) {
       asked = await connection
-        .request(loginRequest, {}, Math.max(1, Math.min(LOGIN_REQUEST_MS, deadline - Date.now())), options.signal)
+        .request(loginRequest.method, {}, Math.max(1, Math.min(LOGIN_REQUEST_MS, deadline - Date.now())), options.signal)
         .then(
           () => 'authenticated' as const,
-          (error: unknown) =>
-            error instanceof RpcError && error.code === RPC.authRequired ? ('unauthenticated' as const) : ('unknown' as const),
+          (error: unknown) => {
+            if (error instanceof RpcError && error.code === RPC.authRequired) {
+              if (loginRequest.ignoreUnauthWithEnv?.some(name => hasConfiguredEnv(agent.env, name))) return 'unknown' as const
+              return 'unauthenticated' as const
+            }
+            return 'unknown' as const
+          },
         )
     }
     result = {

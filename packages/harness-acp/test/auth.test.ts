@@ -10,7 +10,7 @@ import type { DriverTaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { reportedLogin, terminalLogins } from '../src/auth.ts'
 import { createAcpAgentPlugin, forgetCommandLookups, resolveCommand, setCommandSearch, type AgentRecord } from '../src/index.ts'
-import { harnessLogin, loginTerminalScript } from '../src/login.ts'
+import { forgetObservedLogin, harnessLogin, loginTerminalScript } from '../src/login.ts'
 import { agentProbePreview, probeAgent } from '../src/probe.ts'
 import { readClaudeStatus } from '../src/profiles/claude-agent.ts'
 
@@ -214,6 +214,7 @@ describe('logging in through what the agent advertised', () => {
           command: 'FAKE_ACP_LOGIN_VIA=terminal fake-agent login',
         },
       ],
+      reported: { status: 'authenticated', observed: true },
     })
     const script = loginTerminalScript(t.record, 'fake-terminal')!
     expect(script).toContain(`FAKE_ACP_LOGIN_VIA='terminal' '${t.program}' 'login'`)
@@ -335,5 +336,31 @@ describe('logging out', () => {
     expect(harnessLogin(t.record)?.logout).toBeUndefined()
     await expect(t.bridge.logout!()).rejects.toMatchObject({ code: 'logout-unsupported' })
     expect(existsSync(t.loginFile)).toBe(true)
+  })
+
+  it('observes login state from catalogue reads and turns for uncheckable harnesses and clears it on logout or reset', async () => {
+    const t = await setup({ FAKE_ACP_LOGOUT: '1', FAKE_ACP_CONFIG: 'options' }, { presetId: 'copilot' })
+    // Unauthenticated empty read records an observed unauthenticated state.
+    await t.bridge.readCatalogue!({ auto: false })
+    expect(harnessLogin(t.record)?.reported).toEqual({ status: 'unauthenticated', observed: true })
+
+    // After logging in, reading the catalogue observes authenticated and exposes logout.
+    await writeFile(t.loginFile, 'yes')
+    await t.bridge.readCatalogue!({ auto: false })
+    expect(harnessLogin(t.record)).toMatchObject({
+      verifyByRead: true,
+      logout: true,
+      reported: { status: 'authenticated', observed: true },
+    })
+
+    // Clearing observed state (as when a login terminal runs) drops it cleanly.
+    expect(forgetObservedLogin(t.record)).toBe(true)
+    expect(harnessLogin(t.record)?.reported).toBeUndefined()
+
+    // A successful real turn also observes authenticated, and logout clears it.
+    await t.turn('echo hi')
+    expect(harnessLogin(t.record)?.reported).toEqual({ status: 'authenticated', observed: true })
+    await t.bridge.logout!()
+    expect(harnessLogin(t.record)?.reported).toBeUndefined()
   })
 })

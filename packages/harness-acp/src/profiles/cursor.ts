@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { HarnessProfile, SessionUpdate } from './types.ts'
+import type { HarnessProfile, LoginCheck, SessionUpdate } from './types.ts'
 import { readStandardSubagentCall } from './subagent-calls.ts'
 
 /** `acp-sessions/<id>/meta.json` (schema 1): the folder the session was started in. */
@@ -53,6 +53,27 @@ function merged(sessionKey: string, items: Todo[], merge: boolean): Todo[] {
   if (lists.size >= 256) lists.delete(lists.keys().next().value!)
   lists.set(sessionKey, next.slice(-200))
   return next
+}
+
+/**
+ * `cursor-agent status --format json` (checked on 2026.11.22 in its bundle and in a temporary HOME): exits 0 with
+ * `status: "authenticated"` and `isAuthenticated: true` when logged in, `status: "unauthenticated"` and
+ * `isAuthenticated: false` when not. `userInfo` and `message` stay inside this function and never leave it.
+ */
+export function readCursorStatus(output: string): LoginCheck {
+  const start = output.indexOf('{')
+  const end = output.lastIndexOf('}')
+  let parsed: unknown
+  try {
+    parsed = start >= 0 && end > start ? JSON.parse(output.slice(start, end + 1)) : undefined
+  } catch {
+    return { status: 'unknown' }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { status: 'unknown' }
+  const { status, isAuthenticated } = parsed as Record<string, unknown>
+  if (status === 'authenticated' && isAuthenticated === true) return { status: 'authenticated' }
+  if (status === 'unauthenticated' && isAuthenticated === false) return { status: 'unauthenticated' }
+  return { status: 'unknown' }
 }
 
 export const cursorProfile: HarnessProfile = {
@@ -131,6 +152,10 @@ export const cursorProfile: HarnessProfile = {
       : undefined,
   // Project rules, CLI permissions and MCP servers.
   projectConfigPaths: ['.cursor', '.cursorrules'],
+  loginStatus: {
+    args: ['status', '--format', 'json'],
+    read: ({ stdout, output }) => readCursorStatus(stdout || output),
+  },
   readSubagentCall: fields => readStandardSubagentCall(fields),
   extensions: {
     requests: {

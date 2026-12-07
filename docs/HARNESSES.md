@@ -627,7 +627,7 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 - 子 Agent：线记住这个进程里见过的子会话，后来的一轮里继续的子 Agent 的更新与权限请求也转发；一轮结束后后台子 Agent 的权限请求照常给人，更新不再转发（与适配器相同）。子 Agent 的路径只有单测，未用真实运行核对。
 - 停止不设 5 秒的放弃时限：适配器 5 秒后把未结束的调用记为取消，这条线一直等服务的结束事件，由运行时的取消时限兜底。
 - 改动文件的预览只含补丁片段，见上。
-- `/api/info` 之外不报告 OpenCode 的登录状态；与适配器一样不提供登录。
+- 线自身在 `/api/info` 之外不推送登录状态，登录状态与适配器一样由 `opencode auth list --format json` 检查；与适配器一样不提供登录。
 
 ## 通知与压缩
 
@@ -750,14 +750,20 @@ Latch 从不替人登录：不调用 `authenticate`，不读凭据文件或钥�
 **状态。**
 
 - **Agent 推送。** codex-acp、Claude Agent 的适配器与 Claude 直连推送 `_auth/status_update`（以 `agentCapabilities._meta.authStatus` 宣告）。Latch 只读 `kind` 与 `label`：`none` 是未登录，`account`、`api_key`、`gateway`、`external` 是已登录，其他是 `unknown`。`label` 显出不可见字符、遮住像密钥的部分、最多 80 字，含 `@` 的整个不用。`account`（email、组织、套餐）在解析时就丢掉。推送只在发出它的进程还在时算数。Claude Agent 的适配器只在 `initialize`、建会话与每轮开始时重读登录，直连只在建会话时读，所以空闲进程的推送可能是旧的。
-- **状态命令（`loginStatus`）。** 只有 Codex 与 Claude Agent 有；其他 Harness 始终 `unknown`，要到 `session/new` 被拒才知道，Antigravity 除外（见下）。
-- **不开会话的请求（`loginRequest`）。** Antigravity 的「测试启动」在 `initialize` 之后再发 `session/list`（不带参数，最多 10 秒）：回答了就是已登录，`-32000 Authentication required` 是未登录，其他都是 `unknown`。它不开会话、不跑一轮（1.5.11 核对，已登录一侧用 Gemini API key 夹具）。
-  - Codex：`codex login status`。退出 0 算已登录；退出 1 且文字是 `Not logged in` 才算未登录，其他都是 `unknown`。
+- **状态命令（`loginStatus`）。** Codex、Claude Agent、Cursor（ACP 路线）、OpenCode 与 pi 通过程序自己的无会话命令检查；其他没有 `loginRequest` 的 Harness 始终不标 `checkable`。
+  - Codex：`codex login status`（适配器上 `codex-acp cli login status`）。退出 0 算已登录；退出 1 且文字是 `Not logged in` 才算未登录，其他都是 `unknown`。
   - Claude Agent：直连是 `claude auth status --json`，适配器上是它自带 CLI 的 `claude-agent-acp --cli auth status --json`，只读 `loggedIn`、`apiKeySource`、`apiProvider` 与 `loginExpiresAt`。有推送时它仍运行，因为推送里没有到期日。
+  - Cursor（ACP）：`cursor-agent status --format json`，只读 `status` 与 `isAuthenticated`（`authenticated`/`true` 算已登录，`unauthenticated`/`false` 算未登录，其他如 `partially-authenticated` 算 `unknown`；`userInfo` 等字段不离开解析函数）。使用 `CURSOR_API_KEY` 的 SDK 路线不运行状态命令。
+  - OpenCode：`opencode auth list --format json`，退出 0 且 JSON 数组里至少有一项含非空 `connections` 时算已登录；空数组或无法解析（如 1.x）保持 `unknown`，以免影响免登录模型或 `opencode.json` 里的本地模型。
+  - pi：`pi --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --list-models`（附 `PI_OFFLINE=1`，不加载扩展、不联网），退出 0 且输出模型表头和至少一行模型时算已登录；无可用模型时保持 `unknown`，避免误报由扩展提供的自定义服务。
   - 超时 10 秒。输出只在判断时读一次，可能含账号或部分密钥，不返回、不记录。
-- **三态接口。** `POST /link/api/harnesses/:id/login-status`（`run`，可带 `fresh`）返回 `{ status, label?, expiresAt? }`。有运行中的进程推送过、而状态命令说不出更多时直接用推送，不运行程序。两者都有时较新的说了算；标签只取推送的，日期只取命令的，各自只在结果与它的来源都说已登录时给出。结果缓存 30 秒；「测试启动」读到不同的明确状态时缓存作废。`fresh`（「重新检查」）总会再运行程序，只有 2 秒内的上一次 `fresh` 结果能代替它。
+- **不开会话的请求（`loginRequest`）。** 「测试启动」与 `POST /link/api/harnesses/:id/login-status` 均支持（后者在私有空目录启动预设命令，不带自定义参数，最多 10 秒，结束后立即停掉进程）：
+  - Antigravity：`initialize` 后发 `session/list`（不带参数），回答了就是已登录，`-32000 Authentication required` 是未登录，其他都是 `unknown`（1.5.11 核对，已登录一侧用 Gemini API key 夹具；企业 ADC 实例同样适用）。
+  - Grok Build：`initialize` 后发 `_x.ai/billing`（不开会话、不启动 MCP），回答了就是已登录，`-32000 Authentication required` 是未登录（定义里自设 `XAI_API_KEY` 时按 `unknown` 处理），其他都是 `unknown`（1.0.92 在临时 `GROK_HOME` 核对）。
+- **无状态查询的 Harness（`observed` 与 `verifyByRead`）。** GitHub Copilot、Qwen Code、goose 与自定义 Harness 没有独立的状态命令。使用自己登录的会话或模型读取（对 `session/new` 验证登录的 Copilot 与 Qwen Code，以及任意 Harness 完成一轮后）成功时在内存记下 `observed` 已登录，遇到 `-32000` 时记为未登录；退出登录或打开/结束登录终端时清除。设置里的「登录」卡片在尚未观察到状态时说明「不报告登录状态」；对 `session/new` 验证登录的预设（`verifyByRead`）提供手动「验证登录」按钮（调用 `POST /link/api/agents/:id/catalogue`，`auto: false`，不发提示词），不自动打开会话。
+- **三态接口。** `POST /link/api/harnesses/:id/login-status`（`run`，可带 `fresh`）返回 `{ status, label?, expiresAt? }`。有运行中的进程实时推送过（非 `observed`）、而状态命令说不出更多时直接用推送，不运行程序。两者都有时较新的说了算；标签只取推送的，日期只取命令的，各自只在结果与它的来源都说已登录时给出。结果缓存 30 秒；「测试启动」读到不同的明确状态时缓存作废。`fresh`（「重新检查」）总会再运行程序，只有 2 秒内的上一次 `fresh` 结果能代替它。
 - **审计。** 每次实际运行前写 `agent.login.requested`（写不进就不运行），结束后 `agent.login.checked`，只含 ID 与状态。
-- **不挡发送。** 页面选中 Harness 与窗口回到前台时检查；只在 `unauthenticated` 时显示登录说明，登录 10 天内到期时提示，都不挡发送，因为程序才说了算。没有状态命令的 Harness 在读模型列表被以没登录拒绝时（`catalogueRead.last.loginRequired`）显示同一行说明。
+- **不挡发送。** 页面选中 Harness 与窗口回到前台时（尚未确认已登录时）检查；只在 `unauthenticated` 时显示登录说明，登录 10 天内到期时提示，都不挡发送，因为程序才说了算。没有状态命令的 Harness 在读模型列表被以没登录拒绝时（`catalogueRead.last.loginRequired`）显示同一行说明。
 - **被拒的一轮。** 在这一轮结尾显示命令与「重试」。登录后消息仍由人按「重试」发出，这一轮在记录里仍是失败；下一轮启动新进程，读到新的登录。
 
 **退出登录。** Agent 宣告 `agentCapabilities.auth.logout` 时才显示。`POST /link/api/harnesses/:id/logout`（`run`）先写审计 `agent.logout`（写不进就不做），再在私有空文件夹里起一个进程调用 ACP `logout` 后停掉。这个 Harness 有会话在运行时拒绝（409 `harness-busy`），没宣告时 409 `logout-unsupported`。之后停掉能恢复会话的空闲进程；不能恢复的进程留着它启动时读到的登录。
@@ -1419,8 +1425,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | Grok Build 的权限档位菜单 | 1.0.89 的 ACP 不报告模式；`plan` 能设能读回，`auto` 与 always-approve 只能在建会话、载入或恢复时经 `_meta` 设，设了读不回。要做成「重启并恢复会话」的启动设置，运行时还没有为不报告模式的 Harness 合成档位的路径 |
 | Grok Build 的扩展页（`grok inspect --json` 的 MCP、技能、插件与钩子） | 没有接：它不开会话就能列出，但 MCP 的 `target` 可能带令牌，要先定脱敏；没有核对它在人自己的家里的耗时 |
 | Grok Build 记住的回答的内容 | `permission*.toml` 的格式没有文档，只说有没有 |
-| Cursor 的登录状态 | `cursor-agent status --format json` 的输出形状只读过源码，没有运行过，不做 |
-| Cursor 的真实验收 | 权限档位只按文档接线；SDK 路线只用假 SDK 模块测过，从未连过 Cursor |
+| Cursor 的真实验收 | 权限档位只按文档接线；登录状态只用未登录的临时目录与程序源码核对过；SDK 路线只用假 SDK 模块测过，从未连过 Cursor |
 | Cursor SDK 路线的逐次询问 | SDK 没有逐次审批的回调；1.3.1 的类型里有替换工具执行器的 `resourceProviderOptions.override*Executor`，文档没写、接口只按形状给出，不拿来做审批；文件钩子要写 `.cursor/hooks.json`，违反「不修改原 CLI 配置」 |
 | Cursor SDK 路线的 Auto-review 档 | `local.autoReview` 在后端没有分类器时悄悄退回默认行为（文档写明不是安全边界），给不出真实的档位 |
 | 只装 SDK、不装 `cursor-agent` 的 Cursor | SDK 路线仍以 Cursor 预设的定义（`cursor-agent acp`）为入口，启动前的命令检查照旧要找到 `cursor-agent`，虽然这条路线不运行它 |
@@ -1435,7 +1440,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | pi 接收 Latch 的 MCP 与技能 | pi 0.99 起内置 MCP，Latch 的私有扩展可用 `pi.registerMcpServer` 只为当前会话登记；需要 0.99 的单独门槛，没有用真实 pi 核对 |
 | OpenCode 删除后的核对 | `DELETE /api/session/:id` 失败时仍不提示；进程不在时为删除起一个服务 |
 | DeepSeek Harness 用 DeepSeek 账号登录时的余额 | 没有文档化的余额接口 |
-| Qwen Code、goose、DeepSeek Harness 的登录状态 | 仍是「未知」：Qwen 的 `qwen/status/workspace/preflight` 与 goose 的 `_goose/unstable/providers/config/status` 都要在 `initialize` 之后发扩展请求，探测现在只做 `initialize` |
+| GitHub Copilot、Qwen Code、goose、DeepSeek Harness 的无会话登录状态查询 | 程序没有独立的不开会话登录状态命令或接口：Copilot 与 Qwen Code 可通过手动「验证登录」（`session/new`）或已运行会话的观察结果更新状态；goose 的 `_goose/unstable/providers/config/status` 与 DeepSeek Harness 尚未接线 |
 | 权限菜单写出这些 CLI 自己的设置 | Qwen 不信任文件夹时设不上的档位与 `permissions.allow` 规则数、goose `permission.yaml` 的总是允许、DeepSeek Harness 被改过的权限预设：读法已查清，菜单尚未接上 |
 | Qwen Code、DeepSeek Harness、goose 接入已有会话 | Qwen 的列出要带每个文件夹的 `cwd`、判忙要读它的 `sessions/<pid>.json`；dsh 没有 `session/load`，要从日志预览再 `session/resume`；goose 加载会写回原会话并启动人的扩展。都没有用真实程序核对 |
 | 进程崩溃后 goose 会话记录里留下的 Latch MCP 条目 | 只在正常停止前拿掉；下次打开按名字替换 |

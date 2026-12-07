@@ -13,12 +13,20 @@ export interface HarnessLogin {
   note?: string
   /** The Host can ask the program whether it is logged in. Absent: it finds out only when a session is refused. */
   checkable?: true
+  /**
+   * Absent for a checkable harness. Present when reading the harness's catalogue (`POST /agents/:id/catalogue`, an empty
+   * session with no prompt) verifies its login, so Settings can offer an explicit check.
+   */
+  verifyByRead?: true
   /** The logins the harness itself advertised, each its own program run in a terminal; `command` as a person would type it. */
   methods?: Array<{ id: string; name: string; description?: string; command: string }>
   /** The harness logs out when asked, so a person can sign in with another account. */
   logout?: true
-  /** What a running process of the harness last said: whether it holds a credential, and its own name for which kind. */
-  reported?: { status: HarnessLoginStatus; label?: string }
+  /**
+   * What a running process of the harness last said: whether it holds a credential, and its own name for which kind; or
+   * (`observed: true`, uncheckable harnesses only) what the last session or catalogue read on its own login observed.
+   */
+  reported?: { status: HarnessLoginStatus; label?: string; observed?: true }
 }
 
 /** Only a clear answer from the program is `unauthenticated`; everything else is `unknown`, which no client treats as logged out. */
@@ -40,7 +48,8 @@ export function canPropose(harness: Pick<HarnessInfo, 'agentContext' | 'skills'>
   return harness.agentContext === 'private' || harness.skills === 'server'
 }
 
-const samePush = (a: HarnessLogin['reported'], b: HarnessLogin['reported']) => a?.status === b?.status && a?.label === b?.label
+const samePush = (a: HarnessLogin['reported'], b: HarnessLogin['reported']) =>
+  a?.status === b?.status && a?.label === b?.label && a?.observed === b?.observed
 
 /**
  * One answer from a check and a running process's push, the newer clear one deciding. `pushedThen`: the push known when

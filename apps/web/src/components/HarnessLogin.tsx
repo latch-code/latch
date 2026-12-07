@@ -126,6 +126,7 @@ export function useLoginStatus(
   probe?: Pick<AgentProbeResult, 'checkedAt' | 'login'>,
 ) {
   const [answer, setAnswer] = useState<AskedLogin & { id: string }>()
+  const [pending, setPending] = useState(false)
   const id = allowed && harness?.login?.checkable ? harness.id : undefined
   const reported = harness?.login?.reported
   const pushed = useRef(reported)
@@ -139,16 +140,25 @@ export function useLoginStatus(
       if (!id) return undefined
       const then = pushed.current
       const round = ++asked.current
-      const reply = await askLogin(id, fresh)
-      if (reply && round === asked.current) setAnswer({ id, value: reply, pushed: then })
-      return reply?.status
+      setPending(true)
+      try {
+        const reply = await askLogin(id, fresh)
+        if (reply && round === asked.current) setAnswer({ id, value: reply, pushed: then })
+        return reply?.status
+      } finally {
+        if (round === asked.current) setPending(false)
+      }
     },
     [id],
   )
   useEffect(() => {
     void check()
   }, [check])
-  const { status, label, expiresAt } = shownLogin(answer?.id === id ? answer : undefined, reported)
+  const settled = answer?.id === id
+  const shown = shownLogin(settled ? answer : undefined, reported)
+  // For an uncheckable harness with no runtime observation yet, a test start's explicit verdict still stands.
+  const status = shown.status ?? (!id && (probe?.login === 'authenticated' || probe?.login === 'unauthenticated') ? probe.login : undefined)
+  const { label, expiresAt } = shown
   const probedAt = probe?.checkedAt
   const probed = probe?.login
   const seenProbe = useRef(probedAt)
@@ -158,7 +168,7 @@ export function useLoginStatus(
     if ((probed === 'authenticated' || probed === 'unauthenticated') && probed !== status) void check(true)
   }, [check, probed, probedAt, status])
   useEffect(() => {
-    if (status !== 'unauthenticated') return
+    if (!id || !settled || status === 'authenticated') return
     const again = () => {
       void check(true)
     }
@@ -166,8 +176,9 @@ export function useLoginStatus(
     return () => {
       window.removeEventListener('focus', again)
     }
-  }, [check, status])
-  return { status, label, expiresAt, check }
+  }, [check, id, settled, status])
+  const loading = Boolean(id && pending && !settled && status === undefined)
+  return { status, label, expiresAt, loading, check }
 }
 
 /**

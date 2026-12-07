@@ -5111,6 +5111,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             : undefined),
         login: id => hub?.harnessLogin(id),
         logout: id => hub!.logoutHarness(id),
+        onLoginChanged: refresh,
         ...(options.loginTerminal ? { openTerminal: options.loginTerminal } : {}),
       },
       agentUpdate: {

@@ -20,8 +20,10 @@ export const copilotProfile: HarnessProfile = {
   // of them is reported over ACP is unchecked, so none is listed or sent. `--yolo` is the flag's other name.
   modeCommands: ['allow-all', 'yolo', 'permissions', 'autopilot'],
   // Its empty session/new loads the person's own MCP servers, plugins, skills and hooks; whether that runs any of them
-  // is unchecked, so a draft reads its lists only when a person asks.
+  // is unchecked, so a draft reads its lists only when a person asks. Without a login it returns -32000 on session/new
+  // (checked on 1.0.121 in a temporary COPILOT_HOME), so a successful empty read or session start confirms a login.
   catalogueRead: { when: 'request' },
+  sessionAuth: true,
   permission: {
     approvals: 'prompts',
     defaultEnv: {},

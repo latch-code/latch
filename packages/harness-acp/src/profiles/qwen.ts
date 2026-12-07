@@ -162,8 +162,10 @@ export const qwenProfile: HarnessProfile = {
   },
   // Its `session/new` connects the person's own MCP servers and fires their `SessionStart` hooks (0.27.4 `newSession` →
   // `startChat` → `fireSessionStartHook`), though Latch passes none; no flag keeps the hooks from running. A draft still
-  // prefetches once per definition, with no prompt, and the empty session is deleted.
+  // prefetches once per definition, with no prompt, and the empty session is deleted. `ensureAuthenticated` runs in
+  // `newSession` and throws -32000 when unauthenticated (checked in 0.28.7 `acpAgent`).
   catalogueRead: { when: 'select' },
+  sessionAuth: true,
   permission: {
     approvals: 'prompts',
     defaultEnv: {},

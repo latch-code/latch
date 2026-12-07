@@ -35,7 +35,15 @@ import {
 import { AgentHealth, resolveOptions, type AcpAgentOptions, type AgentRecord } from './types.ts'
 
 export { agentProbePreview, probeAgent } from './probe.ts'
-export { checkLogin, harnessLogin, loginCheckAddsDate, loginTerminalScript, presetRecord, setLoginPrograms } from './login.ts'
+export {
+  checkLogin,
+  forgetObservedLogin,
+  harnessLogin,
+  loginCheckAddsDate,
+  loginTerminalScript,
+  presetRecord,
+  setLoginPrograms,
+} from './login.ts'
 export { accountEnvironment } from './environment.ts'
 export { loadLoginShell, loginShellValues } from './login-shell.ts'
 export { compareVersions, onVersionChange } from './version.ts'

@@ -1408,7 +1408,7 @@ export function AgentPage({
           <NavRow title={COPY.addAccount} onClick={() => onAddAccount(preset)} />
         </SettingsGroup>
       )}
-      {harness?.login && <LoginGroup harness={harness} allowed={run} surface={surface} probe={agent.lastProbe} />}
+      {harness?.login && <LoginGroup key={harness.id} harness={harness} allowed={run} surface={surface} probe={agent.lastProbe} />}
       {local && agent.accountPath && (
         <SettingsGroup>
           <SettingsRow

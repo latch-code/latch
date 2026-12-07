@@ -509,10 +509,12 @@ export interface HarnessProfile {
     readonly program?: 'adapter'
     /** It says when a stored login ends, which nothing the harness pushes does; so it runs even then. */
     readonly expires?: true
+    /** Extra fixed environment variables for the status command (never secrets, e.g. `PI_OFFLINE=1`). */
+    readonly env?: Readonly<Record<string, string>>
     /** After that program, or the adapter's own with `bundledArgs`. */
     readonly args: readonly string[]
     readonly bundledArgs?: readonly string[]
-    read(result: { code: number | null; output: string }): LoginStatus | LoginCheck
+    read(result: { code: number | null; output: string; stdout?: string }): LoginStatus | LoginCheck
   }
   /**
    * For an adapter that drives a program the person installed (`AgentPreset.agentCommand`): how a launch test reads that
@@ -638,11 +640,18 @@ export interface HarnessProfile {
    */
   savedRules?(cwd: string, env: Readonly<Record<string, string>>): Promise<string[]>
   /**
-   * A request a launch test sends after initialize, with no parameters, that needs a login but opens no session and runs
-   * no turn (Antigravity's `session/list`): an answer is a login, `Authentication required` is none, anything else is
-   * unknown. Taken before `loginStatus`, which then does not run.
+   * A request sent after initialize, with no parameters, that needs a login but opens no session and runs no turn
+   * (Antigravity's `session/list`, Grok Build's `_x.ai/billing`): an answer is a login, `Authentication required` is
+   * none (unless `ignoreUnauthWithEnv` names a variable the definition sets, in which case `unknown`), anything else is
+   * unknown. Used by both launch tests (before `loginStatus`) and `login-status` checks.
    */
-  readonly loginRequest?: string
+  readonly loginRequest?: string | { readonly method: string; readonly ignoreUnauthWithEnv?: readonly string[] }
+  /**
+   * `session/new` on the harness's own login rejects unauthenticated calls with `RPC.authRequired` and succeeds only
+   * with credentials (Copilot, Qwen Code, pi, Antigravity): a successful empty read or session start counts as an
+   * observed login for an uncheckable harness.
+   */
+  readonly sessionAuth?: true
   /**
    * For a harness with no way to delete a session over its protocol that keeps each session in a folder of its own named
    * by the session ID (Cursor's `acp-sessions/<id>/`): where those folders are for the environment its process had

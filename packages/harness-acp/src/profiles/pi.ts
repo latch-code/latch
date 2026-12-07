@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { bareVersion } from '../version-line.ts'
-import type { HarnessProfile, ReleaseSource } from './types.ts'
+import type { HarnessProfile, LoginStatus, ReleaseSource } from './types.ts'
 import { prefixedModels } from './gateway-model.ts'
 import { deliverPiGateway, PI_GATEWAY_PROVIDER, piGatewayBudget, piGatewayStartupFailure } from './pi-gateway.ts'
 
@@ -20,6 +20,23 @@ const PI_RELEASE_SOURCE: ReleaseSource = {
     command: 'pi update --self',
     release: { registry: 'pi' },
   },
+}
+
+const PI_MODELS_HEADER = /^provider\s+model\s+context\s+max-out\s+thinking\s+images$/u
+
+/**
+ * `pi --no-extensions ... --list-models` with `PI_OFFLINE=1` (checked on 1.8.0 in temporary `PI_CODING_AGENT_DIR`
+ * homes): runs no extensions or network calls and prints the model table when at least one provider has credentials.
+ * Absence stays `unknown` rather than `unauthenticated`, since an extension skipped by `--no-extensions` may provide a
+ * custom provider.
+ */
+export function readPiModelsStatus({ code, stdout, output }: { code: number | null; stdout?: string; output?: string }): LoginStatus {
+  if (code !== 0) return 'unknown'
+  const lines = (stdout ?? output ?? '')
+    .split(/\r?\n/u)
+    .map(line => line.trim())
+    .filter(Boolean)
+  return lines.length >= 2 && PI_MODELS_HEADER.test(lines[0]!) ? 'authenticated' : 'unknown'
 }
 
 export const piProfile: HarnessProfile = {
@@ -87,5 +104,11 @@ export const piProfile: HarnessProfile = {
     minimum: '0.84.4',
     upgrade: 'npm i -g @earendil-works/pi-coding-agent@latest',
     source: PI_RELEASE_SOURCE,
+  },
+  sessionAuth: true,
+  loginStatus: {
+    args: ['--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-context-files', '--list-models'],
+    env: { PI_OFFLINE: '1' },
+    read: readPiModelsStatus,
   },
 }
