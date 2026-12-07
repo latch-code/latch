@@ -2,16 +2,7 @@ import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalSummary } from '@latch-code/protocol'
-import {
-  atPrompt,
-  FILL_MAX_CHARS,
-  fillCommand,
-  fillRefusal,
-  fillTab,
-  isShellLanguage,
-  pasteData,
-  runData,
-} from '../src/panel/terminal/fill.ts'
+import { atPrompt, FILL_MAX_CHARS, fillCommand, fillRefusal, fillTab, isShellLanguage, pasteData } from '../src/panel/terminal/fill.ts'
 import { CommandRuns, runFinished } from '../src/panel/terminal/runs.ts'
 import type { ApiOptions } from '../src/core/api.ts'
 import { DETACHED, TerminalFills } from '../src/panel/terminal/fills.ts'
@@ -85,17 +76,6 @@ describe('a command typed in at the prompt', () => {
       expect(pasteData(refused)).toBeUndefined()
   })
 
-  it('presses Enter only for a run, once, after the closing bracket, and never for a refused line', () => {
-    expect(runData('brew upgrade codex')).toBe('\x1b[200~brew upgrade codex\x1b[201~\r')
-    expect(runData('npm i -g @openai/codex@latest; pi update --self')).toBe(
-      '\x1b[200~npm i -g @openai/codex@latest; pi update --self\x1b[201~\r',
-    )
-    for (const refused of ['a\nb', 'a\r', 'a\x1b[201~\rb', 'a \\', '', 'x'.repeat(FILL_MAX_CHARS + 1)])
-      expect(runData(refused)).toBeUndefined()
-    // A fill never carries one.
-    expect(pasteData('brew upgrade codex')).not.toContain('\r')
-  })
-
   it('goes only to a shell waiting at its prompt with bracketed paste on', () => {
     expect(atPrompt(summary())).toBe(true)
     expect(atPrompt(summary({ busy: true, foreground: 'vim' }))).toBe(false)
@@ -151,85 +131,91 @@ describe('fill requests', () => {
     expect(fills.waiting(DETACHED)).toBeUndefined()
   })
 
-  it('tells when a run is over: the shell back at a later prompt, or the terminal ended or went', () => {
-    expect(runFinished({ prompt: 3 }, summary({ prompt: 3 }))).toBe(false)
-    const { prompt: _prompt, ...running } = summary({ busy: true })
-    expect(runFinished({ prompt: 3 }, running)).toBe(false)
-    expect(runFinished({ prompt: 3 }, summary({ prompt: 4 }))).toBe(true)
-    // An updater asking a question at its own prompt is still running.
-    expect(runFinished({ prompt: 3 }, summary({ busy: true, foreground: 'npm', prompt: 4 }))).toBe(false)
-    expect(runFinished({ prompt: 3 }, summary({ status: 'exited', exitCode: 1 }))).toBe(true)
-    expect(runFinished({ prompt: 3 }, undefined)).toBe(true)
+  it('tells when a Host-started update run is over: the terminal exited, failed or went', () => {
+    expect(runFinished(summary({ status: 'running', busy: true }))).toBe(false)
+    expect(runFinished(summary({ status: 'running', busy: false }))).toBe(false)
+    expect(runFinished(summary({ status: 'exited', exitCode: 0 }))).toBe(true)
+    expect(runFinished(summary({ status: 'exited', exitCode: 1 }))).toBe(true)
+    expect(runFinished(summary({ status: 'failed' }))).toBe(true)
+    expect(runFinished(undefined)).toBe(true)
   })
 
-  /** A Host with one project's terminals: what was asked, and the list it answers with. */
-  function fakeHost(created: TerminalSummary) {
+  /** A Host with one project's update terminals: what was asked, and the list it answers with. */
+  function fakeHost(created: TerminalSummary & { workspaceId: string }) {
     const calls: Array<{ method: string; path: string; body?: unknown }> = []
     const host = {
       calls,
       listed: [] as TerminalSummary[],
       refuse: undefined as string | undefined,
+      keys: undefined as string[] | undefined,
       request: async <T>(path: string, options?: ApiOptions): Promise<T> => {
         calls.push({ method: options?.method ?? 'GET', path, ...(options?.body === undefined ? {} : { body: options.body }) })
         if (options?.method !== 'POST') return { terminals: host.listed } as T
-        if (path === 'workspaces/default/terminals') {
+        if (path === 'harnesses/update-terminal') {
           if (host.refuse) throw new Error(host.refuse)
           host.listed = [created]
-          return { terminal: created } as T
+          const ids = (options.body as { ids: string[] }).ids
+          return { terminal: created, keys: host.keys ?? ids } as T
         }
         return {} as T
       },
     }
     return host
   }
-  const typed = (body: unknown) => Buffer.from((body as { data: string }).data, 'base64').toString('latin1')
+  const workspaceSummary = (patch: Partial<TerminalSummary & { workspaceId: string }> = {}): TerminalSummary & { workspaceId: string } => ({
+    id: 't1',
+    workspaceId: 'default',
+    shell: 'zsh',
+    folder: 'latch',
+    cols: 80,
+    rows: 24,
+    status: 'running',
+    busy: true,
+    services: [],
+    sizeOwner: true,
+    createdAt: '2026-11-16T00:00:00.000Z',
+    ...patch,
+  })
 
-  it('opens a terminal out of view, runs the line at its first prompt, and keeps the output of what did not update', async () => {
-    const { prompt: _prompt, ...starting } = summary({ id: 't1' })
-    const host = fakeHost(starting)
+  it('asks the Host to start an update terminal out of view and keeps the output of what did not update', async () => {
+    const host = fakeHost(workspaceSummary({ id: 't1' }))
     let ticking: (() => void) | undefined
-    const runs = new CommandRuns(
-      host.request,
-      run => {
-        ticking = run
-        return () => (ticking = undefined)
-      },
-      // The shell reaches its prompt while the run waits for it.
-      async () => {
-        host.listed = [summary({ id: 't1', prompt: 1 })]
-      },
-    )
+    const runs = new CommandRuns(host.request, run => {
+      ticking = run
+      return () => (ticking = undefined)
+    })
     const finished = vi.fn(async () => ['pi'])
     const started = runs.run({
       place: { workspaceId: 'default' },
-      command: 'brew upgrade codex; pi update --self',
       title: 'Codex, pi',
       keys: ['codex', 'pi'],
       onFinished: finished,
     })
-    // Busy from the press, before anything was typed.
-    expect(runs.running('codex') && runs.running('pi')).toBe(true)
+    // Busy from the press, before the Host answers.
+    expect(runs.running('codex') && runs.running('pi') && runs.anyRunning()).toBe(true)
     await started
-    expect(host.calls.filter(call => call.method === 'POST')).toEqual([
-      { method: 'POST', path: 'workspaces/default/terminals', body: { cols: 80, rows: 24 } },
-      { method: 'POST', path: 'workspaces/default/terminals/t1/input', body: expect.anything() },
+    expect(host.calls).toEqual([
+      {
+        method: 'POST',
+        path: 'harnesses/update-terminal',
+        body: { ids: ['codex', 'pi'], workspaceId: 'default', cols: 80, rows: 24 },
+      },
     ])
-    expect(typed(host.calls.at(-1)!.body)).toBe('\x1b[200~brew upgrade codex; pi update --self\x1b[201~\r')
     expect(runs.title('t1')).toBe('Codex, pi')
+    expect(runs.viewable('codex') && runs.viewable('pi')).toBe(true)
     expect(ticking).toBeDefined()
     // A key already running is not run twice.
-    await runs.run({ place: { workspaceId: 'default' }, command: 'pi update --self', title: 'pi', keys: ['pi'], onFinished: finished })
-    expect(host.calls.filter(call => call.method === 'POST')).toHaveLength(2)
+    await runs.run({ place: { workspaceId: 'default' }, title: 'pi', keys: ['pi'], onFinished: finished })
+    expect(host.calls.filter(call => call.method === 'POST')).toHaveLength(1)
 
-    host.listed = [summary({ id: 't1', busy: true, prompt: undefined })]
     await runs.poll()
     expect(finished).not.toHaveBeenCalled()
-    host.listed = [summary({ id: 't1', prompt: 2 })]
+    host.listed = [workspaceSummary({ id: 't1', status: 'exited', exitCode: 1, busy: false })]
     await runs.poll()
     await vi.waitFor(() => expect(runs.failed('pi')).toBe(true))
-    expect(finished).toHaveBeenCalledTimes(1)
+    expect(finished).toHaveBeenCalledWith(['codex', 'pi'])
     // Codex updated; pi did not, and its output is there to read.
-    expect(runs.running('codex') || runs.running('pi')).toBe(false)
+    expect(runs.running('codex') || runs.running('pi') || runs.anyRunning()).toBe(false)
     expect(runs.failed('codex')).toBe(false)
     expect(runs.viewable('pi')).toBe(true)
     expect(ticking).toBeUndefined()
@@ -245,39 +231,29 @@ describe('fill requests', () => {
   })
 
   it('closes the terminal of a run that did what it was for, and of one a later check finds updated after all', async () => {
-    const host = fakeHost(summary({ id: 't1', prompt: 1 }))
-    const runs = new CommandRuns(
-      host.request,
-      () => () => undefined,
-      async () => undefined,
-    )
+    const host = fakeHost(workspaceSummary({ id: 't1' }))
+    const runs = new CommandRuns(host.request, () => () => undefined)
     await runs.run({
       place: { workspaceId: 'default' },
-      command: 'agy update',
       title: 'Antigravity',
       keys: ['agy'],
       onFinished: async () => [],
     })
-    host.listed = [summary({ id: 't1', prompt: 2 })]
+    host.listed = [workspaceSummary({ id: 't1', status: 'exited', exitCode: 0, busy: false })]
     await runs.poll()
     await vi.waitFor(() => expect(host.calls.at(-1)).toEqual({ method: 'POST', path: 'workspaces/default/terminals/t1/close', body: {} }))
     expect(runs.failed('agy') || runs.viewable('agy')).toBe(false)
 
     // The read after it did not come: every key keeps the output, until a later check no longer lists them.
-    const again = fakeHost(summary({ id: 't2', prompt: 1 }))
-    const later = new CommandRuns(
-      again.request,
-      () => () => undefined,
-      async () => undefined,
-    )
+    const again = fakeHost(workspaceSummary({ id: 't2' }))
+    const later = new CommandRuns(again.request, () => () => undefined)
     await later.run({
       place: { workspaceId: 'default' },
-      command: 'npm i -g @openai/codex@latest; agy update',
       title: 'Codex, Antigravity',
       keys: ['codex', 'agy'],
       onFinished: async () => Promise.reject(new Error('offline')),
     })
-    again.listed = [summary({ id: 't2', prompt: 2 })]
+    again.listed = [workspaceSummary({ id: 't2', status: 'exited', exitCode: 0, busy: false })]
     await later.poll()
     await vi.waitFor(() => expect(later.failed('codex') && later.failed('agy')).toBe(true))
     later.settle(['codex'])
@@ -288,36 +264,26 @@ describe('fill requests', () => {
     expect(again.calls.at(-1)).toEqual({ method: 'POST', path: 'workspaces/default/terminals/t2/close', body: {} })
   })
 
-  it('lets go of the keys when the project or the terminal could not take the line, and follows nothing', async () => {
+  it('lets go of the keys when the project or Host refused to start, and drops unstarted keys', async () => {
     const finished = vi.fn(async () => [])
-    const input = { command: 'agy update', title: 'Antigravity', keys: ['agy'], onFinished: finished }
-    const host = fakeHost(summary({ id: 't1', prompt: 1 }))
-    const runs = new CommandRuns(
-      host.request,
-      () => () => undefined,
-      async () => undefined,
-    )
+    const input = { title: 'Antigravity', keys: ['agy'], onFinished: finished }
+    const host = fakeHost(workspaceSummary({ id: 't1' }))
+    const runs = new CommandRuns(host.request, () => () => undefined)
     await expect(runs.run({ ...input, place: { workspaceId: 'default', unavailable: '默认项目的文件夹不在了' } })).rejects.toThrow(
       '默认项目的文件夹不在了',
     )
     host.refuse = '已有 8 个终端'
     await expect(runs.run({ ...input, place: { workspaceId: 'default' } })).rejects.toThrow('已有 8 个终端')
-    expect(host.calls.filter(call => call.path.endsWith('/input'))).toEqual([])
-
-    // A shell that never reaches a prompt with bracketed paste on gets nothing, and the terminal opened for it goes.
-    const { prompt: _prompt, ...silent } = summary({ id: 't3' })
-    const stuck = fakeHost(silent)
-    const waiting = new CommandRuns(
-      stuck.request,
-      () => () => undefined,
-      async () => undefined,
-    )
-    await expect(waiting.run({ ...input, place: { workspaceId: 'default' } })).rejects.toThrow('终端没有准备好')
-    expect(stuck.calls.at(-1)).toEqual({ method: 'POST', path: 'workspaces/default/terminals/t3/close', body: { force: true } })
-    expect(stuck.calls.filter(call => call.path.endsWith('/input'))).toEqual([])
-    expect(runs.running('agy') || waiting.running('agy') || waiting.viewable('agy')).toBe(false)
-    expect(waiting.title('t3')).toBeUndefined()
+    expect(runs.running('agy') || runs.viewable('agy')).toBe(false)
+    expect(runs.title('t1')).toBeUndefined()
     expect(finished).not.toHaveBeenCalled()
+
+    // Host only started the key that still had an update command.
+    host.refuse = undefined
+    host.keys = ['codex']
+    await runs.run({ place: { workspaceId: 'default' }, title: 'Codex, pi', keys: ['codex', 'pi'], onFinished: finished })
+    expect(runs.running('codex')).toBe(true)
+    expect(runs.running('pi')).toBe(false)
   })
 
   it('types the paste in one input call behind earlier keys, and says when the Host turned it down', async () => {

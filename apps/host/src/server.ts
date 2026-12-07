@@ -5113,6 +5113,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         logout: id => hub!.logoutHarness(id),
         ...(options.loginTerminal ? { openTerminal: options.loginTerminal } : {}),
       },
+      agentUpdate: {
+        updateCommand: id => {
+          const agent = config.settings().agents.find(item => item.id === id && item.enabled)
+          const harness = agent ? hub?.info(id) : undefined
+          if (!agent || !harness?.editable || harness.statusReason === 'moved') return undefined
+          const found = resolveCommand(agent.command)
+          if (harness.statusReason === 'outdated') return outdatedCommand(agent, found)?.upgrade
+          return found ? withUpdate(agent, { found: true, path: found }).update?.command : undefined
+        },
+      },
     })
 
     revokeAgentTeamVerification = owner => {

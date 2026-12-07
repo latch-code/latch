@@ -1,4 +1,5 @@
 import { createAgentLoginRoutes, type AgentLoginDeps, type AgentLoginRoutes } from './agent-login.ts'
+import { createAgentUpdateRoutes, type AgentUpdateDeps } from './agent-update.ts'
 import { createAgentRoutes, type AgentRouteDeps } from './agents.ts'
 import { createAppRoutes, type AppPluginDeps, type AppRouteDeps, type AppRoutes } from './apps.ts'
 import { createAutomationRoutes, type AutomationRouteDeps } from './automations.ts'
@@ -36,6 +37,7 @@ export interface RouteDeps {
   terminalWorkspaceOperation: TerminalWorkspaceOperation
   agents: AgentRouteDeps
   agentLogin: AgentLoginDeps
+  agentUpdate: Pick<AgentUpdateDeps, 'updateCommand'>
   automations: AutomationRouteDeps
   handoffs: HandoffRouteDeps
   workItems: WorkItemRouteDeps
@@ -81,6 +83,11 @@ export function createRoutes(
   const native = createNativeRoutes(context, deps.native)
   const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation)
   const agentLogin = createAgentLoginRoutes(context, { ...deps.agentLogin, terminals: deps.terminals })
+  const agentUpdate = createAgentUpdateRoutes(context, {
+    updateCommand: deps.agentUpdate.updateCommand,
+    terminals: deps.terminals,
+    inWorkspace: deps.terminalWorkspaceOperation,
+  })
   const pluginSettings = createPluginSettingsRoutes(context, deps.pluginSettings)
   const pluginServices = createPluginServiceRoutes(context, deps.pluginServices)
   const apps = createAppRoutes(context, {
@@ -130,6 +137,7 @@ export function createRoutes(
       createMcpRoutes(context, deps.mcp),
       createAgentRoutes(context, deps.agents),
       agentLogin,
+      agentUpdate,
       createAutomationRoutes(context, deps.automations),
       createHandoffRoutes(context, deps.handoffs),
       // Before the 待办's own routes, which answer every other path under them.

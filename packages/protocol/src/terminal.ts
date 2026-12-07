@@ -66,6 +66,24 @@ export interface HarnessLoginTerminalResponse {
   terminal?: TerminalSummary & { sessionId: string }
 }
 
+/**
+ * `POST /link/api/harnesses/update-terminal`: runs the Host-derived update commands for these saved, enabled external
+ * Harnesses in a new Latch terminal of `workspaceId` (the default workspace when omitted), one after another. The
+ * client names only the Harness IDs; the Host derives every command itself.
+ */
+export interface HarnessUpdateTerminalRequest {
+  ids: string[]
+  workspaceId?: string
+  cols: number
+  rows: number
+}
+
+export interface HarnessUpdateTerminalResponse {
+  terminal: TerminalSummary & { workspaceId: string }
+  /** Requested Harness IDs whose update command is running in `terminal`. */
+  keys: string[]
+}
+
 /** `GET /link/api/tasks/:id/terminals` */
 export interface TerminalListResponse {
   terminals: TerminalSummary[]

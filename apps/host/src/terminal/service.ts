@@ -74,14 +74,19 @@ export interface TerminalRequester {
 export type TerminalRef = TerminalTarget & { terminalId: string }
 
 /**
- * A Harness's own login command in place of the plain shell. The Host resolves it from the Harness's definition; no
- * caller's text is part of it.
+ * A Host-derived command (a Harness login or update) in place of the plain shell. The Host resolves it from the
+ * Harness's definition; no caller's text is part of it.
  */
 export interface TerminalRun {
   /** One command line of plain words for the person's shell (`shellRunning`); the terminal ends when it does. */
   command: string
-  /** Which Harness's login this is, and the name its tab carries. */
-  login: { harnessId: string; name: string }
+  /** Which Harness's login this is, and the name its tab carries. Absent for non-login Host runs (updates). */
+  login?: { harnessId: string; name: string }
+  /**
+   * Detaches stdio from the PTY while the shell reads its profile and rc files so interactive startup prompts cannot
+   * block a command that runs out of view; the script itself reattaches `/dev/tty`.
+   */
+  quietStartup?: boolean
   /** Once, when the terminal is over or never started. `code`: the command's own exit code, when it ended by itself. */
   onEnd?(exit: { code?: number }): void
 }
@@ -279,7 +284,7 @@ export class TerminalService {
 
   /** Whether this Harness's login command is starting or running in a terminal: its account directory is in use. */
   loginOpen(harnessId: string): boolean {
-    return this.usingDirectory(terminal => terminal.run?.login.harnessId === harnessId)
+    return this.usingDirectory(terminal => terminal.run?.login?.harnessId === harnessId)
   }
 
   private usingDirectory(matches: (terminal: Terminal) => boolean): boolean {
@@ -308,7 +313,20 @@ export class TerminalService {
     authorize?: () => void,
     run?: TerminalRun,
   ): Promise<TerminalSummary & { sessionId: string }>
-  create(target: TerminalTarget, requester: TerminalRequester, size: TerminalSize, authorize?: () => void): Promise<TerminalSummary>
+  create(
+    target: { workspaceId: string },
+    requester: TerminalRequester,
+    size: TerminalSize,
+    authorize?: () => void,
+    run?: TerminalRun,
+  ): Promise<TerminalSummary & { workspaceId: string }>
+  create(
+    target: TerminalTarget,
+    requester: TerminalRequester,
+    size: TerminalSize,
+    authorize?: () => void,
+    run?: TerminalRun,
+  ): Promise<TerminalSummary>
   async create(
     target: TerminalTarget | string,
     requester: TerminalRequester,
@@ -352,7 +370,14 @@ export class TerminalService {
       streams: new Set(),
       window: { start: 0, bytes: 0 },
       outputPaused: false,
-      ...(run ? { run: { ...run, login: { harnessId: run.login.harnessId, name: programName(run.login.name) ?? 'Harness' } } } : {}),
+      ...(run
+        ? {
+            run: {
+              ...run,
+              ...(run.login ? { login: { harnessId: run.login.harnessId, name: programName(run.login.name) ?? 'Harness' } } : {}),
+            },
+          }
+        : {}),
     }
     this.terminals.set(terminal.id, terminal)
     let directory: FileHandle | undefined
@@ -361,7 +386,7 @@ export class TerminalService {
         owner.workspaceId !== undefined
           ? await this.options.workspaceFolder?.(owner.workspaceId)
           : owner.sessionId === HARNESS_LOGIN_SESSION
-            ? run
+            ? run?.login
               ? { path: homedir() }
               : undefined
             : await this.options.sessionFolder(owner.sessionId)
@@ -382,8 +407,8 @@ export class TerminalService {
       const opened = await directory.stat({ bigint: true })
       const cwdFd = directory.fd
       const plain = this.options.shell ?? (await loginShell())
-      const shell = run ? shellRunning(plain, run.command) : plain
-      terminal.shell = basename(shell.file)
+      const shell = run ? shellRunning(plain, run.command, { quietStartup: run.quietStartup }) : plain
+      terminal.shell = basename(plain.file)
       terminal.folderName = basename(folder)
       // Closed while the folder was resolved (its session ended, the Host stops): no audit record, no shell.
       if (terminal.ending) throw new AppError(409, 'terminal-closed', '终端已关闭')
@@ -395,7 +420,7 @@ export class TerminalService {
       this.refuseWhileHeld()
       const env = terminalEnvironment({
         hostEnv: this.options.hostEnv ?? process.env,
-        shell: shell.file,
+        shell: plain.file,
         folder,
         ...(PACKAGED ? { cliDir: join(latchCodeRoot(), '..', 'bin') } : {}),
       })
@@ -554,7 +579,7 @@ export class TerminalService {
     this.admit(requester)
     const terminal = this.find(ref)
     // A login prints device codes and links that carry them, which the best-effort redaction would not know.
-    if (terminal.run) throw new AppError(409, 'terminal-login-output', '登录的输出不加入对话')
+    if (terminal.run?.login) throw new AppError(409, 'terminal-login-output', '登录的输出不加入对话')
     const lines = options.lines ?? ATTACH_LINE_LIMIT
     if (!Number.isInteger(lines) || lines < 1 || lines > ATTACH_LINE_LIMIT)
       throw new AppError(400, 'terminal-lines-invalid', `一次最多加入 ${ATTACH_LINE_LIMIT} 行`)
@@ -617,7 +642,7 @@ export class TerminalService {
       services: terminal.services.map(service => ({ ...service })),
       sizeOwner: requester.deviceId === terminal.owner,
       createdAt: new Date(terminal.createdAt).toISOString(),
-      ...(terminal.run ? { login: { ...terminal.run.login } } : {}),
+      ...(terminal.run?.login ? { login: { ...terminal.run.login } } : {}),
     }
   }
 

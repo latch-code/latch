@@ -13,7 +13,7 @@ import {
   useLayerClose,
   useLayerOpen,
 } from '@latch-code/ui'
-import { api } from '../core/api.ts'
+import { api, errorMessage } from '../core/api.ts'
 import {
   PAGE_BUILD,
   buildStatus,
@@ -144,20 +144,29 @@ async function recheck(options?: {
   set({ served, checking: false, harnessChecking: false })
 }
 
+let afterRunChecks = 0
+
 /**
  * After an update ran: read the Harnesses again even while another check is out, so this one is never dropped. Resolves
  * with the keys the Host still lists as needing an update, from its own answer rather than the page's next render.
+ * A moved binary did change on disk and now needs confirmation rather than retry output.
  */
 async function recheckAfterRun(refresh: () => Promise<unknown>, keys: readonly string[]): Promise<readonly string[]> {
+  afterRunChecks++
   set({ harnessChecking: true })
   try {
     await api('agents')
     const snapshot = await api<AppSnapshot>('snapshot')
-    const left = new Set(harnessUpdateItems(snapshot.catalog?.harnesses).map(item => item.id))
+    const left = new Set(
+      harnessUpdateItems(snapshot.catalog?.harnesses)
+        .filter(item => item.kind !== 'moved')
+        .map(item => item.id),
+    )
     await refresh()
     return keys.filter(key => left.has(key))
   } finally {
-    set({ harnessChecking: false })
+    afterRunChecks--
+    if (afterRunChecks === 0) set({ harnessChecking: false })
   }
 }
 
@@ -246,7 +255,8 @@ function UpdateCheck({
       align="end"
       size={harnesses.length > 0 && status.kind !== 'checking' ? 'md' : 'sm'}
       onOpenChange={open => {
-        if (open)
+        // While an update is running, keep its rows and 「查看输出」 reachable instead of probing binaries mid-upgrade.
+        if (open && !commandRuns.anyRunning())
           void recheck({
             alsoApp: app ? () => updates.check() : undefined,
             harnesses: editableHarnesses && refresh ? { recheck: true, refresh } : undefined,
@@ -291,9 +301,9 @@ function updateLine(items: readonly RunnableItem[]): string {
 }
 
 /**
- * Runs the update commands in one new Latch terminal of the default project, out of view, one after another (`;`, so a
- * failed one does not keep the rest from running), then reads the Harnesses again: a row that updated goes, one that
- * did not says so and keeps the output.
+ * Asks the Host to run its own derived update commands in one new Latch terminal of the default project, out of view,
+ * one after another (so a failed one does not keep the rest from running), then reads the Harnesses again: a row that
+ * updated goes, one that did not says so and keeps the output.
  */
 function runUpdates(
   runs: CommandRuns,
@@ -304,10 +314,9 @@ function runUpdates(
   const keys = items.map(item => item.id)
   return runs.run({
     place,
-    command: updateLine(items),
     title: items.map(item => item.name).join(', '),
     keys,
-    onFinished: async () => (refresh ? recheckAfterRun(refresh, keys) : keys),
+    onFinished: async started => (refresh ? recheckAfterRun(refresh, started) : started),
   })
 }
 
@@ -345,7 +354,7 @@ function RunButton({
         onClick={() => {
           setFailed(undefined)
           start().catch((cause: unknown) => {
-            if (mounted.current) setFailed(cause instanceof Error ? cause.message : COPY.notRun)
+            if (mounted.current) setFailed(errorMessage(cause) || COPY.notRun)
           })
         }}>
         {label}
@@ -483,7 +492,7 @@ export function UpdateCheckBody({
   const place = useContext(DetachedPlace) === undefined ? undefined : runPlace
   const runs = useCommandRuns()
   const ready = place === undefined ? [] : harnesses.filter(runnable)
-  const all = ready.length >= 2 && fillRefusal(updateLine(ready)) === undefined ? ready : undefined
+  const all = ready.length >= 2 ? ready : undefined
   const runOf = (item: HarnessUpdateItem): RowRun | undefined =>
     place !== undefined && runnable(item)
       ? {
@@ -633,7 +642,13 @@ export function ShellUpdateCheck({ shell }: { shell: ShellState }) {
   const harnesses = harnessUpdateItems(catalogHarnesses, canManageHarnesses)
   const editableHarnesses = Boolean(canManageHarnesses && catalogHarnesses?.some(item => item.editable))
   const catalog = shell.snapshot.catalog
-  const listed = canManageHarnesses && catalogHarnesses ? harnesses.map(item => item.id).join('\n') : undefined
+  const listed =
+    canManageHarnesses && catalogHarnesses
+      ? harnesses
+          .filter(item => item.kind !== 'moved')
+          .map(item => item.id)
+          .join('\n')
+      : undefined
   // A failed run whose Harness a later check no longer lists did update after all: its kept terminal goes.
   useEffect(() => {
     if (listed !== undefined) commandRuns.settle(listed ? listed.split('\n') : [])

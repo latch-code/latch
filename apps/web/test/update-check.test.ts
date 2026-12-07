@@ -229,26 +229,29 @@ describe('检查更新', () => {
     expect(one).not.toContain('全部更新')
   })
 
-  it('runs 「更新」 out of view and, when the Harness still needs it, says so beside 「查看输出」', async () => {
-    const terminal = (prompt: number): TerminalSummary => ({
+  it('runs 「更新」 out of view via the Host update terminal and, when the Harness still needs it, says so beside 「查看输出」', async () => {
+    const terminal = (status: TerminalSummary['status'], exitCode?: number): TerminalSummary & { workspaceId: string } => ({
       id: 't1',
       workspaceId: 'default',
       shell: 'zsh',
       folder: 'default',
       cols: 80,
       rows: 24,
-      status: 'running',
-      busy: false,
-      prompt,
+      status,
+      ...(exitCode === undefined ? {} : { exitCode }),
+      busy: status === 'running',
       services: [],
       sizeOwner: true,
       createdAt: '2026-12-04T00:00:00.000Z',
     })
-    let listed = [terminal(1)]
+    let listed = [terminal('running')]
     const asked: string[] = []
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       asked.push(`${init?.method ?? 'GET'} ${url}`)
-      const body = url.endsWith('/terminals') && init?.method === 'POST' ? { terminal: listed[0] } : { terminals: listed }
+      const body =
+        url.endsWith('/harnesses/update-terminal') && init?.method === 'POST'
+          ? { terminal: listed[0], keys: ['codex'] }
+          : { terminals: listed }
       return Response.json(body)
     })
     const items = harnessUpdateItems(
@@ -257,17 +260,16 @@ describe('检查更新', () => {
     )
     await commandRuns.run({
       place: { workspaceId: 'default' },
-      command: 'npm i -g @openai/codex@latest',
       title: 'Codex',
       keys: ['codex'],
       onFinished: async () => ['codex'],
     })
-    // Nothing asks for the terminal dialog: the line went to a terminal the page opened itself.
-    expect(asked).toEqual(['POST /link/api/workspaces/default/terminals', 'POST /link/api/workspaces/default/terminals/t1/input'])
+    // Host starts the update terminal directly: no bracketed-paste wait or client input call.
+    expect(asked).toEqual(['POST /link/api/harnesses/update-terminal'])
     const running = body(status({}), { harnesses: items }, DETACHED)
     expect(running).toContain('aria-label="查看输出"')
     expect(running).not.toContain('未能更新')
-    listed = [terminal(2)]
+    listed = [terminal('exited', 1)]
     await commandRuns.poll()
     await vi.waitFor(() => expect(commandRuns.failed('codex')).toBe(true))
     const failed = body(status({}), { harnesses: items }, DETACHED)

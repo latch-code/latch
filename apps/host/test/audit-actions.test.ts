@@ -320,6 +320,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'agent.login.requested': { agentId: 'codex' },
   'agent.login.checked': { agentId: 'codex', status: 'unauthenticated' },
   'agent.login.opened': { agentId: 'codex', source: 'harness' },
+  'agent.update.opened': { agentId: 'codex', count: 2, workspaceId: 'default' },
   'agent.logout': { agentId: 'codex' },
   'agent.quota.read': { agentId: 'dsh', presetId: 'dsh' },
   'agent.quota.requested': { agentId: 'codex' },

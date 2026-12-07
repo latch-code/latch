@@ -41,6 +41,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'agent.imported': { customAgentId: 'short', memories: 'show', schedules: 'show', fileHash: 'short' },
   'agent.login.checked': { agentId: 'short', status: 'show' },
   'agent.login.opened': { agentId: 'short', source: 'show' },
+  'agent.update.opened': { agentId: 'short', count: 'show', workspaceId: 'short' },
   'agent.login.requested': { agentId: 'short' },
   'agent.logout': { agentId: 'short' },
   'agent.mcp.read': { agentId: 'short', ok: 'show' },

@@ -145,6 +145,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'agent.login.requested': ['agents', '检查 Harness 登录'],
   'agent.login.checked': ['agents', 'Harness 登录状态'],
   'agent.login.opened': ['agents', '打开 Harness 登录'],
+  'agent.update.opened': ['agents', '运行 Harness 更新'],
   'agent.quota.read': ['agents', '读取 Harness 额度'],
   'agent.quota.requested': ['agents', '请求 Harness 额度'],
   'agent.logout': ['agents', '退出 Harness 登录'],
