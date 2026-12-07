@@ -671,7 +671,8 @@ describe('streamed messages in the real workspace', () => {
       await page.getByRole('button', { name: '停止', exact: true }).waitFor()
       await input.fill('排在后面的话')
       const button = page.locator('form.composer:visible').getByRole('button', { name: '立即发送', exact: true })
-      const shown = button.locator('.queue-button-label > span').first()
+      const face = button.locator('.queue-button-face:not([aria-hidden])')
+      const shown = face.locator('.queue-button-label')
       // Layout width: the button may still be scaling in.
       const width = await button.evaluate(element => (element as HTMLElement).offsetWidth)
       await expect.poll(() => shown.textContent()).toBe('立即发送')
@@ -680,6 +681,12 @@ describe('streamed messages in the real workspace', () => {
       await page.keyboard.down('Meta')
       await expect.poll(() => shown.textContent()).toBe('排队')
       expect(await button.evaluate(element => (element as HTMLElement).offsetWidth)).toBe(width)
+      const inset = await button.evaluate(element => {
+        const buttonBox = element.getBoundingClientRect()
+        const faceBox = element.querySelector('.queue-button-face:not([aria-hidden])')!.getBoundingClientRect()
+        return { left: faceBox.left - buttonBox.left, right: buttonBox.right - faceBox.right }
+      })
+      expect(Math.abs(inset.left - inset.right)).toBeLessThanOrEqual(1)
       for (const theme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme: theme })
         await composer.screenshot({ path: `test-results/streaming/held-modifier-${theme}.png`, animations: 'disabled' })

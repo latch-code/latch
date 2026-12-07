@@ -255,6 +255,65 @@ describe('queued follow-up presentation', () => {
     expect(html).toContain('&lt;script&gt;bad()&lt;/script&gt;')
     expect(html).not.toContain('<script>')
   })
+  it('keeps the alternate follow-up face paired with a sizer and clears stale held modifiers', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const outside = document.createElement('button')
+    document.body.append(host, outside)
+    const root = createRoot(host)
+    const shownLabel = () => host.querySelector('.queue-button-face:not([aria-hidden]) .queue-button-label')?.textContent
+    const sizerLabel = () => host.querySelector('.queue-button-face[aria-hidden="true"] .queue-button-label')?.textContent
+    const hold = () =>
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true }))
+      })
+    try {
+      act(() => root.render(composer({ queueable: true, steerable: true, onSubmit: vi.fn(), onQueue: vi.fn() })))
+      const editor = host.querySelector<HTMLElement>('.cm-content')!
+      editor.focus()
+      expect(shownLabel()).toBe('立即发送')
+      expect(sizerLabel()).toBeUndefined()
+
+      // Holding Mod previews 排队 while keeping the default face as a hidden sizer.
+      hold()
+      expect(shownLabel()).toBe('排队')
+      expect(sizerLabel()).toBe('立即发送')
+
+      // Moving the pointer while Mod is still held keeps the preview; without Mod it reconciles a missed keyup.
+      act(() => window.dispatchEvent(new MouseEvent('pointermove', { ctrlKey: true, bubbles: true })))
+      expect(shownLabel()).toBe('排队')
+      act(() => window.dispatchEvent(new MouseEvent('pointermove', { ctrlKey: false, bubbles: true })))
+      expect(shownLabel()).toBe('立即发送')
+      expect(sizerLabel()).toBeUndefined()
+
+      // Leaving the composer clears the preview.
+      hold()
+      expect(shownLabel()).toBe('排队')
+      act(() => {
+        editor.dispatchEvent(new FocusEvent('focusout', { relatedTarget: outside, bubbles: true }))
+      })
+      expect(shownLabel()).toBe('立即发送')
+
+      // Starting IME composition clears the preview.
+      hold()
+      expect(shownLabel()).toBe('排队')
+      act(() => window.dispatchEvent(new Event('compositionstart', { bubbles: true })))
+      expect(shownLabel()).toBe('立即发送')
+
+      // Releasing the modifier key clears even if a platform still reports the modifier flag on keyup.
+      hold()
+      expect(shownLabel()).toBe('排队')
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true }))
+      })
+      expect(shownLabel()).toBe('立即发送')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      outside.remove()
+      vi.unstubAllGlobals()
+    }
+  })
   it('does not crash a historical message with an invalid optional queue timestamp', () => {
     expect(() =>
       renderToStaticMarkup(
