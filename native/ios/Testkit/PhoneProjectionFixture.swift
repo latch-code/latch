@@ -13,6 +13,32 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             return ["harnessId": choice.harnessId ?? "", "blocker": PhoneStart.blocker(catalog, choice: choice) ?? ""]
         }]
     }
+    if case let .array(cases) = value["startPermissionCases"] {
+        return ["answers": try cases.map { item -> [String: Any] in
+            let catalog = item["catalog"], harness = PhoneStart.harness(catalog, item["harnessId"].string)
+            var choice = PhoneStartChoice(harnessId: item["harnessId"].string, workspaceId: item["workspaceId"].string)
+            if let value = item["ownModel"].string { choice.ownModel = PhoneStart.ownModels(harness).first { $0.value == value } }
+            if let service = item["service"].string { choice.model = PhoneStart.models(catalog).first { $0.model == service } }
+            choice.permission = item["permission"].string
+            let view = PhoneStart.permission(catalog, choice: choice, carried: item["carried"].string,
+                standard: item["standard"].bool, elevated: item["elevated"].bool)
+            var sent = choice
+            sent.permission = view.chosen
+            var answer: [String: Any] = [
+                "label": view.label, "amber": view.amber, "own": view.ownSetting ?? "", "chosen": view.chosen ?? "",
+                "rows": (view.control?.rows ?? []).map { [$0.value, $0.name, view.unavailable[$0.value] ?? "", $0.current ? "current" : $0.more ? "more" : ""] },
+                "fields": try JSONSerialization.jsonObject(with: NativeJSON.object(PhoneStart.newSessionFields(catalog, choice: sent, prompt: "x")).encoded()),
+                "commands": try JSONSerialization.jsonObject(with: NativeJSON.object(PhoneStart.commandCatalogueFields(catalog, choice: sent)).encoded()),
+            ]
+            if item["source"] != .null {
+                let fork = PhoneForkDraft(taskId: "source", upToMessageId: "turn", title: "Source", turn: 1)
+                let plan = fork.plan(catalog, source: item["source"], choice: sent)
+                answer["fork"] = try JSONSerialization.jsonObject(with: NativeJSON.object(fork.fields(catalog, plan: plan, prompt: "x")).encoded())
+                answer["forkMissed"] = plan.missed
+            }
+            return answer
+        }]
+    }
     if let id = value["accountHarness"].string {
         let catalog = value["catalog"], harness = PhoneStart.harness(catalog, id)
         var choice = PhoneStartChoice(harnessId: id)

@@ -219,6 +219,9 @@ import UIKit
                     catalog["defaults"] = patched(value["catalog"]["defaults"]) { $0["harnessId"] = .string("codex-2") }
                 }
             }
+        case "start-empty", "start-ready", "start-permission", "start-models":
+            creating = true
+            model.snapshot = startSnapshot(value)
         case "harness-menu":
             creating = true
             let names = [("standard", "Latch 内置"), ("codex", "Codex"), ("claude-agent", "Claude Agent"),
@@ -1849,6 +1852,44 @@ extension ScreensStage {
             var device = object["device"]!.object; device["dataScope"] = .string(dataScope); object["device"] = .object(device)
             object["tasks"] = .array(object["tasks"]!.array + [json(#"{"id":"ses_imported","title":"登录页的 token 刷新","status":"idle","updatedAt":"{{-5000}}","harnessId":"opencode","workspaceId":"latch","mode":"agent","imported":{"from":"codex","mode":"text","prefixLength":64}}"#),
                 json(#"{"id":"ses_lost","title":"拆分 relay 的握手","status":"idle","updatedAt":"{{-7000}}","harnessId":"codex","workspaceId":"latch","mode":"agent","imported":{"from":"codex","mode":"native"}}"#)])
+        }
+    }
+    /** The new-session sheet with the Host's permission facts: Latch 内置's levels, Codex's reported modes, two services. */
+    fileprivate static func startSnapshot(_ value: NativeJSON) -> NativeJSON {
+        let builtinTiers = json(#"""
+        {"plan":{"tier":"plan","line":"只读项目；要改的一律不做"},"ask":{"tier":"ask","line":"读项目不问；写文件每次问你"},
+         "rule":{"tier":"rule","line":"项目里的改动直接做；越界、插件和联网先问你"},"model":{"tier":"model","line":"项目里的改动直接做；其余先由模型判断"},
+         "never":{"tier":"never","line":"都不问你"}}
+        """#)
+        return patched(value) { root in
+            root["catalog"] = patched(value["catalog"]) { catalog in
+                catalog["harnesses"] = .array(value["catalog"]["harnesses"].array.map { harness in
+                    switch harness["id"].string {
+                    case "standard":
+                        return patched(harness) {
+                            $0["level"] = .string("L1")
+                            $0["permission"] = .object(["approvals": .string("prompts"), "readback": .string("mode"), "modeTiers": builtinTiers,
+                                "modes": json(#"["plan","ask","rule","model","never"]"#), "startMode": .string("ask")])
+                        }
+                    case "codex":
+                        return patched(harness) {
+                            $0["level"] = .string("L3")
+                            $0["permission"] = json(#"{"approvals":"prompts","readback":"mode","modeTiers":{"read-only":{"tier":"plan"},"auto":{"tier":"ask"},"full-access":{"tier":"never"}}}"#)
+                            $0["catalogue"] = json(#"""
+                            {"options":[{"id":"model","category":"model","currentValue":"gpt-5.5","options":[{"value":"gpt-5.5","name":"GPT-5.5"}]},
+                            {"id":"approval","category":"mode","currentValue":"auto","options":[{"value":"read-only","name":"Read Only","description":"只读，改动前问你"},
+                            {"value":"auto","name":"Auto","description":"项目里可以改，越界前问你"},{"value":"full-access","name":"Full Access","unavailable":"这台 Mac 的设置不允许"}]}],
+                            "perModel":[],"reportedAt":"{{-600}}","source":"session"}
+                            """#)
+                        }
+                    default: return harness
+                    }
+                })
+                catalog["providers"] = json(#"""
+                [{"id":"deepseek","name":"DeepSeek","models":["deepseek-chat","deepseek-reasoner"]},
+                 {"id":"openrouter","name":"OpenRouter","models":["qwen3-coder","kimi-k2","glm-4.6"]}]
+                """#)
+            }
         }
     }
     fileprivate static func stageHistory(_ model: PhoneModel, _ name: String, snapshot value: NativeJSON) -> Bool {

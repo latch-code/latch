@@ -266,6 +266,10 @@ const SCENES = [
   'harness-menu',
   'account-models',
   'account-thinking',
+  'start-empty',
+  'start-ready',
+  'start-permission',
+  'start-models',
   'about',
   'licenses',
   'computers',
@@ -929,6 +933,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               || scene === 'prompt-queue'
               || scene === 'steer'
               || scene === 'conversation-sending'
+              || scene.startsWith('start-')
             ) {
               const filteredModels = scene === 'account-models'
               const account = filteredModels || scene === 'account-thinking'
@@ -949,6 +954,19 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     ) as Record<string, number[]>
                     for (const word of words) expect(positions[word], word).toHaveLength(1)
                     if (filteredModels) expect(positions.Balanced).toHaveLength(0)
+                    return
+                  }
+                  if (scene.startsWith('start-')) {
+                    // The model page is pushed after the sheet rises; the folded group must hide its models.
+                    const models = scene === 'start-models'
+                    const words = models
+                      ? ['deepseek-reasoner', 'OpenRouter']
+                      : ['新会话', scene === 'start-permission' ? 'Read Only' : '先问你']
+                    const positions = JSON.parse(
+                      (await run(textReader, [shot, '--settled', ...words, ...(models ? ['kimi-k2'] : [])])).stdout,
+                    ) as Record<string, number[]>
+                    for (const word of words) expect(positions[word], word).toHaveLength(1)
+                    if (models) expect(positions['kimi-k2']).toHaveLength(0)
                     return
                   }
                   if (scene === 'conversation-sending') {
@@ -994,7 +1012,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   expect(positions.Harness).toHaveLength(1)
                   expect(positions.Harness[0]).toBeLessThan(0.5)
                 },
-                { timeout: account ? 60_000 : 20_000, interval: 500 },
+                { timeout: account || scene.startsWith('start-') ? 60_000 : 20_000, interval: 500 },
               )
               if (frame !== shot) await copyFile(frame, shot)
             } else {

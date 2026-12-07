@@ -427,7 +427,7 @@ public enum PhoneSessionConfig {
      * and description, marked 未归类, last and amber. At most three main rows: asking first, the model's (else the
      * rules'), never.
      */
-    private static func permission(_ option: NativeJSON, tiers: NativeJSON, known: NativeJSON) -> PhoneConfigControl? {
+    static func permission(_ option: NativeJSON, tiers: NativeJSON, known: NativeJSON) -> PhoneConfigControl? {
         guard let id = option["id"].string else { return nil }
         let ranked = !tiers.object.isEmpty, current = option["currentValue"].string
         let classified = known != .null ? known.array.compactMap { $0.string } : nil
@@ -705,6 +705,12 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
         var lost: [String] = [], pending: [String] = []
         func listed(_ items: [String]) -> String { items.count > 2 ? items.dropLast().joined(separator: "、") + "与" + items.last! : items.joined(separator: "与") }
         let models = PhoneStart.models(catalog)
+        // A mode picked in the sheet replaces whatever the source would carry.
+        let explicit: PhoneConfigPick? = {
+            let view = PhoneStart.permission(catalog, choice: base, own: false)
+            guard let value = view.chosen, let id = view.configId else { return nil }
+            return PhoneConfigPick(kind: .permission, configId: id, value: value, name: view.label)
+        }()
         if PhoneStart.usesServices(harness) {
             var model = picked
             if model == nil, let service { model = models.first { $0.providerId == service.provider && $0.model == service.model } }
@@ -753,7 +759,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
             }
             // What a fork keeps compares two Harnesses, so it is said in Latch's five words, not in either one's own names.
             let was = from.map { $0.tier.flatMap { PhoneConversation.tierTitles[$0] } ?? $0.name }
-            let rows = base.workspaceId != nil && harness["level"].string == "L3"
+            let rows = base.workspaceId != nil && harness["level"].string == "L3" && explicit == nil
             let hasRows = harness["permission"] == .null || harness["permission"]["modeTiers"] != .null
             if rows && unread && hasRows, let was { pending.append("权限「\(was)」") }
             let tiers = harness["permission"]["modeTiers"]
@@ -785,6 +791,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
                 else if chat { plan.missed.append("来源不读写文件，用 \(name) 的默认项") }
             } else if rows && chat { plan.missed.append("来源不读写文件，用 \(name) 的默认项") }
         }
+        if let explicit { plan.picks.append(explicit) }
         var lines: [String] = []
         if !lost.isEmpty { lines.append("没有沿用来源会话的" + listed(lost) + "：" + name + " 在这里不能选。") }
         if !pending.isEmpty { lines.append("来源会话的" + listed(pending) + "要等读到 " + name + " 的选项后才能沿用。") }

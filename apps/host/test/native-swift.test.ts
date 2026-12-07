@@ -479,6 +479,218 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     })
   })
 
+  it('offers the start permission a web draft offers and sends only a mode this device may pick', async () => {
+    const codexTiers = { 'read-only': { tier: 'plan' }, auto: { tier: 'ask' }, 'full-access': { tier: 'never' } }
+    const modeOption = {
+      id: 'approval',
+      category: 'mode',
+      currentValue: 'auto',
+      options: [
+        { value: 'read-only', name: 'Read Only' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'full-access', name: 'Full Access', unavailable: '管理策略不允许' },
+      ],
+    }
+    const external = (id: string, label: string, permission: object, catalogue?: object) => ({
+      id,
+      status: 'ready',
+      level: 'L3',
+      modes: ['agent', 'chat'],
+      capabilities: { display: { label, mark: id }, models: { owner: 'harness' }, permission: { enforcement: 'harness' } },
+      permission,
+      ...(catalogue ? { catalogue } : {}),
+    })
+    const codex = external(
+      'codex',
+      'Codex',
+      { approvals: 'prompts', readback: 'mode', modeTiers: codexTiers, modes: ['read-only', 'auto', 'full-access'], startMode: 'auto' },
+      {
+        options: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: 'gpt',
+            options: [
+              { value: 'gpt', name: 'GPT' },
+              { value: 'mini', name: 'Mini' },
+            ],
+          },
+          modeOption,
+        ],
+        perModel: [],
+      },
+    )
+    const ladder = {
+      approvals: 'prompts',
+      readback: 'mode',
+      modeTiers: {
+        default: { tier: 'ask', name: 'Default' },
+        acceptEdits: { tier: 'rule', name: 'Accept Edits' },
+        bypass: { tier: 'never', name: 'Bypass' },
+      },
+      modes: ['default', 'acceptEdits', 'bypass'],
+      startMode: 'default',
+    }
+    const claude = external('claude', 'Claude Agent', ladder)
+    const configured = external('configured', 'Configured', ladder, { options: [], perModel: [], cliStartMode: 'acceptEdits' })
+    const standard = {
+      id: 'standard',
+      status: 'ready',
+      level: 'L1',
+      modes: ['chat', 'agent'],
+      capabilities: { display: { label: 'Latch', mark: 'latch' }, models: { owner: 'latch' }, permission: { enforcement: 'latch' } },
+      permission: {
+        approvals: 'prompts',
+        readback: 'mode',
+        modeTiers: Object.fromEntries(['plan', 'ask', 'rule', 'model', 'never'].map(tier => [tier, { tier }])),
+        modes: ['plan', 'ask', 'rule', 'model', 'never'],
+        startMode: 'ask',
+      },
+    }
+    const undeclared = external('goose', 'goose', {})
+    delete (undeclared as { permission?: object }).permission
+    const catalog = {
+      harnesses: [standard, codex, claude, configured, undeclared],
+      providers: [{ id: 'gateway', name: 'Gateway', kind: 'openai-responses', models: ['routed'] }],
+      workspaces: [{ id: 'project', name: 'Project' }],
+    }
+    const both = { standard: true, elevated: true }
+    const at = (harnessId: string, extra: object = {}) => ({ catalog, harnessId, workspaceId: 'project', ...both, ...extra })
+    const source = {
+      summary: { harnessId: 'codex', mode: 'agent', workspaceId: 'project' },
+      config: [modeOption],
+      permission: { modeTiers: codexTiers },
+    }
+    const startPermissionCases = [
+      at('codex'),
+      at('codex', { ownModel: 'mini', permission: 'read-only' }),
+      at('codex', { service: 'routed', permission: 'read-only' }),
+      at('codex', { permission: 'full-access' }),
+      { ...at('codex', { permission: 'read-only' }), workspaceId: undefined },
+      at('claude', { permission: 'acceptEdits' }),
+      at('configured'),
+      at('configured', { permission: 'default' }),
+      at('standard', { permission: 'rule', elevated: false }),
+      at('standard', { permission: 'rule', standard: false, elevated: false }),
+      at('standard'),
+      { ...at('standard', { permission: 'rule' }), workspaceId: undefined },
+      at('goose'),
+      at('codex', { carried: 'auto', source }),
+      at('codex', { carried: 'auto', permission: 'read-only', source }),
+    ]
+    const codexRows = (current: string) =>
+      [
+        ['read-only', 'Read Only', ''],
+        ['auto', 'Auto', ''],
+        ['full-access', 'Full Access', '管理策略不允许'],
+      ].map(row => [...row, row[0] === current ? 'current' : ''])
+    const ladderRows = (current: string) =>
+      [
+        ['default', 'Default'],
+        ['acceptEdits', 'Accept Edits'],
+        ['bypass', 'Bypass'],
+      ].map(row => [...row, '', row[0] === current ? 'current' : ''])
+    const start = (harnessId: string, extra: object = {}) => ({ prompt: 'x', harnessId, workspaceId: 'project', mode: 'agent', ...extra })
+    const view = (label: string, rows: string[][], extra: object = {}) => ({ label, rows, amber: false, own: '', chosen: '', ...extra })
+    const ownStart = (extra: object = {}) => start('codex', { ownModel: true, ...extra })
+    const commands = (extra: object = {}) => ({ workspaceId: 'project', mode: 'agent', ...extra })
+    const { answers } = await invoke({ operation: 'phoneProjection', startPermissionCases })
+    expect(answers).toEqual([
+      { ...view('Auto', codexRows('auto')), fields: ownStart(), commands: commands() },
+      {
+        ...view('Read Only', codexRows('read-only'), { chosen: 'read-only' }),
+        fields: ownStart({
+          config: [
+            { configId: 'model', value: 'mini' },
+            { configId: 'approval', value: 'read-only' },
+          ],
+        }),
+        commands: commands({ config: [{ configId: 'model', value: 'mini' }] }),
+      },
+      {
+        ...view('Read Only', codexRows('read-only'), { chosen: 'read-only' }),
+        fields: start('codex', {
+          model: { providerId: 'gateway', model: 'routed' },
+          config: [{ configId: 'approval', value: 'read-only' }],
+        }),
+        commands: commands({ model: { providerId: 'gateway', model: 'routed' } }),
+      },
+      { ...view('Auto', codexRows('auto')), fields: ownStart(), commands: commands() },
+      {
+        ...view('不读写文件', []),
+        fields: { prompt: 'x', harnessId: 'codex', mode: 'chat', ownModel: true },
+        commands: { mode: 'chat' },
+      },
+      {
+        ...view('Accept Edits', ladderRows('acceptEdits'), { chosen: 'acceptEdits' }),
+        fields: start('claude', { ownModel: true, config: [{ configId: '~mode', value: 'acceptEdits' }] }),
+        commands: commands(),
+      },
+      {
+        ...view('Accept Edits', ladderRows('acceptEdits'), { own: '来自 Configured 的设置' }),
+        fields: start('configured', { ownModel: true, startMode: 'acceptEdits' }),
+        commands: commands(),
+      },
+      {
+        ...view('Default', ladderRows('default'), { chosen: 'default' }),
+        fields: start('configured', { ownModel: true, config: [{ configId: '~mode', value: 'default' }] }),
+        commands: commands(),
+      },
+      {
+        ...view(
+          '按规则放行',
+          [
+            ['plan', '只看不改', '', ''],
+            ['ask', '先问你', '', ''],
+            ['rule', '按规则放行', '', 'current'],
+          ],
+          { chosen: 'rule' },
+        ),
+        fields: start('standard', { config: [{ configId: '~mode', value: 'rule' }] }),
+        commands: commands(),
+      },
+      {
+        ...view('先问你', [
+          ['plan', '只看不改', '', ''],
+          ['ask', '先问你', '', 'current'],
+        ]),
+        fields: start('standard'),
+        commands: commands(),
+      },
+      {
+        ...view('先问你', [
+          ['plan', '只看不改', '', 'more'],
+          ['ask', '先问你', '', 'current'],
+          ['rule', '按规则放行', '', 'more'],
+          ['model', '由模型判断', '', ''],
+          ['never', '不再询问', '', ''],
+        ]),
+        fields: start('standard'),
+        commands: commands(),
+      },
+      { ...view('不读写文件', []), fields: { prompt: 'x', harnessId: 'standard', mode: 'chat' }, commands: { mode: 'chat' } },
+      { ...view('默认', []), fields: start('goose', { ownModel: true }), commands: commands() },
+      {
+        ...view('Auto', codexRows('auto')),
+        fields: ownStart(),
+        commands: commands(),
+        fork: { ...start('codex'), config: [{ configId: 'approval', value: 'auto' }], forkOf: { taskId: 'source', upToMessageId: 'turn' } },
+        forkMissed: [],
+      },
+      {
+        ...view('Read Only', codexRows('read-only'), { chosen: 'read-only' }),
+        fields: ownStart({ config: [{ configId: 'approval', value: 'read-only' }] }),
+        commands: commands(),
+        fork: {
+          ...start('codex'),
+          config: [{ configId: 'approval', value: 'read-only' }],
+          forkOf: { taskId: 'source', upToMessageId: 'turn' },
+        },
+        forkMissed: [],
+      },
+    ])
+  })
+
   it('shows one local prompt until its own Host echo and keeps a resumed run off the previous reply', async () => {
     const summary = { id: 'selected', runId: 'new' }
     const previous = { role: 'user', id: 'old-prompt', text: 'same', turnId: 'old', requestId: 'different-request' }

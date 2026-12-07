@@ -19,7 +19,7 @@ public struct PhoneModelChoice: Equatable, Hashable, Sendable, Identifiable {
 
 public struct PhoneStartChoice: Equatable, Sendable {
     public var harnessId: String? {
-        didSet { if oldValue != harnessId { ownModel = nil; ownThinking = nil } }
+        didSet { if oldValue != harnessId { ownModel = nil; ownThinking = nil; permission = nil } }
     }
     /** Nil: a conversation outside any project. */
     public var workspaceId: String?
@@ -29,7 +29,27 @@ public struct PhoneStartChoice: Equatable, Sendable {
         didSet { if ownModel?.configId != oldValue?.configId || ownModel?.value != oldValue?.value { ownThinking = nil } }
     }
     public var ownThinking: PhoneConfigPick?
+    /** A permission mode picked for the start, by value; sent only while the Harness still offers it (`PhoneStart.permission`). */
+    public var permission: String?
     public init(harnessId: String? = nil, workspaceId: String? = nil, model: PhoneModelChoice? = nil) { self.harnessId = harnessId; self.workspaceId = workspaceId; self.model = model }
+}
+
+/** The sheet's 权限 row before a session starts, as the web's draft shows it (`draftPermission`). */
+public struct PhoneStartPermission: Equatable, Sendable {
+    public let label: String
+    /** The modes in the session menu's order and words; nil when nothing can be chosen before the start. */
+    public let control: PhoneConfigControl?
+    /** Modes the Harness's own policy forbids, with its reason: listed, never chosen. */
+    public let unavailable: [String: String]
+    public let amber: Bool
+    /** Said when the mode shown is the one the Harness's own CLI is configured to start in (`cliStartMode`). */
+    public let ownSetting: String?
+    /** The picked mode the start may carry: offered, not forbidden, and one this device may choose. */
+    public let chosen: String?
+    /** The option a pick is sent as: the reported mode's ID, or `~mode` for the modes the Harness declares. */
+    let configId: String?
+    /** The Harness's own configured mode, sent as `startMode` while nothing is picked; the Host reads it back itself. */
+    let startMode: String?
 }
 
 /** What a new session can run on. The Host enforces every rule again; this only keeps a choice from looking possible when it is not. */
@@ -211,21 +231,97 @@ public enum PhoneStart {
            catalog["defaults"]["gatewayUnavailable"].bool == true { return "原来选择的模型服务暂不可用。请在 Mac 上重新选择。" }
         return nil
     }
+    /**
+     * The 权限 row of a start, as the web's draft: the modes the Harness reported, else the ones its profile declares (sent
+     * as `~mode`). Shown first is the pick, then `carried` (a fork's), then the Harness's own configured mode (`own`: only a
+     * plain new session takes it), then where it starts by itself. Latch 内置 lists only the levels whose approvals this
+     * device holds (`standard`, `elevated`), and only in a project; a session without one has no mode at all.
+     */
+    public static func permission(_ catalog: NativeJSON, choice: PhoneStartChoice, carried: String? = nil, own: Bool = true,
+                                  standard: Bool = true, elevated: Bool = true) -> PhoneStartPermission {
+        func fixed(_ label: String, amber: Bool = false) -> PhoneStartPermission {
+            PhoneStartPermission(label: label, control: nil, unavailable: [:], amber: amber, ownSetting: nil, chosen: nil, configId: nil, startMode: nil)
+        }
+        let harness = harness(catalog, choice.harnessId)
+        guard harness != .null else { return fixed("默认") }
+        if choice.workspaceId == nil { return fixed("不读写文件") }
+        let declared = harness["permission"], tiers = declared["modeTiers"], level = harness["level"].string
+        let builtin = level != "L3" && harness["capabilities"]["permission"]["enforcement"].string == "latch"
+        let external = level == "L3" && !usesServices(harness)
+        let reported = harness["catalogue"]["options"].array.first { $0["category"].string == "mode" && $0["id"].string != nil }
+        let ladder = declared["modes"].array.compactMap(\.string)
+        var option: NativeJSON?
+        if external || (builtin && !tiers.object.isEmpty) {
+            if let reported, !reported["options"].array.isEmpty { option = reported }
+            else if !ladder.isEmpty, let start = declared["startMode"].string {
+                option = .object(["id": .string("~mode"), "category": .string("mode"), "currentValue": .string(start),
+                    "options": .array(ladder.map { .object(["value": .string($0)]) })])
+            }
+        }
+        guard case var .object(fields)? = option, let id = fields["id"]?.string else {
+            if level == "L3" {
+                if declared["approvals"].string == "none" { return fixed("不询问 · 由 " + engineName(harness) + " 决定", amber: true) }
+                if declared != .null, declared["readback"].string == "none" { return fixed("权限无法确认", amber: true) }
+                if declared == .null { return fixed(harness["catalogueRead"]["running"].bool ? "正在读取…" : "默认") }
+            }
+            return fixed(startName(declared) ?? "先问你")
+        }
+        let items = fields["options"]?.array ?? []
+        let values = items.compactMap { $0["value"].string }
+        var forbidden: [String: String] = [:]
+        for item in items { if let value = item["value"].string, let reason = item["unavailable"].string, forbidden[value] == nil { forbidden[value] = reason } }
+        func allowed(_ value: String) -> Bool {
+            values.contains(value) && forbidden[value] == nil
+                && (!builtin || PhoneSessionConfig.allowsBuiltinMode(value, standard: standard, elevated: elevated))
+        }
+        let chosen = choice.permission.flatMap { allowed($0) ? $0 : nil }
+        let configured = own && !builtin && chosen == nil
+            ? harness["catalogue"]["cliStartMode"].string.flatMap { values.contains($0) ? $0 : nil } : nil
+        let current = chosen ?? carried.flatMap { values.contains($0) ? $0 : nil } ?? configured ?? fields["currentValue"]?.string
+        fields["currentValue"] = current.map(NativeJSON.string) ?? .null
+        // Latch 内置's levels answer approvals for the person: one this device could not approve is not listed.
+        if builtin { fields["options"] = .array(items.filter { $0["value"].string == current || $0["value"].string.map(allowed) == true }) }
+        guard let control = PhoneSessionConfig.permission(.object(fields), tiers: tiers, known: builtin ? .null : declared["knownModes"]) else {
+            return fixed(startName(declared) ?? "先问你")
+        }
+        return PhoneStartPermission(label: control.rows.first(where: \.current)?.name ?? current ?? "先问你", control: control,
+            unavailable: forbidden, amber: control.amber,
+            ownSetting: configured != nil && current == configured ? "来自 " + engineName(harness) + " 的设置" : nil,
+            chosen: chosen, configId: id, startMode: configured)
+    }
+    /** Where a session of this Harness starts, under its own name: its declared `startMode`, else its one mode that asks first. */
+    private static func startName(_ declared: NativeJSON) -> String? {
+        let tiers = declared["modeTiers"]
+        guard !tiers.object.isEmpty else { return nil }
+        let start = declared["startMode"].string
+        if let start, tiers[start] != .null { return PhoneConversation.modeTitle(start, reported: nil, tier: tiers[start]) }
+        return tiers.object.keys.sorted().compactMap { key in tiers[key]["tier"].string == "ask" ? tiers[key] : nil }.first
+            .flatMap { $0["name"].string ?? PhoneConversation.tierTitles["ask"] }
+    }
     /** Send what the person sees in the ordinary new session sheet, even if the Host's default has changed. */
     public static func newSessionFields(_ catalog: NativeJSON, choice: PhoneStartChoice, prompt: String) -> [String: NativeJSON] {
         var result = fields(choice, prompt: prompt)
+        var picks: [PhoneConfigPick] = []
         if let harnessId = choice.harnessId, !usesServices(harness(catalog, harnessId)), choice.model == nil {
             result["ownModel"] = .bool(true)
             let native = harness(catalog, harnessId)
             let thinking = choice.ownThinking.flatMap { pick in
                 ownThinking(native, model: choice.ownModel).first { $0.configId == pick.configId && $0.value == pick.value }
             }
-            let picks = [choice.ownModel, thinking].compactMap { $0 }
-            if !picks.isEmpty { result["config"] = config(picks) }
+            picks = [choice.ownModel, thinking].compactMap { $0 }
         }
+        // A mode goes with a gateway model too, and is Latch 内置's one pick before it starts.
+        let permission = permission(catalog, choice: choice)
+        if let value = permission.chosen, let id = permission.configId {
+            picks.append(PhoneConfigPick(kind: .permission, configId: id, value: value, name: permission.label))
+        } else if let mode = permission.startMode { result["startMode"] = .string(mode) }
+        if !picks.isEmpty { result["config"] = config(picks) }
         return result
     }
     public static func commandCatalogueFields(_ catalog: NativeJSON, choice: PhoneStartChoice) -> [String: NativeJSON] {
+        // Commands do not depend on the mode; a pick must not read them again.
+        var choice = choice
+        choice.permission = nil
         let start = newSessionFields(catalog, choice: choice, prompt: "")
         var result: [String: NativeJSON] = [:]
         for key in ["workspaceId", "mode", "model", "config"] {
