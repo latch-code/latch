@@ -115,6 +115,7 @@ do {
     case "phoneListUndo": result = try phoneListUndoFixture(data)
     case "phoneTranscriptTurns": result = try phoneTranscriptTurnsFixture(data)
     case "phoneWorkRuns": result = try phoneWorkRunsFixture(data)
+    case "phonePatchText": result = try phonePatchTextFixture(data)
     case "phoneDictationDraft": result = try phoneDictationDraftFixture(input)
     case "phoneTeamReturn": result = try phoneTeamReturnFixture(data)
     case "phoneTeamGraph": result = try phoneTeamGraphFixture(data)

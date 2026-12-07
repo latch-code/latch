@@ -6549,6 +6549,89 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
   })
 
+  it('reads an edit step’s patch-only text as files of hunks for display, and leaves other text plain', async () => {
+    const a = '/work/latch/apps/host/src/a.ts'
+    const b = '/work/latch/apps/host/src/b.ts'
+    // Codex's file change: each path, then its diff, joined by a newline (harness-acp `changesText`).
+    const codex = [
+      a,
+      '@@ -1,3 +1,3 @@',
+      ' import x',
+      '-const a = 1',
+      '+const a = 2',
+      ' export {}',
+      '',
+      b,
+      '@@ -10,2 +10,3 @@',
+      ' one',
+      '+two',
+      ' three',
+      '',
+    ].join('\n')
+    const git = [
+      'diff --git a/src/new.ts b/src/new.ts',
+      'new file mode 100644',
+      'index 0000000..e69de29',
+      '--- /dev/null',
+      '+++ b/src/new.ts',
+      '@@ -0,0 +1,2 @@',
+      '+export const a = 1',
+      '+export const b = 2',
+      '\\ No newline at end of file',
+    ].join('\n')
+    const result = await invoke({
+      operation: 'phonePatchText',
+      cases: [
+        { text: codex, paths: [a, b] },
+        // An added file is its content under the path, with no hunk.
+        { text: `${a}\n@@ -1 +1 @@\n-x\n+y\n\n${b}\nexport const relay = 1\n\nexport default relay\n\n`, paths: [a, b] },
+        { text: git, paths: [] },
+        { text: `${codex.slice(0, codex.indexOf('+const'))}+const a\n…（内容过长，已截断）`, paths: [a, b] },
+        { text: `${codex}\nApplied the patch.`, paths: [a, b] },
+        // The fake Codex app server's added file (packages/testkit/fixtures/fake-codex-app-server.mjs) through `changesText`.
+        { text: 'notes.txt\n+hello\n', paths: ['notes.txt'] },
+        { text: 'Success. Updated the following files:\nM src/a.ts', paths: ['src/a.ts'] },
+        { text: 'src/a.ts\nhello', paths: [] },
+        { text: '@@ -1 +1 @@\n-x\n+y', paths: [] },
+      ],
+      languages: ['apps/a.ts', 'native/Main.SWIFT', 'Dockerfile', 'LICENSE'],
+    })
+    const first = { path: a, whole: false, lines: ['@@ -1,3 +1,3 @@', ' import x', '-const a = 1', '+const a = 2', ' export {}'] }
+    const second = { path: b, whole: false, lines: ['@@ -10,2 +10,3 @@', ' one', '+two', ' three'] }
+    expect(result.cases).toEqual([
+      { files: [first, second], truncated: false, rest: null },
+      {
+        files: [
+          { path: a, whole: false, lines: ['@@ -1 +1 @@', '-x', '+y'] },
+          { path: b, whole: true, lines: [' export const relay = 1', ' ', ' export default relay'] },
+        ],
+        truncated: false,
+        rest: null,
+      },
+      {
+        files: [
+          {
+            path: 'src/new.ts',
+            whole: false,
+            lines: ['@@ -0,0 +1,2 @@', '+export const a = 1', '+export const b = 2', '\\ No newline at end of file'],
+          },
+        ],
+        truncated: false,
+        rest: null,
+      },
+      {
+        files: [{ path: a, whole: false, lines: ['@@ -1,3 +1,3 @@', ' import x', '-const a = 1', '+const a'] }],
+        truncated: true,
+        rest: null,
+      },
+      { files: [first, second], truncated: false, rest: 'Applied the patch.' },
+      { files: [{ path: 'notes.txt', whole: true, lines: ['+hello'] }], truncated: false, rest: null },
+      null,
+      null,
+      null,
+    ])
+    expect(result.languages).toEqual(['ts', 'swift', 'dockerfile', null])
+  })
   it('draws a team’s returned results from its record: the round’s members, each reply in its own session', async () => {
     const member = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
       itemId: `itm_${id}`,

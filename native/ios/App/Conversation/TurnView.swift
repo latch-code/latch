@@ -95,7 +95,7 @@ struct TurnView: View, Equatable {
                                 case let .group(messages):
                                     SubagentGroupView(messages: messages, frozen: frozen)
                                 case let .work(item):
-                                    WorkRow(item: item, frozen: frozen, person: helper != nil, open: open)
+                                    WorkRow(item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
                                 }
                             }
                             ClippedWorkButtons(session: session, items: items)
@@ -365,6 +365,7 @@ private struct WorkRow: View {
     let frozen: Bool
     let person: Bool
     let open: (String, String?) -> Void
+    var scope = PhoneFileScope()
     @State private var expanded = false
     var body: some View {
         #if LATCH_SCREENS
@@ -423,8 +424,13 @@ private struct WorkRow: View {
         // A refused call says who stopped it and why above what it reported.
         let detail = blocked.map { reason in expanded && !output.isEmpty ? reason.line + "\n\n" + output : reason.line }
             ?? (output.isEmpty ? nil : output)
-        row(icon: icon(message), words: verb + object, detail: detail, stat: blocked == nil ? PhoneConversation.diffStat(message["tool"]) : nil, tail: tail,
-            running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil, places: diffs.isEmpty ? message["tool"]["locations"].array.compactMap(\.string) : [], message: message)
+        let places = diffs.isEmpty ? message["tool"]["locations"].array.compactMap(\.string) : []
+        // An edit reported only as patch text is drawn as a diff; it never stands in for the structured diffs approvals use.
+        let patch = expanded && diffs.isEmpty && blocked == nil && ["edit", "delete", "move"].contains(message["tool"]["kind"].string ?? "")
+            ? PhonePatchText.parse(output, paths: places) : nil
+        row(icon: icon(message), words: verb + object, detail: patch == nil ? detail : nil, stat: blocked == nil ? PhoneConversation.diffStat(message["tool"]) : nil, tail: tail,
+            running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil,
+            places: patch == nil ? places : [], patch: patch, expandable: patch != nil || !(detail ?? "").isEmpty || !places.isEmpty, message: message)
         if let side, let id = message["id"].string {
             CodeSideQuestionInline { $0["kind"].string == "tool" && $0["messageId"].string == id }
             CodeSideQuestionTurns(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool"
@@ -439,8 +445,8 @@ private struct WorkRow: View {
         case "search": "magnifyingglass"; case "execute": "terminal"; case "fetch": "globe"; default: "wrench"
         }
     }
-    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false, steps: [PhoneWorkItem] = [], message: NativeJSON? = nil) -> some View {
-        let expandable = !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty || !steps.isEmpty
+    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false, steps: [PhoneWorkItem] = [], patch: PhonePatch? = nil, expandable opens: Bool = false, message: NativeJSON? = nil) -> some View {
+        let expandable = opens || !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty || !steps.isEmpty
         let heading = HStack(spacing: 8) {
             Group {
                 if running { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
@@ -462,9 +468,12 @@ private struct WorkRow: View {
             } else { heading.frame(minHeight: Self.pitch) }
             if let tail { Text(tail.0).font(PhoneTheme.caption).foregroundStyle(tail.1).lineLimit(2).padding(.leading, Self.indent).padding(.top, -6).padding(.bottom, 6) }
             if expanded && !steps.isEmpty {
-                StepList(items: steps, frozen: frozen, person: person, open: open).padding(.leading, Self.indent)
+                StepList(items: steps, frozen: frozen, person: person, open: open, scope: scope).padding(.leading, Self.indent)
             } else if expanded {
-                VStack(alignment: .leading, spacing: 6) { opened(detail: detail, diff: diff, path: path, places: places, thought: thought, message: message) }
+                VStack(alignment: .leading, spacing: 6) {
+                    if let patch { PatchPreview(patch: patch, scope: scope, open: open).padding(.leading, Self.indent) }
+                    opened(detail: detail, diff: diff, path: path, places: places, thought: thought, message: message)
+                }
                     .padding(.bottom, 8)
             }
         }
@@ -509,6 +518,7 @@ private struct StepList: View {
     let frozen: Bool
     let person: Bool
     let open: (String, String?) -> Void
+    let scope: PhoneFileScope
     @Environment(\.codeSideQuestions) private var side
     @State private var all = false
     var body: some View {
@@ -535,7 +545,7 @@ private struct StepList: View {
     }
     private func rows(_ items: [PhoneWorkItem]) -> some View {
         ForEach(PhoneConversation.keyed(items, key: \.key)) { row in
-            WorkRow(item: row.element, frozen: frozen, person: person, open: open)
+            WorkRow(item: row.element, frozen: frozen, person: person, open: open, scope: scope)
         }
     }
 }
@@ -590,7 +600,7 @@ struct DiffPreview: View {
     let diff: NativeJSON
     var messageId: String? = nil
     var diffIndex: Int = 0
-    private var changedLines: [(line: PhoneDiffLine, offset: Int)] {
+    private var changedLines: [DiffRow] {
         let old = diff["oldText"].string, new = diff["newText"].string ?? ""
         func lineStarts(_ text: String) -> [Int] {
             [0] + text.utf16.enumerated().compactMap { index, unit in unit == 10 ? index + 1 : nil }
@@ -604,23 +614,58 @@ struct DiffPreview: View {
                 return nil
             case .remove:
                 defer { oldLine += 1 }
-                return (line, oldStarts[oldLine])
+                return DiffRow(kind: .remove, text: line.text, offset: oldStarts[oldLine])
             case .add:
                 defer { newLine += 1 }
-                return (line, newStarts[newLine])
+                return DiffRow(kind: .add, text: line.text, offset: newStarts[newLine])
             }
         }
     }
     var body: some View {
-        DiffLinesPage(lines: changedLines, messageId: messageId, diffIndex: diffIndex)
+        DiffLinesPage(lines: changedLines, language: diff["path"].string.flatMap(PhonePatchText.language), messageId: messageId, diffIndex: diffIndex)
     }
+}
+
+/** An edit reported only as patch text, drawn as `DiffPreview` draws one: each file's path once, then its lines. Display only. */
+private struct PatchPreview: View {
+    let patch: PhonePatch
+    let scope: PhoneFileScope
+    let open: (String, String?) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(patch.files.enumerated()), id: \.offset) { _, file in
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { open(file.path, nil) } label: {
+                        Text(PhoneConversation.visible(scope.display(file.path))).font(PhoneTheme.caption.monospaced()).foregroundStyle(PhoneTheme.ink2).underline()
+                            .lineLimit(1).truncationMode(.head)
+                            .frame(maxWidth: .infinity, minHeight: WorkRow.pitch, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if !file.lines.isEmpty {
+                        DiffLinesPage(lines: file.lines.map { DiffRow(kind: $0.kind, text: $0.text) }, language: PhonePatchText.language(file.path))
+                    }
+                }
+            }
+            if let rest = patch.rest {
+                Text(PhoneConversation.visible(rest)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
+            if patch.truncated { Text("…（内容过长，已截断）").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+        }
+    }
+}
+
+/** One drawn diff line, and for a structured diff where it starts in that side's text. */
+private struct DiffRow: Equatable {
+    let kind: PhonePatchFile.Kind
+    let text: String
+    var offset: Int? = nil
 }
 
 private struct DiffLinesPage: View {
     @Environment(\.codeSideQuestions) private var side
-    let lines: [(line: PhoneDiffLine, offset: Int)]
-    let messageId: String?
-    let diffIndex: Int
+    let lines: [DiffRow]
+    var language: String? = nil
+    var messageId: String? = nil
+    var diffIndex: Int = 0
     private static let limit = 400
     @State private var start = 0
     var body: some View {
@@ -628,24 +673,7 @@ private struct DiffLinesPage: View {
         let first = min(start, last), end = min(first + Self.limit, lines.count)
         VStack(alignment: .leading, spacing: 0) {
             if first > 0 { PageButton(earlier: true) { start = first - Self.limit } }
-            ForEach(first..<end, id: \.self) { index in
-                let row = lines[index]
-                let line = row.line
-                let color = line.kind == .add ? PhoneTheme.green : PhoneTheme.red
-                let text = PhoneConversation.visible((line.kind == .add ? "+ " : "- ") + line.text)
-                let version = line.kind == .add ? "new" : "old"
-                if let side, side.canAsk, !side.targets.isEmpty, let messageId {
-                    ConversationText(rich: NSAttributedString(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular),
-                        .foregroundColor: UIColor(color)]))
-                        .environment(\.codeSideTextSelection, CodeSideTextSelection(raw: line.text, fields: ["kind": .string("tool-diff"),
-                            "messageId": .string(messageId), "diffIndex": .number(Double(diffIndex)), "side": .string(version)], askLabel: side.askLabel, ask: side.ask,
-                            sourceOffset: row.offset, decorationLength: 2))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text(text).font(.system(size: 12, design: .monospaced)).foregroundStyle(color)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
+            ForEach(first..<end, id: \.self) { index in line(lines[index]) }
             if end < lines.count { PageButton(earlier: false) { start = end } }
             if let side, let messageId {
                 CodeSideQuestionInline {
@@ -657,6 +685,46 @@ private struct DiffLinesPage: View {
                 if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: side.session) }
             }
         }.padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+    }
+    @ViewBuilder private func line(_ row: DiffRow) -> some View {
+        switch row.kind {
+        case .hunk, .note:
+            Text(PhoneConversation.visible(row.text)).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.faint)
+                .lineLimit(1).truncationMode(.tail).padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading)
+        case .context, .add, .remove:
+            let tint: Color? = row.kind == .add ? PhoneTheme.green : row.kind == .remove ? PhoneTheme.red : nil
+            let rich = Self.rich(row, language: language, tint: tint)
+            Group {
+                if let side, side.canAsk, !side.targets.isEmpty, let messageId, let offset = row.offset {
+                    ConversationText(rich: rich)
+                        .environment(\.codeSideTextSelection, CodeSideTextSelection(raw: row.text, fields: ["kind": .string("tool-diff"),
+                            "messageId": .string(messageId), "diffIndex": .number(Double(diffIndex)), "side": .string(row.kind == .add ? "new" : "old")],
+                            askLabel: side.askLabel, ask: side.ask, sourceOffset: offset, decorationLength: 2))
+                } else {
+                    Text(Self.styled(rich)).font(.system(size: 12, design: .monospaced))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(tint?.opacity(0.1) ?? Color.clear)
+        }
+    }
+    /** The same runs for a plain `Text`: a row nobody can ask about needs no text view. */
+    private static func styled(_ rich: NSAttributedString) -> AttributedString {
+        var out = AttributedString()
+        rich.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: rich.length)) { value, range, _ in
+            var part = AttributedString(rich.attributedSubstring(from: range).string)
+            if let color = value as? UIColor { part.foregroundColor = Color(uiColor: color) }
+            out.append(part)
+        }
+        return out
+    }
+    /** The sign in a two-column gutter, then the line in the language's colours. */
+    private static func rich(_ row: DiffRow, language: String?, tint: Color?) -> NSAttributedString {
+        let sign = row.kind == .add ? "+ " : row.kind == .remove ? "- " : "  "
+        let out = NSMutableAttributedString(string: sign, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: UIColor(tint ?? PhoneTheme.faint)])
+        out.append(CodeHighlight.attributed(PhoneConversation.visible(row.text), language: language, size: 12))
+        return out
     }
 }
 

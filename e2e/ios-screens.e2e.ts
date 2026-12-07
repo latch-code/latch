@@ -112,6 +112,7 @@ const SCENES = [
   'conversation',
   'conversation-steps',
   'conversation-steps-open',
+  'conversation-patch',
   'dictation-listening',
   'dictation-draft',
   'dictation-running',
