@@ -24,10 +24,10 @@ extension PhoneModel {
         return PhoneAttachments.selection(harnessId: harnessId, workspaceId: summary["workspaceId"].string,
             model: PhoneAgentChat.model(snapshot, task: summary))
     }
-    /** A picker or Paste can return after this iPad shows a different conversation or reopens its content window. */
+    /** A picker or Paste can return after switching sessions; keep it if host, content window and target selection still match. */
     func acceptsAttachmentIntake(_ key: String, selection: NativeJSON?, host: UUID, reading: UUID) -> Bool {
-        generation == host && contentGeneration == reading && hasContentWindow && canRun && transportReady &&
-            (sessionOf(key) == nil || (key == sessionId && selection == attachSelection(key)))
+        generation == host && hasContentWindow && canRun && transportReady &&
+            (sessionOf(key) == nil || selection == attachSelection(key))
     }
     @discardableResult func finishAttachmentIntake(_ key: String?, selection: NativeJSON?, host: UUID, reading: UUID, window: UUID,
         pick: PhoneAttachPick, picked: [PhonePicked], active: Bool = true) -> Bool {

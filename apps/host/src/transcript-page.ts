@@ -109,6 +109,8 @@ export function transcriptRow(query: URLSearchParams): number | 'latest' | undef
  * with the same identity and times, its long strings clipped (head and tail) and structured fields that do not fit
  * left out. `clipped` names what changed; the full message stays readable by row. Never persisted.
  */
+const keyFits = (key: string) => Buffer.byteLength(key) <= NATIVE_JSON.keyBytes && !/\p{Surrogate}/u.test(key)
+
 function sentMessage(message: Message, budget: number): { value: Message; size: number } {
   const size = bytes(message)
   if (size <= budget && nativeJsonFits(message, 2)) return { value: message, size }
@@ -126,17 +128,36 @@ function sentMessage(message: Message, budget: number): { value: Message; size: 
       if (tool.input !== undefined) tool.input = fit(tool.input, 'input')
       if (tool.output !== undefined) tool.output = fit(tool.output, 'output')
       for (const key of Object.keys(tool) as Array<keyof typeof tool>)
-        if (!nativeJsonFits(tool[key], 4)) {
+        if (!keyFits(key) || !nativeJsonFits(tool[key], 4)) {
           delete tool[key]
           marks.add('details')
         }
+      const toolKeys = Object.keys(tool) as Array<keyof typeof tool>
+      if (toolKeys.length > NATIVE_JSON.keys) {
+        for (const key of toolKeys) {
+          if (TOOL_CORE.has(key)) continue
+          delete tool[key]
+          marks.add('details')
+          if (Object.keys(tool).length <= NATIVE_JSON.keys) break
+        }
+      }
       value.tool = tool
     }
     for (const key of Object.keys(value) as Array<keyof Message>)
-      if (key !== 'id' && key !== 'role' && !nativeJsonFits(value[key], 3)) {
+      if (key !== 'id' && key !== 'role' && (!keyFits(key) || !nativeJsonFits(value[key], 3))) {
         delete value[key]
         marks.add('details')
       }
+    const valueKeys = Object.keys(value) as Array<keyof Message>
+    // Reserve one slot for `clipped` so the resulting message object stays within NATIVE_JSON.keys.
+    if (valueKeys.length >= NATIVE_JSON.keys) {
+      for (const key of valueKeys) {
+        if (MESSAGE_CORE.has(key)) continue
+        delete value[key]
+        marks.add('details')
+        if (Object.keys(value).length < NATIVE_JSON.keys) break
+      }
+    }
     // The last attempt makes room by leaving out structured fields, largest first.
     if (units === 256) {
       const optional = (Object.keys(value) as Array<keyof Message>)
@@ -155,7 +176,7 @@ function sentMessage(message: Message, budget: number): { value: Message; size: 
     }
     const shown = { ...value, clipped: [...(marks.size ? marks : new Set<MessageClip>(['details']))] }
     const measured = bytes(shown)
-    if (measured <= budget) return { value: shown, size: measured }
+    if (measured <= budget && nativeJsonFits(shown, 2)) return { value: shown, size: measured }
   }
   // Only long identity or timing strings are left: the bare message still says who wrote it and when.
   const short = (value: string | undefined) => (value !== undefined && value.length <= 64 ? wellFormed(value) : undefined)
@@ -186,7 +207,14 @@ function shapedState(shown: TaskDetail, total: number, sync: object) {
   const state: Record<string, unknown> = { ...shown, messages: [] }
   const clipped: string[] = []
   for (const [key, value] of Object.entries(state)) {
-    if (key === 'messages' || nativeJsonFits(value, 1)) continue
+    if (key === 'messages') continue
+    if (!keyFits(key)) {
+      if (UNTOUCHED.has(key)) tooLarge()
+      delete state[key]
+      clipped.push('details')
+      continue
+    }
+    if (nativeJsonFits(value, 1)) continue
     if (UNTOUCHED.has(key)) tooLarge()
     if (REPAIRABLE.has(key)) {
       const repaired = wellFormedDeep(value)
@@ -199,6 +227,18 @@ function shapedState(shown: TaskDetail, total: number, sync: object) {
       delete state[key]
       clipped.push(key)
     }
+  }
+  // Reserve slots for `messageWindow` and `sync` so the top-level object never exceeds NATIVE_JSON.keys.
+  const maxStateKeys = NATIVE_JSON.keys - 2
+  const stateKeys = Object.keys(state)
+  if (stateKeys.length > maxStateKeys) {
+    for (const key of stateKeys) {
+      if (KEPT.has(key)) continue
+      delete state[key]
+      clipped.push(key)
+      if (Object.keys(state).length <= maxStateKeys) break
+    }
+    if (Object.keys(state).length > maxStateKeys) tooLarge()
   }
   const size = () => bytes({ ...state, sync }) + MARKER_BYTES + bytes(clipped)
   let used = size()
@@ -248,7 +288,7 @@ function shapedState(shown: TaskDetail, total: number, sync: object) {
  * The newest messages that fit beside the rest of the detail, as an ordinary detail. Always at least the newest
  * message, clipped if needed. `messageWindow` marks it partial even when `start` is 0.
  */
-function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number }): string {
+function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): string {
   const total = shown.messages.length
   const { state, clipped, used: base, budget } = shapedState(shown, total, sync)
   let used = base
@@ -262,6 +302,21 @@ function tailWindow(shown: TaskDetail, sync: { instanceId: string; revision: num
   taken.reverse()
   const messageWindow = { start: total - taken.length, total, ...(clipped.length ? { clipped } : {}) }
   return JSON.stringify({ ...state, messages: taken, messageWindow, sync })
+}
+
+/**
+ * Shapes an already-projected detail into a bounded native window for SSE streaming of long sessions. Returns
+ * `undefined` when required fields (such as large approvals) exceed the native decoder budget.
+ */
+export function shapeNativeTaskDetail(
+  shown: TaskDetail,
+  sync: { instanceId: string; revision: number; hostTime?: string },
+): TaskDetail | undefined {
+  try {
+    return JSON.parse(tailWindow(shown, sync)) as TaskDetail
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -285,7 +340,19 @@ function earlierRange(
     liveText: '',
     cursor: detail.cursor,
   }).messages
-  const following = detail.messages[before]?.id
+  const rawFollowing = detail.messages[before]
+  const following = rawFollowing
+    ? sentMessage(
+        project({
+          summary: detail.summary,
+          messages: [rawFollowing],
+          approvals: [],
+          liveText: '',
+          cursor: detail.cursor,
+        }).messages[0]!,
+        MESSAGE_BYTES,
+      ).value.id
+    : undefined
   const head = { bodyFormat: 'messages-v1', sessionId: detail.summary.id }
   let used = bytes({ ...head, messages: [], messageWindow: { start: before, total }, following, sync }) + MARKER_BYTES
   const taken: Message[] = []
@@ -346,10 +413,10 @@ export function transcriptResponse(
   if (row === null) {
     // Size decisions must only depend on content the device is allowed to see.
     const shown = project(detail)
-    if (tail === null && count <= NATIVE_JSON.items && !taskTextExceeds(shown, NATIVE_JSON.body)) {
+    if (tail === null && count <= NATIVE_JSON.items && !taskTextExceeds(shown, NATIVE_JSON.body - SLACK_BYTES)) {
       const whole = { ...shown, sync }
       const body = JSON.stringify(whole)
-      if (Buffer.byteLength(body) + nativeJsonGrowth(whole) <= NATIVE_JSON.body && nativeJsonFits(whole)) return body
+      if (Buffer.byteLength(body) + nativeJsonGrowth(whole) <= NATIVE_JSON.body - SLACK_BYTES && nativeJsonFits(whole)) return body
     }
     return tailWindow(shown, sync)
   }

@@ -35,7 +35,7 @@ export const PARSE_CHARACTERS = 4 * 1024 * 1024
 /** How often a verdict reads the clock (`YIELD_MS` and the shared clock are in loop-turn.ts). */
 const CLOCK_STEPS = 256
 
-type CharSet = { negated: boolean; singles: Set<string>; ranges: Array<[string, string]> }
+type CharSet = { negated: boolean; singles: Set<string>; ranges: Array<[number, number]> }
 type Token = { kind: 'literal'; value: string } | { kind: 'any' } | { kind: 'star' } | { kind: 'set'; set: CharSet }
 type Segment = 'globstar' | Token[]
 interface Pattern {
@@ -94,16 +94,25 @@ function charge(meter: Meter, cost: number): void {
   }
 }
 
+/** Indexable Unicode code points: zero-allocation fast path for BMP/ASCII strings, exact code-point array for astral text. */
+function charsOf(text: string): string | string[] {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdfff) return [...text]
+  }
+  return text
+}
+
 /**
  * The set starting at `start` (a `[`), or `unclosed` when no `]` follows in the segment, so the caller treats this and
  * every later `[` of the segment as a literal and the segment is read in one pass. `tooLarge` past MAX_SET_ITEMS.
  */
-function setAt(text: string, start: number): { set: CharSet; end: number; items: number } | 'unclosed' | 'too-large' {
+function setAt(text: string | string[], start: number): { set: CharSet; end: number; items: number } | 'unclosed' | 'too-large' {
   let at = start + 1
   const negated = text[at] === '!' || text[at] === '^'
   if (negated) at++
   const singles = new Set<string>()
-  const ranges: Array<[string, string]> = []
+  const ranges: Array<[number, number]> = []
   let items = 0
   const first = at
   while (at < text.length && (text[at] !== ']' || at === first)) {
@@ -111,15 +120,19 @@ function setAt(text: string, start: number): { set: CharSet; end: number; items:
     if (from === '\\' && at + 1 < text.length) from = text[++at]!
     at++
     if (++items > MAX_SET_ITEMS) {
-      // Only whether it closes still matters: one forward scan, then the line is left out.
-      return text.indexOf(']', at) < 0 ? 'unclosed' : 'too-large'
+      // Only whether an unescaped `]` closes the set still matters: one forward scan, then the line is left out.
+      for (let scan = at; scan < text.length; scan++) {
+        if (text[scan] === '\\') scan++
+        else if (text[scan] === ']') return 'too-large'
+      }
+      return 'unclosed'
     }
     if (text[at] === '-' && at + 1 < text.length && text[at + 1] !== ']') {
       let to = text[at + 1]!
       at += 2
       if (to === '\\' && at < text.length) to = text[at++]!
       if (from === to) singles.add(from)
-      else ranges.push([from, to])
+      else ranges.push([from.codePointAt(0)!, to.codePointAt(0)!])
     } else singles.add(from)
   }
   if (text[at] !== ']') return 'unclosed'
@@ -128,11 +141,12 @@ function setAt(text: string, start: number): { set: CharSet; end: number; items:
 
 /** One segment's tokens in one pass, with how many set items it compiled; undefined when a set is over the cap. */
 function compile(segment: string): { tokens: Token[]; items: number } | undefined {
+  const chars = charsOf(segment)
   const tokens: Token[] = []
   let items = 0,
     closes = true
-  for (let at = 0; at < segment.length;) {
-    const character = segment[at]!
+  for (let at = 0; at < chars.length;) {
+    const character = chars[at]!
     if (character === '*') {
       if (tokens.at(-1)?.kind !== 'star') tokens.push({ kind: 'star' })
       at++
@@ -140,7 +154,7 @@ function compile(segment: string): { tokens: Token[]; items: number } | undefine
       tokens.push({ kind: 'any' })
       at++
     } else if (character === '[' && closes) {
-      const found = setAt(segment, at)
+      const found = setAt(chars, at)
       if (found === 'too-large') return undefined
       if (found === 'unclosed') {
         // No `]` after this one, so none after any later `[` either: they are all literals.
@@ -152,8 +166,8 @@ function compile(segment: string): { tokens: Token[]; items: number } | undefine
         items += found.items
         at = found.end
       }
-    } else if (character === '\\' && at + 1 < segment.length) {
-      tokens.push({ kind: 'literal', value: segment[at + 1]! })
+    } else if (character === '\\' && at + 1 < chars.length) {
+      tokens.push({ kind: 'literal', value: chars[at + 1]! })
       at += 2
     } else {
       tokens.push({ kind: 'literal', value: character })
@@ -193,7 +207,13 @@ export function parseIgnoreFile(text: string, budget?: MatchBudget): { patterns:
       partial = true
       continue
     }
-    while (line.endsWith(' ') && !line.endsWith('\\ ')) line = line.slice(0, -1)
+    // Strip unescaped trailing spaces: a trailing space is escaped only by an odd run of backslashes.
+    while (line.endsWith(' ')) {
+      let slashes = 0
+      for (let i = line.length - 2; i >= 0 && line[i] === '\\'; i--) slashes++
+      if (slashes % 2 === 1) break
+      line = line.slice(0, -1)
+    }
     if (!line || line.startsWith('#')) continue
     const negated = line.startsWith('!')
     if (negated) line = line.slice(1)
@@ -234,7 +254,8 @@ function tokenMatches(token: Token, character: string, meter: Meter): boolean {
   if (token.kind === 'set') {
     const { set } = token
     charge(meter, set.ranges.length)
-    const inside = set.singles.has(character) || set.ranges.some(([from, to]) => from <= character && character <= to)
+    const cp = character.codePointAt(0)!
+    const inside = set.singles.has(character) || set.ranges.some(([from, to]) => from <= cp && cp <= to)
     return inside !== set.negated
   }
   return false
@@ -245,17 +266,18 @@ function tokenMatches(token: Token, character: string, meter: Meter): boolean {
  * steps (O(n·m), O(n + m) when the pattern has no `*` after the first mismatch). Each step is counted on `meter`.
  */
 function segmentMatches(tokens: Token[], text: string, meter: Meter): boolean {
+  const chars = charsOf(text)
   let token = 0,
     at = 0,
     star = -1,
     resume = 0
-  while (at < text.length) {
+  while (at < chars.length) {
     charge(meter, 1)
     const current = tokens[token]
     if (current?.kind === 'star') {
       star = token++
       resume = at
-    } else if (current && tokenMatches(current, text[at]!, meter)) {
+    } else if (current && tokenMatches(current, chars[at]!, meter)) {
       token++
       at++
     } else if (star >= 0) {

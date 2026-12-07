@@ -307,7 +307,12 @@ struct TurnActionBar: View {
                 icon("arrow.counterclockwise", label: "重试这一轮") { if retry.warning != nil { confirming = true } else { resend(retry) } }
                     .disabled(model.busy || !model.pending.isEmpty)
             }
-            if let end = actions.forkFrom { icon("arrow.triangle.branch", label: "从这里分叉") { model.beginFork(turn: index, upTo: end) } }
+            if let end = actions.forkFrom {
+                icon("arrow.triangle.branch", label: "从这里分叉") {
+                    let resolved = model.transcriptTurns.turns.firstIndex(where: { $0.id == turn.id }) ?? index
+                    model.beginFork(turn: resolved, upTo: end)
+                }
+            }
             if canHandOff || end != nil {
                 Menu {
                     if canHandOff, let id = model.sessionId {

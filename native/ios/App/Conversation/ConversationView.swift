@@ -52,7 +52,7 @@ struct ConversationView: View {
             else if model.waitingForTappedSession && !model.offline {
                 PhoneStateView.loading(model.connected ? "正在读取会话列表" : "正在连接")
             }
-            else if model.verifiedUntil == nil && !model.verifying { locked }
+            else if model.verifiedUntil == nil && !model.verifying && model.openingSessionId != id { locked }
             else if model.detailFailed == id { unreadable }
             else if !model.connected && !model.verifying { macAway }
             else { PhoneStateView.loading("正在读取会话") }
@@ -260,7 +260,11 @@ struct ConversationView: View {
                 ForEach(proposals[""] ?? []) { proposalRow($0) }
                 let teams = model.hasContentWindow && model.privateSnapshot.confirmed ? model.snapshot["teams"].array : []
                 let graphs = hasContent ? PhoneTeamGraph.place(teams, session: id, messages: model.detail["messages"].array, turnIds: turns.map(\.id)) : [:]
+                let sessionPlan = hasContent ? PhoneConversation.plan(model.detail) : []
                 ForEach(graphs[""] ?? []) { teamGraph($0) }
+                if turns.isEmpty && !sessionPlan.isEmpty {
+                    PlanCardView(plan: sessionPlan, active: running)
+                }
                 ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                     let live = turn.id == liveTurn?.id
                     let latest = index == turns.count - 1 && !sendingTurn && (!running || live)
@@ -269,6 +273,7 @@ struct ConversationView: View {
                         delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
                         mark: model.engineMark(model.runningEngine(summary)), engine: engine, helper: frame?.entry, fileScope: PhoneFileScope(model.detail["summary"]),
                         teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
+                        plan: latest ? sessionPlan : [],
                         endSaid: latest && runEnd != nil,
                         actions: model.detailCached ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
                             reseeds: canSend && reseedNote != nil),

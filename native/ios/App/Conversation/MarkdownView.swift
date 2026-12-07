@@ -409,7 +409,42 @@ enum MarkdownStyle {
                 && (a.allowsFile == nil) == (b.allowsFile == nil)
         }
     }
+    @MainActor private final class ProseCacheEntry: NSObject {
+        let lines: [PhoneRichLine]
+        let size: CGFloat
+        let style: Links
+        let ink: UIColor
+        let rich: NSAttributedString
+        let links: [PhoneRichText.LinkTarget]
+        init(lines: [PhoneRichLine], size: CGFloat, style: Links, ink: UIColor, rich: NSAttributedString, links: [PhoneRichText.LinkTarget]) {
+            self.lines = lines; self.size = size; self.style = style; self.ink = ink; self.rich = rich; self.links = links
+        }
+    }
+    @MainActor private static let proseCache: NSCache<NSString, ProseCacheEntry> = {
+        let cache = NSCache<NSString, ProseCacheEntry>()
+        cache.countLimit = 256
+        return cache
+    }()
     @MainActor static func prose(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
+        let cacheKey: NSString? = {
+            guard linksStyle.allowsFile == nil else { return nil }
+            var hasher = Hasher()
+            hasher.combine(lines.count)
+            for line in lines {
+                hasher.combine(line.depth); hasher.combine(line.quote)
+                hasher.combine(String(line.content.characters))
+            }
+            hasher.combine(Int((size * 10).rounded()))
+            hasher.combine(linksStyle.active); hasher.combine(linksStyle.opensFiles); hasher.combine(linksStyle.dark)
+            hasher.combine(linksStyle.knownFiles.count)
+            for name in linksStyle.knownFiles.prefix(8) { hasher.combine(name) }
+            hasher.combine(ink.hash)
+            return "\(lines.count):\(hasher.finalize())" as NSString
+        }()
+        if let cacheKey, let hit = proseCache.object(forKey: cacheKey),
+           hit.size == size, hit.style == linksStyle, hit.ink.isEqual(ink), hit.lines == lines {
+            return (hit.rich, hit.links)
+        }
         let result = NSMutableAttributedString()
         var links: [PhoneRichText.LinkTarget] = []
         for (index, line) in lines.enumerated() {
@@ -440,6 +475,9 @@ enum MarkdownStyle {
             piece.append(words)
             piece.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: piece.length))
             result.append(piece)
+        }
+        if let cacheKey, result.length <= 32_768 {
+            proseCache.setObject(ProseCacheEntry(lines: lines, size: size, style: linksStyle, ink: ink, rich: result, links: links), forKey: cacheKey)
         }
         return (result, links)
     }
@@ -688,7 +726,7 @@ struct MarkdownCode: View {
             }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 44)
             if tail { Text("前 \(lines - Self.fold + 1) 行已收起").font(.caption).foregroundStyle(PhoneTheme.muted).padding(.horizontal, 12).padding(.bottom, 2) }
             ScrollView(.horizontal, showsIndicators: false) {
-                ConversationText(rich: CodeHighlight.attributed(visible, language: arriving ? nil : language, size: fontSize), wraps: false)
+                ConversationText(rich: CodeHighlight.attributed(visible, language: language, size: fontSize), wraps: false)
                     .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 12)
             }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).mask(EdgeFade())
             if long && !arriving {
@@ -725,21 +763,85 @@ struct EdgeFade: View {
     }
 }
 
-/** A local picture a reply shows: drawn from the project once the Host lets the phone read it, else its name to open. */
+/** A local picture a reply shows: drawn inline from the project once the Host lets the phone read it, else its chip to open. */
 struct MarkdownPicture: View {
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.phoneModel) private var phone
     let source: String
     let alt: String
     let open: ((String, String?) -> Void)?
+    @State private var image: UIImage?
+    @State private var loading = false
+    @State private var failed = false
+
+    private var caption: String {
+        alt.isEmpty ? (source.split(separator: "/").last.map(String.init) ?? source) : alt
+    }
+    private var canLoadInline: Bool {
+        guard open != nil, !source.isEmpty else { return false }
+        let lower = source.lowercased()
+        return !lower.hasPrefix("http://") && !lower.hasPrefix("https://") && !lower.hasPrefix("data:") && !lower.hasPrefix("mailto:")
+    }
+
     var body: some View {
-        Button { open?(source, nil) } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "photo").font(.caption)
-                Text(alt.isEmpty ? (source.split(separator: "/").last.map(String.init) ?? source) : alt).lineLimit(1).truncationMode(.middle)
+        Group {
+            if let image {
+                Button { open?(source, nil) } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 320, maxHeight: 360)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+                        if !alt.isEmpty {
+                            Text(alt)
+                                .font(PhoneTheme.caption)
+                                .foregroundStyle(PhoneTheme.muted)
+                                .lineLimit(2)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("图片：" + caption)
+                .accessibilityHint("点击放大预览")
+            } else if loading && canLoadInline {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(caption).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.middle)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .frame(minWidth: 160, minHeight: 56, alignment: .leading)
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+            } else {
+                Button { open?(source, nil) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "photo").font(.caption)
+                        Text(caption).lineLimit(1).truncationMode(.middle)
+                    }
+                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                    .padding(.horizontal, 10).frame(minHeight: 32)
+                    .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().stroke(PhoneTheme.line))
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(open == nil).accessibilityLabel("图片：" + caption)
             }
-            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
-            .padding(.horizontal, 10).frame(minHeight: 32)
-            .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().stroke(PhoneTheme.line))
-            .frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(open == nil).accessibilityLabel("图片：" + (alt.isEmpty ? source : alt))
+        }
+        .task(id: "\(source)|\(window.open ? "open" : "closed")|\(canLoadInline)") {
+            guard canLoadInline, window.open, let model = phone.model, model.hasContentWindow, let session = model.sessionId else {
+                image = nil; loading = false; failed = false
+                return
+            }
+            loading = true; failed = false
+            let found = await model.picture(file: source, session: session)
+            guard !Task.isCancelled else { return }
+            loading = false
+            if let found {
+                withAnimation(.easeOut(duration: 0.18)) { image = found }
+            } else {
+                failed = true
+            }
+        }
     }
 }

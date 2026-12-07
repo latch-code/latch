@@ -45,6 +45,7 @@ struct ApprovalDrawer: View {
         // What may read as something else is drawn with its hidden characters marked, as the web does.
         let mark: (String) -> String = { gate.hidden ? PhoneConversation.visible($0) : $0 }
         let tool = approval["tool"], diffValue = tool["diffs"], diffs = diffValue.array
+        let planText = PhoneConversation.approvalPlan(approval)
         let command = PhoneConversation.approvalCommand(approval)
         let locations = tool["locations"].array.compactMap(\.string)
         let diffPaths = diffs.compactMap { $0["path"].string }
@@ -54,15 +55,17 @@ struct ApprovalDrawer: View {
         let arguments = (command != nil ? command?.details : tool["input"].string ?? approval["arguments"].string).map(mark)
         let patchText = fileEdit && diffs.isEmpty && tool["output"].string?.isEmpty == false ? tool["output"].string.map(mark) : nil
         let stat = counted?.diffs == diffValue && diffPaths.count == paths.count && Set(diffPaths) == Set(paths) ? counted?.stat : nil
-        let hasDetails = arguments != nil || !diffs.isEmpty || patchText != nil || (!fileEdit && locations.count > 1)
+        let hasDetails = planText == nil && (arguments != nil || !diffs.isEmpty || patchText != nil || (!fileEdit && locations.count > 1))
         let id = approval["id"].string
         let rejecting = id.map { model.controlsInFlight.contains(PhoneModel.approvalPath($0)) } ?? false
         let stopping = context.map { model.controlsInFlight.contains(PhoneModel.cancelPath($0.sessionId)) } ?? model.stoppingCurrent
         let stopContext = context ?? model.currentStopContext
         DrawerCard {
             HStack(spacing: 6) {
-                Image(systemName: "shield").scaledFont(14).foregroundStyle(gate.riskClause == nil ? PhoneTheme.amberIcon : PhoneTheme.red)
-                Text("需要你允许").scaledFont(14, weight: .medium).foregroundStyle(gate.riskClause == nil ? PhoneTheme.amber : PhoneTheme.red)
+                Image(systemName: planText != nil ? "list.bullet.clipboard" : "shield").scaledFont(14)
+                    .foregroundStyle(gate.riskClause == nil ? PhoneTheme.amberIcon : PhoneTheme.red)
+                Text(planText != nil ? "确认执行计划" : "需要你允许").scaledFont(14, weight: .medium)
+                    .foregroundStyle(gate.riskClause == nil ? PhoneTheme.amber : PhoneTheme.red)
                 if total > 1 { Text("1/\(total)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
                 if hasDetails {
@@ -73,7 +76,16 @@ struct ApprovalDrawer: View {
                     }.buttonStyle(.plain)
                 }
             }
-            if let command {
+            if let planText {
+                // Untrusted plan text from the Harness: links and images stay inert, as PC's PlanText does.
+                BoundedScroll(limit: 280) {
+                    MarkdownView(text: mark(planText), size: 15, inert: true, cacheParsedText: false)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+            } else if let command {
                 if let asker = approval["subagent"].string { Text("子 Agent \(PhoneConversation.visible(asker, preservingLayout: false))").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Label("运行命令", systemImage: "terminal").font(PhoneTheme.body.weight(.medium)).foregroundStyle(PhoneTheme.ink)
                 // What is being allowed is never cut by the drawer: a command's tail is where it does its damage.
@@ -170,10 +182,12 @@ struct ApprovalDrawer: View {
                         }.buttonStyle(.plain).disabled(rejecting || stopping)
                     }
                     // A stop on its way answers this request too, so a rejection could only be told it came second.
-                    button(rejecting ? "正在拒绝…" : "拒绝", prominent: false) { if let id { Task { await model.reject(id, context: context) } } }.disabled(rejecting || stopping)
+                    let rejectLabel = rejecting ? "正在拒绝…" : (planText != nil ? "继续规划" : "拒绝")
+                    let allowLabel = planText != nil ? "按计划执行" : gate.allowLabel
+                    button(rejectLabel, prominent: false) { if let id { Task { await model.reject(id, context: context) } } }.disabled(rejecting || stopping)
                     if gate.canAllow {
-                        button(gate.allowLabel, prominent: !gate.hidden) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }
-                            .accessibilityLabel(gate.riskClause.map { gate.allowLabel + "，" + $0 } ?? gate.allowLabel)
+                        button(allowLabel, prominent: !gate.hidden) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }
+                            .accessibilityLabel(gate.riskClause.map { allowLabel + "，" + $0 } ?? allowLabel)
                             .disabled(stopping)
                     } else {
                         button(stopping ? "正在停止…" : "停止", prominent: false) {

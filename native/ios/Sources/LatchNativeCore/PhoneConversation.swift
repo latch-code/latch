@@ -211,8 +211,10 @@ public enum PhoneConversation {
         guard isLive(detail) else { return nil }
         let id = detail["liveMessageId"].string ?? "live:" + (detail["summary"]["id"].string ?? "")
         if messages.contains(where: { $0["id"].string == id }) { return nil }
-        var live: [String: NativeJSON] = ["id": .string(id), "role": .string("assistant"), "text": detail["liveText"]]
+        var live: [String: NativeJSON] = ["id": .string(id), "role": .string("assistant"), "text": detail["liveText"], "state": .string("streaming")]
         if !(detail["liveReasoning"].string ?? "").isEmpty { live["reasoning"] = detail["liveReasoning"] }
+        if detail["liveReasoningStartedAt"] != .null { live["reasoningStartedAt"] = detail["liveReasoningStartedAt"] }
+        if detail["liveReasoningMs"] != .null { live["reasoningMs"] = detail["liveReasoningMs"] }
         return .object(live)
     }
     /**
@@ -488,7 +490,12 @@ public enum PhoneConversation {
         let kind = toolKind(message), verb = verbs[kind]
         var object: String?, mono = true
         switch kind {
-        case "execute": object = argument(tool["input"], ["command", "cmd"])
+        case "execute":
+            if let info = commandInfo(message) {
+                object = info.firstLine
+            } else {
+                object = argument(tool["input"], ["command", "cmd"])
+            }
         case "read", "edit", "delete", "move":
             object = (tool["locations"].array.first?.string ?? argument(tool["input"], ["path", "file", "file_path", "filePath"])).map(basename); mono = false
         case "search": object = argument(tool["input"], ["query", "pattern", "q"])
@@ -496,6 +503,13 @@ public enum PhoneConversation {
         default: break
         }
         if let object, let verb { return PhoneToolLabel(verb: verb, object: object, mono: mono) }
+        // Codex execute tools may report structured `actions` (`[{ type, path, query, command }]`) without a flat command.
+        if let firstAction = tool["actions"].array.first {
+            let actionType = firstAction["type"].string ?? ""
+            if actionType == "read", let path = firstAction["path"].string { return PhoneToolLabel(verb: "读取", object: basename(path), mono: false) }
+            if actionType == "search", let q = firstAction["query"].string { return PhoneToolLabel(verb: "搜索", object: q, mono: true) }
+            if actionType == "list_files", let path = firstAction["path"].string { return PhoneToolLabel(verb: "列出", object: basename(path), mono: false) }
+        }
         if let title = tool["title"].string, title != message["toolName"].string { return PhoneToolLabel(verb: nil, object: title, mono: false) }
         if let name = message["toolName"].string { return PhoneToolLabel(verb: nil, object: name, mono: true) }
         return PhoneToolLabel(verb: nil, object: "工具调用", mono: false)
@@ -525,12 +539,43 @@ public enum PhoneConversation {
         if result.last == "" { result.removeLast() }
         return result
     }
+    private final class DiffCacheEntry: NSObject {
+        let old: String
+        let new: String
+        let requireComplete: Bool
+        let lines: [PhoneDiffLine]
+        init(old: String, new: String, requireComplete: Bool, lines: [PhoneDiffLine]) {
+            self.old = old; self.new = new; self.requireComplete = requireComplete; self.lines = lines
+        }
+    }
+    private final class DiffCacheStore: @unchecked Sendable {
+        let cache: NSCache<NSString, DiffCacheEntry> = {
+            let value = NSCache<NSString, DiffCacheEntry>()
+            value.countLimit = 256
+            return value
+        }()
+    }
+    private static let diffCache = DiffCacheStore()
     /** Line diff. Above a million LCS cells the changed middle reads as a full replacement, as the desktop draws it. */
     public static func diffLines(old: String?, new: String) -> [PhoneDiffLine] {
         lineDiff(old: old, new: new, requireComplete: false) ?? []
     }
     private static func lineDiff(old: String?, new: String, requireComplete: Bool) -> [PhoneDiffLine]? {
-        let a = lines(old ?? ""), b = lines(new)
+        let oldText = old ?? ""
+        var hasher = Hasher()
+        hasher.combine(requireComplete)
+        hasher.combine(oldText.utf8.count)
+        hasher.combine(new.utf8.count)
+        hasher.combine(oldText)
+        hasher.combine(new)
+        let cacheKey = "\(requireComplete ? 1 : 0):\(oldText.utf8.count):\(new.utf8.count):\(hasher.finalize())" as NSString
+        if let hit = diffCache.cache.object(forKey: cacheKey),
+           hit.requireComplete == requireComplete,
+           hit.old.utf8.elementsEqual(oldText.utf8),
+           hit.new.utf8.elementsEqual(new.utf8) {
+            return hit.lines
+        }
+        let a = lines(oldText), b = lines(new)
         var start = 0
         while start < a.count, start < b.count, a[start] == b[start] { start += 1 }
         var endA = a.count, endB = b.count
@@ -560,6 +605,9 @@ public enum PhoneConversation {
             result += midA[i...].map { PhoneDiffLine(kind: .remove, text: $0) } + midB[j...].map { PhoneDiffLine(kind: .add, text: $0) }
         }
         result += a[endA...].map { PhoneDiffLine(kind: .context, text: $0) }
+        if oldText.utf8.count + new.utf8.count <= 262_144 {
+            diffCache.cache.setObject(DiffCacheEntry(old: oldText, new: new, requireComplete: requireComplete, lines: result), forKey: cacheKey)
+        }
         return result
     }
     /** An explicit empty old side is a new file. Missing or clipped sides cannot support a comparative preview. */
@@ -895,5 +943,470 @@ public enum PhoneConversation {
             thinking = nextThinking ?? (modelChanged ? nil : thinking)
         }
         return result
+    }
+
+    // MARK: - Plan Mode, Thinking Sections, Shell Command & ANSI
+
+    /** One checklist step from `TaskDetail.plan`. */
+    public static func plan(_ detail: NativeJSON) -> [PhonePlanEntry] {
+        detail["plan"].array.enumerated().compactMap { index, entry in
+            guard let content = entry["content"].string, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let status = PhonePlanEntry.Status(rawValue: entry["status"].string ?? "") ?? .pending
+            return PhonePlanEntry(id: "\(index):\(content.prefix(64))", content: content, status: status,
+                priority: entry["priority"].string, note: entry["note"].string)
+        }
+    }
+
+    public static func planProgress(_ plan: [PhonePlanEntry]) -> (done: Int, total: Int, current: PhonePlanEntry?) {
+        let done = plan.filter { $0.status == .completed || $0.status == .skipped }.count
+        let current = plan.first { $0.status == .inProgress }
+        return (done, plan.count, current)
+    }
+
+    /** Plan markdown carried on an `ExitPlanMode` / plan approval request. */
+    public static func approvalPlan(_ approval: NativeJSON) -> String? {
+        let text = approval["plan"].string ?? approval["tool"]["plan"].string
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+
+    /**
+     * Splits model reasoning into titled sections (e.g. Codex's `**Checking relay latency**` headers), matching web's
+     * `reasoningSections`.
+     */
+    public static func reasoningSections(_ text: String, streaming: Bool = false) -> [PhoneReasoningSection] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let lines = trimmed.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var sections: [PhoneReasoningSection] = []
+        var currentTitle: String? = nil
+        var bodyLines: [String] = []
+        func flush() {
+            let body = bodyLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if currentTitle != nil || !body.isEmpty {
+                sections.append(PhoneReasoningSection(id: "\(sections.count)", title: currentTitle, body: body))
+            }
+            bodyLines = []
+        }
+        for line in lines {
+            let clean = line.trimmingCharacters(in: .whitespaces)
+            if clean.hasPrefix("**"), clean.hasSuffix("**"), clean.count > 4 {
+                let inner = String(clean.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+                if !inner.isEmpty && !inner.contains("**") && inner.count <= 140 {
+                    flush()
+                    currentTitle = inner
+                    continue
+                }
+            }
+            if streaming, currentTitle == nil, clean.hasPrefix("**"), !clean.dropFirst(2).contains("**"), clean.count > 4, clean.count <= 140 {
+                let inner = String(clean.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if !inner.isEmpty {
+                    flush()
+                    currentTitle = inner
+                    continue
+                }
+            }
+            bodyLines.append(line)
+        }
+        flush()
+        return sections
+    }
+
+    /** Unwraps a single outer shell wrapper (`/bin/zsh -lc "..."`, `bash -c '...'`, `sh -c '...'`) for clean display. */
+    public static func unwrapShell(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: #"^(?:/usr/bin/env\s+)?(?:/bin/|/usr/bin/)?(?:zsh|bash|sh)\s+-(?:l?c|cl)\s+"#, options: .regularExpression) else {
+            return trimmed
+        }
+        let rest = String(trimmed[range.upperBound...])
+        guard rest.count >= 2, let first = rest.first, (first == "'" || first == "\""), rest.last == first else {
+            return trimmed
+        }
+        let inner = String(rest.dropFirst().dropLast())
+        if first == "'" {
+            return inner.replacingOccurrences(of: "'\\''", with: "'")
+        }
+        var out = ""
+        var i = inner.startIndex
+        while i < inner.endIndex {
+            let ch = inner[i]
+            if ch == "\\" {
+                let next = inner.index(after: i)
+                if next < inner.endIndex, ["\"", "\\", "$", "`", "\n"].contains(inner[next]) {
+                    out.append(inner[next]); i = inner.index(after: next); continue
+                }
+            }
+            out.append(ch); i = inner.index(after: i)
+        }
+        return out
+    }
+
+    /** Full command metadata for an `execute` tool step, preserving multiline commands, cwd, exit code and duration. */
+    public static func commandInfo(_ message: NativeJSON, scope: PhoneFileScope = PhoneFileScope()) -> PhoneCommandInfo? {
+        guard toolKind(message) == "execute" else { return nil }
+        let tool = message["tool"]
+        var rawCommand: String? = nil
+        var rawCwd: String? = nil
+        if let text = tool["input"].string, text.utf8.count <= 65_536,
+           let parsed = try? NativeJSON.decode(Data(text.utf8)), case .object = parsed {
+            for key in ["command", "cmd"] {
+                if let value = parsed[key].string, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    rawCommand = value; break
+                }
+            }
+            for key in ["cwd", "workdir", "directory"] {
+                if let value = parsed[key].string, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !value.contains("\n") {
+                    rawCwd = value; break
+                }
+            }
+        }
+        if rawCommand == nil, let title = tool["title"].string, !title.isEmpty, title != message["toolName"].string {
+            rawCommand = title
+        }
+        guard let raw = rawCommand else { return nil }
+        let unwrapped = unwrapShell(raw)
+        let firstLine = unwrapped
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty && !$0.hasPrefix("#") }) ?? unwrapped
+        let compactFirst = firstLine.count > 160 ? String(firstLine.prefix(160)) + "…" : firstLine
+        let folder = rawCwd.map { shortenFolder($0, scope: scope) }
+        let exitCode: Int? = {
+            if case let .number(value) = tool["exitCode"], value.isFinite, value.rounded() == value { return Int(value) }
+            return nil
+        }()
+        let durationMs: UInt64? = {
+            if let started = PhoneTime.parse(message["startedAt"]), let done = PhoneTime.parse(message["completedAt"]) {
+                let delta = done.timeIntervalSince(started)
+                if delta >= 0 { return UInt64((delta * 1000).rounded()) }
+            }
+            return nil
+        }()
+        return PhoneCommandInfo(rawCommand: raw, command: unwrapped, firstLine: compactFirst, cwd: folder, exitCode: exitCode, durationMs: durationMs)
+    }
+
+    private static func shortenFolder(_ cwd: String, scope: PhoneFileScope) -> String {
+        var cleaned = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.count > 1 && cleaned.hasSuffix("/") { cleaned.removeLast() }
+        let parts = cleaned.split(separator: "/")
+        if parts.count > 4 { return "…/" + parts.suffix(3).joined(separator: "/") }
+        return cleaned
+    }
+}
+
+public struct PhonePlanEntry: Identifiable, Equatable, Sendable {
+    public enum Status: String, Equatable, Sendable {
+        case pending, inProgress = "in_progress", completed, skipped, failed
+    }
+    public let id: String
+    public let content: String
+    public let status: Status
+    public let priority: String?
+    public let note: String?
+}
+
+public struct PhoneReasoningSection: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String?
+    public let body: String
+}
+
+public struct PhoneCommandInfo: Equatable, Sendable {
+    public let rawCommand: String
+    public let command: String
+    public let firstLine: String
+    public let cwd: String?
+    public let exitCode: Int?
+    public let durationMs: UInt64?
+}
+
+public enum PhoneAnsiColor: Equatable, Sendable { case red, green, yellow, blue, magenta, cyan, grey }
+
+public struct PhoneAnsiSegment: Equatable, Sendable {
+    public var text: String
+    public var color: PhoneAnsiColor?
+    public var bold: Bool
+    public var dim: Bool
+    public init(text: String, color: PhoneAnsiColor? = nil, bold: Bool = false, dim: Bool = false) {
+        self.text = text; self.color = color; self.bold = bold; self.dim = dim
+    }
+}
+
+/** Terminal escape cleaner and SGR parser matching web's `ansi.ts`. */
+public enum PhoneAnsi {
+    private static let basic: [PhoneAnsiColor?] = [.grey, .red, .green, .yellow, .blue, .magenta, .cyan, nil]
+
+    public static func hasEscapes(_ text: String) -> Bool {
+        text.utf8.contains(0x1B) || text.utf8.contains(0x9B) || text.utf8.contains(0x0D)
+    }
+
+    /** Resolves bare `\r` progress-bar overwrites on each line while normalizing `\r\n` to `\n`. */
+    private static func lastWrite(_ text: String) -> String {
+        guard text.utf8.contains(0x0D) else { return text }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        guard normalized.utf8.contains(0x0D) else { return normalized }
+        return normalized.components(separatedBy: "\n").map { line in
+            guard line.utf8.contains(0x0D) else { return line }
+            let parts = line.components(separatedBy: "\r")
+            return parts.last(where: { !$0.isEmpty }) ?? ""
+        }.joined(separator: "\n")
+    }
+
+    public static func strip(_ text: String) -> String {
+        guard hasEscapes(text) else { return text }
+        return parse(text).map(\.text).joined()
+    }
+
+    public static func parse(_ text: String) -> [PhoneAnsiSegment] {
+        let source = lastWrite(text)
+        guard source.utf8.contains(0x1B) || source.utf8.contains(0x9B) else {
+            return source.isEmpty ? [] : [PhoneAnsiSegment(text: source)]
+        }
+        var segments: [PhoneAnsiSegment] = []
+        var color: PhoneAnsiColor? = nil
+        var bold = false
+        var dim = false
+        func push(_ part: Substring) {
+            guard !part.isEmpty else { return }
+            let str = String(part)
+            if var last = segments.last, last.color == color, last.bold == bold, last.dim == dim {
+                last.text += str
+                segments[segments.count - 1] = last
+            } else {
+                segments.append(PhoneAnsiSegment(text: str, color: color, bold: bold, dim: dim))
+            }
+        }
+        var index = source.startIndex
+        var runStart = index
+        while index < source.endIndex {
+            let ch = source[index]
+            if ch == "\u{1B}" || ch == "\u{9B}" {
+                push(source[runStart..<index])
+                let next = source.index(after: index)
+                if ch == "\u{1B}", next < source.endIndex {
+                    let intro = source[next]
+                    if intro == "[" {
+                        // CSI sequence: parameters (0x30-0x3F), intermediates (0x20-0x2F), final (0x40-0x7E)
+                        var cursor = source.index(after: next)
+                        let paramStart = cursor
+                        while cursor < source.endIndex, let ascii = source[cursor].asciiValue, ascii >= 0x30 && ascii <= 0x3F {
+                            cursor = source.index(after: cursor)
+                        }
+                        let paramEnd = cursor
+                        while cursor < source.endIndex, let ascii = source[cursor].asciiValue, ascii >= 0x20 && ascii <= 0x2F {
+                            cursor = source.index(after: cursor)
+                        }
+                        if cursor < source.endIndex {
+                            let finalChar = source[cursor]
+                            let hasIntermediates = paramEnd != cursor
+                            if finalChar == "m", !hasIntermediates {
+                                applySGR(source[paramStart..<paramEnd], color: &color, bold: &bold, dim: &dim)
+                            }
+                            index = source.index(after: cursor)
+                            runStart = index
+                            continue
+                        }
+                    } else if intro == "]" {
+                        // OSC sequence terminated by BEL (\u{07}) or ST (ESC \)
+                        var cursor = source.index(after: next)
+                        while cursor < source.endIndex {
+                            if source[cursor] == "\u{07}" { cursor = source.index(after: cursor); break }
+                            if source[cursor] == "\u{1B}" {
+                                let afterEsc = source.index(after: cursor)
+                                if afterEsc < source.endIndex && source[afterEsc] == "\\" {
+                                    cursor = source.index(after: afterEsc); break
+                                }
+                            }
+                            cursor = source.index(after: cursor)
+                        }
+                        index = cursor
+                        runStart = index
+                        continue
+                    } else {
+                        // Single-byte ESC sequence (e.g. ESC ( B)
+                        index = source.index(after: next)
+                        runStart = index
+                        continue
+                    }
+                } else if ch == "\u{9B}" {
+                    var cursor = next
+                    let paramStart = cursor
+                    while cursor < source.endIndex, let ascii = source[cursor].asciiValue, ascii >= 0x30 && ascii <= 0x3F {
+                        cursor = source.index(after: cursor)
+                    }
+                    let paramEnd = cursor
+                    if cursor < source.endIndex {
+                        if source[cursor] == "m" { applySGR(source[paramStart..<paramEnd], color: &color, bold: &bold, dim: &dim) }
+                        index = source.index(after: cursor)
+                        runStart = index
+                        continue
+                    }
+                }
+                index = next
+                runStart = index
+                continue
+            }
+            index = source.index(after: index)
+        }
+        push(source[runStart..<source.endIndex])
+        return segments
+    }
+
+    private static func applySGR(_ params: Substring, color: inout PhoneAnsiColor?, bold: inout Bool, dim: inout Bool) {
+        let raw = params.isEmpty ? ["0"] : params.split(separator: ";", omittingEmptySubsequences: false).map { $0.isEmpty ? "0" : String($0) }
+        let codes = raw.compactMap(Int.init)
+        var i = 0
+        while i < codes.count {
+            let code = codes[i]
+            switch code {
+            case 0: color = nil; bold = false; dim = false
+            case 1: bold = true
+            case 2: dim = true
+            case 22: bold = false; dim = false
+            case 30...37, 90...97: color = basic[code % 10]
+            case 39: color = nil
+            case 38, 48:
+                let mode = i + 1 < codes.count ? codes[i + 1] : 0
+                if code == 38, mode == 5, i + 2 < codes.count {
+                    let n = codes[i + 2]
+                    color = (0..<16).contains(n) ? basic[n % 8] : nil
+                } else if code == 38 {
+                    color = nil
+                }
+                i += mode == 5 ? 2 : mode == 2 ? 4 : 0
+            default: break
+            }
+            i += 1
+        }
+    }
+}
+
+public enum PhoneShellRole: Equatable, Sendable { case command, flag, string, path, variable, `operator`, comment, plain }
+
+public struct PhoneShellToken: Equatable, Sendable {
+    public var text: String
+    public let role: PhoneShellRole
+    public init(text: String, role: PhoneShellRole) { self.text = text; self.role = role }
+}
+
+/** Shell command tokenizer matching web's `shellTokens.ts`. Joining every token's `text` equals the input exactly. */
+public enum PhoneShellTokens {
+    public static func tokenize(_ line: String) -> [PhoneShellToken] {
+        var tokens: [PhoneShellToken] = []
+        func push(_ text: String, _ role: PhoneShellRole) {
+            if role == .plain, let last = tokens.last, last.role == .plain {
+                tokens[tokens.count - 1].text += text
+            } else {
+                tokens.append(PhoneShellToken(text: text, role: role))
+            }
+        }
+        let chars = Array(line)
+        let count = chars.count
+        var index = 0
+        var expectsCommand = true
+        var afterRedirect = false
+        while index < count {
+            let ch = chars[index]
+            if ch.isWhitespace {
+                let start = index
+                var sawNewline = false
+                while index < count, chars[index].isWhitespace {
+                    if chars[index] == "\n" { sawNewline = true }
+                    index += 1
+                }
+                push(String(chars[start..<index]), .plain)
+                if sawNewline { expectsCommand = true }
+                continue
+            }
+            if ch == "#", index == 0 || chars[index - 1].isWhitespace {
+                let start = index
+                while index < count, chars[index] != "\n" { index += 1 }
+                push(String(chars[start..<index]), .comment)
+                continue
+            }
+            if let (opLen, isRedirect) = matchOperator(chars, at: index), !(opLen == 1 && chars[index] == "(" && !expectsCommand) {
+                push(String(chars[index..<(index + opLen)]), .operator)
+                index += opLen
+                afterRedirect = isRedirect
+                expectsCommand = !isRedirect
+                continue
+            }
+            let start = index
+            while index < count {
+                let c = chars[index]
+                if c.isWhitespace { break }
+                if index > start, let (opLen, _) = matchOperator(chars, at: index), opLen > 0, !c.isNumber { break }
+                if c == "\\" { index = min(count, index + 2); continue }
+                if c == "'" || c == "\"" {
+                    let quote = c; index += 1
+                    while index < count {
+                        if quote == "\"", chars[index] == "\\" { index = min(count, index + 2); continue }
+                        if chars[index] == quote { index += 1; break }
+                        index += 1
+                    }
+                    continue
+                }
+                index += 1
+            }
+            let end = max(index, start + 1)
+            index = end
+            let word = String(chars[start..<end])
+            if expectsCommand, isAssignment(word) {
+                push(word, .variable)
+            } else {
+                let role: PhoneShellRole
+                if afterRedirect, !(word.hasPrefix("'") || word.hasPrefix("\"") || word.hasPrefix("$")) {
+                    role = .path
+                } else if word.hasPrefix("'") || word.hasPrefix("\"") {
+                    role = .string
+                } else if word.hasPrefix("$") {
+                    role = .variable
+                } else if expectsCommand {
+                    role = .command
+                } else if word.hasPrefix("-"), word.count >= 2, (word.dropFirst().first?.isLetter == true || word.dropFirst().first?.isNumber == true || word.hasPrefix("--")) {
+                    role = .flag
+                } else if isPathLike(word) {
+                    role = .path
+                } else {
+                    role = .plain
+                }
+                push(word, role)
+                expectsCommand = false
+            }
+            afterRedirect = false
+        }
+        return tokens
+    }
+
+    private static func matchOperator(_ chars: [Character], at i: Int) -> (Int, Bool)? {
+        let c = chars[i]
+        let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+        switch (c, next) {
+        case ("|", "|"), ("&", "&"), (";", ";"), ("|", "&"), ("$", "("): return (2, false)
+        case (">", ">"), ("<", "<"), ("&", ">"): return (2, true)
+        case (let d, ">") where d.isNumber:
+            if i + 2 < chars.count, chars[i + 2] == ">" { return (3, true) }
+            return (2, true)
+        case (">", _), ("<", _): return (1, true)
+        case ("|", _), (";", _), ("&", _), ("(", _), (")", _), ("`", _): return (1, false)
+        default: return nil
+        }
+    }
+
+    private static func isAssignment(_ word: String) -> Bool {
+        guard let eq = word.firstIndex(of: "="), eq > word.startIndex else { return false }
+        let name = word[..<eq]
+        guard let first = name.first, first.isLetter || first == "_" else { return false }
+        return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+    }
+
+    private static func isPathLike(_ word: String) -> Bool {
+        if word == "." || word == ".." || word == "~" || word.contains("/") { return true }
+        if let dot = word.lastIndex(of: "."), dot > word.startIndex, dot < word.index(before: word.endIndex) {
+            let ext = word[word.index(after: dot)...].split(separator: ":").first ?? ""
+            return (1...8).contains(ext.count) && ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        }
+        return false
     }
 }

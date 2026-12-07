@@ -47,16 +47,18 @@ private struct WorkItemRows: View {
             groupSection(items.filter { $0.group == nil }, group: nil, filtering: filtering)
             if items.isEmpty && filtering {
                 PhoneStateView(title: "没有匹配的待办", symbol: "magnifyingglass", action: ("清除搜索和筛选", { query = ""; selectedProjects = [] }), fill: false)
+                    .tint(PhoneTheme.ink)
                     .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
             } else if items.isEmpty, model.connected {
                 PhoneStateView(title: model.hasContentWindow ? "还没有待办" : "没有可显示的待办", symbol: "checklist", fill: false)
+                    .tint(PhoneTheme.ink)
                     .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
             }
             if model.connected && model.snapshot["device"]["dataScope"].string == "all" && !model.mayReadPrivateWork {
                 Button { Task { await model.openWorkWindow() } } label: {
                     Label(model.verifying ? "正在验证…" : "查看全部待办", systemImage: "lock.open")
                         .font(.subheadline).foregroundStyle(PhoneTheme.ink).frame(minHeight: 44)
-                }.buttonStyle(.plain).disabled(model.verifying).listRowSeparator(.hidden)
+                }.buttonStyle(.plain).tint(PhoneTheme.ink).disabled(model.verifying).listRowSeparator(.hidden)
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden)

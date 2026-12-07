@@ -14,6 +14,8 @@ const KEYCAP = '⃣'
 const MAX_COMBINING_RUN = 4
 const MARK_RUN = new RegExp(`\\p{M}{${MAX_COMBINING_RUN + 1},}`, 'gu')
 const DEVICE_NAME_MAX = 80
+const DEVICE_NAME_RAW_MAX = 256
+const HAS_BASE_CHAR = /[^\s\p{M}]/u
 
 function visibleCodePoint(character: string): string {
   return `\\u{${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}}`
@@ -57,11 +59,12 @@ export function escapeSecurityText(text: string): string {
   })
 }
 
-/** 1–80 characters after trimming, and nothing a confirmation dialog would have to escape. */
+/** 1–80 characters after trimming, at least one visible base character, bounded raw length, and nothing a dialog would escape. */
 export function isAcceptableDeviceName(name: string): boolean {
-  if (typeof name !== 'string') return false
-  const length = name.trim().length
-  return length >= 1 && length <= DEVICE_NAME_MAX && escapeSecurityText(name) === name
+  if (typeof name !== 'string' || name.length > DEVICE_NAME_RAW_MAX) return false
+  const trimmed = name.trim()
+  const length = trimmed.length
+  return length >= 1 && length <= DEVICE_NAME_MAX && HAS_BASE_CHAR.test(trimmed) && escapeSecurityText(name) === name
 }
 
 const CARRIED_HEADER = /^>\s*上次成果「(.+)」：\s*$/u

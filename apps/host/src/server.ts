@@ -533,7 +533,7 @@ import { HostLifecycle, hostStateInputSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
-import { transcriptResponse, transcriptRow } from './transcript-page.ts'
+import { shapeNativeTaskDetail, transcriptResponse, transcriptRow } from './transcript-page.ts'
 import {
   allApproval,
   allTaskContent,
@@ -1377,6 +1377,7 @@ interface EventStream {
   credentialHash: string
   sessionId?: string
   lastSentRevision: number
+  lastBodyRefreshAt?: number
   meter: StreamMeter
   delta?: TaskDeltaStream
   scope: string
@@ -12874,7 +12875,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       streams.delete(res)
     }
 
-    function send(res: ServerResponse, event: ChangeEvent | TaskStateEvent, batch?: TaskDeltaBatch): void {
+    function send(res: ServerResponse, event: ChangeEvent | TaskStateEvent, batch?: TaskDeltaBatch, nativeCursorOverride?: string): void {
       const stream = streams.get(res)
       if (!stream || !streamAllowed(stream)) {
         res.end()
@@ -12906,8 +12907,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A connection can join while an older batch awaits an external Bridge.
       // Equal revisions are valid for different events in the same batch.
       if (event.revision < stream.lastSentRevision) return
-      // Disconnect lagging readers; this is not a hard per-frame or memory limit.
-      if (res.writableLength > 262_144) {
+      // Disconnect lagging readers; native readers accept windowed frames up to ~400 KiB.
+      const writableLimit = stream.nativeOpening ? 524_288 : 262_144
+      if (res.writableLength > writableLimit) {
         res.destroy()
         forgetStream(res)
         return
@@ -12920,10 +12922,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
       }
       const canonical = event
-      const nativeCursor = stream.nativeOpening ? nativeReplay.cursorOf(canonical) : undefined
+      const nativeCursor = nativeCursorOverride ?? (stream.nativeOpening ? nativeReplay.cursorOf(canonical) : undefined)
       if (workOnly && event.type === 'task-state') {
         // A `files` reader gets its own view when it was made for this event, and the work view otherwise.
-        const projected = (scope === 'files' ? filesEvents.get(event) : undefined) ?? workEvents.get(event)
+        let projected = (scope === 'files' ? filesEvents.get(event) : undefined) ?? workEvents.get(event)
+        if (!projected && stream.nativeOpening && nativeCursorOverride === undefined) {
+          // Replayed immutable event from NativeReplay: project lazily when a non-all reader actually replays it.
+          projected = { ...event, detail: workTaskContent(event.detail) }
+          workEvents.set(event, projected)
+        }
         if (!projected) {
           stream.delta?.clear()
           return
@@ -12943,7 +12950,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // An unretained checkpoint cannot become an acknowledged per-reader baseline.
         if (nativeCursor === undefined) stream.delta?.clear()
         frame =
-          (event === canonical
+          (event === canonical && nativeCursorOverride === undefined
             ? nativeReplay.frame(canonical)
             : nativeCursor !== undefined
               ? `id: ${nativeCursor}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
@@ -13096,16 +13103,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // Native replay has a frame limit. Online web readers can still receive the complete scoped state or its delta.
           const event = retained.type === 'task-state' ? retained : full
           const needsProjection = (scope: 'work' | 'files') =>
-            [...streams.values()].some(
-              stream =>
-                (retained.type === 'task-state' || (!stream.nativeOpening && stream.sessionId === sessionId))
-                && devices.get(stream.deviceId)?.dataScope === scope,
-            )
+            [...streams.values()].some(stream => stream.sessionId === sessionId && devices.get(stream.deviceId)?.dataScope === scope)
           const project = (detail: TaskDetail): TaskStateEvent =>
             detail === source
               ? event
               : { ...event, detail: retained.type === 'task-state' ? (JSON.parse(JSON.stringify(detail)) as TaskDetail) : detail }
-          if (retained.type === 'task-state' || needsProjection('work')) workEvents.set(event, project(workTaskContent(source)))
+          if (needsProjection('work')) workEvents.set(event, project(workTaskContent(source)))
           if (needsProjection('files')) filesEvents.set(event, project(filesTaskContent(source, insideSession(source.summary))))
           const invalidated = summaryChanged
             ? nativeReplay.publish({ type: 'tasks-invalidated', instanceId, revision: globalRevision, sessionId })
@@ -13115,10 +13118,50 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (invalidated) privateHints.add(invalidated)
             if (retained.type === 'refresh') privateHints.add(retained)
           }
+          const retainedFrameBytes = retained.type === 'task-state' ? Buffer.byteLength(nativeReplay.frame(retained) ?? '') : Infinity
+          const retainedCursor = nativeReplay.cursorOf(retained)
+          const windowedByScope = new Map<string, TaskStateEvent | null>()
+          const windowedNativeEvent = (deviceScope: string | undefined): TaskStateEvent | undefined => {
+            const key = deviceScope ?? 'work'
+            if (windowedByScope.has(key)) return windowedByScope.get(key) ?? undefined
+            const scoped =
+              key === 'all'
+                ? full.detail
+                : key === 'files'
+                  ? (filesEvents.get(event)?.detail ?? filesTaskContent(source, insideSession(source.summary)))
+                  : (workEvents.get(event)?.detail ?? workTaskContent(source))
+            const shaped = shapeNativeTaskDetail(scoped, source.sync)
+            const wrapped: TaskStateEvent | null = shaped ? { ...full, detail: shaped } : null
+            windowedByScope.set(key, wrapped)
+            return wrapped ?? undefined
+          }
           const batch: TaskDeltaBatch = new Map()
+          const tickAt = now()
           for (const [res, stream] of streams) {
-            if (stream.sessionId === sessionId) send(res, stream.nativeOpening ? retained : event, batch)
-            else if (invalidated) send(res, invalidated)
+            if (stream.sessionId === sessionId) {
+              if (stream.nativeOpening) {
+                if (stream.delta && retainedCursor !== undefined && (retained.type === 'refresh' || retainedFrameBytes > 400_000)) {
+                  const deviceScope = devices.get(stream.deviceId)?.dataScope
+                  if (deviceScope === 'all' || (!privateSession(detail.summary) && !hub!.agentPrivate(sessionId))) {
+                    const shaped = windowedNativeEvent(deviceScope)
+                    if (shaped) {
+                      if (deviceScope === 'files') filesEvents.set(shaped, shaped)
+                      else if (deviceScope !== 'all') workEvents.set(shaped, shaped)
+                      send(res, shaped, batch, retainedCursor)
+                      continue
+                    }
+                  }
+                }
+                if (retained.type === 'refresh') {
+                  // Coalesce oversized fallback refreshes so a 25 Hz stream never overflows the phone's 8-slot ledger.
+                  if (!summaryChanged && stream.lastBodyRefreshAt !== undefined && tickAt - stream.lastBodyRefreshAt < 800) continue
+                  stream.lastBodyRefreshAt = tickAt
+                }
+                send(res, retained, batch)
+              } else {
+                send(res, event, batch)
+              }
+            } else if (invalidated) send(res, invalidated)
           }
         }
         for (const [sessionId] of tasks)
@@ -18235,7 +18278,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             : {}),
         })
         if (resume?.kind === 'events') {
-          for (const event of resume.events) send(res, event)
+          // Coalesce runs of identical-session body refreshes so a reconnecting phone never overflows its 8-slot ledger.
+          const compact: Array<ChangeEvent | TaskStateEvent> = []
+          for (const event of resume.events) {
+            const bodySession = event.type === 'refresh' ? nativeReplay.bodyRefreshSession(event) : undefined
+            const previous = compact.at(-1)
+            const prevBodySession = previous?.type === 'refresh' ? nativeReplay.bodyRefreshSession(previous) : undefined
+            if (bodySession !== undefined && bodySession === prevBodySession) compact[compact.length - 1] = event
+            else compact.push(event)
+          }
+          for (const event of compact) send(res, event)
           const stream = streams.get(res)
           if (stream && streamAllowed(stream)) write(res, stream, 'heartbeat', `id: ${nativeReplay.cursor()}\n: resumed\n\n`)
         } else

@@ -297,6 +297,7 @@ struct InboxView: View {
                             sessionRow(row, acrossProjects: ["waiting", "pinned", "running"].contains(shelf.id), pinMark: shelf.id != "pinned",
                                 workspaces: workspaces, listedApproval: approvals.contains(row.id), awaitingReturn: awaitingReturn.contains(row.id))
                                 .tag(row.id)
+                                .tint(PhoneTheme.ink)
                                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
                                 .listRowBackground(model.sessionId == row.id ? PhoneTheme.selectedRow : PhoneTheme.canvas)
                                 .listRowSeparatorTint(PhoneTheme.line)
@@ -437,13 +438,14 @@ private extension View {
             contextMenu {
                 // This device keeps what it has seen, so read state changes without the Host.
                 if let id = task["id"].string {
-                    Button(unread ? "标为已读" : "标为未读", systemImage: unread ? "checkmark.circle" : "circle.badge") { model.toggleSeen(id) }
+                    Button(unread ? "标为已读" : "标为未读", systemImage: unread ? "checkmark.circle" : "app.badge") { model.toggleSeen(id) }
                 }
                 SessionMenuButtons(task: task)
             }
+                .tint(PhoneTheme.ink)
                 .swipeActions(edge: .leading) {
                     if let id = task["id"].string {
-                        Button(unread ? "标为已读" : "标为未读", systemImage: unread ? "checkmark.circle" : "circle.badge") { model.toggleSeen(id) }
+                        Button(unread ? "标为已读" : "标为未读", systemImage: unread ? "checkmark.circle" : "app.badge") { model.toggleSeen(id) }
                             .tint(PhoneTheme.accent)
                     }
                     Button(task["pinned"].bool ? "取消置顶" : "置顶", systemImage: task["pinned"].bool ? "pin.slash" : "pin") { swiped(); Task { await model.choose(.pin, task: task) } }

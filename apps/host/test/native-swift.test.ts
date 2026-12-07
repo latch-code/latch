@@ -7806,7 +7806,7 @@ S4 -->|是\n继续| End["保留\\n"]`
     })
     // A GIF is listed but not previewed: Quick Look stays with text and PNG/JPEG; a PDF is listed by its type and name;
     // a malformed reference is left out.
-    expect(result.chips).toEqual(['shot.png|true|200 KB|true|image', 'anim.gif|true|1 KB|false|image', 'spec.pdf|false|2 MB|false|pdf'])
+    expect(result.chips).toEqual(['shot.png|true|200 KB|true|image', 'anim.gif|true|1 KB|true|image', 'spec.pdf|false|2 MB|true|pdf'])
     expect(result.image).toEqual({
       sourceMetadata: ['gps', 'make', 'comment'],
       metadata: [],
@@ -11431,5 +11431,15 @@ S4 -->|是\n继续| End["保留\\n"]`
     for (const base64url of ['A', 'Zh', 'Zg==', 'Z g', 'Zg\n']) await expect(invoke({ base64url })).rejects.toThrow('rejected')
     for (const hex of ['ffffffffffffffff', '0020000000000000', '000000000000000100'])
       await expect(invoke({ operation: 'reader', hex, size: 8 })).rejects.toThrow('rejected')
+  })
+
+  it('holds Swift property invariants across shell tokens, ANSI stripping, earlier-message stitching, Plan Mode, and delta projection', async () => {
+    expect(await invoke({ operation: 'phoneProjection', invariantsProperty: true })).toEqual({
+      ok: true,
+      shellChecked: 200,
+      ansiChecked: 200,
+      carriedChecked: 100,
+      deltasChecked: 40,
+    })
   })
 })

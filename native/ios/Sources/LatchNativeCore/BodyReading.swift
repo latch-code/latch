@@ -160,7 +160,7 @@ final class NativeBodyState {
         offers = offers.filter { _, value in
             !value.applied && (bodyRevision == nil || value.bodyRevision > bodyRevision!
                 || value.bodyRevision == bodyRevision && value.priority > bodyPriority
-                || value.snapshotRevision.map { $0 > (snapshotRevision ?? 0) } == true)
+                || value.snapshotRevision.map { rev in snapshotRevision.map { rev > $0 } ?? true } == true)
         }
     }
 }

@@ -35,17 +35,43 @@ enum PhoneTheme {
     /** Inline code's chip, the web's --content-code-tint. */
     static let codeTint = uiDynamic(0xE2E5E8, 0x2C3135)
     /** Code colours by role, the web's --syn-* tokens. */
-    enum Syntax: CaseIterable { case plain, keyword, string, comment, number, function, punctuation }
+    enum Syntax: CaseIterable {
+        case plain, keyword, string, comment, number, function, punctuation
+        case type, attribute, property, `operator`, flag, variable, path
+    }
     static func syntax(_ role: Syntax) -> UIColor {
         switch role {
-        case .plain, .punctuation: uiDynamic(0x3F3F46, 0xD4D4D8)
+        case .plain: uiDynamic(0x27272A, 0xE4E4E7)
+        case .punctuation, .operator: uiDynamic(0x6A6A73, 0xA1A1AA)
         case .keyword: uiDynamic(0x7C3AA8, 0xC8A2F0)
-        case .string: uiDynamic(0x9A5A16, 0xE6B47C)
-        case .comment: uiDynamic(0x8B8B94, 0x6E6E78)
-        case .number: uiDynamic(0xAD4F19, 0xF2A072)
+        case .string: uiDynamic(0x16794B, 0x7FD6A4)
+        case .comment: uiDynamic(0x8B8B94, 0x71717A)
+        case .number: uiDynamic(0xB45309, 0xF2A072)
         case .function: uiDynamic(0x0F6E78, 0x79D0D6)
+        case .type: uiDynamic(0x1D52C4, 0x7DB0FA)
+        case .attribute, .flag: uiDynamic(0x9A5A16, 0xE6B47C)
+        case .property: uiDynamic(0x1E56A0, 0x93C5FD)
+        case .variable: uiDynamic(0x9A3412, 0xFDBA74)
+        case .path: uiDynamic(0x0F6E78, 0x67E8F9)
         }
     }
+    /** Terminal ANSI SGR palette matching web's --ansi-* content colours. */
+    enum Ansi: CaseIterable {
+        case red, green, yellow, blue, magenta, cyan, grey
+    }
+    static func ansi(_ color: Ansi) -> UIColor {
+        switch color {
+        case .red: uiDynamic(0xB91C1C, 0xF87171)
+        case .green: uiDynamic(0x15803D, 0x4ADE80)
+        case .yellow: uiDynamic(0xB45309, 0xFBBF24)
+        case .blue: uiDynamic(0x1D52C4, 0x60A5FA)
+        case .magenta: uiDynamic(0x7C3AA8, 0xC084FC)
+        case .cyan: uiDynamic(0x0F6E78, 0x22D3EE)
+        case .grey: uiDynamic(0x6A6A73, 0xA1A1AA)
+        }
+    }
+    static let diffAddBg = uiDynamic(0x15803D, 0x4ADE80, alpha: (0.09, 0.13))
+    static let diffRemoveBg = uiDynamic(0xB91C1C, 0xF87171, alpha: (0.09, 0.14))
     /** Text styles whose default size is the one drawn here before, so they follow Dynamic Type: 16, 15 and 13 pt. */
     static let body = Font.callout
     static let row = Font.subheadline.weight(.medium)

@@ -353,7 +353,7 @@ private struct NewTopicView: View {
         .onChange(of: model.draftInserts[attachKey]) { _, _ in insertDraft() }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in slash.clear(); modelPicker = false; dictation.cancel() }
-        .onChange(of: mentions.context) { _, _ in mentionState.clear() }
+        .onChange(of: mentions.context) { _, _ in mentionState.clearSearch() }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
         .onAppear {
             openedHost = model.generation; openedContent = model.privateSnapshot.epoch
@@ -367,13 +367,14 @@ private struct NewTopicView: View {
         }
         // Not delivered, for certain: the text comes back into this input.
         .onChange(of: model.returnedText[attachKey], initial: true) { _, value in if let value { prompt = PhonePending.joined(prompt, value); model.returnedText[attachKey] = nil } }
-        // Leaving the new topic lets go of what was attached here, unless a start that carries them is still unconfirmed.
+        // Keep unsent text and attachments when switching away from this Agent within the same host & content window.
         .onDisappear {
             dictation.cancel()
-            slash.clear(); mentionState.clear()
-            if !delivered, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
-               model.verifiedUntil.map({ $0 > Date() }) == true { model.holdDraft(prompt, for: attachKey) }
-            if PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: sending, verifying: model.verifying, covered: false) { model.dropAttachments(attachKey) }
+            slash.clear(); mentionState.clearSearch()
+            let sameWindow = model.generation == openedHost && model.privateSnapshot.epoch == openedContent
+                && model.verifiedUntil.map({ $0 > Date() }) == true
+            if !delivered, sameWindow { model.holdDraft(prompt, for: attachKey) }
+            if !sameWindow, PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: sending, verifying: model.verifying, covered: false) { model.dropAttachments(attachKey) }
         }
     }
     private func insertDraft() {
@@ -532,7 +533,7 @@ private struct NewTopicView: View {
                                               autoTeam: autoTeam, autoTeamAgents: specialists, autoTeamEdits: autoTeamEdits)
             model.endAttachmentSend(key, owner: submission)
             guard model.generation == host, model.privateSnapshot.epoch == content else { sending = false; return }
-            if done { mentionState.clear(); autoTeamAgents = [] }
+            if done { mentionState.clear(); model.clearHeldMentions(for: frame.owner); autoTeamAgents = [] }
             delivered = done
             prompt = PhoneAgentChat.promptAfterStart(prompt, pending: model.pending, owner: frame.owner, started: done)
             if done, let id = model.sessionId { started(id) }

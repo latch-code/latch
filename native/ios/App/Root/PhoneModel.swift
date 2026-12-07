@@ -155,6 +155,8 @@ struct PhoneActionFeedback: Equatable {
     @Published var storeState: PhoneStoreState = .opening
     /** Reaching the Mac has failed at least once; the list shows what it last knew. */
     @Published var offline = false
+    /** Session currently running `openSession` so ConversationView shows loading instead of flashing locked. */
+    @Published var openingSessionId: String?
     /** The last time this phone heard the Mac. */
     @Published var lastConfirmed: Date?
     /** The paths of stops and rejections this phone has sent and the Host has not answered yet. */
@@ -188,6 +190,11 @@ struct PhoneActionFeedback: Equatable {
     @Published var agentPath: [String] = []
     @Published var agentDraftDestination: AgentDraftDestination?
     var codeSideQuestionDrafts: [String: CodeSideQuestionForm] = [:]
+    /** Preserves explicit @ file mention choices per composer across session/view switches within the same content window. */
+    var heldMentions: [String: (context: MentionContext, picks: [PhoneFileMatches.Hit])] = [:]
+    func clearHeldMentions(for key: String) { heldMentions.removeValue(forKey: key) }
+    /** Host-uploaded ready attachment refs (no local bytes/thumbnails) kept only across a valid 30s background hold. */
+    private var heldReadyAttachments: (lease: BodyLease, trays: [String: PhoneAttachTray])?
     @Published var agentProjectSelection: AgentProjectSelection?
     @Published var agentProjectReturn: AgentProjectReturn?
     @Published var agentProjectMarks: PhoneProjectMarks?
@@ -466,6 +473,17 @@ struct PhoneActionFeedback: Equatable {
         withdrawCachedSelection()
         questionAttention = nil; questionTopic = nil
         if let sessionId, !workPath.contains(where: { $0.openedSession == sessionId }) { resumeSession = sessionId }
+        // Keep only already-Host-uploaded ready refs (no staged disk files, no thumbnails) bound to this lease.
+        if let lease = bodyLease, lease.valid {
+            var kept: [String: PhoneAttachTray] = [:]
+            for (key, tray) in attachTrays {
+                let ready = tray.readyOnly()
+                if !ready.isEmpty { kept[key] = ready }
+            }
+            heldReadyAttachments = kept.isEmpty ? nil : (lease, kept)
+        } else {
+            heldReadyAttachments = nil
+        }
         eventTask?.cancel(); refreshTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect()
         proximityTask?.cancel(); proximityTask = nil; cancelUpgrade()
         streamGeneration = UUID(); stopWatching(forget: true)
@@ -479,6 +497,8 @@ struct PhoneActionFeedback: Equatable {
         guard let workspace, let host = selectedHost, let transport = installedTransport, transport.valid, storageAvailable else { lock(); await open(); return }
         timeline.begin()
         let current = generation, selected = contentGeneration, resume = resumeSession
+        let stashedAttachments = heldReadyAttachments
+        heldReadyAttachments = nil
         resumeSession = nil
         watchOthers()
         do {
@@ -487,7 +507,12 @@ struct PhoneActionFeedback: Equatable {
             timeline.record(.verification)
             let lease = kept ? await workspace.lease() : nil
             guard generation == current, installedTransport === transport, transport.valid, storageAvailable, !hold.holding else { return }
-            if let lease { try? bindBodyLease(lease, current: current) }
+            if let lease {
+                try? bindBodyLease(lease, current: current)
+                if let stashedAttachments, lease.sameWindow(as: stashedAttachments.lease) {
+                    for (key, tray) in stashedAttachments.trays where attachTrays[key] == nil { attachTrays[key] = tray }
+                }
+            }
             if kept, let resume, sessionId == resume, contentGeneration == selected { resumeAfterListing = visibleSessionIntent() }
             // Resume the list stream while a partial first checkpoint still lacks the selected session.
             startEvents(listOnly: contentGeneration == selected && sessionId == resume)
@@ -533,6 +558,7 @@ struct PhoneActionFeedback: Equatable {
         }
     }
     func lock() {
+        heldReadyAttachments = nil
         withdrawCachedSelection()
         questionAttention = nil; questionTopic = nil; pendingQuestionLink = nil
         hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
@@ -855,7 +881,8 @@ struct PhoneActionFeedback: Equatable {
         }
         updateQuestionAttention()
         if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClockOffset = time.timeIntervalSinceNow }
-        lastConfirmed = Date()
+        let now = Date()
+        if lastConfirmed == nil || now.timeIntervalSince(lastConfirmed!) >= 5 { lastConfirmed = now }
     }
     /** HTTP and stream candidates use one publication floor; a completed fetch is not consumption evidence. */
     @discardableResult func readSelectedBody(_ selected: String, workspace: NativeWorkspace) async throws -> Bool {
@@ -893,16 +920,25 @@ struct PhoneActionFeedback: Equatable {
         let id = UUID(); earlierRequest = id; earlierState = .loading
         do {
             let offer = try await read(request.before, request.following)
-            // A join under a coasting or bouncing reader is thrown off its place by that motion: wait for it to end.
-            for _ in 0..<40 where readerCoasting { try? await Task.sleep(for: .milliseconds(50)) }
+            // A join under a coasting or bouncing reader is thrown off its place by that motion: wait briefly for it to settle.
+            for _ in 0..<10 where readerCoasting { try? await Task.sleep(for: .milliseconds(40)) }
             guard earlierRequest == id, !Task.isCancelled else { return }
+            var shiftedWhileReading = false
             let joined = offer { range in
-                guard current(), readable(), let now = PhoneEarlierMessages.next(detail: detail, held: earlier), now.before == request.before,
-                      let next = PhoneEarlierMessages.adding(range, to: earlier, detail: detail) else { return false }
+                guard current(), readable(), let now = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return false }
+                if now.before != request.before { shiftedWhileReading = true; return false }
+                guard let next = PhoneEarlierMessages.adding(range, to: earlier, detail: detail) else { return false }
                 earlier = next; earlierPrepends += 1
                 return true
             }
-            earlierState = joined ? .idle : .failed
+            if joined {
+                earlierState = .idle
+            } else if shiftedWhileReading {
+                earlierState = .idle
+                await loadEarlier()
+            } else {
+                earlierState = .failed
+            }
         } catch {
             guard earlierRequest == id, current(), !(error is CancellationError) else { return }
             if (error as? NativeFailure) == .changedElsewhere { earlier = nil }
@@ -1345,7 +1381,11 @@ struct PhoneActionFeedback: Equatable {
                     guard current == generation, !Task.isCancelled else { return }
                     await bookRefresher?.connectionChanged()
                     guard current == generation, !Task.isCancelled else { return }
-                    _ = await refresh()
+                    // `adoptTransport` already applied the fresh checkpoint and started events; only re-read open body if needed.
+                    if let selected = sessionId, bodyLease?.valid == true, !waitingForSessionList {
+                        _ = try? await readSelectedBody(selected, workspace: workspace)
+                    }
+                    await refreshControlPending()
                     guard current == generation, !Task.isCancelled else { return }
                     if !transportReady || reconnectBookChanged { continue }
                     scheduleProximity(workspace); return
@@ -1457,7 +1497,10 @@ struct PhoneActionFeedback: Equatable {
             guard generation == current else { return }
             await bookRefresher?.connectionChanged()
             guard generation == current else { return }
-            _ = await refresh()
+            if let selected = sessionId, bodyLease?.valid == true, !waitingForSessionList {
+                _ = try? await readSelectedBody(selected, workspace: workspace)
+            }
+            await refreshControlPending()
         } catch { if generation == current, !Task.isCancelled, !(error is CancellationError) { startReconnect() } }
     }
     private func bookFailed(_ failure: NativeFailure, current: UUID) {
@@ -1546,7 +1589,10 @@ struct PhoneActionFeedback: Equatable {
                     self.winners.record(kind, gateway: self.currentGateway())
                     await self.bookRefresher?.connectionChanged()
                     guard self.generation == current else { return }
-                    _ = await self.refresh()
+                    if let selected = self.sessionId, self.bodyLease?.valid == true, !self.waitingForSessionList {
+                        _ = try? await self.readSelectedBody(selected, workspace: workspace)
+                    }
+                    await self.refreshControlPending()
                     if kind == .direct { self.scheduleProximity(workspace) }
                     return
                 }
@@ -1788,7 +1834,7 @@ struct PhoneActionFeedback: Equatable {
     }
     private func clearPrivateContent() {
         notices.clear()
-        agentDraftDestination = nil; codeSideQuestionDrafts.removeAll()
+        agentDraftDestination = nil; codeSideQuestionDrafts.removeAll(); heldMentions.removeAll()
         agentProjectSelection = nil
         agentProjectReturn = nil
         agentProjectMarks = nil
@@ -1801,7 +1847,7 @@ struct PhoneActionFeedback: Equatable {
         createdHelper = nil
         cancelPreview()
         submittingPromptId = nil
-        detail = .null; detailFailed = nil; pending = []; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments()
+        detail = .null; detailFailed = nil; pending = []; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); ConversationScrollMemory.shared.clear()
         contentSearch = PhoneContentSearch(); forkDraft = nil; draftInserts = [:]; editPaths = [:]
         // Diffs, notes and handoffs are content: they go with the window, and the review page with them.
         reviewTarget = nil; sessionHandoffs = nil; handoffSignature = ""; handoffDraft = nil

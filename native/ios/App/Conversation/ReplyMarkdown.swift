@@ -48,7 +48,15 @@ struct ReplyMarkdown: View {
                     for start in stride(from: 0, to: candidates.count, by: 64) {
                         try Task.checkCancellation()
                         let batch = Array(candidates[start..<min(start + 64, candidates.count)])
-                        let confirmed = try await workspace.knownFileReferences(sessionId: session, references: batch, access: access)
+                        await BackgroundStreamGate.shared.acquire()
+                        let confirmed: [String]
+                        do {
+                            confirmed = try await workspace.knownFileReferences(sessionId: session, references: batch, access: access)
+                            await BackgroundStreamGate.shared.release()
+                        } catch {
+                            await BackgroundStreamGate.shared.release()
+                            throw error
+                        }
                         names.formUnion(confirmed.map { Data($0.utf8) })
                     }
                     try Task.checkCancellation()
@@ -84,5 +92,22 @@ struct ReplyMarkdown: View {
             }
         }
         return paths
+    }
+}
+
+/** Bounds low-priority background reads (turn counts, inline file-ref checks) so Host's 8 HTTP/2 streams stay open for user taps. */
+actor BackgroundStreamGate {
+    static let shared = BackgroundStreamGate(limit: 2)
+    private let limit: Int
+    private var active = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    init(limit: Int) { self.limit = limit }
+    func acquire() async {
+        if active < limit { active += 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() {
+        if !waiters.isEmpty { waiters.removeFirst().resume() }
+        else { active = max(0, active - 1) }
     }
 }

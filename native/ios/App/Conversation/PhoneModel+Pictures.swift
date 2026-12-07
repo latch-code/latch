@@ -42,6 +42,23 @@ import UIKit
         if loading[id] == task { loading[id] = nil }
         return image
     }
+    fileprivate static func loadFile(key: String, reference: String, session: String, lease: BodyLease, workspace: NativeWorkspace, access: NativeFileAccess?) async -> UIImage? {
+        if let running = loading[key] { return await running.value }
+        let task = Task { @MainActor () -> UIImage? in
+            while active >= 3 { try? await Task.sleep(for: .milliseconds(60)); if Task.isCancelled { return nil } }
+            active += 1; defer { active -= 1 }
+            guard lease.valid, let image = try? await PreviewFiles.picture(reference: reference, session: session, lease: lease, workspace: workspace, access: access),
+                  !Task.isCancelled, lease.valid else { return nil }
+            images[key] = (lease, image)
+            order.removeAll { $0 == key }; order.append(key)
+            while order.count > kept { images[order.removeFirst()] = nil }
+            return image
+        }
+        loading[key] = task
+        let image = await task.value
+        if loading[key] == task { loading[key] = nil }
+        return image
+    }
 }
 
 extension PhoneModel {
@@ -53,5 +70,15 @@ extension PhoneModel {
         guard hasContentWindow, let lease = bodyLease, lease.valid, let workspace else { return nil }
         if let hit = PhonePictures.cached(id, lease: lease) { return hit }
         return await PhonePictures.load(id, lease: lease, workspace: workspace)
+    }
+    /** A local Markdown image (`![alt](path)`), resolved under the session's file rules and kept in memory for this window. */
+    func picture(file reference: String, session: String) async -> UIImage? {
+        #if LATCH_SCREENS
+        if staged { return PhonePictures.staged[reference] }
+        #endif
+        guard hasContentWindow, let lease = bodyLease, lease.valid, let workspace else { return nil }
+        let key = "file:\(session):\(reference)"
+        if let hit = PhonePictures.cached(key, lease: lease) { return hit }
+        return await PhonePictures.loadFile(key: key, reference: reference, session: session, lease: lease, workspace: workspace, access: currentFileAccess)
     }
 }

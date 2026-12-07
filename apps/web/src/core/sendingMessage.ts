@@ -12,6 +12,21 @@ export interface SendingMessage {
   itemOutside?: WorkItemStartAnswer['outside']
 }
 
+function sameStrings(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  return left.length === right.length && left.every((value, index) => value === right[index])
+}
+
+function sameFileRefs(
+  a: readonly { root: string; path: string }[] | undefined,
+  b: readonly { root: string; path: string }[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  return left.length === right.length && left.every((ref, index) => ref.root === right[index]!.root && ref.path === right[index]!.path)
+}
+
 export function sendingMessageFor(
   snapshot: AppSnapshot,
   view: SendingMessage | null,
@@ -31,8 +46,11 @@ export function sendingMessageFor(
       return (
         // The Host puts the note about an undo in front of what the person wrote.
         (text === submission.prompt || splitChangeNote(text).text === submission.prompt)
-        && JSON.stringify(message.attachments?.map(ref => ref.id) ?? []) === JSON.stringify(submission.attachmentIds ?? [])
-        && JSON.stringify(message.fileRefs ?? []) === JSON.stringify(submission.fileRefs ?? [])
+        && sameStrings(
+          message.attachments?.map(ref => ref.id),
+          submission.attachmentIds,
+        )
+        && sameFileRefs(message.fileRefs, submission.fileRefs)
       )
     })
   return confirmed ? null : view

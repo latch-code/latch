@@ -123,7 +123,9 @@ export function promptChips(
   const chips: PromptChip[] = []
   for (const chip of all) {
     if (chip.end <= chip.start || chip.start < (chips.at(-1)?.end ?? 0)) continue
-    if (chip.kind === 'member') {
+    // Quote chips own their `>` lines and `replyQuotes` already skips fenced code; every other chip is suppressed inside
+    // literal ranges (fenced code blocks, blockquotes, and reference excerpts) uniformly.
+    if (chip.kind !== 'quote') {
       literalRanges ??= readReferenceExcerpts(Text.of(text.split('\n'))).literal
       if (literalRanges.some(range => chip.start < range.to && chip.end > range.from)) continue
     }

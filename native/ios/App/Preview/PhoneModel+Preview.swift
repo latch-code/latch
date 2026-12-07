@@ -8,7 +8,8 @@ extension PhoneModel {
     func previewFailed(_ failure: Error) {
         guard !Task.isCancelled, !(failure is CancellationError) else { return }
         if [.expired, .forbidden, .contextChanged].contains(failure as? NativeFailure) { report(failure) }
-        else { notify("此文件暂不能在手机预览。文本与 PNG/JPEG 可用；PDF、Office 和网页格式尚未完成 iOS 预览验证。") }
+        else if Self.outOfReach(failure) { notify("暂时无法从 Mac 读取此文件，请稍后重试。") }
+        else { notify("此文件暂不能在手机预览（支持文本、代码、Markdown、PDF、HTML 与图片）。") }
     }
     /** A file of the open session, or of `session` (a run's, from a result card or 资料库) under that session's file rules. */
     func preview(reference: String, root: String?, session: String? = nil, access: NativeFileAccess? = nil) async throws -> PreviewItem {

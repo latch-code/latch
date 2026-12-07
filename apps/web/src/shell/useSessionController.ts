@@ -15,7 +15,7 @@ import {
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { hasFileMention } from '../fileMentions.ts'
 import type { AttachmentRef, FileMention } from '@latch-code/protocol'
-import { useAttachments } from '../hooks/useAttachments.ts'
+import { clearAllAttachmentTrays, pruneSessionAttachmentTrays, useAttachments } from '../hooks/useAttachments.ts'
 import { projectScopeCaption } from '../projects.tsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { writeClipboard } from '@latch-code/ui'
@@ -595,8 +595,23 @@ export function useSessionController({
     if (creatorAllowed) setCreator(pendingCreator() !== null)
   }, [creatorAllowed, snapshot.device.id])
   const choice = submission.choice
-  const [sessionMentions, setSessionMentions] = useState<FileMention[]>([])
+  const [sessionMentionsById, setSessionMentionsById] = useState<Record<string, FileMention[]>>({})
   const [newMentions, setNewMentions] = useState<FileMention[]>([])
+  const sessionMentions = inputId ? (sessionMentionsById[inputId] ?? []) : []
+  const setSessionMentions = (next: FileMention[] | ((previous: FileMention[]) => FileMention[])) => {
+    if (!inputId) return
+    setSessionMentionsById(previous => {
+      const current = previous[inputId] ?? []
+      const resolved = typeof next === 'function' ? next(current) : next
+      if (resolved.length === 0 && current.length === 0) return previous
+      if (resolved.length === 0) {
+        const copy = { ...previous }
+        delete copy[inputId]
+        return copy
+      }
+      return { ...previous, [inputId]: resolved }
+    })
+  }
   const fileMentions = inputId === null ? newMentions : sessionMentions
   const setFileMentions = inputId === null ? setNewMentions : setSessionMentions
   const released = useRef<((text: string) => void) | null>(null)
@@ -616,14 +631,14 @@ export function useSessionController({
     connectionReported,
     // A Harness that just started, or was just tested, may take files now: read again without a reload.
     revision: JSON.stringify([attachHarness?.status, attachHarness?.attachmentsReported ?? null]),
-    enabled: catalog?.features?.attachments === true && access.scopes.has('run'),
+    enabled: selectedId !== null && catalog?.features?.attachments === true && access.scopes.has('run'),
     selection: {
       // Attachments are off until the catalog arrives, and then one of these is there.
       harnessId: (selectedId === null ? choice.harnessId : summary?.harnessId) ?? catalog?.defaults.harnessId ?? '',
       ...(selectedId === null ? { workspaceId: choice.workspaceId ?? catalog?.defaults.workspaceId } : {}),
       ...(attachmentModel ? { model: attachmentModel } : {}),
     },
-    ...(selectedId ? { sessionId: selectedId } : {}),
+    ...(selectedId ? { sessionId: selectedId, trayKey: `session:${selectedId}` } : { trayKey: 'session:none' }),
     locked: submission.sending || submission.pending !== null,
     ...(active && (!attachmentFollowUp || heldFileRefs)
       ? {
@@ -637,6 +652,7 @@ export function useSessionController({
     connectionReported,
     revision: JSON.stringify([draftHarness?.status, draftHarness?.attachmentsReported ?? null]),
     enabled: !creating && catalog?.features?.attachments === true && access.scopes.has('run'),
+    trayKey: 'new',
     selection: {
       harnessId: choice.harnessId ?? catalog?.defaults.harnessId ?? '',
       workspaceId: choice.workspaceId ?? catalog?.defaults.workspaceId,
@@ -705,9 +721,25 @@ export function useSessionController({
     setNewMentions(seed.refs)
     setEditTurn(turn => turn + 1)
   }
+  // Preserve per-session @ file mentions across session switches; clear only when device identity or dataScope narrows.
   useLayoutEffect(() => {
-    if (submission.pending === null) setSessionMentions([])
-  }, [selectedId, snapshot.device.dataScope])
+    if (submission.pending === null) setSessionMentionsById({})
+  }, [snapshot.device.id, snapshot.device.dataScope])
+  useEffect(() => {
+    if (!access.scopes.has('run')) clearAllAttachmentTrays(false)
+  }, [access.scopes, snapshot.device.id])
+  useEffect(() => {
+    // Prune trays and mentions for sessions that were deleted from the snapshot.
+    const liveIds = new Set(snapshot.tasks.map(task => task.id))
+    pruneSessionAttachmentTrays(liveIds)
+    setSessionMentionsById(previous => {
+      const stale = Object.keys(previous).filter(id => !liveIds.has(id))
+      if (!stale.length) return previous
+      const next = { ...previous }
+      for (const id of stale) delete next[id]
+      return next
+    })
+  }, [snapshot.tasks])
   const setSubmissionDraft = (text: string) => {
     restoringDraft.current = undefined
     // A reference whose marker left the text is kept until the draft is sent or let go: undo can bring the marker, and

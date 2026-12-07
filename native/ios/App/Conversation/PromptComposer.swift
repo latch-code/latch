@@ -226,11 +226,11 @@ struct PromptComposer: View {
         // 加入对话 and 带入输入框 put text after what is written, never send it.
         .onChange(of: draftId.flatMap { model.draftInserts[$0] }) { _, value in if value != nil { insert() } }
         .onChange(of: drawerOpen) { _, open in if !open { insert() } }
-        .onDisappear { pasteID = nil; autoTeamAgents = []; slash.clear(); mentionState.clear(); dictation.cancel() }
+        .onDisappear { pasteID = nil; autoTeamAgents = []; slash.clear(); mentionState.clearSearch(); dictation.cancel() }
         .onChange(of: text) { _, value in slash.changed(value) }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; autoTeamAgents = []; choosingReference = false; slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
-        .onChange(of: mentions.context) { _, _ in mentionState.clear() }
+        .onChange(of: mentions.context) { _, _ in mentionState.clearSearch() }
         .onChange(of: autoTeamSpecialists.map(\.id)) { _, ids in autoTeamAgents.removeAll { !ids.contains($0) } }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
         .modifier(ConversationReferenceSheet(isPresented: $choosingReference, target: draftId) { id, request in
@@ -600,7 +600,9 @@ struct PromptComposer: View {
                                         autoTeamEdits: autoTeamEdits)
             }
             if !sent, model.writeFailures != failures { model.feel(.error) }
-            if reject == nil, sent, sendID == submission { mentionState.clear(); autoTeamAgents = [] }
+            if reject == nil, sent, sendID == submission {
+                mentionState.clear(); if let id = draftId { model.clearHeldMentions(for: id) }; autoTeamAgents = []
+            }
             if reject != nil, sent, sendID == submission, model.generation == host, model.contentGeneration == reading, model.sessionId == target, rawDraft.wrappedValue == input {
                 rawDraft.wrappedValue = ""
             }

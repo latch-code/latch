@@ -118,6 +118,7 @@ private struct AgentList: View {
                 if entries.isEmpty && !bare { NoAgents(creating: $creating, fill: false).plainAgentRow() }
                 ForEach(entries) { entry in
                     AgentRow(entry: entry, selected: entry.id == selection).tag(entry.id)
+                        .tint(PhoneTheme.ink)
                         .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
                         .listRowBackground(entry.id == selection ? PhoneTheme.selectedRow : Color.clear)
                         .listRowSeparatorTint(PhoneTheme.line)

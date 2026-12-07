@@ -153,7 +153,7 @@ struct ConversationFindSheet: View {
 
     private actor Worker {
         private var finder = PhoneConversationFinder()
-        func search(_ term: String, turns: [PhoneTurn]) -> [PhoneConversationMatch] { finder.find(term, in: turns) }
+        func search(_ term: String, turns: [PhoneTurn]) -> [PhoneConversationMatch] { finder.find(term, in: turns, includeWork: true) }
     }
 
     private func search(_ term: String) async {

@@ -133,7 +133,7 @@ private struct PhoneNoticeStack: View {
             if let failure = notices.failure { PhoneNoticeCard(notice: failure, notices: notices) }
             Spacer(minLength: 0)
         }
-        .padding(.top, 4 + notices.below)
+        .padding(.top, 8 + notices.below)
         .frame(maxWidth: .infinity)
         .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: notices.undo?.id)
         .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: notices.failure?.id)

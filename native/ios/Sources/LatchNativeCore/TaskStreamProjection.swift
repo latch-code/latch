@@ -49,11 +49,24 @@ private enum TaskStreamCheck {
               case .array = value["approvals"], value["liveText"].string != nil else { return false }
         return true
     }
+    static func boundedData(_ value: NativeJSON) -> Data? {
+        guard let data = try? value.stored(), (try? NativeJSON.decode(data)) != nil else { return nil }
+        return data
+    }
     static func bounded(_ value: NativeJSON) -> Bool {
-        // Keep every NativeJSON bound, including object width after adding sync/clock fields. This round trip visits
-        // the whole detail; this correctness checkpoint does not claim constant CPU cost for a native delta.
-        guard let data = try? value.stored() else { return false }
-        return (try? NativeJSON.decode(data)) != nil
+        boundedData(value) != nil
+    }
+    /** Upper bound on JSON-encoded byte growth when appending `text` into a JSON string field. */
+    static func jsonStringGrowth(_ text: String) -> Int {
+        var extra = 0
+        for byte in text.utf8 {
+            switch byte {
+            case 0x22, 0x5C, 0x2F, 0x08, 0x09, 0x0A, 0x0C, 0x0D: extra += 1
+            case 0x00..<0x20: extra += 5
+            default: break
+            }
+        }
+        return text.utf8.count + extra
     }
 }
 
@@ -124,6 +137,7 @@ public struct NativeTaskStreamProjection: Sendable {
         let stamp: TaskStreamStamp
         let textBytes: Int
         let reasoningBytes: Int?
+        let encodedBytes: Int
     }
     private let instanceId: String
     private let sessionId: String
@@ -173,10 +187,26 @@ public struct NativeTaskStreamProjection: Sendable {
         sync["instanceId"] = .string(instanceId); sync["revision"] = .number(Double(delta.revision)); sync["hostTime"] = delta.value["hostTime"]
         detail["sync"] = .object(sync)
         let next = NativeJSON.object(detail)
-        guard TaskStreamCheck.bounded(next) else { return .repair }
+        let nextTextBytes = previous.textBytes + delta.text.bytes
+        let nextReasoningBytes = delta.reasoning.map { (previous.reasoningBytes ?? 0) + $0.bytes }
+        let addedBytes = TaskStreamCheck.jsonStringGrowth(delta.text.text)
+            + (delta.reasoning.map { TaskStreamCheck.jsonStringGrowth($0.text) } ?? 0)
+            + 192
+        let estimatedBytes = previous.encodedBytes + addedBytes
+        let nextEncodedBytes: Int
+        if detail.count <= NativeJSON.maximumKeys, summary.count <= NativeJSON.maximumKeys,
+           sync.count <= NativeJSON.maximumKeys,
+           nextTextBytes <= NativeJSON.maximumStringBytes,
+           (nextReasoningBytes ?? 0) <= NativeJSON.maximumStringBytes,
+           estimatedBytes <= NativeJSON.maximumBytes - 4096 {
+            nextEncodedBytes = estimatedBytes
+        } else {
+            guard let exact = TaskStreamCheck.boundedData(next) else { return .repair }
+            nextEncodedBytes = exact.count
+        }
         let candidate = NativeTaskCandidate(detail: next, instanceId: instanceId, sessionId: sessionId, revision: delta.revision)
-        baseline = Baseline(candidate: candidate, stamp: delta.stamp, textBytes: previous.textBytes + delta.text.bytes,
-            reasoningBytes: delta.reasoning.map { (previous.reasoningBytes ?? 0) + $0.bytes })
+        baseline = Baseline(candidate: candidate, stamp: delta.stamp, textBytes: nextTextBytes,
+            reasoningBytes: nextReasoningBytes, encodedBytes: nextEncodedBytes)
         return .candidate(candidate)
     }
 
@@ -190,7 +220,7 @@ public struct NativeTaskStreamProjection: Sendable {
         if let time = value["hostTime"].string { sync["hostTime"] = .string(time) }
         detail["sync"] = .object(sync)
         let next = NativeJSON.object(detail)
-        guard TaskStreamCheck.bounded(next) else { return .repair }
+        guard let exact = TaskStreamCheck.boundedData(next) else { return .repair }
         let candidate = NativeTaskCandidate(detail: next, instanceId: instance, sessionId: session, revision: revision)
         guard let acknowledged = value.object["stream"] else { reset(); return .candidate(candidate) }
         guard let stamp = TaskStreamStamp(acknowledged) else { return .repair }
@@ -200,7 +230,7 @@ public struct NativeTaskStreamProjection: Sendable {
             guard revision >= previous.candidate.revision else { return .repair }
         }
         baseline = Baseline(candidate: candidate, stamp: stamp, textBytes: next["liveText"].string!.utf8.count,
-            reasoningBytes: next["liveReasoning"].string.map { $0.utf8.count })
+            reasoningBytes: next["liveReasoning"].string.map { $0.utf8.count }, encodedBytes: exact.count)
         return .candidate(candidate)
     }
 }

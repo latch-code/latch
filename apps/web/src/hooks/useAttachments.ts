@@ -205,11 +205,84 @@ export function attachmentDraftError(
   return readFailure.text
 }
 
+interface SharedAttachmentTray {
+  items: DraftAttachment[]
+  jobs: Map<string, { controller: AbortController; promise: Promise<void> }>
+  generation: number
+  error: string
+  listeners: Set<() => void>
+}
+
+const MAX_SHARED_TRAYS = 64
+const sharedTrays = new Map<string, SharedAttachmentTray>()
+
+function createTray(): SharedAttachmentTray {
+  return { items: [], jobs: new Map(), generation: 0, error: '', listeners: new Set() }
+}
+
+function getSharedTray(key: string): SharedAttachmentTray {
+  let tray = sharedTrays.get(key)
+  if (!tray) {
+    tray = createTray()
+    sharedTrays.set(key, tray)
+    while (sharedTrays.size > MAX_SHARED_TRAYS) {
+      const oldestKey = [...sharedTrays.keys()].find(candidate => {
+        const entry = sharedTrays.get(candidate)
+        return candidate !== key && entry && entry.listeners.size === 0 && entry.jobs.size === 0
+      })
+      if (!oldestKey) break
+      sharedTrays.delete(oldestKey)
+    }
+  }
+  return tray
+}
+
+function notifyTray(tray: SharedAttachmentTray): void {
+  for (const listener of tray.listeners) listener()
+}
+
+function resetTray(tray: SharedAttachmentTray, published = false): void {
+  tray.generation++
+  for (const job of tray.jobs.values()) job.controller.abort()
+  tray.jobs.clear()
+  if (!published) {
+    for (const item of tray.items) if (item.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
+  }
+  tray.items = []
+  tray.error = ''
+  notifyTray(tray)
+}
+
+/** Discards one session/composer tray and releases its unsent Host uploads (e.g. when a session is deleted). */
+export function discardAttachmentTray(trayKey: string): void {
+  const tray = sharedTrays.get(trayKey)
+  if (!tray) return
+  resetTray(tray, false)
+  if (tray.listeners.size === 0) sharedTrays.delete(trayKey)
+}
+
+/** Removes any `session:<id>` trays whose session is no longer present in `liveSessionIds`. */
+export function pruneSessionAttachmentTrays(liveSessionIds: ReadonlySet<string>): void {
+  for (const key of [...sharedTrays.keys()]) {
+    if (!key.startsWith('session:') || key === 'session:none') continue
+    const id = key.slice('session:'.length)
+    if (!liveSessionIds.has(id)) discardAttachmentTray(key)
+  }
+}
+
+/** Clears every remembered draft attachment tray (on device switch, revocation, logout, or test teardown). */
+export function clearAllAttachmentTrays(deleteRemote = false): void {
+  for (const tray of sharedTrays.values()) resetTray(tray, !deleteRemote)
+  sharedTrays.clear()
+}
+
 /** Files remain immutable for a request ID; the Host is the authority for type and capability checks. */
 export function useAttachments({
   enabled,
   selection,
   sessionId,
+  trayKey,
+  ephemeral = false,
   locked,
   revision = '',
   connectionReported = false,
@@ -220,6 +293,10 @@ export function useAttachments({
   enabled: boolean
   selection: AttachmentSelection
   sessionId?: string
+  /** Stable key for preserving unsent drafts across session/view switches. Defaults to `sessionId ?? 'new'`. */
+  trayKey?: string
+  /** When true, keeps a private per-instance tray that is not persisted across unmounts (e.g. queue item editor). */
+  ephemeral?: boolean
   locked: boolean
   /** Changes when what the Harness takes may have changed (it started, or was tested): capabilities are read again. */
   revision?: string
@@ -232,19 +309,25 @@ export function useAttachments({
   /** Files already held by the queue count towards the same per-message limit as new uploads. */
   retainedCount?: number
 }) {
-  const [items, setItems] = useState<DraftAttachment[]>([])
+  const resolvedKey = trayKey ?? (sessionId ? `session:${sessionId}` : 'new')
+  const ephemeralTray = useRef<SharedAttachmentTray | null>(null)
+  if (ephemeral && !ephemeralTray.current) ephemeralTray.current = createTray()
+  const activeTray = (): SharedAttachmentTray => (ephemeral ? ephemeralTray.current! : getSharedTray(resolvedKey))
+  const trayRef = useRef<SharedAttachmentTray>(activeTray())
+  const tray = activeTray()
+  if (trayRef.current !== tray) trayRef.current = tray
+
+  const [, setTick] = useState(0)
+  const items = tray.items
+  const error = tray.error
   const [caps, setCaps] = useState<AttachmentCapabilities>()
   const [checking, setChecking] = useState(false)
   /** Why the button does nothing, shown when it is pressed (there is no hover on a touch screen). */
   const [note, setNote] = useState('')
   const [noteDetail, setNoteDetail] = useState('')
-  const [error, setError] = useState('')
   const [readFailure, setReadFailure] = useState<CapabilityReadFailure>()
   const [preparing, setPreparing] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const state = useRef(items)
-  const jobs = useRef(new Map<string, { controller: AbortController; promise: Promise<void> }>())
-  const generation = useRef(0)
   // The Host takes two uploads from a device at a time: the rest wait their turn here rather than being refused.
   const slots = useRef({ active: 0, waiting: [] as Array<() => void> })
   const inTurn = async <T>(signal: AbortSignal, send: () => Promise<T>): Promise<T> => {
@@ -260,23 +343,45 @@ export function useAttachments({
       else pool.active--
     }
   }
-  const update = (change: (previous: DraftAttachment[]) => DraftAttachment[]) => {
-    state.current = change(state.current)
-    setItems(state.current)
+  const update = (target: SharedAttachmentTray, change: (previous: DraftAttachment[]) => DraftAttachment[]) => {
+    target.items = change(target.items)
+    notifyTray(target)
+  }
+  const setError = (text: string, target = trayRef.current) => {
+    if (target.error === text) return
+    target.error = text
+    notifyTray(target)
   }
   const context = JSON.stringify({ selection, ...(sessionId ? { sessionId } : {}) })
   const reset = (published = false) => {
-    generation.current++
-    for (const job of jobs.current.values()) job.controller.abort()
-    jobs.current.clear()
-    if (!published)
-      for (const item of state.current) if (item.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
-    update(() => [])
+    resetTray(trayRef.current, published)
     setPreparing(false)
     setDragging(false)
-    setError('')
     setNote('')
   }
+  useLayoutEffect(() => {
+    const current = activeTray()
+    trayRef.current = current
+    const listener = () => setTick(value => value + 1)
+    current.listeners.add(listener)
+    setPreparing(false)
+    setDragging(false)
+    setNote('')
+    setTick(value => value + 1)
+    return () => {
+      current.listeners.delete(listener)
+    }
+  }, [resolvedKey, ephemeral])
+  useEffect(
+    () => () => {
+      if (ephemeral && ephemeralTray.current) {
+        ephemeralTray.current.generation++
+        for (const job of ephemeralTray.current.jobs.values()) job.controller.abort()
+        ephemeralTray.current.jobs.clear()
+      }
+    },
+    [ephemeral],
+  )
   const known = useRef(context)
   useEffect(() => {
     // Capabilities and any refusal belong to the selection they were read for.
@@ -314,31 +419,14 @@ export function useAttachments({
       })
     return () => controller.abort()
   }, [enabled, context, revision, connectionReported])
-  const scope = sessionId ?? 'new'
-  const previousContext = useRef(scope)
-  useLayoutEffect(() => {
-    if (scope !== previousContext.current && !locked) {
-      reset()
-      previousContext.current = scope
-    }
-  }, [scope, locked])
-  useEffect(
-    () => () => {
-      generation.current++
-      for (const job of jobs.current.values()) job.controller.abort()
-    },
-    [],
-  )
-  const start = (key: string, acknowledged = false) => {
-    const item = state.current.find(item => item.key === key)
-    if (!item || jobs.current.has(key)) return
+  const start = (key: string, acknowledged = false, target = trayRef.current) => {
+    const item = target.items.find(item => item.key === key)
+    if (!item || target.jobs.has(key)) return
     const acknowledgedSecret = acknowledged || item.secretAcknowledged === true
     const controller = new AbortController(),
-      current = generation.current
+      current = target.generation
     if (item.source) {
-      const controller = new AbortController(),
-        current = generation.current
-      update(items =>
+      update(target, items =>
         items.map(entry =>
           entry.key === key
             ? {
@@ -365,18 +453,18 @@ export function useAttachments({
         ),
       )
         .then(({ ref, file }) => {
-          if (current !== generation.current || !state.current.some(entry => entry.key === key)) {
+          if (current !== target.generation || !target.items.some(entry => entry.key === key)) {
             void api(`attachments/${ref.id}`, { method: 'DELETE' }).catch(() => {})
             return
           }
-          update(items => items.map(entry => (entry.key === key ? { ...entry, ref, file, status: 'ready', progress: 1 } : entry)))
+          update(target, items => items.map(entry => (entry.key === key ? { ...entry, ref, file, status: 'ready', progress: 1 } : entry)))
         })
         .catch(cause => {
-          if (current !== generation.current) return
+          if (current !== target.generation) return
           const confirm = cause instanceof ApiError && cause.code === 'attachment-secret'
           // The sent one is gone, or this device may no longer read it: only removing helps.
           const gone = cause instanceof ApiError && (cause.code === 'attachment-missing' || cause.status === 403)
-          update(items =>
+          update(target, items =>
             items.map(entry =>
               entry.key === key
                 ? {
@@ -389,28 +477,30 @@ export function useAttachments({
           )
         })
         .finally(() => {
-          if (jobs.current.get(key)?.controller === controller) jobs.current.delete(key)
+          if (target.jobs.get(key)?.controller === controller) target.jobs.delete(key)
         })
-      jobs.current.set(key, { controller, promise })
+      target.jobs.set(key, { controller, promise })
       return
     }
     const limit = item.shrink && shrinkLimit(item.file, caps)
     if (limit) {
-      update(items => items.map(entry => (entry.key === key ? { ...entry, status: 'uploading', error: undefined, progress: 0 } : entry)))
+      update(target, items =>
+        items.map(entry => (entry.key === key ? { ...entry, status: 'uploading', error: undefined, progress: 0 } : entry)),
+      )
       const promise = shrinkImage(item.file, limit, controller.signal, sizeText(limit)).then(
         file => {
-          if (current !== generation.current || jobs.current.get(key)?.controller !== controller) return
-          jobs.current.delete(key)
-          update(items =>
+          if (current !== target.generation || target.jobs.get(key)?.controller !== controller) return
+          target.jobs.delete(key)
+          update(target, items =>
             items.map(entry => (entry.key === key ? { ...entry, file, shrink: undefined, shrunkFrom: item.file.size } : entry)),
           )
-          start(key, acknowledged)
-          return jobs.current.get(key)?.promise
+          start(key, acknowledged, target)
+          return target.jobs.get(key)?.promise
         },
         cause => {
-          if (jobs.current.get(key)?.controller === controller) jobs.current.delete(key)
-          if (current !== generation.current) return
-          update(items =>
+          if (target.jobs.get(key)?.controller === controller) target.jobs.delete(key)
+          if (current !== target.generation) return
+          update(target, items =>
             items.map(entry =>
               entry.key === key
                 ? cause instanceof ShrinkRefusal
@@ -421,10 +511,10 @@ export function useAttachments({
           )
         },
       )
-      jobs.current.set(key, { controller, promise })
+      target.jobs.set(key, { controller, promise })
       return
     }
-    update(items =>
+    update(target, items =>
       items.map(entry =>
         entry.key === key
           ? {
@@ -451,24 +541,24 @@ export function useAttachments({
         {
           signal: controller.signal,
           onProgress: (loaded, total) => {
-            if (current === generation.current)
-              update(items => items.map(entry => (entry.key === key ? { ...entry, progress: total ? loaded / total : 0 } : entry)))
+            if (current === target.generation)
+              update(target, items => items.map(entry => (entry.key === key ? { ...entry, progress: total ? loaded / total : 0 } : entry)))
           },
         },
       ),
     )
       .then(ref => {
-        if (current !== generation.current || !state.current.some(item => item.key === key)) {
+        if (current !== target.generation || !target.items.some(item => item.key === key)) {
           void api(`attachments/${ref.id}`, { method: 'DELETE' }).catch(() => {})
           return
         }
-        update(items => items.map(entry => (entry.key === key ? { ...entry, ref, status: 'ready', progress: 1 } : entry)))
+        update(target, items => items.map(entry => (entry.key === key ? { ...entry, ref, status: 'ready', progress: 1 } : entry)))
       })
       .catch(cause => {
-        if (current !== generation.current) return
+        if (current !== target.generation) return
         const confirm = cause instanceof ApiError && cause.code === 'attachment-secret'
         const refused = !controller.signal.aborted && refusedUpload(cause)
-        update(items =>
+        update(target, items =>
           items.map(entry =>
             entry.key === key
               ? {
@@ -481,23 +571,24 @@ export function useAttachments({
         )
       })
       .finally(() => {
-        if (jobs.current.get(key)?.controller === controller) jobs.current.delete(key)
+        if (target.jobs.get(key)?.controller === controller) target.jobs.delete(key)
       })
-    jobs.current.set(key, { controller, promise })
+    target.jobs.set(key, { controller, promise })
   }
   const add = (files: File[], pastedText?: string) => {
+    const target = trayRef.current
     if (!enabled || locked || preparing || !files.length) return
-    if (retainedCount + state.current.length + files.length > 8) {
-      setError(COPY.limit)
+    if (retainedCount + target.items.length + files.length > 8) {
+      setError(COPY.limit, target)
       return
     }
     const accepted: DraftAttachment[] = []
     setNote('')
-    setError('')
+    setError('', target)
     for (const file of files) {
       const refusal = addRefusal(file, caps)
       if (refusal) {
-        setError(refusal)
+        setError(refusal, target)
         continue
       }
       accepted.push({
@@ -510,13 +601,14 @@ export function useAttachments({
         ...(pastedText === undefined ? {} : { pastedText }),
       })
     }
-    update(items => [...items, ...accepted])
-    for (const item of accepted) start(item.key)
+    update(target, items => [...items, ...accepted])
+    for (const item of accepted) start(item.key, false, target)
   }
   /** 从这里编辑: a sent message's attachments, copied by the Host as drafts of this device. */
   const reuse = (refs: readonly AttachmentRef[]) => {
+    const target = trayRef.current
     if (!enabled || locked || !refs.length) return
-    const room = Math.max(0, 8 - state.current.length)
+    const room = Math.max(0, 8 - target.items.length)
     const accepted: DraftAttachment[] = refs.slice(0, room).map(ref => ({
       key: crypto.randomUUID(),
       requestId: newRequestId(),
@@ -525,51 +617,53 @@ export function useAttachments({
       status: 'uploading',
       progress: 0,
     }))
-    if (refs.length > room) setError(COPY.limit)
-    else setError('')
-    update(items => [...items, ...accepted])
-    for (const item of accepted) start(item.key)
+    if (refs.length > room) setError(COPY.limit, target)
+    else setError('', target)
+    update(target, items => [...items, ...accepted])
+    for (const item of accepted) start(item.key, false, target)
   }
   /** The Host released these uploads: each row says so and can only be removed. */
   const markReleased = (text: string) =>
-    update(items => items.map(item => (item.ref ? { ...item, status: 'refused' as const, error: text } : item)))
+    update(trayRef.current, items => items.map(item => (item.ref ? { ...item, status: 'refused' as const, error: text } : item)))
   const remove = (key: string) => {
-    const item = state.current.find(item => item.key === key)
-    jobs.current.get(key)?.controller.abort()
-    jobs.current.delete(key)
+    const target = trayRef.current
+    const item = target.items.find(item => item.key === key)
+    target.jobs.get(key)?.controller.abort()
+    target.jobs.delete(key)
     if (item?.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
-    setError('')
-    update(items => items.filter(item => item.key !== key))
+    setError('', target)
+    update(target, items => items.filter(item => item.key !== key))
   }
   const wait = async (): Promise<string[] | undefined> => {
+    const target = trayRef.current
     if (preparing) return
-    const current = generation.current
+    const current = target.generation
     setPreparing(true)
-    setError('')
+    setError('', target)
     try {
-      await Promise.all([...jobs.current.values()].map(job => job.promise))
-      if (current !== generation.current) return
-      if (state.current.some(item => item.status === 'refused')) {
-        setError(COPY.refused)
+      await Promise.all([...target.jobs.values()].map(job => job.promise))
+      if (current !== target.generation) return
+      if (target.items.some(item => item.status === 'refused')) {
+        setError(COPY.refused, target)
         return
       }
-      if (state.current.some(item => item.status !== 'ready' || !item.ref)) {
-        setError(COPY.notReady)
+      if (target.items.some(item => item.status !== 'ready' || !item.ref)) {
+        setError(COPY.notReady, target)
         return
       }
       // A Harness that takes files takes every one, natively or by its path; an older one only what it names.
       if (
         !caps?.files
-        && state.current.some(item =>
+        && target.items.some(item =>
           item.ref?.kind === 'image' ? !caps?.images : item.ref?.kind === 'file' || !caps?.text || draftSize(item) > caps.textBytes,
         )
       ) {
-        setError(caps?.reason ?? COPY.notAccepted)
+        setError(caps?.reason ?? COPY.notAccepted, target)
         return
       }
-      return state.current.map(item => item.ref!.id)
+      return target.items.map(item => item.ref!.id)
     } finally {
-      if (current === generation.current) setPreparing(false)
+      if (current === target.generation) setPreparing(false)
     }
   }
   return {
@@ -592,19 +686,22 @@ export function useAttachments({
     add,
     reuse,
     remove,
-    retry: start,
+    retry: (key: string, acknowledged = false) => start(key, acknowledged),
     markReleased,
     wait,
     cancel: () => {
-      generation.current++
-      for (const job of jobs.current.values()) job.controller.abort()
-      jobs.current.clear()
-      update(items => items.map(item => (item.status === 'uploading' ? { ...item, status: 'failed', error: COPY.uploadCancelled } : item)))
+      const target = trayRef.current
+      target.generation++
+      for (const job of target.jobs.values()) job.controller.abort()
+      target.jobs.clear()
+      update(target, items =>
+        items.map(item => (item.status === 'uploading' ? { ...item, status: 'failed', error: COPY.uploadCancelled } : item)),
+      )
       setPreparing(false)
     },
     clear: () => reset(true),
     discard: () => reset(),
-    setError,
+    setError: (text: string) => setError(text),
   }
 }
 export type AttachmentDraftController = ReturnType<typeof useAttachments>

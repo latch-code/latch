@@ -173,8 +173,21 @@ private struct ModernConversationReader<Content: View>: View {
             .scrollPosition($scrollPosition)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(away ? nil : .bottom, for: .sizeChanges)
-            .onAppear { keptPrepends = prepends }
-            .onDisappear { model.readerCoasting = false }
+            .onAppear {
+                keptPrepends = prepends
+                if let saved = ConversationScrollMemory.shared.restore(session: session) {
+                    away = saved.away
+                    if saved.away {
+                        scrollPosition.scrollTo(y: saved.top)
+                    }
+                }
+            }
+            .onDisappear {
+                model.readerCoasting = false
+                if let top = movement.lastTop {
+                    ConversationScrollMemory.shared.save(session: session, away: away, top: max(0, top))
+                }
+            }
             .onScrollPhaseChange { _, phase in
                 model.readerCoasting = phase == .decelerating || phase == .animating
                 movement.scrolling = phase == .interacting || phase == .decelerating
@@ -188,16 +201,19 @@ private struct ModernConversationReader<Content: View>: View {
                 }
             }
             .onScrollGeometryChange(for: ReaderScroll.self) { geometry in
-                ReaderScroll(height: geometry.contentSize.height, top: geometry.contentOffset.y + geometry.contentInsets.top,
+                let top = geometry.contentOffset.y + geometry.contentInsets.top
+                return ReaderScroll(height: geometry.contentSize.height, viewport: geometry.containerSize.height, top: top,
                     frame: PhoneTranscriptFrame(
                         contentHeight: geometry.contentSize.height,
                         viewportHeight: geometry.containerSize.height,
-                        offset: geometry.contentOffset.y + geometry.contentInsets.top))
+                        offset: top))
             } action: { old, new in
+                movement.lastTop = new.top
                 // Earlier messages joined above: move down by the height they added, so what was on screen stays near.
                 if prepends != keptPrepends, new.height > old.height {
                     keptPrepends = prepends
-                    scrollPosition.scrollTo(y: old.top + new.height - old.height)
+                    away = true
+                    scrollPosition.scrollTo(y: max(0, old.top + new.height - old.height))
                     movement.last = new.frame
                     return
                 }
@@ -212,7 +228,12 @@ private struct ModernConversationReader<Content: View>: View {
                 let position = frame.position(after: movement.last, away: away, scrolling: movement.scrolling)
                 movement.last = frame
                 if away != position.away { away = position.away }
-                if position.followEnd { scrollPosition.scrollTo(edge: .bottom) }
+                // Avoid fighting SwiftUI's `.defaultScrollAnchor(.bottom, for: .sizeChanges)` during live streaming growth:
+                // only nudge imperatively if significantly drifted while idle.
+                if position.followEnd, movement.scrolling == false,
+                   new.height - new.viewport - new.top > 36 {
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
             }
             .onChange(of: submittedPrompt) { _, request in
                 guard request != nil else { return }
@@ -317,6 +338,7 @@ private extension PhoneTranscriptFrame {
 
 private final class ReadingMovement {
     var last: PhoneTranscriptFrame?
+    var lastTop: CGFloat?
     var scrolling: Bool? = if #available(iOS 18, *) { false } else { nil }
     var jumpingToLatest = false
     var jumpToken = 0
@@ -330,6 +352,7 @@ private final class ReadingMovement {
 
 private struct ReaderScroll: Equatable {
     let height: CGFloat
+    let viewport: CGFloat
     let top: CGFloat
     let frame: PhoneTranscriptFrame
 }
@@ -337,4 +360,20 @@ private struct ReaderScroll: Equatable {
 private enum TranscriptGeometry: PreferenceKey {
     static var defaultValue: PhoneTranscriptFrame? { nil }
     static func reduce(value: inout PhoneTranscriptFrame?, nextValue: () -> PhoneTranscriptFrame?) { value = nextValue() ?? value }
+}
+
+/** Remembers per-session reading scroll offsets in memory across session switches (cleared on lock). */
+@MainActor final class ConversationScrollMemory {
+    static let shared = ConversationScrollMemory()
+    struct Saved { let away: Bool; let top: CGFloat }
+    private var entries: [String: Saved] = [:]
+    private var order: [String] = []
+    func save(session: String, away: Bool, top: CGFloat) {
+        if !away { entries.removeValue(forKey: session); order.removeAll { $0 == session }; return }
+        entries[session] = Saved(away: true, top: top)
+        order.removeAll { $0 == session }; order.append(session)
+        while order.count > 32 { entries.removeValue(forKey: order.removeFirst()) }
+    }
+    func restore(session: String) -> Saved? { entries[session] }
+    func clear() { entries.removeAll(); order.removeAll() }
 }

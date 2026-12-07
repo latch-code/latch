@@ -216,6 +216,7 @@ export function NewTopic({
   const attachable = catalog?.features?.attachments === true && access.scopes.has('run')
   const attachments = useAttachments({
     enabled: attachable,
+    trayKey: `topic:${owner}`,
     selection: {
       harnessId: harness?.id ?? '',
       workspaceId: choice.workspaceId ?? 'default',

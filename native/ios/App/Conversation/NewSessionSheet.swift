@@ -288,7 +288,7 @@ struct NewSessionSheet: View {
             askedDraftCatalogue = []; declinedDraftCatalogue = []; askedThinkingModels = []
             if !model.hasContentWindow || model.generation != openedHost { modelPicker = false }
         }
-        .onChange(of: mentions.context) { _, _ in mentionState.clear() }
+        .onChange(of: mentions.context) { _, _ in mentionState.clearSearch() }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
         .task(id: draftCatalogueReadKey) {
             guard let (observation, kind) = draftCatalogueRead, let key = draftCatalogueReadKey,
@@ -326,14 +326,14 @@ struct NewSessionSheet: View {
         .modifier(AttachSupport(key: attaches ? attachKey : nil, selection: attachSelection, harness: harness, source: $attachSource))
         // Not delivered, for certain: the text comes back into the sheet.
         .onChange(of: model.returnedText[attachKey]) { _, value in if let value { prompt = PhonePending.joined(prompt, value); model.returnedText[attachKey] = nil } }
-        // Closing the sheet lets go of what was attached here; the Host's drafts go too.
-        // Only a real dismiss lets go: not while starting or opening the window for it, an unconfirmed start, or 接入已有会话 over it.
+        // Keep unsent text and attachments when dismissing the sheet within the same host & content window.
         .onDisappear {
             dictation.cancel()
-            slash.clear(); mentionState.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
-            if !delivered, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
-               model.verifiedUntil.map({ $0 > Date() }) == true { model.holdDraft(prompt, for: draftKey) }
-            if PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: starting, verifying: model.verifying, covered: importing != nil) {
+            slash.clear(); mentionState.clearSearch(); draftCommandResult = nil; readingDraftCatalogue = nil
+            let sameWindow = model.generation == openedHost && model.privateSnapshot.epoch == openedContent
+                && model.verifiedUntil.map({ $0 > Date() }) == true
+            if !delivered, sameWindow { model.holdDraft(prompt, for: draftKey) }
+            if !sameWindow, PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: starting, verifying: model.verifying, covered: importing != nil) {
                 model.dropAttachments(attachKey)
             }
         }
@@ -402,7 +402,7 @@ struct NewSessionSheet: View {
             let started: Bool
             if let source { started = if let forkPlan { await model.startFork(source, plan: forkPlan, prompt: text, fileRefs: refs) } else { false } }
             else { started = await model.start(chosen, prompt: text, attachments: ids, fileRefs: refs, autoTeam: autoTeam, autoTeamEdits: autoTeamEdits) }
-            if started { mentionState.clear() }
+            if started { mentionState.clear(); model.clearHeldMentions(for: draftKey) }
             delivered = started
             model.endAttachmentSend(attachKey, owner: submission)
             starting = false

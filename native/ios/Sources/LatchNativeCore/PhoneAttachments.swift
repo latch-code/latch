@@ -76,6 +76,15 @@ public struct PhoneAttachDraft: Equatable, Sendable, Identifiable {
         id = UUID(); requestId = UUID().uuidString.lowercased(); self.name = name; self.kind = kind; self.file = file; size = file.size
         self.thumbnail = thumbnail; status = .preparing
     }
+    /** A Host-uploaded ready draft stripped of local staged bytes and thumbnails, safe across a brief background hold. */
+    public func withoutLocalBytes() -> PhoneAttachDraft? {
+        guard status == .ready, file == nil, let ref else { return nil }
+        return PhoneAttachDraft(id: id, requestId: requestId, name: name, kind: kind, size: size, ref: ref, secretAcknowledged: secretAcknowledged)
+    }
+    private init(id: UUID, requestId: String, name: String, kind: PhoneAttachKind, size: Int, ref: NativeJSON, secretAcknowledged: Bool) {
+        self.id = id; self.requestId = requestId; self.name = name; self.kind = kind; self.file = nil; self.size = size
+        self.thumbnail = nil; self.status = .ready; self.ref = ref; self.secretAcknowledged = secretAcknowledged; self.uploadId = nil
+    }
     /** Bytes this row keeps staged on disk. */
     public var stagedBytes: Int { file?.size ?? 0 }
     /** The type icon its row shows. */
@@ -109,6 +118,14 @@ public struct PhoneAttachTray: Equatable, Sendable {
     public mutating func add(_ draft: PhoneAttachDraft) -> Bool {
         guard items.count < PhoneAttachments.perMessage else { note = PhoneAttachments.tooMany; return false }
         items.append(draft); return true
+    }
+    /** Only drafts already stored on the Host (no local staged bytes or thumbnails), for resuming a valid hold window. */
+    public func readyOnly() -> PhoneAttachTray {
+        var copy = PhoneAttachTray()
+        for item in items {
+            if let kept = item.withoutLocalBytes() { copy.items.append(kept) }
+        }
+        return copy
     }
     public mutating func set(_ id: UUID, _ status: PhoneAttachStatus) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -395,9 +412,14 @@ public enum PhoneAttachments {
         message["attachments"].array.prefix(perMessage).compactMap { ref in
             guard validRef(ref), let id = ref["id"].string, let name = ref["name"].string, let size = ref["size"].integer else { return nil }
             let image = ref["kind"].string == "image"
-            // Quick Look stays with plain text and redrawn PNG/JPEG (native/ios/AGENTS.md).
-            // A file the Host gave its agent by path (PDF, video, archive…) is listed by name only.
-            let opens = image ? ["image/png", "image/jpeg"].contains(ref["mime"].string ?? "") : ref["kind"].string == "text" && size <= 524_288
+            // Quick Look handles redrawn raster images; PDFKit and sandboxed HTML handle PDF/HTML in memory.
+            let mime = (ref["mime"].string ?? "").lowercased()
+            let opens: Bool = {
+                if image { return ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime) }
+                if ref["kind"].string == "text" || mime == "text/html" { return size <= 524_288 }
+                if mime == "application/pdf" { return size <= 8_388_608 }
+                return false
+            }()
             // Pixel sizes the Host measured, to hold a picture's place before it loads; nonsense is left out.
             let width = ref["width"].integer.flatMap { (1...100_000).contains($0) ? Int($0) : nil }
             let height = ref["height"].integer.flatMap { (1...100_000).contains($0) ? Int($0) : nil }

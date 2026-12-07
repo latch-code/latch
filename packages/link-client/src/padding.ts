@@ -11,6 +11,7 @@ export class PaddedStream extends Duplex {
   private pending = Buffer.alloc(0)
   private flushed: ((error?: Error | null) => void) | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
+  private timerAt = Number.POSITIVE_INFINITY
   private readonly active = new Set<object>()
   private blocked = false
   private permitted = () => true
@@ -22,7 +23,7 @@ export class PaddedStream extends Duplex {
     private readonly transport: Duplex,
     private readonly role: 'host' | 'client',
   ) {
-    super({ readableHighWaterMark: PADDING.queue, writableHighWaterMark: PADDING.queue, allowHalfOpen: false })
+    super({ readableHighWaterMark: PADDING.queue, writableHighWaterMark: PADDING.queue / 2, allowHalfOpen: false })
     this.clock = new PaddingClock(role, performance.now())
     transport.on('data', (chunk: Buffer) => {
       try {
@@ -80,7 +81,7 @@ export class PaddedStream extends Duplex {
     this.transport.resume()
   }
   override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
-    if (chunk.length + this.pending.length > PADDING.queue) {
+    if (chunk.length > PADDING.queue || this.pending.length + chunk.length > PADDING.queue * 2) {
       callback(new Error('Padded write limit'))
       return
     }
@@ -89,19 +90,27 @@ export class PaddedStream extends Duplex {
     else callback()
     this.wake()
   }
+  private arm(delay: number, at: number): void {
+    clearTimeout(this.timer)
+    this.timerAt = at
+    this.timer = setTimeout(() => {
+      this.timerAt = Number.POSITIVE_INFINITY
+      this.schedule()
+    }, delay)
+    this.timer.unref()
+  }
   private wake(): void {
     if (this.destroyed) return
-    clearTimeout(this.timer)
     const now = performance.now()
     if (this.clock.unclocked(now)) {
       if (this.blocked) return
-      this.timer = setTimeout(() => this.schedule(), 0)
-      this.timer.unref()
+      this.arm(0, now)
       return
     }
     const interval = this.role === 'host' ? PADDING.activeMs : PADDING.idleMs
-    this.timer = setTimeout(() => this.schedule(), (Math.floor(now / interval) + 1) * interval - now)
-    this.timer.unref()
+    const target = (Math.floor(now / interval) + 1) * interval
+    if (this.timerAt <= target) return
+    this.arm(Math.max(0, target - now), target)
   }
   private schedule(): void {
     if (this.destroyed) return
@@ -140,11 +149,11 @@ export class PaddedStream extends Duplex {
       })
       if (unclocked) return
     }
-    this.timer = setTimeout(() => this.schedule(), next.wait)
-    this.timer.unref()
+    this.arm(next.wait, now + next.wait)
   }
   override _destroy(error: Error | null, callback: (error: Error | null) => void): void {
     clearTimeout(this.timer)
+    this.timerAt = Number.POSITIVE_INFINITY
     this.active.clear()
     this.pending.fill(0)
     this.pending = Buffer.alloc(0)

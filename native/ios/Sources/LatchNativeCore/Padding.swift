@@ -120,6 +120,7 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var pacer: NativePaddingPacer
     private var permitted: (@Sendable () -> Bool)?
     private var timer: Scheduled<Void>?
+    private var timerAt: UInt64 = .max
     private var wakeup: Scheduled<Void>?
     private var inboundAt: UInt64
     private var stopped = false
@@ -139,13 +140,21 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     private func schedule(_ context: ChannelHandlerContext, in delay: UInt64) {
         guard !stopped else { return }
         timer?.cancel()
-        timer = context.eventLoop.scheduleTask(in: .milliseconds(Int64(delay))) { [self] in if let context = self.context { tick(context) } }
+        let now = milliseconds()
+        timerAt = now &+ delay
+        timer = context.eventLoop.scheduleTask(in: .milliseconds(Int64(delay))) { [self] in
+            self.timerAt = .max
+            if let context = self.context { tick(context) }
+        }
     }
-    /** Queued bytes or a hold: the next 40 ms slot, as the Host's `wake()`; the pacer still sends one cell per slot. */
+    /** Queued bytes or a hold: the next 40 ms slot, as the Host's `wake()`; never pushes an already-sooner slot back. */
     private func rearm(_ context: ChannelHandlerContext) {
         let now = milliseconds()
         guard !stopped, !pacer.unclocked(nowMs: now) else { return }
-        schedule(context, in: NativePaddingPacer.activeGridMs - now % NativePaddingPacer.activeGridMs)
+        let delay = NativePaddingPacer.activeGridMs - now % NativePaddingPacer.activeGridMs
+        let target = now &+ delay
+        guard target < timerAt else { return }
+        schedule(context, in: delay)
     }
     private func tick(_ context: ChannelHandlerContext) {
         guard !stopped, context.channel.isActive else { return }
@@ -222,7 +231,7 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     func channelInactive(context: ChannelHandlerContext) { settle(); context.fireChannelInactive() }
     func handlerRemoved(context: ChannelHandlerContext) { settle(); self.context = nil }
     private func settle() {
-        stopped = true; timer?.cancel(); timer = nil; wakeup?.cancel(); wakeup = nil
+        stopped = true; timer?.cancel(); timer = nil; timerAt = .max; wakeup?.cancel(); wakeup = nil
         for entry in pending { entry.promise?.fail(NativeFailure.unavailable) }
         pending.removeAll(); queued = 0
     }

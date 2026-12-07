@@ -10,6 +10,7 @@ struct PhoneSettingsView: View {
     @State private var path: [Destination] = []
     @ObservedObject private var push = PhonePush.shared
     @State private var copied = false
+    @State private var copiedReset: Task<Void, Never>?
     @AppStorage(PhoneFaceID.key) private var faceID = false
     @State private var faceIDAvailable = true
     @State private var changingFaceID = false
@@ -37,8 +38,16 @@ struct PhoneSettingsView: View {
                         NavigationLink("Harness 账号", value: Destination.harnessAccounts)
                     }
                     Button { usage = .quota } label: {
-                        PhoneNavigationLabel { Text("额度与用量").foregroundStyle(PhoneTheme.ink) }
-                    }.buttonStyle(.plain)
+                        HStack {
+                            Text("额度与用量").foregroundStyle(PhoneTheme.ink)
+                            Spacer()
+                            Image(systemName: "chevron.forward")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
                 }
                 Section("对话") {
                     Picker("运行中默认发送方式", selection: $followUpDefault) {
@@ -94,11 +103,30 @@ struct PhoneSettingsView: View {
                 }
                 Section("关于") {
                     LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                    Button(copied ? "已复制" : "复制诊断信息", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        UIPasteboard.general.setItems([["public.utf8-plain-text": model.diagnostics()]],
-                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                    Button {
+                        LocalClipboard.copy(model.diagnostics())
                         copied = true
+                        copiedReset?.cancel()
+                        copiedReset = Task {
+                            try? await Task.sleep(for: .seconds(2.5))
+                            guard !Task.isCancelled else { return }
+                            copied = false
+                        }
+                    } label: {
+                        HStack {
+                            Text("复制诊断信息").foregroundStyle(PhoneTheme.ink)
+                            Spacer()
+                            if copied {
+                                Label("已复制", systemImage: "checkmark")
+                                    .font(.subheadline)
+                                    .foregroundStyle(PhoneTheme.muted)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .animation(.easeInOut(duration: 0.18), value: copied)
                     }
+                    .sensoryFeedback(.success, trigger: copied) { _, now in now }
                     NavigationLink("开源许可") { LicensesView() }
                 }
             }

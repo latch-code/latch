@@ -61,7 +61,13 @@ let knownValues: readonly string[] = []
 
 /** A value as it may appear in text: itself, JSON-escaped and URL-encoded. */
 function forms(value: string): string[] {
-  return [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)]
+  const list = [value, JSON.stringify(value).slice(1, -1)]
+  try {
+    list.push(encodeURIComponent(value))
+  } catch {
+    // Lone surrogates have no valid URI encoding; keep raw and JSON-escaped forms.
+  }
+  return list
 }
 
 /**
@@ -77,14 +83,45 @@ export function setKnownSecrets(source: string, values: readonly string[]): void
   knownValues = [...new Set([...known.values()].flat().flatMap(forms))].toSorted((a, b) => b.length - a.length)
 }
 
-/** Every value `setKnownSecrets` holds, in any of its forms, masked; nothing else changes. */
+/**
+ * Every value `setKnownSecrets` holds, in any of its forms, masked; nothing else changes.
+ * All matches are located on the original input and overlapping spans are merged so one secret's mask can never hide
+ * half of an overlapping secret and leak its remainder.
+ */
 export function maskKnownSecrets(text: string): string {
-  let output = String(text)
-  for (const value of knownValues) if (output.includes(value)) output = output.replaceAll(value, '[redacted]')
-  return output
+  const output = String(text)
+  if (knownValues.length === 0 || output.length === 0) return output
+  const spans: Array<[number, number]> = []
+  for (const value of knownValues) {
+    if (!value) continue
+    let at = output.indexOf(value)
+    while (at >= 0) {
+      spans.push([at, at + value.length])
+      at = output.indexOf(value, at + 1)
+    }
+  }
+  if (spans.length === 0) return output
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  let result = ''
+  let cursor = 0
+  let currentStart = spans[0]![0]
+  let currentEnd = spans[0]![1]
+  for (let index = 1; index < spans.length; index++) {
+    const [start, end] = spans[index]!
+    if (start < currentEnd) {
+      if (end > currentEnd) currentEnd = end
+    } else {
+      result += output.slice(cursor, currentStart) + '[redacted]'
+      cursor = currentEnd
+      currentStart = start
+      currentEnd = end
+    }
+  }
+  result += output.slice(cursor, currentStart) + '[redacted]' + output.slice(currentEnd)
+  return result
 }
 
-/** `maskKnownSecrets` over every string of a JSON-shaped value (an agent's update), returning the same shape. */
+/** `maskKnownSecrets` over every string and object key of a JSON-shaped value (an agent's update), returning the same shape. */
 export function maskKnownSecretsIn<T>(value: T): T {
   if (knownValues.length === 0) return value
   const walk = (item: unknown): unknown =>
@@ -93,7 +130,7 @@ export function maskKnownSecretsIn<T>(value: T): T {
       : Array.isArray(item)
         ? item.map(walk)
         : item && typeof item === 'object'
-          ? Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, walk(entry)]))
+          ? Object.fromEntries(Object.entries(item).map(([key, entry]) => [maskKnownSecrets(key), walk(entry)]))
           : item
   return walk(value) as T
 }

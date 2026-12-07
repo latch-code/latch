@@ -32,8 +32,11 @@ struct MentionContext: Equatable {
     @Published fileprivate var picks: [PhoneFileMatches.Hit] = []
     fileprivate var pickedIn: MentionContext?
 
+    func clearSearch() {
+        loaded = nil; dismissed = nil; highlighted = nil; previousToken = nil
+    }
     func clear() {
-        loaded = nil; dismissed = nil; highlighted = nil; previousToken = nil; picks = []; pickedIn = nil
+        clearSearch(); picks = []; pickedIn = nil
     }
 }
 
@@ -64,10 +67,18 @@ struct MentionContext: Equatable {
         return .project(workspace: project, harness: harness)
     }
 
+    private var mentionStoreKey: String { context.owner ?? "\u{0}new" }
     var references: [PhoneFileMatches.Hit] {
-        guard state.pickedIn == context else { return [] }
         let draft = sourceText ?? text.wrappedValue
-        return state.picks.filter { PhoneFileMentionToken.contains(root: $0.root, path: $0.path, in: draft) }
+        let stored: [PhoneFileMatches.Hit]
+        if let entry = model.heldMentions[mentionStoreKey], entry.context == context {
+            stored = entry.picks
+        } else if state.pickedIn == context {
+            stored = state.picks
+        } else {
+            return []
+        }
+        return stored.filter { PhoneFileMentionToken.contains(root: $0.root, path: $0.path, in: draft) }
     }
     private var current: Bool {
         context == MentionContext(model, scope: context.scope, owner: context.owner)
@@ -143,7 +154,9 @@ struct MentionContext: Equatable {
             edit = search.token.inserting(root: file.root, path: file.path, in: text.wrappedValue, selection: editor.selection)
             guard edit != nil else { return }
             let kept = references.filter { $0.id != file.id }
-            state.pickedIn = context; state.picks = kept + [file]
+            let updated = kept + [file]
+            state.pickedIn = context; state.picks = updated
+            model.heldMentions[mentionStoreKey] = (context, updated)
         }
         guard let edit else { return }
         text.wrappedValue = edit.text

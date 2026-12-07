@@ -229,7 +229,8 @@ function shownMessage(message: Message, child: (message: Message) => Message = s
   if (message.role === 'tool' && (editing || tool !== message.tool)) {
     if (message.text === message.tool?.output) text = tool?.output ?? ''
     else if (message.text === message.tool?.input) text = tool?.input ?? ''
-    else if (message.text !== message.tool?.title && editing) text = oldFileOutput(message.text, message.toolName)
+    else if (message.text !== message.tool?.title && (editing || message.tool?.outputWithoutFiles !== undefined))
+      text = oldFileOutput(message.text, message.toolName)
   }
   const subagent = projectedChild(message, child)
   if (text === message.text && tool === message.tool && subagent === message.subagent) return message
@@ -302,39 +303,42 @@ const FILE_KEYS = new Set([
   'absolute_path',
 ])
 
-function namedPaths(text: string | undefined): string[] {
-  if (!text) return []
+function namedPaths(text: string | undefined): { paths: string[]; incomplete: boolean } {
+  if (!text) return { paths: [], incomplete: false }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    return []
+    return { paths: [], incomplete: true }
   }
   const found: string[] = []
+  let incomplete = false
   const visit = (value: unknown, key: string, depth: number) => {
-    if (depth > 32 || found.length > 256) return
+    if (depth > 32 || found.length >= 256) {
+      incomplete = true
+      return
+    }
     if (typeof value === 'string') {
       if (FILE_KEYS.has(key)) found.push(value)
     } else if (Array.isArray(value)) for (const item of value) visit(item, key, depth + 1)
     else if (value && typeof value === 'object') for (const [name, item] of Object.entries(value)) visit(item, name, depth + 1)
   }
   visit(parsed, '', 0)
-  return found
+  return { paths: found, incomplete }
 }
 
 /**
  * Whether a tool carries file bytes from somewhere `inside` does not cover: file content (an edit, or output Latch knows
- * holds a file) where any path it names lies outside, or where it names none.
+ * holds a file) where any path it names lies outside, where it names none, or where its arguments could not be fully
+ * inspected.
  */
 function bytesOutside(tool: ToolDetail | undefined, name: string | undefined, inside: (path: string) => boolean, args?: string) {
   const editing = isFileEdit(tool, name)
   if (!editing && tool?.outputWithoutFiles === undefined) return false
-  const paths = [
-    ...(tool?.locations ?? []),
-    ...(tool?.diffs?.map(diff => diff.path) ?? []),
-    ...namedPaths(tool?.input),
-    ...namedPaths(args),
-  ]
+  const inputPaths = namedPaths(tool?.input)
+  const argPaths = namedPaths(args)
+  if (inputPaths.incomplete || argPaths.incomplete) return true
+  const paths = [...(tool?.locations ?? []), ...(tool?.diffs?.map(diff => diff.path) ?? []), ...inputPaths.paths, ...argPaths.paths]
   return paths.length === 0 || paths.some(path => !inside(path))
 }
 

@@ -69,6 +69,7 @@ export function QueueEditForm({
   const writing = useRef(false)
   const uploads = useAttachments({
     enabled: allowAttachments && writable,
+    ephemeral: true,
     sessionId,
     selection,
     locked,

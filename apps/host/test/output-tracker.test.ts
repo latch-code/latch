@@ -1,15 +1,17 @@
 import { execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FileTrackingInput, FileTrackingResult } from '@latch-code/sdk'
 import { createFileTrackingService } from '../src/files/output-tracker.ts'
+import { hashObservedOutput } from '../src/files/output-digest.ts'
 import { bornDuringRun, outputEntry, scanOutputs } from '../src/files/output-scan.ts'
 import { ProtectedPaths } from '../src/files/resolve.ts'
 import { GitReader } from '../src/changes/git.ts'
 import { cleanupOutputs, listSessionOutputs, previewOutputsCleanup } from '../src/changes/outputs.ts'
+import { signature } from '../src/changes/walk.ts'
 import { sessionReferences } from '../src/files/references.ts'
 import { FileReferenceStore } from '../src/files/reference-store.ts'
 import { writeNewFile } from './helpers/file-birth.ts'
@@ -723,5 +725,46 @@ describe('bounded per-run workspace changes', () => {
     else await expect(result).rejects.toThrow('access withdrawn')
     expect(removed).toBe(outcome === 'disappeared' ? 0 : 1)
     expect(await realpath(folder)).toBe(folder)
+  })
+})
+
+describe('versioned output digests', () => {
+  const chunk = 1024 * 1024
+  async function observed() {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-digest-')))
+    cleanup.push(() => rm(root, { recursive: true, force: true }))
+    const path = join(root, 'report.html')
+    const size = chunk * 2
+    await writeFile(path, Buffer.alloc(size, 'a'))
+    const version = signature(await lstat(path, { bigint: true }))
+    return { root, path, size, version, guard: new ProtectedPaths([]) }
+  }
+
+  it.each(['edit', 'replace'] as const)('drops the digest after a concurrent %s', async operation => {
+    const f = await observed()
+    const next = join(f.root, 'next')
+    await writeFile(next, Buffer.alloc(f.size, 'b'))
+    let changed = false
+    const budget = {
+      remainingBytes: f.size,
+      stopped: () => {
+        if (!changed && budget.remainingBytes < f.size) {
+          changed = true
+          if (operation === 'edit') appendFileSync(f.path, 'new version')
+          else renameSync(next, f.path)
+        }
+        return false
+      },
+    }
+    expect(await hashObservedOutput(f.path, f.version, f.size, f.guard, budget)).toBeUndefined()
+    expect(changed).toBe(true)
+    expect(budget.remainingBytes).toBe(0)
+  })
+
+  it('stops reading between chunks and charges only the bytes already read', async () => {
+    const f = await observed()
+    const budget = { remainingBytes: f.size, stopped: () => budget.remainingBytes < f.size }
+    expect(await hashObservedOutput(f.path, f.version, f.size, f.guard, budget)).toBeUndefined()
+    expect(budget.remainingBytes).toBe(chunk)
   })
 })

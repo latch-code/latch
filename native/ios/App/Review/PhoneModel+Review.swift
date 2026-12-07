@@ -271,6 +271,9 @@ extension PhoneModel {
         guard attempt > 0 || turnReads.insert(key).inserted, let workspace else { return }
         let current = generation
         Task {
+            await BackgroundStreamGate.shared.acquire()
+            defer { Task { await BackgroundStreamGate.shared.release() } }
+            guard current == generation else { return }
             do {
                 let value = try await workspace.read(try PhoneReview.turnsPath(id), body: true)
                 guard current == generation else { return }

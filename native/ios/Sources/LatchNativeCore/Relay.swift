@@ -460,7 +460,7 @@ extension NativeHTTPConnection {
         parameters.defaultProtocolStack.applicationProtocols.insert(contentsOf: [inner, knock, relay], at: 0)
         parameters.includePeerToPeer = false
         let connection = NWConnection(host: NWEndpoint.Host(dialAddress ?? host), port: NWEndpoint.Port(rawValue: UInt16(origin.port ?? 443))!, using: parameters)
-        return try await establish(connection, state: state)
+        return try await establish(connection, state: state, pathProbe: identity != nil)
     }
 }
 

@@ -142,6 +142,7 @@ export class PaddingClock {
     return { size: PADDING.large, wait: 0 }
   }
   private refill(now: number): void {
+    if (now <= this.refilled) return
     this.tokens = Math.min(PADDING.bulkBurst, this.tokens + ((now - this.refilled) * PADDING.bulkRate) / 1000)
     this.refilled = now
   }

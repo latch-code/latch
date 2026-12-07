@@ -81,11 +81,11 @@ public struct PhoneEarlierMessages: Sendable, Equatable {
                   zip(messages.suffix(overlap), newMessages.prefix(overlap)).allSatisfy(same) else { return nil }
             return PhoneEarlierMessages(session: session, start: start, messages: Array(messages.dropLast(overlap)))
         }
-        // The window moved on: the previous window's messages before the new start stay, and the rest must match.
+        // The window moved on: the previous window's messages before the new start stay, and the remaining overlap must match.
         let kept = new.start - old.start
-        guard kept <= oldMessages.count else { return nil }
+        guard kept < oldMessages.count else { return nil }
         let shared = min(oldMessages.count - kept, newMessages.count)
-        guard zip(oldMessages.dropFirst(kept).prefix(shared), newMessages.prefix(shared)).allSatisfy(same) else { return nil }
+        guard shared > 0, zip(oldMessages.dropFirst(kept).prefix(shared), newMessages.prefix(shared)).allSatisfy(same) else { return nil }
         return PhoneEarlierMessages(session: session, start: start, messages: messages + oldMessages.prefix(kept))
     }
 }

@@ -69,7 +69,9 @@ extension PhoneModel {
         guard let workspace else { sessionId = id; detail = .null; return }
         let current = generation
         let reading = UUID(), selectedTab = tab, selectedPath = agentPath
-        sessionId = id; detail = .null; detailFailed = nil; contentGeneration = reading; PreviewFiles.clear()
+        let reusingSame = sessionId == id && detail["summary"]["id"].string == id
+        sessionId = id; if !reusingSame { detail = .null }; detailFailed = nil; contentGeneration = reading; openingSessionId = id; PreviewFiles.clear()
+        defer { if openingSessionId == id && contentGeneration == reading { openingSessionId = nil } }
         func stillReading() -> Bool {
             current == generation && sessionId == id && contentGeneration == reading
                 && ((!fromInbox && retained == nil) || (selectedTab == tab && selectedPath == agentPath))
@@ -88,6 +90,11 @@ extension PhoneModel {
         }
         let transport = installedTransport
         guard let lease = await workspace.lease(), stillReading(), retained?.sameWindow(as: lease) != false else { return }
+        // Show the vault's cached copy right away so reopening a session has zero loading flash while fresh state loads.
+        if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
+           installedTransport === transport, transport?.valid == true {
+            detail = cached; detailCached = true
+        }
         do {
             let applied = try await readSelectedBody(id, workspace: workspace)
             guard stillReading() else { return }
@@ -104,9 +111,12 @@ extension PhoneModel {
         } catch {
             guard stillReading() else { return }
             if wentAway(error) {
-                // The window is still open, and this is what it last read; it is said to be old where it is shown.
-                if let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
-                   installedTransport === transport, transport?.valid == true, detail == .null { detail = cached; detailCached = true }
+                // Keep any cached copy already on screen; if none exists, offer retry instead of spinning forever.
+                if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
+                   installedTransport === transport, transport?.valid == true {
+                    detail = cached; detailCached = true
+                }
+                if detail == .null { detailFailed = id }
             } else if [NativeFailure.expired, .forbidden, .contextChanged].contains(error as? NativeFailure) { report(error) }
             else { detailFailed = id }
         }

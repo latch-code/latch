@@ -77,19 +77,20 @@ public actor NativeHTTPConnection {
         let fastLiveness: Bool
         if case .direct = binding { fastLiveness = workspaceDirectDial && identity != nil }
         else { fastLiveness = false }
-        return try await establish(connection, state: state, fastLiveness: fastLiveness)
+        return try await establish(connection, state: state, fastLiveness: fastLiveness, pathProbe: identity != nil)
     }
-    static func establish(_ connection: NWConnection, state: HandshakeState, fastLiveness: Bool = false) async throws -> NativeHTTPConnection {
+    static func establish(_ connection: NWConnection, state: HandshakeState, fastLiveness: Bool = false, pathProbe: Bool = false) async throws -> NativeHTTPConnection {
         guard !Task.isCancelled else { connection.cancel(); throw CancellationError() }
         let cancellation = NativeConnectionCancellation()
         return try await withTaskCancellationHandler {
-            try await establishOnce(connection, state: state, cancellation: cancellation, fastLiveness: fastLiveness)
+            try await establishOnce(connection, state: state, cancellation: cancellation, fastLiveness: fastLiveness, pathProbe: pathProbe || fastLiveness)
         } onCancel: { cancellation.cancel() }
     }
     private static func establishOnce(_ connection: NWConnection, state: HandshakeState,
-        cancellation: NativeConnectionCancellation, fastLiveness: Bool) async throws -> NativeHTTPConnection {
-        // A bulk companion's stream and connection windows near the BDP of a fast, far link; the Host bounds the rest.
-        let window = fileTransferBuffer ? 2_097_152 : 65_535
+        cancellation: NativeConnectionCancellation, fastLiveness: Bool, pathProbe: Bool) async throws -> NativeHTTPConnection {
+        // Control connections need enough receive window for a windowed task-state (~400 KiB) in one RTT over relay.
+        let streamWindow = fileTransferBuffer ? 2_097_152 : 524_288
+        let connectionWindow = fileTransferBuffer ? 2_097_152 : 1_048_576
         let group = NIOTSEventLoopGroup(loopCount: 1)
         let completion = group.next().makePromise(of: Void.self), gate = HostProofGate(state: state, completion: completion)
         do {
@@ -108,11 +109,11 @@ public actor NativeHTTPConnection {
             if let padding { try await channel.pipeline.addHandler(padding, position: .after(gate)).get() }
             let streams = try await channel.configureHTTP2Pipeline(mode: .client, initialLocalSettings: [
                 HTTP2Setting(parameter: .headerTableSize, value: 0), HTTP2Setting(parameter: .enablePush, value: 0),
-                HTTP2Setting(parameter: .initialWindowSize, value: window),
+                HTTP2Setting(parameter: .initialWindowSize, value: streamWindow),
                 HTTP2Setting(parameter: .maxConcurrentStreams, value: 32), HTTP2Setting(parameter: .maxHeaderListSize, value: 32_768),
-            ], targetWindowSize: window, inboundStreamInitializer: { stream in stream.close() }).map { $0.sendableView }.get()
+            ], targetWindowSize: connectionWindow, inboundStreamInitializer: { stream in stream.close() }).map { $0.sendableView }.get()
             try await channel.pipeline.removeHandler(gate).get()
-            try await channel.pipeline.addHandler(NativeLivenessHandler(fast: fastLiveness, interval: livenessInterval)).get()
+            try await channel.pipeline.addHandler(NativeLivenessHandler(fast: fastLiveness, pathProbe: pathProbe, interval: livenessInterval)).get()
             guard !Task.isCancelled else { throw CancellationError() }
             return NativeHTTPConnection(channel: channel, streams: streams, group: group, padding: padding)
         } catch {
@@ -280,7 +281,7 @@ public actor NativeHTTPConnection {
         }
         eventCount += 1
         let origin = NativeEventOrigin()
-        let pair = AsyncThrowingStream<NativeEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(8))
+        let pair = AsyncThrowingStream<NativeEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(64))
         var installed = false
         let cancellation = NativeConnectionCancellation()
         let opening = openNativeHTTP2Stream(on: channel.eventLoop, using: streams, response: Void.self) { stream, ready in
@@ -414,19 +415,21 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     public static let interval: TimeAmount = .seconds(10)
     public static let misses = 2
     private let interval: TimeAmount
+    private let probeDeadline: TimeAmount
     private let misses: Int
-    private let fast: Bool
+    private let pathProbeEnabled: Bool
     private var timer: RepeatedTask?
     private var pathProbe: (sequence: UInt64, deadline: Scheduled<Void>)?
     private var outstanding = false
     private var missed = 0
     private var sequence: UInt64 = 0
     public convenience init(interval: TimeAmount = NativeLivenessHandler.interval, misses: Int = NativeLivenessHandler.misses) {
-        self.init(fast: false, interval: interval, misses: misses)
+        self.init(fast: false, pathProbe: false, interval: interval, misses: misses)
     }
-    package init(fast: Bool, interval: TimeAmount = NativeLivenessHandler.interval, misses: Int = NativeLivenessHandler.misses) {
-        self.fast = fast
+    package init(fast: Bool, pathProbe: Bool = false, interval: TimeAmount = NativeLivenessHandler.interval, misses: Int = NativeLivenessHandler.misses) {
+        self.pathProbeEnabled = fast || pathProbe
         self.interval = max(fast ? min(interval, .seconds(2)) : interval, .milliseconds(10))
+        self.probeDeadline = max(min(interval, fast ? .seconds(2) : .milliseconds(2500)), .milliseconds(10))
         self.misses = max(1, misses)
     }
     public func handlerAdded(context: ChannelHandlerContext) { if context.channel.isActive { start(context) } }
@@ -434,10 +437,10 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     public func channelInactive(context: ChannelHandlerContext) { stop(); context.fireChannelInactive() }
     public func handlerRemoved(context: ChannelHandlerContext) { stop() }
     public func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        if fast, context.channel.isActive, pathProbe == nil,
+        if pathProbeEnabled, context.channel.isActive, pathProbe == nil,
            (event as? NIOTSNetworkEvents.ViabilityUpdate)?.isViable == false || event is NIOTSNetworkEvents.PathChanged {
             ping(context)
-            let deadline = context.eventLoop.scheduleTask(in: interval) { [weak self, weak channel = context.channel] in
+            let deadline = context.eventLoop.scheduleTask(in: probeDeadline) { [weak self, weak channel = context.channel] in
                 guard let self, let channel else { return }
                 self.stop(); channel.close(promise: nil)
             }
